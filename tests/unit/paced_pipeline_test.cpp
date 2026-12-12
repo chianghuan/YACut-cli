@@ -1,0 +1,483 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "yacut/core/coroutine/detached.hpp"
+#include "yacut/core/executor/inline_executor.hpp"
+#include "yacut/core/executor/serial_executor.hpp"
+#include "yacut/core/executor/thread_pool_executor.hpp"
+#include "yacut/core/executor/timer_executor.hpp"
+#include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/epoch_source.hpp"
+#include "yacut/core/runtime/media_clock.hpp"
+#include "yacut/core/runtime/preview_sink.hpp"
+#include "yacut/core/runtime/run_on.hpp"
+#include "yacut/core/runtime/token_admission.hpp"
+#include "yacut/core/runtime/token_pump.hpp"
+#include "support/coroutine_test_support.hpp"
+#include "support/test_framework.hpp"
+
+namespace {
+
+using yacut::core::BufferHandle;
+using yacut::core::byte_buffer_traits;
+using yacut::core::EpochSource;
+using yacut::core::Executor;
+using yacut::core::FixedIntervalClock;
+using yacut::core::FrameBufferPool;
+using yacut::core::FrameRef;
+using yacut::core::IFramePresenter;
+using yacut::core::IMediaClock;
+using yacut::core::InlineExecutor;
+using yacut::core::MediaClockSnapshot;
+using yacut::core::OutputKind;
+using yacut::core::PreviewSink;
+using yacut::core::SerialExecutor;
+using yacut::core::ExecStatus;
+using yacut::core::Status;
+using yacut::core::Task;
+using yacut::core::ThreadPoolExecutor;
+using yacut::core::TimerExecutor;
+using yacut::core::TokenAdmission;
+using yacut::core::TokenId;
+using yacut::core::TokenPump;
+using yacut::core::TokenPumpConfig;
+using yacut::core::VideoResult;
+using yacut::core::VideoToken;
+using yacut::core::WallMediaClock;
+using yacut::test::wait_on;
+
+// 确定性可控主时钟：单测可精确推进 playhead、切换暂停/运行与代次，不依赖墙钟抖动。
+class ManualMediaClock final : public IMediaClock {
+ public:
+  void set(std::chrono::nanoseconds playhead, bool running = true, std::uint64_t epoch = 0,
+           double speed = 1.0) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    snapshot_.playhead = playhead;
+    snapshot_.running = running;
+    snapshot_.epoch = epoch;
+    snapshot_.speed = speed;
+  }
+
+  MediaClockSnapshot snapshot() const noexcept override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return snapshot_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  MediaClockSnapshot snapshot_{};
+};
+
+class SimpleFrameSource {
+ public:
+  explicit SimpleFrameSource(Executor& executor)
+      : executor_(executor), pool_(byte_buffer_traits(sizeof(int)), 16) {}
+
+  Task<VideoResult> produce(const VideoToken& token) {
+    return yacut::core::run_on<VideoResult>(
+        executor_, token, "simple-source", nullptr, [this]() -> Task<VideoResult> {
+          executed_.fetch_add(1, std::memory_order_release);
+          BufferHandle handle = pool_.acquire();
+          co_return VideoResult::success(FrameRef(std::move(handle)));
+        });
+  }
+
+  std::size_t executed() const noexcept { return executed_.load(std::memory_order_acquire); }
+
+ private:
+  Executor& executor_;
+  FrameBufferPool pool_;
+  std::atomic<std::size_t> executed_{0};
+};
+
+class SyncRecordingPresenter final : public IFramePresenter {
+ public:
+  Status present(const VideoToken& token, const FrameRef&) override {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      presented_ids_.push_back(token.context.id);
+      presented_ts_.push_back(token.timeline_ts);
+    }
+    cv_.notify_all();
+    return {};
+  }
+
+  bool wait_count(std::size_t count,
+                  std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, timeout, [this, count] { return presented_ids_.size() >= count; });
+  }
+
+  std::vector<TokenId> ids() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return presented_ids_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  std::condition_variable cv_;
+  std::vector<TokenId> presented_ids_;
+  std::vector<std::chrono::nanoseconds> presented_ts_;
+};
+
+struct CompletionCounter {
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::vector<std::pair<TokenId, ExecStatus>> finished;
+
+  void record(TokenId id, ExecStatus status) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      finished.emplace_back(id, status);
+    }
+    cv.notify_all();
+  }
+
+  bool wait_for(std::size_t count,
+                std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
+    std::unique_lock<std::mutex> lock(mutex);
+    return cv.wait_for(lock, timeout, [this, count] { return finished.size() >= count; });
+  }
+};
+
+Task<void> run_and_record(SimpleFrameSource& source, PreviewSink& sink, VideoToken token,
+                          CompletionCounter& counter) {
+  const TokenId id = token.context.id;
+  VideoResult produced = co_await source.produce(token);
+  VideoResult result = co_await sink.consume(token, std::move(produced));
+  counter.record(id, result.status);
+  co_return;
+}
+
+template <class Pred>
+bool wait_until_true(Pred&& pred,
+                     std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (pred()) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return pred();
+}
+
+}  // namespace
+
+TEST(PacedPipeline, WallMediaClockAdvancesScalesAndFreezes) {
+  auto fake_now = std::chrono::steady_clock::time_point{std::chrono::seconds(10)};
+  WallMediaClock clock([&fake_now] { return fake_now; });
+
+  clock.update(std::chrono::milliseconds(100), 2.0, 3, true, fake_now);
+  fake_now += std::chrono::milliseconds(50);
+  const MediaClockSnapshot running = clock.snapshot();
+  EXPECT_TRUE(running.running);
+  EXPECT_EQ(running.epoch, std::uint64_t{3});
+  EXPECT_EQ(running.playhead, std::chrono::milliseconds(200));
+
+  // 暂停冻结：时间继续前进，playhead 保持不变。
+  clock.update(running.playhead, 2.0, 3, false, fake_now);
+  fake_now += std::chrono::milliseconds(500);
+  const MediaClockSnapshot paused = clock.snapshot();
+  EXPECT_FALSE(paused.running);
+  EXPECT_EQ(paused.playhead, std::chrono::milliseconds(200));
+}
+
+TEST(PacedPipeline, PreviewSinkOrdersOutOfOrderFramesAndPacesByClock) {
+  ThreadPoolExecutor pool(2, "paced-order");
+  SerialExecutor present(pool);
+  TimerExecutor timer(present, "paced-order-tmr");
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  clock.set(std::chrono::milliseconds(0), true, 1);
+
+  SimpleFrameSource source(present);
+  PreviewSink sink("preview", present, presenter, PreviewSink::NowFn{}, &timer);
+
+  CompletionCounter counter;
+  auto make_token = [&](TokenId id, std::chrono::milliseconds ts) {
+    VideoToken t;
+    t.context.id = id;
+    t.context.epoch = 1;
+    t.context.clock = &clock;
+    t.timeline_ts = ts;
+    return t;
+  };
+
+  // 刻意乱序送入：先到帧 2（80ms）、再帧 1（40ms）、最后帧 0（0ms）。
+  yacut::core::dispatch_on(
+      present, run_and_record(source, sink, make_token(2, std::chrono::milliseconds(80)), counter));
+  yacut::core::dispatch_on(
+      present, run_and_record(source, sink, make_token(1, std::chrono::milliseconds(40)), counter));
+  yacut::core::dispatch_on(
+      present, run_and_record(source, sink, make_token(0, std::chrono::milliseconds(0)), counter));
+
+  // 0ms 时只应上屏第 0 帧，第 1、2 帧留在待呈队列等时钟。
+  ASSERT_TRUE(presenter.wait_count(1));
+  ASSERT_TRUE(wait_until_true([&sink] { return sink.pending_count() == 2; }));
+  const std::vector<TokenId> after_first = presenter.ids();
+  ASSERT_EQ(after_first.size(), std::size_t{1});
+  EXPECT_EQ(after_first[0], TokenId{0});
+
+  // 推进主时钟到 40ms：第 1 帧上屏，第 2 帧仍等待。
+  clock.set(std::chrono::milliseconds(40), true, 1);
+  sink.notify_clock_changed();
+  ASSERT_TRUE(presenter.wait_count(2));
+  ASSERT_TRUE(wait_until_true([&sink] { return sink.pending_count() == 1; }));
+  const std::vector<TokenId> after_second = presenter.ids();
+  ASSERT_EQ(after_second.size(), std::size_t{2});
+  EXPECT_EQ(after_second[1], TokenId{1});
+
+  // 推进主时钟到 80ms：第 2 帧上屏，全部完成。
+  clock.set(std::chrono::milliseconds(80), true, 1);
+  sink.notify_clock_changed();
+  ASSERT_TRUE(presenter.wait_count(3));
+  ASSERT_TRUE(counter.wait_for(3));
+  EXPECT_EQ(sink.pending_count(), std::size_t{0});
+
+  const std::vector<TokenId> presented = presenter.ids();
+  ASSERT_EQ(presented.size(), std::size_t{3});
+  EXPECT_EQ(presented[0], TokenId{0});
+  EXPECT_EQ(presented[1], TokenId{1});
+  EXPECT_EQ(presented[2], TokenId{2});
+}
+
+TEST(PacedPipeline, PreviewSinkPauseHoldsFutureFramesAndResumeContinuesWithoutNewEpoch) {
+  ThreadPoolExecutor pool(2, "paced-pause");
+  SerialExecutor present(pool);
+  TimerExecutor timer(present, "paced-pause-tmr");
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  clock.set(std::chrono::milliseconds(0), true, 1);
+
+  SimpleFrameSource source(present);
+  PreviewSink sink("preview", present, presenter, PreviewSink::NowFn{}, &timer);
+
+  CompletionCounter counter;
+  VideoToken future_frame;
+  future_frame.context.id = 1;
+  future_frame.context.epoch = 1;
+  future_frame.context.clock = &clock;
+  future_frame.timeline_ts = std::chrono::milliseconds(30);
+  yacut::core::dispatch_on(present, run_and_record(source, sink, future_frame, counter));
+
+  ASSERT_TRUE(wait_until_true([&sink] { return sink.pending_count() == 1; }));
+
+  // 暂停：即便主时钟数值后来到 30ms（若仍未运行），也不应把未来帧刷上屏。
+  clock.set(std::chrono::milliseconds(0), false, 1);
+  sink.notify_clock_changed();
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  EXPECT_EQ(presenter.ids().size(), std::size_t{0});
+  EXPECT_EQ(sink.pending_count(), std::size_t{1});
+
+  // 恢复（同 epoch = 1）并到达 30ms：已预渲染帧直接上屏。
+  clock.set(std::chrono::milliseconds(30), true, 1);
+  sink.notify_clock_changed();
+  ASSERT_TRUE(presenter.wait_count(1));
+  ASSERT_TRUE(counter.wait_for(1));
+  const std::vector<TokenId> resumed = presenter.ids();
+  ASSERT_EQ(resumed.size(), std::size_t{1});
+  EXPECT_EQ(resumed[0], TokenId{1});
+}
+
+TEST(PacedPipeline, PreviewSinkSeekCancelsPendingFramesImmediately) {
+  ThreadPoolExecutor pool(2, "paced-seek");
+  SerialExecutor present(pool);
+  TimerExecutor timer(present, "paced-seek-tmr");
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  EpochSource epochs;
+  const std::uint64_t epoch1 = epochs.current();
+  clock.set(std::chrono::milliseconds(0), true, epoch1);
+
+  SimpleFrameSource source(present);
+  PreviewSink sink("preview", present, presenter, PreviewSink::NowFn{}, &timer);
+
+  CompletionCounter counter;
+  for (TokenId id = 1; id <= 3; ++id) {
+    VideoToken t;
+    t.context.id = id;
+    t.context.epoch = epoch1;
+    t.context.cancel = epochs.view();
+    t.context.clock = &clock;
+    t.timeline_ts = std::chrono::milliseconds(id * 100);
+    yacut::core::dispatch_on(present, run_and_record(source, sink, t, counter));
+  }
+  ASSERT_TRUE(wait_until_true([&sink] { return sink.pending_count() == 3; }));
+
+  // 触发 seek：抬高 epoch 并通知汇点，3 个挂起未来帧必须立刻全部 cancelled 释放。
+  TokenAdmission dummy_admission(4);
+  const std::uint64_t epoch2 = epochs.seek(dummy_admission);
+  clock.set(std::chrono::milliseconds(500), true, epoch2);
+  sink.notify_clock_changed();
+
+  ASSERT_TRUE(counter.wait_for(3));
+  EXPECT_EQ(sink.pending_count(), std::size_t{0});
+  EXPECT_EQ(presenter.ids().size(), std::size_t{0});
+  for (const auto& [id, status] : counter.finished) {
+    (void)id;
+    EXPECT_EQ(status, ExecStatus::cancelled);
+  }
+}
+
+TEST(PacedPipeline, LateFramesShortCircuitAfterDecodeAndAllowSkipToGap) {
+  InlineExecutor executor;
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  // 当前主时钟已经在 300ms。
+  clock.set(std::chrono::milliseconds(300), true, 1);
+
+  SimpleFrameSource source(executor);
+  PreviewSink sink("preview", executor, presenter);
+  std::atomic<std::size_t> heavy_processed{0};
+
+  auto run_pipeline = [&](const VideoToken& token) -> Task<VideoResult> {
+    VideoResult decoded = co_await source.produce(token);
+    if (decoded.status != ExecStatus::ok) {
+      co_return decoded;
+    }
+    if (token.expired_for_playback()) {
+      co_return co_await sink.consume(token, VideoResult::skipped());
+    }
+    heavy_processed.fetch_add(1, std::memory_order_release);
+    co_return co_await sink.consume(token, std::move(decoded));
+  };
+
+  // 严重迟到帧（id=0 @ 100ms，落后 200ms > 60ms 阈值）：
+  // 上游解码阶段仍执行（维持参考链），但后半段渲染与 sink 均早停跳过。
+  VideoToken stale_frame;
+  stale_frame.context.id = 0;
+  stale_frame.context.epoch = 1;
+  stale_frame.context.clock = &clock;
+  stale_frame.context.late_drop_threshold = std::chrono::milliseconds(60);
+  stale_frame.timeline_ts = std::chrono::milliseconds(100);
+  EXPECT_EQ(wait_on(executor, run_pipeline(stale_frame)).status, ExecStatus::skipped);
+  EXPECT_EQ(source.executed(), std::size_t{1});
+  EXPECT_EQ(heavy_processed.load(std::memory_order_acquire), std::size_t{0});
+  EXPECT_EQ(presenter.ids().size(), std::size_t{0});
+
+  // skip_to 跳号直接发 id=5 @ 300ms：不死等 1..4，立即处理并上屏。
+  VideoToken caught_up;
+  caught_up.context.id = 5;
+  caught_up.context.epoch = 1;
+  caught_up.context.clock = &clock;
+  caught_up.context.late_drop_threshold = std::chrono::milliseconds(60);
+  caught_up.timeline_ts = std::chrono::milliseconds(300);
+  EXPECT_EQ(wait_on(executor, run_pipeline(caught_up)).status, ExecStatus::ok);
+  EXPECT_EQ(source.executed(), std::size_t{2});
+  EXPECT_EQ(heavy_processed.load(std::memory_order_acquire), std::size_t{1});
+  const std::vector<TokenId> caught_ids = presenter.ids();
+  ASSERT_EQ(caught_ids.size(), std::size_t{1});
+  EXPECT_EQ(caught_ids[0], TokenId{5});
+}
+
+TEST(PacedPipeline, ImmediatePresentBypassesClockWhilePaused) {
+  InlineExecutor executor;
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  clock.set(std::chrono::milliseconds(0), false, 1);
+
+  SimpleFrameSource source(executor);
+  PreviewSink sink("preview", executor, presenter);
+
+  VideoToken refresh;
+  refresh.context.id = 7;
+  refresh.context.epoch = 1;
+  refresh.context.clock = &clock;
+  refresh.context.immediate_present = true;
+  refresh.timeline_ts = std::chrono::milliseconds(500);
+  VideoResult produced = wait_on(executor, source.produce(refresh));
+  EXPECT_EQ(wait_on(executor, sink.consume(refresh, std::move(produced))).status, ExecStatus::ok);
+  const std::vector<TokenId> refreshed_ids = presenter.ids();
+  ASSERT_EQ(refreshed_ids.size(), std::size_t{1});
+  EXPECT_EQ(refreshed_ids[0], TokenId{7});
+}
+
+TEST(PacedPipeline, SlotDrivenPipelineRefillsImmediatelyUponConsumption) {
+  ThreadPoolExecutor pool(2, "paced-loop");
+  SerialExecutor decode(pool);
+  SerialExecutor present(pool);
+  TimerExecutor timer(present, "paced-loop-tmr");
+  SyncRecordingPresenter presenter;
+  ManualMediaClock clock;
+  clock.set(std::chrono::milliseconds(0), true, 1);
+
+  SimpleFrameSource source(decode);
+  PreviewSink sink("preview", present, presenter, PreviewSink::NowFn{}, &timer);
+
+  constexpr std::size_t kSlots = 4;
+  constexpr TokenId kTotalFrames = 6;
+  TokenAdmission admission(kSlots);
+  FixedIntervalClock fps_clock(25);  // 40ms / 帧
+
+  std::mutex pump_mutex;
+  TokenPump* pump_ptr = nullptr;
+
+  auto run_slot = [&](VideoToken token, TokenAdmission::Slot slot) {
+    yacut::core::dispatch_on(
+        decode,
+        [](SimpleFrameSource& src, PreviewSink& preview_sink, VideoToken t,
+           TokenAdmission::Slot s, std::mutex& mu, TokenPump*& pump_ref) -> Task<void> {
+          VideoResult frame = co_await src.produce(t);
+          (void)co_await preview_sink.consume(t, std::move(frame));
+          s.release();
+          // 消费归还槽位后立刻驱动下一帧进入流水线（最多发到 kTotalFrames）。
+          std::lock_guard<std::mutex> lock(mu);
+          if (pump_ref != nullptr && pump_ref->next_index() < kTotalFrames) {
+            pump_ref->pump();
+          }
+          co_return;
+        }(source, sink, std::move(token), std::move(slot), pump_mutex, pump_ptr));
+  };
+
+  TokenPump pump(admission, fps_clock, run_slot);
+  {
+    std::lock_guard<std::mutex> lock(pump_mutex);
+    pump_ptr = &pump;
+  }
+
+  TokenPumpConfig config;
+  config.output_kind = OutputKind::playback;
+  config.epoch = 1;
+  config.deadline_budget = std::chrono::nanoseconds{-1};
+  config.media_clock = &clock;
+  config.warmup_fill_all = true;
+
+  // 起播预填 4 个槽位：帧 0 在 0ms 立即上屏并立刻补发帧 4，
+  // 此时流水线始终保持 4 帧（帧 1、2、3、4）在待呈队列预热待命！
+  EXPECT_EQ(pump.start(config), kSlots);
+  ASSERT_TRUE(presenter.wait_count(1));
+  ASSERT_TRUE(wait_until_true([&] { return sink.pending_count() == kSlots; }));
+  EXPECT_EQ(source.executed(), std::size_t{5});  // 帧 0 已消费，帧 1..4 已提前解码完毕
+
+  // 推进主时钟到 40ms：帧 1 上屏、归还槽位、立刻触发第 6 帧（帧 5）进入流水线。
+  clock.set(std::chrono::milliseconds(40), true, 1);
+  sink.notify_clock_changed();
+  ASSERT_TRUE(presenter.wait_count(2));
+  ASSERT_TRUE(wait_until_true([&] { return source.executed() == std::size_t{6}; }));
+
+  // 依次推进主时钟消费剩余帧 2..5。
+  for (std::size_t frame = 2; frame < kTotalFrames; ++frame) {
+    clock.set(std::chrono::milliseconds(frame * 40), true, 1);
+    sink.notify_clock_changed();
+    ASSERT_TRUE(presenter.wait_count(frame + 1));
+  }
+
+  ASSERT_TRUE(wait_until_true([&] { return admission.in_flight() == 0; }));
+  const std::vector<TokenId> ids = presenter.ids();
+  ASSERT_EQ(ids.size(), std::size_t{kTotalFrames});
+  for (TokenId i = 0; i < kTotalFrames; ++i) {
+    EXPECT_EQ(ids[i], i);
+  }
+}

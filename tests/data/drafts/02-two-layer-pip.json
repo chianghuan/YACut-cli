@@ -1,0 +1,39 @@
+﻿{
+  "version": 1,
+  "canvas": {"width": 1920, "height": 1080},
+  "assets": [
+    {"id": "bbb", "path": "../media/BigBuckBunny.mp4"},
+    {"id": "sintel", "path": "../media/Sintel.mp4"}
+  ],
+  "tracks": [
+    {
+      "id": "v-bg",
+      "kind": "video",
+      "clips": [
+        {
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": {"start": 0, "end": 9000},
+          "source": {"in": 0, "out": 9000}
+        }
+      ]
+    },
+    {
+      "id": "v-pip",
+      "kind": "video",
+      "clips": [
+        {
+          "type": "video",
+          "asset": "sintel",
+          "layer": 1,
+          "timeline": {"start": 1000, "end": 8500},
+          "source": {"in": 0, "out": 7500},
+          "attachments": [
+            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.04}}
+          ]
+        }
+      ]
+    }
+  ]
+}
