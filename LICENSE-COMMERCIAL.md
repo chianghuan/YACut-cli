@@ -15,4 +15,4 @@ Commercial licensees distributing compiled binaries are independently responsibl
 
 ## Contact
 
-For commercial licensing inquiries, please open an issue or contact the copyright holder via the GitHub repository (`chianghuan/YACut.CLI`).
+For commercial licensing inquiries, please open an issue or contact the copyright holder via the GitHub repository (`chianghuan/YACut-cli`).
