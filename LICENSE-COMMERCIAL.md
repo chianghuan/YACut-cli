@@ -2,7 +2,7 @@
 
 Copyright (c) 2026 Jiang Huan. All rights reserved.
 
-YACut.CLI is dual-licensed under:
+YACut.CLI is dual-licensed under:  
 
 1. **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](LICENSE).
    - You may freely use, modify, and distribute YACut.CLI (including for commercial purposes), provided that your application, derivative work, or network/SaaS service complies with the terms of the GNU AGPLv3, including making the corresponding source code available under AGPLv3.
