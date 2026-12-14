@@ -74,6 +74,7 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
   core::BufferTraits traits;
   traits.create = [ctx, descriptor]() -> void* {
     auto* storage = new VulkanTextureStorage{};
+    storage->device_holder = ctx->device_holder;
     storage->device = ctx->device;
     storage->completion_fence = 0;
     storage->width = descriptor.width;
@@ -242,6 +243,8 @@ VulkanGpuContext::Impl::Impl(VulkanContextOptions opts)
 }
 
 VulkanGpuContext::Impl::~Impl() {
+  // 严格先停并排空 gpu_pool 工作线程，确保所有在途渲染/上传任务结束后再拆监控线程与 GPU 资源。
+  gpu_pool.stop();
   drain_fences();
   {
     std::lock_guard<std::mutex> lock(watcher_mutex);
@@ -310,14 +313,13 @@ VulkanGpuContext::Impl::~Impl() {
       vkDestroySemaphore(device, timeline_sem, nullptr);
       timeline_sem = VK_NULL_HANDLE;
     }
-    vkDestroyDevice(device, nullptr);
-    device = VK_NULL_HANDLE;
   }
 
-  if (instance != VK_NULL_HANDLE) {
-    vkDestroyInstance(instance, nullptr);
-    instance = VK_NULL_HANDLE;
-  }
+  // VkDevice 与 VkInstance 交由 device_holder 统一销毁：无残留纹理时当场释放，
+  // 若仍有池外 FrameRef 存活则自动保活至最后一张 VulkanTextureStorage 销毁后再释放。
+  device = VK_NULL_HANDLE;
+  instance = VK_NULL_HANDLE;
+  device_holder.reset();
 }
 
 bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions& opts) {
@@ -383,6 +385,8 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   if (instance == VK_NULL_HANDLE) {
     return false;
   }
+  device_holder = std::make_shared<VkDeviceHolder>();
+  device_holder->instance = instance;
 
   std::uint32_t dev_count = 0;
   if (vkEnumeratePhysicalDevices(instance, &dev_count, nullptr) != VK_SUCCESS || dev_count == 0) {
@@ -484,6 +488,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       device == VK_NULL_HANDLE) {
     return false;
   }
+  device_holder->device = device;
 
   vkGetDeviceQueue(device, graphics_queue_family, 0, &graphics_queue);
   return create_timeline_semaphore();

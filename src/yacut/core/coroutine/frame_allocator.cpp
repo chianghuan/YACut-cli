@@ -7,11 +7,60 @@
 
 namespace yacut::core {
 
+namespace detail {
+
+struct FramePoolState {
+  struct SizeClass {
+    mutable std::mutex mutex;
+    void* blocks[CoroutineFramePool::kMaxRetainedPerClass]{};
+    std::size_t count = 0;
+    bool closed = false;
+  };
+
+  explicit FramePoolState(std::size_t max_blocks) noexcept : max_blocks_per_class(max_blocks) {}
+
+  void add_ref() noexcept { refs.fetch_add(1, std::memory_order_relaxed); }
+
+  void release_ref() noexcept {
+    if (refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+      delete this;
+    }
+  }
+
+  void close() noexcept {
+    for (SizeClass& size_class : classes) {
+      void* to_free[CoroutineFramePool::kMaxRetainedPerClass]{};
+      std::size_t free_count = 0;
+      {
+        std::lock_guard<std::mutex> lock(size_class.mutex);
+        size_class.closed = true;
+        free_count = size_class.count;
+        for (std::size_t index = 0; index < free_count; ++index) {
+          to_free[index] = size_class.blocks[index];
+        }
+        size_class.count = 0;
+      }
+      for (std::size_t index = 0; index < free_count; ++index) {
+        ::operator delete(to_free[index]);
+      }
+    }
+  }
+
+  SizeClass classes[CoroutineFramePool::kClassCount];
+  std::size_t max_blocks_per_class = CoroutineFramePool::kMaxRetainedPerClass;
+  std::atomic<std::size_t> refs{1};
+  std::atomic<std::size_t> heap_allocations{0};
+  std::atomic<std::size_t> pooled_allocations{0};
+};
+
+}  // namespace detail
+
 namespace {
 
-// 每个块前面的内部头：记录来源池与块大小，使释放路径无需额外元数据。
+// 每个块前面的内部头：记录来源 FramePoolState 与块大小；
+// state 仅在借出态非空（持有 1 次引用计数），归还前必须置空并 release_ref，杜绝循环引用。
 struct BlockHeader {
-  CoroutineFramePool* pool = nullptr;
+  detail::FramePoolState* state = nullptr;
   std::size_t block_size = 0;
 };
 
@@ -29,20 +78,45 @@ std::size_t round_up_block(std::size_t needed) noexcept {
   return size;
 }
 
+void return_block_to_state(detail::FramePoolState* state, void* block,
+                           std::size_t block_size) noexcept {
+  if (state == nullptr || block == nullptr) {
+    ::operator delete(block);
+    return;
+  }
+  if (block_size >= CoroutineFramePool::kMinBlockSize &&
+      block_size <= CoroutineFramePool::kMaxBlockSize) {
+    std::size_t index = 0;
+    std::size_t size = CoroutineFramePool::kMinBlockSize;
+    while (size < block_size) {
+      size *= 2;
+      ++index;
+    }
+    if (index < CoroutineFramePool::kClassCount) {
+      auto& size_class = state->classes[index];
+      std::lock_guard<std::mutex> lock(size_class.mutex);
+      if (!size_class.closed && size_class.count < state->max_blocks_per_class) {
+        size_class.blocks[size_class.count] = block;
+        ++size_class.count;
+        return;
+      }
+    }
+  }
+  ::operator delete(block);
+}
+
 }  // namespace
 
 CoroutineFramePool::CoroutineFramePool(std::size_t max_blocks_per_class) noexcept
-    : max_blocks_per_class_(max_blocks_per_class < kMaxRetainedPerClass
-                                ? max_blocks_per_class
-                                : kMaxRetainedPerClass) {}
+    : state_(new detail::FramePoolState(max_blocks_per_class < kMaxRetainedPerClass
+                                            ? max_blocks_per_class
+                                            : kMaxRetainedPerClass)) {}
 
 CoroutineFramePool::~CoroutineFramePool() {
-  for (SizeClass& size_class : classes_) {
-    std::lock_guard<std::mutex> lock(size_class.mutex);
-    for (std::size_t index = 0; index < size_class.count; ++index) {
-      ::operator delete(size_class.blocks[index]);
-    }
-    size_class.count = 0;
+  if (state_ != nullptr) {
+    state_->close();
+    state_->release_ref();
+    state_ = nullptr;
   }
 }
 
@@ -64,30 +138,27 @@ void* CoroutineFramePool::allocate(std::size_t frame_size) {
   const std::size_t block_size = round_up_block(needed);
   const std::size_t index = class_index(block_size);
 
+  void* block = nullptr;
   if (index < kClassCount) {
-    SizeClass& size_class = classes_[index];
-    void* block = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(size_class.mutex);
-      if (size_class.count > 0) {
-        --size_class.count;
-        block = size_class.blocks[size_class.count];
-      }
-    }
-    if (block != nullptr) {
-      auto* header = static_cast<BlockHeader*>(block);
-      header->pool = this;
-      header->block_size = block_size;
-      pooled_allocations_.fetch_add(1, std::memory_order_relaxed);
-      return static_cast<char*>(block) + sizeof(BlockHeader);
+    auto& size_class = state_->classes[index];
+    std::lock_guard<std::mutex> lock(size_class.mutex);
+    if (!size_class.closed && size_class.count > 0) {
+      --size_class.count;
+      block = size_class.blocks[size_class.count];
     }
   }
 
-  void* block = ::operator new(block_size);
+  if (block != nullptr) {
+    state_->pooled_allocations.fetch_add(1, std::memory_order_relaxed);
+  } else {
+    block = ::operator new(block_size);
+    state_->heap_allocations.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  state_->add_ref();
   auto* header = static_cast<BlockHeader*>(block);
-  header->pool = this;
+  header->state = state_;
   header->block_size = block_size;
-  heap_allocations_.fetch_add(1, std::memory_order_relaxed);
   return static_cast<char*>(block) + sizeof(BlockHeader);
 }
 
@@ -97,24 +168,28 @@ void CoroutineFramePool::deallocate(void* block) noexcept {
   }
 
   auto* header = static_cast<BlockHeader*>(block);
-  const std::size_t index = class_index(header->block_size);
-  if (index < kClassCount) {
-    SizeClass& size_class = classes_[index];
-    {
-      std::lock_guard<std::mutex> lock(size_class.mutex);
-      if (size_class.count < max_blocks_per_class_) {
-        size_class.blocks[size_class.count] = block;
-        ++size_class.count;
-        return;
-      }
-    }
+  detail::FramePoolState* state = header->state;
+  const std::size_t block_size = header->block_size;
+  header->state = nullptr;
+  if (state != nullptr) {
+    return_block_to_state(state, block, block_size);
+    state->release_ref();
+    return;
   }
   ::operator delete(block);
 }
 
+std::size_t CoroutineFramePool::heap_allocation_count() const noexcept {
+  return state_->heap_allocations.load(std::memory_order_relaxed);
+}
+
+std::size_t CoroutineFramePool::pooled_allocation_count() const noexcept {
+  return state_->pooled_allocations.load(std::memory_order_relaxed);
+}
+
 std::size_t CoroutineFramePool::retained_block_count() const {
   std::size_t total = 0;
-  for (const SizeClass& size_class : classes_) {
+  for (const auto& size_class : state_->classes) {
     std::lock_guard<std::mutex> lock(size_class.mutex);
     total += size_class.count;
   }
@@ -140,7 +215,7 @@ void* allocate_coroutine_frame(std::size_t frame_size) {
     const std::size_t block_size = sizeof(BlockHeader) + frame_size;
     void* block = ::operator new(block_size);
     auto* header = static_cast<BlockHeader*>(block);
-    header->pool = nullptr;
+    header->state = nullptr;
     header->block_size = block_size;
     frame = static_cast<char*>(block) + sizeof(BlockHeader);
   }
@@ -156,8 +231,12 @@ void deallocate_coroutine_frame(void* frame) noexcept {
   g_live_coroutine_frames.fetch_sub(1, std::memory_order_relaxed);
   auto* block = static_cast<void*>(static_cast<char*>(frame) - sizeof(BlockHeader));
   auto* header = static_cast<BlockHeader*>(block);
-  if (CoroutineFramePool* pool = header->pool) {
-    pool->deallocate(block);
+  detail::FramePoolState* state = header->state;
+  const std::size_t block_size = header->block_size;
+  header->state = nullptr;
+  if (state != nullptr) {
+    return_block_to_state(state, block, block_size);
+    state->release_ref();
     return;
   }
   ::operator delete(block);

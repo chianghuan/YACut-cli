@@ -38,8 +38,29 @@ struct VulkanPlane {
   std::uint32_t height = 0;
 };
 
+// 纯 Vulkan 句柄壳：仅管理 VkDevice 与 VkInstance 析构顺序（严禁包含线程池/监控线程），
+// 由 VulkanGpuContext::Impl 与 VulkanTextureStorage 共享持有，确保池外残留 FrameRef
+// 晚于上下文析构时仍可安全调用 vkDestroyImage/vkFreeMemory。
+struct VkDeviceHolder {
+  VkInstance instance = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+
+  ~VkDeviceHolder() {
+    if (device != VK_NULL_HANDLE) {
+      vkDeviceWaitIdle(device);
+      vkDestroyDevice(device, nullptr);
+      device = VK_NULL_HANDLE;
+    }
+    if (instance != VK_NULL_HANDLE) {
+      vkDestroyInstance(instance, nullptr);
+      instance = VK_NULL_HANDLE;
+    }
+  }
+};
+
 // 公有继承 hal::GpuTexture，池中存 hal::to_texture_payload(storage)，确保 FrameRef::as<hal::GpuTexture>() 无 UB（D17）。
 struct VulkanTextureStorage : hal::GpuTexture {
+  std::shared_ptr<VkDeviceHolder> device_holder;
   VkDevice device = VK_NULL_HANDLE;
   std::size_t plane_count = 0;
   std::array<VulkanPlane, 3> planes{};
@@ -136,6 +157,7 @@ struct VulkanGpuContext::Impl {
   core::ThreadPoolExecutor gpu_pool;
   core::SerialExecutor strand;
 
+  std::shared_ptr<VkDeviceHolder> device_holder;
   VkInstance instance = VK_NULL_HANDLE;
   std::uint32_t instance_api_version = VK_API_VERSION_1_0;
   VkPhysicalDevice physical_device = VK_NULL_HANDLE;

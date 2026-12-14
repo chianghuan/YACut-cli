@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -170,4 +171,19 @@ TEST(FrameAllocator, FramesCanBeDestroyedOnAnotherThread) {
 
   // 帧由 worker 线程归还，仍应进入池中而不是漏掉。
   EXPECT_TRUE(pool.retained_block_count() >= static_cast<std::size_t>(1));
+}
+
+TEST(FrameAllocator, FramesOutlivingPoolDeallocateSafelyWithoutUaf) {
+  std::optional<Task<int>> escaped;
+  {
+    CoroutineFramePool pool;
+    FramePoolScope scope(pool);
+    // 先预热一块入空闲链表，再借出另一块脱离池生命周期。
+    EXPECT_EQ(sync_wait(leaf(1)), 2);
+    escaped.emplace(leaf(21));
+  }  // pool 在此析构并关闭空闲链表，但 escaped 协程帧依然存活。
+
+  EXPECT_EQ(sync_wait(std::move(*escaped)), 42);
+  escaped.reset();
+  EXPECT_EQ(yacut::core::detail::live_coroutine_frames(), static_cast<std::size_t>(0));
 }

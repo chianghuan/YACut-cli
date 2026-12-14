@@ -18,6 +18,10 @@
 
 namespace yacut::core {
 
+namespace detail {
+struct FramePoolState;
+}  // namespace detail
+
 class CoroutineFramePool {
  public:
   static constexpr std::size_t kMinBlockSize = 256;
@@ -37,30 +41,18 @@ class CoroutineFramePool {
   void deallocate(void* block) noexcept;
 
   // 统计（测试与诊断用）：真实走堆的次数 / 命中池的次数。
-  std::size_t heap_allocation_count() const noexcept {
-    return heap_allocations_.load(std::memory_order_relaxed);
-  }
-
-  std::size_t pooled_allocation_count() const noexcept {
-    return pooled_allocations_.load(std::memory_order_relaxed);
-  }
+  std::size_t heap_allocation_count() const noexcept;
+  std::size_t pooled_allocation_count() const noexcept;
 
   // 当前池中保留的块数。
   std::size_t retained_block_count() const;
 
  private:
-  struct SizeClass {
-    mutable std::mutex mutex;
-    void* blocks[kMaxRetainedPerClass]{};
-    std::size_t count = 0;
-  };
-
   static std::size_t class_index(std::size_t block_size) noexcept;
 
-  SizeClass classes_[kClassCount];
-  std::size_t max_blocks_per_class_;
-  std::atomic<std::size_t> heap_allocations_{0};
-  std::atomic<std::size_t> pooled_allocations_{0};
+  // 侵入式引用计数状态：仅在块处于借出态时由块头持有，归还入空闲链表前先置空并释放计数，
+  // 确保池早于跨线程协程帧析构时不 UAF，且绝不产生 FramePoolState <-> 空闲块循环引用。
+  detail::FramePoolState* state_ = nullptr;
 };
 
 // 在作用域内绑定当前线程的帧分配池。

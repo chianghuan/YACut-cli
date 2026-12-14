@@ -410,3 +410,44 @@ TEST(VulkanRenderer, ReadbackNativeTextureSupportsBgraRgbaAndStride) {
   EXPECT_NEAR(rgba[kStride + 0], 220, 2); // row 1 R
   EXPECT_NEAR(rgba[kStride + 2], 30, 2);  // row 1 B
 }
+
+TEST(VulkanRenderer, FrameRefOutlivingContextDestroysSafely) {
+  FrameRef escaped_imported;
+  FrameRef escaped_rendered;
+  {
+    VulkanRenderer renderer;
+    if (!renderer.valid()) {
+      return;
+    }
+
+    std::vector<std::uint8_t> src(4U * 4U * 4U, 128);
+    ExternalTexture ext;
+    ext.native_handle = src.data();
+    ext.kind = TextureKind::cpu_buffer;
+    ext.format = PixelFormat::bgra8;
+    ext.width = 4;
+    ext.height = 4;
+    ext.color = working_color();
+    auto imported = renderer.context().import_texture(ext);
+    ASSERT_TRUE(imported.has_value());
+    escaped_imported = imported.value().frame;
+
+    RenderLayer layer;
+    layer.texture = escaped_imported;
+    std::array<RenderLayer, 1> layers{layer};
+    RenderRequest req;
+    req.layers = layers;
+    req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 4, 4};
+    req.output_color = working_color();
+    auto rendered = yacut::core::sync_wait(renderer.compositor_renderer()->render(req, VideoToken{}));
+    ASSERT_TRUE(rendered.has_value());
+    escaped_rendered = rendered.value().frame;
+    ASSERT_TRUE(escaped_rendered.valid());
+  }  // VulkanRenderer 与 VulkanGpuContext 在此销毁，escaped_* 仍持有 VkImage / VkDeviceMemory。
+
+  // 释放晚于上下文存活的 FrameRef，由内部 VkDeviceHolder 保活至安全销毁后再释 VkDevice。
+  escaped_rendered = FrameRef{};
+  escaped_imported = FrameRef{};
+  EXPECT_FALSE(escaped_rendered.valid());
+  EXPECT_FALSE(escaped_imported.valid());
+}

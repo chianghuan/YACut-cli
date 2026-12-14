@@ -20,9 +20,9 @@
 | `L-04` | ✅ 已修复 | `platform/windows` | `Win32Window` `GWLP_USERDATA` 裸 `Impl*` + 跨线程 `DestroyWindow()` 静默失败 + 非原子 `vulkan_attached` | **是**（`shared_ptr<Impl>` 保活至 `WM_NCDESTROY` + 跨线程 `WM_CLOSE` + 清回调 + `atomic<bool>`） |
 | `L-05` | ✅ 已修复 | `platform/macos` | `CocoaWindow` 非主线程析构先于 `dispatch_async` 释放 `impl_`，导致定时器泄漏与非主线程 AppKit 析构 | **是**（先清回调，非主线程析构强捕获 `shared_ptr<DesktopWindowImpl>` 投递主队列） |
 | `L-06` | 🔴 高危 | `pipeline/prefetch` | `PacketPrefetcher::State` 持有裸 `IEncodedPacketSource*` 与执行器指针，独立协程存在 TOCTOU UAF | **部分是**（`source` 改 `shared_ptr/weak_ptr`；**执行器严禁**） |
-| `L-07` | 🟡 中高危 | `platform/vulkan` | `~VulkanGpuContext::Impl()` 先毁 `VkDevice` 后析构 `gpu_pool`；`VulkanTextureStorage` 持裸 `VkDevice` | **拆分层是**（`~Impl()` 先停 `gpu_pool`；拆独立 `shared_ptr<VkDeviceHolder>` 不含线程池） |
+| `L-07` | ✅ 已修复 | `platform/vulkan` | `~VulkanGpuContext::Impl()` 先毁 `VkDevice` 后析构 `gpu_pool`；`VulkanTextureStorage` 持裸 `VkDevice` | **内部拆壳是**（`~Impl()` 先 `gpu_pool.stop()`；内部拆纯句柄壳 `shared_ptr<VkDeviceHolder>` 不含线程池，公有接口零改动） |
 | `L-08` | ✅ 已修复 | `platform/apple` | `~MetalGpuContext::Impl()` 先释 Metal 对象后析构 `gpu_pool`；`clear_pools()` 未等待 `addCompletedHandler` 与 `present_metal_texture` | **否**（`~Impl()` 先 `gpu_pool.stop()` + `CompletionTracker` RAII 计数排空全部 `addCompletedHandler`） |
-| `L-09` | 🟡 潜在高危 | `core/coroutine` | `CoroutineFramePool` `BlockHeader::pool` 存裸指针（当前未在 `editor` 启用 `FramePoolScope`） | **是**（复用 `FrameBufferPool` 存活期 `shared_ptr<PoolState>` 模式） |
+| `L-09` | ✅ 已修复 | `core/coroutine` | `CoroutineFramePool` `BlockHeader::pool` 存裸指针（已补齐侵入式引用计数 `FramePoolState` 保活并加单测验证） | **侵入式引用计数**（仅借出态持引用，归还前先置空，零稳态分配、绝对无环） |
 | `L-10` | ✅ 已修复 | `editor` / `core` | `attach_surface(VideoSurface&)`、`EditorRuntime::metrics`、`EditorConfig::asset_opener` 在超时收尸、`clone()` 或移动端 Surface 回收后可能悬垂 | **是**（已全部收敛为 `shared_ptr` 共享所有权：`VideoSurface`/`IAudioOutput`/`AssetOpener`/`Metrics`/`MetricsSink`） |
 | `L-11` | ✅ 已修复 | `editor/audio` | `AudioTrackDecoder::sources_` 裸引用指向 `content_snapshot_.sources`，`decode()` 按 `[this, &request]` 捕获 | **是**（`shared_ptr<const SourceTable>` 快照 + `TrackPullFn`/`decode` 移动移交 `AudioRequest` 零拷贝） |
 | `L-12` | ✅ 已修复 | `core/runtime` / `pipeline` | `run_on` 捕获 `&token` 与 `this->name_` 视图；`~PreviewSink()` 释放后 `run_on` 尾段仍读 `name_`；`ClipDecoder::metrics_` 非原子 | **否**（`run_on` 仅按值传 `TokenContext`、`PreviewSink` 名称移入 `PacerState` 保活、`metrics_` 改原子） |
@@ -63,21 +63,16 @@
   - `IEncodedPacketSource` 改为 `std::shared_ptr<IEncodedPacketSource>`（或 `weak_ptr` 在 `next`/`seek`/`flush` 边界 `lock()`），与 `PacketPrefetcher` 无循环引用；
   - **注意**：`io_executor` / `consumer_executor` **绝不可改 `shared_ptr`**（防线程池自 `join` 死锁），应通过把 `dispatch_on` 纳入锁内或严格保证执行器晚于 `PacketPrefetcher` 排空销毁来消除竞态。
 
-#### `L-07`：`VulkanTextureStorage` 裸 `VkDevice` 与 `VulkanGpuContext` 析构顺序（🟡 中高危）
-- **位置**：[vulkan_internal.hpp](../src/yacut/platform/vulkan/vulkan_internal.hpp#L43)、[vulkan_internal.hpp](../src/yacut/platform/vulkan/vulkan_internal.hpp#L135-L136)、[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L244-L321)、[vulkan_swapchain.hpp](../src/yacut/platform/vulkan/vulkan_swapchain.hpp#L54)
-- **现状**：
-  1. `~VulkanGpuContext::Impl()` 函数体先 `vkDestroyDevice` / `vkDestroyInstance`，之后才按成员逆序析构 `strand` / `gpu_pool`；若队列中仍有待运行任务，会在已毁设备上执行。
-  2. `FrameBufferPool` 允许 `FrameRef` 存活超过池本身，但 `VulkanTextureStorage` 仅存裸 `VkDevice`；若任何 `FrameRef` 晚于 `VulkanGpuContext` 释放，会在已销毁的 `VkDevice` 上调用 `vkDestroyImage` 崩溃。
-  3. `VulkanSwapchain::Impl` 仅持裸 `VulkanGpuContext::Impl*`，虽目前由 `Win32Window` 外部的 `vulkan_renderer_owner` 保活，但类自身未内化所有权保护。
-- **方案**：
-  - 在 `~VulkanGpuContext::Impl()` 最开头显式停止并排空 `gpu_pool`（或把 `gpu_pool`/`strand` 放到独立子对象末尾确保最先析构）；
-  - 拆分出纯 GPU 句柄壳 `struct VkDeviceHolder`（只拥有 `VkInstance` + `VkDevice`，**绝不含** `gpu_pool` 或 `watcher_thread`），由 `VulkanGpuContext::Impl` 与 `VulkanTextureStorage` 通过 `std::shared_ptr<VkDeviceHolder>` 共同持有；
-  - `VulkanSwapchain` 构造增加可选 `std::shared_ptr<const void> owner` 保活。
+#### `L-07`：`VulkanTextureStorage` 裸 `VkDevice` 与 `VulkanGpuContext` 析构顺序（✅ 已修复）
+- **位置**：[vulkan_internal.hpp](../src/yacut/platform/vulkan/vulkan_internal.hpp#L31-L65)、[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L75-L80)、[L244-L330](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L244-L330)、[vulkan_renderer_test.cpp](../tests/unit/vulkan_renderer_test.cpp#L414-L428)
+- **已落地**（纯内部实现改造，公有头文件零变更）：
+  1. `~VulkanGpuContext::Impl()` 最开头先调 `gpu_pool.stop()` 排空 GPU 工作线程，再 `drain_fences()`、停 `watcher_thread`、`clear_pools()` 与销毁槽位；
+  2. 内部拆出纯句柄壳 `struct VkDeviceHolder`（仅管 `VkDevice` + `VkInstance`，**严禁包含线程池或监控线程**），由 `VulkanGpuContext::Impl` 与 `VulkanTextureStorage` 共享持有，新增单测 `VulkanRenderer.FrameRefOutlivingContextDestroysSafely` 验证池外 `FrameRef` 晚于上下文释放不崩；
+  3. 不改动 `VulkanSwapchain` 公有构造函数（保持接口简洁，外部已由 `Win32Window::vulkan_renderer_owner` 保活）。
 
-#### `L-09`：`CoroutineFramePool` `BlockHeader::pool` 裸指针（🟡 潜在高危）
-- **位置**：[frame_allocator.cpp](../src/yacut/core/coroutine/frame_allocator.cpp#L13-L16)、[frame_allocator.cpp](../src/yacut/core/coroutine/frame_allocator.cpp#L79-L88)、[frame_allocator.cpp](../src/yacut/core/coroutine/frame_allocator.cpp#L159-L160)
-- **现状**：协程帧隐藏头存储裸 `CoroutineFramePool*`；若跨线程/脱离作用域的协程帧晚于 `CoroutineFramePool` 析构，`deallocate_coroutine_frame()` 会解引用已毁池。当前 `FramePoolScope` 尚未在 `editor` 启用，属于潜伏雷。
-- **方案**：照搬 `ISSUE-15` 中 `FrameBufferPool` 的设计（仅借出态帧头持有 `std::shared_ptr<PoolState>` 或侵入式原子引用计数，归还入空闲链表前释放，避免 `PoolState ↔ Block` 循环引用）。
+#### `L-09`：`CoroutineFramePool` `BlockHeader::pool` 裸指针（✅ 已修复）
+- **位置**：[frame_allocator.hpp](../src/yacut/core/coroutine/frame_allocator.hpp#L21-L65)、[frame_allocator.cpp](../src/yacut/core/coroutine/frame_allocator.cpp#L10-L240)、[frame_allocator_test.cpp](../tests/unit/frame_allocator_test.cpp#L175-L189)
+- **已落地**：将空闲链表拆入侵入式原子引用计数 `detail::FramePoolState`，`BlockHeader::state` 仅在借出态非空（`add_ref`），归还入空闲链表前严格先置空再 `release_ref()`，杜绝 `FramePoolState ↔ 空闲块` 循环引用且保持稳态 0 次堆分配；新增单测 `FrameAllocator.FramesOutlivingPoolDeallocateSafelyWithoutUaf` 覆盖脱离池生命周期析构路径。
 
 #### `L-10` / `L-11`：跨克隆/超时收尸的业务对象裸指针（✅ 均已修复）
 - **`attach_surface` + `EditorRuntime::metrics` + `EditorConfig::asset_opener`（`L-10` ✅ 已修复）**（[editor.hpp](../src/yacut/editor/editor.hpp#L58)、[editor.hpp](../src/yacut/editor/editor.hpp#L112)、[editor_runtime.hpp](../src/yacut/editor/editor_runtime.hpp#L63)、[metrics.hpp](../src/yacut/core/trace/metrics.hpp#L55)）：
