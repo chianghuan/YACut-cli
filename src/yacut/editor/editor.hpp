@@ -9,8 +9,10 @@
 // 内容，负责草稿的加载/更新以及播放器生命周期；播放器只是附着在编辑器上的薄
 // 播控面板，经 `player()` 访问。
 //
-// 线程契约：`load` / `attach_surface` / `detach_surface` 属于控制面调用，不得
-// 在呈现回调内执行；只读访问器与播控面板可在任意线程调用。
+// 线程契约（Thread-Compatible / 外部串行同步）：
+// YACutEditor 及其子面板（player / exporter / grabber）非线程安全，不支持多线程并发访问，
+// 但允许在外部同步屏障或互斥锁保护下于不同线程间串行调用或移交所有权；
+// 注意不得在呈现回调、ProgressCallback 或控制执行器内反调，避免自等待或与外部锁形成 ABBA 死锁。
 
 #include <cassert>
 #include <chrono>

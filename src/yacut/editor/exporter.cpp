@@ -148,6 +148,9 @@ core::Task<void> run_export_video_token(std::shared_ptr<PlayerGraph> graph,
                                         core::TokenAdmission::Slot slot) {
   const core::VideoResult result = co_await graph->video().execute(token);
   slot.release();
+  // 在递减 in_flight 唤醒导出线程之前释放 PlayerGraph，避免 ~PlayerGraph() 在工作线程晚于
+  // ~EditorRuntime() 析构成员运行。
+  graph.reset();
   {
     std::lock_guard<std::mutex> lock(signal->mutex);
     if (result.status == core::ExecStatus::failed && !signal->failed) {
@@ -811,6 +814,17 @@ class YACutExporter::Impl {
     };
 
     std::unique_ptr<AudioCommitter> audio_committer;
+    struct AudioSinkDetachGuard {
+      PlayerGraph* graph = nullptr;
+      bool armed = false;
+      void detach() noexcept {
+        if (armed && graph != nullptr && graph->audio() != nullptr) {
+          graph->audio()->detach_sink();
+          armed = false;
+        }
+      }
+      ~AudioSinkDetachGuard() { detach(); }
+    } audio_sink_guard{graph.get(), false};
     std::int64_t audio_next_sample = 0;
     std::int64_t audio_end_sample = 0;
     if (has_audio) {
@@ -824,6 +838,7 @@ class YACutExporter::Impl {
         finish_with(ExportState::failed, attached);
         return;
       }
+      audio_sink_guard.armed = true;
       const core::AudioFormat afmt = graph->audio()->format();
       audio_next_sample = core::time_to_sample(export_in, afmt.sample_rate);
       audio_end_sample = core::time_to_sample(export_out, afmt.sample_rate);
@@ -1024,6 +1039,16 @@ class YACutExporter::Impl {
         finish_with(ExportState::failed, attached);
         return;
       }
+      // 声明在 video_committer / black_pool / resample_pool 之后：无论正常离开或提前返回，
+      // 均严格先 detach_sink() 再析构局部 committer 与缓冲池。
+      struct VideoSinkDetachGuard {
+        PlayerGraph* graph = nullptr;
+        ~VideoSinkDetachGuard() {
+          if (graph != nullptr) {
+            graph->video().detach_sink();
+          }
+        }
+      } video_sink_guard{graph.get()};
 
       // 空槽全速背压驱动：4 槽并发流水解码/合成，ExportSink 按 TokenId 保序送编码器。
       core::TokenAdmission admission(kExportAdmissionCapacity);
@@ -1184,10 +1209,8 @@ class YACutExporter::Impl {
     }
 
     // 卸下导出 Sink（保留底层热解码器与 Reader），销毁编码器前先完成封装收尾。
+    audio_sink_guard.detach();
     graph->video().detach_sink();
-    if (graph->audio() != nullptr) {
-      graph->audio()->detach_sink();
-    }
 
     if (run_error.ok()) {
       run_error = muxer.write_trailer();

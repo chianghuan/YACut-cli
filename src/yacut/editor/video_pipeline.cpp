@@ -276,11 +276,12 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
 
 core::Status VideoPipeline::attach_preview_sink(core::IFramePresenter& presenter,
                                                 bool direct_gpu_passthrough) {
+  // 先保活旧适配器，待 rebuild_sink() 销毁引用它的旧 sink_ 后再释放。
+  std::unique_ptr<core::IFramePresenter> old_adapter = std::move(presenter_adapter_);
   if (!direct_gpu_passthrough && renderer_.color_convert_renderer() != nullptr) {
     presenter_adapter_ = std::make_unique<ReadbackPresenterAdapter>(renderer_, presenter);
     preview_presenter_ = presenter_adapter_.get();
   } else {
-    presenter_adapter_.reset();
     preview_presenter_ = &presenter;
   }
   export_committer_ = nullptr;
@@ -291,8 +292,8 @@ core::Status VideoPipeline::attach_preview_sink(core::IFramePresenter& presenter
 core::Status VideoPipeline::attach_export_sink(
     core::IFrameCommitter& committer,
     core::ExportSink::TransparentFrameFactory transparent_frame) {
+  std::unique_ptr<core::IFramePresenter> old_adapter = std::move(presenter_adapter_);
   preview_presenter_ = nullptr;
-  presenter_adapter_.reset();
   export_committer_ = &committer;
   rebuild_sink(std::move(transparent_frame));
   return {};

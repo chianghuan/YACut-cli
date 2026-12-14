@@ -334,6 +334,7 @@ core::Task<void> run_prewarm_loop(std::shared_ptr<PlayerSession> session, InFlig
         next->ctx, next->playhead, next->direction, next->keyframe_scrub_mode,
         next->include_now_clips, next->speed));
   }
+  session.reset();
   guard.release();
   co_return;
 }

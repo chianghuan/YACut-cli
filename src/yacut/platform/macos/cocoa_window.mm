@@ -968,25 +968,44 @@ DesktopWindow::DesktopWindow(DesktopWindowConfig config)
     : impl_(std::make_shared<DesktopWindowImpl>(std::move(config))) {}
 
 DesktopWindow::~DesktopWindow() {
-  @autoreleasepool {
-    close();
-    if ([NSThread isMainThread]) {
+  if (!impl_) {
+    return;
+  }
+  {
+    // 析构时立刻清空宿主回调并标记关闭，防止主队列异步清理前触发悬垂回调。
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->open = false;
+    impl_->close_requested = true;
+    impl_->on_key = {};
+    impl_->overlay = {};
+    impl_->progress_provider = {};
+    impl_->on_scrub = {};
+  }
+
+  auto teardown_on_main_thread = [](const std::shared_ptr<DesktopWindowImpl>& impl) {
+    @autoreleasepool {
+      impl->close_window_main_thread();
       NSWindow* window_to_close = nil;
       NSTimer* timer_to_stop = nil;
       CGColorSpaceRef cs = nullptr;
       CGImageRef img = nullptr;
       {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        timer_to_stop = impl_->overlay_timer;
-        impl_->overlay_timer = nil;
-        window_to_close = impl_->window;
-        impl_->window = nil;
-        impl_->view = nil;
-        impl_->window_delegate = nil;
-        img = impl_->cached_image;
-        impl_->cached_image = nullptr;
-        cs = impl_->color_space;
-        impl_->color_space = nullptr;
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        timer_to_stop = impl->overlay_timer;
+        impl->overlay_timer = nil;
+        window_to_close = impl->window;
+        impl->window = nil;
+        impl->view = nil;
+        impl->overlay_view = nil;
+        impl->metal_layer = nil;
+        impl->metal_present_pso = nil;
+        impl->metal_present_sampler = nil;
+        impl->metal_active = false;
+        impl->window_delegate = nil;
+        img = impl->cached_image;
+        impl->cached_image = nullptr;
+        cs = impl->color_space;
+        impl->color_space = nullptr;
       }
       if (timer_to_stop != nil) {
         [timer_to_stop invalidate];
@@ -1001,27 +1020,22 @@ DesktopWindow::~DesktopWindow() {
       if (cs != nullptr) {
         CGColorSpaceRelease(cs);
       }
-      if ([NSApp delegate] == impl_->app_delegate) {
+      if ([NSApp delegate] == impl->app_delegate) {
         [NSApp setDelegate:nil];
       }
-      impl_->app_delegate = nil;
-    } else {
-      CGColorSpaceRef cs = nullptr;
-      CGImageRef img = nullptr;
-      {
-        std::lock_guard<std::mutex> lock(impl_->mutex);
-        img = impl_->cached_image;
-        impl_->cached_image = nullptr;
-        cs = impl_->color_space;
-        impl_->color_space = nullptr;
-      }
-      if (img != nullptr) {
-        CGImageRelease(img);
-      }
-      if (cs != nullptr) {
-        CGColorSpaceRelease(cs);
-      }
+      impl->app_delegate = nil;
     }
+  };
+
+  if ([NSThread isMainThread]) {
+    teardown_on_main_thread(impl_);
+  } else {
+    // 非主线程析构必须强捕获 shared_ptr<DesktopWindowImpl> 投递至主队列，
+    // 确保停定时器、关窗、清 delegate 及 AppKit 对象释放全部在主线程完成。
+    std::shared_ptr<DesktopWindowImpl> owned = std::move(impl_);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      teardown_on_main_thread(owned);
+    });
   }
 }
 

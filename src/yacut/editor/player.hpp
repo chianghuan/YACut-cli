@@ -8,7 +8,9 @@
 // 草稿加载 / 更新、图装配、播放器生命周期全部由 YACutEditor 负责；本类只
 // 暴露播控命令与只读快照，宿主经 `editor.player()` 取用。
 // 播控方法同步返回：内部把命令交给驱动线程执行并等待结果。
-// 调用约定：不得从呈现回调或控制执行器内调用，否则会等待自己。
+// 线程契约（Thread-Compatible / 外部串行同步）：YACutEditor / YACutPlayer 不支持多线程并发访问，
+// 但允许经外部同步屏障或互斥锁在不同线程间串行调用或移交所有权；
+// 不得从呈现回调、ProgressCallback 或控制执行器内反调，否则可能自等待或与外部锁形成 ABBA 死锁。
 
 #include <chrono>
 #include <functional>
@@ -99,7 +101,7 @@ class YACutPlayer {
   // 注册或清除进度回调（在内部锁外去重触发，播到片尾自然结束保证发出 progress == 1.0）。
   void set_progress_callback(ProgressCallback callback);
 
-  // 最近一次发布的状态快照（播放头/速率/代次/状态），跨线程只读（非激活态返回冻结快照，永不悬空）。
+  // 最近一次发布的状态快照（播放头/速率/代次/状态）；由宿主线程读取（非激活态返回冻结快照，永不悬空）。
   core::TransportSnapshot snapshot() const;
   bool loop_enabled() const noexcept;
   std::chrono::nanoseconds duration() const noexcept;

@@ -31,6 +31,7 @@
 | `ISSUE-21` | 🟡 P1 | `editor` / `platform` / `hal` | 编辑器统一离屏 GPU 渲染所有权、`retarget` 热复用与末端 `readback`（从 `ISSUE-18` 拆分） | ✅ 已解决 |
 | `ISSUE-22` | 🟡 P1 | `editor/exporter` / `platform` | `YACutExporter` 通过 `BackendRegistry` 接入 `IVideoEncoder`（硬编优先、软编兜底；从 `ISSUE-18` 拆分） | 待讨论 |
 | `ISSUE-23` | 🟢 P2 | `apps/yacut-cli` | 新增面向 AI Agent 的 `yacut-cli` 命令行可执行目标与结构化 JSON 协议（从 `ISSUE-20` 拆分） | ⏸️ 挂起 |
+| `ISSUE-24` | 🟡 P1 | `editor` / `platform` / `pipeline` / `core` | 裸指针/裸引用与异步生命周期审计清单（`YACutPlayer::impl_` 竞态、`run_prewarm_loop`、`Exporter` 栈对象、`Win32/Cocoa` 跨线程析构、GPU 池/设备析构顺序、`PacketPrefetcher` 等，详见 [lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)） | 待讨论 |
 
 > **近期已解决项（存档备查）**：
 > - ✅ 音视频管线统一为 `VideoPipeline`（`RenderPlan + FrameGraphExecutor + ClipSessionManager + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink`）与 `AudioPipeline`（`AudioTrackDecoder + AudioMixer + RealtimeAudioSink / OfflineAudioSink`），全部经 `core::run_on` 治理，执行状态统一为 `ExecStatus` / `ExecError`，封装器为 `ffmpeg::Muxer`。
@@ -329,3 +330,14 @@
   - `README.md` 定位本项目为「面向 AI Agent 的音视频剪辑工具 + CLI」，但当前 `apps/` 下仅有开发用桌面预览程序，尚无面向无头自动化调用的 `yacut-cli` 可执行目标。
 - **方案讨论**：_待讨论（需定义首批子命令：`probe` / `validate` / `export` / `grab` / `extract`、结构化 JSON 输出格式、进度事件流与退出码规范）_
 - **决议与状态**：`⏸️ 挂起`
+
+---
+
+### `ISSUE-24`（🟡 P1）：裸指针 / 裸引用与异步生命周期专项加固
+
+- **详细审计文档**：[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)（含全部代码行号、`shared_ptr` 适用性评估与四大架构禁区）
+- **核心摘要**：
+  - **第一批（高危确定性竞态/UAF）**：`YACutPlayer::impl_` 无锁读写（改 `shared_ptr<Impl>`）、`run_prewarm_loop` 漏在 `guard.release()` 前 `session.reset()`、`YACutExporter::run_export()` 栈对象早于 `detach_sink()` 析构（改 RAII guard）、`Win32Window` 跨线程 `DestroyWindow()` UAF 与非原子 `vulkan_attached`、`CocoaWindow` 非主线程析构 `weak_ptr` 失效。
+  - **第二批（GPU / Pipeline 生命周期加固）**：`PacketPrefetcher` 裸 `source*`（改 `shared_ptr/weak_ptr`，执行器严禁）、`VulkanGpuContext`/`MetalGpuContext` `~Impl()` 先停 `gpu_pool`、`VulkanTextureStorage` 拆纯 `VkDeviceHolder`、`Metal` completion handler 计数排空、`run_on`/`PreviewSink`/`ClipDecoder`/`VideoToolbox` 边界收紧。
+  - **第三批（按需随用随改）**：`CoroutineFramePool` 启用前补齐 `PoolState` 保活、`Metrics`/`AssetOpener`/`AudioTrackDecoder::sources_`/`SequenceSpec` 跨生命周期快照化。
+- **决议与状态**：`待讨论`

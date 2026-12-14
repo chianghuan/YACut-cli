@@ -207,6 +207,8 @@ class YACutGrabber::Impl {
     }
   };
 
+  ~Impl() { static_cast<void>(deactivate()); }
+
   bool active() const noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     return active_;
