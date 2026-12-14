@@ -9,7 +9,7 @@
 
 namespace yacut::core {
 
-// 一个 VideoToken 对应时间线上某一时刻的最多一帧输出（纯值类型，零堆分配）。
+// 一个 VideoToken 对应时间线上某一时刻的最多一帧输出（纯值类型，不持有堆资源）。
 struct VideoToken {
   TokenContext context;
   std::chrono::nanoseconds timeline_ts{0};

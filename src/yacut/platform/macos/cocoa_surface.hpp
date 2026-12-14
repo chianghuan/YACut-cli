@@ -25,6 +25,7 @@ struct DesktopSurfaceConfig {
   std::uint32_t height = 360;
   std::string title;
   bool prefer_metal = true;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
 };
 
 class DesktopVideoSurface final : public hal::VideoSurface {
@@ -62,6 +63,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   DesktopPresenter presenter_;
   apple::MetalRenderer metal_renderer_;
   common::DesktopCpuRenderer cpu_renderer_;
+  core::FillMode fill_mode_ = core::FillMode::aspect_fit;
   bool use_metal_ = false;
   std::vector<std::uint8_t> scaled_;
   core::PresentRect last_rect_;

@@ -229,7 +229,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
 
   {
     std::unique_lock<std::mutex> lock(impl_->mutex);
-    // 若后台 mf-prewarm 线程正在打开同一个 clip_id，等待其完成即可直接命中复用，避免重复开文件与探测。
+    // 若后台预热 Strand 正在打开同一个 clip_id，等待其完成即可直接命中复用，避免重复开文件与探测。
     impl_->open_cv.wait(lock, [this, clip_id]() {
       return impl_->opening_clips.find(clip_id) == impl_->opening_clips.end();
     });

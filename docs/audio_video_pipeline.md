@@ -66,7 +66,7 @@ struct TokenContext {
 
 ### 3.2 视频契约
 
-`VideoToken`（[video_token.hpp](../src/yacut/core/runtime/video_token.hpp)）是零堆分配的纯值类型，表达一个帧时刻，包含 `TokenContext`、`timeline_ts`、`scrub`、`keyframe_only` 以及播放态迟到早停判断 `expired_for_playback()`。`VideoResult`（[video_result.hpp](../src/yacut/core/runtime/video_result.hpp)）只携带视频所需的 `ExecStatus`、`FrameRef` 与 `ExecError`。
+`VideoToken`（[video_token.hpp](../src/yacut/core/runtime/video_token.hpp)）是纯值类型（不持有堆资源），表达一个帧时刻，包含 `TokenContext`、`timeline_ts`、`scrub`、`keyframe_only` 以及播放态迟到早停判断 `expired_for_playback()`。`VideoResult`（[video_result.hpp](../src/yacut/core/runtime/video_result.hpp)）只携带视频所需的 `ExecStatus`、`FrameRef` 与 `ExecError`。
 
 视频由空槽背压驱动（`TokenAdmission` + `TokenPump`），经 `RenderPlan + FrameGraphExecutor + RenderGraphEvaluator` 求值后：预览消费端在 `PreviewSink` 按 `TokenId` 保序并由 `TimerExecutor` 对齐主时钟节律上屏；离线导出在 `ExportSink` 按序提交给 `YACutExporter` 的编码/封装器。
 
@@ -147,7 +147,7 @@ AudioTrackDecoder(独占音频 Reader + SoftAudioDecoder + SampleConverter, run_
 
 - **视频侧**：`VideoPipeline` 经 `ClipSessionManager` 按 `ClipId` 懒激活、预热与复用专属视频 `MediaStreamReader`（`subscribed_kinds = video`，容器层对音频流置 `AVDISCARD_ALL`）+ `ClipDemuxer` + `ClipDecoder`；
 - **音频侧**：`AudioPipeline` 的每条 `AudioTrackDecoder` 持有专属音频 `MediaStreamReader`（`subscribed_kinds = audio`，容器层对视频流置 `AVDISCARD_ALL`），且支持同轨多素材自动切源，对纯视频无音轨素材合法输出等长静音；
-- **线程池物理隔离**：`EditorRuntime` 为音频单独分配 `audio_pool`（`"mf-audio"`），与重算力视频软解/倒放/色转物理隔离，避免音频预渲染被视频饿死；
+- **线程池物理隔离**：`EditorRuntime` 为音频单独分配 `audio_pool`（`"yacut-audio"`），与重算力视频软解/倒放/色转物理隔离，避免音频预渲染被视频饿死；
 - **预取双重校验**：`PacketPrefetcher` 在入口和完成时均校验 `stopped / aborted / seeking / generation / epoch`，彻底避免旧事务污染缓存或析构后访问 `source`。
 
 ## 6. Epoch 协调、全链路打断与安全生命周期
@@ -180,7 +180,7 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 ## 8. 伴随音频、变速、静音与分段倒放
 
 - **视频轨默认伴随音频**：草稿中的视频轨只要 `volume > 0`（未静音），会自动作为音频源参与 `AudioPipeline`，天然跟随视频片段的 `speed` 与 `reversed`；独立音频轨与视频伴随音频共享 `AudioMixer` 混音，支持 `volume`、`fade_in`、`fade_out`。
-- **工作采样率**：音频引擎默认统一重采样到 `48000 Hz, 2ch`（通过 `AudioPipelineConfig::output_format` 可配置；素材本身同格式时走零重采样快路径）。
+- **工作采样率**：音频引擎默认统一重采样到 `48000 Hz, 2ch`（通过 `AudioPipelineConfig::output_format` 可配置；素材本身同格式时跳过重采样）。
 - **静音保时钟**：`set_mute(true)` 不断开音频设备，由 `AudioMixer` 输出等长全 `0.0f` 静音块，声卡晶振继续驱动 `AudioMediaClock`，取消静音时音画零跳变。
 - **有界滑窗倒放（Chunked Reverse Window）**：音频倒放采用 **2 秒正向解码滑窗**（`kReverseWindowDuration = 2s`，48kHz stereo float32 约 768 KB，恒定内存 `< 2 MB`）+ **100ms AAC MDCT 预热**（`kDecoderPrerollMargin = 100ms`），支持任意时长素材流畅倒放且消除切窗/seek 爆音，不再依赖停播期全量预解大缓存。
 - **变速现状**：当前变速采用线性插值重采样（变速会变调），WSOLA 等变速不变调（`TimeStretch`）作为后续增强项记录在 [known_issues.md](known_issues.md) `ISSUE-10`。

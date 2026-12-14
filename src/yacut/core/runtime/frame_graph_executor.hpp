@@ -9,9 +9,9 @@
 // 1. O(1) 帧内共享缓存（std::vector<NodeEvalSlot>，下标即 NodeId）：
 //    - 支持任意多 Outlet（NodeOutputs::ports[port]）；
 //    - 1-to-N 扇出并发拉取同一 NodeId 时，首达者执行一次算子，其余等待者挂起在同槽位，
-//      完成后零拷贝共享同一份 FrameRef（引用计数 +1），严格杜绝重算；
+//      完成后以引用计数共享同一份 FrameRef（不复制像素），避免重算；
 // 2. 跨执行器调度：每个节点通过 IRenderNodeEvaluator::executor_for(node) 声明归属执行器
-//    （如 ClipDecodeOp 跑在对应 ClipSession 专属 decode strand，GPU 算子跑在 mf-vk-gpu）；
+//    （如 ClipDecodeOp 跑在对应 ClipSession 专属 decode strand，GPU 算子跑在 yacut-vk-gpu）；
 // 3. 零泄漏：整帧结束退出 execute_render_plan() 后，帧内缓存整体析构，所有中间纹理
 //    FrameRef 自动归零回 FrameBufferPool。
 
@@ -81,7 +81,7 @@ class IRenderNodeEvaluator {
   virtual ~IRenderNodeEvaluator() = default;
 
   // 返回该节点应在哪个执行器上执行（如 ClipDecodeOp 返回该 ClipSession 的 decode strand，
-  // GPU 算子返回 mf-vk-gpu）。
+  // GPU 算子返回 yacut-vk-gpu）。
   virtual Executor& executor_for(const RenderNode& node) noexcept = 0;
 
   // 执行单个节点算子（调用前已切到 executor_for(node)，且 inputs 已与 node.inputs 一一对齐）。

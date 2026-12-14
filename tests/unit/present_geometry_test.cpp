@@ -3,9 +3,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/present_geometry.hpp"
+#include "yacut/platform/common/present_blit.hpp"
 #include "support/test_framework.hpp"
 
 namespace {
@@ -86,4 +88,60 @@ TEST(PresentGeometry, StretchMapsFullCanvasToFullTarget) {
   EXPECT_EQ(mapping.dst.y, std::uint32_t{0});
   EXPECT_EQ(mapping.dst.width, std::uint32_t{800});
   EXPECT_EQ(mapping.dst.height, std::uint32_t{800});
+}
+
+TEST(PresentGeometry, BlitPresentBgraSupportsPassthroughLetterboxAspectFillAndRgbaSwap) {
+  using yacut::core::FillMode;
+  using yacut::core::PresentMapping;
+  using yacut::core::compute_present_mapping;
+  using yacut::platform::common::blit_present_bgra;
+
+  // 4x2 源图：左半红（BGRA: 0,0,255,255），右半蓝（BGRA: 255,0,0,255）
+  std::vector<std::uint8_t> src(4U * 2U * 4U, 0);
+  for (std::uint32_t y = 0; y < 2; ++y) {
+    for (std::uint32_t x = 0; x < 4; ++x) {
+      const std::size_t off = (static_cast<std::size_t>(y) * 4U + x) * 4U;
+      if (x < 2) {
+        src[off + 0] = 0;
+        src[off + 1] = 0;
+        src[off + 2] = 255;
+        src[off + 3] = 255;
+      } else {
+        src[off + 0] = 255;
+        src[off + 1] = 0;
+        src[off + 2] = 0;
+        src[off + 3] = 255;
+      }
+    }
+  }
+
+  std::vector<std::uint8_t> out;
+  // 1) 1:1 BGRA 满视口直通应返回 false（零拷贝）。
+  const PresentMapping m_pass = compute_present_mapping(4, 2, 4, 2, FillMode::aspect_fit);
+  EXPECT_FALSE(blit_present_bgra(src.data(), 4, 2, false, 4, 2, m_pass, out));
+
+  // 2) RGBA 交换 R/B 通道应触发写入，把 BGRA 红(0,0,255) 转为蓝(255,0,0)。
+  EXPECT_TRUE(blit_present_bgra(src.data(), 4, 2, true, 4, 2, m_pass, out));
+  ASSERT_EQ(out.size(), std::size_t{4U * 2U * 4U});
+  EXPECT_EQ(out[0], std::uint8_t{255});
+  EXPECT_EQ(out[2], std::uint8_t{0});
+
+  // 3) aspect_fit：4x2 放入 4x4，上下应有不透明黑边（0,0,0,255），中间两行保留红/蓝。
+  const PresentMapping m_fit = compute_present_mapping(4, 2, 4, 4, FillMode::aspect_fit);
+  EXPECT_TRUE(blit_present_bgra(src.data(), 4, 2, false, 4, 4, m_fit, out));
+  ASSERT_EQ(out.size(), std::size_t{4U * 4U * 4U});
+  EXPECT_EQ(out[0], std::uint8_t{0});
+  EXPECT_EQ(out[2], std::uint8_t{0});
+  EXPECT_EQ(out[3], std::uint8_t{255});
+  const std::size_t mid_left = (static_cast<std::size_t>(m_fit.dst.y) * 4U + 0U) * 4U;
+  const std::size_t mid_right = (static_cast<std::size_t>(m_fit.dst.y) * 4U + 3U) * 4U;
+  EXPECT_EQ(out[mid_left + 2], std::uint8_t{255});
+  EXPECT_EQ(out[mid_right + 0], std::uint8_t{255});
+
+  // 4) aspect_fill：4x2 铺满 2x2，居中裁切源 x=[1,3)，左列取 x=1（红），右列取 x=2（蓝）。
+  const PresentMapping m_fill = compute_present_mapping(4, 2, 2, 2, FillMode::aspect_fill);
+  EXPECT_TRUE(blit_present_bgra(src.data(), 4, 2, false, 2, 2, m_fill, out));
+  ASSERT_EQ(out.size(), std::size_t{2U * 2U * 4U});
+  EXPECT_EQ(out[0 + 2], std::uint8_t{255});  // (0,0) 红
+  EXPECT_EQ(out[4 + 0], std::uint8_t{255});  // (1,0) 蓝
 }

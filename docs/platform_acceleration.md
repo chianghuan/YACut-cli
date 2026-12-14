@@ -1,6 +1,6 @@
 # YACut 跨平台架构与硬件加速规划（GPU / 音频 DSP）
 
-> **状态**：设计讨论沉淀稿（SDD 规划）
+> **状态**：设计规划（部分已落地）。Windows / macOS 桌面后端与 Metal / Vulkan 基础渲染已落地；Linux / iOS / Android / OHOS 为预留目录，`yacut-cli` 目标尚未提供。
 > **关联模块**：`yacut::hal`、`yacut::core`、`yacut::pipeline`、`yacut::editor`、`yacut::platform`
 
 ---
@@ -11,14 +11,14 @@
 
 目标覆盖 **6 个平台**：
 
-| 平台 | 定位 | 目录 | 无头剪辑 / 导出 / CLI | 硬件编解码（规划/已实现） | 图片编解码 | 音频播放输出 | GPU / 上屏（规划） |
+| 平台 | 定位 | 目录 | 无头导出 / CLI 状态 | 硬件编解码（现状/规划） | 图片编解码 | 音频播放输出 | GPU / 上屏（现状） |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Windows** | 桌面预览、CLI、离线渲染 | `platform/windows/` | 已可用 | MediaFoundation / NVDEC-NVENC | WIC（已实现）+ FFmpeg | WASAPI（已实现） | Vulkan / D3D11-12 + Win32 |
-| **macOS** | 桌面预览、CLI、离线渲染 | `platform/apple/` + `platform/macos/` | 已可用 | VideoToolbox（硬解已实现） | ImageIO（已实现）+ FFmpeg | CoreAudio（已实现） | Metal + AppKit |
-| **iOS** | 移动端嵌入式引擎 | `platform/apple/` + `platform/ios/` | 支持嵌入 | VideoToolbox（复用 `apple/`） | ImageIO（复用 `apple/`） | AudioUnit / CoreAudio | Metal + CAMetalLayer |
-| **Android** | 移动端嵌入式引擎 | `platform/android/` | 支持嵌入 | MediaCodec | AImageDecoder + FFmpeg | AAudio | Vulkan / GLES3 + ANativeWindow |
-| **Linux** | **AI Agent CLI / 云端批量渲染一等公民** | `platform/linux/` | **核心层原生可编可跑** | VA-API / NVDEC-NVENC（可选） | FFmpeg | PipeWire / ALSA（桌面可选） | Vulkan / 无头 EGL + CPU 兜底 |
-| **鸿蒙（OHOS / HarmonyOS NEXT）** | 移动端嵌入式引擎 | `platform/ohos/` | 接入 OHOS NDK + FFmpeg 即支持 | AVCodec Kit（`OH_VideoDecoder` / `OH_VideoEncoder`） | Image Kit + FFmpeg | OHAudio（`OH_AudioStreamBuilder`） | Vulkan / GLES3 + XComponent（`OHNativeWindow`） |
+| **Windows** | 桌面预览、离线导出（CLI 规划） | `platform/windows/` | C++ API 可用；CLI 未提供 | 软解/软编可用；MediaFoundation / NVDEC-NVENC 规划 | WIC（已实现）+ FFmpeg | WASAPI（已实现） | Vulkan（已实现）/ D3D11-12（规划）+ Win32 |
+| **macOS** | 桌面预览、离线导出（CLI 规划） | `platform/apple/` + `platform/macos/` | C++ API 可用；CLI 未提供 | VideoToolbox 硬解（已实现）；硬编规划 | ImageIO（已实现）+ FFmpeg | CoreAudio（已实现） | Metal（已实现）+ AppKit |
+| **iOS** | 移动端嵌入式引擎（预留） | `platform/apple/` + `platform/ios/` | 预留 | VideoToolbox（复用 `apple/`，待接入） | ImageIO（复用 `apple/`） | AudioUnit / CoreAudio（规划） | Metal + CAMetalLayer（规划） |
+| **Android** | 移动端嵌入式引擎（预留） | `platform/android/` | 预留 | MediaCodec（规划） | AImageDecoder + FFmpeg（规划） | AAudio（规划） | Vulkan / GLES3 + ANativeWindow（规划） |
+| **Linux** | 无头 CLI / 云端批量渲染（预留） | `platform/linux/` | 核心层可编译；CLI 未提供 | VA-API / NVDEC-NVENC（规划） | FFmpeg | PipeWire / ALSA（规划） | Vulkan / 无头 EGL + CPU 兜底（规划） |
+| **鸿蒙（OHOS / HarmonyOS NEXT）** | 移动端嵌入式引擎（预留） | `platform/ohos/` | 预留 | AVCodec Kit（规划） | Image Kit + FFmpeg（规划） | OHAudio（规划） | Vulkan / GLES3 + XComponent（规划） |
 
 > **说明**：`core/CMakeLists.txt` 中 `UNIX` 分支已提供 POSIX 原子写（`atomic_file_posix.cpp`）与 `prctl(PR_SET_NAME)` 线程命名（`thread_name_linux.cpp`），天然兼容 Linux 与鸿蒙（musl libc + Linux 内核）。
 
@@ -28,7 +28,7 @@
 
 当前视频 CPU 兜底链路的主要热点集中在 **逐像素色彩转换（YUV→BGRA）** 与 **`DesktopCpuRenderer`（逐像素几何缩放 + 多轨 Alpha 混合）**。
 
-### 2.1 Phase 1 管线形态（先不引入零拷贝与 HDR）
+### 2.1 Phase 1 管线形态（先不引入外部纹理直接导入与 HDR）
 
 进入 GPU 阶段后，**不再在 CPU 上做 YUV→RGBA 转换后再上传**，而是把解码产物直接按紧凑平面上传 GPU，在 Shader 内合并完成色彩转换与合成：
 
@@ -38,13 +38,13 @@ flowchart LR
     I["ImageLoadOp\n(BGRA8 静态图)"] --> U2["上传 RGBA8 纹理"]
     U --> C["CompositorOp / GPU Effect Pass\n变换 + Alpha 混合\n(+ 未来 LUT / 滤镜 / 转场)"]
     U2 --> C
-    C --> P["PreviewSink：直接呈现 Swapchain\n(零回读)"]
+    C --> P["PreviewSink：直接呈现 Swapchain\n(避免 CPU 回读)"]
     C --> E["ExportSink：GPU RGBA->NV12 Pass\n回读 1.5 B/px 送编码器"]
 ```
 
 这一形态的直接收益：
 1. **上传带宽降低 62.5%**：上传 `YUV420P`（3 张 `R8`）或 `NV12`（`R8` + `RG8`）仅 `1.5 B/px`，远低于 `RGBA8` 的 `4 B/px`。
-2. **消除 CPU 色彩转换热点**：BT.709 / BT.601 矩阵与 Limited/Full Range 展开直接在 Fragment / Compute Shader 中与采样合并完成，耗时近似归零。
+2. **降低 CPU 色彩转换开销**：BT.709 / BT.601 矩阵与 Limited/Full Range 展开直接在 Fragment / Compute Shader 中与采样合并完成，CPU 侧色转耗时显著降低。
 3. **导出回读同样降 62.5%**：离线导出在 GPU 端完成 `RGBA → NV12` 转换后再回读给软/硬编码器，大幅降低 PCIe / 内存带宽压力。
 4. **无 GPU 优雅降级**：保留 `platform/common/cpu_renderer` 与 CPU SIMD 色彩/几何内核作为兜底，无 GPU 的 Linux 容器或 CI 环境自动走 CPU 链路，无需上层切换业务代码。
 
@@ -52,18 +52,18 @@ flowchart LR
 
 | 备选路线 | 6 平台覆盖方式 | 优势 | 权衡与代价 |
 | --- | --- | --- | --- |
-| **方案 A：极简 NLE 专用 RHI（Metal + Vulkan，可选 GLES3 兜底）** | **Metal** 覆盖 macOS / iOS；**Vulkan** 覆盖 Windows / Linux / Android / 鸿蒙（OHOS 原生支持 Vulkan 1.1+ 与 GLES3） | NLE 渲染以 2D 纹理、离屏 FBO 与全屏/Compute Pass 为主，无需 3D PBR 场景图；单后端仅约 1500–2500 行；**包体极小、无头 Linux CLI 友好，且未来对接各平台零拷贝（`CVMetalTextureCache` / `AHardwareBuffer` / `OH_NativeBuffer` / D3D-Vulkan）控制力最强** | 需维护 2 套图形后端，Shader 经 `shaderc` / `SPIRV-Cross` 在构建期生成 SPIR-V 与 MSL |
+| **方案 A：极简 NLE 专用 RHI（Metal + Vulkan，可选 GLES3 兜底）** | **Metal** 覆盖 macOS / iOS；**Vulkan** 覆盖 Windows / Linux / Android / 鸿蒙（OHOS 原生支持 Vulkan 1.1+ 与 GLES3） | NLE 渲染以 2D 纹理、离屏 FBO 与全屏/Compute Pass 为主，无需 3D PBR 场景图；单后端仅约 1500–2500 行；**包体极小、无头 Linux CLI 友好，且未来对接各平台外部纹理导入（`CVMetalTextureCache` / `AHardwareBuffer` / `OH_NativeBuffer` / D3D-Vulkan）控制力最强** | 需维护 2 套图形后端，Shader 经 `shaderc` / `SPIRV-Cross` 在构建期生成 SPIR-V 与 MSL |
 | **方案 B：Google Dawn（WebGPU）** | D3D12（Win）+ Metal（Apple）+ Vulkan（Linux / Android / 鸿蒙） | 统一 WGSL Shader、现代显式 API、原生无头离屏渲染极佳、无 3D 引擎包袱 | 第三方体量与编译链较重；鸿蒙 NDK 交叉编译与私有外部纹理导入（如 `OH_NativeBuffer`）适配成本较高 |
 | **方案 C：Google Filament（整套或仅用 `backend` 驱动层）** | Metal + Vulkan + OpenGL / GLES | 现成的跨平台驱动抽象与材质编译工具链（`matc`）；若未来做重度 3D 相机/粒子/3D 文字可直接复用 | 整套偏向 3D PBR 引擎，包体与构建复杂度较高；仅抽取内部 `backend` 存在版本升级耦合 |
 
 **选型倾向**：
-- 若核心定位聚焦 **2D/2.5D 专业 NLE（色转、多轨合成、LUT、转场、滤镜、字幕、关键帧 + Agent CLI 轻量分发 + 全平台零拷贝）**，推荐 **方案 A（极简 Metal + Vulkan RHI）**。
+- 若核心定位聚焦 **2D/2.5D 专业 NLE（色转、多轨合成、LUT、转场、滤镜、字幕、关键帧 + Agent CLI 轻量分发 + 各平台外部纹理导入）**，推荐 **方案 A（极简 Metal + Vulkan RHI）**。
 - 若明确规划引入 **完整 3D 渲染管线（3D 贴纸、光照、粒子、3D 相机运镜）**，则优先评估 **方案 C（Filament）**。
 
 ### 2.3 执行器与线程亲和性
 
 `hal/renderer.hpp` 中的 `IGpuContext::executor()` 已预留渲染执行器亲和契约。落地 GPU 时：
-- 在 `EditorRuntime` 中引入固定单 OS 线程的 **`DedicatedThreadExecutor`（`gpu_executor`）**，替代当前跑在通用线程池上的 `SerialExecutor render{pool}`；
+- 使用固定单 OS 线程的专用提交执行器（当前以 1 线程 `ThreadPoolExecutor` + `SerialExecutor` 实现，源码中不存在独立的 `DedicatedThreadExecutor` 类型），替代当前跑在通用线程池上的 `SerialExecutor render{pool}`；
 - **硬性收益**：
   - OpenGL / GLES 上下文严格绑定固定 OS 线程，绝不发生上下文线程漂移；
   - Metal / Vulkan 在单一专用线程录制与提交命令队列，消除多线程竞争，确保帧序号与 `completion_fence`（D14）生命周期严格确定；
@@ -71,8 +71,8 @@ flowchart LR
 
 ### 2.4 分阶段演进路径
 
-- **Phase 1（优先）**：落地 `DedicatedThreadExecutor` + GPU Texture 上传（YUV `R8`/`RG8`）+ GPU 色转/多轨合成 + 导出端 GPU `RGBA→NV12` 回读（先在桌面端跑通并对比 CPU 性能）。
-- **Phase 2（零拷贝互操作）**：启用 `hal/renderer.hpp` 中已定义的 `IGpuContext::import_texture(ExternalTexture)`，按平台逐个打通 `CVPixelBuffer`（Apple）、`AHardwareBuffer`（Android）、`OH_NativeBuffer`（鸿蒙）、D3D11/Vulkan 外部内存（Windows/Linux）。
+- **Phase 1（桌面端已部分落地）**：专用单线程 GPU 提交执行器 + GPU Texture 上传（YUV `R8`/`RG8`）+ GPU 色转/多轨合成已在 Metal / Vulkan 落地；导出端 GPU `RGBA→NV12` 回读与横向性能对比仍待补齐。
+- **Phase 2（外部纹理互操作，规划）**：启用 `hal/renderer.hpp` 中已定义的 `IGpuContext::import_texture(ExternalTexture)`，按平台逐个接入 `CVPixelBuffer`（Apple）、`AHardwareBuffer`（Android）、`OH_NativeBuffer`（鸿蒙）、D3D11/Vulkan 外部内存（Windows/Linux）。
 - **Phase 3（渲染效果与 HDR）**：在统一 GPU Pass 架构上扩展 3D LUT、转场、模糊/滤镜、字幕合成以及 10bit / PQ / HLG HDR 工作空间（`rgba16f` / `rgb10a2`）。
 
 ---

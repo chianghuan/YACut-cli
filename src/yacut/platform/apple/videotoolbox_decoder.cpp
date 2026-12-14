@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/platform/apple/cv_pixel_buffer_box.hpp"
 
@@ -420,12 +420,12 @@ class VideoToolboxVideoDecoder::Impl {
     return {};
   }
 
-  core::Expected<hal::DecodedFrame> retrieve(const core::VideoToken& token) {
+  core::Task<core::Expected<hal::DecodedFrame>> retrieve(core::VideoToken token) {
     if (!configured_) {
-      return core::ErrorCode::not_ready;
+      co_return core::ErrorCode::not_ready;
     }
     if (token.cancelled()) {
-      return core::ErrorCode::cancelled;
+      co_return core::ErrorCode::cancelled;
     }
 
     // 流尾排空：通知 VideoToolbox 吐出所有延迟帧并等待异步回调全部收束。
@@ -437,43 +437,49 @@ class VideoToolboxVideoDecoder::Impl {
       eos_drained_ = true;
     }
 
-    std::unique_lock<std::mutex> lock(mutex_);
     const std::size_t threshold = eos_drained_ ? 0 : reorder_depth_;
 
     for (;;) {
-      if (token.cancelled()) {
-        return core::ErrorCode::cancelled;
-      }
-      if (async_error_ != noErr) {
-        return core::ErrorCode::decode_failed;
-      }
-
-      const std::size_t total_buffered = ready_frames_.size() + in_flight_pts_.size();
-      if (!ready_frames_.empty()) {
-        const std::int64_t lowest_ready = ready_frames_.begin()->first;
-        const bool no_earlier_in_flight =
-            in_flight_pts_.empty() || lowest_ready <= *in_flight_pts_.begin();
-        if (no_earlier_in_flight && (eos_drained_ || total_buffered > threshold)) {
-          auto node = ready_frames_.begin();
-          hal::DecodedFrame decoded = std::move(node->second);
-          ready_frames_.erase(node);
-          latency_.store(decoded.decode_latency.count(), std::memory_order_relaxed);
-          return decoded;
+      std::shared_ptr<core::CallbackAwaiter> waiter;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (token.cancelled()) {
+          co_return core::ErrorCode::cancelled;
         }
+        if (async_error_ != noErr) {
+          co_return core::ErrorCode::decode_failed;
+        }
+
+        const std::size_t total_buffered = ready_frames_.size() + in_flight_pts_.size();
+        if (!ready_frames_.empty()) {
+          const std::int64_t lowest_ready = ready_frames_.begin()->first;
+          const bool no_earlier_in_flight =
+              in_flight_pts_.empty() || lowest_ready <= *in_flight_pts_.begin();
+          if (no_earlier_in_flight && (eos_drained_ || total_buffered > threshold)) {
+            auto node = ready_frames_.begin();
+            hal::DecodedFrame decoded = std::move(node->second);
+            ready_frames_.erase(node);
+            latency_.store(decoded.decode_latency.count(), std::memory_order_relaxed);
+            co_return decoded;
+          }
+        }
+
+        if (eos_drained_) {
+          co_return core::ErrorCode::container_eof;
+        }
+
+        // 尚未积累到超过 B 帧重排深度，且没有足够在途帧能产出结果：立即返回 not_ready，
+        // 让上层继续提交下一包，保持 Apple Media Engine 满流水线运转。
+        if (in_flight_pts_.empty() || total_buffered <= threshold) {
+          co_return core::ErrorCode::not_ready;
+        }
+
+        // 有在途帧正在硬件解码且完成后必然可出帧：挂起协程等待异步回调唤醒，不阻塞工作线程。
+        waiter = std::make_shared<core::CallbackAwaiter>();
+        waiter_ = waiter;
       }
 
-      if (eos_drained_) {
-        return core::ErrorCode::container_eof;
-      }
-
-      // 尚未积累到超过 B 帧重排深度，且没有足够在途帧能产出结果：立即返回 not_ready，
-      // 让上层继续提交下一包，保持 Apple Media Engine 满流水线运转。
-      if (in_flight_pts_.empty() || total_buffered <= threshold) {
-        return core::ErrorCode::not_ready;
-      }
-
-      // 有在途帧正在硬件解码且完成后必然可出帧：短暂等待回调唤醒（同时响应 cancel）。
-      cv_.wait_for(lock, std::chrono::milliseconds(5));
+      co_await *waiter;
     }
   }
 
@@ -481,10 +487,15 @@ class VideoToolboxVideoDecoder::Impl {
     if (!configured_) {
       return {};
     }
+    std::shared_ptr<core::CallbackAwaiter> pending_waiter;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       ++generation_;
       async_error_ = noErr;
+      pending_waiter = std::exchange(waiter_, nullptr);
+    }
+    if (pending_waiter != nullptr) {
+      pending_waiter->complete();
     }
     if (session_ != nullptr) {
       // 刷新硬件解码管线但保留 VTDecompressionSession 实例，避免每次 Seek/倒放切 GOP 重建开销。
@@ -496,6 +507,10 @@ class VideoToolboxVideoDecoder::Impl {
       ready_frames_.clear();
       in_flight_pts_.clear();
       async_error_ = noErr;
+      pending_waiter = std::exchange(waiter_, nullptr);
+    }
+    if (pending_waiter != nullptr) {
+      pending_waiter->complete();
     }
     eos_signaled_ = false;
     eos_drained_ = false;
@@ -526,29 +541,49 @@ class VideoToolboxVideoDecoder::Impl {
     self->handle_decoded_frame(*ctx, status, info_flags, image_buffer, presentation_time_stamp);
   }
 
+  void notify_waiter_outside_lock() noexcept {
+    std::shared_ptr<core::CallbackAwaiter> waiter;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      waiter = std::exchange(waiter_, nullptr);
+    }
+    if (waiter != nullptr) {
+      waiter->complete();
+    }
+  }
+
   void handle_decoded_frame(const FrameCallbackContext& ctx, OSStatus status,
                             VTDecodeInfoFlags info_flags, CVImageBufferRef image_buffer,
                             CMTime presentation_time_stamp) {
     const std::int64_t submitted_pts_ns = ctx.pts.count();
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (ctx.generation != generation_) {
-        // 已 flush/重置的旧代次回调：直接丢弃。
-        return;
-      }
-      if (auto it = in_flight_pts_.find(submitted_pts_ns); it != in_flight_pts_.end()) {
-        in_flight_pts_.erase(it);
-      }
-      if (status != noErr) {
-        log_osstatus("VTDecompressionOutputCallback", status);
-        if (async_error_ == noErr) {
-          async_error_ = status;
+      std::shared_ptr<core::CallbackAwaiter> early_waiter;
+      bool abort_early = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ctx.generation != generation_) {
+          // 已 flush/重置的旧代次回调：直接丢弃。
+          return;
         }
-        cv_.notify_all();
-        return;
+        if (auto it = in_flight_pts_.find(submitted_pts_ns); it != in_flight_pts_.end()) {
+          in_flight_pts_.erase(it);
+        }
+        if (status != noErr) {
+          log_osstatus("VTDecompressionOutputCallback", status);
+          if (async_error_ == noErr) {
+            async_error_ = status;
+          }
+          early_waiter = std::exchange(waiter_, nullptr);
+          abort_early = true;
+        } else if ((info_flags & kVTDecodeInfo_FrameDropped) != 0 || image_buffer == nullptr) {
+          early_waiter = std::exchange(waiter_, nullptr);
+          abort_early = true;
+        }
       }
-      if ((info_flags & kVTDecodeInfo_FrameDropped) != 0 || image_buffer == nullptr) {
-        cv_.notify_all();
+      if (abort_early) {
+        if (early_waiter != nullptr) {
+          early_waiter->complete();
+        }
         return;
       }
     }
@@ -557,7 +592,7 @@ class VideoToolboxVideoDecoder::Impl {
     const auto width = static_cast<std::uint32_t>(CVPixelBufferGetWidth(pixel_buffer));
     const auto height = static_cast<std::uint32_t>(CVPixelBufferGetHeight(pixel_buffer));
     if (width == 0 || height == 0) {
-      cv_.notify_all();
+      notify_waiter_outside_lock();
       return;
     }
 
@@ -591,11 +626,17 @@ class VideoToolboxVideoDecoder::Impl {
         handle = cv_pool_->acquire();
       }
       if (!handle.valid()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (ctx.generation == generation_ && async_error_ == noErr) {
-          async_error_ = kCVReturnAllocationFailed;
+        std::shared_ptr<core::CallbackAwaiter> err_waiter;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (ctx.generation == generation_ && async_error_ == noErr) {
+            async_error_ = kCVReturnAllocationFailed;
+          }
+          err_waiter = std::exchange(waiter_, nullptr);
         }
-        cv_.notify_all();
+        if (err_waiter != nullptr) {
+          err_waiter->complete();
+        }
         return;
       }
       auto* box = handle.as<CvPixelBufferBox>();
@@ -614,21 +655,33 @@ class VideoToolboxVideoDecoder::Impl {
         handle = pool_->acquire();
       }
       if (!handle.valid()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (ctx.generation == generation_ && async_error_ == noErr) {
-          async_error_ = kCVReturnAllocationFailed;
+        std::shared_ptr<core::CallbackAwaiter> err_waiter;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (ctx.generation == generation_ && async_error_ == noErr) {
+            async_error_ = kCVReturnAllocationFailed;
+          }
+          err_waiter = std::exchange(waiter_, nullptr);
         }
-        cv_.notify_all();
+        if (err_waiter != nullptr) {
+          err_waiter->complete();
+        }
         return;
       }
 
       if (!copy_cvpixelbuffer_nv12(pixel_buffer, width, height,
                                    static_cast<std::uint8_t*>(handle.data()))) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (ctx.generation == generation_ && async_error_ == noErr) {
-          async_error_ = kCVReturnError;
+        std::shared_ptr<core::CallbackAwaiter> err_waiter;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (ctx.generation == generation_ && async_error_ == noErr) {
+            async_error_ = kCVReturnError;
+          }
+          err_waiter = std::exchange(waiter_, nullptr);
         }
-        cv_.notify_all();
+        if (err_waiter != nullptr) {
+          err_waiter->complete();
+        }
         return;
       }
     }
@@ -666,14 +719,18 @@ class VideoToolboxVideoDecoder::Impl {
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - ctx.submitted_at);
 
+    std::shared_ptr<core::CallbackAwaiter> ready_waiter;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (ctx.generation != generation_) {
         return;
       }
       ready_frames_.emplace(pts_ns, std::move(decoded));
+      ready_waiter = std::exchange(waiter_, nullptr);
     }
-    cv_.notify_all();
+    if (ready_waiter != nullptr) {
+      ready_waiter->complete();
+    }
   }
 
   void update_reorder_depth(std::chrono::nanoseconds pts, std::chrono::nanoseconds dts) {
@@ -816,9 +873,14 @@ class VideoToolboxVideoDecoder::Impl {
   }
 
   void reset_session() noexcept {
+    std::shared_ptr<core::CallbackAwaiter> pending_waiter;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       ++generation_;
+      pending_waiter = std::exchange(waiter_, nullptr);
+    }
+    if (pending_waiter != nullptr) {
+      pending_waiter->complete();
     }
     if (session_ != nullptr) {
       VTDecompressionSessionInvalidate(session_);
@@ -881,7 +943,7 @@ class VideoToolboxVideoDecoder::Impl {
   std::deque<std::int64_t> recent_submitted_pts_;
 
   mutable std::mutex mutex_;
-  std::condition_variable cv_;
+  std::shared_ptr<core::CallbackAwaiter> waiter_;
   std::uint64_t generation_ = 0;
   OSStatus async_error_ = noErr;
   std::multiset<std::int64_t> in_flight_pts_;
@@ -915,7 +977,7 @@ core::Status VideoToolboxVideoDecoder::submit_packet(const hal::EncodedPacket& p
 
 core::Task<core::Expected<hal::DecodedFrame>> VideoToolboxVideoDecoder::retrieve(
     const core::VideoToken& token) {
-  co_return impl_->retrieve(token);
+  return impl_->retrieve(token);
 }
 
 core::Status VideoToolboxVideoDecoder::signal_end_of_stream() {

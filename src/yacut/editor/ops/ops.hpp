@@ -11,7 +11,9 @@
 // 不感知 RenderGraphEvaluator::Impl 的其它成员，因此新增 op 只需新增一个 .cpp。
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -97,6 +99,16 @@ class OpContext {
   // 解析 SourceId 对应的素材文件路径（未登记返回 std::nullopt）。
   std::optional<std::string> source_path(core::SourceId source_id);
 
+  // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
+  static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;
+  static constexpr std::size_t kDefaultImageCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
+  std::optional<core::FrameRef> find_cached_image(core::SourceId source_id);
+  void put_cached_image(core::SourceId source_id, core::FrameRef frame, std::size_t approx_bytes);
+  void clear_image_cache() noexcept;
+  void set_image_cache_budget(std::size_t max_entries, std::size_t max_bytes) noexcept;
+  std::size_t image_cache_size() const noexcept;
+  std::size_t image_cache_bytes() const noexcept;
+
   void shutdown() noexcept;
 
   EditorRuntime& runtime;
@@ -107,13 +119,22 @@ class OpContext {
   std::mutex sources_mutex;
   std::unordered_map<core::SourceId, SourceEntry> sources;
 
-  std::mutex image_cache_mutex;
-  std::unordered_map<core::SourceId, core::FrameRef> image_cache;
-
   // 预览接 GPU SwapChain 时为 true，离线导出/CPU 回读时为 false。
   bool prefer_gpu_native_output = false;
 
  private:
+  struct ImageCacheEntry {
+    core::SourceId source_id = 0;
+    core::FrameRef frame;
+    std::size_t approx_bytes = 0;
+  };
+
+  mutable std::mutex image_cache_mutex_;
+  std::list<ImageCacheEntry> image_cache_lru_;
+  std::unordered_map<core::SourceId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
+  std::size_t image_cache_bytes_ = 0;
+  std::size_t image_cache_max_entries_ = kDefaultImageCacheMaxEntries;
+  std::size_t image_cache_max_bytes_ = kDefaultImageCacheMaxBytes;
   std::mutex exec_mutex_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_io_execs_;

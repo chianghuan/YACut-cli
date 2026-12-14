@@ -628,7 +628,7 @@ class MediaStreamReader::Impl {
   // 素材时间轴零点在容器时间轴上的位置（ns）；对外包时间戳统一减去该值。
   std::chrono::nanoseconds origin_{0};
   core::KeyframeIndex video_keyframes_;
-  // 打断标志：由 SourceGate 在 barrier 定位前置位，可跨线程读写。
+  // 打断标志：由 EpochBarrier 在定位前置位，可跨线程读写。
   std::atomic<bool> abort_{false};
   std::atomic<bool> io_interrupted_{false};
 };

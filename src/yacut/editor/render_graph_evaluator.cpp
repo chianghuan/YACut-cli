@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -98,6 +99,9 @@ void RenderGraphEvaluator::set_prefer_gpu_native_output(bool prefer_native) noex
 core::Executor& RenderGraphEvaluator::executor_for(const core::RenderNode& node) noexcept {
   if (const auto* dec = std::get_if<core::ClipDecodeOp>(&node.op)) {
     return impl_->ctx.clip_decode_exec(dec->clip_id);
+  }
+  if (const auto* img = std::get_if<core::ImageLoadOp>(&node.op)) {
+    return impl_->ctx.clip_io_exec(img->clip_id);
   }
   return impl_->ctx.gpu_or_render_exec();
 }
@@ -442,8 +446,7 @@ void RenderGraphEvaluator::retain_matching_sessions(
 }
 
 void RenderGraphEvaluator::clear_image_cache() noexcept {
-  std::lock_guard<std::mutex> lock(impl_->ctx.image_cache_mutex);
-  impl_->ctx.image_cache.clear();
+  impl_->ctx.clear_image_cache();
 }
 
 void RenderGraphEvaluator::shutdown() noexcept { impl_->ctx.shutdown(); }

@@ -20,7 +20,7 @@ option(YACUT_BUILD_TESTS "构建单元测试" ON)
 option(YACUT_WARNINGS_AS_ERRORS "把编译警告视为错误" ON)
 option(YACUT_BUILD_DESKTOP_PREVIEW "构建桌面预览程序（仅开发用，支持 Windows / macOS）" OFF)
 
-if(YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS)
+if(APPLE)
   enable_language(OBJCXX)
 endif()
 

@@ -235,7 +235,7 @@ VulkanTextureStorage::~VulkanTextureStorage() {
 }
 
 VulkanGpuContext::Impl::Impl(VulkanContextOptions opts)
-    : gpu_pool(1, "mf-vk-gpu"), strand(gpu_pool) {
+    : gpu_pool(1, "yacut-vk-gpu"), strand(gpu_pool) {
   if (init_instance_and_device(opts)) {
     watcher_thread = std::thread([this] { watcher_loop(); });
   }
@@ -517,12 +517,13 @@ bool VulkanGpuContext::Impl::wait_timeline(std::uint64_t seq) noexcept {
   if (seq == 0 || timeline_sem == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
     return true;
   }
+  constexpr std::uint64_t kWaitCpuTimeoutNs = 2'000'000'000ULL;  // 2s 上限，防止驱动异常导致呈现/回读线程永久死锁
   VkSemaphoreWaitInfo info{};
   info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
   info.semaphoreCount = 1;
   info.pSemaphores = &timeline_sem;
   info.pValues = &seq;
-  return vkWaitSemaphores(device, &info, UINT64_MAX) == VK_SUCCESS;
+  return vkWaitSemaphores(device, &info, kWaitCpuTimeoutNs) == VK_SUCCESS;
 }
 
 std::uint32_t VulkanGpuContext::Impl::find_memory_type(

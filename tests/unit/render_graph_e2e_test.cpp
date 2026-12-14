@@ -11,6 +11,7 @@
 #include "yacut/core/runtime/frame_graph_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/ops/ops.hpp"
 #include "yacut/editor/render_graph_evaluator.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 #if defined(YACUT_HAS_VULKAN)
@@ -274,3 +275,165 @@ TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) 
   vk_renderer.reset_pools();
 }
 #endif
+
+TEST(RenderGraphE2E, ImageLoadOpDispatchesOffRenderExecutor) {
+  EditorRuntime runtime;
+  yacut::platform::common::DesktopCpuRenderer renderer;
+  RenderGraphEvaluator eval(runtime, renderer);
+
+  RenderNode img_a;
+  img_a.op = ImageLoadOp{7, 1, 101, 0};
+  RenderNode img_b;
+  img_b.op = ImageLoadOp{8, 1, 102, 0};
+  RenderNode comp;
+  comp.op = CompositorOp{};
+
+  Executor& exec_img_a = eval.executor_for(img_a);
+  Executor& exec_img_b = eval.executor_for(img_b);
+  Executor& exec_comp = eval.executor_for(comp);
+
+  EXPECT_TRUE(&exec_img_a != &exec_comp);
+  EXPECT_TRUE(&exec_img_b != &exec_comp);
+  EXPECT_TRUE(&exec_img_a != &exec_img_b);
+  eval.shutdown();
+}
+
+TEST(RenderGraphE2E, OpContextImageCacheEnforcesLruEntryAndByteBudgets) {
+  EditorRuntime runtime;
+  yacut::platform::common::DesktopCpuRenderer renderer;
+  yacut::editor::OpContext ctx(runtime, renderer, {});
+  ctx.set_image_cache_budget(/*max_entries=*/2, /*max_bytes=*/100);
+
+  FrameBufferPool pool(byte_buffer_traits(16), 4);
+  auto make_frame = [&pool]() { return FrameRef(pool.acquire()); };
+
+  ctx.put_cached_image(1, make_frame(), 40);
+  ctx.put_cached_image(2, make_frame(), 40);
+  EXPECT_EQ(ctx.image_cache_size(), std::size_t{2});
+  EXPECT_EQ(ctx.image_cache_bytes(), std::size_t{80});
+
+  // 访问 source 1 将其提升为最近使用；再插入 source 3 时应淘汰最久未用的 source 2。
+  ASSERT_TRUE(ctx.find_cached_image(1).has_value());
+  ctx.put_cached_image(3, make_frame(), 40);
+  EXPECT_EQ(ctx.image_cache_size(), std::size_t{2});
+  EXPECT_EQ(ctx.image_cache_bytes(), std::size_t{80});
+  EXPECT_TRUE(ctx.find_cached_image(1).has_value());
+  EXPECT_FALSE(ctx.find_cached_image(2).has_value());
+  EXPECT_TRUE(ctx.find_cached_image(3).has_value());
+
+  // 插入 80B 的 source 4 超过 100B 字节上限，应按 LRU 顺序淘汰旧条目直至满足预算。
+  ctx.put_cached_image(4, make_frame(), 80);
+  EXPECT_EQ(ctx.image_cache_size(), std::size_t{1});
+  EXPECT_EQ(ctx.image_cache_bytes(), std::size_t{80});
+  EXPECT_TRUE(ctx.find_cached_image(4).has_value());
+  EXPECT_FALSE(ctx.find_cached_image(1).has_value());
+  EXPECT_FALSE(ctx.find_cached_image(3).has_value());
+
+  ctx.clear_image_cache();
+  EXPECT_EQ(ctx.image_cache_size(), std::size_t{0});
+  EXPECT_EQ(ctx.image_cache_bytes(), std::size_t{0});
+}
+
+TEST(RenderGraphE2E, ColorNormalizeFallsBackToCpuOnGpuImportFailureAndRejectsNonCpuPayload) {
+  class FailingImportGpuContext final : public yacut::hal::IGpuContext {
+   public:
+    explicit FailingImportGpuContext(yacut::hal::IGpuContext& base) : base_(base) {}
+    SerialExecutor& executor() noexcept override { return base_.executor(); }
+    FrameBufferPool& texture_pool(const yacut::hal::TextureDescriptor& d) override {
+      return base_.texture_pool(d);
+    }
+    Expected<yacut::hal::ImportedTexture> import_texture(
+        const yacut::hal::ExternalTexture&) override {
+      return ErrorCode::render_failed;
+    }
+
+   private:
+    yacut::hal::IGpuContext& base_;
+  };
+
+  class StubColorConvert final : public yacut::hal::IColorConvertRenderer {
+   public:
+    bool supports_input(yacut::hal::PixelFormat fmt) const noexcept override {
+      return fmt == yacut::hal::PixelFormat::bgra8 || fmt == yacut::hal::PixelFormat::nv12;
+    }
+    Task<Expected<yacut::hal::RenderResult>> render(const yacut::hal::ColorConvertRequest&,
+                                                    const VideoToken&) override {
+      co_return ErrorCode::render_failed;
+    }
+  };
+
+  class FailingImportRenderer final : public yacut::hal::IRenderer {
+   public:
+    FailingImportRenderer() : ctx_(cpu_.context()) {}
+    yacut::hal::IGpuContext& context() noexcept override { return ctx_; }
+    yacut::hal::IColorConvertRenderer* color_convert_renderer() noexcept override { return &cc_; }
+    yacut::hal::ICompositorRenderer* compositor_renderer() noexcept override {
+      return cpu_.compositor_renderer();
+    }
+
+   private:
+    yacut::platform::common::DesktopCpuRenderer cpu_;
+    FailingImportGpuContext ctx_;
+    StubColorConvert cc_;
+  };
+
+  EditorRuntime runtime;
+  FailingImportRenderer failing_renderer;
+  yacut::editor::OpContext ctx(runtime, failing_renderer, {});
+
+  // 1) GPU 导入失败 + cpu_buffer 载荷：应优雅回退 CPU SIMD/拷贝路径并成功产出 BGRA8。
+  FrameBufferPool raw_pool(byte_buffer_traits(4U * 4U * 4U), 2);
+  BufferHandle raw_h = raw_pool.acquire();
+  ASSERT_TRUE(raw_h.valid());
+  auto* pixels = static_cast<std::uint8_t*>(raw_h.data());
+  for (std::size_t i = 0; i < 4U * 4U * 4U; ++i) {
+    pixels[i] = static_cast<std::uint8_t>(i);
+  }
+
+  BufferHandle pkt_h = ctx.packet_pool.acquire();
+  auto* pkt = pkt_h.as<yacut::editor::DynamicDecodedPacket>();
+  pkt->raw_frame = FrameRef(std::move(raw_h));
+  pkt->kind = yacut::hal::TextureKind::cpu_buffer;
+  pkt->layout = yacut::pipeline::PixelLayout::bgra8;
+  pkt->width = 4;
+  pkt->height = 4;
+  EvaluatedInput in_cpu;
+  in_cpu.status = ExecStatus::ok;
+  in_cpu.frame = FrameRef(std::move(pkt_h));
+
+  VideoToken tok;
+  ColorNormalizeOp norm_op{1, 10};
+  const NodeOutputs ok_out =
+      sync_wait(yacut::editor::eval_color_normalize(ctx, norm_op, {&in_cpu, 1}, tok));
+  EXPECT_EQ(ok_out.status, ExecStatus::ok);
+  ASSERT_FALSE(ok_out.ports.empty());
+  ASSERT_TRUE(ok_out.ports[0].valid());
+  const auto* out_tex = ok_out.ports[0].as<yacut::hal::GpuTexture>();
+  ASSERT_TRUE(out_tex != nullptr);
+  EXPECT_EQ(out_tex->kind, yacut::hal::TextureKind::cpu_buffer);
+  EXPECT_EQ(out_tex->width, std::uint32_t{4});
+  EXPECT_EQ(out_tex->height, std::uint32_t{4});
+
+  // 2) GPU 导入失败 + platform_buffer 句柄：禁止强转按字节读取，必须安全返回 failed。
+  BufferHandle plat_pkt_h = ctx.packet_pool.acquire();
+  auto* plat_pkt = plat_pkt_h.as<yacut::editor::DynamicDecodedPacket>();
+  plat_pkt->raw_frame = FrameRef(raw_pool.acquire());
+  plat_pkt->kind = yacut::hal::TextureKind::platform_buffer;
+  plat_pkt->layout = yacut::pipeline::PixelLayout::nv12;
+  plat_pkt->width = 4;
+  plat_pkt->height = 4;
+  EvaluatedInput in_plat;
+  in_plat.status = ExecStatus::ok;
+  in_plat.frame = FrameRef(std::move(plat_pkt_h));
+
+  const NodeOutputs fail_out_gpu =
+      sync_wait(yacut::editor::eval_color_normalize(ctx, norm_op, {&in_plat, 1}, tok));
+  EXPECT_EQ(fail_out_gpu.status, ExecStatus::failed);
+
+  // 3) 纯 CPU 渲染器收到 platform_buffer 句柄：同样显式校验并安全返回 failed。
+  yacut::platform::common::DesktopCpuRenderer pure_cpu;
+  yacut::editor::OpContext cpu_ctx(runtime, pure_cpu, {});
+  const NodeOutputs fail_out_cpu =
+      sync_wait(yacut::editor::eval_color_normalize(cpu_ctx, norm_op, {&in_plat, 1}, tok));
+  EXPECT_EQ(fail_out_cpu.status, ExecStatus::failed);
+}

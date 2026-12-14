@@ -28,6 +28,7 @@ struct DesktopSurfaceConfig {
   std::uint32_t height = 360;
   std::wstring title;
   bool prefer_vulkan = true;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
 };
 
 class DesktopVideoSurface final : public hal::VideoSurface {
@@ -71,6 +72,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   common::DesktopCpuRenderer cpu_renderer_;
   DesktopWindow window_;
   DesktopPresenter presenter_;
+  core::FillMode fill_mode_ = core::FillMode::aspect_fit;
   bool use_vulkan_ = false;
   std::vector<std::uint8_t> scaled_;
   core::PresentRect last_rect_;

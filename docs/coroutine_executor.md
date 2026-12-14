@@ -1067,7 +1067,7 @@ CoroutineFramePool pool;
 - `FramePoolScope` 绑定的是**当前线程的 thread_local 池**，影响的是该线程上发生的协程帧创建，不会随协程自动传播到其他执行器。
 - 应在 TokenPump 等外层同步发起作用域中，于创建任务前建立 scope；不要把它当作可能跨线程恢复的协程局部对象跨 `co_await` 使用。
 - 帧可以跨线程归还，但帧头记录来源池，因此 pool 必须比所有来源于它的存活帧活得更久。
-- “稳态零堆分配”以完成预热、帧大小落入支持范围且池中有可复用块为前提，不是每次分配都绝对不走堆。
+- “稳态复用”以完成预热、帧大小落入支持范围且池中有可复用块为前提，不保证每次分配都不走堆。
 - `heap_allocation_count()`、`pooled_allocation_count()`、`retained_block_count()` 和 `detail::live_coroutine_frames()` 主要用于测试与诊断。
 
 ## 11. 与 `run_on` / 管线组件的配合及示例

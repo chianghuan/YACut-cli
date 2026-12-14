@@ -100,6 +100,9 @@ std::optional<DesktopKey> translate_key_event(NSEvent* event) {
   if (ch == 's') {
     return [event isARepeat] ? std::nullopt : std::optional<DesktopKey>(DesktopKey::s);
   }
+  if (ch == 'e') {
+    return [event isARepeat] ? std::nullopt : std::optional<DesktopKey>(DesktopKey::e);
+  }
   if (ch == 'm') {
     return [event isARepeat] ? std::nullopt : std::optional<DesktopKey>(DesktopKey::m);
   }
@@ -1309,8 +1312,9 @@ DesktopPresenter::Snapshot DesktopPresenter::snapshot() const {
 
 core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
                                                   const void* mtl_command_queue,
-                                                  std::uint32_t rect_x, std::uint32_t rect_y,
-                                                  std::uint32_t rect_w, std::uint32_t rect_h) {
+                                                  core::FrameRef frame, std::uint32_t rect_x,
+                                                  std::uint32_t rect_y, std::uint32_t rect_w,
+                                                  std::uint32_t rect_h) {
   if (mtl_texture == nullptr || mtl_command_queue == nullptr || rect_w == 0 || rect_h == 0) {
     return core::ErrorCode::invalid_argument;
   }
@@ -1433,6 +1437,13 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
 
+    if (frame.valid()) {
+      auto held_frame = std::make_shared<core::FrameRef>(std::move(frame));
+      [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed_buffer) {
+        (void)completed_buffer;
+        (void)held_frame;
+      }];
+    }
     [cmd presentDrawable:drawable];
     [cmd commit];
     return {};

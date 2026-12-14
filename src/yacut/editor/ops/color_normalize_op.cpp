@@ -176,25 +176,32 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     ext.color = pkt->color;
     ext.owner = pkt->raw_frame;
     auto imported = ctx.renderer.context().import_texture(ext);
-    if (!imported) {
+    if (imported) {
+      hal::ColorConvertRequest req;
+      req.input = std::move(imported.value().frame);
+      req.output_width = out_w;
+      req.output_height = out_h;
+      req.output_format = hal::PixelFormat::bgra8;
+      req.output_color = kWorkingColor;
+      req.rotation_cw = pkt->rotation_cw;
+      req.flip_horizontal = pkt->flip_horizontal;
+      auto converted = co_await color_renderer->render(req, token);
+      if (!converted) {
+        co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+      }
+      co_return core::NodeOutputs::single(std::move(converted.value().frame));
+    }
+    // GPU 导入失败：仅当原始载荷为 CPU 缓冲时回退至下方 CPU 归一化路径。
+    if (pkt->kind != hal::TextureKind::cpu_buffer) {
       co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
     }
-    hal::ColorConvertRequest req;
-    req.input = std::move(imported.value().frame);
-    req.output_width = out_w;
-    req.output_height = out_h;
-    req.output_format = hal::PixelFormat::bgra8;
-    req.output_color = kWorkingColor;
-    req.rotation_cw = pkt->rotation_cw;
-    req.flip_horizontal = pkt->flip_horizontal;
-    auto converted = co_await color_renderer->render(req, token);
-    if (!converted) {
-      co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
-    }
-    co_return core::NodeOutputs::single(std::move(converted.value().frame));
   }
 
   // CPU SIMD / 标量归一化兜底（支持 YUV420P / NV12 / YUV422P / YUV444P / BGRA8 / RGBA8）。
+  // 显式校验 cpu_buffer，杜绝将平台句柄结构体指针误当像素字节流解引用。
+  if (pkt->kind != hal::TextureKind::cpu_buffer) {
+    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+  }
   core::BufferHandle dst_h = ctx.cpu_bgra_pool(pkt->width, pkt->height).acquire();
   if (!dst_h.valid()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);

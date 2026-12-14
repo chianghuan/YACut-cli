@@ -3,21 +3,121 @@
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 
+#include <atomic>
 #include <cstdlib>
+#include <memory>
+#include <mutex>
 #include <new>
+#include <utility>
 
 namespace yacut::core {
 
+namespace detail {
+
+// 池内槽位：一次真实创建对应一个槽位，复用时整体复用（含载荷）。
+// owner 仅在借出态（live）非空，归还至空闲链表前必须置空，杜绝 PoolState <-> BufferSlot 循环引用。
+struct BufferSlot {
+  std::shared_ptr<PoolState> owner;
+  std::atomic<std::uint32_t> refs{0};
+  void* payload = nullptr;
+  std::size_t payload_size = 0;
+  BufferSlot* next = nullptr;  // 空闲态时串入池的 free list
+};
+
+struct PoolState {
+  BufferTraits traits;
+  std::size_t max_retained = 0;
+
+  mutable std::mutex mutex;
+  BufferSlot* free_head = nullptr;  // 空闲槽位单链表
+  std::size_t retained = 0;
+  bool closed = false;
+
+  std::atomic<std::size_t> acquired{0};
+  std::atomic<std::size_t> fabricated{0};
+  std::atomic<std::size_t> recycled{0};
+  std::atomic<std::size_t> destroyed{0};
+  std::atomic<std::size_t> live{0};
+
+  PoolState(BufferTraits t, std::size_t max_ret) noexcept
+      : traits(std::move(t)), max_retained(max_ret) {}
+
+  ~PoolState() {
+    destroy_free_list(free_head);
+    free_head = nullptr;
+    retained = 0;
+  }
+
+  void destroy_slot(BufferSlot* slot) noexcept {
+    if (slot == nullptr) {
+      return;
+    }
+    if (slot->payload != nullptr && traits.destroy) {
+      traits.destroy(slot->payload);
+      slot->payload = nullptr;
+    }
+    delete slot;
+  }
+
+  void destroy_free_list(BufferSlot* head) noexcept {
+    while (head != nullptr) {
+      BufferSlot* next = head->next;
+      head->next = nullptr;
+      destroy_slot(head);
+      head = next;
+    }
+  }
+
+  void close() noexcept {
+    BufferSlot* to_destroy = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      closed = true;
+      to_destroy = std::exchange(free_head, nullptr);
+      retained = 0;
+    }
+    // 锁外销毁空闲槽位，避免 traits.destroy 触发嵌套回调死锁。
+    destroy_free_list(to_destroy);
+  }
+
+  // 引用归零后的唯一归还入口；可从任意线程调用。
+  void release(BufferSlot& slot) noexcept {
+    recycled.fetch_add(1, std::memory_order_relaxed);
+    live.fetch_sub(1, std::memory_order_relaxed);
+
+    // 归还前在锁外清理载荷持有的上游引用，防止空闲槽位滞留内存或反向钉住上游帧池。
+    if (slot.payload != nullptr && traits.reset) {
+      traits.reset(slot.payload);
+    }
+
+    bool retained_in_pool = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!closed && retained < max_retained) {
+        slot.next = free_head;
+        free_head = &slot;
+        ++retained;
+        retained_in_pool = true;
+      }
+    }
+
+    if (!retained_in_pool) {
+      // 超出保留上限或所属池已析构：真实销毁载荷与槽位，内存峰值有界且无泄漏。
+      destroyed.fetch_add(1, std::memory_order_relaxed);
+      destroy_slot(&slot);
+    }
+  }
+};
+
+}  // namespace detail
+
 namespace {
 
-void* allocate_uninitialized(std::size_t bytes) {
+void* allocate_bytes_nothrow(std::size_t bytes) noexcept {
   if (bytes == 0) {
     bytes = 1;
   }
-  if (void* memory = std::malloc(bytes)) {
-    return memory;
-  }
-  throw std::bad_alloc();
+  return std::malloc(bytes);
 }
 
 }  // namespace
@@ -25,8 +125,8 @@ void* allocate_uninitialized(std::size_t bytes) {
 BufferTraits byte_buffer_traits(std::size_t bytes) {
   BufferTraits traits;
   traits.payload_size = bytes;
-  traits.create = [bytes] { return allocate_uninitialized(bytes); };
-  traits.destroy = [](void* memory) { std::free(memory); };
+  traits.create = [bytes]() noexcept { return allocate_bytes_nothrow(bytes); };
+  traits.destroy = [](void* memory) noexcept { std::free(memory); };
   return traits;
 }
 
@@ -74,7 +174,7 @@ void* BufferHandle::data() const noexcept {
 }
 
 std::size_t BufferHandle::size() const noexcept {
-  return slot_ != nullptr && slot_->owner != nullptr ? slot_->owner->traits_.payload_size : 0;
+  return slot_ != nullptr ? slot_->payload_size : 0;
 }
 
 void BufferHandle::reset() noexcept {
@@ -87,119 +187,104 @@ void BufferHandle::release_current() noexcept {
     return;
   }
   // acq_rel：释放侧保证先前的载荷写入对下一个复用者可见。
-  if (slot->refs.fetch_sub(1, std::memory_order_acq_rel) == 1 && slot->owner != nullptr) {
-    slot->owner->release(*slot);
+  if (slot->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    // 先把 owner 转移至栈局部变量，确保 release 及 delete slot 期间 PoolState 存活，
+    // 且归还到 free_head 的空闲槽位不再持有 shared_ptr，杜绝循环引用。
+    std::shared_ptr<detail::PoolState> owner = std::move(slot->owner);
+    if (owner != nullptr) {
+      owner->release(*slot);
+    } else {
+      delete slot;
+    }
   }
 }
 
 FrameBufferPool::FrameBufferPool(BufferTraits traits, std::size_t max_retained)
-    : traits_(std::move(traits)), max_retained_(max_retained) {}
+    : state_(std::make_shared<detail::PoolState>(std::move(traits), max_retained)) {}
 
 FrameBufferPool::~FrameBufferPool() {
-  // 池析构时必须已无在外引用；销毁全部空闲槽位与其载荷。
-  detail::BufferSlot* slot = free_head_;
-  while (slot != nullptr) {
-    detail::BufferSlot* next = slot->next;
-    if (slot->payload != nullptr && traits_.destroy) {
-      traits_.destroy(slot->payload);
-    }
-    std::free(slot);
-    slot = next;
+  if (state_ != nullptr) {
+    state_->close();
   }
-  free_head_ = nullptr;
 }
 
 BufferHandle FrameBufferPool::acquire() {
-  acquired_.fetch_add(1, std::memory_order_relaxed);
+  if (state_ == nullptr) {
+    return BufferHandle();
+  }
+  state_->acquired.fetch_add(1, std::memory_order_relaxed);
 
   detail::BufferSlot* slot = nullptr;
   {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (free_head_ != nullptr) {
-      slot = free_head_;
-      free_head_ = slot->next;
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (state_->closed) {
+      return BufferHandle();
+    }
+    if (state_->free_head != nullptr) {
+      slot = state_->free_head;
+      state_->free_head = slot->next;
       slot->next = nullptr;
-      --retained_;
+      --state_->retained;
     }
   }
 
   if (slot != nullptr) {
     // 命中池：零堆分配。释放侧 fetch_sub==1 已保证此槽位无其他引用（refs==0），
     // 由句柄构造抬回 1。锁序保证载荷写入对复用者可见。
-    live_.fetch_add(1, std::memory_order_relaxed);
+    slot->owner = state_;
+    state_->live.fetch_add(1, std::memory_order_relaxed);
     return BufferHandle(slot);
   }
 
-  // 未命中：真实创建载荷与槽位（慢路径）。
-  void* payload = traits_.create ? traits_.create() : nullptr;
+  // 未命中：真实创建载荷与槽位（慢路径），失败按契约返回无效句柄而非抛 std::bad_alloc。
+  void* payload = state_->traits.create ? state_->traits.create() : nullptr;
   if (payload == nullptr) {
-    return BufferHandle();  // 创建失败：返回无效句柄，不分配槽位
+    return BufferHandle();
   }
 
-  auto* slot_memory = static_cast<detail::BufferSlot*>(allocate_uninitialized(sizeof(detail::BufferSlot)));
-  slot = new (slot_memory) detail::BufferSlot{};
-  slot->owner = this;
-  slot->payload = payload;
-
-  fabricated_.fetch_add(1, std::memory_order_relaxed);
-  live_.fetch_add(1, std::memory_order_relaxed);
-  return BufferHandle(slot);
-}
-
-void FrameBufferPool::release(detail::BufferSlot& slot) noexcept {
-  recycled_.fetch_add(1, std::memory_order_relaxed);
-  live_.fetch_sub(1, std::memory_order_relaxed);
-
-  // 归还前在锁外清理载荷持有的上游引用，防止空闲槽位滞留内存或反向钉住上游帧池。
-  if (slot.payload != nullptr && traits_.reset) {
-    traits_.reset(slot.payload);
-  }
-
-  bool retained = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (retained_ < max_retained_) {
-      slot.next = free_head_;
-      free_head_ = &slot;
-      ++retained_;
-      retained = true;
+  auto* new_slot = new (std::nothrow) detail::BufferSlot{};
+  if (new_slot == nullptr) {
+    if (state_->traits.destroy) {
+      state_->traits.destroy(payload);
     }
+    return BufferHandle();
   }
 
-  if (!retained) {
-    // 超出保留上限：真实销毁载荷与槽位，内存峰值有界。
-    destroyed_.fetch_add(1, std::memory_order_relaxed);
-    if (slot.payload != nullptr && traits_.destroy) {
-      traits_.destroy(slot.payload);
-      slot.payload = nullptr;
-    }
-    std::free(&slot);
-  }
+  new_slot->owner = state_;
+  new_slot->payload = payload;
+  new_slot->payload_size = state_->traits.payload_size;
+
+  state_->fabricated.fetch_add(1, std::memory_order_relaxed);
+  state_->live.fetch_add(1, std::memory_order_relaxed);
+  return BufferHandle(new_slot);
 }
 
 std::size_t FrameBufferPool::retained_count() const noexcept {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return retained_;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->retained;
 }
 
 std::size_t FrameBufferPool::live_count() const noexcept {
-  return live_.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->live.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t FrameBufferPool::acquired_count() const noexcept {
-  return acquired_.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->acquired.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t FrameBufferPool::fabricated_count() const noexcept {
-  return fabricated_.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->fabricated.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t FrameBufferPool::recycled_count() const noexcept {
-  return recycled_.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->recycled.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t FrameBufferPool::destroyed_count() const noexcept {
-  return destroyed_.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->destroyed.load(std::memory_order_relaxed) : 0;
 }
 
 }  // namespace yacut::core

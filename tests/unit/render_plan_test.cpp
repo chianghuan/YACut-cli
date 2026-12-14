@@ -350,3 +350,105 @@ TEST(FrameGraphExecutor, DeduplicatesConcurrentFanoutAndRoutesMultiOutletPorts) 
     EXPECT_EQ(evaluator.count(n.id), 1);
   }
 }
+
+TEST(RenderPlan, CachedBuilderUpdatesClipAndAdjustmentEffectLocalTs) {
+  Timeline tl;
+  Clip v1 = make_clip(1, 1, 100, 0, 6000, 0);
+  v1.source_in = ms(1000);
+  v1.source_out = ms(6000);
+  v1.speed = 2.0;  // 有效时长 2500ms：timeline 500ms -> local 2000ms；timeline 1500ms -> local 4000ms
+  Clip adj = make_clip(2, 2, 200, 0, 2500, 1);
+  ASSERT_TRUE(tl.add_clip(v1).ok());
+  ASSERT_TRUE(tl.add_clip(adj).ok());
+
+  SequenceSpec spec;
+  spec.timeline = &tl;
+  spec.version = 1;
+  spec.clip_effects[1] = {ClipEffectSpec{"blur", 11, 1, 0.8}};
+  TrackModifierSpec adj_mod;
+  adj_mod.is_adjustment_layer = true;
+  adj_mod.adjustment_effects = {ClipEffectSpec{"lut", 22, 1, 1.0}};
+  spec.track_modifiers[2] = adj_mod;
+
+  CachedRenderPlanBuilder builder;
+  const RenderPlan p1 = builder.build(spec, ms(500));
+  const RenderPlan p2 = builder.build(spec, ms(1500));
+  ASSERT_TRUE(validate_render_plan(p1));
+  ASSERT_TRUE(validate_render_plan(p2));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+
+  auto find_fx_ts = [](const RenderPlan& plan, std::uint64_t instance_id) -> std::optional<Timestamp> {
+    for (const RenderNode& node : plan.nodes) {
+      if (const auto* fx = std::get_if<EffectOp>(&node.op)) {
+        if (fx->instance_id == instance_id) {
+          return fx->local_ts;
+        }
+      }
+    }
+    return std::nullopt;
+  };
+
+  ASSERT_TRUE(find_fx_ts(p1, 11).has_value());
+  ASSERT_TRUE(find_fx_ts(p1, 22).has_value());
+  ASSERT_TRUE(find_fx_ts(p2, 11).has_value());
+  ASSERT_TRUE(find_fx_ts(p2, 22).has_value());
+  EXPECT_EQ(find_fx_ts(p1, 11)->count(), ms(2000).count());
+  EXPECT_EQ(find_fx_ts(p1, 22)->count(), ms(500).count());
+  EXPECT_EQ(find_fx_ts(p2, 11)->count(), ms(4000).count());
+  EXPECT_EQ(find_fx_ts(p2, 22)->count(), ms(1500).count());
+}
+
+TEST(RenderPlan, CachedBuilderRespectsTransitionExtraClipIntervalAndCanvasChange) {
+  Timeline tl;
+  ASSERT_TRUE(tl.add_clip(make_clip(1, 1, 100, 0, 3000, 0)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(2, 1, 101, 1000, 3000, 0)).ok());
+
+  SequenceSpec spec;
+  spec.timeline = &tl;
+  spec.canvas_width = 1280;
+  spec.canvas_height = 720;
+  spec.version = 1;
+  TrackModifierSpec mod;
+  mod.transition_mode = "luma_wipe";
+  mod.transition_extra_clips = {make_clip(99, 1, 900, 1500, 1000, 0)};
+  spec.track_modifiers[1] = mod;
+
+  CachedRenderPlanBuilder builder;
+  // 1200ms 在 extra_clip 起点 1500ms 之前：valid_end 必须在 1500ms 截断，不能跨越到 3000ms。
+  const RenderPlan p_before = builder.build(spec, ms(1200));
+  ASSERT_TRUE(validate_render_plan(p_before));
+  EXPECT_EQ(p_before.valid_start.count(), ms(1000).count());
+  EXPECT_EQ(p_before.valid_end.count(), ms(1500).count());
+
+  // 1600ms 进入 extra_clip 区间：缓存必须 miss，valid 区间精确收束在 [1500, 2500)。
+  const RenderPlan p_in1 = builder.build(spec, ms(1600));
+  ASSERT_TRUE(validate_render_plan(p_in1));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{2});
+  EXPECT_EQ(p_in1.valid_start.count(), ms(1500).count());
+  EXPECT_EQ(p_in1.valid_end.count(), ms(2500).count());
+
+  // 2000ms 同区间命中缓存，且 extra_clip 的 source_ts 同步推进到 500ms。
+  const RenderPlan p_in2 = builder.build(spec, ms(2000));
+  ASSERT_TRUE(validate_render_plan(p_in2));
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+  std::optional<Timestamp> matte_ts;
+  for (const RenderNode& node : p_in2.nodes) {
+    if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op); dec != nullptr && dec->clip_id == 99) {
+      matte_ts = dec->source_ts;
+    }
+  }
+  ASSERT_TRUE(matte_ts.has_value());
+  EXPECT_EQ(matte_ts->count(), ms(500).count());
+
+  // 同区间同 version 仅修改画布尺寸：必须缓存 miss 并产出新尺寸。
+  spec.canvas_width = 1920;
+  spec.canvas_height = 1080;
+  const RenderPlan p_resized = builder.build(spec, ms(2100));
+  ASSERT_TRUE(validate_render_plan(p_resized));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{3});
+  const auto* comp = std::get_if<CompositorOp>(&p_resized.nodes[p_resized.root].op);
+  ASSERT_TRUE(comp != nullptr);
+  EXPECT_EQ(comp->canvas_width, std::uint32_t{1920});
+  EXPECT_EQ(comp->canvas_height, std::uint32_t{1080});
+}

@@ -1,6 +1,6 @@
 # YACut 导出链路与形态切换设计
 
-> **状态**：设计草案（SDD 规格对齐稿，待实现）
+> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 提供）。本文保留设计背景与接口约定；GPU 硬件编码、断点续导等仍为规划，具体接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp) 与 [editor.hpp](../src/yacut/editor/editor.hpp) 为准。
 > **关联模块**：`yacut::editor`、`yacut::pipeline`、`yacut::core`、`yacut::hal`、`yacut::ffmpeg`
 
 ## 1. 设计目标与场景约束
@@ -8,7 +8,7 @@
 导出链路需要在一套统一抽象下同时覆盖三类宿主形态：
 
 1. **移动端（iOS / Android，资源受限）**：硬件编解码会话数量与内存预算严格受限，编辑预览与导出互斥存在；要求从预览切入导出、以及导出完成/取消切回预览时**复用已热的容器读取器与硬件解码会话**，避免跨进程销毁再重建硬解带来的数百毫秒卡顿与瞬时会话超限。
-2. **桌面端（Windows / macOS，编辑与后台导出并行）**：支持在保持当前预览播放与继续编辑的同时，在后台独立执行导出任务，两者零状态共享、零游标争抢。
+2. **桌面端（Windows / macOS，编辑与后台导出并行）**：支持在保持当前预览播放与继续编辑的同时，在后台独立执行导出任务，两者状态隔离、互不争抢游标。
 3. **无界面 CLI / AI Agent（Headless）**：无需创建窗口、`VideoSurface` 或音频输出设备，加载草稿后直接进入导出形态并输出目标容器文件。
 
 ---
@@ -80,7 +80,7 @@ stateDiagram-v2
 
 1. **所有权严格独立于 `Preview` 与 `Export` 形态**：
    - 将现有代码中放在 `YACutPlayer` 内部的图组合（原 [player_graph.hpp](../src/yacut/editor/player_graph.hpp) 中的 `VideoPipeline` + `AudioPipeline` + `EpochBarrier`）连同特效/合成渲染组件一起**直接上移归 `YACutEditor` 持有**（不引入任何新的中间层概念），**绝不附着在 `VideoSurface`、`YACutPlayer` 或 `YACutExporter` 上**；
-   - `Preview`（`VideoSurface`）和 `Export`（`IVideoEncoder` / Readback）都只是该组件输出帧 `FrameRef(GpuTexture)` 的**下游消费者**：预览拿到纹理后送入窗口 `SwapChain` 上屏，导出拿到同一张纹理后零拷贝送入平台硬编（如 `CVPixelBuffer` / `Surface`）或经 GPU Shader `RGB→YUV` / Readback 送入软编。
+   - `Preview`（`VideoSurface`）和 `Export`（`IVideoEncoder` / Readback）都只是该组件输出帧 `FrameRef(GpuTexture)` 的**下游消费者**：预览拿到纹理后送入窗口 `SwapChain` 上屏；导出拿到同一张纹理后经 GPU Shader `RGB→YUV` / Readback 送入编码器。当前导出后端为软件编码，平台硬编直通仍为规划。
 2. **`retarget` 时 100% 常驻保留，FBO 尺寸固定锚定草稿 `canvas`**：
    - `Editor` 内部渲染与特效管线**始终以草稿 `canvas` 分辨率为唯一工作尺寸**，`Preview ↔ Export` 切换时，GPU Context、专属渲染线程、输出 FBO 缓冲池、已加载的 LUT/贴纸/人脸模型与 Shader 管线**全部原位保留，连 FBO 尺寸都无需重配**；
    - 配合 `EpochBarrier` 的 `epoch++`，仅重置与时间连续性相关的轻量时序状态（如粒子计时器、人脸跟踪平滑滤波历史帧），保证导出从起点确定性渲染。
@@ -195,7 +195,7 @@ flowchart LR
 预览与导出在末端都会遇到“目标尺寸（预览窗口视口 / 导出目标宽高）与草稿 `canvas` 宽高比不一致”的问题。采用 **“`Editor` 内部恒定以草稿 `canvas` 为准，末端（预览 `VideoSurface` 与导出编码前 `Resample`）共用统一的 `FillMode` 几何策略（默认 `FillMode::aspect_fit`）”**：
 
 1. **与 `Preview` 架构 100% 对称并复用同一套几何与重采样设施**：
-   - 现有 [present_geometry.hpp](../src/yacut/editor/present_geometry.hpp) 已为各平台 `VideoSurface` 提供 `fit_into` 计算（即硬编码的 `aspect_fit`）；
+   - 现有 [present_geometry.hpp](../src/yacut/core/present_geometry.hpp) 已为各平台 `VideoSurface` 提供 `fit_into` 计算（即硬编码的 `aspect_fit`）；
    - 将其扩展为预览与导出共享的 **`FillMode`（`aspect_fit` 默认、`aspect_fill`、`stretch`）+ 源/目标双矩形映射 `PresentMapping{src_rect, dst_rect}`**：
      - `aspect_fit`（默认）：`src_rect` 取完整 `canvas`，`dst_rect` 为目标内居中内接等比矩形，未覆盖区填黑边，不丢画面、不变形；
      - `aspect_fill`：`src_rect` 取 `canvas` 居中裁切等比子矩形，`dst_rect` 铺满整个目标区域，无黑边、不变形；
@@ -394,7 +394,7 @@ struct ExportContainerOptions {
   // MP4 / MOV 写完后将 moov 索引前置（+faststart），支持 Web 与社媒边下边播。
   bool fast_start = true;
   // 可选容器元数据（如 title / comment / creation_time）。
-  std::map<std::string, std::string> metadata;
+  std::vector<std::pair<std::string, std::string>> metadata;
 };
 
 struct ExportConfig {
@@ -479,6 +479,7 @@ enum class EditorTarget : std::uint8_t {
   none = 0,
   player,
   exporter,
+  grabber,
 };
 
 // 预览目标配置：与 ExportVideoOptions 对称持有预览帧率与视口填充模式。
@@ -510,6 +511,8 @@ class YACutEditor {
                               std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                               PlayerConfig config = {});
   core::Status attach_exporter(ExportConfig config);
+  // 抽帧 / 截图目标（详见 editor.hpp / grabber.hpp）。
+  core::Status attach_grabber(GrabberConfig config = {});
 
   // 卸下当前输出目标（Player 解绑外部 Surface/Audio；Exporter 立即释放 Encoder/Muxer），
   // 但保留底层已热的 Reader / Decoder / Effect 图供后续快速切换。
@@ -528,12 +531,15 @@ class YACutEditor {
   core::Status retarget_to_player(std::shared_ptr<VideoSurface> surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                                   PlayerConfig config = {});
+  core::Status retarget_to_grabber(GrabberConfig config = {});
 
   // 终身稳定门面（与 Editor 同寿，跨 retarget 引用永不悬空；非激活态操作返回 ErrorCode::not_ready）。
   YACutPlayer& player() noexcept;
   const YACutPlayer& player() const noexcept;
   YACutExporter& exporter() noexcept;
   const YACutExporter& exporter() const noexcept;
+  YACutGrabber& grabber() noexcept;
+  const YACutGrabber& grabber() const noexcept;
 };
 ```
 
@@ -550,7 +556,7 @@ class YACutEditor {
 2. **Step 2 — 既有双图上移至 `YACutEditor` 与特效/渲染组件所有权解耦**
    - 不引入新抽象层：将现有的双图组合（原 [player_graph.hpp](../src/yacut/editor/player_graph.hpp) 中的 `VideoPipeline` + `AudioPipeline` + `EpochBarrier`）从 `YACutPlayer` 内部上移归 `YACutEditor` 直接持有；
    - 解除 `VideoSurface::renderer()` 的所有权倒挂：将渲染器（当前支持 CPU / Vulkan / Metal，未来对接 GPU `EffectEngine`）一并归 `YACutEditor` 常驻持有，并将渲染算子绑定到渲染组件的专属 `IGpuContext::executor()`；
-   - 支持在不销毁 `ClipSessionManager / RenderGraphEvaluator`（且保持 `canvas` FBO 尺寸不变）的前提下热切换 `VideoPipeline` / `AudioPipeline` 的末端 Sink，保持现有预览与播控单测 100% 零回归。
+   - 支持在不销毁 `ClipSessionManager / RenderGraphEvaluator`（且保持 `canvas` FBO 尺寸不变）的前提下热切换 `VideoPipeline` / `AudioPipeline` 的末端 Sink，保持现有预览与播控单测通过。
 3. **Step 3 — `YACutExporter` 离线驱动、编码前重采样、音视频交错与原子落盘**
    - 串接 `TokenPump(export_output)` + `ExportSink`（窗口保序 + CFR 黑帧补齐）+ 编码前 `Resample (canvas → 目标导出分辨率) + ToYuv` + `IVideoEncoder` + `AudioPipeline(offline)` + `ffmpeg::AudioEncoder` + `ffmpeg::Muxer`；
    - 实现音视频窗口协同步进、`start / cancel / wait / snapshot`、同目录 `.part` 临时文件写入、`write_trailer + close` 后原子重命名替换，以及取消/失败时的临时文件清理；

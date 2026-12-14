@@ -1310,7 +1310,7 @@ TEST(EditorPlayer, AutoPrewarmsOnActivateAndSupportsExplicitPrepare) {
   // 未激活播放器时 prepare() 返回 not_ready。
   EXPECT_EQ(editor.player().prepare().error(), ErrorCode::not_ready);
 
-  // attach_surface() 激活播放器后自动向后台 mf-prewarm 线程投递非阻塞首拍预热（不阻塞主线程）。
+  // attach_surface() 激活播放器后自动向后台预热 Strand 投递非阻塞首拍预热（不阻塞主线程）。
   FakeSurface surface;
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   YACutPlayer& player = editor.player();

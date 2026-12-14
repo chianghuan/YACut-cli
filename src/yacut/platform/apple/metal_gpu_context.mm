@@ -180,7 +180,7 @@ struct MetalGpuContext::Impl {
     std::unique_ptr<core::FrameBufferPool> pool;
   };
 
-  Impl() : gpu_pool(1, "mf-metal-gpu"), strand(gpu_pool) {
+  Impl() : gpu_pool(1, "yacut-metal-gpu"), strand(gpu_pool) {
     @autoreleasepool {
       device = shared_metal_device();
       if (device != nil) {
@@ -209,7 +209,25 @@ struct MetalGpuContext::Impl {
     }
   }
 
+  bool wait_timeline(std::uint64_t seq) const noexcept {
+    if (seq == 0 || shared_event == nil) {
+      return true;
+    }
+    @autoreleasepool {
+      id<MTLSharedEvent> event = shared_event;
+      // 分片等待：单次超时不代表失败，同时避免设备异常时永久挂死呈现或析构线程。
+      for (int attempt = 0; attempt < 50; ++attempt) {
+        if ([event waitUntilSignaledValue:seq timeoutMS:100]) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   void clear_pools() noexcept {
+    // 释放纹理池与刷新 CVMetalTextureCache 前，先排空所有已提交的在途 MTLCommandBuffer。
+    static_cast<void>(wait_timeline(timeline_value.load(std::memory_order_acquire)));
     std::lock_guard<std::mutex> lock(pools_mutex);
     pools.clear();
     imported_cv_pool.reset();
@@ -434,19 +452,10 @@ std::uint64_t MetalGpuContext::next_timeline_value() noexcept {
 }
 
 bool MetalGpuContext::wait_cpu(core::FrameSync sync) {
-  if (sync.seq == 0 || !timeline_available()) {
+  if (impl_ == nullptr) {
     return true;
   }
-  @autoreleasepool {
-    id<MTLSharedEvent> event = impl_->shared_event;
-    // 分片等待：单次超时不代表失败，同时避免设备异常时永久挂死呈现线程。
-    for (int attempt = 0; attempt < 50; ++attempt) {
-      if ([event waitUntilSignaledValue:sync.seq timeoutMS:100]) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return impl_->wait_timeline(sync.seq);
 }
 
 const void* MetalGpuContext::plane_texture(const core::FrameRef& frame,

@@ -109,7 +109,7 @@ struct ExportAudioOptions {
 };
 
 struct ExportContainerOptions {
-  std::string format = "mp4";  // "mp4" / "mov" / "m4a"
+  std::string format = "mp4";  // "mp4" / "mov" / "m4a" / "wav"（wav 仅纯音频导出）
   bool fast_start = true;      // MP4/MOV 将 moov 索引前置支持流式秒开
   std::vector<std::pair<std::string, std::string>> metadata;
 };

@@ -399,13 +399,17 @@ DisplayColorLut3D bake_display_lut3d_from_icc(const std::uint8_t* icc_data, std:
   }
 
   // 1. 打开系统标准 sRGB Profile 作为源空间。
+  // MinGW wingdi.h 将 LCS_sRGB 定义为多字符常量 'sRGB'，在 -Werror=multichar 下会报错，
+  // 这里用等价的 FourCC 常量值 0x73524742。
+  constexpr DWORD kLcsSrgb = (static_cast<DWORD>('s') << 24) | (static_cast<DWORD>('R') << 16) |
+                             (static_cast<DWORD>('G') << 8) | static_cast<DWORD>('B');
   DWORD srgb_len = 0;
-  GetStandardColorSpaceProfileW(nullptr, LCS_sRGB, nullptr, &srgb_len);
+  GetStandardColorSpaceProfileW(nullptr, kLcsSrgb, nullptr, &srgb_len);
   if (srgb_len < sizeof(wchar_t) || srgb_len > 8192) {
     return DisplayColorLut3D{};
   }
   std::vector<wchar_t> srgb_path(srgb_len / sizeof(wchar_t) + 1, L'\0');
-  if (!GetStandardColorSpaceProfileW(nullptr, LCS_sRGB, srgb_path.data(), &srgb_len)) {
+  if (!GetStandardColorSpaceProfileW(nullptr, kLcsSrgb, srgb_path.data(), &srgb_len)) {
     return DisplayColorLut3D{};
   }
 

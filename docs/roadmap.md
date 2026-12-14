@@ -21,8 +21,9 @@
 
 - **核心运行时**：C++20 无栈协程、线程池 + 轨道独立 Strand、`TokenAdmission` 背压、硬件主时钟 AV Sync、代次全流程可 Cancel、`KeyframeIndex` 同 GOP 正向免 Seek/Flush 续解。
 - **形态与资源复用**：`YACutEditor` 统一承载 `player()` / `exporter()` / `grabber()` 三个稳定控制门面，支持 `clone()` 并发与 `retarget` 原位热复用。
-- **感知与剪辑能力**：`probe_media`、单素材与时间线抽帧/网格拼图/关键帧扫描、`extract_audio`（WAV/M4A）、静态图片轨（WIC / ImageIO / FFmpeg）、多轨变速/倒放/画中画/透明叠加、MP4/M4A/WAV 原子落盘导出。
-- **跨平台格局**：核心层零平台依赖；已具备 Windows / macOS 预览与原生后端（WIC / WASAPI / VideoToolbox / ImageIO / CoreAudio），并已预留 iOS / Android / Linux / 鸿蒙（OHOS）平台位。
+- **感知与剪辑能力（以 C++ API 形式提供）**：`probe_media`、单素材与时间线抽帧/网格拼图/关键帧扫描、`extract_audio`（WAV/M4A）、静态图片轨（WIC / ImageIO / FFmpeg）、多轨变速/倒放/画中画/透明叠加、MP4/M4A/WAV 原子落盘导出；CLI 封装尚未提供。
+- **GPU 渲染**：桌面端 Metal / Vulkan 基础颜色转换与多轨合成已落地；硬件编码、导出端 GPU 回读与移动端外部纹理导入仍为规划。
+- **跨平台格局**：核心层无平台 SDK 依赖；已具备 Windows / macOS 预览与原生后端（WIC / WASAPI / VideoToolbox / ImageIO / CoreAudio），并已预留 iOS / Android / Linux / 鸿蒙（OHOS）平台位（仅目录与接口占位）。
 
 ---
 
@@ -70,10 +71,10 @@ flowchart LR
 
 目标：将合成阶段升级为跨平台 GPU 渲染，解耦出独立的 **Effect 组件** 与 **AI 特效生产工具链**，实现“用户提供素材 → AI 创作/自检特效与转场 → 打包下发全端复用”。
 
-- [ ] **GPU 渲染基础设施（详见 [docs/platform_acceleration.md](platform_acceleration.md)）**：
-  - `DedicatedThreadExecutor` 固定渲染线程亲和；
-  - 跨平台 GPU Backend（YUV 平面直传 `R8`/`RG8`、GPU 色转与多轨合成、导出端 GPU `RGBA→NV12` 回读、无 GPU 环境自动回落 CPU）。
-- [ ] **独立 Effect 组件（挂入 `RenderGraphEvaluator`）**：
+- [ ] **GPU 渲染基础设施（桌面端基础路径已落地，其余待补；详见 [docs/platform_acceleration.md](platform_acceleration.md)）**：
+  - 固定单线程 GPU 提交执行器（当前为 1 线程池 + `SerialExecutor`，无独立 `DedicatedThreadExecutor` 类型）；
+  - 跨平台 GPU Backend：YUV 平面上传、GPU 色转与多轨合成已落地；导出端 GPU `RGBA→NV12` 回读、移动端外部纹理与无 GPU 环境回落仍待补齐。
+- [ ] **独立 Effect 组件（挂入 `RenderGraphEvaluator`；当前 `EffectOp` 为透传占位）**：
   - 宿主注入 `IGpuContext` 原生句柄（同流水线强共享 Context，跨 `clone()` 独立，兼容 `retarget` 原位复用）；
   - 统一输入契约：**声明式特效描述模型 JSON**（版本号增量更新）+ **`pts`** + **当前时刻全部轨道画面 `GpuTexture` 输入**；
   - 支持基础混合模式（Blend Mode）、蒙版（Mask）、3D LUT（`.cube`）、滤镜、转场（Transitions）、贴纸与多 Pass Shader 节点图。
@@ -106,9 +107,9 @@ flowchart LR
 
 目标：完善全 6 端性能与功耗表现，沉淀可持续扩充的特效/转场/音频模板资产库。
 
-- [ ] **全平台硬件编解码与零拷贝**：
+- [ ] **全平台硬件编解码与外部纹理导入**：
   - 硬件视频编码器（Apple VideoToolbox、Windows MF/NVENC、Android MediaCodec、鸿蒙 AVCodec Kit、Linux VA-API/NVENC）；
-  - 硬件解码全平台补齐与 `ExternalTexture` 零拷贝导入（`CVPixelBuffer` / `AHardwareBuffer` / `OH_NativeBuffer` / D3D-Vulkan）。
+  - 硬件解码全平台补齐与 `ExternalTexture` 直接导入（`CVPixelBuffer` / `AHardwareBuffer` / `OH_NativeBuffer` / D3D-Vulkan）。
 - [ ] **移动端与鸿蒙原生音频/渲染后端**：
   - 补全 iOS（AudioUnit / Metal）、Android（AAudio / Vulkan-GLES）、鸿蒙 OHOS（OHAudio / XComponent + Vulkan-GLES）。
 - [ ] **高阶 NLE 工程能力**：
@@ -130,7 +131,7 @@ flowchart LR
 | 基础构图 | 单片段 Crop / Flip / FillMode | Milestone 1 |
 | Agent 闭环 | `yacut-cli` MVP（probe/inspect/extract-audio/validate/export） | Milestone 2 |
 | Agent 闭环 | 音频波形峰值与静音段检测（Waveform / Silence） | Milestone 2 |
-| 渲染与特效 | GPU Backend + `DedicatedThreadExecutor` 线程亲和 | Milestone 3 |
+| 渲染与特效 | GPU Backend + 专用单线程渲染执行器线程亲和 | Milestone 3 |
 | 渲染与特效 | 独立 Effect 组件（JSON 描述 + pts + 全轨输入） | Milestone 3 |
 | 渲染与特效 | 特效生产 CLI（Shader 多目标打包 / 预览自检 / Fat Bundle） | Milestone 3 |
 | 渲染与特效 | 混合模式 / 蒙版 / LUT / 转场 / 滤镜 | Milestone 3 |
@@ -138,5 +139,5 @@ flowchart LR
 | 专业音频 | 独立音频处理 CLI + SIMD/`vDSP` 混音优化 | Milestone 4 |
 | 编辑表现力 | 字幕与文字轨（SRT/ASS、排版/描边/背景框） | Milestone 4 |
 | 编辑表现力 | 通用关键帧与贝塞尔缓动动画系统 | Milestone 4 |
-| 性能与全平台 | 全平台硬件编码器 + 硬解零拷贝 + iOS/Android/OHOS 原生落地 | Milestone 5 |
+| 性能与全平台 | 全平台硬件编码器 + 硬解外部纹理导入 + iOS/Android/OHOS 原生落地 | Milestone 5 |
 | 高阶工程 | 增量编辑/Undo-Redo、代理剪辑、复合片段、断点续导、完整 HDR | Milestone 5 |

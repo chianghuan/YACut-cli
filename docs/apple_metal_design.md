@@ -1,6 +1,8 @@
 # Apple Metal GPU 颜色链路与合成器架构设计及执行计划
 
-本文档记录 YACut.CLI 引入 Apple Metal GPU 渲染后端（颜色转换 + 朝向归一化 + 多轨合成 + `CAMetalLayer` 上屏 + `VideoToolbox` 零拷贝）的分层隔离方案、GPU 上下文与执行器管理决策，以及分阶段执行计划。
+本文档记录 YACut.CLI 引入 Apple Metal GPU 渲染后端（颜色转换 + 朝向归一化 + 多轨合成 + `CAMetalLayer` 上屏 + `VideoToolbox` 原生缓冲导入）的分层隔离方案、GPU 上下文与执行器管理决策，以及分阶段执行计划。
+
+> **状态**：Milestone 1-2 已在 macOS 落地（Metal 色转/合成 + CAMetalLayer 上屏）；Milestone 3 的 `CVPixelBuffer → CVMetalTextureCache` 导入路径已在代码中提供，但是否启用取决于解码器配置与素材格式，尚未覆盖全部平台与格式。本文保留设计背景，不代表所有描述都已端到端验证。
 
 ---
 
@@ -13,14 +15,14 @@
 ```text
 [片段 A] ClipDecodeOp (ClipDecoder → NV12 / YUV420P)
            → ColorNormalizeOp (导入为 Metal 原生 YUV 纹理 + 单轨 GPU Pass：硬件双线性色度采样 + Range/Matrix + Primaries 3×3 + 朝向/SAR 归一化 → 工作空间 BGRA8 纹理)
-           → [可选：EffectOp / MatteApplyOp（LUT / ChromaKey / ISF Shader / AI Matting）]
+           → [可选：EffectOp / MatteApplyOp（IR 预留，当前透传；LUT / ChromaKey / ISF / AI Matting 为规划）]
            ┐
            ├──► TransitionOp / CompositorOp（多路工作空间纹理 Transform + Opacity + Blend / 交叠转场）
            ┘
 [片段 B] ...（同上，由 FrameGraphExecutor 并行求值）
            │
            ▼
-     PreviewSink → CAMetalLayer（kCGColorSpaceSRGB 零回读上屏）
+     PreviewSink → CAMetalLayer（kCGColorSpaceSRGB，GPU 直接上屏，避免 CPU 回读）
      ExportSink  → UMA 共享内存回读（BGRA8 cpu_buffer 进编码器）
 ```
 
@@ -28,7 +30,7 @@
 1. **职责正交**：
    - `ColorNormalizeOp`（底层调 `hal::IColorConvertRenderer::render()`）专职把任意源像素格式与色彩空间归一化到统一工作空间纹理；
    - `CompositorOp`（底层调 `hal::ICompositorRenderer::render()`）只处理统一工作空间纹理的多路叠加与混合（`source_over / add / multiply`）；
-   - `TransitionOp` / `EffectOp` / `MatteApplyOp` 作为独立 `RenderPlan` 算子节点挂载在 `ColorNormalizeOp` 与 `CompositorOp` 之间。
+   - `TransitionOp` / `EffectOp` / `MatteApplyOp` 作为独立 `RenderPlan` 算子节点的预留挂载点位于 `ColorNormalizeOp` 与 `CompositorOp` 之间；其中 `EffectOp` / `MatteApplyOp` 当前为透传。
 2. **流水线最大化交叠**：先解码完的轨道立即提交单轨 GPU 色彩与特效 Pass，无需等待其他慢轨道，最大化多轨流水线并行度。
 
 ---
@@ -60,7 +62,7 @@
 - **设备共享、队列隔离**：单进程共享同一个 `MTLCreateSystemDefaultDevice()`，但每个 `MetalRenderer` 实例（例如预览会话 vs 离线导出会话）各自持有独立的 `MTLCommandQueue` 与 `FrameBufferPool`，并发执行互不争抢、拆除互不干扰。
 - **统一内存（UMA）优化**：Apple Silicon 上 CPU 上传软解 YUV 纹理以及导出回读输出纹理均使用 `MTLStorageModeShared`，免除额外 staging buffer 拷贝。
 - **纹理池键与复用**：严格按 `(TextureKind, PixelFormat, width, height)` 分池（D17，禁止混池），由 `FrameBufferPool` + `BufferTraits::reset` 复用 `MTLTexture` 并清理上游 `FrameRef owner`。
-- **安全拆除顺序**：`stop/pause → 排空所有在途协程（等待已 commit 的 MTLCommandBuffer 回调全部收束） → on_pipeline_destroy() 释放纹理池 → 拆管线 → 销毁 MetalGpuContext`，彻底杜绝 `MTLTexture` / `FrameRef` 悬空与 UAF。
+- **安全拆除顺序**：`stop/pause → 排空所有在途协程（等待已 commit 的 MTLCommandBuffer 回调全部收束） → on_pipeline_destroy() 释放纹理池 → 拆管线 → 销毁 MetalGpuContext`，避免 `MTLTexture` / `FrameRef` 悬空与 UAF。
 
 ---
 
@@ -96,15 +98,15 @@
   4. `tests/unit/metal_renderer_test.cpp`（Apple 专属）：验证 `nv12 / yuv420p / bgra8`、full/limited range、BT.601/709/2020、Display P3→BT.709、旋转/翻转、`source_over/add/multiply`、多轨叠加，与 CPU 参考实现逐像素误差 ≤ 2 LSB；验证快速 Cancel / 连续析构零泄漏。
 - **验收标准**：全量单测在 Release + `-Werror` 下 100% 通过。
 
-### Milestone 2：接入 `VideoPipeline` + macOS `CAMetalLayer` 零回读上屏
+### Milestone 2：接入 `VideoPipeline` + macOS `CAMetalLayer` GPU 直接上屏
 - **交付物**：
-  1. `editor/video_pipeline.cpp` & `render_graph_evaluator.cpp`：按 `renderer_.color_convert_renderer()` 自动走 GPU `ColorNormalizeOp → CompositorOp` 零回读路径；
-  2. `platform/macos/cocoa_window.mm` & `cocoa_surface.{hpp,cpp}`：支持 `MetalRenderer` + `CAMetalLayer`（`kCGColorSpaceSRGB`、零 CPU 回读上屏），保留 CPU 渲染器兼容切换；
+  1. `editor/video_pipeline.cpp` & `render_graph_evaluator.cpp`：按 `renderer_.color_convert_renderer()` 自动走 GPU `ColorNormalizeOp → CompositorOp` 直出路径；
+  2. `platform/macos/cocoa_window.mm` & `cocoa_surface.{hpp,cpp}`：支持 `MetalRenderer` + `CAMetalLayer`（`kCGColorSpaceSRGB`、避免 CPU 回读上屏），保留 CPU 渲染器兼容切换；
   3. 实测 `yacut_macos_preview` 播放草稿 01（1080p60）与多轨/旋转草稿、大幅度连续 Scrub 的帧耗时与色彩一致性。
-- **验收标准**：`macos_preview` 零回读流畅播放与 Scrub，色彩与 QuickTime 一致，退出排空无泄漏。
+- **验收标准**：`macos_preview` 走 GPU 直出时播放与 Scrub 流畅，色彩与 QuickTime 一致，退出排空无泄漏。
 
-### Milestone 3：`VideoToolbox` 零拷贝直通 Metal
+### Milestone 3：`VideoToolbox` 原生缓冲导入 Metal
 - **交付物**：
   1. `VideoToolboxVideoDecoder` 支持直接输出持有 `CVPixelBufferRef` 的 `TextureKind::platform_buffer` 帧（可按解码配置开启，保留 CPU NV12 输出供软链路/单测）；
-  2. `MetalGpuContext::import_texture()` 通过 `CVMetalTextureCacheCreateTextureFromImage` 零拷贝映射 Y/UV `MTLTexture`，彻底消除解码后的 NV12 CPU `memcpy`。
-- **验收标准**：1080p / 4K 播放与 Scrub 全链路零整帧 CPU 拷贝，单测与预览实测稳定通过。
+  2. `MetalGpuContext::import_texture()` 通过 `CVMetalTextureCacheCreateTextureFromImage` 映射 Y/UV `MTLTexture`，避免解码后整帧 NV12 的 CPU 拷贝。
+- **验收标准**：1080p / 4K 播放与 Scrub 在启用该路径且格式受支持时，不产生整帧 CPU 拷贝；单测与预览实测稳定通过。

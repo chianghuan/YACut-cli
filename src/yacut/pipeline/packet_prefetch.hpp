@@ -72,7 +72,7 @@ class PacketPrefetcher {
   bool can_continue() const noexcept;
 
   // barrier 已物理定位后重新武装：清掉旧代次的耗尽/错误状态并补位，
-  // 不调用 source（定位由 SourceGate 完成）。
+  // 不调用 source（定位由会话层 / EpochBarrier 完成）。
   void restart();
 
   // 主动打断预读并立即唤醒挂起在 next() 上的消费端协程（使其返回 cancelled）。

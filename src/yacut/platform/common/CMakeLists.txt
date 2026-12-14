@@ -2,6 +2,7 @@
 
 add_library(yacut_platform_common STATIC
   cpu_renderer.cpp
+  present_blit.cpp
 )
 
 add_library(yacut::platform_common ALIAS yacut_platform_common)

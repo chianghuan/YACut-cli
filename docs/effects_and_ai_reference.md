@@ -2,13 +2,15 @@
 
 本文档汇总 YACut.CLI 后续演进 **动态特效资源包、Shader 跨平台编译、滤镜/转场生态、抠像（Chroma Key / AI Matting）与目标追踪（Motion Tracking）** 的架构建议、跨平台隔离原则及开源资源库选型，作为后续制定详细技术方案的输入依据。
 
+> **状态**：后续演进参考，不是当前实现清单。文中“建议接入 / 规划 / 可扩展”均不代表已落地；当前实现边界见 [render_plan_architecture.md](render_plan_architecture.md) 顶部说明。
+
 ---
 
 ## 1. 当前工程内已有 Effect 积木盘点
 
 | 组件 | 路径 | 当前状态 | 能力 |
 |---|---|---|---|
-| `RenderPlan` / `FrameGraphExecutor` | `src/yacut/core/runtime/render_plan.hpp` | 已接入 `VideoPipeline` | 每帧声明式微 DAG：多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）、滤镜（`EffectOp`）、交叠转场（`TransitionOp`）、跨轨遮罩（`MatteApplyOp`）与复合片段嵌套 |
+| `RenderPlan` / `FrameGraphExecutor` | `src/yacut/core/runtime/render_plan.hpp` | 已接入 `VideoPipeline`（基础路径） | 多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）与交叠 dissolve 转场（`TransitionOp`）；`EffectOp`、`MatteApplyOp`、调节层与复合片段为 IR 预留，尚未接入草稿入口，算子当前为透传 |
 | `RenderGraphEvaluator` + `IRenderer` | `src/yacut/editor/render_graph_evaluator.hpp` | 已接入 `VideoPipeline`（支持 CPU / Metal / Vulkan） | 节点求值后端、纹理上传/色转/旋转翻转、混合模式（`source_over` / `add` / `multiply`） |
 | `IAudioEffect` | `src/yacut/hal/audio_effect.hpp` | HAL 抽象与 Mock | 音频效果器接口 |
 
@@ -99,7 +101,7 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 | **ISF 官方基础滤镜库** | 开源（Vidvox） | 上百个常用滤镜、模糊、色彩、变形、转场源码 | https://github.com/mrRay/ISF_Files |
 | **GL Transitions** | **MIT** | 60+ 高质量开源视频转场，统一 `vec4 transition(vec2 uv)` + `progress` 接口 | https://gl-transitions.com/gallery <br> https://github.com/gl-transitions/gl-transitions |
 | **Shadertoy** | 各作品独立（注意 CC-BY-NC，商用需逐个核查） | 海量 2D/3D 创意特效、故障风、光效、扭曲、粒子灵感与源码 | https://www.shadertoy.com |
-| **HaldCLUT / `.cube` 3D LUT** | 开源 | 经典胶片模拟调色 LUT，可转 `.cube` 直接接入 `RenderPlan` 的 `EffectOp` | https://github.com/cedeber/hald-clut |
+| **HaldCLUT / `.cube` 3D LUT** | 开源 | 经典胶片模拟调色 LUT，可作为后续 `EffectOp` 的 LUT 输入（规划） | https://github.com/cedeber/hald-clut |
 | **OpenFX (OFX)** | BSD | DaVinci Resolve / Nuke 桌面专业插件标准（偏桌面专业路线，轻量/移动端偏重） | https://openeffects.org |
 | **商业 Effect SDK** | 商业授权 | 若需海量潮流贴纸、美颜、3D 道具等运营级素材库，可通过 `BackendRegistry` 封装接入（如火山引擎/优图/相芯等） | — |
 
@@ -109,7 +111,7 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 
 ### 5.1 架构落点与图像处理关键点
 
-- **挂载位置**：必须是 **Per-Track（单轨）算子节点**（如 `RenderPlan` 中的 `EffectOp` / `MatteApplyOp`），位于 `CompositorOp` 之前，允许多轨并行抠像。
+- **挂载位置（规划）**：必须是 **Per-Track（单轨）算子节点**（如 `RenderPlan` 中的 `EffectOp` / `MatteApplyOp`），位于 `CompositorOp` 之前，允许多轨并行抠像；当前这两个算子尚未实现实际处理。
   - **Chroma Key（绿幕/蓝幕）**：纯数学无状态（YCbCr 色度距离 + 软阈值羽化 + **Spill Suppression 溢色抑制**），CPU SIMD 即可 1080p 实时；跨平台无差异，适合 P0 优先落地，跑通整条 Alpha 合成与参数快照链路。
   - **AI 人像/主体抠像**：**必须放在 `ColorNormalizeOp` 之后**（旋转/翻转归一化后再推理，避免竖拍画面未转正导致模型精度暴跌）。
 - **Alpha 语义与内部拆分**：

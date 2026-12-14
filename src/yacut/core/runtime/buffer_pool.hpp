@@ -12,11 +12,10 @@
 //    归还可在任意线程发生（帧常在创建它的执行器之外销毁）。
 //  - 池保留上限之外的缓冲会被真实销毁，内存峰值有界。
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <mutex>
+#include <memory>
 #include <utility>
 
 namespace yacut::core {
@@ -26,13 +25,8 @@ class BufferHandle;
 
 namespace detail {
 
-// 池内槽位：一次真实创建对应一个槽位，复用时整体复用（含载荷）。
-struct BufferSlot {
-  FrameBufferPool* owner = nullptr;
-  std::atomic<std::uint32_t> refs{0};
-  void* payload = nullptr;
-  BufferSlot* next = nullptr;  // 空闲态时串入池的 free list
-};
+struct BufferSlot;
+struct PoolState;
 
 }  // namespace detail
 
@@ -116,21 +110,8 @@ class FrameBufferPool {
  private:
   friend class BufferHandle;
 
-  // 引用归零后的唯一归还入口；可从任意线程调用。
-  void release(detail::BufferSlot& slot) noexcept;
-
-  BufferTraits traits_;
-  std::size_t max_retained_;
-
-  mutable std::mutex mutex_;
-  detail::BufferSlot* free_head_ = nullptr;  // 空闲槽位单链表
-  std::size_t retained_ = 0;
-
-  std::atomic<std::size_t> acquired_{0};
-  std::atomic<std::size_t> fabricated_{0};
-  std::atomic<std::size_t> recycled_{0};
-  std::atomic<std::size_t> destroyed_{0};
-  std::atomic<std::size_t> live_{0};
+  // 共享内部状态：借出槽位在存活期间保活该状态，确保池先析构、句柄后释放时不发生 UAF 或泄漏。
+  std::shared_ptr<detail::PoolState> state_;
 };
 
 }  // namespace yacut::core

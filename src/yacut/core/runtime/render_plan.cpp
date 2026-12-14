@@ -39,8 +39,8 @@ class PlanCompiler {
     return id;
   }
 
-  // 计算 pts 所在的不变拓扑区间 [valid_start, valid_end)：取所有非离线片段边界中
-  // 不大于 pts 的最大值作为 valid_start，大于 pts 的最小值作为 valid_end。
+  // 计算 pts 所在的不变拓扑区间 [valid_start, valid_end)：取所有非离线片段（含轨道额外转场素材）
+  // 边界中不大于 pts 的最大值作为 valid_start，大于 pts 的最小值作为 valid_end。
   void compute_valid_interval(const SequenceSpec& spec, Timestamp pts) {
     if (spec.timeline == nullptr) {
       plan_.valid_start = Timestamp{0};
@@ -49,9 +49,9 @@ class PlanCompiler {
     }
     Timestamp lo{0};
     Timestamp hi = Timestamp::max();
-    for (const Clip& clip : spec.timeline->clips()) {
+    auto consider_clip = [&](const Clip& clip) {
       if (clip.offline) {
-        continue;
+        return;
       }
       const Timestamp start = clip.timeline_start;
       const Timestamp end = clip_end(clip);
@@ -66,6 +66,15 @@ class PlanCompiler {
       }
       if (end > pts && end < hi) {
         hi = end;
+      }
+    };
+    for (const Clip& clip : spec.timeline->clips()) {
+      consider_clip(clip);
+    }
+    for (const auto& [track_id, modifier] : spec.track_modifiers) {
+      (void)track_id;
+      for (const Clip& extra : modifier.transition_extra_clips) {
+        consider_clip(extra);
       }
     }
     plan_.valid_start = lo;
@@ -439,9 +448,63 @@ std::string dump_render_plan(const RenderPlan& plan) {
   return oss.str();
 }
 
+namespace {
+
+std::optional<Clip> find_spec_clip(const SequenceSpec& spec, ClipId clip_id) {
+  if (spec.timeline != nullptr) {
+    for (const Clip& clip : spec.timeline->clips()) {
+      if (clip.id == clip_id) {
+        return clip;
+      }
+    }
+  }
+  for (const auto& [track_id, modifier] : spec.track_modifiers) {
+    (void)track_id;
+    for (const Clip& extra : modifier.transition_extra_clips) {
+      if (extra.id == clip_id) {
+        return extra;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effect_node_id) {
+  NodeId cur = effect_node_id;
+  for (std::size_t depth = 0; depth < plan.nodes.size(); ++depth) {
+    if (cur >= plan.nodes.size()) {
+      return std::nullopt;
+    }
+    const RenderNode& node = plan.nodes[cur];
+    if (std::holds_alternative<EffectOp>(node.op)) {
+      if (node.inputs.empty()) {
+        return std::nullopt;
+      }
+      cur = node.inputs[0].node;
+      continue;
+    }
+    if (const auto* norm = std::get_if<ColorNormalizeOp>(&node.op)) {
+      return norm->clip_id;
+    }
+    if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
+      return dec->clip_id;
+    }
+    if (const auto* img = std::get_if<ImageLoadOp>(&node.op)) {
+      return img->clip_id;
+    }
+    // 例如 CompositorOp（调节层特效）：不归属单个 Clip，local_ts 等于序列 pts。
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
 RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pts) {
   const bool can_reuse = has_cache_ && !cached_has_compound_ &&
                          cached_timeline_ == spec.timeline && cached_version_ == spec.version &&
+                         cached_canvas_width_ == spec.canvas_width &&
+                         cached_canvas_height_ == spec.canvas_height &&
                          spec.compound_clips.empty() && pts >= cached_plan_.valid_start &&
                          pts < cached_plan_.valid_end;
   if (can_reuse) {
@@ -459,6 +522,10 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
                              static_cast<double>((binding.end - binding.start).count());
         trans.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
       }
+    }
+    for (const CachedEffectBinding& binding : effect_bindings_) {
+      auto& fx = std::get<EffectOp>(out.nodes[binding.node_id].op);
+      fx.local_ts = binding.clip.has_value() ? warp(*binding.clip, pts) : pts;
     }
     if (spec.effect_params != nullptr) {
       for (RenderNode& node : out.nodes) {
@@ -480,18 +547,18 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
   cached_plan_ = fresh;
   cached_timeline_ = spec.timeline;
   cached_version_ = spec.version;
+  cached_canvas_width_ = spec.canvas_width;
+  cached_canvas_height_ = spec.canvas_height;
   cached_has_compound_ = !spec.compound_clips.empty();
   decode_bindings_.clear();
   transition_bindings_.clear();
+  effect_bindings_.clear();
 
   if (spec.timeline != nullptr && !cached_has_compound_) {
     for (const RenderNode& node : fresh.nodes) {
       if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
-        for (const Clip& clip : spec.timeline->clips()) {
-          if (clip.id == dec->clip_id) {
-            decode_bindings_.push_back(CachedDecodeBinding{node.id, clip});
-            break;
-          }
+        if (std::optional<Clip> clip = find_spec_clip(spec, dec->clip_id); clip.has_value()) {
+          decode_bindings_.push_back(CachedDecodeBinding{node.id, *clip});
         }
       } else if (const auto* trans = std::get_if<TransitionOp>(&node.op)) {
         const TrackQuery q = spec.timeline->query_track(trans->track_id, pts);
@@ -501,6 +568,13 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
               std::min(clip_end(*q.clips[0].clip), clip_end(*q.clips[1].clip));
           transition_bindings_.push_back(CachedTransitionBinding{node.id, start, end});
         }
+      } else if (std::holds_alternative<EffectOp>(node.op)) {
+        std::optional<Clip> owner_clip;
+        if (const std::optional<ClipId> clip_id = find_effect_owner_clip(fresh, node.id);
+            clip_id.has_value()) {
+          owner_clip = find_spec_clip(spec, *clip_id);
+        }
+        effect_bindings_.push_back(CachedEffectBinding{node.id, std::move(owner_clip)});
       }
     }
     has_cache_ = true;

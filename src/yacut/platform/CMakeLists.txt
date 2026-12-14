@@ -25,7 +25,7 @@ if(NOT APPLE AND YACUT_ENABLE_VULKAN)
 endif()
 set(YACUT_VULKAN_FOUND ${YACUT_VULKAN_FOUND} PARENT_SCOPE)
 
-if(WIN32 AND YACUT_BUILD_DESKTOP_PREVIEW)
+if(WIN32)
   add_subdirectory(windows)
 elseif(APPLE)
   add_subdirectory(apple)

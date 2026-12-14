@@ -208,14 +208,22 @@ class CachedRenderPlanBuilder {
     Timestamp start{0};
     Timestamp end{0};
   };
+  struct CachedEffectBinding {
+    NodeId node_id = kInvalidNodeId;
+    // 有值表示单片段滤镜（按 warp(clip, pts) 更新 local_ts）；空值表示调节层滤镜（直接用 pts）。
+    std::optional<Clip> clip;
+  };
 
   bool has_cache_ = false;
   const Timeline* cached_timeline_ = nullptr;
   std::uint64_t cached_version_ = 0;
+  std::uint32_t cached_canvas_width_ = 0;
+  std::uint32_t cached_canvas_height_ = 0;
   bool cached_has_compound_ = false;
   RenderPlan cached_plan_;
   std::vector<CachedDecodeBinding> decode_bindings_;
   std::vector<CachedTransitionBinding> transition_bindings_;
+  std::vector<CachedEffectBinding> effect_bindings_;
   std::uint64_t cache_hits_ = 0;
   std::uint64_t cache_misses_ = 0;
 };

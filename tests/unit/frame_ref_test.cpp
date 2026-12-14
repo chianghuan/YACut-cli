@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include <atomic>
+#include <limits>
+#include <memory>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -240,6 +242,81 @@ TEST(FrameRef, ByteTraitsReportsSizeAndStoresBytes) {
   const unsigned char* view = static_cast<const unsigned char*>(frame.payload());
   EXPECT_EQ(view[0], 0);
   EXPECT_EQ(view[63], 63);
+}
+
+TEST(FrameRef, HandleOutlivingPoolReleasesPayloadSafelyWithoutLeak) {
+  CountedTraits counted;
+  std::atomic<int> reset_calls{0};
+  counted.traits.reset = [&reset_calls](void*) {
+    reset_calls.fetch_add(1, std::memory_order_relaxed);
+  };
+
+  BufferHandle kept;
+  {
+    FrameBufferPool pool(counted.traits, 4);
+    kept = pool.acquire();
+    ASSERT_TRUE(kept.valid());
+    *kept.as<int>() = 12345;
+
+    BufferHandle returned = pool.acquire();
+    ASSERT_TRUE(returned.valid());
+    returned.reset();
+
+    EXPECT_EQ(counted.created.load(), 2);
+    EXPECT_EQ(pool.retained_count(), static_cast<std::size_t>(1));
+    EXPECT_EQ(pool.live_count(), static_cast<std::size_t>(1));
+  }
+
+  // 池已析构：空闲槽位必须已立即销毁，但在外借出的 kept 仍完整存活且可读。
+  EXPECT_EQ(counted.destroyed.load(), 1);
+  EXPECT_TRUE(kept.valid());
+  EXPECT_EQ(kept.size(), sizeof(int));
+  EXPECT_EQ(*kept.as<int>(), 12345);
+
+  // 池析构后再释放最后一个句柄：无 UAF，且正确调用 reset 与 destroy，无泄漏。
+  kept.reset();
+  EXPECT_EQ(reset_calls.load(), 2);
+  EXPECT_EQ(counted.destroyed.load(), 2);
+}
+
+TEST(FrameRef, PoolDestroyedConcurrentlyWithCrossThreadHandleRelease) {
+  CountedTraits counted;
+  constexpr int kRounds = 128;
+  for (int r = 0; r < kRounds; ++r) {
+    auto pool = std::make_unique<FrameBufferPool>(counted.traits, 4);
+    std::vector<BufferHandle> handles;
+    handles.reserve(4);
+    for (int i = 0; i < 4; ++i) {
+      BufferHandle h = pool->acquire();
+      ASSERT_TRUE(h.valid());
+      *h.as<int>() = r * 10 + i;
+      handles.push_back(std::move(h));
+    }
+
+    std::thread releaser([released = std::move(handles)]() mutable { released.clear(); });
+    pool.reset();
+    releaser.join();
+  }
+
+  EXPECT_EQ(counted.created.load(), counted.destroyed.load());
+}
+
+TEST(FrameRef, ByteTraitsHandlesZeroAndOomWithoutThrowing) {
+  {
+    FrameBufferPool zero_pool(byte_buffer_traits(0), 1);
+    BufferHandle handle = zero_pool.acquire();
+    EXPECT_TRUE(handle.valid());
+    EXPECT_EQ(handle.size(), static_cast<std::size_t>(0));
+  }
+
+  {
+    const std::size_t impossible_bytes = std::numeric_limits<std::size_t>::max();
+    FrameBufferPool oom_pool(byte_buffer_traits(impossible_bytes), 1);
+    BufferHandle handle = oom_pool.acquire();
+    EXPECT_FALSE(handle.valid());
+    EXPECT_EQ(oom_pool.fabricated_count(), static_cast<std::size_t>(0));
+    EXPECT_EQ(oom_pool.live_count(), static_cast<std::size_t>(0));
+  }
 }
 
 }  // namespace

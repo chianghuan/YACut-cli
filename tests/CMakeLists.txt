@@ -58,12 +58,16 @@ target_sources(yacut_unit_tests PRIVATE
 )
 target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_common)
 
-if(YACUT_BUILD_DESKTOP_PREVIEW AND WIN32)
+if(WIN32)
   target_sources(yacut_unit_tests PRIVATE
-    unit/desktop_window_test.cpp
     unit/wic_image_decoder_test.cpp
     unit/win32_display_color_test.cpp
   )
+  if(YACUT_BUILD_DESKTOP_PREVIEW)
+    target_sources(yacut_unit_tests PRIVATE
+      unit/desktop_window_test.cpp
+    )
+  endif()
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_windows)
 elseif(YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS)
   target_sources(yacut_unit_tests PRIVATE
