@@ -600,3 +600,113 @@ TEST(PacketPrefetcher, NextRespectsCancelViewImmediately) {
   ASSERT_TRUE(active.has_value());
   EXPECT_EQ(active.value().packet.pts.count(), ms(0).count());
 }
+
+TEST(PacketPrefetcher, DestroyWhileNextSuspendedOnThreadPoolDoesNotUaf) {
+  EpochCancelBlockingSource source;
+  core::ThreadPoolExecutor io_pool(1, "prefetchDestIo");
+  core::ThreadPoolExecutor consumer_pool(1, "prefetchDestCons");
+  std::optional<PacketPrefetcher> prefetch;
+  prefetch.emplace(source, io_pool, consumer_pool,
+                   PacketPrefetcher::Config{StreamKind::video, 2, SourceReadContext{1, 0}});
+
+  std::mutex mutex;
+  std::condition_variable done_cv;
+  bool done = false;
+  ErrorCode err = ErrorCode::none;
+
+  (void)core::spawn([](PacketPrefetcher& pf, std::mutex& mtx, std::condition_variable& cv,
+                       bool& flag, ErrorCode& out_err) -> core::Task<void> {
+    core::Expected<SourcePacket> pkt = co_await pf.next();
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      out_err = pkt ? ErrorCode::none : pkt.error();
+      flag = true;
+    }
+    cv.notify_one();
+  }(*prefetch, mutex, done_cv, done, err));
+
+  ASSERT_TRUE(source.wait_calls(1));
+  // 销毁 PacketPrefetcher：挂起在 consumer_pool 上的 next() 唤醒时必须通过局部 shared_ptr<State> 安全退出。
+  prefetch.reset();
+
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    ASSERT_TRUE(done_cv.wait_for(lock, std::chrono::seconds(2), [&] { return done; }));
+    EXPECT_TRUE(err == ErrorCode::cancelled);
+  }
+
+  source.release();
+  io_pool.stop();
+  consumer_pool.stop();
+}
+
+TEST(PacketPrefetcher, DestroyWhileSeekQueuedSkipsSourceSeek) {
+  class BlockingSeekSource final : public IEncodedPacketSource {
+   public:
+    core::Expected<SourcePacket> next(const SourceReadContext&, StreamKind) override {
+      return ErrorCode::container_eof;
+    }
+    core::Status seek(const SourceReadContext&, std::chrono::nanoseconds) override {
+      seek_calls.fetch_add(1, std::memory_order_relaxed);
+      return {};
+    }
+    core::Status flush(const SourceReadContext&) override { return {}; }
+    std::atomic<int> seek_calls{0};
+  };
+
+  BlockingSeekSource source;
+  core::ThreadPoolExecutor io_pool(1, "prefetchSeekIo");
+  core::ThreadPoolExecutor consumer_pool(1, "prefetchSeekCons");
+  std::optional<PacketPrefetcher> prefetch;
+  prefetch.emplace(source, io_pool, consumer_pool,
+                   PacketPrefetcher::Config{StreamKind::video, 1, SourceReadContext{1, 0}});
+
+  // 先用占位任务堵住单线程 io_pool，确保 seek() 停在 schedule_on(io_pool) 队列中。
+  std::mutex gate_mtx;
+  std::condition_variable gate_cv;
+  bool blocker_entered = false;
+  bool release_blocker = false;
+  core::dispatch_on(io_pool, [&]() -> core::Task<void> {
+    std::unique_lock<std::mutex> lock(gate_mtx);
+    blocker_entered = true;
+    gate_cv.notify_all();
+    gate_cv.wait(lock, [&] { return release_blocker; });
+    co_return;
+  }());
+  {
+    std::unique_lock<std::mutex> lock(gate_mtx);
+    ASSERT_TRUE(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return blocker_entered; }));
+  }
+
+  std::mutex done_mtx;
+  std::condition_variable done_cv;
+  bool done = false;
+  core::Status seek_status{};
+  (void)core::spawn([](PacketPrefetcher& pf, std::mutex& mtx, std::condition_variable& cv,
+                       bool& flag, core::Status& out) -> core::Task<void> {
+    out = co_await pf.seek(ms(50));
+    {
+      std::lock_guard<std::mutex> lock(mtx);
+      flag = true;
+    }
+    cv.notify_one();
+  }(*prefetch, done_mtx, done_cv, done, seek_status));
+
+  // 在 seek() 排在 io_pool 队列尚未执行前销毁 PacketPrefetcher。
+  prefetch.reset();
+  {
+    std::lock_guard<std::mutex> lock(gate_mtx);
+    release_blocker = true;
+  }
+  gate_cv.notify_all();
+
+  {
+    std::unique_lock<std::mutex> lock(done_mtx);
+    ASSERT_TRUE(done_cv.wait_for(lock, std::chrono::seconds(2), [&] { return done; }));
+    EXPECT_EQ(seek_status.error(), ErrorCode::cancelled);
+  }
+  EXPECT_EQ(source.seek_calls.load(std::memory_order_relaxed), 0);
+
+  io_pool.stop();
+  consumer_pool.stop();
+}

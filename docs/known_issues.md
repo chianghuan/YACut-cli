@@ -31,7 +31,7 @@
 | `ISSUE-21` | 🟡 P1 | `editor` / `platform` / `hal` | 编辑器统一离屏 GPU 渲染所有权、`retarget` 热复用与末端 `readback`（从 `ISSUE-18` 拆分） | ✅ 已解决 |
 | `ISSUE-22` | 🟡 P1 | `editor/exporter` / `platform` | `YACutExporter` 通过 `BackendRegistry` 接入 `IVideoEncoder`（硬编优先、软编兜底；从 `ISSUE-18` 拆分） | 待讨论 |
 | `ISSUE-23` | 🟢 P2 | `apps/yacut-cli` | 新增面向 AI Agent 的 `yacut-cli` 命令行可执行目标与结构化 JSON 协议（从 `ISSUE-20` 拆分） | ⏸️ 挂起 |
-| `ISSUE-24` | 🟡 P1 | `editor` / `platform` / `pipeline` / `core` | 裸指针/裸引用与异步生命周期审计清单（`YACutPlayer::impl_` 竞态、`run_prewarm_loop`、`Exporter` 栈对象、`Win32/Cocoa` 跨线程析构、GPU 池/设备析构顺序、`PacketPrefetcher` 等，详见 [lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)） | 待讨论 |
+| `ISSUE-24` | 🟡 P1 | `editor` / `platform` / `pipeline` / `core` | 裸指针/裸引用与异步生命周期审计专项（`L-01`~`L-14` 全部收口；`SequenceSpec::compound_clips` 挂起至 `ISSUE-09`，Apple/macOS 改动待实机编测，详见 [lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)） | ✅ 已解决（余项已挂起） |
 
 > **近期已解决项（存档备查）**：
 > - ✅ 音视频管线统一为 `VideoPipeline`（`RenderPlan + FrameGraphExecutor + ClipSessionManager + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink`）与 `AudioPipeline`（`AudioTrackDecoder + AudioMixer + RealtimeAudioSink / OfflineAudioSink`），全部经 `core::run_on` 治理，执行状态统一为 `ExecStatus` / `ExecError`，封装器为 `ffmpeg::Muxer`。
@@ -163,7 +163,7 @@
   1. ~~视频单轨多素材切源与同轨交叠转场~~：已随 `RenderPlan + ClipSessionManager` 落地。
   2. ~~Scrub 拖动预览接入 `YACutPlayer`~~：已落地 `begin_scrub` / `scrub_to` / `end_scrub`、`ScrubPlanner` 异步合并与双层取消。
   3. **10-bit/HDR 色调映射**：需补齐 HLG / PQ 到 SDR 的完整色调映射与 10-bit 工作空间。
-  4. **Effect / Matte / Compound 未接入产品路径**：`SequenceSpec::clip_effects` / `track_modifiers` / `compound_clips` 目前无草稿入口生产者，`EffectOp` / `MaskApplyOp` 为透传，`TransitionOp` 仅实现 dissolve。
+  4. **Effect / Matte / Compound 未接入产品路径**：`SequenceSpec::clip_effects` / `track_modifiers` / `compound_clips` 目前无草稿入口生产者，`EffectOp` / `MaskApplyOp` 为透传，`TransitionOp` 仅实现 dissolve；另启用复合片段跨帧缓存时需同步将 `CompoundClipSpec` 内的裸 `const Timeline*` / `const EffectParams*` 升级为 `std::shared_ptr<const ...>`（原 `ISSUE-24 / L-14` 挂起余项）。
 - **方案讨论**：_待讨论_
 - **决议与状态**：`⏸️ 挂起`
 
@@ -335,9 +335,19 @@
 
 ### `ISSUE-24`（🟡 P1）：裸指针 / 裸引用与异步生命周期专项加固
 
-- **详细审计文档**：[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)（含全部代码行号、`shared_ptr` 适用性评估与四大架构禁区）
-- **核心摘要**：
-  - **第一批（高危确定性竞态/UAF）**：`YACutPlayer::impl_` 无锁读写（改 `shared_ptr<Impl>`）、`run_prewarm_loop` 漏在 `guard.release()` 前 `session.reset()`、`YACutExporter::run_export()` 栈对象早于 `detach_sink()` 析构（改 RAII guard）、`Win32Window` 跨线程 `DestroyWindow()` UAF 与非原子 `vulkan_attached`、`CocoaWindow` 非主线程析构 `weak_ptr` 失效。
-  - **第二批（GPU / Pipeline 生命周期加固）**：`PacketPrefetcher` 裸 `source*`（改 `shared_ptr/weak_ptr`，执行器严禁）、`VulkanGpuContext`/`MetalGpuContext` `~Impl()` 先停 `gpu_pool`、`VulkanTextureStorage` 拆纯 `VkDeviceHolder`、`Metal` completion handler 计数排空、`run_on`/`PreviewSink`/`ClipDecoder`/`VideoToolbox` 边界收紧。
-  - **第三批（按需随用随改）**：`CoroutineFramePool` 启用前补齐 `PoolState` 保活、`Metrics`/`AssetOpener`/`AudioTrackDecoder::sources_`/`SequenceSpec` 跨生命周期快照化。
-- **决议与状态**：`待讨论`
+- **详细审计文档**：[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)（含 `L-01`~`L-14` 逐项复核记录、线程契约准绳与四大架构禁区）
+- **已确认线程契约**：
+  1. 对外控制面（`YACutEditor` / `YACutPlayer` / `YACutExporter` / `YACutGrabber`）采用 **Thread-Compatible（外部串行同步）** 契约：并发调用属调用方 UB 不作修复；允许经外部屏障/互斥锁跨线程串行调用或移交所有权（回调内不得反抢外部锁）。
+  2. 不假设宿主线程 == UI 线程：严防 UI 线程（Win32 `WndProc` / macOS AppKit 主线程）↔ 宿主/工作/收尸线程，以及引擎内部线程 ↔ 宿主线程间的 data race / race condition。
+- **已落地修复（`L-01`~`L-14` 全部收口）**：
+  - `L-01`（按外部串行同步契约关闭，修正 `editor.hpp` / `player.hpp` 注释）、`L-02`（`run_prewarm_loop` 补 `session.reset()`、`run_export_video_token` 补 `graph.reset()`）、`L-03`（`Exporter` 音视频 RAII `detach_sink` 守卫、`VideoPipeline` 释放顺序、`~Grabber::Impl()` 补 `deactivate()`）。
+  - `L-04` / `L-05`：`Win32Window` 改 `shared_ptr<Impl>` 保活至 `WM_NCDESTROY` + 跨线程 `WM_CLOSE` + 清回调 + `atomic<bool> vulkan_attached`；`CocoaWindow` 析构先清回调、非主线程强捕获投递主队列。
+  - `L-06`：全流程复审确认 `PacketPrefetcher::read_once` 已由 `SerialExecutor(io_exec_)` 串行哨兵兜住，无需污染 `IEncodedPacketSource&` 签名；同步修复重审挖出的 `RealClipDecodeSession::close()` 与并发 `abort_in_flight()` / `configure_decoder()` 无锁 UAF（`lifecycle_mutex_` + 三段式锁外等 IO/析构），并修复 `PacketPrefetcher::next/seek/flush` 跨 `co_await` 悬垂 `this->state_` 与漏判 `stopped`。
+  - `L-07` / `L-08`：`VulkanGpuContext` / `MetalGpuContext` `~Impl()` 先停 `gpu_pool`；Vulkan 内部拆纯句柄壳 `shared_ptr<VkDeviceHolder>`（公有接口零变更）；Metal 新增 `CompletionTracker` RAII 排空全部 3 处 `addCompletedHandler`。
+  - `L-09`：`CoroutineFramePool` 拆侵入式原子引用计数 `detail::FramePoolState`（仅借出态持引用，归还前先置空，零稳态堆分配、无循环引用）。
+  - `L-10` / `L-11` / `L-12` / `L-13` / `L-14`：`VideoSurface` / `IAudioOutput` / `AssetOpener` / `Metrics` / `MetricsSink` 统一收敛为 `shared_ptr`；`AudioTrackDecoder::sources_` 改 `shared_ptr<const SourceTable>` 快照且 `AudioRequest` 移动传值；`run_on` 仅按值传 `TokenContext`、`PreviewSink` 名称移入 `PacerState`、`ClipDecoder::metrics_` 原子化；`VideoToolbox` 补 `WaitForAsynchronousFrames`、`CocoaSurface` 加锁、`CGDataProvider` 改 COW `shared_ptr` 缓冲；`TimerExecutor::run` 移出锁外析构回调。
+- **挂起 / 待办余项**：
+  1. ⏸️ **`SequenceSpec::compound_clips` 复合片段缓存裸指针**（`L-14` 余项，已并入 `ISSUE-09` 挂起）：`CompoundClipSpec` 内嵌裸 `const Timeline*` / `const EffectParams*`，待 `ISSUE-09` 启用复合片段与跨帧缓存时同步升级为 `std::shared_ptr<const ...>`。
+  2. ⏸️ **Apple / macOS 平台改动实机编译与验证**（`L-05` / `L-08` / `L-13`）：`cocoa_window.mm`、`cocoa_surface.{hpp,cpp}`、`metal_gpu_context.{hpp,mm}`、`metal_color_convert_renderer.mm`、`metal_compositor_renderer.mm`、`videotoolbox_decoder.cpp` 在 Windows 下仅完成静态代码审查，待切 macOS 环境补做全量编译与单测验证。
+  3. ⏸️ **可选清理**（`L-01` 余项）：`YACutPlayer::Impl` 中因控制面采用外部串行契约而已冗余的 `facade_mutex_` 后续可择机移除。
+- **决议与状态**：`✅ 已解决（余项已挂起）`（2026-12-15 全部落地，Windows `build/host` + `build/preview` 0 error / 0 warning，全量单测 **525/525** 通过）

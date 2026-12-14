@@ -274,6 +274,8 @@ core::Task<void> PacketPrefetcher::read_once(std::shared_ptr<State> state,
 
 core::Task<core::Expected<SourcePacket>> PacketPrefetcher::next(core::CancelView cancel,
                                                                 std::uint64_t cancel_epoch) {
+  // 先拷贝强引用，避免协程挂起期间 ~PacketPrefetcher() 先析构后唤醒时悬垂访问 this->state_。
+  std::shared_ptr<State> state = state_;
   for (;;) {
     if (cancel.cancelled(cancel_epoch)) {
       co_return ErrorCode::cancelled;
@@ -282,100 +284,132 @@ core::Task<core::Expected<SourcePacket>> PacketPrefetcher::next(core::CancelView
     std::shared_ptr<core::CallbackAwaiter> waiter;
     ErrorCode failure = ErrorCode::none;
     {
-      std::lock_guard<std::mutex> lock(state_->mutex);
-      if (state_->stopped || state_->aborted) {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      if (state->stopped || state->aborted) {
         failure = ErrorCode::cancelled;
-      } else if (state_->cancelled_once) {
-        state_->cancelled_once = false;
+      } else if (state->cancelled_once) {
+        state->cancelled_once = false;
         failure = ErrorCode::cancelled;
-      } else if (!state_->cache.empty()) {
-        ready.emplace(std::move(state_->cache.front()));
-        state_->cache.pop_front();
-      } else if (state_->eof) {
+      } else if (!state->cache.empty()) {
+        ready.emplace(std::move(state->cache.front()));
+        state->cache.pop_front();
+      } else if (state->eof) {
         failure = ErrorCode::container_eof;
-      } else if (state_->error != ErrorCode::none) {
-        failure = state_->error;
+      } else if (state->error != ErrorCode::none) {
+        failure = state->error;
       } else {
-        if (!state_->waiter) {
-          state_->waiter = std::make_shared<core::CallbackAwaiter>(state_->consumer_executor);
+        if (!state->waiter) {
+          state->waiter = std::make_shared<core::CallbackAwaiter>(state->consumer_executor);
         }
-        waiter = state_->waiter;
+        waiter = state->waiter;
       }
     }
 
     if (ready) {
       // 消费掉一包后立刻补位，让下一次取包尽量命中缓存。
-      arm(state_);
+      arm(state);
       co_return std::move(*ready);
     }
     if (failure != ErrorCode::none) {
       co_return failure;
     }
 
-    arm(state_);
+    arm(state);
     co_await *waiter;
   }
 }
 
 core::Task<core::Status> PacketPrefetcher::seek(std::chrono::nanoseconds timeline_ts) {
+  std::shared_ptr<State> state = state_;
   SourceReadContext context{};
   {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    ++state_->generation;
-    state_->seeking = true;
-    state_->aborted = false;
-    state_->cancelled_once = false;
-    state_->stream_dropped = false;
-    state_->cache.clear();
-    state_->eof = false;
-    state_->error = ErrorCode::none;
-    context = state_->context;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->stopped) {
+      co_return ErrorCode::cancelled;
+    }
+    ++state->generation;
+    state->seeking = true;
+    state->aborted = false;
+    state->cancelled_once = false;
+    state->stream_dropped = false;
+    state->cache.clear();
+    state->eof = false;
+    state->error = ErrorCode::none;
+    context = state->context;
   }
 
-  co_await core::schedule_on(*state_->io_executor);
-  const core::Status status = state_->source->seek(context, timeline_ts);
+  co_await core::schedule_on(*state->io_executor);
   {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->seeking = false;
-    state_->stream_dropped = false;
-    // 清除 seek 执行前误入缓存的旧位置包。
-    state_->cache.clear();
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->stopped) {
+      state->seeking = false;
+      co_return ErrorCode::cancelled;
+    }
   }
-  co_await core::schedule_on(*state_->consumer_executor);
+  const core::Status status = state->source->seek(context, timeline_ts);
+  bool stopped = false;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->seeking = false;
+    state->stream_dropped = false;
+    // 清除 seek 执行前误入缓存的旧位置包。
+    state->cache.clear();
+    stopped = state->stopped;
+  }
+  co_await core::schedule_on(*state->consumer_executor);
 
+  if (stopped) {
+    co_return ErrorCode::cancelled;
+  }
   if (status.ok()) {
-    arm(state_);
+    arm(state);
   }
   co_return status;
 }
 
 core::Task<core::Status> PacketPrefetcher::flush() {
+  std::shared_ptr<State> state = state_;
   SourceReadContext context{};
   {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    ++state_->generation;
-    state_->seeking = true;
-    state_->aborted = false;
-    state_->cancelled_once = false;
-    state_->stream_dropped = false;
-    state_->cache.clear();
-    state_->eof = false;
-    state_->error = ErrorCode::none;
-    context = state_->context;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->stopped) {
+      co_return ErrorCode::cancelled;
+    }
+    ++state->generation;
+    state->seeking = true;
+    state->aborted = false;
+    state->cancelled_once = false;
+    state->stream_dropped = false;
+    state->cache.clear();
+    state->eof = false;
+    state->error = ErrorCode::none;
+    context = state->context;
   }
 
-  co_await core::schedule_on(*state_->io_executor);
-  const core::Status status = state_->source->flush(context);
+  co_await core::schedule_on(*state->io_executor);
   {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    state_->seeking = false;
-    state_->stream_dropped = false;
-    state_->cache.clear();
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->stopped) {
+      state->seeking = false;
+      co_return ErrorCode::cancelled;
+    }
   }
-  co_await core::schedule_on(*state_->consumer_executor);
+  const core::Status status = state->source->flush(context);
+  bool stopped = false;
+  {
+    std::lock_guard<std::mutex> lock(state->mutex);
+    state->seeking = false;
+    state->stream_dropped = false;
+    state->cache.clear();
+    stopped = state->stopped;
+  }
+  co_await core::schedule_on(*state->consumer_executor);
 
+  if (stopped) {
+    co_return ErrorCode::cancelled;
+  }
   if (status.ok()) {
-    arm(state_);
+    arm(state);
   }
   co_return status;
 }

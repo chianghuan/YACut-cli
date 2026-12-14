@@ -19,7 +19,7 @@
 | `L-03` | ✅ 已修复 | `editor/exporter` / `video` / `grabber` | `run_export()` 局部对象早于 `detach_sink()` 析构、早退漏解绑；`VideoPipeline` 释放顺序反转；`~Grabber::Impl()` 漏 `deactivate()` | **否**（RAII scope guard + 保活旧 adapter + `~Impl()` 兜底） |
 | `L-04` | ✅ 已修复 | `platform/windows` | `Win32Window` `GWLP_USERDATA` 裸 `Impl*` + 跨线程 `DestroyWindow()` 静默失败 + 非原子 `vulkan_attached` | **是**（`shared_ptr<Impl>` 保活至 `WM_NCDESTROY` + 跨线程 `WM_CLOSE` + 清回调 + `atomic<bool>`） |
 | `L-05` | ✅ 已修复 | `platform/macos` | `CocoaWindow` 非主线程析构先于 `dispatch_async` 释放 `impl_`，导致定时器泄漏与非主线程 AppKit 析构 | **是**（先清回调，非主线程析构强捕获 `shared_ptr<DesktopWindowImpl>` 投递主队列） |
-| `L-06` | 🔴 高危 | `pipeline/prefetch` | `PacketPrefetcher::State` 持有裸 `IEncodedPacketSource*` 与执行器指针，独立协程存在 TOCTOU UAF | **部分是**（`source` 改 `shared_ptr/weak_ptr`；**执行器严禁**） |
+| `L-06` | ✅ 已修复 | `pipeline/prefetch` / `editor` | `PacketPrefetcher` 跨 `co_await` 悬垂 `this->state_`、`seek()`/`flush()` 漏判 `stopped`；重审挖出 `RealClipDecodeSession::close()` 与并发 `abort_in_flight()`/`configure_decoder()` 无锁撞车 UAF | **否**（`RealClipDecodeSession` 增 `lifecycle_mutex_` + 三段式无锁等待 `close()`；`PacketPrefetcher` 协程持局部 `shared_ptr<State>` 并补 `stopped` 校验；全流程已由 `SerialExecutor` 兜住 `read_once`，无需污染公有签名） |
 | `L-07` | ✅ 已修复 | `platform/vulkan` | `~VulkanGpuContext::Impl()` 先毁 `VkDevice` 后析构 `gpu_pool`；`VulkanTextureStorage` 持裸 `VkDevice` | **内部拆壳是**（`~Impl()` 先 `gpu_pool.stop()`；内部拆纯句柄壳 `shared_ptr<VkDeviceHolder>` 不含线程池，公有接口零改动） |
 | `L-08` | ✅ 已修复 | `platform/apple` | `~MetalGpuContext::Impl()` 先释 Metal 对象后析构 `gpu_pool`；`clear_pools()` 未等待 `addCompletedHandler` 与 `present_metal_texture` | **否**（`~Impl()` 先 `gpu_pool.stop()` + `CompletionTracker` RAII 计数排空全部 `addCompletedHandler`） |
 | `L-09` | ✅ 已修复 | `core/coroutine` | `CoroutineFramePool` `BlockHeader::pool` 存裸指针（已补齐侵入式引用计数 `FramePoolState` 保活并加单测验证） | **侵入式引用计数**（仅借出态持引用，归还前先置空，零稳态分配、绝对无环） |
@@ -39,7 +39,7 @@
 - **位置**：[player.hpp](../src/yacut/editor/player.hpp#L131-L133)、[player.cpp](../src/yacut/editor/player.cpp#L1676-L1863)
 - **结论**：经确认，`YACutEditor` / `YACutPlayer` 对外契约为**单宿主线程访问**，不支持多线程并发调用（`apps/` 宿主均在单一 UI 线程调用）。因此不存在 `impl_` 跨线程读写竞态，**保持 `std::unique_ptr<Impl>`**（单改 `shared_ptr` 也不解决指针变量本身的竞争）。已修正 [player.hpp](../src/yacut/editor/player.hpp#L10-L12) 与 L102 注释以明确单线程契约，后续可顺手移除不再需要的 `facade_mutex_`。
 
-#### `L-04`：`Win32Window` 跨线程 `DestroyWindow()` UAF 与非原子 `vulkan_attached`（🔴 高危）
+#### `L-04`：`Win32Window` 跨线程 `DestroyWindow()` UAF 与非原子 `vulkan_attached`（✅ 已修复）
 - **位置**：[win32_window.cpp](../src/yacut/platform/windows/win32_window.cpp#L534-L545)、[win32_window.cpp](../src/yacut/platform/windows/win32_window.cpp#L570-L796)、[win32_window.cpp](../src/yacut/platform/windows/win32_window.cpp#L856-L907)
 - **现状**：
   1. `HWND` 通过 `GWLP_USERDATA` 持有裸 `DesktopWindow::Impl*`。`~DesktopWindow()` 直接调用 `DestroyWindow(hwnd)`，但 Win32 规定 **`DestroyWindow` 只能从创建该窗口的线程调用，跨线程调用会静默失败**。当超时收尸线程（`OrphanedSession`）持有最后一个 `std::shared_ptr<DesktopVideoSurface>` 并析构窗口时，`HWND` 仍然存活，但 `Impl` 已被释放，下一次 16ms `WM_TIMER` 或 `WM_PAINT` 必然在 `Impl::proc` 中 UAF。
@@ -49,19 +49,21 @@
   - `DesktopWindow::Impl` 记录 `creator_thread_id`，`~DesktopWindow()` 若不在创建线程，通过 `PostMessageW(hwnd, WM_CLOSE, ...)` 交回窗口线程销毁，并保活 `shared_ptr<Impl>` 直至 `WM_NCDESTROY`；
   - `vulkan_attached` 改为 `std::atomic<bool>`。
 
-#### `L-05`：`CocoaWindow` 非主线程析构导致 `weak_ptr` 失效与 AppKit 跨线程释放（🔴 高危）
+#### `L-05`：`CocoaWindow` 非主线程析构导致 `weak_ptr` 失效与 AppKit 跨线程释放（✅ 已修复，待 macOS 实机编测）
 - **位置**：[cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm#L970-L1026)
 - **现状**：当 `~DesktopWindow()` 在后台线程（如 `OrphanedSession` 收尸线程）执行时，`close()` 向主队列异步投递仅持有 `std::weak_ptr<DesktopWindowImpl>` 的 block，随后 `~DesktopWindow()` 立即退出并销毁最后一个 `shared_ptr<DesktopWindowImpl>`。主队列 block 执行时 `weak.lock()` 失败，导致 `overlay_timer` 未停（永久循环强持有 `YACutPreviewView`）、`[window close]` 未调用，且 `NSWindow`/`NSView`/`NSTimer` 在非主线程被 ARC 析构（AppKit UB/崩溃）。
 - **方案**：`~DesktopWindow()` 检测到 `![NSThread isMainThread]` 时，将 `std::shared_ptr<DesktopWindowImpl> impl = std::move(impl_)` **强捕获**进 `dispatch_async(dispatch_get_main_queue(), ...)`，确保关窗、停定时器、清空 delegate 与 `~DesktopWindowImpl()` 全部在主线程完成。
 
-#### `L-06`：`PacketPrefetcher::State` 持有裸 `IEncodedPacketSource*`（🔴 高危）
-- **位置**：[packet_prefetch.cpp](../src/yacut/pipeline/packet_prefetch.cpp#L38-L40)、[packet_prefetch.cpp](../src/yacut/pipeline/packet_prefetch.cpp#L140-L268)、[packet_prefetch.cpp](../src/yacut/pipeline/packet_prefetch.cpp#L315-L376)
-- **现状**：
-  1. `~PacketPrefetcher()` 仅置 `stopped = true` 并唤醒 `waiter`，不等待在途的独立协程 `read_once`。
-  2. `read_once()` 在锁内判 `stopped` 解锁（L201）后，再调用 `state->source->next(...)`（L211），存在 TOCTOU 窗口；`arm()` 在锁外 `dispatch_on(*state->io_executor, ...)` 也会与外部排空检查竞态；`seek()`/`flush()` 未先校验 `stopped`。
-- **方案**：
-  - `IEncodedPacketSource` 改为 `std::shared_ptr<IEncodedPacketSource>`（或 `weak_ptr` 在 `next`/`seek`/`flush` 边界 `lock()`），与 `PacketPrefetcher` 无循环引用；
-  - **注意**：`io_executor` / `consumer_executor` **绝不可改 `shared_ptr`**（防线程池自 `join` 死锁），应通过把 `dispatch_on` 纳入锁内或严格保证执行器晚于 `PacketPrefetcher` 排空销毁来消除竞态。
+#### `L-06`：`PacketPrefetcher` 与 `RealClipDecodeSession` 并发关闭/打断生命周期（✅ 已修复）
+- **位置**：[packet_prefetch.cpp](../src/yacut/pipeline/packet_prefetch.cpp#L275-L410)、[clip_decode_session.hpp](../src/yacut/editor/clip_decode_session.hpp#L285-L445)、[packet_prefetch_test.cpp](../tests/unit/packet_prefetch_test.cpp#L604-L700)
+- **全流程复审结论**：
+  1. 原先担心的 `PacketPrefetcher::read_once` 解引用已销毁 `source*` 在现有生产全流程中被 `ClipSessionManager`（`entry.in_flight == 0`）+ `SerialExecutor(io_exec_)` 串行哨兵（`abort -> yield_executor`）完整兜住，无需为了理论 TOCTOU 把 `IEncodedPacketSource&` 改成 `shared_ptr` 污染公有签名（且 `io_executor`/`consumer_executor` 严禁改 `shared_ptr`）；
+  2. 顺全流程重审实际发现两处真并发 UAF：
+     - `RealClipDecodeSession` 层：Player `abort_and_drain()`（control 线程）或 Exporter `cancel()`（宿主线程）通过 `for_each_session` 调 `abort_in_flight()`，与 `prewarm` 线程 `sync_window()` / `acquire_active()` 淘汰空闲会话调 `close()` 无锁并发（前者解引用 `packets_`/`demux_`，后者直接 `reset()` 释放；`warm_l0` 升级 `configure_decoder()` 与 `reader_seeks()`/`decoder_flushes()` 同理）；
+     - `PacketPrefetcher` 层：`next()`/`seek()`/`flush()` 跨 `co_await` 后仍通过 `this->state_` 访问状态（若 `consumer_executor` 为线程池且挂起期间析构即 UAF），且 `seek()`/`flush()` 切到 `io_executor` 后未校验 `stopped`。
+- **已落地**（公有接口零变更，严格无死锁）：
+  - `RealClipDecodeSession` 新增 `lifecycle_mutex_`（严格加锁序 `configure_mutex_ -> lifecycle_mutex_ -> PacketPrefetcher::State::mutex`），`close()` 采用三段式（锁内置 `closing_` 并打断 IO → **锁外** `yield_executor(io_exec_)` 排空 → 锁内摘空成员指针、**锁外**按依赖逆序析构），同步保护 `abort_in_flight()` / `quiesce()` / `resume()` / `open_container()` / `configure_decoder()` / `reader_seeks()` / `decoder_flushes()`；
+  - `PacketPrefetcher::next()` / `seek()` / `flush()` 入口先拷贝局部 `std::shared_ptr<State>`，`seek()`/`flush()` 入口及切至 `io_executor` 后均校验 `stopped` 短路返回 `cancelled`；新增单测 `DestroyWhileNextSuspendedOnThreadPoolDoesNotUaf` 与 `DestroyWhileSeekQueuedSkipsSourceSeek`。
 
 #### `L-07`：`VulkanTextureStorage` 裸 `VkDevice` 与 `VulkanGpuContext` 析构顺序（✅ 已修复）
 - **位置**：[vulkan_internal.hpp](../src/yacut/platform/vulkan/vulkan_internal.hpp#L31-L65)、[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L75-L80)、[L244-L330](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L244-L330)、[vulkan_renderer_test.cpp](../tests/unit/vulkan_renderer_test.cpp#L414-L428)
@@ -87,12 +89,12 @@
 
 ### B. 不应套 `shared_ptr`，应改 RAII / 析构顺序 / 同步的隐患
 
-#### `L-02`：`run_prewarm_loop` 漏在 `guard.release()` 前释放 `session`（🔴 高危）
+#### `L-02`：`run_prewarm_loop` 漏在 `guard.release()` 前释放 `session`（✅ 已修复）
 - **位置**：[player.cpp](../src/yacut/editor/player.cpp#L318-L339)（对比 `run_token` L359、`run_refresh` L376、`run_audio_block` L388）
 - **现状**：`run_prewarm_loop` 在 `co_return` 前先 `guard.release()` 再退出作用域释放 `session`。`guard.release()` 唤醒主线程后，主线程可立刻析构 `EditorRuntime`；因 `EditorRuntime` 成员声明顺序中 `control` 位于 `prewarm_pool` 之后，析构 `control` 时 `run_prewarm_loop` 栈帧可能还持有最后一个 `PlayerSession`，其成员 `Transport` 析构时会触碰已销毁的 `rt.control`。
 - **方案**：在 `guard.release();` 之前补 `session.reset();`（同原理在 [exporter.cpp](../src/yacut/editor/exporter.cpp#L150-L161) `run_export_video_token` 递减 `in_flight` 前补 `graph.reset();`）。
 
-#### `L-03`：`YACutExporter::Impl::run_export()` 栈对象早于 `detach_sink()` 析构（🔴 高危）
+#### `L-03`：`YACutExporter::Impl::run_export()` 栈对象早于 `detach_sink()` 析构（✅ 已修复）
 - **位置**：[exporter.cpp](../src/yacut/editor/exporter.cpp#L817-L826)、[exporter.cpp](../src/yacut/editor/exporter.cpp#L870-L1065)、[exporter.cpp](../src/yacut/editor/exporter.cpp#L1154-L1157)
 - **现状**：
   1. `attach_export_sink` 失败提前 `return` 时未调用 `graph->audio()->detach_sink()`，留下悬垂 `AudioCommitter*`；
@@ -105,7 +107,7 @@
   1. `ThreadPoolExecutor` 新增幂等 `stop()`，`~MetalGpuContext::Impl()` 最开头先 `gpu_pool.stop()` 排空 GPU 线程，再调 `clear_pools()` 并释放 Metal 对象；
   2. `MetalGpuContext` 新增 `track_command_completion()` RAII 计数守卫（由独立 `shared_ptr<CompletionTracker>` 保活，避免超时后回调 UAF），已接入色彩转换、合成与 `CAMetalLayer` 上屏全部 3 处 `addCompletedHandler`（先释 `FrameRef` 再归还计数），`clear_pools()` 在等完 `MTLSharedEvent` 后同步等待全部 CPU completion handler 归零。
 
-#### `L-12`：`run_on`、`PreviewSink` 与 `ClipDecoder` 的异步引用捕获与非原子指标（🟡 中危）
+#### `L-12`：`run_on`、`PreviewSink` 与 `ClipDecoder` 的异步引用捕获与非原子指标（✅ 已修复）
 - **位置**：[run_on.hpp](../src/yacut/core/runtime/run_on.hpp#L30-L48)、[preview_sink.cpp](../src/yacut/core/runtime/preview_sink.cpp#L118-L123)、[clip_decoder.hpp](../src/yacut/pipeline/clip_decoder.hpp#L116)
 - **现状**：
   1. `run_on` 按 `const TokenT&` 与 `std::string_view metric_name`（指向成员 `name_`）传参，配合外部 `[this, &token]` lambda，一旦调用方不立即 `co_await` 或提前析构对象即悬垂；
@@ -140,10 +142,11 @@
    - ✅ `L-02`：`run_prewarm_loop` 补 `session.reset()`、`run_export_video_token` 补 `graph.reset()`；
    - ✅ `L-03`：`YACutExporter::Impl::run_export()` 补音视频 RAII `detach_sink` 守卫 + 修复 `VideoPipeline::attach_*_sink` 顺序 + `~YACutGrabber::Impl()` 补 `deactivate()`；
    - ✅ `L-04` / `L-05`：`Win32Window`（`shared_ptr<Impl>` 保活至 `WM_NCDESTROY` + 跨线程 `WM_CLOSE` + 清回调 + `atomic<bool> vulkan_attached`）与 `CocoaWindow`（先清回调 + 非主线程析构强捕获投递主队列）。
-2. **第二批（P1 GPU/Pipeline 生命周期加固）**：
-   - `L-06`：`PacketPrefetcher` `source` 升级 `shared_ptr/weak_ptr` 并收紧 `arm()`/`seek()`/`flush()`；
-   - `L-07` / `L-08`：`VulkanGpuContext` / `MetalGpuContext` `~Impl()` 先停 `gpu_pool`、`VulkanTextureStorage` 拆 `VkDeviceHolder`、`Metal` completion handler 计数排空；
-   - `L-12` / `L-13`：`run_on` 传值、`PreviewSink` 排空、`ClipDecoder::metrics_` 原子化、`VideoToolbox` `WaitForAsynchronousFrames`、`CocoaSurface` 加锁。
-3. **第三批（P2 潜伏项按需随用随改）**：
-   - `L-09`：`CoroutineFramePool` 启用前补齐 `PoolState` 保活；
-   - `L-10` / `L-11` / `L-14`：`Metrics`/`AssetOpener` 共享所有权、`AudioTrackDecoder` `SourceTable` 快照、`SequenceSpec` 复合片段缓存升级。
+2. **第二批（P1 GPU/Pipeline 生命周期加固 — ✅ 已落地）**：
+   - ✅ `L-06`：`RealClipDecodeSession` 增 `lifecycle_mutex_` + 三段式无锁等待 `close()`；`PacketPrefetcher` `next()`/`seek()`/`flush()` 局部持有 `shared_ptr<State>` 并补 `stopped` 校验；
+   - ✅ `L-07` / `L-08`：`VulkanGpuContext` / `MetalGpuContext` `~Impl()` 先停 `gpu_pool`、`VulkanTextureStorage` 拆 `VkDeviceHolder`、`Metal` completion handler 计数排空；
+   - ✅ `L-12` / `L-13`：`run_on` 传值 `TokenContext`、`PreviewSink` 名称移入 `PacerState`、`ClipDecoder::metrics_` 原子化、`VideoToolbox` `WaitForAsynchronousFrames`、`CocoaSurface` 加锁、`CGDataProvider` COW `shared_ptr` 缓冲。
+3. **第三批（P2 潜伏项 — ✅ 已收口，余项已回写 `known_issues.md`）**：
+   - ✅ `L-09`：`CoroutineFramePool` 拆侵入式原子引用计数 `detail::FramePoolState`；
+   - ✅ `L-10` / `L-11` / `L-14`：`VideoSurface`/`IAudioOutput`/`Metrics`/`AssetOpener` 共享所有权、`AudioTrackDecoder` `SourceTable` 快照、`TimerExecutor` 锁外析构回调；
+   - ⏸️ 挂起余项：`SequenceSpec::compound_clips` 并入 `ISSUE-09` 挂起；Apple/macOS 改动（`L-05`/`L-08`/`L-13`）待 macOS 实机编译与单测验证；`YACutPlayer::Impl::facade_mutex_` 可选清理。

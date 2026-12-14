@@ -286,24 +286,46 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
         return rw;
       }
     }
-    reader_ = std::move(reader);
-    packets_ = std::make_unique<SessionPacketSource>(*reader_);
+    auto packets = std::make_unique<SessionPacketSource>(*reader);
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        return core::ErrorCode::cancelled;
+      }
+      reader_ = std::move(reader);
+      packets_ = std::move(packets);
+    }
     return {};
   }
 
   core::Status configure_decoder() override {
     std::lock_guard<std::mutex> lock(configure_mutex_);
-    if (clip_decoder_ != nullptr) {
-      return {};
+    SessionPacketSource* packets_ptr = nullptr;
+    const core::KeyframeIndex* keyframes_ptr = nullptr;
+    pipeline::ClipDemuxer* existing_demux = nullptr;
+    {
+      std::lock_guard<std::mutex> llock(lifecycle_mutex_);
+      if (closing_) {
+        return core::ErrorCode::cancelled;
+      }
+      if (clip_decoder_ != nullptr) {
+        return {};
+      }
+      if (reader_ == nullptr || packets_ == nullptr) {
+        return core::ErrorCode::not_ready;
+      }
+      packets_ptr = packets_.get();
+      keyframes_ptr = &reader_->video_keyframes();
+      existing_demux = demux_.get();
     }
-    if (reader_ == nullptr || packets_ == nullptr) {
-      return core::ErrorCode::not_ready;
-    }
-    if (demux_ == nullptr) {
+
+    std::unique_ptr<pipeline::ClipDemuxer> new_demux;
+    if (existing_demux == nullptr) {
       pipeline::ClipDemuxer::Config cfg;
       cfg.consumer = 1;
-      demux_ = std::make_unique<pipeline::ClipDemuxer>(*packets_, io_exec_, decode_exec_, cfg);
+      new_demux = std::make_unique<pipeline::ClipDemuxer>(*packets_ptr, io_exec_, decode_exec_, cfg);
     }
+    pipeline::ClipDemuxer& demux_ref = new_demux != nullptr ? *new_demux : *existing_demux;
     auto decoder = create_video_decoder(backends_, decoder_backend_, /*single_thread=*/false);
     if (!decoder) {
       decoder = std::make_unique<ffmpeg::FFmpegSoftVideoDecoder>();
@@ -315,9 +337,28 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     // 重排/倒放窗口的内存预算按分辨率分级：高分辨率单帧更大，固定上限会让窗口只剩几帧。
     decode_cfg.reorder_budget = pipeline::reorder_budget_for_resolution(width_, height_);
     // 关键帧索引用于正向追帧前跳；reader 生命周期覆盖解码器。
-    decode_cfg.keyframes = &reader_->video_keyframes();
-    clip_decoder_ = std::make_unique<pipeline::ClipDecoder>(
-        "fg.clip_decode", decode_exec_, std::move(decoder), *demux_, std::move(decode_cfg));
+    decode_cfg.keyframes = keyframes_ptr;
+    auto new_decoder = std::make_unique<pipeline::ClipDecoder>(
+        "fg.clip_decode", decode_exec_, std::move(decoder), demux_ref, std::move(decode_cfg));
+
+    bool closed = false;
+    {
+      std::lock_guard<std::mutex> llock(lifecycle_mutex_);
+      if (closing_) {
+        closed = true;
+      } else {
+        if (demux_ == nullptr && new_demux != nullptr) {
+          demux_ = std::move(new_demux);
+        }
+        clip_decoder_ = std::move(new_decoder);
+      }
+    }
+    if (closed) {
+      // 锁外按依赖逆序释放局部对象（ClipDecoder 引用 ClipDemuxer），绝不发布到已关闭会话。
+      new_decoder.reset();
+      new_demux.reset();
+      return core::ErrorCode::cancelled;
+    }
     return {};
   }
 
@@ -326,19 +367,43 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   void close() noexcept override {
-    if (packets_ != nullptr) {
-      packets_->abort_in_flight();
-    }
-    if (demux_ != nullptr) {
-      demux_->abort(/*preserve_cache=*/false);
-      if (demux_->in_flight() > 0) {
-        core::sync_wait(yield_executor(io_exec_));
+    // 三段式关闭：
+    // 1. 持 lifecycle_mutex_ 置 closing_ 并打断在途 IO/预读，阻止后续并发 abort_in_flight() 访问成员；
+    // 2. 锁外等待串行 io_exec_ 排空（绝不持锁等 IO，杜绝死锁）；
+    // 3. 持 lifecycle_mutex_ 摘空全部成员指针，再于锁外按依赖逆序析构。
+    bool need_yield = false;
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        return;
+      }
+      closing_ = true;
+      if (packets_ != nullptr) {
+        packets_->abort_in_flight();
+      }
+      if (demux_ != nullptr) {
+        demux_->abort(/*preserve_cache=*/false);
+        need_yield = demux_->in_flight() > 0;
       }
     }
-    clip_decoder_.reset();
-    demux_.reset();
-    packets_.reset();
-    reader_.reset();
+    if (need_yield) {
+      core::sync_wait(yield_executor(io_exec_));
+    }
+    std::unique_ptr<pipeline::ClipDecoder> dec;
+    std::unique_ptr<pipeline::ClipDemuxer> demux;
+    std::unique_ptr<SessionPacketSource> packets;
+    std::unique_ptr<ffmpeg::MediaStreamReader> reader;
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      dec = std::move(clip_decoder_);
+      demux = std::move(demux_);
+      packets = std::move(packets_);
+      reader = std::move(reader_);
+    }
+    dec.reset();
+    demux.reset();
+    packets.reset();
+    reader.reset();
   }
 
   core::Task<core::VideoResult> decode(const core::ClipDecodeOp& op,
@@ -377,6 +442,10 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   void abort_in_flight(bool permanent) noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (closing_) {
+      return;
+    }
     if (packets_ != nullptr) {
       packets_->abort_in_flight();
     }
@@ -386,13 +455,21 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   void quiesce() noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     continued_epoch_ = 0;
+    if (closing_) {
+      return;
+    }
     if (demux_ != nullptr) {
       demux_->abort(/*preserve_cache=*/true);
     }
   }
 
   void resume() noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (closing_) {
+      return;
+    }
     if (packets_ != nullptr) {
       packets_->clear_abort();
     }
@@ -535,10 +612,12 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   std::uint64_t reader_seeks() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     return reader_ != nullptr ? reader_->stats().seek_count : 0;
   }
 
   std::uint64_t decoder_flushes() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     return clip_decoder_ != nullptr ? clip_decoder_->flush_count() : 0;
   }
 
@@ -572,6 +651,10 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   bool prefer_platform_buffer_ = false;
   SourceProbeCache* probe_cache_ = nullptr;
   std::mutex configure_mutex_;
+  // 保护 reader_/packets_/demux_/clip_decoder_ 指针在并发 abort_in_flight()/统计读取与
+  // close()/configure_decoder() 之间的生命周期同步；加锁顺序严格为 configure_mutex_ -> lifecycle_mutex_。
+  mutable std::mutex lifecycle_mutex_;
+  bool closing_ = false;
 
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
   std::unique_ptr<SessionPacketSource> packets_;
