@@ -761,6 +761,7 @@ VulkanGpuContext::Impl::UploadSlot* VulkanGpuContext::Impl::acquire_upload_slot_
       return nullptr;
     }
     slot.in_flight = false;
+    slot.held_target.reset();
   }
   if (!ensure_upload_slot(slot, required_bytes)) {
     return nullptr;
@@ -770,6 +771,7 @@ VulkanGpuContext::Impl::UploadSlot* VulkanGpuContext::Impl::acquire_upload_slot_
 }
 
 bool VulkanGpuContext::Impl::upload_planes_locked(VulkanTextureStorage& storage,
+                                                  const core::FrameRef& target_owner,
                                                   const std::uint8_t* src, hal::PixelFormat fmt,
                                                   std::uint32_t width, std::uint32_t height,
                                                   std::uint64_t* out_seq) noexcept {
@@ -853,6 +855,9 @@ bool VulkanGpuContext::Impl::upload_planes_locked(VulkanTextureStorage& storage,
     seq = 0;
   } else {
     slot->in_flight = true;
+    // 保活目标纹理句柄直至上传 fence 完成：即使下游因 token 取消提前释放 FrameRef，
+    // 也不会在 vkCmdCopyBufferToImage 未完成前把同一 VkImage 归还纹理池造成跨帧画面污染。
+    slot->held_target = target_owner;
   }
 
   if (out_seq != nullptr) {
@@ -930,10 +935,18 @@ void VulkanGpuContext::Impl::watcher_loop() {
 
 void VulkanGpuContext::Impl::clear_pools() noexcept {
   drain_fences();
+  std::vector<core::FrameRef> released_uploads;
   if (device != VK_NULL_HANDLE) {
     std::lock_guard<std::mutex> qlock(queue_mutex);
     vkDeviceWaitIdle(device);
+    for (UploadSlot& slot : upload_slots) {
+      slot.in_flight = false;
+      if (slot.held_target.valid()) {
+        released_uploads.push_back(std::move(slot.held_target));
+      }
+    }
   }
+  released_uploads.clear();
   std::lock_guard<std::mutex> lock(pools_mutex);
   pools.clear();
 }
@@ -990,10 +1003,15 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
     return core::ErrorCode::render_failed;
   }
 
+  storage->color = external.color;
+  storage->kind = hal::TextureKind::native_texture;
+  storage->native_texture = storage;
+  core::FrameRef frame(std::move(handle));
+
   std::uint64_t upload_seq = 0;
   {
     std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
-    if (!impl_->upload_planes_locked(*storage,
+    if (!impl_->upload_planes_locked(*storage, frame,
                                      static_cast<const std::uint8_t*>(external.native_handle),
                                      external.format, external.width, external.height,
                                      &upload_seq)) {
@@ -1001,11 +1019,8 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
     }
   }
 
-  storage->color = external.color;
   storage->completion_fence = upload_seq;
-  storage->kind = hal::TextureKind::native_texture;
-  storage->native_texture = storage;
-  core::FrameRef frame(std::move(handle), core::FrameSync{upload_seq});
+  frame.set_sync(core::FrameSync{upload_seq});
   return hal::ImportedTexture{std::move(frame), upload_seq};
 }
 

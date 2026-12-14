@@ -13,7 +13,8 @@
 namespace yacut::platform::windows {
 
 DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
-    : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title)}),
+    : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title),
+                                  config.initially_visible}),
       presenter_(window_),
       fill_mode_(config.fill_mode),
       prefer_vulkan_(config.prefer_vulkan) {}
@@ -21,6 +22,8 @@ DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
 DesktopVideoSurface::~DesktopVideoSurface() { detach_renderer(); }
 
 core::Status DesktopVideoSurface::create() { return window_.create(); }
+
+void DesktopVideoSurface::show() noexcept { window_.show(); }
 
 int DesktopVideoSurface::run_message_loop() { return window_.run_message_loop(); }
 

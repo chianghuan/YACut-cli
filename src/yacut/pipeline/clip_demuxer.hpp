@@ -81,6 +81,9 @@ class ClipDemuxer {
   // 当前解复用器与预读器是否保持流连续，可安全在同 GOP 内前向续解。
   bool can_continue() const noexcept;
 
+  // 底层预读器是否曾发生丢包/打断导致流不连续（供解码器强制 flush + seek 重建参考链）。
+  bool stream_dropped() const noexcept { return prefetch_.stream_dropped(); }
+
   // 本代次是否已由 barrier 定位到该 source_target；是则解码器只需本地重置。
   bool positioned_for(std::uint64_t epoch, std::chrono::nanoseconds source_target) const noexcept;
 

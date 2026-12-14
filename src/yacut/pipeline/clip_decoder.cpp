@@ -293,33 +293,45 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       // target 已不晚于最后解出帧，更优候选不会再来，允许直接退回保留帧。
       if (std::optional<hal::DecodedFrame> hit = reorder_.take_for(
               source_ts, kSelectionTolerance, direction, hold, /*allow_held=*/true)) {
-        epoch_ = token.context.epoch;
-        request_ = request;
+        // 若流已断连或预读曾丢包，仅返回当前缓存帧而不刷新 epoch_，
+        // 确保后续离开缓存窗口需要继续读包时必然触发 flush + seek 重建 H.264 参考链。
+        if (!stream_continuity_broken_ && !demux_.stream_dropped()) {
+          epoch_ = token.context.epoch;
+          request_ = request;
+        }
         publish_cursor();
         co_return VideoResult::success(std::move(hit->frame), hit->pts);
       }
     }
   }
 
-  // 正放 / 正向 scrub 前跳：目标已经越过下一个关键帧时，直接 seek 到该关键帧起解，
-  // 而不是顺序解过中间那些注定被裁掉的帧。落点取 <= target 的最近关键帧（等价于反复
-  // 应用「跳到下一个关键帧」，但只需一次 seek），绝不显示目标之后的内容；倒放不适用。
+  // 正放 / 正向 scrub 大跨度前跳：目标已经越过远处的下一个关键帧（距上次解出超过 6 帧）时，
+  // 直接 seek 到该关键帧起解，而不是顺序解过中间大量废帧；
+  // 正常顺播靠近 GOP 边界时直接顺序读过关键帧，避免 MP4 索引 DTS 小于 PTS 导致
+  // AVSEEK_FLAG_BACKWARD 错退回上一个 GOP 起点产生重解卡顿。倒放不适用。
   bool jump_to_keyframe = false;
-  std::chrono::nanoseconds jump_target{0};
   if ((playback_mode || token.scrub.active) && source_forward && have_epoch_ &&
       last_decoded_pts_.has_value() && config_.keyframes != nullptr &&
       !config_.keyframes->empty()) {
+    const std::chrono::nanoseconds jump_threshold =
+        frame_duration * static_cast<std::int64_t>(std::max<std::size_t>(
+                             config_.forward_keyframe_jump_frames, 1));
     if (const auto kf = config_.keyframes->at_or_before(source_ts + kSelectionTolerance);
-        kf.has_value() && kf->pts > *last_decoded_pts_ + kSelectionTolerance) {
+        kf.has_value() && kf->pts > *last_decoded_pts_ + jump_threshold) {
       jump_to_keyframe = true;
-      jump_target = kf->pts;
     }
   }
 
-  if (!have_epoch_ || token.context.epoch != epoch_ || clip_changed || jump_to_keyframe) {
+  // 容器正常到尾且已完整排空 DPB 时（demux_exhausted_ == true），同代次后续请求只会从
+  // reorder_ 取已解尾帧而不再向解码器喂包；此时不因 EOF 阶段置位的 stream_continuity_broken_
+  // 触发无效 flush + 重解。跨代次时 can_continue_same_gop 本身已拒绝 demux_exhausted_。
+  const bool stream_broken =
+      (!demux_exhausted_ && stream_continuity_broken_) || demux_.stream_dropped();
+  if (!have_epoch_ || token.context.epoch != epoch_ || clip_changed || jump_to_keyframe ||
+      stream_broken) {
     const bool can_continue_same_gop =
         have_epoch_ && !clip_changed && !reversed && !demux_exhausted_ &&
-        !stream_continuity_broken_ && !keyframe_mode && !jump_to_keyframe &&
+        !stream_broken && !keyframe_mode && !jump_to_keyframe &&
         demux_.continued_for(token.context.epoch);
     if (can_continue_same_gop) {
       // 只在正放时早丢：反向目标需要保留低处帧，prune 会把刚解出的窗口削掉。
@@ -347,15 +359,17 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       segment_start_pts_.reset();
       last_decoded_pts_.reset();
       gop_seek_armed_ = true;
-      // 正放与倒放都从当前目标定位：reader 使用 BACKWARD，倒放会落到目标前的
-      // 最近关键帧，随后只解码该 GOP 内到目标的帧。目标继续递减越过关键帧时，
-      // 由下方回退分支 seek 到前一 GOP，不再一次性解码整个片段。
-      const auto seek_target = jump_to_keyframe ? jump_target : source_ts;
+      // 始终以 source_ts 作为 seek 目标（配合 BACKWARD 必落到 <= source_ts 的真实关键帧），
+      // 避免用 MP4 AVIndexEntry 的 DTS 定位时错退回前一 GOP 起点。
+      const auto seek_target = source_ts;
+      // 仅当 barrier 已在新代次上物理重定位且未发生断流丢包时跳过重复 seek（design D5）。
+      const bool already_repositioned =
+          !demux_.stream_dropped() && !demux_.continued_for(token.context.epoch) &&
+          demux_.positioned_for(token.context.epoch, seek_target) &&
+          (!have_epoch_ || token.context.epoch != epoch_);
       // 先发布本 token 的代次，旧代次的在途预读随之作废（design D4）。
       demux_.set_epoch(token.context.epoch);
-      // barrier 已把 Source 物理定位到本次落点时，消费者只做本地重置，
-      // 禁止各自再 seek reader（design D5）。
-      if (!demux_.positioned_for(token.context.epoch, seek_target)) {
+      if (!already_repositioned) {
         // demux 取包/定位可能在 IO 执行器上推进；用 await_on 保证恢复后仍在解码 strand。
         const core::Status sought = co_await core::await_on(executor_, demux_.seek(seek_target));
         if (!sought.ok()) {
@@ -574,8 +588,59 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       continue;
     }
 
-    // 定位/换段后，本段最早产出帧仍晚于目标：该 target 不可能有帧。
-    // 正放继续读只会把素材整体推进到目标之后（开头缺口）；倒放则已到素材低位。
+    // 定位/换段后，本段最早产出帧仍晚于目标：
+    // 正放/前向 seek 时，常见原因是容器索引存 DTS（DTS < PTS）或 seek 容差导致落到了
+    // 下一个 GOP 的关键帧（如 seek 到上一 GOP 末尾 B 帧重排区）。允许借助关键帧索引
+    // 向前回退 1 个关键帧（无索引时按退避步长回退）重 seek 一次，确保绝不越过目标 GOP。
+    if (!reversed && below_segment_start && gop_seek_armed_) {
+      std::optional<std::chrono::nanoseconds> fallback_target;
+      if (config_.keyframes != nullptr && !config_.keyframes->empty()) {
+        // 找到本次实际落点所属的关键帧，再取严格早于它的前一个关键帧。
+        const auto landed_kf =
+            config_.keyframes->at_or_before(*segment_start_pts_ + kSelectionTolerance);
+        if (landed_kf.has_value()) {
+          const auto prev_kf = config_.keyframes->at_or_before(
+              landed_kf->pts - std::chrono::nanoseconds(1));
+          if (prev_kf.has_value()) {
+            fallback_target = prev_kf->pts;
+          }
+        }
+      } else if (source_ts > std::chrono::nanoseconds::zero()) {
+        const std::chrono::nanoseconds backoff = std::max(
+            frame_duration * 8, std::chrono::nanoseconds(std::chrono::milliseconds(500)));
+        fallback_target = source_ts > backoff ? (source_ts - backoff)
+                                              : std::chrono::nanoseconds::zero();
+      }
+      if (fallback_target.has_value()) {
+        gop_seek_armed_ = false;
+        const core::Status flushed = decoder_->flush();
+        if (!flushed.ok()) {
+          stream_continuity_broken_ = true;
+          co_return VideoResult::failed(ExecError::execution_failed);
+        }
+        flush_count_.fetch_add(1, std::memory_order_relaxed);
+        needs_keyframe_ = true;
+        keyframe_scan_ = 0;
+        reorder_.clear();
+        demux_exhausted_ = false;
+        stream_continuity_broken_ = false;
+        segment_start_pts_.reset();
+        last_decoded_pts_.reset();
+        packets = 0;
+        probes = 0;
+        const core::Status sought =
+            co_await core::await_on(executor_, demux_.seek(*fallback_target));
+        if (!sought.ok()) {
+          if (sought.error() == ErrorCode::cancelled || token.cancelled()) {
+            co_return VideoResult::cancelled();
+          }
+          co_return VideoResult::failed(ExecError::execution_failed);
+        }
+        continue;
+      }
+    }
+
+    // 回退后仍早于本段最早产出帧（或已无更早关键帧，即素材开头缺口）：该 target 无帧。
     if (below_segment_start) {
       co_return reversed ? VideoResult::end_of_stream() : VideoResult::missing();
     }

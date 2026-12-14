@@ -1239,3 +1239,178 @@ TEST(ClipDecoder, BackwardScrubNudgeIsServedFromBuffer) {
   EXPECT_EQ(stage.flush_count(), std::uint64_t{0});
   EXPECT_EQ(decoder->flush_calls, 0);
 }
+
+TEST(ClipDecoder, StreamBreakBeforeLayer0CacheHitForcesFlushAndSeekOnAdvance) {
+  FakeSource source;
+  source.keyframes = {ms(0), ms(100)};
+  for (int i = 0; i < 20; ++i) {
+    source.packets.push_back(make_packet(i * 10));
+  }
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                   ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 8});
+  auto owned = std::make_unique<FakeDecoder>();
+  FakeDecoder* decoder = owned.get();
+
+  core::InlineExecutor executor;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, ClipDecoderConfig{});
+
+  auto make_fwd_request = [](std::int64_t ts_ms) {
+    core::ClipRequest req;
+    req.clip_id = 1;
+    req.source = 1;
+    req.source_ts = ms(ts_ms);
+    req.source_in = ms(0);
+    req.source_out = ms(200);
+    req.reversed = false;
+    return req;
+  };
+
+  // 代次 1 正常解码到 30ms。
+  const core::VideoResult r1 = decode_clip(stage, 1, make_fwd_request(30), 1);
+  ASSERT_EQ(r1.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(r1), ms(30).count());
+  const int seeks_after_r1 = source.seek_calls;
+
+  // 模拟预读被硬打断丢包（stream_dropped=true）。
+  demux.abort(/*preserve_cache=*/false);
+  EXPECT_TRUE(demux.stream_dropped());
+
+  // 代次 2 在 30ms 命中第 0 层缓存：可直接返回缓存帧，但绝不能把 epoch_ 刷成干净态。
+  demux.continue_after_epoch(2, ms(30));
+  const core::VideoResult r2 = decode_clip(stage, 2, make_fwd_request(30), 2);
+  ASSERT_EQ(r2.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(r2), ms(30).count());
+
+  // 同代次 2 继续向前推进到 50ms（超出缓存）：必须强制 flush + seek 重建参考链，绝不跨缺口喂包。
+  const core::VideoResult r3 = decode_clip(stage, 2, make_fwd_request(50), 3);
+  ASSERT_EQ(r3.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(r3), ms(50).count());
+  EXPECT_TRUE(decoder->flush_calls >= 1);
+  EXPECT_TRUE(source.seek_calls > seeks_after_r1);
+}
+
+TEST(ClipDecoder, NormalSequentialAdvanceAcrossKeyframeDoesNotSpuriouslyFlushOrSeek) {
+  FakeSource source;
+  source.keyframes = {ms(0), ms(100)};
+  for (int i = 0; i < 20; ++i) {
+    source.packets.push_back(make_packet(i * 33));
+  }
+
+  core::KeyframeIndex kf_index;
+  // 模拟 MP4 AVIndexEntry 的 DTS 偏移：实际关键帧在 132ms，但索引时间戳记录在 99ms。
+  kf_index.assign({core::Keyframe{ms(0), 0}, core::Keyframe{ms(99), 100}});
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                   ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 8});
+  auto owned = std::make_unique<FakeDecoder>();
+  FakeDecoder* decoder = owned.get();
+
+  core::InlineExecutor executor;
+  ClipDecoderConfig config;
+  config.decoder.fps_numerator = 30;
+  config.decoder.fps_denominator = 1;
+  config.keyframes = &kf_index;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, config);
+
+  auto make_fwd_request = [](std::int64_t ts_ms) {
+    core::ClipRequest req;
+    req.clip_id = 1;
+    req.source = 1;
+    req.source_ts = ms(ts_ms);
+    req.source_in = ms(0);
+    req.source_out = ms(700);
+    req.reversed = false;
+    return req;
+  };
+
+  for (int i = 0; i < 8; ++i) {
+    const core::VideoResult res =
+        decode_clip(stage, 1, make_fwd_request(i * 33), static_cast<core::TokenId>(i + 1));
+    ASSERT_EQ(res.status, core::ExecStatus::ok);
+    EXPECT_EQ(stamp_of(res), ms(i * 33).count());
+  }
+  // 正常顺播跨过 99ms/132ms 关键帧边界：仅首帧 1 次定位，0 次无谓 flush 或倒退 seek。
+  EXPECT_EQ(source.seek_calls, 1);
+  EXPECT_EQ(decoder->flush_calls, 0);
+  EXPECT_EQ(stage.flush_count(), std::uint64_t{0});
+}
+
+TEST(ClipDecoder, ForwardSeekOvershootingGopTailFallsBackToPreviousKeyframe) {
+  // 模拟 MP4 AVIndexEntry 存 DTS（DTS < PTS）导致 seek 到上一 GOP 末尾 B 帧重排区时，
+  // 容器误落到下一个 GOP 开头（首帧 PTS > source_ts）的真实场景：
+  // GOP 0: 0..200ms（索引 0ms）；GOP 1: 索引 DTS=160ms，但真实 IDR PTS=240ms。
+  class DtsShiftSource final : public IEncodedPacketSource {
+   public:
+    std::vector<SourcePacket> packets;
+    std::size_t index = 0;
+    int seek_calls = 0;
+    std::vector<std::chrono::nanoseconds> seek_targets;
+
+    core::Expected<SourcePacket> next(const SourceReadContext& /*context*/,
+                                      StreamKind /*kind*/) override {
+      if (index >= packets.size()) {
+        return ErrorCode::container_eof;
+      }
+      return packets[index++];
+    }
+
+    core::Status seek(const SourceReadContext& /*context*/,
+                      std::chrono::nanoseconds timeline_ts) override {
+      ++seek_calls;
+      seek_targets.push_back(timeline_ts);
+      // 模拟 av_seek_frame 按 DTS 索引定位：target >= 160ms 落到 GOP 1（PTS=240ms），
+      // target < 160ms 落到 GOP 0（PTS=0ms）。
+      const std::chrono::nanoseconds landing_pts = timeline_ts >= ms(160) ? ms(240) : ms(0);
+      index = 0;
+      while (index < packets.size() && packets[index].packet.pts < landing_pts) {
+        ++index;
+      }
+      return {};
+    }
+
+    core::Status flush(const SourceReadContext& /*context*/) override { return {}; }
+  };
+
+  DtsShiftSource source;
+  for (const std::int64_t t : {0, 40, 80, 120, 160, 200, 240, 280, 320}) {
+    source.packets.push_back(make_packet(t));
+  }
+
+  core::KeyframeIndex kf_index;
+  kf_index.assign({core::Keyframe{ms(0), 0}, core::Keyframe{ms(160), 100}});
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                   ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 8});
+  auto owned = std::make_unique<FakeDecoder>();
+
+  core::InlineExecutor executor;
+  ClipDecoderConfig config;
+  config.decoder.fps_numerator = 25;
+  config.decoder.fps_denominator = 1;
+  config.keyframes = &kf_index;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, config);
+
+  core::ClipRequest req;
+  req.clip_id = 1;
+  req.source = 1;
+  req.source_ts = ms(200);
+  req.source_in = ms(0);
+  req.source_out = ms(360);
+  req.reversed = false;
+
+  const core::VideoResult res = decode_clip(stage, 1, req, 1);
+  ASSERT_EQ(res.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(res), ms(200).count());
+  // 首 seek(200ms) 因 DTS 偏移落到 240ms > 200ms，触发 1 次回退到前一个关键帧 0ms 并精准解出 200ms。
+  ASSERT_EQ(source.seek_calls, 2);
+  EXPECT_EQ(source.seek_targets[0], ms(200));
+  EXPECT_EQ(source.seek_targets[1], ms(0));
+  EXPECT_EQ(stage.flush_count(), std::uint64_t{1});
+}

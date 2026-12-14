@@ -71,6 +71,9 @@ class PacketPrefetcher {
   // 当前预读器是否保持流连续（无丢包、无 EOF、无错误、无在途 IO），可安全前向续解。
   bool can_continue() const noexcept;
 
+  // 是否曾丢弃已从底层读取的包（清缓存/旧代次丢包/底层读被中途打断）；跨线程安全且不要求 in_flight==0。
+  bool stream_dropped() const noexcept;
+
   // barrier 已物理定位后重新武装：清掉旧代次的耗尽/错误状态并补位，
   // 不调用 source（定位由会话层 / EpochBarrier 完成）。
   void restart();

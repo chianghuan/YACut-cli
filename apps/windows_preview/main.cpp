@@ -135,8 +135,14 @@ int run_editor(const PreviewOptions& options) {
   }
 
   const std::wstring title = L"YACut 桌面预览 - " + prepared->display_name.wstring();
-  DesktopVideoSurface surface(DesktopSurfaceConfig{
-      editor.canvas_width(), editor.canvas_height(), title, options.prefer_gpu});
+  DesktopSurfaceConfig surface_config;
+  surface_config.width = editor.canvas_width();
+  surface_config.height = editor.canvas_height();
+  surface_config.title = title;
+  surface_config.prefer_vulkan = options.prefer_gpu;
+  // 先隐藏建窗，待 Vulkan 离屏渲染器、SwapChain 与首帧就绪后再显示，避免启动黑屏等待。
+  surface_config.initially_visible = false;
+  DesktopVideoSurface surface(std::move(surface_config));
   if (!surface.create().ok()) {
     std::cerr << "无法创建预览窗口。\n";
     return 1;
@@ -186,6 +192,10 @@ int run_editor(const PreviewOptions& options) {
   surface.set_scrub_callback([&scrub_controller](ScrubPhase phase, double fraction) {
     scrub_controller.on_scrub(to_common_phase(phase), fraction);
   });
+
+  // 同步预呈首帧后再显示窗口并开播，消除启动黑屏期。
+  static_cast<void>(player.seek(std::chrono::nanoseconds::zero()));
+  surface.show();
 
   if (!player.play().ok()) {
     std::cerr << "无法开始播放。\n";

@@ -74,7 +74,7 @@ struct VulkanGpuContext::Impl {
   };
 
   // 上传槽：staging 缓冲 + 命令缓冲 + fence 三件套。异步上传后 GPU 仍可能在读
-  // staging 数据，因此按环复用，只在上一次提交完成后再覆盖同一槽。
+  // staging 数据并向目标 VkImage 拷贝，因此按环复用并保活 held_target，只在上一次提交完成后再覆盖同一槽。
   struct UploadSlot {
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -84,6 +84,7 @@ struct VulkanGpuContext::Impl {
     void* mapped = nullptr;
     VkDeviceSize capacity = 0;
     bool in_flight = false;
+    core::FrameRef held_target;
   };
 
   struct ReadbackSlot {
@@ -118,9 +119,9 @@ struct VulkanGpuContext::Impl {
   std::uint64_t next_timeline_seq_locked() noexcept;
   bool submit_locked(VkCommandBuffer cmd, VkFence fence, std::uint64_t wait_seq,
                      std::uint64_t signal_seq) noexcept;
-  bool upload_planes_locked(VulkanTextureStorage& storage, const std::uint8_t* src,
-                            hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
-                            std::uint64_t* out_seq) noexcept;
+  bool upload_planes_locked(VulkanTextureStorage& storage, const core::FrameRef& target_owner,
+                            const std::uint8_t* src, hal::PixelFormat fmt, std::uint32_t width,
+                            std::uint32_t height, std::uint64_t* out_seq) noexcept;
 
   bool wait_timeline(std::uint64_t seq) noexcept;
   bool timeline_available() const noexcept { return timeline_sem != VK_NULL_HANDLE; }

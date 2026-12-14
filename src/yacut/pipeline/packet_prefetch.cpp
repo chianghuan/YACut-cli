@@ -95,6 +95,11 @@ bool PacketPrefetcher::can_continue() const noexcept {
          state_->error == ErrorCode::none && state_->in_flight == 0;
 }
 
+bool PacketPrefetcher::stream_dropped() const noexcept {
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->stream_dropped;
+}
+
 void PacketPrefetcher::restart() {
   {
     std::lock_guard<std::mutex> lock(state_->mutex);

@@ -58,9 +58,13 @@ struct ClipDecoderConfig {
   // 正向追赶时丢弃「非参考帧且 pts 已明显落后于目标」的包，不提交解码器。
   // 非参考帧不参与参考链，且已落在目标前一个帧间隔之外，不可能成为落点。
   bool skip_non_reference_when_behind = true;
-  // 关键帧索引（由会话注入，生命周期覆盖解码器）：正放/正向 scrub 时目标已越过下一个
+  // 关键帧索引（由会话注入，生命周期覆盖解码器）：正放/正向 scrub 时目标已越过远方
   // 关键帧就直接 seek 过去，而不是顺序解过中间那些注定被裁掉的帧。为空时不做前跳。
   const core::KeyframeIndex* keyframes = nullptr;
+  // 正放/正向 scrub 前跳到远方关键帧的最小盈亏平衡距离（帧数）：
+  // 只有目标所在 GOP 的关键帧距当前已解位置超过该帧数时，才用 flush+seek 跳过中间废帧；
+  // 正常顺播靠近 GOP 边界时直接顺序读过关键帧，避免边界误 seek 卡顿。
+  std::size_t forward_keyframe_jump_frames = 6;
 };
 
 // 解码器游标快照（线程安全只读）：供控制面判断新代次是否与当前解码流处于同一 GOP 内。

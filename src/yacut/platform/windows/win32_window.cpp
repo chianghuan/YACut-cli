@@ -4,6 +4,7 @@
 #include "yacut/platform/windows/win32_window.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -374,7 +375,7 @@ struct DesktopWindow::Impl {
         vk_surface = VK_NULL_HANDLE;
       }
       vk_instance = VK_NULL_HANDLE;
-      vulkan_attached = false;
+      vulkan_attached.store(false, std::memory_order_release);
       released_owner = std::move(vulkan_renderer_owner);
     }
     released_owner.reset();
@@ -539,13 +540,23 @@ struct DesktopWindow::Impl {
   }
 
   static LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    Impl* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    std::shared_ptr<Impl> self;
     if (message == WM_NCCREATE) {
       const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
-      self = static_cast<Impl*>(create->lpCreateParams);
-      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+      const auto* source = static_cast<const std::shared_ptr<Impl>*>(create->lpCreateParams);
+      if (source != nullptr && *source) {
+        auto* holder = new std::shared_ptr<Impl>(*source);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(holder));
+        self = *holder;
+      }
+    } else {
+      auto* holder =
+          reinterpret_cast<std::shared_ptr<Impl>*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (holder != nullptr) {
+        self = *holder;
+      }
     }
-    if (self == nullptr) {
+    if (!self) {
       return DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
@@ -574,7 +585,7 @@ struct DesktopWindow::Impl {
       }
       case WM_DISPLAYCHANGE: {
 #if defined(YACUT_HAS_VULKAN)
-        if (self->vulkan_attached) {
+        if (self->is_vulkan_attached()) {
           self->force_refresh_display_color(hwnd);
           self->represent_vulkan_overlay(hwnd);
         }
@@ -583,7 +594,7 @@ struct DesktopWindow::Impl {
       }
       case WM_WINDOWPOSCHANGED: {
 #if defined(YACUT_HAS_VULKAN)
-        if (self->vulkan_attached) {
+        if (self->is_vulkan_attached()) {
           std::lock_guard<std::mutex> vlock(self->vulkan_mutex);
           self->refresh_display_color_locked(hwnd);
         }
@@ -592,7 +603,7 @@ struct DesktopWindow::Impl {
       }
       case WM_SIZE: {
 #if defined(YACUT_HAS_VULKAN)
-        if (self->vulkan_attached) {
+        if (self->is_vulkan_attached()) {
           self->refresh_vulkan_overlay_ui_thread(hwnd);
           self->represent_vulkan_overlay(hwnd);
           return 0;
@@ -608,7 +619,7 @@ struct DesktopWindow::Impl {
       case WM_TIMER: {
         if (wparam == kOverlayTimer) {
 #if defined(YACUT_HAS_VULKAN)
-          if (self->vulkan_attached) {
+          if (self->is_vulkan_attached()) {
             if (self->refresh_vulkan_overlay_ui_thread(hwnd)) {
               self->represent_vulkan_overlay(hwnd);
             }
@@ -666,7 +677,7 @@ struct DesktopWindow::Impl {
           if (callback) {
             SetCapture(hwnd);
 #if defined(YACUT_HAS_VULKAN)
-            if (self->vulkan_attached) {
+            if (self->is_vulkan_attached()) {
               self->refresh_vulkan_overlay_ui_thread(hwnd);
               self->represent_vulkan_overlay(hwnd);
             } else
@@ -705,7 +716,7 @@ struct DesktopWindow::Impl {
         }
         if (need_redraw) {
 #if defined(YACUT_HAS_VULKAN)
-          if (self->vulkan_attached) {
+          if (self->is_vulkan_attached()) {
             self->refresh_vulkan_overlay_ui_thread(hwnd);
             self->represent_vulkan_overlay(hwnd);
           } else
@@ -738,7 +749,7 @@ struct DesktopWindow::Impl {
         if (callback) {
           ReleaseCapture();
 #if defined(YACUT_HAS_VULKAN)
-          if (self->vulkan_attached) {
+          if (self->is_vulkan_attached()) {
             self->refresh_vulkan_overlay_ui_thread(hwnd);
             self->represent_vulkan_overlay(hwnd);
           } else
@@ -765,7 +776,7 @@ struct DesktopWindow::Impl {
         }
         if (callback) {
 #if defined(YACUT_HAS_VULKAN)
-          if (self->vulkan_attached) {
+          if (self->is_vulkan_attached()) {
             self->refresh_vulkan_overlay_ui_thread(hwnd);
             self->represent_vulkan_overlay(hwnd);
           } else
@@ -796,7 +807,7 @@ struct DesktopWindow::Impl {
         PAINTSTRUCT paint{};
         HDC device = BeginPaint(hwnd, &paint);
 #if defined(YACUT_HAS_VULKAN)
-        if (self->vulkan_attached) {
+        if (self->is_vulkan_attached()) {
           // Vulkan SwapChain 接管绘制，避免 GDI 覆盖画面造成闪烁。
           EndPaint(hwnd, &paint);
           return 0;
@@ -829,7 +840,10 @@ struct DesktopWindow::Impl {
         return 0;
       }
       case WM_NCDESTROY: {
+        auto* holder =
+            reinterpret_cast<std::shared_ptr<Impl>*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        delete holder;
         break;
       }
       default:
@@ -841,6 +855,7 @@ struct DesktopWindow::Impl {
   DesktopWindowConfig config;
   mutable std::mutex mutex;
   HWND hwnd = nullptr;
+  DWORD creator_thread_id = 0;
   bool open = false;
   KeyCallback on_key;
   OverlayProvider overlay;
@@ -862,9 +877,13 @@ struct DesktopWindow::Impl {
 #if defined(YACUT_HAS_VULKAN)
   // 声明顺序约束：vulkan_renderer_owner 必须位于 vulkan_swapchain 之前，
   // 确保默认析构时 SwapChain 先销毁、VkDevice / VkInstance 后释放。
+  bool is_vulkan_attached() const noexcept {
+    return vulkan_attached.load(std::memory_order_acquire);
+  }
+
   std::mutex vulkan_mutex;
   std::shared_ptr<hal::IRenderer> vulkan_renderer_owner;
-  bool vulkan_attached = false;
+  std::atomic<bool> vulkan_attached{false};
   VkInstance vk_instance = VK_NULL_HANDLE;
   VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
   std::unique_ptr<vulkan::VulkanSwapchain> vulkan_swapchain;
@@ -898,21 +917,33 @@ struct DesktopWindow::Impl {
 };
 
 DesktopWindow::DesktopWindow(DesktopWindowConfig config)
-    : impl_(std::make_unique<Impl>(std::move(config))) {}
+    : impl_(std::make_shared<Impl>(std::move(config))) {}
 
 DesktopWindow::~DesktopWindow() {
 #if defined(YACUT_HAS_VULKAN)
   impl_->detach_vulkan();
 #endif
   HWND hwnd = nullptr;
+  DWORD creator_tid = 0;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     hwnd = impl_->hwnd;
+    creator_tid = impl_->creator_thread_id;
     impl_->open = false;
     impl_->hwnd = nullptr;
+    impl_->on_key = {};
+    impl_->overlay = {};
+    impl_->progress_provider = {};
+    impl_->on_scrub = {};
   }
   if (hwnd != nullptr) {
-    DestroyWindow(hwnd);
+    if (creator_tid == 0 || GetCurrentThreadId() == creator_tid) {
+      DestroyWindow(hwnd);
+    } else {
+      // Win32 规定 DestroyWindow 不可跨线程调用；投递 WM_CLOSE 交回创建线程销毁，
+      // GWLP_USERDATA 持有的 shared_ptr<Impl> 将保活 Impl 直至 WM_NCDESTROY。
+      PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
   }
 }
 
@@ -936,7 +967,7 @@ core::Status DesktopWindow::create() {
   HWND hwnd = CreateWindowExW(0, kWindowClassName, title, style, CW_USEDEFAULT,
                               CW_USEDEFAULT, rectangle.right - rectangle.left,
                               rectangle.bottom - rectangle.top, nullptr, nullptr,
-                              GetModuleHandleW(nullptr), impl_.get());
+                              GetModuleHandleW(nullptr), &impl_);
   if (hwnd == nullptr) {
     return core::ErrorCode::backend_creation_failed;
   }
@@ -944,15 +975,29 @@ core::Status DesktopWindow::create() {
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->hwnd = hwnd;
+    impl_->creator_thread_id = GetCurrentThreadId();
     impl_->open = true;
   }
-  ShowWindow(hwnd, SW_SHOW);
-  UpdateWindow(hwnd);
-  SetForegroundWindow(hwnd);
-  SetFocus(hwnd);
+  if (impl_->config.initially_visible) {
+    show();
+  }
   // 定时刷新左上角叠层，使读秒器在暂停时也能显示冻结读数。
   SetTimer(hwnd, kOverlayTimer, kOverlayIntervalMs, nullptr);
   return {};
+}
+
+void DesktopWindow::show() noexcept {
+  HWND hwnd = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    hwnd = impl_->hwnd;
+  }
+  if (hwnd != nullptr) {
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+  }
 }
 
 void DesktopWindow::set_key_callback(KeyCallback callback) {
@@ -993,7 +1038,7 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   bool need_detach = false;
   {
     std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-    if (impl_->vulkan_attached) {
+    if (impl_->is_vulkan_attached()) {
       if (impl_->vulkan_renderer_owner == renderer_owner) {
         return {};
       }
@@ -1005,7 +1050,7 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   }
 
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-  if (impl_->vulkan_attached) {
+  if (impl_->is_vulkan_attached()) {
     return {};
   }
 
@@ -1040,7 +1085,7 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   impl_->vk_instance = instance;
   impl_->vk_surface = surface;
   impl_->vulkan_swapchain = std::move(swapchain);
-  impl_->vulkan_attached = true;
+  impl_->vulkan_attached.store(true, std::memory_order_release);
   impl_->refresh_display_color_locked(hwnd);
   return {};
 }
@@ -1071,7 +1116,7 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
   }
 
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-  if (!impl_->vulkan_attached || !impl_->vulkan_swapchain) {
+  if (!impl_->is_vulkan_attached() || !impl_->vulkan_swapchain) {
     return core::ErrorCode::not_ready;
   }
   impl_->refresh_display_color_locked(hwnd);

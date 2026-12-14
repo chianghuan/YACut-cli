@@ -569,7 +569,11 @@ class MediaStreamReader::Impl {
       return core::ErrorCode::container_seek_failed;
     }
     // timeline_ts 是素材时间轴时刻（0 = 素材呈现起点），容器定位要叠加起点偏移。
-    const std::chrono::nanoseconds container_ts = timeline_ts + origin_;
+    // 叠加 +1ms 容差抵消 ns ↔ AV_TIME_BASE(1e6) 换算截断（避免精准 seek 到关键帧
+    // 边界时因不足 1us 的舍入误差被 AVSEEK_FLAG_BACKWARD 错退回上一个 GOP）；
+    // 若因此或因 DTS < PTS 落到下一 GOP 开头，由 ClipDecoder 的单次前关键帧回退兜底。
+    const std::chrono::nanoseconds container_ts =
+        timeline_ts + origin_ + std::chrono::milliseconds(1);
     const std::int64_t target = av_rescale_q(container_ts.count(),
                                              AVRational{1, 1'000'000'000},
                                              AV_TIME_BASE_Q);

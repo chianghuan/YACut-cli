@@ -443,7 +443,8 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     }
     // 第 0 层：目标已在已解缓冲内。解码器可纯查表返回，不 flush / 不 seek / 不推进 demux，
     // 因此 IO 中断、demux 耗尽、预算淘汰过都不影响命中——它们只约束“能否继续解码”。
-    if (buffer_covers(cur, request.source_ts)) {
+    if (buffer_covers(cur, request.source_ts) && !reader_->io_interrupted() &&
+        !demux_->stream_dropped()) {
       dbg("buffer-cover");
       return true;
     }

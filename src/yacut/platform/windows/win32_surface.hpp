@@ -23,9 +23,10 @@ namespace yacut::platform::windows {
 struct DesktopSurfaceConfig {
   std::uint32_t width = 640;
   std::uint32_t height = 360;
-  std::wstring title;
+  std::wstring title{};
   bool prefer_vulkan = true;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
+  bool initially_visible = true;
 };
 
 class DesktopVideoSurface final : public hal::VideoSurface {
@@ -37,6 +38,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   DesktopVideoSurface& operator=(const DesktopVideoSurface&) = delete;
 
   core::Status create();
+  void show() noexcept;
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;

@@ -27,7 +27,8 @@ namespace yacut::platform::windows {
 struct DesktopWindowConfig {
   std::uint32_t width = 640;
   std::uint32_t height = 360;
-  std::wstring title;
+  std::wstring title{};
+  bool initially_visible = true;
 };
 
 enum class ScrubPhase : std::uint8_t { begin, move, end };
@@ -48,6 +49,7 @@ class DesktopWindow {
   DesktopWindow& operator=(const DesktopWindow&) = delete;
 
   core::Status create();
+  void show() noexcept;
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;
@@ -83,7 +85,7 @@ class DesktopWindow {
 
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::shared_ptr<Impl> impl_;
 
   friend class DesktopPresenter;
 };
