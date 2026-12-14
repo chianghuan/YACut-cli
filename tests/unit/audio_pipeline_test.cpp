@@ -68,7 +68,7 @@ using yacut::hal::VideoSurface;
 using yacut::hal::MockAudioOutput;
 using yacut::test::wait_on;
 
-Task<AudioResult> make_constant_audio(const AudioRequest& request, float left, float right) {
+Task<AudioResult> make_constant_audio(AudioRequest request, float left, float right) {
   AudioBlock block = AudioBlock::silence(request.output_format, request.range.frames);
   for (std::int64_t i = 0; i < block.frames; ++i) {
     if (block.format.channel_count >= 1) block.channel_data(0)[i] = left;
@@ -238,11 +238,11 @@ TEST(AudioCore, AudioMixAndSinksShareUpstreamForRealtimeAndOffline) {
 
   AudioMixer mixer("mix", executor);
   RealtimeAudioSink rt_sink("rt", executor, ring);
-  auto pull_two = [](TrackId track, const AudioRequest& sub) -> Task<AudioResult> {
+  auto pull_two = [](TrackId track, AudioRequest sub) -> Task<AudioResult> {
     if (track == 1) {
-      return make_constant_audio(sub, 0.6F, -0.4F);
+      return make_constant_audio(std::move(sub), 0.6F, -0.4F);
     }
-    return make_constant_audio(sub, 0.7F, -0.3F);
+    return make_constant_audio(std::move(sub), 0.7F, -0.3F);
   };
 
   AudioRequest req;
@@ -271,8 +271,8 @@ TEST(AudioCore, AudioMixAndSinksShareUpstreamForRealtimeAndOffline) {
   // 离线导出汇点复用相同混音逻辑。
   RecordingAudioCommitter committer;
   OfflineAudioSink off_sink("off", executor, committer);
-  auto pull_one = [](TrackId, const AudioRequest& sub) -> Task<AudioResult> {
-    return make_constant_audio(sub, 0.25F, 0.5F);
+  auto pull_one = [](TrackId, AudioRequest sub) -> Task<AudioResult> {
+    return make_constant_audio(std::move(sub), 0.25F, 0.5F);
   };
 
   req.master_muted = false;

@@ -666,13 +666,16 @@ TEST(PacketPrefetcher, DestroyWhileSeekQueuedSkipsSourceSeek) {
   std::condition_variable gate_cv;
   bool blocker_entered = false;
   bool release_blocker = false;
-  core::dispatch_on(io_pool, [&]() -> core::Task<void> {
-    std::unique_lock<std::mutex> lock(gate_mtx);
-    blocker_entered = true;
-    gate_cv.notify_all();
-    gate_cv.wait(lock, [&] { return release_blocker; });
-    co_return;
-  }());
+  core::dispatch_on(
+      io_pool,
+      [](std::mutex& mtx, std::condition_variable& cv, bool& entered,
+         bool& release) -> core::Task<void> {
+        std::unique_lock<std::mutex> lock(mtx);
+        entered = true;
+        cv.notify_all();
+        cv.wait(lock, [&] { return release; });
+        co_return;
+      }(gate_mtx, gate_cv, blocker_entered, release_blocker));
   {
     std::unique_lock<std::mutex> lock(gate_mtx);
     ASSERT_TRUE(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return blocker_entered; }));

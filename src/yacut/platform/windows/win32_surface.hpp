@@ -9,6 +9,7 @@
 // 未绑定 GPU 或 SwapChain 不可用时平滑退回 GDI 呈现。
 // 头文件仅平台层引用，编辑器层只看到 hal::VideoSurface。
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -42,7 +43,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;
-  bool using_vulkan() const noexcept { return use_vulkan_; }
+  bool using_vulkan() const noexcept { return use_vulkan_.load(std::memory_order_acquire); }
   // 键盘按下回调（虚拟键码，见 VK_*），透传给窗口。
   void set_key_callback(DesktopWindow::KeyCallback callback);
   // 左上角文本叠层，透传给窗口。
@@ -54,23 +55,29 @@ class DesktopVideoSurface final : public hal::VideoSurface {
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
   hal::SurfaceInfo info() const override;
+  void set_fill_mode(core::FillMode mode) noexcept override {
+    fill_mode_.store(mode, std::memory_order_release);
+  }
+  core::FillMode fill_mode() const noexcept override {
+    return fill_mode_.load(std::memory_order_acquire);
+  }
   bool attach_renderer(std::shared_ptr<hal::IRenderer> renderer) override;
   void detach_renderer() noexcept override;
 
   // 诊断：最近一次呈现的缩放落点与视口缓冲尺寸。
   core::PresentRect last_rect() const noexcept { return last_rect_; }
-  std::uint64_t presented() const noexcept { return presented_; }
+  std::uint64_t presented() const noexcept { return presented_.load(std::memory_order_acquire); }
   const std::vector<std::uint8_t>& last_buffer() const noexcept { return scaled_; }
 
  private:
   DesktopWindow window_;
   DesktopPresenter presenter_;
-  core::FillMode fill_mode_ = core::FillMode::aspect_fit;
+  std::atomic<core::FillMode> fill_mode_{core::FillMode::aspect_fit};
   bool prefer_vulkan_ = true;
-  bool use_vulkan_ = false;
+  std::atomic<bool> use_vulkan_{false};
   std::vector<std::uint8_t> scaled_;
   core::PresentRect last_rect_;
-  std::uint64_t presented_ = 0;
+  std::atomic<std::uint64_t> presented_{0};
 };
 
 }  // namespace yacut::platform::windows

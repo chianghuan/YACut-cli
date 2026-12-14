@@ -80,6 +80,28 @@ inline void report_failure(const char* file, int line, const std::string& text,
   std::fprintf(stderr, "    %s\n", message.c_str());
 }
 
+template <class L, class R>
+inline void check_eq(const L& lhs, const R& rhs, const char* file, int line,
+                     const char* lhs_expr, const char* rhs_expr, bool fatal) {
+  if (!(lhs == rhs)) {
+    report_failure(file, line,
+                   std::string("expected ") + lhs_expr + " == " + rhs_expr + ", got " +
+                       describe(lhs) + " vs " + describe(rhs),
+                   fatal);
+  }
+}
+
+template <class L, class R>
+inline void check_ne(const L& lhs, const R& rhs, const char* file, int line,
+                     const char* lhs_expr, const char* rhs_expr, bool fatal) {
+  if (lhs == rhs) {
+    report_failure(file, line,
+                   std::string("expected ") + lhs_expr + " != " + rhs_expr + ", got " +
+                       describe(lhs),
+                   fatal);
+  }
+}
+
 }  // namespace yacut::test
 
 #define NG_CONCAT_INNER(a, b) a##b
@@ -107,47 +129,16 @@ inline void report_failure(const char* file, int line, const std::string& text,
 #define ASSERT_TRUE(expr) NG_CHECK((expr), "expected true: " #expr, true)
 #define ASSERT_FALSE(expr) NG_CHECK(!(expr), "expected false: " #expr, true)
 
-#define EXPECT_EQ(lhs, rhs)                                                        \
-  do {                                                                             \
-    const auto& ng_lhs = (lhs);                                                    \
-    const auto& ng_rhs = (rhs);                                                    \
-    if (!(ng_lhs == ng_rhs)) {                                                     \
-      ::yacut::test::report_failure(                                           \
-          __FILE__, __LINE__,                                                      \
-          std::string("expected " #lhs " == " #rhs ", got ") +                     \
-              ::yacut::test::describe(ng_lhs) + " vs " +                       \
-              ::yacut::test::describe(ng_rhs),                                 \
-          false);                                                                  \
-    }                                                                              \
+#define EXPECT_EQ(lhs, rhs) \
+  ::yacut::test::check_eq((lhs), (rhs), __FILE__, __LINE__, #lhs, #rhs, false)
+
+#define ASSERT_EQ(lhs, rhs)                                                           \
+  do {                                                                                \
+    ::yacut::test::check_eq((lhs), (rhs), __FILE__, __LINE__, #lhs, #rhs, true);     \
   } while (0)
 
-#define ASSERT_EQ(lhs, rhs)                                                        \
-  do {                                                                             \
-    const auto& ng_lhs = (lhs);                                                    \
-    const auto& ng_rhs = (rhs);                                                    \
-    if (!(ng_lhs == ng_rhs)) {                                                     \
-      ::yacut::test::report_failure(                                           \
-          __FILE__, __LINE__,                                                      \
-          std::string("expected " #lhs " == " #rhs ", got ") +                     \
-              ::yacut::test::describe(ng_lhs) + " vs " +                       \
-              ::yacut::test::describe(ng_rhs),                                 \
-          true);                                                                   \
-      return;                                                                      \
-    }                                                                              \
-  } while (0)
-
-#define EXPECT_NE(lhs, rhs)                                                        \
-  do {                                                                             \
-    const auto& ng_lhs = (lhs);                                                    \
-    const auto& ng_rhs = (rhs);                                                    \
-    if (ng_lhs == ng_rhs) {                                                        \
-      ::yacut::test::report_failure(                                           \
-          __FILE__, __LINE__,                                                      \
-          std::string("expected " #lhs " != " #rhs ", got ") +                     \
-              ::yacut::test::describe(ng_lhs),                                 \
-          false);                                                                  \
-    }                                                                              \
-  } while (0)
+#define EXPECT_NE(lhs, rhs) \
+  ::yacut::test::check_ne((lhs), (rhs), __FILE__, __LINE__, #lhs, #rhs, false)
 
 #define EXPECT_NEAR(lhs, rhs, tolerance)                                           \
   do {                                                                             \
