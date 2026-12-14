@@ -112,14 +112,16 @@ class YACutPlayer {
   YACutPlayer();
   explicit YACutPlayer(std::unique_ptr<Impl> impl);
 
-  // 由编辑器在附着/切回预览时激活：复用或构建共享图并启动驱动线程，自动恢复门面持久参数与回调。
+  // 由编辑器在附着/切回预览时激活：复用共享图并启动驱动线程，自动恢复门面持久参数与回调。
+  // direct_gpu_passthrough=false 且底层为 GPU 渲染器时，预览汇点自动经 IGpuContext::readback() 回读为 cpu_buffer。
   core::Status activate(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface,
                         PlayerContent content, std::shared_ptr<PlayerGraph> shared_graph,
                         hal::IAudioOutput* audio_output = nullptr,
                         std::shared_ptr<hal::VideoSurface> surface_owner = nullptr,
                         std::shared_ptr<hal::IAudioOutput> audio_output_owner = nullptr,
                         std::chrono::milliseconds drain_timeout = std::chrono::milliseconds{2000},
-                        std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000});
+                        std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000},
+                        bool direct_gpu_passthrough = true);
 
   // 由编辑器在停止态下按新草稿增量重建；失败时保持旧内容。
   core::Status rebuild(PlayerContent content);

@@ -33,6 +33,7 @@
 
 namespace yacut::hal {
 class IAudioOutput;
+class IRenderer;
 class VideoSurface;
 }  // namespace yacut::hal
 
@@ -62,6 +63,11 @@ struct EditorConfig {
   std::chrono::milliseconds refresh_timeout{2000};
   // 解码会话软上限（传给 ClipSessionManager，默认 12 路；active 与交叠转场必达允许超发）。
   std::size_t decode_session_soft_limit = 12;
+  // 优先从 BackendRegistry 懒创建离屏 GPU 渲染器（如 Vulkan / Metal）；false 时强制使用 CPU 渲染器。
+  bool prefer_gpu = true;
+  // 可选：显式指定优先尝试的渲染后端名称（如 "vulkan" / "apple_metal" 或测试注入名）；
+  // 为空时按 BackendRegistry 注册顺序选择首个可用渲染后端。
+  std::string preferred_renderer{};
 };
 
 class YACutEditor {
@@ -123,7 +129,7 @@ class YACutEditor {
   // 彻底卸载当前目标并销毁全部底层 Reader / Decoder / 帧缓冲池（如移动端退后台、关闭工程）。
   core::Status release_resources();
 
-  // 兼容既有接口：若当前为预览态则执行彻底释放（排空、回调 on_pipeline_destroy 并销毁图）。
+  // 兼容既有接口：若当前为预览态则执行彻底释放（排空、解绑渲染器并销毁图）。
   core::Status detach_surface();
 
   // 原位形态切换（移动端主路径：复用热 Reader / Decoder / Compositor，不重复创建硬解会话；
@@ -137,6 +143,7 @@ class YACutEditor {
                                   PlayerConfig config = {});
 
   bool surface_attached() const noexcept { return target_ == EditorTarget::player; }
+  bool using_gpu_renderer() const noexcept;
 
   // 终身稳定控制门面（与 Editor 同寿，跨 retarget 引用永不悬空；非激活态操作返回 not_ready）。
   YACutPlayer& player() noexcept { return *player_; }
@@ -155,9 +162,9 @@ class YACutEditor {
   const core::BackendRegistry& backends() const noexcept;
 
  private:
-  class RendererProxy;
   explicit YACutEditor(EditorConfig config);
-  core::Status ensure_shared_graph(hal::VideoSurface* surface, bool need_audio);
+  void ensure_renderer();
+  core::Status ensure_shared_graph(bool need_audio);
   core::Status attach_player_impl(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
                                   std::shared_ptr<hal::VideoSurface> surface_owner,
                                   std::shared_ptr<hal::IAudioOutput> audio_output_owner,
@@ -166,7 +173,8 @@ class YACutEditor {
   EditorConfig config_;
   // 使用 shared_ptr：停机排空若遇到极端卡死转交后台回收，可保证线程池与执行器活到最后一个在途协程退出。
   std::shared_ptr<EditorRuntime> runtime_;
-  std::shared_ptr<RendererProxy> renderer_proxy_;
+  // 编辑器独占持有的离屏渲染器（GPU 优先，失败或 prefer_gpu=false 时回落 DesktopCpuRenderer）。
+  std::shared_ptr<hal::IRenderer> renderer_;
   std::shared_ptr<PlayerGraph> shared_graph_;
   bool shared_graph_has_audio_ = false;
   PlayerContent content_;

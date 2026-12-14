@@ -98,67 +98,17 @@ class SimpleOpener final : public yacut::draft::AssetOpener {
   SourceId next_ = 0;
 };
 
-class CpuTestContext final : public yacut::hal::IGpuContext {
- public:
-  explicit CpuTestContext(yacut::hal::IGpuContext& inner) : inner_(inner) {}
-
-  yacut::core::SerialExecutor& executor() noexcept override { return inner_.executor(); }
-  yacut::core::FrameBufferPool& texture_pool(
-      const yacut::hal::TextureDescriptor& descriptor) override {
-    return inner_.texture_pool(descriptor);
-  }
-  Expected<yacut::hal::ImportedTexture> import_texture(
-      const yacut::hal::ExternalTexture& external) override {
-    if (external.kind != yacut::hal::TextureKind::cpu_buffer) {
-      return inner_.import_texture(external);
-    }
-    yacut::hal::ImportedTexture imported;
-    imported.frame = external.owner;
-    return imported;
-  }
-
- private:
-  yacut::hal::IGpuContext& inner_;
-};
-
-class CpuTestRenderer final : public yacut::hal::IRenderer,
-                              public yacut::hal::ICompositorRenderer {
- public:
-  yacut::hal::RendererCapabilities query_capabilities() const noexcept override {
-    return mock_.query_capabilities();
-  }
-  Task<Expected<yacut::hal::RenderResult>> render(
-      const yacut::hal::RenderRequest& request,
-      const yacut::core::VideoToken& token) override {
-    if (token.cancelled()) co_return ErrorCode::cancelled;
-    auto handle = context_.texture_pool(request.output).acquire();
-    yacut::hal::RenderResult result;
-    result.frame = yacut::core::FrameRef(std::move(handle));
-    co_return result;
-  }
-  std::chrono::nanoseconds latency() const noexcept override { return std::chrono::milliseconds(1); }
-  yacut::hal::IGpuContext& context() noexcept override { return context_; }
-  yacut::hal::ICompositorRenderer* compositor_renderer() noexcept override { return this; }
-
- private:
-  yacut::hal::MockRenderer mock_;
-  CpuTestContext context_{mock_.context()};
-};
-
 class DummySurface final : public VideoSurface {
  public:
   SurfaceInfo info() const override { return SurfaceInfo{320, 240}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
   Status present(const yacut::core::VideoToken&, const yacut::core::FrameRef&) override {
     ++presented_;
     return {};
   }
-  void on_pipeline_destroy() noexcept override {}
 
   std::size_t presented() const noexcept { return presented_; }
 
  private:
-  CpuTestRenderer renderer_;
   std::size_t presented_ = 0;
 };
 

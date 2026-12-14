@@ -76,17 +76,14 @@ class SimpleSurface final : public VideoSurface {
     return {};
   }
   SurfaceInfo info() const override { return SurfaceInfo{320, 180}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-  void on_pipeline_destroy() noexcept override {
-    renderer_.release_resources();
-    destroyed_.fetch_add(1, std::memory_order_relaxed);
+  void detach_renderer() noexcept override {
+    detached_.fetch_add(1, std::memory_order_relaxed);
   }
   std::size_t presented() const noexcept { return presented_.load(std::memory_order_relaxed); }
 
  private:
-  yacut::platform::common::DesktopCpuRenderer renderer_;
   std::atomic<std::size_t> presented_{0};
-  std::atomic<std::size_t> destroyed_{0};
+  std::atomic<std::size_t> detached_{0};
 };
 
 std::optional<std::filesystem::path> find_clip_a() {

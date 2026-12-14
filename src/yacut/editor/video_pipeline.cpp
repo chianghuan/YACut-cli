@@ -7,13 +7,88 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <unordered_map>
 #include <utility>
 
 #include "yacut/core/executor/thread_name.hpp"
+#include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/hal/surface.hpp"
 
 namespace yacut::editor {
 namespace {
+
+struct ReadbackCpuTexture : hal::GpuTexture {
+  std::vector<std::uint8_t> pixels;
+};
+
+core::BufferTraits readback_cpu_traits(std::uint32_t width, std::uint32_t height) {
+  core::BufferTraits traits;
+  traits.create = [width, height]() -> void* {
+    auto* tex = new ReadbackCpuTexture{};
+    tex->pixels.resize(static_cast<std::size_t>(width) * height * 4U, 0);
+    tex->native_texture = tex->pixels.data();
+    tex->width = width;
+    tex->height = height;
+    tex->format = hal::PixelFormat::bgra8;
+    tex->kind = hal::TextureKind::cpu_buffer;
+    tex->color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+                                hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                hal::BitDepth::bit8};
+    return hal::to_texture_payload(tex);
+  };
+  traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<ReadbackCpuTexture>(ptr); };
+  return traits;
+}
+
+// 非直通 Surface 适配器：当编辑器使用 GPU 渲染器而预览 Surface 不支持直通（如 GDI/Mock/第三方）时，
+// 在呈现边界通过 IGpuContext::readback() 回读为 cpu_buffer BGRA8 后再交给底层 presenter。
+class ReadbackPresenterAdapter final : public core::IFramePresenter {
+ public:
+  ReadbackPresenterAdapter(hal::IRenderer& renderer, core::IFramePresenter& inner) noexcept
+      : renderer_(renderer), inner_(inner) {}
+
+  core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override {
+    const auto* tex = frame.as<hal::GpuTexture>();
+    if (tex == nullptr || tex->kind == hal::TextureKind::cpu_buffer) {
+      return inner_.present(token, frame);
+    }
+    if (tex->kind != hal::TextureKind::native_texture || tex->width == 0 || tex->height == 0) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+    core::FrameBufferPool& pool = pool_for(tex->width, tex->height);
+    core::BufferHandle handle = pool.acquire();
+    if (!handle.valid()) {
+      return core::ErrorCode::render_failed;
+    }
+    auto* dst = hal::texture_storage_cast<ReadbackCpuTexture>(handle.data());
+    dst->color = tex->color;
+    const hal::ReadbackTarget target{dst->pixels.data(), 0, tex->width, tex->height,
+                                     hal::PixelFormat::bgra8};
+    if (const core::Status st = renderer_.context().readback(frame, target); !st.ok()) {
+      return st;
+    }
+    return inner_.present(token, core::FrameRef(std::move(handle)));
+  }
+
+ private:
+  core::FrameBufferPool& pool_for(std::uint32_t width, std::uint32_t height) {
+    const std::uint64_t key = (static_cast<std::uint64_t>(width) << 32U) | height;
+    std::lock_guard<std::mutex> lock(pool_mutex_);
+    auto it = pools_.find(key);
+    if (it == pools_.end()) {
+      it = pools_.emplace(key, std::make_unique<core::FrameBufferPool>(
+                                   readback_cpu_traits(width, height), 4))
+               .first;
+    }
+    return *it->second;
+  }
+
+  hal::IRenderer& renderer_;
+  core::IFramePresenter& inner_;
+  std::mutex pool_mutex_;
+  std::unordered_map<std::uint64_t, std::unique_ptr<core::FrameBufferPool>> pools_;
+};
 
 std::vector<core::TrackId> collect_video_tracks(const core::Timeline& video_timeline) {
   std::vector<core::TrackId> tracks;
@@ -31,18 +106,12 @@ std::vector<core::TrackId> collect_video_tracks(const core::Timeline& video_time
 }  // namespace
 
 VideoPipeline::VideoPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
-                     core::IFramePresenter* preview_presenter)
-    : runtime_(runtime),
-      renderer_(renderer),
-      preview_presenter_(preview_presenter) {
+                             core::IFramePresenter* preview_presenter)
+    : runtime_(runtime), renderer_(renderer), preview_presenter_(preview_presenter) {
   RenderGraphConfig cfg;
   cfg.session_config.soft_max_decoders = runtime_.decode_session_soft_limit;
-  cfg.prefer_gpu_native_output = (preview_presenter_ != nullptr);
   evaluator_ = std::make_unique<RenderGraphEvaluator>(runtime_, renderer_, cfg);
 }
-
-VideoPipeline::VideoPipeline(EditorRuntime& runtime, hal::VideoSurface& surface)
-    : VideoPipeline(runtime, surface.renderer(), &surface) {}
 
 VideoPipeline::~VideoPipeline() { shutdown(); }
 
@@ -101,7 +170,7 @@ core::Task<core::VideoResult> VideoPipeline::execute(const core::VideoToken& tok
 
   const core::RenderPlan plan = build_plan_for_token(token);
   core::Executor& fg_exec =
-      (renderer_.color_convert_renderer() != nullptr && preview_presenter_ != nullptr)
+      (renderer_.color_convert_renderer() != nullptr)
           ? static_cast<core::Executor&>(renderer_.context().executor())
           : static_cast<core::Executor&>(runtime_.render);
 
@@ -189,7 +258,6 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
     evaluator_->clear_image_cache();
     evaluator_->set_sources(content.sources);
     evaluator_->set_track_count(next_tracks.size());
-    evaluator_->set_prefer_gpu_native_output(preview_presenter_ != nullptr);
   }
 
   {
@@ -206,12 +274,16 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
   return result;
 }
 
-core::Status VideoPipeline::attach_preview_sink(core::IFramePresenter& presenter) {
-  preview_presenter_ = &presenter;
-  export_committer_ = nullptr;
-  if (evaluator_ != nullptr) {
-    evaluator_->set_prefer_gpu_native_output(true);
+core::Status VideoPipeline::attach_preview_sink(core::IFramePresenter& presenter,
+                                                bool direct_gpu_passthrough) {
+  if (!direct_gpu_passthrough && renderer_.color_convert_renderer() != nullptr) {
+    presenter_adapter_ = std::make_unique<ReadbackPresenterAdapter>(renderer_, presenter);
+    preview_presenter_ = presenter_adapter_.get();
+  } else {
+    presenter_adapter_.reset();
+    preview_presenter_ = &presenter;
   }
+  export_committer_ = nullptr;
   rebuild_sink();
   return {};
 }
@@ -220,10 +292,8 @@ core::Status VideoPipeline::attach_export_sink(
     core::IFrameCommitter& committer,
     core::ExportSink::TransparentFrameFactory transparent_frame) {
   preview_presenter_ = nullptr;
+  presenter_adapter_.reset();
   export_committer_ = &committer;
-  if (evaluator_ != nullptr) {
-    evaluator_->set_prefer_gpu_native_output(false);
-  }
   rebuild_sink(std::move(transparent_frame));
   return {};
 }
@@ -231,12 +301,10 @@ core::Status VideoPipeline::attach_export_sink(
 void VideoPipeline::detach_sink() noexcept {
   preview_presenter_ = nullptr;
   export_committer_ = nullptr;
-  if (evaluator_ != nullptr) {
-    evaluator_->set_prefer_gpu_native_output(false);
-  }
   if (sink_initialized_) {
     rebuild_sink();
   }
+  presenter_adapter_.reset();
 }
 
 void VideoPipeline::abort_in_flight(bool permanent) noexcept {
@@ -261,6 +329,7 @@ void VideoPipeline::shutdown() noexcept {
   sink_.reset();
   export_sink_.reset();
   preview_presenter_ = nullptr;
+  presenter_adapter_.reset();
   export_committer_ = nullptr;
   sink_initialized_ = false;
   if (evaluator_ != nullptr) {

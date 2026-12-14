@@ -162,10 +162,11 @@ core::FrameBufferPool& OpContext::cpu_bgra_pool(std::uint32_t width, std::uint32
 
 hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,
                                                     std::uint32_t height) noexcept {
+  // 有 GPU 渲染器时图内恒定输出 native_texture（零常驻 staging 浪费），
+  // 末端非直通 Surface / 软编 Exporter / Grabber 统一通过 IGpuContext::readback() 回读。
   const hal::TextureKind out_kind =
-      (prefer_gpu_native_output && renderer.color_convert_renderer() != nullptr)
-          ? hal::TextureKind::native_texture
-          : hal::TextureKind::cpu_buffer;
+      (renderer.color_convert_renderer() != nullptr) ? hal::TextureKind::native_texture
+                                                     : hal::TextureKind::cpu_buffer;
   return hal::TextureDescriptor{out_kind, hal::PixelFormat::bgra8, width, height};
 }
 

@@ -122,8 +122,6 @@ class FileOpener final : public AssetOpener {
 class CountingSurface final : public VideoSurface {
  public:
   SurfaceInfo info() const override { return SurfaceInfo{1280, 720}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-  void on_pipeline_destroy() noexcept override { renderer_.release_resources(); }
   Status present(const VideoToken&, const FrameRef& frame) override {
     if (!frame.valid()) {
       return ErrorCode::invalid_argument;
@@ -134,7 +132,6 @@ class CountingSurface final : public VideoSurface {
   std::uint64_t presented() const noexcept { return presented_.load(std::memory_order_relaxed); }
 
  private:
-  yacut::platform::common::DesktopCpuRenderer renderer_;
   std::atomic<std::uint64_t> presented_{0};
 };
 

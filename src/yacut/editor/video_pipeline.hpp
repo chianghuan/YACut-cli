@@ -54,8 +54,10 @@ class VideoPipeline final : public EpochParticipant {
  public:
   VideoPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
                 core::IFramePresenter* preview_presenter = nullptr);
-  VideoPipeline(EditorRuntime& runtime, hal::VideoSurface& surface);
   ~VideoPipeline() override;
+
+  hal::IRenderer& renderer() noexcept { return renderer_; }
+  const hal::IRenderer& renderer() const noexcept { return renderer_; }
 
   VideoPipeline(const VideoPipeline&) = delete;
   VideoPipeline& operator=(const VideoPipeline&) = delete;
@@ -67,7 +69,9 @@ class VideoPipeline final : public EpochParticipant {
   core::Task<core::VideoResult> execute(const core::VideoToken& token);
 
   // 末端 Sink 原位热替换（不销毁任何热 ClipSession 与 RenderGraphEvaluator）。
-  core::Status attach_preview_sink(core::IFramePresenter& presenter);
+  // direct_gpu_passthrough=false 且当前为 GPU 渲染器时，自动在末端套 ReadbackPresenterAdapter 回读为 cpu_buffer。
+  core::Status attach_preview_sink(core::IFramePresenter& presenter,
+                                   bool direct_gpu_passthrough = true);
   core::Status attach_export_sink(
       core::IFrameCommitter& committer,
       core::ExportSink::TransparentFrameFactory transparent_frame = {});
@@ -118,6 +122,7 @@ class VideoPipeline final : public EpochParticipant {
 
   EditorRuntime& runtime_;
   hal::IRenderer& renderer_;
+  std::unique_ptr<core::IFramePresenter> presenter_adapter_;
   core::IFramePresenter* preview_presenter_ = nullptr;
   core::IFrameCommitter* export_committer_ = nullptr;
 

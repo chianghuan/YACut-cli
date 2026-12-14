@@ -3,20 +3,24 @@
 
 #pragma once
 
-// macOS 桌面输出面：AppKit 窗口 + CPU 渲染器 + 呈现。
+// macOS 桌面输出面：纯呈现壳（AppKit 窗口 + Metal CAMetalLayer 直通 / CPU 兜底）。
 //
-// 合成按草稿画布出图，本实现按视口等比缩放并留黑边后提交窗口。
-// 头文件仅平台层引用，编辑器层只看到 editor::VideoSurface。
+// 渲染器由 YACutEditor 统一拥有；本输出面通过 attach_renderer() 共享 MetalGpuContext 做零回读上屏，
+// 未绑定 GPU 时平滑退回 CPU 呈现。
+// 头文件仅平台层引用，编辑器层只看到 hal::VideoSurface。
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/surface.hpp"
-#include "yacut/platform/apple/metal_renderer.hpp"
-#include "yacut/platform/common/cpu_renderer.hpp"
 #include "yacut/platform/macos/cocoa_window.hpp"
+
+namespace yacut::platform::apple {
+class MetalGpuContext;
+}  // namespace yacut::platform::apple
 
 namespace yacut::platform::macos {
 
@@ -40,6 +44,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;
+  bool using_metal() const noexcept { return use_metal_; }
   // 键盘按下回调，透传给窗口。
   void set_key_callback(DesktopWindow::KeyCallback callback);
   // 左上角文本叠层，透传给窗口。
@@ -50,8 +55,8 @@ class DesktopVideoSurface final : public hal::VideoSurface {
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
   hal::SurfaceInfo info() const override;
-  hal::IRenderer& renderer() noexcept override;
-  void on_pipeline_destroy() noexcept override;
+  bool attach_renderer(std::shared_ptr<hal::IRenderer> renderer) override;
+  void detach_renderer() noexcept override;
 
   // 诊断：最近一次呈现的缩放落点与视口缓冲尺寸。
   core::PresentRect last_rect() const noexcept { return last_rect_; }
@@ -59,11 +64,13 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   const std::vector<std::uint8_t>& last_buffer() const noexcept { return scaled_; }
 
  private:
+  // 声明顺序约束：attached_renderer_ 位于 window_ 之前，保证窗口先销毁再释放 Metal 上下文。
+  std::shared_ptr<hal::IRenderer> attached_renderer_;
+  apple::MetalGpuContext* metal_ctx_ = nullptr;
   DesktopWindow window_;
   DesktopPresenter presenter_;
-  apple::MetalRenderer metal_renderer_;
-  common::DesktopCpuRenderer cpu_renderer_;
   core::FillMode fill_mode_ = core::FillMode::aspect_fit;
+  bool prefer_metal_ = true;
   bool use_metal_ = false;
   std::vector<std::uint8_t> scaled_;
   core::PresentRect last_rect_;

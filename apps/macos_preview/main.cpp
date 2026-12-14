@@ -81,8 +81,11 @@ int run_editor(const PreviewOptions& options) {
   }
 
   DesktopAssetOpener opener;
-  Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{prepared->resource_root, &opener});
+  EditorConfig editor_config;
+  editor_config.resource_root = prepared->resource_root;
+  editor_config.asset_opener = &opener;
+  editor_config.prefer_gpu = options.prefer_gpu;
+  Expected<std::unique_ptr<YACutEditor>> created = YACutEditor::create(std::move(editor_config));
   if (!created) {
     std::cerr << "无法创建编辑器。\n";
     return 1;
@@ -129,6 +132,12 @@ int run_editor(const PreviewOptions& options) {
     surface.close();
     return 5;
   }
+  std::cout << "[渲染] 后端: "
+            << (surface.using_metal()
+                    ? "Metal GPU (零回读 CAMetalLayer)"
+                    : (editor.using_gpu_renderer() ? "Metal 离屏 GPU + CPU 回读呈现"
+                                                   : "CPU 兜底"))
+            << "\n";
 
   YACutPlayer& player = editor.player();
   const std::chrono::nanoseconds total_duration = editor.duration();

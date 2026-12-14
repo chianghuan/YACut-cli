@@ -28,7 +28,7 @@
 | `ISSUE-18` | 🟡 P1 | `editor` / `platform` | 渲染线程阻塞、Metal 池析构排空与 `color_normalize_op` 回退校验（架构余项已拆分至 `ISSUE-21`、`ISSUE-22`） | ✅ 已解决 |
 | `ISSUE-19` | 🟡 P1 | `core/runtime` | `CachedRenderPlanBuilder` 缓存命中冻结 `EffectOp::local_ts` 且漏算 `transition_extra_clips` | ✅ 已解决 |
 | `ISSUE-20` | 🟢 P2 | `build` / `apps` | CMake 默认无头构建缺陷与双端呈现/预览重复（CLI 目标余项已拆分至 `ISSUE-23`） | ✅ 已解决 |
-| `ISSUE-21` | 🟡 P1 | `editor` / `platform` / `hal` | 编辑器统一离屏 GPU 渲染所有权、`retarget` 热复用与末端 `readback`（从 `ISSUE-18` 拆分） | 待讨论 |
+| `ISSUE-21` | 🟡 P1 | `editor` / `platform` / `hal` | 编辑器统一离屏 GPU 渲染所有权、`retarget` 热复用与末端 `readback`（从 `ISSUE-18` 拆分） | ✅ 已解决 |
 | `ISSUE-22` | 🟡 P1 | `editor/exporter` / `platform` | `YACutExporter` 通过 `BackendRegistry` 接入 `IVideoEncoder`（硬编优先、软编兜底；从 `ISSUE-18` 拆分） | 待讨论 |
 | `ISSUE-23` | 🟢 P2 | `apps/yacut-cli` | 新增面向 AI Agent 的 `yacut-cli` 命令行可执行目标与结构化 JSON 协议（从 `ISSUE-20` 拆分） | ⏸️ 挂起 |
 
@@ -302,8 +302,11 @@
      - 支持直通的预览 `VideoSurface`（Win32+Vulkan、Cocoa+Metal）绑定/共享编辑器同一个 `IGpuContext` 走 GPU-to-GPU 上屏；
      - 不支持直通的 `Surface`、软编 `Exporter` 与截帧 `Grabber` 在 Compositor 之后的末端走统一 `IGpuContext::readback`（复用 `wait_cpu`）。
   3. **`detach_target()` / `retarget` 100% 热复用**：`player ↔ grabber ↔ exporter` 切换时保留 `shared_graph_`，不再因 GPU 图销毁重建。
-- **方案讨论**：_待细化具体接口与迁移步骤_
-- **决议与状态**：`待讨论`
+- **方案讨论**：
+  1. **单向依赖与能力注册（`BackendKind::renderer`）**：在 `hal::renderer.hpp` 新增 `RendererBackend`、`ReadbackTarget`、跨线程 `IGpuContext::readback()`（保留 `wait_cpu()`）与 `IRenderer::reset_pools()`；Windows/Apple 平台后端注册 `"vulkan"` / `"apple_metal"` 渲染工厂（Windows 无头模式默认解锁 `platform_vulkan`，Vulkan SwapChain 扩展改为乐观探测，无显示器/无显卡静默回退）；`YACutEditor` 按 `EditorConfig::{prefer_gpu, preferred_renderer}` 经 `BackendRegistry` 懒创建离屏 `std::shared_ptr<hal::IRenderer>`，失败或 `prefer_gpu=false` 时回落 `DesktopCpuRenderer`；`clone()` 独立懒建渲染器不共享执行器与纹理池。
+  2. **所有权翻转与强保活防逆序析构**：删除 `YACutEditor::RendererProxy` 与 `VideoSurface::{renderer(), on_pipeline_destroy()}`，改为 `VideoSurface::{attach_renderer(shared_ptr<IRenderer>), detach_renderer()}`。`DesktopWindow::Impl` 以强引用 `vulkan_renderer_owner`（声明于 `vulkan_swapchain` 之前）锁内拆 SwapChain/VkSurfaceKHR、锁外释放 owner，确保即使 `YACutEditor` 先于窗口析构，仍严格先销毁 SwapChain 再释放 `VkDevice`/`VkInstance`；macOS `DesktopVideoSurface` 对称持有 `attached_renderer_`。
+  3. **100% 热 `retarget` 与末端回读**：`OpContext::output_descriptor()` 在 GPU 渲染器下始终产出 `native_texture`（零多余 staging 纹理池）；`VideoPipeline::attach_preview_sink(..., direct_gpu_passthrough)` 对非直通 `VideoSurface` 自动包裹 `ReadbackPresenterAdapter`；`YACutExporter::VideoCommitter` 与 `YACutGrabber::grab_locked()` 统一走 `IGpuContext::readback()`（Vulkan 使用独立 `readback_mutex` + 双槽 staging ring + layout 闭环还原；Metal 使用 UMA `getBytes:` 快路径 + 非 Shared blit staging 兜底）；`detach_target()` 完整保留 `shared_graph_` 与离屏 `renderer_`（绝不提前调 `reset_pools()` 伤及 `image_cache_`），超时 Reaper 路径严禁在调用线程提前 `detach_renderer()`。
+- **决议与状态**：`✅ 已解决`（2026-12-14 分两笔提交落地并通过全量验证：`build/host` 512/512 无头单测通过、`build/preview` Release 编译及 516/516 单测通过，新增 `VulkanRenderer.ReadbackNativeTextureSupportsBgraRgbaAndStride`、`EditorPlayer.NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer`、`EditorPlayer.VulkanOffscreenHotRetargetPlayerGrabberExporter`、`Win32VulkanSurface.RendererOutlivesSwapchainWhenExternalOwnerDropsFirst` 回归测试）
 
 ---
 

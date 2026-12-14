@@ -8,10 +8,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/hal/renderer.hpp"
+#if defined(YACUT_HAS_VULKAN) && defined(YACUT_HAS_WIN32_SURFACE)
+#include "yacut/platform/vulkan/vulkan_renderer.hpp"
+#endif
 #include "support/test_framework.hpp"
 
 namespace {
@@ -150,8 +154,19 @@ TEST(Win32DisplayColor, Bakes3DLutFromDisplayP3MatrixAndSkipsIdentity) {
 #if defined(YACUT_HAS_VULKAN) && defined(YACUT_HAS_WIN32_SURFACE)
 TEST(Win32VulkanSurface, PresentsNativeTextureViaSwapchainAndCleansUpSafely) {
   using namespace yacut::hal;
+  using yacut::platform::vulkan::VulkanContextOptions;
+  using yacut::platform::vulkan::VulkanRenderer;
   using yacut::platform::windows::DesktopSurfaceConfig;
   using yacut::platform::windows::DesktopVideoSurface;
+
+  VulkanContextOptions vk_opts;
+  vk_opts.required_instance_extensions = {"VK_KHR_surface", "VK_KHR_win32_surface"};
+  vk_opts.optional_instance_extensions = {"VK_EXT_swapchain_colorspace"};
+  vk_opts.enable_swapchain = true;
+  auto vk_renderer = std::make_shared<VulkanRenderer>(vk_opts);
+  if (!vk_renderer->valid() || !vk_renderer->vulkan_context().swapchain_supported()) {
+    return;
+  }
 
   DesktopSurfaceConfig cfg;
   cfg.width = 160;
@@ -161,25 +176,73 @@ TEST(Win32VulkanSurface, PresentsNativeTextureViaSwapchainAndCleansUpSafely) {
 
   DesktopVideoSurface surface(cfg);
   ASSERT_TRUE(surface.create().ok());
-  if (!surface.using_vulkan()) {
-    surface.close();
-    surface.run_message_loop();
-    return;
-  }
+  ASSERT_TRUE(surface.attach_renderer(vk_renderer));
+  EXPECT_TRUE(surface.using_vulkan());
 
   RenderRequest rreq;
   rreq.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 160, 90};
   rreq.output_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
                                 MatrixCoefficients::identity, ColorRange::full, BitDepth::bit8};
   auto rendered = yacut::core::sync_wait(
-      surface.renderer().compositor_renderer()->render(rreq, yacut::core::VideoToken{}));
+      vk_renderer->compositor_renderer()->render(rreq, yacut::core::VideoToken{}));
   ASSERT_TRUE(rendered.has_value());
 
   ASSERT_TRUE(surface.present(yacut::core::VideoToken{}, rendered.value().frame).ok());
   EXPECT_EQ(surface.presented(), std::uint64_t{1});
 
-  surface.on_pipeline_destroy();
+  surface.detach_renderer();
+  EXPECT_FALSE(surface.using_vulkan());
+  vk_renderer->reset_pools();
   surface.close();
   EXPECT_EQ(surface.run_message_loop(), 0);
+}
+
+TEST(Win32VulkanSurface, RendererOutlivesSwapchainWhenExternalOwnerDropsFirst) {
+  using namespace yacut::hal;
+  using yacut::platform::vulkan::VulkanContextOptions;
+  using yacut::platform::vulkan::VulkanRenderer;
+  using yacut::platform::windows::DesktopSurfaceConfig;
+  using yacut::platform::windows::DesktopVideoSurface;
+
+  VulkanContextOptions vk_opts;
+  vk_opts.required_instance_extensions = {"VK_KHR_surface", "VK_KHR_win32_surface"};
+  vk_opts.optional_instance_extensions = {"VK_EXT_swapchain_colorspace"};
+  vk_opts.enable_swapchain = true;
+  auto vk_renderer = std::make_shared<VulkanRenderer>(vk_opts);
+  if (!vk_renderer->valid() || !vk_renderer->vulkan_context().swapchain_supported()) {
+    return;
+  }
+
+  DesktopSurfaceConfig cfg;
+  cfg.width = 160;
+  cfg.height = 90;
+  cfg.title = L"YACut Vulkan Reverse Lifetime Test";
+  cfg.prefer_vulkan = true;
+
+  DesktopVideoSurface surface(cfg);
+  ASSERT_TRUE(surface.create().ok());
+  ASSERT_TRUE(surface.attach_renderer(vk_renderer));
+  EXPECT_TRUE(surface.using_vulkan());
+
+  RenderRequest rreq;
+  rreq.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 160, 90};
+  rreq.output_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
+                                MatrixCoefficients::identity, ColorRange::full, BitDepth::bit8};
+  auto rendered = yacut::core::sync_wait(
+      vk_renderer->compositor_renderer()->render(rreq, yacut::core::VideoToken{}));
+  ASSERT_TRUE(rendered.has_value());
+  ASSERT_TRUE(surface.present(yacut::core::VideoToken{}, rendered.value().frame).ok());
+  rendered.value().frame.reset();
+
+  // 模拟外部持有者（如 YACutEditor）先于 DesktopVideoSurface 析构：
+  // 窗口内部持有的 vulkan_renderer_owner 强引用保活 VkDevice/VkInstance，
+  // 直至 WM_DESTROY/析构先销毁 SwapChain 再释放 VkDevice，零崩溃。
+  std::weak_ptr<VulkanRenderer> weak_renderer = vk_renderer;
+  vk_renderer.reset();
+  EXPECT_FALSE(weak_renderer.expired());
+
+  surface.close();
+  EXPECT_EQ(surface.run_message_loop(), 0);
+  EXPECT_TRUE(weak_renderer.expired());
 }
 #endif

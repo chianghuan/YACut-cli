@@ -20,8 +20,6 @@ class PlayerGraph {
               core::IFramePresenter* preview_presenter = nullptr, bool enable_audio = false,
               AudioPipelineConfig audio_config = {},
               std::shared_ptr<hal::IRenderer> renderer_owner = {});
-  PlayerGraph(EditorRuntime& runtime, hal::VideoSurface& surface, bool enable_audio = false,
-              AudioPipelineConfig audio_config = {});
   ~PlayerGraph();
 
   PlayerGraph(const PlayerGraph&) = delete;
@@ -33,6 +31,9 @@ class PlayerGraph {
 
   VideoPipeline& video() noexcept { return video_; }
   const VideoPipeline& video() const noexcept { return video_; }
+
+  hal::IRenderer& renderer() noexcept { return video_.renderer(); }
+  const hal::IRenderer& renderer() const noexcept { return video_.renderer(); }
 
   AudioPipeline* audio() noexcept { return audio_.get(); }
   const AudioPipeline* audio() const noexcept { return audio_.get(); }

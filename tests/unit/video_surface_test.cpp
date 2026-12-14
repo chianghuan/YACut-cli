@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include <cstdint>
+#include <memory>
 
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/runtime/video_token.hpp"
@@ -30,12 +31,19 @@ class FakeSurface final : public VideoSurface {
 
   SurfaceInfo info() const override { return SurfaceInfo{viewport_width_, viewport_height_}; }
 
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
+  bool attach_renderer(std::shared_ptr<yacut::hal::IRenderer> renderer) override {
+    attached_ = std::move(renderer);
+    return attached_ != nullptr;
+  }
 
-  void on_pipeline_destroy() noexcept override { ++destroyed_; }
+  void detach_renderer() noexcept override {
+    attached_.reset();
+    ++detached_;
+  }
 
   std::size_t presented() const noexcept { return presented_; }
-  std::size_t destroyed() const noexcept { return destroyed_; }
+  std::size_t detached() const noexcept { return detached_; }
+  bool has_attached_renderer() const noexcept { return attached_ != nullptr; }
   bool last_valid() const noexcept { return last_valid_; }
   std::size_t last_bytes() const noexcept { return last_bytes_; }
 
@@ -45,11 +53,11 @@ class FakeSurface final : public VideoSurface {
   }
 
  private:
-  MockRenderer renderer_;
+  std::shared_ptr<yacut::hal::IRenderer> attached_;
   std::uint32_t viewport_width_ = 0;
   std::uint32_t viewport_height_ = 0;
   std::size_t presented_ = 0;
-  std::size_t destroyed_ = 0;
+  std::size_t detached_ = 0;
   bool last_valid_ = false;
   std::size_t last_bytes_ = 0;
 };
@@ -63,14 +71,16 @@ TEST(VideoSurface, FakeImplementationSatisfiesContract) {
   const SurfaceInfo info = surface.info();
   EXPECT_EQ(info.width, std::uint32_t{640});
   EXPECT_EQ(info.height, std::uint32_t{360});
-  const yacut::hal::IRenderer* const renderer = &surface.renderer();
-  EXPECT_TRUE(renderer != nullptr);
+  auto renderer = std::make_shared<MockRenderer>();
+  EXPECT_TRUE(surface.attach_renderer(renderer));
+  EXPECT_TRUE(surface.has_attached_renderer());
 
   VideoToken token;
   EXPECT_TRUE(surface.present(token, FrameRef{}).ok());
   EXPECT_EQ(surface.presented(), std::size_t{1});
   EXPECT_FALSE(surface.last_valid());
 
-  surface.on_pipeline_destroy();
-  EXPECT_EQ(surface.destroyed(), std::size_t{1});
+  surface.detach_renderer();
+  EXPECT_FALSE(surface.has_attached_renderer());
+  EXPECT_EQ(surface.detached(), std::size_t{1});
 }

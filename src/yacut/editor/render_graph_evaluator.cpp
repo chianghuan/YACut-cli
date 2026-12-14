@@ -62,9 +62,7 @@ struct OpDispatcher {
 
 struct RenderGraphEvaluator::Impl {
   Impl(EditorRuntime& rt, hal::IRenderer& rend, RenderGraphConfig cfg)
-      : ctx(rt, rend, cfg.session_config), config(cfg) {
-    ctx.prefer_gpu_native_output = cfg.prefer_gpu_native_output;
-  }
+      : ctx(rt, rend, cfg.session_config), config(cfg) {}
 
   OpContext ctx;
   RenderGraphConfig config;
@@ -89,11 +87,6 @@ void RenderGraphEvaluator::set_track_count(std::size_t track_count) noexcept {
   const std::size_t proportional = (track_count + 1U) / 2U;
   const std::size_t idle_limit = std::clamp<std::size_t>(proportional, 1U, soft_cap);
   impl_->ctx.sessions().set_max_idle_cooldown_sessions(idle_limit);
-}
-
-void RenderGraphEvaluator::set_prefer_gpu_native_output(bool prefer_native) noexcept {
-  impl_->config.prefer_gpu_native_output = prefer_native;
-  impl_->ctx.prefer_gpu_native_output = prefer_native;
 }
 
 core::Executor& RenderGraphEvaluator::executor_for(const core::RenderNode& node) noexcept {

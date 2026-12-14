@@ -133,13 +133,11 @@ struct RefreshCompletion {
 // Impl（正常同步拆除路径）或独立收尸线程（超时兜底路径）中，从而保证 ThreadPoolExecutor
 // 绝不会在自己的工作线程上析构（避免 worker.join() 自死锁）。
 struct PlayerSession {
-  PlayerSession(EditorRuntime& rt, hal::VideoSurface& surf, bool enable_audio,
-                std::weak_ptr<ControlChannel> ctrl, std::shared_ptr<PlayerGraph> shared_graph = {})
+  PlayerSession(EditorRuntime& rt, hal::VideoSurface& surf, std::weak_ptr<ControlChannel> ctrl,
+                std::shared_ptr<PlayerGraph> shared_graph)
       : surface(&surf),
         transport(rt.control),
-        owns_graph(shared_graph == nullptr),
-        graph(shared_graph ? std::move(shared_graph)
-                           : std::make_shared<PlayerGraph>(rt, surf, enable_audio)),
+        graph(std::move(shared_graph)),
         control(std::move(ctrl)) {}
 
   hal::VideoSurface* surface = nullptr;
@@ -148,7 +146,6 @@ struct PlayerSession {
   core::Transport transport;
   // 统一自适应主时钟：有真实硬件音频回调时自动由声卡主时钟接管，断流/无音频无缝回落墙钟。
   core::PlaybackClock clock;
-  bool owns_graph = true;
   std::shared_ptr<PlayerGraph> graph;
   std::weak_ptr<ControlChannel> control;
 
@@ -191,12 +188,11 @@ struct PlayerSession {
     in_flight_cv.wait(lock, [this] { return total_in_flight_locked() == 0; });
   }
 
-  // 只能在 total_in_flight == 0 之后调用：先按模式拆图（释放图内阶段缓存的纹理句柄）或仅卸下预览汇点，
-  // 再回调输出面释放渲染器纹理池。
-  void teardown_after_drain(bool call_surface_destroy,
+  // 只能在 total_in_flight == 0 之后调用：先按模式拆图或仅卸下预览汇点，再通知输出面解绑呈现资源。
+  void teardown_after_drain(bool call_surface_detach,
                             bool preserve_shared_graph = false) noexcept {
     if (graph != nullptr) {
-      if (preserve_shared_graph && !owns_graph) {
+      if (preserve_shared_graph) {
         graph->video().detach_sink();
         if (graph->audio() != nullptr) {
           graph->audio()->detach_sink();
@@ -206,8 +202,8 @@ struct PlayerSession {
       }
       graph.reset();
     }
-    if (call_surface_destroy && surface != nullptr) {
-      surface->on_pipeline_destroy();
+    if (call_surface_detach && surface != nullptr) {
+      surface->detach_renderer();
     }
     surface = nullptr;
   }
@@ -402,17 +398,19 @@ class YACutPlayer::Impl {
        std::shared_ptr<PlayerGraph> shared_graph, hal::IAudioOutput* audio_output,
        std::shared_ptr<hal::VideoSurface> surface_owner,
        std::shared_ptr<hal::IAudioOutput> audio_output_owner,
-       std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout)
+       std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout,
+       bool direct_gpu_passthrough)
       : runtime_(std::move(runtime)),
         surface_owner_(std::move(surface_owner)),
         audio_output_owner_(std::move(audio_output_owner)),
         audio_output_(audio_output),
+        direct_gpu_passthrough_(direct_gpu_passthrough),
         drain_timeout_(drain_timeout.count() > 0 ? drain_timeout : kDefaultDrainTimeout),
         refresh_timeout_(refresh_timeout.count() > 0 ? refresh_timeout : kDefaultRefreshTimeout),
         content_(std::move(content)),
         control_(std::make_shared<ControlChannel>()),
-        session_(std::make_shared<PlayerSession>(*runtime_, surface, audio_output != nullptr,
-                                                 control_, std::move(shared_graph))),
+        session_(std::make_shared<PlayerSession>(*runtime_, surface, control_,
+                                                 std::move(shared_graph))),
         admission_(kAdmissionCapacity),
         transport_(session_->transport),
         pump_(admission_, runtime_->clock,
@@ -431,7 +429,8 @@ class YACutPlayer::Impl {
 
   Status initialize() {
     if (session_->surface != nullptr) {
-      if (const Status sink_ok = session_->graph->video().attach_preview_sink(*session_->surface);
+      if (const Status sink_ok = session_->graph->video().attach_preview_sink(
+              *session_->surface, direct_gpu_passthrough_);
           !sink_ok.ok()) {
         return sink_ok;
       }
@@ -457,10 +456,8 @@ class YACutPlayer::Impl {
     }
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
-    if (!session_->owns_graph) {
-      // 复用既有热图切回预览时，用 barrier 复位 Reader/Decoder 状态并解除此前可能的打断标志。
-      static_cast<void>(sync_epoch(state.epoch, state.playhead));
-    }
+    // 复用既有热图切回预览时，用 barrier 复位 Reader/Decoder 状态并解除此前可能的打断标志。
+    static_cast<void>(sync_epoch(state.epoch, state.playhead));
     publish();
     return {};
   }
@@ -643,7 +640,7 @@ class YACutPlayer::Impl {
     // 1. 停音频设备硬件回调并关闭音频设备（音频协程不碰 audio_output_，停回调后关闭安全）；
     // 2. 停泵 -> 递增代次触发 CancelView -> 全链路主动打断（汇点/视频Reader/预取器/音频Reader）；
     // 3. 关准入并等待所有在途协程（run_token / run_refresh / run_audio_block）归零；
-    // 4. 归零则同步拆图并回调 on_pipeline_destroy；极端超时则移交独立后台收尸线程，严禁强拆 UAF。
+    // 4. 归零则同步拆图/卸汇点并回调 detach_renderer；极端超时则移交独立后台收尸线程，严禁强拆 UAF。
     stop_audio_output();
     if (audio_device_open_ && audio_output_ != nullptr) {
       audio_output_->close();
@@ -668,7 +665,7 @@ class YACutPlayer::Impl {
     if (drained) {
       static_cast<void>(admission_.wait_for_drain(drain_timeout_));
       if (session_) {
-        session_->teardown_after_drain(/*call_surface_destroy=*/true, preserve_shared_graph);
+        session_->teardown_after_drain(/*call_surface_detach=*/true, preserve_shared_graph);
         session_.reset();
       }
       surface_owner_.reset();
@@ -685,7 +682,7 @@ class YACutPlayer::Impl {
     orphan.owns_surface = orphan.surface_owner != nullptr;
     orphan.session = std::move(session_);
     if (!orphan.owns_surface && orphan.session) {
-      // 非托管裸引用 Surface：detach 返回后宿主可能销毁它，后台线程不再回调 on_pipeline_destroy。
+      // 非托管裸引用 Surface：detach 返回后宿主可能销毁它，后台线程不再回调 detach_renderer。
       orphan.session->surface = nullptr;
     }
     audio_output_owner_.reset();
@@ -1630,6 +1627,7 @@ class YACutPlayer::Impl {
   std::shared_ptr<hal::VideoSurface> surface_owner_;
   std::shared_ptr<hal::IAudioOutput> audio_output_owner_;
   hal::IAudioOutput* audio_output_ = nullptr;
+  bool direct_gpu_passthrough_ = true;
   bool audio_device_open_ = false;
   bool audio_started_ = false;
   std::uint32_t audio_channels_ = 0;
@@ -1830,14 +1828,15 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime, hal::
                                        std::shared_ptr<hal::VideoSurface> surface_owner,
                                        std::shared_ptr<hal::IAudioOutput> audio_output_owner,
                                        std::chrono::milliseconds drain_timeout,
-                                       std::chrono::milliseconds refresh_timeout) {
-  if (impl_) {
+                                       std::chrono::milliseconds refresh_timeout,
+                                       bool direct_gpu_passthrough) {
+  if (impl_ || shared_graph == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
   auto next = std::make_unique<Impl>(std::move(runtime), surface, std::move(content),
                                      std::move(shared_graph), audio_output,
                                      std::move(surface_owner), std::move(audio_output_owner),
-                                     drain_timeout, refresh_timeout);
+                                     drain_timeout, refresh_timeout, direct_gpu_passthrough);
   {
     std::lock_guard<std::mutex> lock(facade_mutex_);
     static_cast<void>(next->set_volume(saved_volume_));
@@ -1847,6 +1846,7 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime, hal::
     }
   }
   if (const core::Status initialized = next->initialize(); !initialized.ok()) {
+    static_cast<void>(next->shutdown(/*preserve_shared_graph=*/true));
     return initialized;
   }
   next->start();

@@ -16,6 +16,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
 #include "yacut/editor/player_graph.hpp"
+#include "yacut/hal/renderer.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 
@@ -51,74 +52,9 @@ class PathRecordingOpener final : public draft::AssetOpener {
 
 }  // namespace
 
-// 可切换底层渲染代理：使 VideoPipeline 内的渲染求值器始终绑定稳定地址，
-// 预览态可透明委托给外部 VideoSurface::renderer()，切离预览（Export）时无缝切回内置离屏
-// DesktopCpuRenderer，彻底消除外部 Surface 销毁后的悬空风险且无需重建解码与合成链。
-class YACutEditor::RendererProxy final : public hal::IRenderer {
- public:
-  class ContextProxy final : public hal::IGpuContext {
-   public:
-    explicit ContextProxy(RendererProxy& owner) noexcept : owner_(owner) {}
-
-    core::SerialExecutor& executor() noexcept override { return owner_.active().context().executor(); }
-
-    core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor) override {
-      return owner_.active().context().texture_pool(descriptor);
-    }
-
-    Expected<hal::ImportedTexture> import_texture(const hal::ExternalTexture& external) override {
-      return owner_.active().context().import_texture(external);
-    }
-
-    bool wait_cpu(core::FrameSync sync) noexcept override {
-      return owner_.active().context().wait_cpu(sync);
-    }
-
-   private:
-    RendererProxy& owner_;
-  };
-
-  RendererProxy() : context_proxy_(*this) {}
-
-  void bind_external(hal::IRenderer* external) noexcept { external_ = external; }
-
-  void bind_internal() noexcept { external_ = nullptr; }
-
-  void release_internal_resources() noexcept { internal_.release_resources(); }
-
-  hal::IGpuContext& context() noexcept override { return context_proxy_; }
-
-  hal::ICompositorRenderer* compositor_renderer() noexcept override {
-    return active().compositor_renderer();
-  }
-
-  hal::IColorConvertRenderer* color_convert_renderer() noexcept override {
-    return active().color_convert_renderer();
-  }
-
- private:
-  hal::IRenderer& active() noexcept {
-    if (external_ != nullptr) {
-      return *external_;
-    }
-    return internal_;
-  }
-  const hal::IRenderer& active() const noexcept {
-    if (external_ != nullptr) {
-      return *external_;
-    }
-    return internal_;
-  }
-
-  platform::common::DesktopCpuRenderer internal_;
-  hal::IRenderer* external_ = nullptr;
-  ContextProxy context_proxy_;
-};
-
 YACutEditor::YACutEditor(EditorConfig config)
     : config_(std::move(config)),
       runtime_(std::make_shared<EditorRuntime>()),
-      renderer_proxy_(std::make_shared<RendererProxy>()),
       player_(std::unique_ptr<YACutPlayer>(new YACutPlayer())),
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
       grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())) {
@@ -218,27 +154,66 @@ const core::BackendRegistry& YACutEditor::backends() const noexcept {
   return runtime_->backends;
 }
 
-Status YACutEditor::ensure_shared_graph(hal::VideoSurface* surface, bool need_audio) {
-  if (surface != nullptr) {
-    renderer_proxy_->bind_external(&surface->renderer());
-  } else {
-    renderer_proxy_->bind_internal();
+bool YACutEditor::using_gpu_renderer() const noexcept {
+  return renderer_ != nullptr && renderer_->color_convert_renderer() != nullptr;
+}
+
+void YACutEditor::ensure_renderer() {
+  if (renderer_) {
+    return;
   }
+  auto try_create = [this](std::string_view name) -> std::shared_ptr<hal::IRenderer> {
+    Expected<std::unique_ptr<core::Backend>> created =
+        runtime_->backends.create(core::BackendKind::renderer, name);
+    if (!created || !created.value()) {
+      return nullptr;
+    }
+    auto* backend = dynamic_cast<hal::RendererBackend*>(created.value().get());
+    if (backend == nullptr) {
+      return nullptr;
+    }
+    return backend->take_renderer();
+  };
+
+  if (!config_.preferred_renderer.empty()) {
+    renderer_ = try_create(config_.preferred_renderer);
+  }
+  if (!renderer_ && config_.prefer_gpu) {
+    for (const core::BackendInfo& info :
+         runtime_->backends.available(core::BackendKind::renderer)) {
+      if (!config_.preferred_renderer.empty() && info.name == config_.preferred_renderer) {
+        continue;
+      }
+      renderer_ = try_create(info.name);
+      if (renderer_) {
+        break;
+      }
+    }
+  }
+  if (!renderer_) {
+    renderer_ = std::make_shared<platform::common::DesktopCpuRenderer>();
+  }
+}
+
+Status YACutEditor::ensure_shared_graph(bool need_audio) {
+  ensure_renderer();
 
   const bool has_audio_clips = !content_.audio_timeline().clips().empty();
   const bool want_audio = need_audio || has_audio_clips;
 
   if (shared_graph_ && want_audio && !shared_graph_has_audio_) {
-    // 之前以无音频方式建图，但新形态需要音频图：先拆旧图释放各阶段缓存纹理，再清理内置渲染器池。
+    // 之前以无音频方式建图，但新形态需要音频图：先拆旧图释放各阶段缓存纹理，再清理渲染器纹理池。
     shared_graph_->shutdown();
     shared_graph_.reset();
-    renderer_proxy_->release_internal_resources();
+    if (renderer_) {
+      renderer_->reset_pools();
+    }
     shared_graph_has_audio_ = false;
   }
 
   if (!shared_graph_) {
-    shared_graph_ = std::make_shared<PlayerGraph>(*runtime_, *renderer_proxy_, surface, want_audio,
-                                                  AudioPipelineConfig{}, renderer_proxy_);
+    shared_graph_ = std::make_shared<PlayerGraph>(*runtime_, *renderer_, nullptr, want_audio,
+                                                  AudioPipelineConfig{}, renderer_);
     shared_graph_has_audio_ = want_audio;
     if (!shared_graph_->compile(content_).ok()) {
       shared_graph_->shutdown();
@@ -265,15 +240,17 @@ Status YACutEditor::attach_player_impl(hal::VideoSurface& surface, hal::IAudioOu
   surface.set_fill_mode(config.fill_mode);
 
   const bool need_audio = (audio_output != nullptr);
-  if (const Status graph_ok = ensure_shared_graph(&surface, need_audio); !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_graph(need_audio); !graph_ok.ok()) {
     return graph_ok;
   }
 
+  const bool direct_gpu = surface.attach_renderer(renderer_);
   const Status activated =
       player_->activate(runtime_, surface, content_, shared_graph_, audio_output,
                         std::move(surface_owner), std::move(audio_output_owner),
-                        config_.drain_timeout, config_.refresh_timeout);
+                        config_.drain_timeout, config_.refresh_timeout, direct_gpu);
   if (!activated.ok()) {
+    surface.detach_renderer();
     return activated;
   }
   target_ = EditorTarget::player;
@@ -320,8 +297,7 @@ Status YACutEditor::attach_exporter(ExportConfig config) {
   }
 
   const bool need_audio = config.audio.enabled && !content_.audio_timeline().clips().empty();
-  if (const Status graph_ok = ensure_shared_graph(/*surface=*/nullptr, need_audio);
-      !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_graph(need_audio); !graph_ok.ok()) {
     return graph_ok;
   }
 
@@ -343,8 +319,7 @@ Status YACutEditor::attach_grabber(GrabberConfig config) {
     return ErrorCode::invalid_argument;
   }
 
-  if (const Status graph_ok = ensure_shared_graph(/*surface=*/nullptr, /*need_audio=*/false);
-      !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_graph(/*need_audio=*/false); !graph_ok.ok()) {
     return graph_ok;
   }
 
@@ -365,13 +340,14 @@ Status YACutEditor::detach_target() {
   if (target_ == EditorTarget::player) {
     preview_bookmark_playhead_ = player_->snapshot().playhead;
     has_preview_bookmark_ = true;
-    const bool gpu_graph = (renderer_proxy_->color_convert_renderer() != nullptr);
-    const Status st = player_->shutdown(/*preserve_shared_graph=*/!gpu_graph);
-    if (gpu_graph) {
+    // 热卸下：仅排空播控、卸下预览汇点并解绑 Surface 呈现资源；100% 保留热 shared_graph_ 与离屏 renderer_。
+    const Status st = player_->shutdown(/*preserve_shared_graph=*/true);
+    if (st.error() == ErrorCode::timeout) {
+      // 在途协程转交后台收尸线程：隔离本侧共享图与渲染器句柄。
       shared_graph_.reset();
+      renderer_.reset();
       shared_graph_has_audio_ = false;
     }
-    renderer_proxy_->bind_internal();
     target_ = EditorTarget::none;
     return st;
   }
@@ -408,20 +384,22 @@ Status YACutEditor::release_resources() {
     target_ = EditorTarget::none;
   }
   if (status.error() == ErrorCode::timeout) {
-    // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享图或改写渲染代理，仅交出本侧引用。
+    // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享图或重置渲染器，仅交出本侧引用。
     shared_graph_.reset();
+    renderer_.reset();
     shared_graph_has_audio_ = false;
-    renderer_proxy_ = std::make_shared<RendererProxy>();
     return status;
   }
   // 先拆共享图，使图内阶段（如 ImageSourceStage 缓存）先把纹理句柄归还给存活的渲染器池，
-  // 随后再清理内置渲染器纹理池。
+  // 随后再清理并释放离屏渲染器。
   if (shared_graph_) {
     shared_graph_->shutdown();
     shared_graph_.reset();
   }
-  renderer_proxy_->bind_internal();
-  renderer_proxy_->release_internal_resources();
+  if (renderer_) {
+    renderer_->reset_pools();
+    renderer_.reset();
+  }
   shared_graph_has_audio_ = false;
   return status;
 }

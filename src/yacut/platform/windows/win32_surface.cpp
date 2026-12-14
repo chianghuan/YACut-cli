@@ -6,59 +6,21 @@
 #include <utility>
 
 #include "yacut/platform/common/present_blit.hpp"
+#if defined(YACUT_HAS_VULKAN)
+#include "yacut/platform/vulkan/vulkan_gpu_context.hpp"
+#endif
 
 namespace yacut::platform::windows {
-namespace {
-
-#if defined(YACUT_HAS_VULKAN)
-vulkan::VulkanContextOptions make_win32_vulkan_options() {
-  vulkan::VulkanContextOptions opts;
-  opts.required_instance_extensions = {"VK_KHR_surface", "VK_KHR_win32_surface"};
-  opts.optional_instance_extensions = {"VK_EXT_swapchain_colorspace"};
-  opts.enable_swapchain = true;
-  return opts;
-}
-#endif
-
-}  // namespace
 
 DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
-    :
-#if defined(YACUT_HAS_VULKAN)
-      vulkan_renderer_(config.prefer_vulkan
-                           ? std::make_unique<vulkan::VulkanRenderer>(make_win32_vulkan_options())
-                           : nullptr),
-#endif
-      window_(DesktopWindowConfig{config.width, config.height, std::move(config.title)}),
+    : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title)}),
       presenter_(window_),
-      fill_mode_(config.fill_mode) {
-#if defined(YACUT_HAS_VULKAN)
-  use_vulkan_ = vulkan_renderer_ != nullptr && vulkan_renderer_->valid() &&
-                vulkan_renderer_->vulkan_context().swapchain_supported();
-#endif
-}
+      fill_mode_(config.fill_mode),
+      prefer_vulkan_(config.prefer_vulkan) {}
 
-DesktopVideoSurface::~DesktopVideoSurface() {
-#if defined(YACUT_HAS_VULKAN)
-  window_.detach_vulkan();
-#endif
-}
+DesktopVideoSurface::~DesktopVideoSurface() { detach_renderer(); }
 
-core::Status DesktopVideoSurface::create() {
-  const core::Status created = window_.create();
-  if (!created.ok()) {
-    return created;
-  }
-#if defined(YACUT_HAS_VULKAN)
-  if (use_vulkan_ && vulkan_renderer_ != nullptr) {
-    if (!window_.attach_vulkan(vulkan_renderer_->vulkan_context()).ok()) {
-      // SwapChain 挂载失败时平滑降级回 CPU + GDI 渲染。
-      use_vulkan_ = false;
-    }
-  }
-#endif
-  return {};
-}
+core::Status DesktopVideoSurface::create() { return window_.create(); }
 
 int DesktopVideoSurface::run_message_loop() { return window_.run_message_loop(); }
 
@@ -87,23 +49,34 @@ hal::SurfaceInfo DesktopVideoSurface::info() const {
   return hal::SurfaceInfo{width, height};
 }
 
-hal::IRenderer& DesktopVideoSurface::renderer() noexcept {
+bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) {
 #if defined(YACUT_HAS_VULKAN)
-  if (use_vulkan_ && vulkan_renderer_ != nullptr) {
-    return *vulkan_renderer_;
+  if (!prefer_vulkan_ || !renderer) {
+    detach_renderer();
+    return false;
   }
+  auto* vk_ctx = dynamic_cast<vulkan::VulkanGpuContext*>(&renderer->context());
+  if (vk_ctx == nullptr || !vk_ctx->valid() || !vk_ctx->swapchain_supported()) {
+    detach_renderer();
+    return false;
+  }
+  if (!window_.attach_vulkan(std::move(renderer), *vk_ctx).ok()) {
+    use_vulkan_ = false;
+    return false;
+  }
+  use_vulkan_ = true;
+  return true;
+#else
+  (void)renderer;
+  return false;
 #endif
-  return cpu_renderer_;
 }
 
-void DesktopVideoSurface::on_pipeline_destroy() noexcept {
+void DesktopVideoSurface::detach_renderer() noexcept {
 #if defined(YACUT_HAS_VULKAN)
-  window_.release_vulkan_cached_frame();
-  if (vulkan_renderer_ != nullptr) {
-    vulkan_renderer_->reset_pools();
-  }
+  window_.detach_vulkan();
 #endif
-  cpu_renderer_.release_resources();
+  use_vulkan_ = false;
 }
 
 core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
@@ -142,12 +115,6 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
       (texture->format != hal::PixelFormat::bgra8 &&
        texture->format != hal::PixelFormat::rgba8)) {
     return core::ErrorCode::unsupported_format;
-  }
-
-  // 非零回读 CPU 路径：读取像素前须等待上游 GPU 工作落盘（纯 CPU 渲染 seq==0 时直接跳过）。
-  const core::FrameSync sync = frame.sync();
-  if (!sync.ready() && !renderer().context().wait_cpu(sync)) {
-    return core::ErrorCode::render_failed;
   }
 
   const auto* source = static_cast<const std::uint8_t*>(texture->native_texture);

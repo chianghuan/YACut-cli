@@ -38,8 +38,6 @@ struct RenderGraphConfig {
   // 常速（1x）前瞻预热窗口（默认 1 秒）；倍速预览时按 |speed| 线性放大至 max_prewarm_lookahead。
   std::chrono::milliseconds prewarm_lookahead{1000};
   std::chrono::milliseconds max_prewarm_lookahead{4000};
-  // 输出纹理形态：预览接 GPU SwapChain 时为 native_texture，离线导出/CPU 回读时为 cpu_buffer。
-  bool prefer_gpu_native_output = false;
 };
 
 class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
@@ -56,9 +54,6 @@ class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
 
   // 按当前草稿有效视频轨道数动态按比例调节非活跃 cooldown 槽数上限。
   void set_track_count(std::size_t track_count) noexcept;
-
-  // 预览/导出热切换时动态切换合成输出形态（native_texture vs cpu_buffer）。
-  void set_prefer_gpu_native_output(bool prefer_native) noexcept;
 
   // ---- core::IRenderNodeEvaluator --------------------------------------
   core::Executor& executor_for(const core::RenderNode& node) noexcept override;

@@ -3,10 +3,11 @@
 
 #pragma once
 
-// Windows 桌面输出面：Win32 窗口 + Vulkan GPU（优先，零回读上屏 + 显示器色域修正）/ CPU 兜底。
+// Windows 桌面输出面：纯呈现壳（Win32 窗口 + Vulkan SwapChain 直通 / GDI CPU 兜底）。
 //
-// 合成按草稿画布出图，本实现按视口等比缩放并留黑边后提交窗口。
-// 头文件仅平台层引用，编辑器层只看到 editor::VideoSurface。
+// 渲染器由 YACutEditor 统一拥有；本输出面通过 attach_renderer() 共享 VulkanGpuContext 做零回读上屏，
+// 未绑定 GPU 或 SwapChain 不可用时平滑退回 GDI 呈现。
+// 头文件仅平台层引用，编辑器层只看到 hal::VideoSurface。
 
 #include <cstdint>
 #include <memory>
@@ -15,10 +16,6 @@
 
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/surface.hpp"
-#include "yacut/platform/common/cpu_renderer.hpp"
-#if defined(YACUT_HAS_VULKAN)
-#include "yacut/platform/vulkan/vulkan_renderer.hpp"
-#endif
 #include "yacut/platform/windows/win32_window.hpp"
 
 namespace yacut::platform::windows {
@@ -55,8 +52,8 @@ class DesktopVideoSurface final : public hal::VideoSurface {
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
   hal::SurfaceInfo info() const override;
-  hal::IRenderer& renderer() noexcept override;
-  void on_pipeline_destroy() noexcept override;
+  bool attach_renderer(std::shared_ptr<hal::IRenderer> renderer) override;
+  void detach_renderer() noexcept override;
 
   // 诊断：最近一次呈现的缩放落点与视口缓冲尺寸。
   core::PresentRect last_rect() const noexcept { return last_rect_; }
@@ -64,15 +61,10 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   const std::vector<std::uint8_t>& last_buffer() const noexcept { return scaled_; }
 
  private:
-  // 注意成员声明顺序：vulkan_renderer_ 必须在 window_ 之前，保证析构时 window_ 先销毁
-  // VulkanSwapchain 与 VkSurfaceKHR，再销毁 VkDevice / VkInstance。
-#if defined(YACUT_HAS_VULKAN)
-  std::unique_ptr<vulkan::VulkanRenderer> vulkan_renderer_;
-#endif
-  common::DesktopCpuRenderer cpu_renderer_;
   DesktopWindow window_;
   DesktopPresenter presenter_;
   core::FillMode fill_mode_ = core::FillMode::aspect_fit;
+  bool prefer_vulkan_ = true;
   bool use_vulkan_ = false;
   std::vector<std::uint8_t> scaled_;
   core::PresentRect last_rect_;

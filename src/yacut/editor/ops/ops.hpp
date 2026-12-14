@@ -119,9 +119,6 @@ class OpContext {
   std::mutex sources_mutex;
   std::unordered_map<core::SourceId, SourceEntry> sources;
 
-  // 预览接 GPU SwapChain 时为 true，离线导出/CPU 回读时为 false。
-  bool prefer_gpu_native_output = false;
-
  private:
   struct ImageCacheEntry {
     core::SourceId source_id = 0;

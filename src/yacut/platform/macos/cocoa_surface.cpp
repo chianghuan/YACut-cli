@@ -5,6 +5,7 @@
 
 #include <utility>
 
+#include "yacut/platform/apple/metal_gpu_context.hpp"
 #include "yacut/platform/common/present_blit.hpp"
 
 namespace yacut::platform::macos {
@@ -13,9 +14,9 @@ DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
     : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title)}),
       presenter_(window_),
       fill_mode_(config.fill_mode),
-      use_metal_(config.prefer_metal && metal_renderer_.valid()) {}
+      prefer_metal_(config.prefer_metal) {}
 
-DesktopVideoSurface::~DesktopVideoSurface() = default;
+DesktopVideoSurface::~DesktopVideoSurface() { detach_renderer(); }
 
 core::Status DesktopVideoSurface::create() { return window_.create(); }
 
@@ -46,14 +47,26 @@ hal::SurfaceInfo DesktopVideoSurface::info() const {
   return hal::SurfaceInfo{width, height};
 }
 
-hal::IRenderer& DesktopVideoSurface::renderer() noexcept {
-  return use_metal_ ? static_cast<hal::IRenderer&>(metal_renderer_)
-                    : static_cast<hal::IRenderer&>(cpu_renderer_);
+bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) {
+  if (!prefer_metal_ || !renderer) {
+    detach_renderer();
+    return false;
+  }
+  auto* ctx = dynamic_cast<apple::MetalGpuContext*>(&renderer->context());
+  if (ctx == nullptr || !ctx->valid() || ctx->native_command_queue() == nullptr) {
+    detach_renderer();
+    return false;
+  }
+  attached_renderer_ = std::move(renderer);
+  metal_ctx_ = ctx;
+  use_metal_ = true;
+  return true;
 }
 
-void DesktopVideoSurface::on_pipeline_destroy() noexcept {
-  metal_renderer_.reset_pools();
-  cpu_renderer_.release_resources();
+void DesktopVideoSurface::detach_renderer() noexcept {
+  use_metal_ = false;
+  metal_ctx_ = nullptr;
+  attached_renderer_.reset();
 }
 
 core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
@@ -78,10 +91,10 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
 
   // Metal 零回读上屏快路径：直接把合成输出的 MTLTexture 交给 CAMetalLayer（sRGB）。
   // 与上游合成共用同一条 MTLCommandQueue，Metal GPU 天然保证写后读顺序，无需 wait_cpu 阻塞。
-  if (texture->kind == hal::TextureKind::native_texture && use_metal_) {
+  if (texture->kind == hal::TextureKind::native_texture && use_metal_ && metal_ctx_ != nullptr) {
     const core::Status submitted = window_.present_metal_texture(
-        texture->native_texture, metal_renderer_.metal_context().native_command_queue(), frame,
-        rect.x, rect.y, rect.width, rect.height);
+        texture->native_texture, metal_ctx_->native_command_queue(), frame, rect.x, rect.y,
+        rect.width, rect.height);
     if (submitted.ok()) {
       ++presented_;
     }
@@ -92,12 +105,6 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
       (texture->format != hal::PixelFormat::bgra8 &&
        texture->format != hal::PixelFormat::rgba8)) {
     return core::ErrorCode::unsupported_format;
-  }
-
-  // 非零回读 CPU 路径：读取像素前须等待上游 GPU 工作落盘（纯 CPU 渲染 seq==0 时直接跳过）。
-  const core::FrameSync sync = frame.sync();
-  if (!sync.ready() && !renderer().context().wait_cpu(sync)) {
-    return core::ErrorCode::render_failed;
   }
 
   const auto* source = static_cast<const std::uint8_t*>(texture->native_texture);

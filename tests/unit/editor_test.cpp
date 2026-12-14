@@ -23,6 +23,9 @@
 #include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
+#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+#include "yacut/platform/windows/windows_backends.hpp"
+#endif
 #include "support/test_framework.hpp"
 
 namespace {
@@ -129,8 +132,7 @@ class FakeSurface final : public VideoSurface {
   }
 
   SurfaceInfo info() const override { return SurfaceInfo{640, 360}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-  void on_pipeline_destroy() noexcept override { destroyed_.fetch_add(1, std::memory_order_acq_rel); }
+  void detach_renderer() noexcept override { destroyed_.fetch_add(1, std::memory_order_acq_rel); }
 
   std::size_t presented() const noexcept { return presented_.load(std::memory_order_acquire); }
   std::size_t destroyed() const noexcept { return destroyed_.load(std::memory_order_acquire); }
@@ -139,7 +141,6 @@ class FakeSurface final : public VideoSurface {
   }
 
  private:
-  CpuTestRenderer renderer_;
   std::atomic<std::size_t> presented_{0};
   std::atomic<std::size_t> destroyed_{0};
   std::atomic<std::int64_t> last_presented_ts_ns_{-1};
@@ -366,8 +367,9 @@ TEST(Editor, MissingAssetKeepsClipOffline) {
 
 TEST(EditorVideoPipeline, MixedContentDoesNotBuildAudioChain) {
   yacut::editor::EditorRuntime runtime{30};
+  CpuTestRenderer renderer;
   FakeSurface surface;
-  yacut::editor::VideoPipeline flow(runtime, surface);
+  yacut::editor::VideoPipeline flow(runtime, renderer, &surface);
 
   yacut::editor::PlayerContent content;
   content.canvas_width = 640;
@@ -396,8 +398,9 @@ TEST(EditorVideoPipeline, MixedContentDoesNotBuildAudioChain) {
 
 TEST(EditorVideoPipeline, RepeatedCompileFailedAssemblyAndShutdownAreSafe) {
   yacut::editor::EditorRuntime runtime{30};
+  CpuTestRenderer renderer;
   FakeSurface surface;
-  yacut::editor::VideoPipeline flow(runtime, surface);
+  yacut::editor::VideoPipeline flow(runtime, renderer, &surface);
 
   yacut::editor::PlayerContent empty;
   empty.canvas_width = 640;
@@ -697,7 +700,7 @@ class BlockingRenderer final : public yacut::hal::IRenderer,
 class BlockingSurface final : public VideoSurface {
  public:
   explicit BlockingSurface(std::shared_ptr<RenderBlockGate> gate)
-      : gate_(std::move(gate)), renderer_(gate_) {
+      : gate_(std::move(gate)) {
     gate_->surface_alive.store(true, std::memory_order_release);
   }
 
@@ -709,9 +712,8 @@ class BlockingSurface final : public VideoSurface {
   }
 
   SurfaceInfo info() const override { return SurfaceInfo{640, 360}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
 
-  void on_pipeline_destroy() noexcept override {
+  void detach_renderer() noexcept override {
     gate_->on_pipeline_destroy_calls.fetch_add(1, std::memory_order_acq_rel);
   }
 
@@ -719,9 +721,18 @@ class BlockingSurface final : public VideoSurface {
 
  private:
   std::shared_ptr<RenderBlockGate> gate_;
-  BlockingRenderer renderer_;
   std::atomic<std::size_t> presented_{0};
 };
+
+void register_blocking_renderer(YACutEditor& editor, std::shared_ptr<RenderBlockGate> gate) {
+  static_cast<void>(editor.backends().register_backend(
+      yacut::core::BackendKind::renderer, "blocking_test",
+      [gate = std::move(gate)]() -> Expected<std::unique_ptr<yacut::core::Backend>> {
+        auto renderer = std::make_shared<BlockingRenderer>(gate);
+        return std::unique_ptr<yacut::core::Backend>(
+            std::make_unique<yacut::hal::RendererBackend>("blocking_test", std::move(renderer)));
+      }));
+}
 
 std::optional<std::filesystem::path> resolve_repo_media() {
   if (const char* env = media_path(); env != nullptr && std::filesystem::exists(env)) {
@@ -757,10 +768,12 @@ TEST(EditorPlayer, DetachTimeoutReapsSafelyOnBlockedRender) {
   config.asset_opener = &opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
+  config.preferred_renderer = "blocking_test";
 
   auto created = YACutEditor::create(config);
   ASSERT_TRUE(created.has_value());
   std::unique_ptr<YACutEditor> editor = std::move(created).value();
+  register_blocking_renderer(*editor, gate);
   ASSERT_TRUE(editor->load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 1000)).ok());
   ASSERT_TRUE(editor->attach_surface(surface).ok());
 
@@ -801,10 +814,12 @@ TEST(EditorPlayer, RefreshFrameTimeoutTrackedAndReapedSafely) {
   config.asset_opener = &opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
+  config.preferred_renderer = "blocking_test";
 
   auto created = YACutEditor::create(config);
   ASSERT_TRUE(created.has_value());
   std::unique_ptr<YACutEditor> editor = std::move(created).value();
+  register_blocking_renderer(*editor, gate);
   ASSERT_TRUE(editor->load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 1000)).ok());
   ASSERT_TRUE(editor->attach_surface(surface).ok());
 
@@ -846,10 +861,12 @@ TEST(EditorPlayer, SeekAndRebuildFailWithTimeoutWhenDrainBlocked) {
   config.asset_opener = &opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
+  config.preferred_renderer = "blocking_test";
 
   auto created = YACutEditor::create(config);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
+  register_blocking_renderer(editor, gate);
   ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 1000)).ok());
   ASSERT_TRUE(editor.attach_surface(surface).ok());
 
@@ -1117,8 +1134,6 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
       return {};
     }
     SurfaceInfo info() const override { return SurfaceInfo{640, 360}; }
-    yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-    void on_pipeline_destroy() noexcept override {}
 
     std::size_t keyframe_steps() const noexcept {
       return keyframe_steps_.load(std::memory_order_acquire);
@@ -1128,7 +1143,6 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
     }
 
    private:
-    CpuTestRenderer renderer_;
     std::atomic<std::size_t> keyframe_steps_{0};
     std::atomic<std::size_t> exact_steps_{0};
   };
@@ -1199,8 +1213,6 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
       return {};
     }
     SurfaceInfo info() const override { return SurfaceInfo{1280, 720}; }
-    yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-    void on_pipeline_destroy() noexcept override {}
 
     std::vector<std::pair<std::chrono::nanoseconds, yacut::core::SeekAccuracy>> steps() const {
       std::lock_guard<std::mutex> lock(mu_);
@@ -1208,7 +1220,6 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
     }
 
    private:
-    CpuTestRenderer renderer_;
     mutable std::mutex mu_;
     std::vector<std::pair<std::chrono::nanoseconds, yacut::core::SeekAccuracy>> steps_;
   };
@@ -1329,3 +1340,249 @@ TEST(EditorPlayer, AutoPrewarmsOnActivateAndSupportsExplicitPrepare) {
   EXPECT_TRUE(surface.presented() > 0);
   ASSERT_TRUE(editor.detach_surface().ok());
 }
+
+TEST(EditorPlayer, NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer) {
+  using namespace yacut::hal;
+
+  // 模拟具备 GPU 色彩转换能力与 native_texture 输出的离屏 GPU 渲染器，
+  // 验证非直通 VideoSurface（attach_renderer 返回 false）会自动经 ReadbackPresenterAdapter 回读为 cpu_buffer。
+  class FakeGpuContext final : public IGpuContext {
+   public:
+    explicit FakeGpuContext(IGpuContext& inner) : inner_(inner) {}
+
+    yacut::core::SerialExecutor& executor() noexcept override { return inner_.executor(); }
+    yacut::core::FrameBufferPool& texture_pool(const TextureDescriptor& descriptor) override {
+      return inner_.texture_pool(descriptor);
+    }
+    Expected<ImportedTexture> import_texture(const ExternalTexture& external) override {
+      if (external.kind == TextureKind::cpu_buffer) {
+        ImportedTexture imported;
+        imported.frame = external.owner;
+        return imported;
+      }
+      return inner_.import_texture(external);
+    }
+    Status readback(const yacut::core::FrameRef& frame, const ReadbackTarget& target) override {
+      const auto* tex = frame.as<GpuTexture>();
+      if (tex == nullptr || tex->width != target.width || tex->height != target.height ||
+          target.data == nullptr) {
+        return ErrorCode::invalid_argument;
+      }
+      if (tex->kind == TextureKind::cpu_buffer) {
+        return IGpuContext::readback(frame, target);
+      }
+      readback_calls.fetch_add(1, std::memory_order_acq_rel);
+      const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
+      const std::size_t stride = target.stride == 0 ? row_bytes : target.stride;
+      for (std::uint32_t y = 0; y < target.height; ++y) {
+        std::uint8_t* row = target.data + static_cast<std::size_t>(y) * stride;
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+          row[x * 4U + 0] = 0x11U;  // B
+          row[x * 4U + 1] = 0x22U;  // G
+          row[x * 4U + 2] = 0x33U;  // R
+          row[x * 4U + 3] = 0xFFU;  // A
+        }
+      }
+      return {};
+    }
+
+    std::atomic<std::size_t> readback_calls{0};
+
+   private:
+    IGpuContext& inner_;
+  };
+
+  class FakeGpuRenderer final : public IRenderer,
+                                public ICompositorRenderer,
+                                public IColorConvertRenderer {
+   public:
+    FakeGpuRenderer() : ctx_(mock_.context()) {}
+
+    IGpuContext& context() noexcept override { return ctx_; }
+    ICompositorRenderer* compositor_renderer() noexcept override { return this; }
+    IColorConvertRenderer* color_convert_renderer() noexcept override { return this; }
+
+    RendererCapabilities query_capabilities() const noexcept override {
+      return mock_.query_capabilities();
+    }
+    yacut::core::Task<Expected<RenderResult>> render(
+        const RenderRequest& request, const yacut::core::VideoToken& token) override {
+      if (token.cancelled()) co_return ErrorCode::cancelled;
+      auto handle = ctx_.texture_pool(request.output).acquire();
+      if (!handle.valid()) co_return ErrorCode::render_failed;
+      auto* tex = handle.as<GpuTexture>();
+      tex->kind = request.output.kind;
+      tex->format = request.output.format;
+      tex->width = request.output.width;
+      tex->height = request.output.height;
+      tex->native_texture = tex;  // 非空伪 GPU 句柄
+      RenderResult res;
+      res.frame = yacut::core::FrameRef(std::move(handle));
+      co_return res;
+    }
+    std::chrono::nanoseconds latency() const noexcept override { return std::chrono::milliseconds(1); }
+
+    bool supports_input(PixelFormat format) const noexcept override {
+      return format == PixelFormat::bgra8 || format == PixelFormat::rgba8 ||
+             format == PixelFormat::nv12 || format == PixelFormat::yuv420p;
+    }
+    yacut::core::Task<Expected<RenderResult>> render(
+        const ColorConvertRequest& request, const yacut::core::VideoToken& token) override {
+      if (token.cancelled()) co_return ErrorCode::cancelled;
+      TextureDescriptor desc{TextureKind::native_texture, request.output_format,
+                             request.output_width, request.output_height};
+      auto handle = ctx_.texture_pool(desc).acquire();
+      if (!handle.valid()) co_return ErrorCode::render_failed;
+      auto* tex = handle.as<GpuTexture>();
+      tex->kind = TextureKind::native_texture;
+      tex->format = request.output_format;
+      tex->width = request.output_width;
+      tex->height = request.output_height;
+      tex->native_texture = tex;
+      RenderResult res;
+      res.frame = yacut::core::FrameRef(std::move(handle));
+      co_return res;
+    }
+
+    FakeGpuContext& fake_ctx() noexcept { return ctx_; }
+
+   private:
+    MockRenderer mock_;
+    FakeGpuContext ctx_;
+  };
+
+  class CpuOnlyInspectSurface final : public VideoSurface {
+   public:
+    SurfaceInfo info() const override { return SurfaceInfo{320, 180}; }
+    bool attach_renderer(std::shared_ptr<IRenderer>) override { return false; }
+    Status present(const yacut::core::VideoToken&, const yacut::core::FrameRef& frame) override {
+      const auto* tex = frame.as<GpuTexture>();
+      if (tex == nullptr || tex->native_texture == nullptr) {
+        return ErrorCode::invalid_argument;
+      }
+      last_kind.store(static_cast<int>(tex->kind), std::memory_order_release);
+      if (tex->kind == TextureKind::cpu_buffer) {
+        const auto* px = static_cast<const std::uint8_t*>(tex->native_texture);
+        first_b.store(px[0], std::memory_order_release);
+        first_g.store(px[1], std::memory_order_release);
+        first_r.store(px[2], std::memory_order_release);
+      }
+      presented.fetch_add(1, std::memory_order_acq_rel);
+      return {};
+    }
+
+    std::atomic<std::size_t> presented{0};
+    std::atomic<int> last_kind{-1};
+    std::atomic<std::uint8_t> first_b{0};
+    std::atomic<std::uint8_t> first_g{0};
+    std::atomic<std::uint8_t> first_r{0};
+  };
+
+  const std::optional<std::filesystem::path> media = resolve_repo_media();
+  ASSERT_TRUE(media.has_value());
+  const std::u8string root_utf8 = media->parent_path().u8string();
+  const std::u8string file_utf8 = media->filename().u8string();
+
+  auto fake_gpu = std::make_shared<FakeGpuRenderer>();
+  FakeOpener opener;
+  EditorConfig cfg;
+  cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
+  cfg.asset_opener = &opener;
+  cfg.preferred_renderer = "fake_gpu_test";
+
+  auto created = YACutEditor::create(cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.backends()
+                  .register_backend(
+                      yacut::core::BackendKind::renderer, "fake_gpu_test",
+                      [fake_gpu]() -> Expected<std::unique_ptr<yacut::core::Backend>> {
+                        return std::unique_ptr<yacut::core::Backend>(
+                            std::make_unique<RendererBackend>("fake_gpu_test", fake_gpu));
+                      })
+                  .ok());
+  ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 1000)).ok());
+
+  CpuOnlyInspectSurface surface;
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+  EXPECT_TRUE(editor.using_gpu_renderer());
+
+  ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(100)).ok());
+  EXPECT_TRUE(surface.presented.load(std::memory_order_acquire) > 0);
+  EXPECT_EQ(surface.last_kind.load(std::memory_order_acquire),
+            static_cast<int>(TextureKind::cpu_buffer));
+  EXPECT_TRUE(fake_gpu->fake_ctx().readback_calls.load(std::memory_order_acquire) > 0);
+  EXPECT_EQ(surface.first_b.load(std::memory_order_acquire), std::uint8_t{0x11});
+  EXPECT_EQ(surface.first_g.load(std::memory_order_acquire), std::uint8_t{0x22});
+  EXPECT_EQ(surface.first_r.load(std::memory_order_acquire), std::uint8_t{0x33});
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
+  const std::optional<std::filesystem::path> media = resolve_repo_media();
+  ASSERT_TRUE(media.has_value());
+  const std::u8string root_utf8 = media->parent_path().u8string();
+  const std::u8string file_utf8 = media->filename().u8string();
+
+  FakeOpener opener;
+  EditorConfig cfg;
+  cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
+  cfg.asset_opener = &opener;
+  cfg.prefer_gpu = true;
+
+  auto created = YACutEditor::create(cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  static_cast<void>(yacut::platform::windows::register_windows_backends(editor.backends()));
+  ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 600)).ok());
+
+  FakeSurface surface;
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+  if (!editor.using_gpu_renderer()) {
+    // 无 Vulkan 驱动/设备的 CI 环境跳过 GPU 断言。
+    ASSERT_TRUE(editor.release_resources().ok());
+    return;
+  }
+
+  // 1. Player（非直通 FakeSurface 自动走 VulkanGpuContext::readback）
+  ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(150)).ok());
+  EXPECT_TRUE(surface.presented() > 0);
+
+  // 2. 热切 Grabber（保留离屏 Vulkan 渲染器与共享图，走 readback 出 BGRA）
+  ASSERT_TRUE(editor.retarget_to_grabber().ok());
+  EXPECT_TRUE(editor.using_gpu_renderer());
+  auto grabbed = editor.grabber().grab(std::chrono::milliseconds(200));
+  ASSERT_TRUE(grabbed.has_value());
+  EXPECT_EQ(grabbed.value().width, std::uint32_t{320});
+  EXPECT_EQ(grabbed.value().height, std::uint32_t{180});
+  EXPECT_EQ(grabbed.value().pixels.size(), std::size_t{320U * 180U * 4U});
+
+  // 3. 热切 Exporter（继续复用 Vulkan 渲染器与共享图，走 readback 送软编出 MP4）
+  const std::filesystem::path out_mp4 =
+      std::filesystem::temp_directory_path() / "yacut_issue21_vulkan_retarget.mp4";
+  std::error_code ec;
+  std::filesystem::remove(out_mp4, ec);
+  yacut::editor::ExportConfig exp_cfg;
+  exp_cfg.output_path = out_mp4.string();
+  exp_cfg.video.enabled = true;
+  exp_cfg.video.fps = yacut::core::RationalFps{10, 1};
+  exp_cfg.audio.enabled = false;
+  ASSERT_TRUE(editor.retarget_to_exporter(exp_cfg).ok());
+  EXPECT_TRUE(editor.using_gpu_renderer());
+  ASSERT_TRUE(editor.exporter().start().ok());
+  ASSERT_TRUE(editor.exporter().wait().ok());
+  EXPECT_TRUE(std::filesystem::exists(out_mp4));
+  EXPECT_TRUE(std::filesystem::file_size(out_mp4, ec) > 0U);
+  std::filesystem::remove(out_mp4, ec);
+
+  // 4. 热切回 Player（恢复书签，零崩溃）
+  const std::size_t before_return = surface.presented();
+  ASSERT_TRUE(editor.retarget_to_player(surface).ok());
+  EXPECT_TRUE(editor.using_gpu_renderer());
+  EXPECT_TRUE(surface.presented() > before_return);
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+#endif

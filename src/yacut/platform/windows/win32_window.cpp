@@ -356,21 +356,28 @@ struct DesktopWindow::Impl {
   }
 
   void detach_vulkan() noexcept {
-    std::lock_guard<std::mutex> vlock(vulkan_mutex);
-    if (vulkan_swapchain) {
-      vulkan_swapchain->destroy();
-      vulkan_swapchain.reset();
-    }
-    if (vk_surface != VK_NULL_HANDLE && vk_instance != VK_NULL_HANDLE) {
-      auto destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
-          vkGetInstanceProcAddr(vk_instance, "vkDestroySurfaceKHR"));
-      if (destroy_surface != nullptr) {
-        destroy_surface(vk_instance, vk_surface, nullptr);
+    // 锁内销毁 SwapChain 与 VkSurfaceKHR，移出 renderer 强引用并在锁外释放，
+    // 既保证 VkDevice/VkInstance 晚于 SwapChain 析构，又避免持锁触发深层析构。
+    std::shared_ptr<hal::IRenderer> released_owner;
+    {
+      std::lock_guard<std::mutex> vlock(vulkan_mutex);
+      if (vulkan_swapchain) {
+        vulkan_swapchain->destroy();
+        vulkan_swapchain.reset();
       }
-      vk_surface = VK_NULL_HANDLE;
+      if (vk_surface != VK_NULL_HANDLE && vk_instance != VK_NULL_HANDLE) {
+        auto destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
+            vkGetInstanceProcAddr(vk_instance, "vkDestroySurfaceKHR"));
+        if (destroy_surface != nullptr) {
+          destroy_surface(vk_instance, vk_surface, nullptr);
+        }
+        vk_surface = VK_NULL_HANDLE;
+      }
+      vk_instance = VK_NULL_HANDLE;
+      vulkan_attached = false;
+      released_owner = std::move(vulkan_renderer_owner);
     }
-    vk_instance = VK_NULL_HANDLE;
-    vulkan_attached = false;
+    released_owner.reset();
   }
 #endif
 
@@ -853,7 +860,10 @@ struct DesktopWindow::Impl {
   std::uint64_t sequence = 0;
 
 #if defined(YACUT_HAS_VULKAN)
+  // 声明顺序约束：vulkan_renderer_owner 必须位于 vulkan_swapchain 之前，
+  // 确保默认析构时 SwapChain 先销毁、VkDevice / VkInstance 后释放。
   std::mutex vulkan_mutex;
+  std::shared_ptr<hal::IRenderer> vulkan_renderer_owner;
   bool vulkan_attached = false;
   VkInstance vk_instance = VK_NULL_HANDLE;
   VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
@@ -966,8 +976,9 @@ void DesktopWindow::set_scrub_callback(ScrubCallback callback) {
 }
 
 #if defined(YACUT_HAS_VULKAN)
-core::Status DesktopWindow::attach_vulkan(vulkan::VulkanGpuContext& context) {
-  if (!context.valid() || !context.swapchain_supported()) {
+core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> renderer_owner,
+                                          vulkan::VulkanGpuContext& context) {
+  if (!renderer_owner || !context.valid() || !context.swapchain_supported()) {
     return core::ErrorCode::not_ready;
   }
   HWND hwnd = nullptr;
@@ -977,6 +988,20 @@ core::Status DesktopWindow::attach_vulkan(vulkan::VulkanGpuContext& context) {
       return core::ErrorCode::not_ready;
     }
     hwnd = impl_->hwnd;
+  }
+
+  bool need_detach = false;
+  {
+    std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
+    if (impl_->vulkan_attached) {
+      if (impl_->vulkan_renderer_owner == renderer_owner) {
+        return {};
+      }
+      need_detach = true;
+    }
+  }
+  if (need_detach) {
+    impl_->detach_vulkan();
   }
 
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
@@ -1011,6 +1036,7 @@ core::Status DesktopWindow::attach_vulkan(vulkan::VulkanGpuContext& context) {
     return core::ErrorCode::backend_creation_failed;
   }
 
+  impl_->vulkan_renderer_owner = std::move(renderer_owner);
   impl_->vk_instance = instance;
   impl_->vk_surface = surface;
   impl_->vulkan_swapchain = std::move(swapchain);

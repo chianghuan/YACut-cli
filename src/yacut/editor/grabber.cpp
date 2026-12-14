@@ -352,27 +352,12 @@ class YACutGrabber::Impl {
     const auto* gpu_tex = committer_.captured.as<hal::GpuTexture>();
     if (gpu_tex == nullptr || gpu_tex->native_texture == nullptr || gpu_tex->width == 0 ||
         gpu_tex->height == 0) {
+      committer_.captured.reset();
       return ErrorCode::decode_failed;
     }
 
-    const auto* src_pixels = static_cast<const std::uint8_t*>(gpu_tex->native_texture);
     const std::uint32_t src_w = gpu_tex->width;
     const std::uint32_t src_h = gpu_tex->height;
-    const bool src_is_rgba = (gpu_tex->format == hal::PixelFormat::rgba8);
-
-    std::vector<std::uint8_t> src_bgra;
-    const std::uint8_t* bgra_ptr = src_pixels;
-    if (src_is_rgba) {
-      src_bgra.resize(static_cast<std::size_t>(src_w) * src_h * 4U);
-      const std::size_t count = static_cast<std::size_t>(src_w) * src_h;
-      for (std::size_t i = 0; i < count; ++i) {
-        src_bgra[i * 4 + 0] = src_pixels[i * 4 + 2];
-        src_bgra[i * 4 + 1] = src_pixels[i * 4 + 1];
-        src_bgra[i * 4 + 2] = src_pixels[i * 4 + 0];
-        src_bgra[i * 4 + 3] = src_pixels[i * 4 + 3];
-      }
-      bgra_ptr = src_bgra.data();
-    }
 
     GrabbedFrame out;
     out.width = target_size.width;
@@ -382,14 +367,27 @@ class YACutGrabber::Impl {
     out.pts = pts;
     out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
 
+    hal::IGpuContext& gpu_ctx = graph_->renderer().context();
     if (src_w == target_size.width && src_h == target_size.height) {
-      std::memcpy(out.pixels.data(), bgra_ptr, out.pixels.size());
+      const hal::ReadbackTarget rb{out.pixels.data(), out.stride, src_w, src_h,
+                                   hal::PixelFormat::bgra8};
+      const Status rb_st = gpu_ctx.readback(committer_.captured, rb);
+      committer_.captured.reset();
+      if (!rb_st.ok()) {
+        return rb_st.error();
+      }
     } else {
-      detail::resample_bgra_frame(bgra_ptr, src_w, src_h, out.pixels.data(), target_size.width,
-                                  target_size.height, options.fill_mode);
+      std::vector<std::uint8_t> src_bgra(static_cast<std::size_t>(src_w) * src_h * 4U);
+      const hal::ReadbackTarget rb{src_bgra.data(), 0, src_w, src_h, hal::PixelFormat::bgra8};
+      const Status rb_st = gpu_ctx.readback(committer_.captured, rb);
+      committer_.captured.reset();
+      if (!rb_st.ok()) {
+        return rb_st.error();
+      }
+      detail::resample_bgra_frame(src_bgra.data(), src_w, src_h, out.pixels.data(),
+                                  target_size.width, target_size.height, options.fill_mode);
     }
 
-    committer_.captured.reset();
     has_grabbed_ = !options.keyframe_only;
     return out;
   }

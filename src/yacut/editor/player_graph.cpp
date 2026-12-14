@@ -32,10 +32,6 @@ PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
       });
 }
 
-PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::VideoSurface& surface, bool enable_audio,
-                         AudioPipelineConfig audio_config)
-    : PlayerGraph(runtime, surface.renderer(), &surface, enable_audio, audio_config) {}
-
 PlayerGraph::~PlayerGraph() { shutdown(); }
 
 void PlayerGraph::abort_in_flight(bool permanent) noexcept {

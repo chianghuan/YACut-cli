@@ -247,7 +247,6 @@ TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) 
 
   EditorRuntime runtime;
   RenderGraphConfig cfg;
-  cfg.prefer_gpu_native_output = true;  // 全程 GPU native_texture 零回读！
   RenderGraphEvaluator eval(runtime, vk_renderer, cfg);
   eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
 

@@ -113,15 +113,12 @@ class SimpleSurface final : public VideoSurface {
     return {};
   }
   SurfaceInfo info() const override { return SurfaceInfo{width_, height_}; }
-  yacut::hal::IRenderer& renderer() noexcept override { return renderer_; }
-  void on_pipeline_destroy() noexcept override {}
 
   std::uint64_t presented() const noexcept { return presented_; }
 
  private:
   std::uint32_t width_;
   std::uint32_t height_;
-  DesktopCpuRenderer renderer_;
   std::uint64_t presented_ = 0;
 };
 

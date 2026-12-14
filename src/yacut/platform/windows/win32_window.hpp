@@ -14,6 +14,9 @@
 #include "yacut/core/runtime/frame_output.hpp"
 
 #if defined(YACUT_HAS_VULKAN)
+namespace yacut::hal {
+class IRenderer;
+}  // namespace yacut::hal
 namespace yacut::platform::vulkan {
 class VulkanGpuContext;
 }  // namespace yacut::platform::vulkan
@@ -67,8 +70,10 @@ class DesktopWindow {
   void set_scrub_callback(ScrubCallback callback);
 
 #if defined(YACUT_HAS_VULKAN)
-  // 挂载 Vulkan SwapChain 呈现通道（窗口 create() 后调用）；窗口销毁或 detach 时自动释放。
-  core::Status attach_vulkan(vulkan::VulkanGpuContext& context);
+  // 挂载 Vulkan SwapChain 呈现通道（窗口 create() 后调用）；强持有 renderer_owner 直至 detach_vulkan()，
+  // 保证 VkDevice / VkInstance 晚于 SwapChain 与 VkSurfaceKHR 析构。
+  core::Status attach_vulkan(std::shared_ptr<hal::IRenderer> renderer_owner,
+                             vulkan::VulkanGpuContext& context);
   void release_vulkan_cached_frame() noexcept;
   void detach_vulkan() noexcept;
   core::Status present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
