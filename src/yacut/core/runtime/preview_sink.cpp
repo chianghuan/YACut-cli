@@ -4,6 +4,7 @@
 #include "yacut/core/runtime/preview_sink.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -90,10 +91,12 @@ struct PreviewSink::PendingItem {
 
 struct PreviewSink::PacerState {
   mutable std::mutex mutex;
+  std::condition_variable drive_done_cv;
   PreviewSink* owner = nullptr;
   std::map<TokenId, std::shared_ptr<PendingItem>> pending;
   TimerExecutor::Handle timer_handle;
   std::uint64_t timer_generation = 0;
+  std::size_t active_callbacks = 0;
   bool driving = false;
   bool aborted = false;
 };
@@ -114,8 +117,9 @@ PreviewSink::PreviewSink(std::string_view name, Executor& executor, IFramePresen
 
 PreviewSink::~PreviewSink() {
   abort();
-  std::lock_guard<std::mutex> lock(state_->mutex);
+  std::unique_lock<std::mutex> lock(state_->mutex);
   state_->owner = nullptr;
+  state_->drive_done_cv.wait(lock, [this] { return state_->active_callbacks == 0; });
 }
 
 bool PreviewSink::late(const VideoToken& token) const {
@@ -171,9 +175,19 @@ void PreviewSink::schedule_drive_on_executor() noexcept {
                     if (state->aborted || state->owner == nullptr) {
                       return;
                     }
+                    ++state->active_callbacks;
                     owner = state->owner;
                   }
                   owner->drive_paced();
+                  {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (state->active_callbacks > 0) {
+                      --state->active_callbacks;
+                    }
+                    if (state->active_callbacks == 0) {
+                      state->drive_done_cv.notify_all();
+                    }
+                  }
                 }
               }));
 }
@@ -283,9 +297,19 @@ void PreviewSink::drive_paced() {
             if (state->aborted || state->owner == nullptr || state->timer_generation != gen) {
               return;
             }
+            ++state->active_callbacks;
             owner = state->owner;
           }
           owner->drive_paced();
+          {
+            std::lock_guard<std::mutex> inner(state->mutex);
+            if (state->active_callbacks > 0) {
+              --state->active_callbacks;
+            }
+            if (state->active_callbacks == 0) {
+              state->drive_done_cv.notify_all();
+            }
+          }
         }
       });
       state_->driving = false;

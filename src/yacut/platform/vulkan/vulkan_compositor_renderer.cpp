@@ -59,9 +59,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   if (!out_handle.valid()) {
     co_return core::ErrorCode::render_failed;
   }
-  auto* out_storage = out_handle.as<VulkanTextureStorage>();
-  out_storage->texture.color = request.output_color;
-  out_storage->texture.completion_fence = 0;
+  auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
+  out_storage->color = request.output_color;
+  out_storage->completion_fence = 0;
 
   const std::size_t fmt_idx = out_desc.format == hal::PixelFormat::rgba8 ? 1U : 0U;
   VkFramebuffer fb = ensure_framebuffer(*out_storage, impl_->rp_compose[fmt_idx]);
@@ -121,9 +121,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     if (!layer.texture.valid() || layer.opacity <= 0.0F) {
       continue;
     }
-    const auto* src_storage = layer.texture.as<VulkanTextureStorage>();
-    if (src_storage == nullptr || src_storage->texture.width == 0 ||
-        src_storage->texture.height == 0) {
+    const auto* src_storage = hal::texture_storage_cast<VulkanTextureStorage>(layer.texture.payload());
+    if (src_storage == nullptr || src_storage->width == 0 ||
+        src_storage->height == 0) {
       continue;
     }
     if (src_storage->plane_count == 0 || src_storage->planes[0].view == VK_NULL_HANDLE) {
@@ -174,8 +174,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
       pc.col2[i] = layer.transform[static_cast<std::size_t>(8 + i)];
       pc.col3[i] = layer.transform[static_cast<std::size_t>(12 + i)];
     }
-    pc.src_size[0] = static_cast<float>(src_storage->texture.width);
-    pc.src_size[1] = static_cast<float>(src_storage->texture.height);
+    pc.src_size[0] = static_cast<float>(src_storage->width);
+    pc.src_size[1] = static_cast<float>(src_storage->height);
     pc.dst_size[0] = static_cast<float>(out_desc.width);
     pc.dst_size[1] = static_cast<float>(out_desc.height);
     pc.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
@@ -270,7 +270,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
 
   if (async) {
     out_frame.set_sync(core::FrameSync{seq});
-    out_storage->texture.completion_fence = seq;
+    out_storage->completion_fence = seq;
   } else {
     co_await *done;
   }

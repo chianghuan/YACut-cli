@@ -43,15 +43,15 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height)
   traits.create = [width, height]() -> void* {
     auto* storage = new CpuTextureStorage{};
     storage->pixels.resize(static_cast<std::size_t>(width) * height * 4U, 0);
-    storage->texture.native_texture = storage->pixels.data();
-    storage->texture.width = width;
-    storage->texture.height = height;
-    storage->texture.format = hal::PixelFormat::bgra8;
-    storage->texture.kind = hal::TextureKind::cpu_buffer;
-    storage->texture.color = kWorkingColor;
-    return storage;
+    storage->native_texture = storage->pixels.data();
+    storage->width = width;
+    storage->height = height;
+    storage->format = hal::PixelFormat::bgra8;
+    storage->kind = hal::TextureKind::cpu_buffer;
+    storage->color = kWorkingColor;
+    return hal::to_texture_payload(storage);
   };
-  traits.destroy = [](void* ptr) { delete static_cast<CpuTextureStorage*>(ptr); };
+  traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<CpuTextureStorage>(ptr); };
   return traits;
 }
 

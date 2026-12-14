@@ -75,11 +75,11 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
   traits.create = [ctx, descriptor]() -> void* {
     auto* storage = new VulkanTextureStorage{};
     storage->device = ctx->device;
-    storage->texture.completion_fence = 0;
-    storage->texture.width = descriptor.width;
-    storage->texture.height = descriptor.height;
-    storage->texture.format = descriptor.format;
-    storage->texture.kind = descriptor.kind;
+    storage->completion_fence = 0;
+    storage->width = descriptor.width;
+    storage->height = descriptor.height;
+    storage->format = descriptor.format;
+    storage->kind = descriptor.kind;
 
     const bool is_yuv = descriptor.format == hal::PixelFormat::nv12 ||
                         descriptor.format == hal::PixelFormat::yuv420p;
@@ -129,22 +129,22 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
         } else {
           storage->readback_size = bytes;
           std::memset(storage->readback_mapped, 0, static_cast<std::size_t>(bytes));
-          storage->texture.native_texture = storage->readback_mapped;
+          storage->native_texture = storage->readback_mapped;
         }
       }
     } else if (ok) {
-      storage->texture.native_texture = storage;
+      storage->native_texture = storage;
     }
 
     if (!ok) {
       delete storage;
       return nullptr;
     }
-    return storage;
+    return hal::to_texture_payload(storage);
   };
-  traits.destroy = [](void* payload) { delete static_cast<VulkanTextureStorage*>(payload); };
+  traits.destroy = [](void* payload) { delete hal::texture_storage_cast<VulkanTextureStorage>(payload); };
   traits.reset = [](void* payload) {
-    auto* storage = static_cast<VulkanTextureStorage*>(payload);
+    auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(payload);
     storage->owner.reset();
   };
   traits.payload_size = 0;
@@ -954,7 +954,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
     return core::ErrorCode::render_failed;
   }
 
-  auto* storage = handle.as<VulkanTextureStorage>();
+  auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(handle.data());
   if (storage == nullptr || storage->plane_count == 0) {
     return core::ErrorCode::render_failed;
   }
@@ -970,10 +970,10 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
     }
   }
 
-  storage->texture.color = external.color;
-  storage->texture.completion_fence = upload_seq;
-  storage->texture.kind = hal::TextureKind::native_texture;
-  storage->texture.native_texture = storage;
+  storage->color = external.color;
+  storage->completion_fence = upload_seq;
+  storage->kind = hal::TextureKind::native_texture;
+  storage->native_texture = storage;
   core::FrameRef frame(std::move(handle), core::FrameSync{upload_seq});
   return hal::ImportedTexture{std::move(frame), upload_seq};
 }

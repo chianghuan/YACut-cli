@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "yacut/core/coroutine/task.hpp"
@@ -78,6 +79,31 @@ struct GpuTexture {
   TextureKind kind = TextureKind::native_texture;
   ColorInfo color;                         // 该表面的色彩描述；逐跳传递
 };
+
+// 后端纹理存储派生类（struct XxxTextureStorage : hal::GpuTexture）与 void* 载荷之间的类型安全转换：
+// 池中统一存放基类子对象指针（Derived* → GpuTexture* → void*），使所有通用消费者
+// FrameRef::as<GpuTexture>()（void* → GpuTexture*）严格同型无 UB，且后端可合法向下转型
+// 并保留完整 C++ RAII（无需 standard-layout）。
+template <class Derived>
+void* to_texture_payload(Derived* storage) noexcept {
+  static_assert(std::is_base_of_v<GpuTexture, Derived>,
+                "Texture storage must publicly inherit from hal::GpuTexture");
+  return static_cast<GpuTexture*>(storage);
+}
+
+template <class Derived>
+Derived* texture_storage_cast(void* payload) noexcept {
+  static_assert(std::is_base_of_v<GpuTexture, Derived>,
+                "Texture storage must publicly inherit from hal::GpuTexture");
+  return static_cast<Derived*>(static_cast<GpuTexture*>(payload));
+}
+
+template <class Derived>
+const Derived* texture_storage_cast(const void* payload) noexcept {
+  static_assert(std::is_base_of_v<GpuTexture, Derived>,
+                "Texture storage must publicly inherit from hal::GpuTexture");
+  return static_cast<const Derived*>(static_cast<const GpuTexture*>(payload));
+}
 
 // 外部平台纹理导入描述。
 struct ExternalTexture {

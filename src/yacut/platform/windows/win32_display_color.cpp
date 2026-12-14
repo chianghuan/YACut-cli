@@ -8,11 +8,15 @@
 #endif
 #include <windows.h>
 #include <dxgi1_6.h>
+#include <icm.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <vector>
 
 namespace yacut::platform::windows {
@@ -249,6 +253,25 @@ bool query_dxgi_output_primaries(HMONITOR monitor, DisplayColorMatrix3x3& out) n
   return found;
 }
 
+std::uint64_t next_lut_generation() noexcept {
+  static std::atomic<std::uint64_t> counter{0};
+  return counter.fetch_add(1, std::memory_order_relaxed) + 1U;
+}
+
+double srgb_to_linear_ch(double v) noexcept {
+  return (v <= 0.04045) ? (v / 12.92) : std::pow((v + 0.055) / 1.055, 2.4);
+}
+
+double linear_to_srgb_ch(double v) noexcept {
+  const double c = std::clamp(v, 0.0, 1.0);
+  return (c <= 0.0031308) ? (c * 12.92) : (1.055 * std::pow(c, 1.0 / 2.4) - 0.055);
+}
+
+std::uint16_t float_to_u16(double v) noexcept {
+  const double clamped = std::clamp(v, 0.0, 1.0);
+  return static_cast<std::uint16_t>(std::llround(clamped * 65535.0));
+}
+
 }  // namespace
 
 DisplayColorMatrix3x3 compute_display_color_from_icc(const std::uint8_t* icc_data,
@@ -366,30 +389,190 @@ DisplayColorMatrix3x3 compute_display_color_from_primaries(double rx, double ry,
   return finalize_matrix(srgb_to_display);
 }
 
-DisplayColorMatrix3x3 query_window_display_color(void* hwnd_raw) noexcept {
+DisplayColorLut3D bake_display_lut3d_from_icc(const std::uint8_t* icc_data, std::size_t icc_size,
+                                              std::uint32_t size) noexcept {
+  if (icc_data == nullptr || icc_size < 132 || size < 2 || size > 65) {
+    return DisplayColorLut3D{};
+  }
+  if (std::memcmp(icc_data + 36, "acsp", 4) != 0 || std::memcmp(icc_data + 16, "RGB ", 4) != 0) {
+    return DisplayColorLut3D{};
+  }
+
+  // 1. 打开系统标准 sRGB Profile 作为源空间。
+  DWORD srgb_len = 0;
+  GetStandardColorSpaceProfileW(nullptr, LCS_sRGB, nullptr, &srgb_len);
+  if (srgb_len < sizeof(wchar_t) || srgb_len > 8192) {
+    return DisplayColorLut3D{};
+  }
+  std::vector<wchar_t> srgb_path(srgb_len / sizeof(wchar_t) + 1, L'\0');
+  if (!GetStandardColorSpaceProfileW(nullptr, LCS_sRGB, srgb_path.data(), &srgb_len)) {
+    return DisplayColorLut3D{};
+  }
+
+  PROFILE src_desc{};
+  src_desc.dwType = PROFILE_FILENAME;
+  src_desc.pProfileData = srgb_path.data();
+  src_desc.cbDataSize =
+      static_cast<DWORD>((std::wcslen(srgb_path.data()) + 1U) * sizeof(wchar_t));
+  HPROFILE src_profile =
+      OpenColorProfileW(&src_desc, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING);
+  if (src_profile == nullptr) {
+    return DisplayColorLut3D{};
+  }
+
+  // 2. 从内存字节流打开目标显示器 ICC Profile（完整支持 v2/v4 矩阵、TRC 曲线与 3D LUT）。
+  std::vector<std::uint8_t> icc_copy(icc_data, icc_data + icc_size);
+  PROFILE dst_desc{};
+  dst_desc.dwType = PROFILE_MEMBUFFER;
+  dst_desc.pProfileData = icc_copy.data();
+  dst_desc.cbDataSize = static_cast<DWORD>(icc_copy.size());
+  HPROFILE dst_profile =
+      OpenColorProfileW(&dst_desc, PROFILE_READ, FILE_SHARE_READ, OPEN_EXISTING);
+  if (dst_profile == nullptr) {
+    CloseColorProfile(src_profile);
+    return DisplayColorLut3D{};
+  }
+
+  HPROFILE profiles[2] = {src_profile, dst_profile};
+  DWORD intents[2] = {INTENT_RELATIVE_COLORIMETRIC, INTENT_RELATIVE_COLORIMETRIC};
+  HTRANSFORM transform = CreateMultiProfileTransform(
+      profiles, 2, intents, 2, BEST_MODE | USE_RELATIVE_COLORIMETRIC, INDEX_DONT_CARE);
+  if (transform == nullptr) {
+    CloseColorProfile(dst_profile);
+    CloseColorProfile(src_profile);
+    return DisplayColorLut3D{};
+  }
+
+  // 3. 构造 size^3 均匀 sRGB 网格（[b][g][r] 顺序与 Vulkan 3D 纹理坐标 (u=r, v=g, w=b) 一致）。
+  const std::size_t total_points =
+      static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+  std::vector<COLOR> src_colors(total_points);
+  std::vector<COLOR> dst_colors(total_points);
+  const double inv_n = 1.0 / static_cast<double>(size - 1U);
+
+  std::size_t idx = 0;
+  for (std::uint32_t b = 0; b < size; ++b) {
+    const WORD bv = float_to_u16(static_cast<double>(b) * inv_n);
+    for (std::uint32_t g = 0; g < size; ++g) {
+      const WORD gv = float_to_u16(static_cast<double>(g) * inv_n);
+      for (std::uint32_t r = 0; r < size; ++r) {
+        COLOR c{};
+        c.rgb.red = float_to_u16(static_cast<double>(r) * inv_n);
+        c.rgb.green = gv;
+        c.rgb.blue = bv;
+        src_colors[idx++] = c;
+      }
+    }
+  }
+
+  const BOOL ok = TranslateColors(transform, src_colors.data(), static_cast<DWORD>(total_points),
+                                  COLOR_RGB, dst_colors.data(), COLOR_RGB);
+  DeleteColorTransform(transform);
+  CloseColorProfile(dst_profile);
+  CloseColorProfile(src_profile);
+  if (!ok) {
+    return DisplayColorLut3D{};
+  }
+
+  // 4. 检测是否近似恒等变换（标准 sRGB ICC）：若所有采样点偏差均 < 0.2%，返回空让上层直通或走 EDID。
+  std::uint32_t max_diff = 0;
+  auto packed = std::make_shared<std::vector<std::uint16_t>>(total_points * 4U);
+  for (std::size_t i = 0; i < total_points; ++i) {
+    const WORD sr = src_colors[i].rgb.red;
+    const WORD sg = src_colors[i].rgb.green;
+    const WORD sb = src_colors[i].rgb.blue;
+    const WORD dr = dst_colors[i].rgb.red;
+    const WORD dg = dst_colors[i].rgb.green;
+    const WORD db = dst_colors[i].rgb.blue;
+    const std::uint32_t diff_r = dr > sr ? (dr - sr) : (sr - dr);
+    const std::uint32_t diff_g = dg > sg ? (dg - sg) : (sg - dg);
+    const std::uint32_t diff_b = db > sb ? (db - sb) : (sb - db);
+    max_diff = std::max({max_diff, diff_r, diff_g, diff_b});
+
+    (*packed)[i * 4U + 0U] = dr;
+    (*packed)[i * 4U + 1U] = dg;
+    (*packed)[i * 4U + 2U] = db;
+    (*packed)[i * 4U + 3U] = 65535U;
+  }
+  if (max_diff < 128U) {
+    return DisplayColorLut3D{};
+  }
+
+  DisplayColorLut3D lut;
+  lut.size = size;
+  lut.generation = next_lut_generation();
+  lut.rgba16_unorm = std::move(packed);
+  return lut;
+}
+
+DisplayColorLut3D bake_display_lut3d_from_matrix(const DisplayColorMatrix3x3& matrix,
+                                                 std::uint32_t size) noexcept {
+  if (!matrix.enabled || size < 2 || size > 65) {
+    return DisplayColorLut3D{};
+  }
+  const std::size_t total_points =
+      static_cast<std::size_t>(size) * static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+  auto packed = std::make_shared<std::vector<std::uint16_t>>(total_points * 4U);
+  const double inv_n = 1.0 / static_cast<double>(size - 1U);
+
+  std::size_t idx = 0;
+  for (std::uint32_t b = 0; b < size; ++b) {
+    const double lb = srgb_to_linear_ch(static_cast<double>(b) * inv_n);
+    for (std::uint32_t g = 0; g < size; ++g) {
+      const double lg = srgb_to_linear_ch(static_cast<double>(g) * inv_n);
+      for (std::uint32_t r = 0; r < size; ++r) {
+        const double lr = srgb_to_linear_ch(static_cast<double>(r) * inv_n);
+        const double mr = static_cast<double>(matrix.row0[0]) * lr +
+                          static_cast<double>(matrix.row0[1]) * lg +
+                          static_cast<double>(matrix.row0[2]) * lb;
+        const double mg = static_cast<double>(matrix.row1[0]) * lr +
+                          static_cast<double>(matrix.row1[1]) * lg +
+                          static_cast<double>(matrix.row1[2]) * lb;
+        const double mb = static_cast<double>(matrix.row2[0]) * lr +
+                          static_cast<double>(matrix.row2[1]) * lg +
+                          static_cast<double>(matrix.row2[2]) * lb;
+        (*packed)[idx * 4U + 0U] = float_to_u16(linear_to_srgb_ch(mr));
+        (*packed)[idx * 4U + 1U] = float_to_u16(linear_to_srgb_ch(mg));
+        (*packed)[idx * 4U + 2U] = float_to_u16(linear_to_srgb_ch(mb));
+        (*packed)[idx * 4U + 3U] = 65535U;
+        ++idx;
+      }
+    }
+  }
+
+  DisplayColorLut3D lut;
+  lut.size = size;
+  lut.generation = next_lut_generation();
+  lut.rgba16_unorm = std::move(packed);
+  return lut;
+}
+
+DisplayColorProfile query_window_display_color_profile(void* hwnd_raw) noexcept {
+  DisplayColorProfile profile{};
   HWND hwnd = static_cast<HWND>(hwnd_raw);
   HMONITOR monitor =
       hwnd != nullptr ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : nullptr;
   if (monitor == nullptr) {
-    return DisplayColorMatrix3x3{};
+    return profile;
   }
 
   MONITORINFOEXW mon_info{};
   mon_info.cbSize = sizeof(mon_info);
   if (!GetMonitorInfoW(monitor, &mon_info)) {
-    return DisplayColorMatrix3x3{};
+    return profile;
   }
 
   // 若系统已启用 Win11 ACM（自动色彩管理）或 HDR，则 DWM 已自动对 sRGB 窗口做色域映射，
   // 本端必须直通单位阵避免二次压缩。
   if (is_monitor_advanced_color_enabled(mon_info.szDevice)) {
-    DisplayColorMatrix3x3 out{};
-    out.enabled = false;
-    out.advanced_color_active = true;
-    return out;
+    profile.matrix.enabled = false;
+    profile.matrix.advanced_color_active = true;
+    return profile;
   }
 
-  // 1. 优先读取该显示器绑定的 ICC Profile。
+  // 1. 优先读取该显示器绑定的 ICC Profile：
+  //    先通过 Windows WCS/ICM 烘焙完整 33³ 3D LUT（覆盖矩阵 + TRC/Gamma 曲线 + 校色 LUT），
+  //    同时解析 3×3 矩阵作为兜底。
   HDC mon_dc = CreateDCW(L"DISPLAY", mon_info.szDevice, nullptr, nullptr);
   if (mon_dc != nullptr) {
     DWORD path_len = 0;
@@ -404,11 +587,11 @@ DisplayColorMatrix3x3 query_window_display_color(void* hwnd_raw) noexcept {
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(sz));
             ifs.seekg(0, std::ios::beg);
             if (ifs.read(reinterpret_cast<char*>(bytes.data()), sz)) {
-              const DisplayColorMatrix3x3 parsed =
-                  compute_display_color_from_icc(bytes.data(), bytes.size());
-              if (parsed.enabled) {
+              profile.lut3d = bake_display_lut3d_from_icc(bytes.data(), bytes.size());
+              profile.matrix = compute_display_color_from_icc(bytes.data(), bytes.size());
+              if (profile.lut3d.valid() || profile.matrix.enabled) {
                 DeleteDC(mon_dc);
-                return parsed;
+                return profile;
               }
             }
           }
@@ -418,12 +601,18 @@ DisplayColorMatrix3x3 query_window_display_color(void* hwnd_raw) noexcept {
     DeleteDC(mon_dc);
   }
 
-  // 2. 兜底查询 DXGIOutput6 原生 EDID 三原色坐标。
+  // 2. 兜底查询 DXGIOutput6 原生 EDID 三原色坐标，并同步烘焙 3D LUT 与 3×3 矩阵。
   DisplayColorMatrix3x3 dxgi_mat{};
-  if (query_dxgi_output_primaries(monitor, dxgi_mat)) {
-    return dxgi_mat;
+  if (query_dxgi_output_primaries(monitor, dxgi_mat) && dxgi_mat.enabled) {
+    profile.matrix = dxgi_mat;
+    profile.lut3d = bake_display_lut3d_from_matrix(dxgi_mat);
+    return profile;
   }
-  return DisplayColorMatrix3x3{};
+  return profile;
+}
+
+DisplayColorMatrix3x3 query_window_display_color(void* hwnd_raw) noexcept {
+  return query_window_display_color_profile(hwnd_raw).matrix;
 }
 
 }  // namespace yacut::platform::windows

@@ -29,7 +29,6 @@ add_library(yacut_editor STATIC
   epoch_barrier.cpp
   render_graph_evaluator.cpp
   video_pipeline.cpp
-  present_geometry.cpp
 )
 
 add_library(yacut::editor ALIAS yacut_editor)

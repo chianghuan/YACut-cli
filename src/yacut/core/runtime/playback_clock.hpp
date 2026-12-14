@@ -72,9 +72,9 @@ class PlaybackClock final : public IMediaClock {
 
  private:
   TimePoint current_time() const noexcept;
-  std::int64_t clamp_monotonic(std::int64_t candidate_ns) const noexcept;
-  std::int64_t latch_or_eval_fallback(std::int64_t now_ns, std::int64_t seed_playhead_ns,
-                                      double speed) const noexcept;
+  std::int64_t clamp_monotonic_locked(std::int64_t candidate_ns) const noexcept;
+  std::int64_t latch_or_eval_fallback_locked(std::int64_t now_ns, std::int64_t seed_playhead_ns,
+                                             double speed) const noexcept;
 
   NowFn now_;
   std::int64_t startup_grace_ns_ = 0;
@@ -83,25 +83,23 @@ class PlaybackClock final : public IMediaClock {
   WallMediaClock wall_;
   AudioMediaClock audio_;
 
-  std::atomic<std::int64_t> anchor_playhead_ns_{0};
-  std::atomic<std::int64_t> reset_wall_ns_{0};
-  std::atomic<double> speed_{1.0};
-  std::atomic<std::uint64_t> epoch_{0};
-  std::atomic<bool> running_{false};
-  std::atomic<bool> audio_expected_{false};
+  mutable std::mutex mutex_;
+  std::int64_t anchor_playhead_ns_ = 0;
+  std::int64_t reset_wall_ns_ = 0;
+  double speed_ = 1.0;
+  std::uint64_t epoch_ = 0;
+  bool running_ = false;
+  bool audio_expected_ = false;
 
-  // 由实时音频回调线程无锁更新。
-  std::atomic<bool> audio_ever_ticked_{false};
-  std::atomic<std::int64_t> audio_last_tick_wall_ns_{0};
+  bool audio_ever_ticked_ = false;
+  std::int64_t audio_last_tick_wall_ns_ = 0;
 
-  // 断流/超时降级锁存：仅在极少数降级切换点进入 fallback_mutex_，实时音频线程与正常热路径零锁。
-  mutable std::mutex fallback_mutex_;
-  mutable std::atomic<bool> fallback_active_{false};
-  mutable std::atomic<std::int64_t> fallback_anchor_playhead_ns_{0};
-  mutable std::atomic<std::int64_t> fallback_anchor_wall_ns_{0};
+  mutable bool fallback_active_ = false;
+  mutable std::int64_t fallback_anchor_playhead_ns_ = 0;
+  mutable std::int64_t fallback_anchor_wall_ns_ = 0;
 
-  // 同代次运行期单调下界（控制面 reset 时重置）。
-  mutable std::atomic<std::int64_t> last_reported_ns_{0};
+  // 同代次运行期单调下界（控制面 reset 时在锁内同步重置，杜绝撕裂读锁死）。
+  mutable std::int64_t last_reported_ns_ = 0;
 };
 
 }  // namespace yacut::core

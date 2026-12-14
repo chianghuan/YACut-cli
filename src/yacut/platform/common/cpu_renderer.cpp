@@ -12,13 +12,12 @@
 #include <utility>
 #include <vector>
 
-#include "yacut/pipeline/simd/pixel_kernels.hpp"
+#include "yacut/core/simd/pixel_kernels.hpp"
 
 namespace yacut::platform::common {
 namespace {
 
-struct DesktopTexture {
-  hal::GpuTexture texture;
+struct DesktopTexture : hal::GpuTexture {
   std::vector<std::uint8_t> pixels;
   core::FrameRef owner;
 };
@@ -28,26 +27,26 @@ core::BufferTraits texture_traits(const hal::TextureDescriptor& descriptor) {
   traits.create = [descriptor]() -> void* {
     auto* storage = new DesktopTexture{};
     storage->pixels.resize(static_cast<std::size_t>(descriptor.width) * descriptor.height * 4, 0);
-    storage->texture.native_texture = storage->pixels.data();
-    storage->texture.completion_fence = 0;
-    storage->texture.width = descriptor.width;
-    storage->texture.height = descriptor.height;
-    storage->texture.format = descriptor.format;
-    storage->texture.kind = descriptor.kind;
-    return storage;
+    storage->native_texture = storage->pixels.data();
+    storage->completion_fence = 0;
+    storage->width = descriptor.width;
+    storage->height = descriptor.height;
+    storage->format = descriptor.format;
+    storage->kind = descriptor.kind;
+    return hal::to_texture_payload(storage);
   };
-  traits.destroy = [](void* payload) { delete static_cast<DesktopTexture*>(payload); };
+  traits.destroy = [](void* payload) { delete hal::texture_storage_cast<DesktopTexture>(payload); };
   traits.payload_size = 0;
   return traits;
 }
 
 core::BufferTraits imported_texture_traits() {
   core::BufferTraits traits;
-  traits.create = []() -> void* { return new DesktopTexture{}; };
-  traits.destroy = [](void* payload) { delete static_cast<DesktopTexture*>(payload); };
+  traits.create = []() -> void* { return hal::to_texture_payload(new DesktopTexture{}); };
+  traits.destroy = [](void* payload) { delete hal::texture_storage_cast<DesktopTexture>(payload); };
   traits.reset = [](void* payload) {
-    auto* storage = static_cast<DesktopTexture*>(payload);
-    storage->texture.native_texture = nullptr;
+    auto* storage = hal::texture_storage_cast<DesktopTexture>(payload);
+    storage->native_texture = nullptr;
     storage->owner.reset();
   };
   traits.payload_size = 0;
@@ -102,14 +101,14 @@ core::Expected<hal::ImportedTexture> DesktopGpuContext::import_texture(
   if (!handle.valid()) {
     return core::ErrorCode::render_failed;
   }
-  auto* storage = handle.as<DesktopTexture>();
-  storage->texture.native_texture = external.native_handle;
-  storage->texture.completion_fence = 0;
-  storage->texture.width = external.width;
-  storage->texture.height = external.height;
-  storage->texture.format = external.format;
-  storage->texture.kind = external.kind;
-  storage->texture.color = external.color;
+  auto* storage = hal::texture_storage_cast<DesktopTexture>(handle.data());
+  storage->native_texture = external.native_handle;
+  storage->completion_fence = 0;
+  storage->width = external.width;
+  storage->height = external.height;
+  storage->format = external.format;
+  storage->kind = external.kind;
+  storage->color = external.color;
   storage->owner = external.owner;
 
   hal::ImportedTexture imported;
@@ -177,10 +176,10 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
   if (!handle.valid()) {
     co_return core::Expected<hal::RenderResult>(core::ErrorCode::render_failed);
   }
-  auto* output = handle.as<DesktopTexture>();
-  output->texture.native_texture = output->pixels.data();
-  output->texture.completion_fence = 0;
-  output->texture.color = request.output_color;
+  auto* output = hal::texture_storage_cast<DesktopTexture>(handle.data());
+  output->native_texture = output->pixels.data();
+  output->completion_fence = 0;
+  output->color = request.output_color;
 
   const std::size_t output_width = out_desc.width;
   const std::size_t output_height = out_desc.height;
@@ -251,7 +250,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
         for (std::int64_t y = y_begin; y < y_end; ++y) {
           const std::size_t src_row = static_cast<std::size_t>(y - offset_y) * source_width;
           const std::size_t dst_row = static_cast<std::size_t>(y) * output_width;
-          pipeline::simd::blit_row_1to1_source_over(
+          core::simd::blit_row_1to1_source_over(
               output_pixels + (dst_row + dst_x_off) * 4,
               source_pixels + (src_row + src_x_off) * 4, row_pixels, source_is_rgba, dst_is_black);
         }
@@ -302,7 +301,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
             if (px >= 0xFF000000U) {
               dst_u32[x] = px;
             } else {
-              pipeline::simd::blend_pixel_bgra(
+              core::simd::blend_pixel_bgra(
                   dst_row_bytes + x * 4,
                   src_row_bytes + static_cast<std::size_t>(columns[x]) * 4, false, 255U,
                   hal::BlendMode::source_over, dst_is_black);
@@ -314,7 +313,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
             if (px >= 0xFF000000U) {
               dst_u32[x] = swap_rb_u32(px);
             } else {
-              pipeline::simd::blend_pixel_bgra(
+              core::simd::blend_pixel_bgra(
                   dst_row_bytes + x * 4,
                   src_row_bytes + static_cast<std::size_t>(columns[x]) * 4, true, 255U,
                   hal::BlendMode::source_over, dst_is_black);
@@ -323,7 +322,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
         }
       } else {
         for (std::size_t x = x_begin; x < x_end; ++x) {
-          pipeline::simd::blend_pixel_bgra(
+          core::simd::blend_pixel_bgra(
               dst_row_bytes + x * 4,
               src_row_bytes + static_cast<std::size_t>(columns[x]) * 4, source_is_rgba,
               opacity_u8, layer.blend, dst_is_black);

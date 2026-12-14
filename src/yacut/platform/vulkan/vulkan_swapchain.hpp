@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
@@ -19,13 +20,25 @@
 
 namespace yacut::platform::vulkan {
 
-// 工作空间（BT.709 / sRGB）→ 目标显示器原生色域的线性光 3×3 变换矩阵。
-// 当系统已由 DWM/ACM/HDR 接管色彩管理，或显示器本身为标准 sRGB 时，enabled 保持 false。
+// 工作空间（BT.709 / sRGB）→ 目标显示器色彩变换：
+// - 优先使用完整 ICC / EDID 烘焙的 3D LUT（lut_size >= 2 且 lut_rgba16 有效，覆盖矩阵 + TRC 曲线 + 校色表）；
+// - 其次回退到线性光 3×3 色域矩阵（enabled == true）；
+// - 当系统已由 DWM/ACM/HDR 接管色彩管理，或显示器本身为标准 sRGB 时，两者均关闭直通。
 struct DisplayColorTransform {
   bool enabled = false;
   std::array<float, 4> row0{1.0F, 0.0F, 0.0F, 0.0F};
   std::array<float, 4> row1{0.0F, 1.0F, 0.0F, 0.0F};
   std::array<float, 4> row2{0.0F, 0.0F, 1.0F, 0.0F};
+
+  std::uint32_t lut_size = 0;
+  std::uint64_t lut_generation = 0;
+  std::shared_ptr<const std::vector<std::uint16_t>> lut_rgba16;
+
+  bool has_lut() const noexcept {
+    return lut_size >= 2U && lut_rgba16 != nullptr &&
+           lut_rgba16->size() ==
+               static_cast<std::size_t>(lut_size) * lut_size * lut_size * 4U;
+  }
 };
 
 // 可选 UI 叠层位图（BGRA8 直通 Alpha），仅在 generation 变化时重新上传 GPU。

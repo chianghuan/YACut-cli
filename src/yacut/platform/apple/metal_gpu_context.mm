@@ -19,9 +19,8 @@
 namespace yacut::platform::apple {
 namespace {
 
-// 必须以 hal::GpuTexture 为首成员，保证 FrameRef::as<hal::GpuTexture>() 合法可用。
-struct MetalTextureStorage {
-  hal::GpuTexture texture{};
+// 公有继承 hal::GpuTexture，池中存 hal::to_texture_payload(storage)，确保 FrameRef::as<hal::GpuTexture>() 无 UB。
+struct MetalTextureStorage : hal::GpuTexture {
   std::size_t plane_count = 0;
   std::array<id<MTLTexture>, 3> planes{nil, nil, nil};
   // 零拷贝 CVPixelBuffer 导入时持有 CVMetalTextureRef，复位/归还池时显式 CFRelease。
@@ -80,11 +79,11 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
   traits.create = [device, descriptor]() -> void* {
     @autoreleasepool {
       auto* storage = new MetalTextureStorage{};
-      storage->texture.completion_fence = 0;
-      storage->texture.width = descriptor.width;
-      storage->texture.height = descriptor.height;
-      storage->texture.format = descriptor.format;
-      storage->texture.kind = descriptor.kind;
+      storage->completion_fence = 0;
+      storage->width = descriptor.width;
+      storage->height = descriptor.height;
+      storage->format = descriptor.format;
+      storage->kind = descriptor.kind;
 
       const MTLTextureUsage usage =
           (descriptor.format == hal::PixelFormat::nv12 ||
@@ -121,21 +120,21 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
       if (descriptor.kind == hal::TextureKind::cpu_buffer) {
         storage->cpu_pixels.resize(
             static_cast<std::size_t>(descriptor.width) * descriptor.height * 4U, 0);
-        storage->texture.native_texture = storage->cpu_pixels.data();
+        storage->native_texture = storage->cpu_pixels.data();
       } else {
-        storage->texture.native_texture = (__bridge const void*)storage->planes[0];
+        storage->native_texture = (__bridge const void*)storage->planes[0];
       }
-      return storage;
+      return hal::to_texture_payload(storage);
     }
   };
   traits.destroy = [](void* payload) {
     @autoreleasepool {
-      delete static_cast<MetalTextureStorage*>(payload);
+      delete hal::texture_storage_cast<MetalTextureStorage>(payload);
     }
   };
   traits.reset = [](void* payload) {
     @autoreleasepool {
-      auto* storage = static_cast<MetalTextureStorage*>(payload);
+      auto* storage = hal::texture_storage_cast<MetalTextureStorage>(payload);
       storage->release_cv_textures();
       storage->owner.reset();
     }
@@ -146,21 +145,21 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
 
 core::BufferTraits imported_cv_traits() {
   core::BufferTraits traits;
-  traits.create = []() -> void* { return new MetalTextureStorage{}; };
+  traits.create = []() -> void* { return hal::to_texture_payload(new MetalTextureStorage{}); };
   traits.destroy = [](void* payload) {
     @autoreleasepool {
-      delete static_cast<MetalTextureStorage*>(payload);
+      delete hal::texture_storage_cast<MetalTextureStorage>(payload);
     }
   };
   traits.reset = [](void* payload) {
     @autoreleasepool {
-      auto* storage = static_cast<MetalTextureStorage*>(payload);
+      auto* storage = hal::texture_storage_cast<MetalTextureStorage>(payload);
       storage->release_cv_textures();
       for (std::size_t i = 0; i < storage->planes.size(); ++i) {
         storage->planes[i] = nil;
       }
       storage->plane_count = 0;
-      storage->texture.native_texture = nullptr;
+      storage->native_texture = nullptr;
       storage->owner.reset();
     }
   };
@@ -317,7 +316,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
         return core::ErrorCode::render_failed;
       }
 
-      auto* storage = handle.as<MetalTextureStorage>();
+      auto* storage = hal::texture_storage_cast<MetalTextureStorage>(handle.data());
       storage->cv_textures[0] = cv_y;
       storage->cv_textures[1] = cv_uv;
       storage->planes[0] = CVMetalTextureGetTexture(cv_y);
@@ -325,13 +324,13 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
       storage->planes[2] = nil;
       storage->plane_count = 2;
       storage->owner = external.owner;
-      storage->texture.native_texture = (__bridge const void*)storage->planes[0];
-      storage->texture.completion_fence = 0;
-      storage->texture.width = static_cast<std::uint32_t>(y_w);
-      storage->texture.height = static_cast<std::uint32_t>(y_h);
-      storage->texture.format = hal::PixelFormat::nv12;
-      storage->texture.kind = hal::TextureKind::native_texture;
-      storage->texture.color = external.color;
+      storage->native_texture = (__bridge const void*)storage->planes[0];
+      storage->completion_fence = 0;
+      storage->width = static_cast<std::uint32_t>(y_w);
+      storage->height = static_cast<std::uint32_t>(y_h);
+      storage->format = hal::PixelFormat::nv12;
+      storage->kind = hal::TextureKind::native_texture;
+      storage->color = external.color;
       return hal::ImportedTexture{core::FrameRef(std::move(handle)), 0};
     }
 
@@ -351,7 +350,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
         return core::ErrorCode::render_failed;
       }
 
-      auto* storage = handle.as<MetalTextureStorage>();
+      auto* storage = hal::texture_storage_cast<MetalTextureStorage>(handle.data());
       const auto* src = static_cast<const std::uint8_t*>(external.native_handle);
       const std::uint32_t w = external.width;
       const std::uint32_t h = external.height;
@@ -401,10 +400,10 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
                               bytesPerRow:static_cast<std::size_t>(w) * 4U];
       }
 
-      storage->texture.color = external.color;
-      storage->texture.completion_fence = 0;
-      storage->texture.kind = hal::TextureKind::native_texture;
-      storage->texture.native_texture = (__bridge const void*)storage->planes[0];
+      storage->color = external.color;
+      storage->completion_fence = 0;
+      storage->kind = hal::TextureKind::native_texture;
+      storage->native_texture = (__bridge const void*)storage->planes[0];
       return hal::ImportedTexture{core::FrameRef(std::move(handle)), 0};
     }
 
@@ -455,7 +454,7 @@ const void* MetalGpuContext::plane_texture(const core::FrameRef& frame,
   if (!frame.valid() || plane_index >= 3) {
     return nullptr;
   }
-  const auto* storage = frame.as<MetalTextureStorage>();
+  const auto* storage = hal::texture_storage_cast<MetalTextureStorage>(frame.payload());
   if (storage == nullptr || plane_index >= storage->plane_count) {
     return nullptr;
   }
@@ -466,7 +465,7 @@ std::size_t MetalGpuContext::plane_count(const core::FrameRef& frame) noexcept {
   if (!frame.valid()) {
     return 0;
   }
-  const auto* storage = frame.as<MetalTextureStorage>();
+  const auto* storage = hal::texture_storage_cast<MetalTextureStorage>(frame.payload());
   return storage != nullptr ? storage->plane_count : 0;
 }
 
@@ -474,12 +473,13 @@ bool MetalGpuContext::readback_to_cpu(const core::FrameRef& frame) noexcept {
   if (!frame.valid()) {
     return false;
   }
-  auto* storage = const_cast<MetalTextureStorage*>(frame.as<MetalTextureStorage>());
+  auto* storage =
+      const_cast<MetalTextureStorage*>(hal::texture_storage_cast<MetalTextureStorage>(frame.payload()));
   if (storage == nullptr || storage->planes[0] == nil || storage->cpu_pixels.empty()) {
     return false;
   }
-  const std::uint32_t w = storage->texture.width;
-  const std::uint32_t h = storage->texture.height;
+  const std::uint32_t w = storage->width;
+  const std::uint32_t h = storage->height;
   [storage->planes[0] getBytes:storage->cpu_pixels.data()
                    bytesPerRow:static_cast<std::size_t>(w) * 4U
                     fromRegion:MTLRegionMake2D(0, 0, w, h)

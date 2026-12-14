@@ -38,7 +38,7 @@ struct TimerEntry {
   std::uint64_t sequence = 0;
   std::coroutine_handle<> handle{};
   std::function<void()> callback{};
-  std::atomic<bool> cancelled{false};
+  bool cancelled = false;
 };
 
 struct TimerItem {
@@ -63,14 +63,15 @@ class TimerExecutor final : public Executor {
    public:
     Handle() noexcept = default;
 
-    explicit Handle(std::shared_ptr<detail::TimerEntry> entry) noexcept
-        : entry_(std::move(entry)) {}
+    Handle(std::shared_ptr<std::mutex> mutex, std::shared_ptr<detail::TimerEntry> entry) noexcept
+        : mutex_(std::move(mutex)), entry_(std::move(entry)) {}
 
     Handle(Handle&& other) noexcept = default;
 
     Handle& operator=(Handle&& other) noexcept {
       if (this != &other) {
         cancel();
+        mutex_ = std::move(other.mutex_);
         entry_ = std::move(other.entry_);
       }
       return *this;
@@ -82,15 +83,23 @@ class TimerExecutor final : public Executor {
     ~Handle() { cancel(); }
 
     void cancel() noexcept {
-      if (entry_) {
-        entry_->cancelled.store(true, std::memory_order_release);
+      if (entry_ && mutex_) {
+        std::function<void()> discarded_callback;
+        {
+          std::lock_guard<std::mutex> lock(*mutex_);
+          entry_->cancelled = true;
+          entry_->handle = {};
+          discarded_callback = std::move(entry_->callback);
+        }
         entry_.reset();
+        mutex_.reset();
       }
     }
 
     bool valid() const noexcept { return static_cast<bool>(entry_); }
 
    private:
+    std::shared_ptr<std::mutex> mutex_;
     std::shared_ptr<detail::TimerEntry> entry_;
   };
 
@@ -142,7 +151,7 @@ class TimerExecutor final : public Executor {
   void run(std::string thread_name);
 
   Executor& base_;
-  std::mutex mutex_;
+  std::shared_ptr<std::mutex> mutex_;
   std::condition_variable cv_;
   std::priority_queue<detail::TimerItem, std::vector<detail::TimerItem>, std::greater<>>
       heap_;

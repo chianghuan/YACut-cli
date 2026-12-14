@@ -38,9 +38,8 @@ struct VulkanPlane {
   std::uint32_t height = 0;
 };
 
-// 必须以 hal::GpuTexture 为首成员，保证 FrameRef::as<hal::GpuTexture>() 合法可用（D17）。
-struct VulkanTextureStorage {
-  hal::GpuTexture texture{};
+// 公有继承 hal::GpuTexture，池中存 hal::to_texture_payload(storage)，确保 FrameRef::as<hal::GpuTexture>() 无 UB（D17）。
+struct VulkanTextureStorage : hal::GpuTexture {
   VkDevice device = VK_NULL_HANDLE;
   std::size_t plane_count = 0;
   std::array<VulkanPlane, 3> planes{};

@@ -4,6 +4,7 @@
 #include "yacut/platform/windows/win32_display_color.hpp"
 #include "yacut/platform/windows/win32_surface.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -15,7 +16,9 @@
 
 namespace {
 
+using yacut::platform::windows::DisplayColorLut3D;
 using yacut::platform::windows::DisplayColorMatrix3x3;
+using yacut::platform::windows::bake_display_lut3d_from_matrix;
 using yacut::platform::windows::compute_display_color_from_icc;
 using yacut::platform::windows::compute_display_color_from_primaries;
 
@@ -103,6 +106,45 @@ TEST(Win32DisplayColor, ParsesIccMatrixProfileAndRejectsInvalidData) {
   const std::uint8_t garbage[16] = {0};
   EXPECT_FALSE(compute_display_color_from_icc(garbage, sizeof(garbage)).enabled);
   EXPECT_FALSE(compute_display_color_from_icc(nullptr, 0).enabled);
+}
+
+TEST(Win32DisplayColor, Bakes3DLutFromDisplayP3MatrixAndSkipsIdentity) {
+  // 1) 未启用矩阵（标准 sRGB）→ 返回无效 LUT（直通）
+  const DisplayColorMatrix3x3 srgb = compute_display_color_from_primaries(
+      0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290);
+  EXPECT_FALSE(bake_display_lut3d_from_matrix(srgb, 9U).valid());
+
+  // 2) Display P3 矩阵 → 烘焙出有效 9×9×9 RGBA16_UNORM 3D LUT
+  const DisplayColorMatrix3x3 p3 = compute_display_color_from_primaries(
+      0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290);
+  const DisplayColorLut3D lut = bake_display_lut3d_from_matrix(p3, 9U);
+  ASSERT_TRUE(lut.valid());
+  EXPECT_EQ(lut.size, std::uint32_t{9});
+  EXPECT_TRUE(lut.generation != 0U);
+
+  auto sample = [&](std::uint32_t r, std::uint32_t g, std::uint32_t b) {
+    const std::size_t idx =
+        ((static_cast<std::size_t>(b) * 9U + g) * 9U + r) * 4U;
+    return std::array<float, 3>{
+        static_cast<float>((*lut.rgba16_unorm)[idx + 0]) / 65535.0F,
+        static_cast<float>((*lut.rgba16_unorm)[idx + 1]) / 65535.0F,
+        static_cast<float>((*lut.rgba16_unorm)[idx + 2]) / 65535.0F,
+    };
+  };
+
+  // 纯黑 (0, 0, 0) 与纯白 (1, 1, 1) 保持不动
+  const auto black = sample(0, 0, 0);
+  EXPECT_TRUE(black[0] < 0.001F && black[1] < 0.001F && black[2] < 0.001F);
+  const auto white = sample(8, 8, 8);
+  EXPECT_TRUE(std::abs(white[0] - 1.0F) < 0.01F);
+  EXPECT_TRUE(std::abs(white[1] - 1.0F) < 0.01F);
+  EXPECT_TRUE(std::abs(white[2] - 1.0F) < 0.01F);
+
+  // sRGB 纯红 (1, 0, 0) 经 P3 矩阵（线性约 0.8225, 0.0332, 0.0171）再 sRGB 编码后约 (0.917, 0.200, 0.135)
+  const auto red = sample(8, 0, 0);
+  EXPECT_TRUE(std::abs(red[0] - 0.917F) < 0.02F);
+  EXPECT_TRUE(std::abs(red[1] - 0.200F) < 0.02F);
+  EXPECT_TRUE(std::abs(red[2] - 0.135F) < 0.02F);
 }
 
 #if defined(YACUT_HAS_VULKAN)

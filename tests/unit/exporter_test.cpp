@@ -18,7 +18,7 @@
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
@@ -41,14 +41,14 @@ using yacut::editor::ExportConfig;
 using yacut::editor::ExportSize;
 using yacut::editor::ExportSnapshot;
 using yacut::editor::ExportState;
-using yacut::editor::FillMode;
+using yacut::core::FillMode;
 using yacut::editor::YACutEditor;
 using yacut::editor::YACutExporter;
 using yacut::editor::YACutPlayer;
 using yacut::editor::PlayerConfig;
 using yacut::editor::ResolutionPreset;
-using yacut::editor::SurfaceInfo;
-using yacut::editor::VideoSurface;
+using yacut::hal::SurfaceInfo;
+using yacut::hal::VideoSurface;
 using yacut::editor::resolve_export_size;
 using yacut::ffmpeg::ContainerInfo;
 using yacut::ffmpeg::EncodedPacket;

@@ -19,8 +19,11 @@ thread_local CoroutineFramePool* current_pool = nullptr;
 std::atomic<std::size_t> g_live_coroutine_frames{0};
 
 std::size_t round_up_block(std::size_t needed) noexcept {
+  if (needed > CoroutineFramePool::kMaxBlockSize) {
+    return needed;
+  }
   std::size_t size = CoroutineFramePool::kMinBlockSize;
-  while (size < needed && size < CoroutineFramePool::kMaxBlockSize) {
+  while (size < needed) {
     size *= 2;
   }
   return size;

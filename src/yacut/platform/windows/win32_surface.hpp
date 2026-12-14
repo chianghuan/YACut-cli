@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "yacut/editor/present_geometry.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/core/present_geometry.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 #if defined(YACUT_HAS_VULKAN)
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
@@ -30,7 +30,7 @@ struct DesktopSurfaceConfig {
   bool prefer_vulkan = true;
 };
 
-class DesktopVideoSurface final : public editor::VideoSurface {
+class DesktopVideoSurface final : public hal::VideoSurface {
  public:
   explicit DesktopVideoSurface(DesktopSurfaceConfig config);
   ~DesktopVideoSurface() override;
@@ -53,12 +53,12 @@ class DesktopVideoSurface final : public editor::VideoSurface {
   void set_scrub_callback(DesktopWindow::ScrubCallback callback);
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
-  editor::SurfaceInfo info() const override;
+  hal::SurfaceInfo info() const override;
   hal::IRenderer& renderer() noexcept override;
   void on_pipeline_destroy() noexcept override;
 
   // 诊断：最近一次呈现的缩放落点与视口缓冲尺寸。
-  editor::PresentRect last_rect() const noexcept { return last_rect_; }
+  core::PresentRect last_rect() const noexcept { return last_rect_; }
   std::uint64_t presented() const noexcept { return presented_; }
   const std::vector<std::uint8_t>& last_buffer() const noexcept { return scaled_; }
 
@@ -73,7 +73,7 @@ class DesktopVideoSurface final : public editor::VideoSurface {
   DesktopPresenter presenter_;
   bool use_vulkan_ = false;
   std::vector<std::uint8_t> scaled_;
-  editor::PresentRect last_rect_;
+  core::PresentRect last_rect_;
   std::uint64_t presented_ = 0;
 };
 

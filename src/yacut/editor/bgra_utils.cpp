@@ -13,8 +13,8 @@ namespace yacut::editor::detail {
 
 void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
                          std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h,
-                         FillMode fill_mode) noexcept {
-  const PresentMapping m = compute_present_mapping(src_w, src_h, dst_w, dst_h, fill_mode);
+                         core::FillMode fill_mode) noexcept {
+  const core::PresentMapping m = core::compute_present_mapping(src_w, src_h, dst_w, dst_h, fill_mode);
   auto* dst_u32 = reinterpret_cast<std::uint32_t*>(dst);
   if (m.dst.x > 0 || m.dst.y > 0 || m.dst.width < dst_w || m.dst.height < dst_h) {
     std::fill_n(dst_u32, static_cast<std::size_t>(dst_w) * dst_h, 0xFF000000U);

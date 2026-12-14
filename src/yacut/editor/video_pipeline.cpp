@@ -10,7 +10,7 @@
 #include <utility>
 
 #include "yacut/core/executor/thread_name.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 
 namespace yacut::editor {
 namespace {
@@ -41,7 +41,7 @@ VideoPipeline::VideoPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
   evaluator_ = std::make_unique<RenderGraphEvaluator>(runtime_, renderer_, cfg);
 }
 
-VideoPipeline::VideoPipeline(EditorRuntime& runtime, VideoSurface& surface)
+VideoPipeline::VideoPipeline(EditorRuntime& runtime, hal::VideoSurface& surface)
     : VideoPipeline(runtime, surface.renderer(), &surface) {}
 
 VideoPipeline::~VideoPipeline() { shutdown(); }
@@ -150,27 +150,50 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
     }
   }
 
+  std::unordered_map<core::SourceId, SourceEntry> previous_sources;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
+    previous_sources = content_snapshot_.sources;
     content_snapshot_ = content;
     video_timeline_ = next_video_timeline;
+    video_timeline_snapshot_ = std::make_shared<const core::Timeline>(next_video_timeline);
     active_tracks_ = next_tracks;
     ++spec_version_;
     plan_builder_.invalidate();
   }
 
   if (evaluator_ != nullptr) {
+    // 换草稿时推进会话代次并清理所有与新草稿 (clip_id, source_id, path) 不匹配的空闲会话，
+    // 同时保留同素材热会话与清理旧图缓存，彻底杜绝换草稿串画。
+    std::unordered_map<core::ClipId, std::pair<core::SourceId, std::string>> next_clip_sources;
+    next_clip_sources.reserve(next_video_timeline.clips().size());
+    for (const core::Clip& clip : next_video_timeline.clips()) {
+      if (clip.offline || clip.is_image) {
+        continue;
+      }
+      if (const auto src_it = content.sources.find(clip.source); src_it != content.sources.end()) {
+        next_clip_sources.emplace(clip.id, std::pair{clip.source, src_it->second.path});
+      }
+    }
+    evaluator_->retain_matching_sessions(
+        [&next_clip_sources, &previous_sources](core::ClipId clip_id,
+                                                core::SourceId old_source_id) -> bool {
+          const auto next_it = next_clip_sources.find(clip_id);
+          if (next_it == next_clip_sources.end() || next_it->second.first != old_source_id) {
+            return false;
+          }
+          const auto prev_it = previous_sources.find(old_source_id);
+          return prev_it != previous_sources.end() &&
+                 prev_it->second.path == next_it->second.second;
+        });
+    evaluator_->clear_image_cache();
     evaluator_->set_sources(content.sources);
     evaluator_->set_track_count(next_tracks.size());
     evaluator_->set_prefer_gpu_native_output(preview_presenter_ != nullptr);
-    if (result.removed_tracks > 0) {
-      evaluator_->clear_idle();
-    }
   }
 
   {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    prewarm_stopping_ = false;
+    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
     prewarm_has_last_ = false;
   }
 
@@ -217,10 +240,6 @@ void VideoPipeline::detach_sink() noexcept {
 }
 
 void VideoPipeline::abort_in_flight(bool permanent) noexcept {
-  if (permanent) {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    pending_prewarm_.reset();
-  }
   if (permanent && sink_ != nullptr) {
     sink_->abort();
   }
@@ -233,7 +252,6 @@ void VideoPipeline::abort_in_flight(bool permanent) noexcept {
 }
 
 void VideoPipeline::shutdown() noexcept {
-  stop_prewarm_worker();
   if (sink_ != nullptr) {
     sink_->abort();
   }
@@ -262,184 +280,84 @@ std::uint64_t VideoPipeline::total_decoder_flushes() const noexcept {
   return evaluator_ != nullptr ? evaluator_->total_decoder_flushes() : 0;
 }
 
-void VideoPipeline::start_prewarm_worker_locked() {
-  if (prewarm_thread_.joinable()) {
-    return;
-  }
-  prewarm_stopping_ = false;
-  prewarm_thread_ = std::thread([this]() { prewarm_worker_loop(); });
-}
-
-void VideoPipeline::stop_prewarm_worker() noexcept {
-  std::thread worker;
-  {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    prewarm_stopping_ = true;
-    pending_prewarm_.reset();
-    prewarm_has_last_ = false;
-    worker = std::move(prewarm_thread_);
-  }
-  prewarm_cv_.notify_all();
-  prewarm_done_cv_.notify_all();
-  if (worker.joinable()) {
-    worker.join();
-  }
-}
-
-void VideoPipeline::prewarm_worker_loop() {
-  core::detail::set_current_thread_name("mf-prewarm");
-  for (;;) {
-    std::optional<PrewarmJob> job;
-    bool timed_out = false;
-    {
-      std::unique_lock<std::mutex> lock(prewarm_mutex_);
-      const bool has_cooldown =
-          evaluator_ != nullptr && evaluator_->session_stats().cooldown_decoders > 0;
-      if (has_cooldown) {
-        timed_out = !prewarm_cv_.wait_for(
-            lock, std::chrono::milliseconds(500),
-            [this]() { return prewarm_stopping_ || pending_prewarm_.has_value(); });
-      } else {
-        prewarm_cv_.wait(lock, [this]() { return prewarm_stopping_ || pending_prewarm_.has_value(); });
-      }
-      if (prewarm_stopping_) {
-        return;
-      }
-      if (pending_prewarm_.has_value()) {
-        job = std::move(pending_prewarm_);
-        pending_prewarm_.reset();
-      }
-    }
-    if (evaluator_ == nullptr) {
-      continue;
-    }
-    if (!job.has_value()) {
-      if (timed_out) {
-        static_cast<void>(evaluator_->gc_expired());
-      }
-      continue;
-    }
-    core::SequenceSpec spec;
-    spec.timeline = &job->timeline;
-    spec.canvas_width = job->canvas_width;
-    spec.canvas_height = job->canvas_height;
-    spec.version = job->spec_version;
-    evaluator_->prewarm_dry_run(spec, job->playhead, job->direction, job->keyframe_scrub_mode,
-                                job->include_now_clips);
-    if (job->seq > 0) {
-      {
-        std::lock_guard<std::mutex> lock(prewarm_mutex_);
-        if (job->seq > prewarm_completed_seq_) {
-          prewarm_completed_seq_ = job->seq;
-        }
-      }
-      prewarm_done_cv_.notify_all();
-    }
-  }
-}
-
-core::Status VideoPipeline::prepare(std::chrono::nanoseconds playhead, int direction, bool wait_ready) {
+bool VideoPipeline::should_dispatch_prewarm(std::chrono::nanoseconds playhead, int direction,
+                                            bool keyframe_scrub_mode,
+                                            bool include_now_clips, double speed) noexcept {
   if (evaluator_ == nullptr) {
-    return core::ErrorCode::not_ready;
+    return false;
   }
   const int dir = direction < 0 ? -1 : 1;
 
-  PrewarmJob job;
-  {
-    std::lock_guard<std::mutex> lock(plan_mutex_);
-    if (active_tracks_.empty()) {
-      return {};
-    }
-    job.timeline = video_timeline_;
-    job.canvas_width = content_snapshot_.canvas_width;
-    job.canvas_height = content_snapshot_.canvas_height;
-    job.spec_version = spec_version_;
-  }
-  job.playhead = playhead;
-  job.direction = dir;
-  job.keyframe_scrub_mode = false;
-  job.include_now_clips = true;
-
-  std::uint64_t target_seq = 0;
-  {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    if (prewarm_stopping_) {
-      return core::ErrorCode::cancelled;
-    }
-    start_prewarm_worker_locked();
-    target_seq = ++prewarm_enqueued_seq_;
-    job.seq = target_seq;
-    last_enqueued_playhead_ = playhead;
-    last_enqueued_direction_ = dir;
-    last_enqueued_keyframe_mode_ = false;
-    last_enqueued_spec_version_ = job.spec_version;
-    prewarm_has_last_ = true;
-    pending_prewarm_ = std::move(job);
-  }
-  prewarm_cv_.notify_one();
-
-  if (!wait_ready) {
-    return {};
-  }
-
-  std::unique_lock<std::mutex> lock(prewarm_mutex_);
-  prewarm_done_cv_.wait(lock, [this, target_seq]() {
-    return prewarm_stopping_ || prewarm_completed_seq_ >= target_seq;
-  });
-  return prewarm_stopping_ ? core::ErrorCode::cancelled : core::Status{};
-}
-
-void VideoPipeline::prewarm_ahead(std::chrono::nanoseconds playhead, int direction,
-                              bool keyframe_scrub_mode, bool include_now_clips) {
-  if (evaluator_ == nullptr) {
-    return;
-  }
-  const int dir = direction < 0 ? -1 : 1;
-
-  // 轻量节流 + 最新值合并：同方向同版本同模式下播放头推进不足 80ms 时跳过重复投递，
-  // 避免 30fps 主泵线程每帧拷贝 Timeline；真正打开/探测全部在独立 mf-prewarm 线程异步完成。
-  constexpr std::chrono::nanoseconds kPrewarmEnqueueStep = std::chrono::milliseconds(80);
+  std::shared_ptr<const core::Timeline> timeline_snap;
   std::uint64_t current_ver = 0;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
+    timeline_snap = video_timeline_snapshot_;
     current_ver = spec_version_;
   }
+  if (!timeline_snap || timeline_snap->clips().empty()) {
+    return false;
+  }
+
+  constexpr std::chrono::nanoseconds kPrewarmStep = std::chrono::milliseconds(80);
   if (!include_now_clips) {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    if (prewarm_has_last_ && last_enqueued_spec_version_ == current_ver &&
-        last_enqueued_direction_ == dir && last_enqueued_keyframe_mode_ == keyframe_scrub_mode &&
-        std::llabs((playhead - last_enqueued_playhead_).count()) < kPrewarmEnqueueStep.count()) {
-      return;
+    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
+    if (prewarm_has_last_ && last_prewarm_spec_version_ == current_ver &&
+        last_prewarm_direction_ == dir && last_prewarm_keyframe_mode_ == keyframe_scrub_mode &&
+        std::llabs((playhead - last_prewarm_playhead_).count()) < kPrewarmStep.count()) {
+      return false;
     }
   }
 
-  PrewarmJob job;
+  if (!evaluator_->needs_prewarm_work(*timeline_snap, playhead, dir, keyframe_scrub_mode,
+                                      include_now_clips, speed)) {
+    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
+    last_prewarm_playhead_ = playhead;
+    last_prewarm_direction_ = dir;
+    last_prewarm_keyframe_mode_ = keyframe_scrub_mode;
+    last_prewarm_spec_version_ = current_ver;
+    prewarm_has_last_ = true;
+    return false;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
+    last_prewarm_playhead_ = playhead;
+    last_prewarm_direction_ = dir;
+    last_prewarm_keyframe_mode_ = keyframe_scrub_mode;
+    last_prewarm_spec_version_ = current_ver;
+    prewarm_has_last_ = true;
+  }
+  return true;
+}
+
+core::Task<core::Status> VideoPipeline::prewarm_async(core::TokenContext ctx,
+                                                      std::chrono::nanoseconds playhead,
+                                                      int direction, bool keyframe_scrub_mode,
+                                                      bool include_now_clips, double speed) {
+  if (ctx.cancelled()) {
+    co_return core::ErrorCode::cancelled;
+  }
+  if (evaluator_ == nullptr) {
+    co_return core::ErrorCode::not_ready;
+  }
+  std::shared_ptr<const core::Timeline> timeline_snap;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
-    job.timeline = video_timeline_;
-    job.canvas_width = content_snapshot_.canvas_width;
-    job.canvas_height = content_snapshot_.canvas_height;
-    job.spec_version = spec_version_;
+    timeline_snap = video_timeline_snapshot_;
   }
-  job.playhead = playhead;
-  job.direction = dir;
-  job.keyframe_scrub_mode = keyframe_scrub_mode;
-  job.include_now_clips = include_now_clips;
+  if (!timeline_snap || timeline_snap->clips().empty()) {
+    co_return core::Status{};
+  }
 
-  {
-    std::lock_guard<std::mutex> lock(prewarm_mutex_);
-    if (prewarm_stopping_) {
-      return;
-    }
-    start_prewarm_worker_locked();
-    last_enqueued_playhead_ = playhead;
-    last_enqueued_direction_ = dir;
-    last_enqueued_keyframe_mode_ = keyframe_scrub_mode;
-    last_enqueued_spec_version_ = job.spec_version;
-    prewarm_has_last_ = true;
-    pending_prewarm_ = std::move(job);
+  const int dir = direction < 0 ? -1 : 1;
+  co_await core::schedule_on(runtime_.prewarm);
+  if (ctx.cancelled()) {
+    co_return core::ErrorCode::cancelled;
   }
-  prewarm_cv_.notify_one();
+  evaluator_->prewarm_window(*timeline_snap, playhead, dir, keyframe_scrub_mode, include_now_clips,
+                             ctx.cancel, ctx.epoch, speed);
+  co_return ctx.cancelled() ? core::ErrorCode::cancelled : core::Status{};
 }
 
 pipeline::ClipSessionStats VideoPipeline::session_stats() const noexcept {

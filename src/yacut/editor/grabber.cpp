@@ -49,8 +49,7 @@ std::uint32_t round_to_even_min2(double value) noexcept {
   return static_cast<std::uint32_t>(std::max<std::uint64_t>(2ULL, rounded));
 }
 
-struct GrabCpuTexture {
-  hal::GpuTexture texture;
+struct GrabCpuTexture : hal::GpuTexture {
   std::vector<std::uint8_t> pixels;
 };
 
@@ -61,14 +60,14 @@ core::BufferTraits black_texture_traits(std::uint32_t width, std::uint32_t heigh
     tex->pixels.resize(static_cast<std::size_t>(width) * height * 4U, 0);
     auto* words = reinterpret_cast<std::uint32_t*>(tex->pixels.data());
     std::fill_n(words, static_cast<std::size_t>(width) * height, 0xFF000000U);
-    tex->texture.native_texture = tex->pixels.data();
-    tex->texture.width = width;
-    tex->texture.height = height;
-    tex->texture.format = hal::PixelFormat::bgra8;
-    tex->texture.kind = hal::TextureKind::cpu_buffer;
-    return tex;
+    tex->native_texture = tex->pixels.data();
+    tex->width = width;
+    tex->height = height;
+    tex->format = hal::PixelFormat::bgra8;
+    tex->kind = hal::TextureKind::cpu_buffer;
+    return hal::to_texture_payload(tex);
   };
-  traits.destroy = [](void* ptr) { delete static_cast<GrabCpuTexture*>(ptr); };
+  traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<GrabCpuTexture>(ptr); };
   return traits;
 }
 

@@ -22,7 +22,7 @@
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/editor/content.hpp"
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/video_encoder.hpp"
 
@@ -73,7 +73,7 @@ struct ExportVideoOptions {
   // - 双边 > 0（须为偶数）：输出指定宽高，比例不符时在送编码器前一步按 fill_mode 重采样。
   std::uint32_t width = 0;
   std::uint32_t height = 0;
-  FillMode fill_mode = FillMode::aspect_fit;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
   // 导出帧率（默认 30/1）：挂载或 retarget 到 Exporter 时同步更新 EditorRuntime::clock(num, den)。
   core::RationalFps fps{30, 1};
 

@@ -16,7 +16,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
 #include "yacut/editor/player_graph.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 
 namespace yacut::editor {
@@ -68,6 +68,10 @@ class YACutEditor::RendererProxy final : public hal::IRenderer {
 
     Expected<hal::ImportedTexture> import_texture(const hal::ExternalTexture& external) override {
       return owner_.active().context().import_texture(external);
+    }
+
+    bool wait_cpu(core::FrameSync sync) noexcept override {
+      return owner_.active().context().wait_cpu(sync);
     }
 
    private:
@@ -214,7 +218,7 @@ const core::BackendRegistry& YACutEditor::backends() const noexcept {
   return runtime_->backends;
 }
 
-Status YACutEditor::ensure_shared_graph(VideoSurface* surface, bool need_audio) {
+Status YACutEditor::ensure_shared_graph(hal::VideoSurface* surface, bool need_audio) {
   if (surface != nullptr) {
     renderer_proxy_->bind_external(&surface->renderer());
   } else {
@@ -246,8 +250,8 @@ Status YACutEditor::ensure_shared_graph(VideoSurface* surface, bool need_audio) 
   return {};
 }
 
-Status YACutEditor::attach_player_impl(VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                           std::shared_ptr<VideoSurface> surface_owner,
+Status YACutEditor::attach_player_impl(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
+                                           std::shared_ptr<hal::VideoSurface> surface_owner,
                                            std::shared_ptr<hal::IAudioOutput> audio_output_owner,
                                            PlayerConfig config, bool restore_bookmark) {
   if (!loaded_) {
@@ -283,19 +287,19 @@ Status YACutEditor::attach_player_impl(VideoSurface& surface, hal::IAudioOutput*
   return {};
 }
 
-Status YACutEditor::attach_surface(VideoSurface& surface, hal::IAudioOutput* audio_output,
+Status YACutEditor::attach_surface(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
                                        PlayerConfig config) {
   return attach_player_impl(surface, audio_output, nullptr, nullptr, config,
                             /*restore_bookmark=*/false);
 }
 
-Status YACutEditor::attach_surface(std::shared_ptr<VideoSurface> surface,
+Status YACutEditor::attach_surface(std::shared_ptr<hal::VideoSurface> surface,
                                        std::shared_ptr<hal::IAudioOutput> audio_output,
                                        PlayerConfig config) {
   if (surface == nullptr) {
     return ErrorCode::invalid_argument;
   }
-  VideoSurface& surface_ref = *surface;
+  hal::VideoSurface& surface_ref = *surface;
   hal::IAudioOutput* audio_ptr = audio_output.get();
   return attach_player_impl(surface_ref, audio_ptr, std::move(surface), std::move(audio_output),
                             config, /*restore_bookmark=*/false);
@@ -459,7 +463,7 @@ Status YACutEditor::retarget_to_grabber(GrabberConfig config) {
   return attach_grabber(std::move(config));
 }
 
-Status YACutEditor::retarget_to_player(VideoSurface& surface, hal::IAudioOutput* audio_output,
+Status YACutEditor::retarget_to_player(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
                                            PlayerConfig config) {
   if (!loaded_) {
     return ErrorCode::not_ready;
@@ -476,7 +480,7 @@ Status YACutEditor::retarget_to_player(VideoSurface& surface, hal::IAudioOutput*
                             /*restore_bookmark=*/true);
 }
 
-Status YACutEditor::retarget_to_player(std::shared_ptr<VideoSurface> surface,
+Status YACutEditor::retarget_to_player(std::shared_ptr<hal::VideoSurface> surface,
                                            std::shared_ptr<hal::IAudioOutput> audio_output,
                                            PlayerConfig config) {
   if (!loaded_) {
@@ -493,7 +497,7 @@ Status YACutEditor::retarget_to_player(std::shared_ptr<VideoSurface> surface,
       return detached;
     }
   }
-  VideoSurface& surface_ref = *surface;
+  hal::VideoSurface& surface_ref = *surface;
   hal::IAudioOutput* audio_ptr = audio_output.get();
   return attach_player_impl(surface_ref, audio_ptr, std::move(surface), std::move(audio_output),
                             config, /*restore_bookmark=*/true);

@@ -8,5 +8,5 @@ add_library(yacut::platform_common ALIAS yacut_platform_common)
 
 target_include_directories(yacut_platform_common PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(yacut_platform_common
-  PUBLIC yacut::core yacut::hal yacut::pipeline)
+  PUBLIC yacut::core yacut::hal)
 yacut_set_project_options(yacut_platform_common)

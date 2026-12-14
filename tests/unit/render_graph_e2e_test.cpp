@@ -153,6 +153,78 @@ TEST(RenderGraphE2E, SameSourceOverlapAndDiffSourceDryRunPrewarmOnRealMp4s) {
   eval.shutdown();
 }
 
+TEST(RenderGraphE2E, PrewarmWindowFindsShortClipInsideLookaheadAndShortCircuitsWhenSelfOnly) {
+  const std::filesystem::path bbb =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data/media-720p/BigBuckBunny-720p-av.mp4";
+  const std::filesystem::path sintel =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data/media-720p/Sintel-720p.mp4";
+  if (!std::filesystem::exists(bbb) || !std::filesystem::exists(sintel)) {
+    return;
+  }
+
+  // 构造一条含 500ms 短片段的时间线：
+  //   Clip 1 (BBB):    [0, 500ms)
+  //   Clip 2 (Sintel): [500ms, 1000ms)  <-- 严格落在 (0, 2000ms) 内部，单点采样 t+2s 会漏掉！
+  //   Clip 3 (BBB):    [1000ms, 8000ms)
+  Timeline tl;
+  ASSERT_TRUE(tl.add_clip(make_video_clip(1, 0, 1, 0, 0, 500)).ok());
+  ASSERT_TRUE(tl.add_clip(make_video_clip(2, 0, 2, 500, 0, 500)).ok());
+  ASSERT_TRUE(tl.add_clip(make_video_clip(3, 0, 1, 1000, 0, 7000)).ok());
+
+  EditorRuntime runtime;
+  yacut::platform::common::DesktopCpuRenderer renderer;
+  RenderGraphEvaluator eval(runtime, renderer);
+  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+
+  // 1. t=0 前瞻 2s：区间扫描必须发现并预热 [500ms, 1000ms) 的短片段 Clip 2！
+  EXPECT_TRUE(eval.needs_prewarm_work(tl, ms(0), +1, false, false));
+  eval.prewarm_window(tl, ms(0), +1, false, false);
+  EXPECT_EQ(eval.session_state(ClipId{2}), ClipSessionState::warm_l1);
+
+  // 2. 清空空闲会话后，在长片段 Clip 3 内部 t=2000ms（未来 1s 全是 Clip 3 自己）：
+  //    needs_prewarm_work 必须返回 false（零开销短路）。
+  eval.clear_idle();
+  EXPECT_FALSE(eval.needs_prewarm_work(tl, ms(2000), +1, false, false));
+  eval.shutdown();
+}
+
+TEST(RenderGraphE2E, PrewarmWindowCapsOnePerTrackAndScalesWithSpeed) {
+  const std::filesystem::path bbb =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data/media-720p/BigBuckBunny-720p-av.mp4";
+  const std::filesystem::path sintel =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data/media-720p/Sintel-720p.mp4";
+  if (!std::filesystem::exists(bbb) || !std::filesystem::exists(sintel)) {
+    return;
+  }
+
+  // Track 0：Clip 1 [0, 300ms) (BBB) -> Clip 2 [300ms, 600ms) (Sintel) -> Clip 3 [600ms, 900ms) (Sintel)
+  // Track 1：Clip 4 [1500ms, 2500ms) (Sintel)  <-- 1x(1s) 窗口外，2x(2s) 窗口内
+  Timeline tl;
+  ASSERT_TRUE(tl.add_clip(make_video_clip(1, 0, 1, 0, 0, 300)).ok());
+  ASSERT_TRUE(tl.add_clip(make_video_clip(2, 0, 2, 300, 0, 300)).ok());
+  ASSERT_TRUE(tl.add_clip(make_video_clip(3, 0, 2, 600, 300, 600)).ok());
+  ASSERT_TRUE(tl.add_clip(make_video_clip(4, 1, 2, 1500, 0, 1000)).ok());
+
+  EditorRuntime runtime;
+  yacut::platform::common::DesktopCpuRenderer renderer;
+  RenderGraphEvaluator eval(runtime, renderer);  // 默认 1x 窗口 = 1000ms
+  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+
+  // 1x 播放：Track 0 只预热最近的 Clip 2，不预热 Clip 3；Track 1 的 Clip 4 在 1s 窗口外保持 cold。
+  eval.prewarm_window(tl, ms(0), +1, false, false, {}, 0, /*speed=*/1.0);
+  EXPECT_EQ(eval.session_state(ClipId{2}), ClipSessionState::warm_l1);
+  EXPECT_EQ(eval.session_state(ClipId{3}), ClipSessionState::cold);
+  EXPECT_EQ(eval.session_state(ClipId{4}), ClipSessionState::cold);
+
+  // 2x 倍速：窗口自动放大至 2000ms，Track 1 的 Clip 4 进入窗口被预热；Track 0 仍只保留 Clip 2。
+  eval.prewarm_window(tl, ms(0), +1, false, false, {}, 0, /*speed=*/2.0);
+  EXPECT_EQ(eval.session_state(ClipId{2}), ClipSessionState::warm_l1);
+  EXPECT_EQ(eval.session_state(ClipId{3}), ClipSessionState::cold);
+  EXPECT_EQ(eval.session_state(ClipId{4}), ClipSessionState::warm_l1);
+
+  eval.shutdown();
+}
+
 #if defined(YACUT_HAS_VULKAN)
 TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) {
   const std::filesystem::path bbb =

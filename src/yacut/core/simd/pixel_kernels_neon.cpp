@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/pipeline/simd/pixel_kernels_internal.hpp"
+#include "yacut/core/simd/pixel_kernels_internal.hpp"
 
 #include <arm_neon.h>
 
 #include <cstddef>
 #include <cstdint>
 
-namespace yacut::pipeline::simd::detail {
+namespace yacut::core::simd::detail {
 namespace {
 
 // ARM64 NEON：每次处理 2 行 × 16 像素（共 32 像素），两行共享同一份 U/V 色度加载与乘法，
@@ -204,4 +204,4 @@ void blit_row_1to1_source_over_neon(std::uint8_t* dst, const std::uint8_t* src,
   }
 }
 
-}  // namespace yacut::pipeline::simd::detail
+}  // namespace yacut::core::simd::detail

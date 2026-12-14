@@ -20,7 +20,7 @@
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/player.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
 #include "support/test_framework.hpp"
@@ -37,8 +37,8 @@ using yacut::draft::AssetOpener;
 using yacut::editor::EditorConfig;
 using yacut::editor::YACutEditor;
 using yacut::editor::YACutPlayer;
-using yacut::editor::SurfaceInfo;
-using yacut::editor::VideoSurface;
+using yacut::hal::SurfaceInfo;
+using yacut::hal::VideoSurface;
 
 class FakeOpener final : public AssetOpener {
  public:
@@ -942,7 +942,7 @@ TEST(EditorPlayer, ProgressCallbackReachesExactOneOnNaturalCompletion) {
 
   yacut::editor::PlayerConfig player_cfg;
   player_cfg.fps = yacut::core::RationalFps{30000, 1001};
-  player_cfg.fill_mode = yacut::editor::FillMode::aspect_fill;
+  player_cfg.fill_mode = yacut::core::FillMode::aspect_fill;
   ASSERT_TRUE(editor.attach_surface(surface, nullptr, player_cfg).ok());
 
   std::mutex cb_mutex;

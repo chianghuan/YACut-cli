@@ -20,10 +20,11 @@
 #include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/core/runtime/transport.hpp"
 #include "yacut/editor/content.hpp"
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 
 namespace yacut::hal {
 class IAudioOutput;
+class VideoSurface;
 }  // namespace yacut::hal
 
 namespace yacut::editor {
@@ -31,12 +32,11 @@ namespace yacut::editor {
 struct EditorRuntime;
 class YACutEditor;
 class PlayerGraph;
-class VideoSurface;
 
 // 预览目标配置：与 ExportVideoOptions 对称持有输出帧率（有理数）与视口填充模式。
 struct PlayerConfig {
   core::RationalFps fps{30, 1};
-  FillMode fill_mode = FillMode::aspect_fit;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
 };
 
 // 预览进度快照：由引擎在状态或播头变化时于内部锁外推送；自然播到片尾保证发出 progress == 1.0。
@@ -113,10 +113,10 @@ class YACutPlayer {
   explicit YACutPlayer(std::unique_ptr<Impl> impl);
 
   // 由编辑器在附着/切回预览时激活：复用或构建共享图并启动驱动线程，自动恢复门面持久参数与回调。
-  core::Status activate(std::shared_ptr<EditorRuntime> runtime, VideoSurface& surface,
+  core::Status activate(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface,
                         PlayerContent content, std::shared_ptr<PlayerGraph> shared_graph,
                         hal::IAudioOutput* audio_output = nullptr,
-                        std::shared_ptr<VideoSurface> surface_owner = nullptr,
+                        std::shared_ptr<hal::VideoSurface> surface_owner = nullptr,
                         std::shared_ptr<hal::IAudioOutput> audio_output_owner = nullptr,
                         std::chrono::milliseconds drain_timeout = std::chrono::milliseconds{2000},
                         std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000});

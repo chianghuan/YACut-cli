@@ -15,14 +15,9 @@
 #include <cstdint>
 #include <span>
 
-#include "yacut/ffmpeg/encoded_packet.hpp"
+#include "yacut/hal/encoded_packet.hpp"
 
 namespace yacut::hal {
-
-// side data 类型定义与压缩包数据契约放在一起（ffmpeg/encoded_packet.hpp），
-// 这里保留 HAL 名字的别名，避免 HAL 头反向依赖 libav。
-using ffmpeg::SideDataEntry;
-using ffmpeg::SideDataType;
 
 // 色度坐标的参考原色。
 enum class ColorPrimaries : std::uint8_t {

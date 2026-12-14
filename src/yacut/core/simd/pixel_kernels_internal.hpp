@@ -8,9 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "yacut/pipeline/simd/pixel_kernels.hpp"
+#include "yacut/core/simd/pixel_kernels.hpp"
 
-namespace yacut::pipeline::simd::detail {
+namespace yacut::core::simd::detail {
 
 void convert_row_scalar_tail(const std::uint8_t* y_row, const std::uint8_t* u_row,
                              const std::uint8_t* v_row, std::uint8_t* out_row,
@@ -32,4 +32,4 @@ void blit_row_1to1_source_over_avx2(std::uint8_t* dst, const std::uint8_t* src,
                                     std::size_t pixel_count, bool source_is_rgba,
                                     bool dst_is_black) noexcept;
 
-}  // namespace yacut::pipeline::simd::detail
+}  // namespace yacut::core::simd::detail

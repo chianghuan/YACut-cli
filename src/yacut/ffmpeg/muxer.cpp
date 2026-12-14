@@ -241,7 +241,7 @@ class Muxer::Impl {
                     std::span<const hal::StreamParams> streams,
                     const hal::MuxOptions& options);
   core::Status write_header();
-  core::Status submit_packet(const EncodedPacket& packet);
+  core::Status submit_packet(const hal::EncodedPacket& packet);
   core::Status write_trailer();
   void close() noexcept;
 
@@ -276,7 +276,7 @@ class Muxer::Impl {
   core::TokenTracer tracer_;
   AVFormatContext* format_ = nullptr;
   std::vector<StreamState> streams_;
-  std::optional<BitstreamFormat> video_input_format_;
+  std::optional<hal::BitstreamFormat> video_input_format_;
   bool header_written_ = false;
   bool trailer_written_ = false;
   bool interleave_ = true;
@@ -472,7 +472,7 @@ void Muxer::Impl::refresh_durations() noexcept {
   }
 }
 
-core::Status Muxer::Impl::submit_packet(const EncodedPacket& packet) {
+core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
   if (format_ == nullptr || !header_written_) {
     // 规范要求：未写文件头就写包返回容器写入失败，且不产生部分输出。
     return core::ErrorCode::container_write_failed;
@@ -522,7 +522,7 @@ core::Status Muxer::Impl::submit_packet(const EncodedPacket& packet) {
   // 视频统一以 AnnexB 提交给容器库，由容器按自身需要转成 AVCC；
   // extradata 同样是 AnnexB，两者必须一致，否则 muxer 会静默丢包。
   if (packet.kind == hal::StreamKind::video &&
-      packet.bitstream_format != BitstreamFormat::annexb) {
+      packet.bitstream_format != hal::BitstreamFormat::annexb) {
     if (!length_prefixed_to_annexb(native->data, static_cast<std::size_t>(native->size))) {
       av_packet_free(&native);
       return reject("video packet is not a valid length-prefixed bitstream");
@@ -594,7 +594,7 @@ core::Status Muxer::open(const std::string& path, std::string_view format,
 
 core::Status Muxer::write_header() { return impl_->write_header(); }
 
-core::Status Muxer::submit_packet(const EncodedPacket& packet) {
+core::Status Muxer::submit_packet(const hal::EncodedPacket& packet) {
   return impl_->submit_packet(packet);
 }
 

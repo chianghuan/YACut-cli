@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 
-namespace yacut::editor {
+namespace yacut::core {
 
 PresentMapping compute_present_mapping(std::uint32_t canvas_width, std::uint32_t canvas_height,
                                        std::uint32_t target_width, std::uint32_t target_height,
@@ -91,4 +91,4 @@ PresentRect fit_into(std::uint32_t canvas_width, std::uint32_t canvas_height,
       .dst;
 }
 
-}  // namespace yacut::editor
+}  // namespace yacut::core

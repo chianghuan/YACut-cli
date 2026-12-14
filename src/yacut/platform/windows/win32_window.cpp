@@ -69,12 +69,17 @@ std::uint64_t vk_handle_to_u64(HandleT handle) noexcept {
   }
 }
 
-vulkan::DisplayColorTransform to_vulkan_display_color(const DisplayColorMatrix3x3& m) noexcept {
+vulkan::DisplayColorTransform to_vulkan_display_color(const DisplayColorProfile& p) noexcept {
   vulkan::DisplayColorTransform out;
-  out.enabled = m.enabled;
-  out.row0 = m.row0;
-  out.row1 = m.row1;
-  out.row2 = m.row2;
+  out.enabled = p.matrix.enabled;
+  out.row0 = p.matrix.row0;
+  out.row1 = p.matrix.row1;
+  out.row2 = p.matrix.row2;
+  if (p.lut3d.valid()) {
+    out.lut_size = p.lut3d.size;
+    out.lut_generation = p.lut3d.generation;
+    out.lut_rgba16 = p.lut3d.rgba16_unorm;
+  }
   return out;
 }
 #endif
@@ -312,7 +317,7 @@ struct DesktopWindow::Impl {
     }
     last_monitor = mon;
     display_color_initialized = true;
-    cached_display_color = to_vulkan_display_color(query_window_display_color(target_hwnd));
+    cached_display_color = to_vulkan_display_color(query_window_display_color_profile(target_hwnd));
   }
 
   void force_refresh_display_color(HWND target_hwnd) noexcept {

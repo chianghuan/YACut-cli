@@ -41,8 +41,8 @@ core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipD
   }
   auto* sess = static_cast<RealClipDecodeSession*>(guard.value().get());
   core::VideoResult decoded = co_await sess->decode(op, token, ctx.runtime.metrics);
-  if (decoded.status == core::ExecStatus::ok && op.layer == 0) {
-    // 只登记第一条轨道（layer 0）的源素材帧时刻，供 present 日志查询。
+  if (trace_pts_enabled() && decoded.status == core::ExecStatus::ok && op.layer == 0) {
+    // 仅在启用 YACUT_TRACE_PTS 诊断开关时登记源帧时刻，避免稳态无意义全局锁开销。
     core::dbg_record_source_pts(token.context.id, decoded.pts);
   }
   if (trace_pts_enabled()) {

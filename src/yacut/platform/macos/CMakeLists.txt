@@ -21,7 +21,7 @@ set_source_files_properties(cocoa_window.mm PROPERTIES
 
 target_include_directories(yacut_platform_macos PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(yacut_platform_macos
-  PUBLIC yacut::platform_common yacut::platform_apple yacut::editor
+  PUBLIC yacut::platform_common yacut::platform_apple
   PRIVATE
     "-framework Cocoa"
     "-framework CoreGraphics"

@@ -63,14 +63,18 @@ class SpscAudioRingBuffer {
   std::vector<float> storage_;
 
   // 使用单调递增的绝对帧序号（不回绕取模存状态），彻底消除满/空歧义。
-  std::atomic<std::uint64_t> read_pos_{0};
-  std::atomic<std::uint64_t> write_pos_{0};
-  std::atomic<std::uint64_t> epoch_{0};
+  // 按线程写归属做 128B 缓存行隔离（同时覆盖 x86 64B 与 Apple Silicon 128B），消除跨核伪共享。
+  alignas(128) std::atomic<std::uint64_t> epoch_{0};
   std::atomic<bool> resetting_{false};
 
+  alignas(128) std::atomic<std::uint64_t> write_pos_{0};
+  std::atomic<std::uint32_t> active_writers_{0};
+
+  alignas(128) std::atomic<std::uint64_t> read_pos_{0};
   std::atomic<std::uint64_t> played_frames_{0};
   std::atomic<std::uint64_t> underruns_{0};
   std::atomic<std::uint64_t> callbacks_{0};
+  std::atomic<std::uint32_t> active_readers_{0};
 };
 
 }  // namespace yacut::core

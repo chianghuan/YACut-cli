@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/pipeline/simd/pixel_kernels_internal.hpp"
+#include "yacut/core/simd/pixel_kernels_internal.hpp"
 
 #if defined(YACUT_PIXEL_KERNELS_ARCH_AVX2) && defined(_MSC_VER)
 #include <immintrin.h>
 #include <intrin.h>
 #endif
 
-namespace yacut::pipeline::simd {
+namespace yacut::core::simd {
 namespace {
 
 #if defined(YACUT_PIXEL_KERNELS_ARCH_AVX2)
@@ -86,4 +86,4 @@ const char* active_pixel_kernel_backend() noexcept {
 #endif
 }
 
-}  // namespace yacut::pipeline::simd
+}  // namespace yacut::core::simd

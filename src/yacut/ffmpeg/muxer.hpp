@@ -38,7 +38,7 @@ class Muxer final : public hal::IMuxer {
                     std::span<const hal::StreamParams> streams,
                     const hal::MuxOptions& options = {}) override;
   core::Status write_header() override;
-  core::Status submit_packet(const EncodedPacket& packet) override;
+  core::Status submit_packet(const hal::EncodedPacket& packet) override;
   core::Status write_trailer() override;
   void close() noexcept override;
 

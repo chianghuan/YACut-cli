@@ -15,9 +15,19 @@
 | `ISSUE-05` | 🟡 P1 | `pipeline` / `hal` | CPU 像素链路与移动端零拷贝硬解/GPU Shader 渲染模型冲突 | ✅ 已落地 Metal / Vulkan GPU 路径 |
 | `ISSUE-06` | 🟡 P1 | `editor/video_pipeline` | 违背 `IGpuContext::executor()` 线程亲和契约（GLES/Metal 隐患） | ✅ 已解决 |
 | `ISSUE-07` | 🟡 P1 | `editor/video_pipeline` | 绕过 `BackendRegistry` 硬编码软解，且编译期同步解码首帧写死布局 | ✅ 已解决（`ClipSessionManager` 懒激活） |
-| `ISSUE-08` | 🟡 P1 | `platform/common` | `DesktopTexture` 非 standard-layout 指针强转 UB 隐患 | 待讨论 |
-| `ISSUE-09` | 🟢 P2 | `editor` / `pipeline` | 异步 Scrub 与 10-bit/HDR 全链路补齐（单轨切源/转场已随 `RenderPlan` 落地） | 进行中 |
-| `ISSUE-10` | 🟢 P2 | `editor/audio_pipeline` | 音频变速不变调（TimeStretch）缺失，以及废弃的 `SourceGate`/`SourceRuntime` 清理 | 待讨论 |
+| `ISSUE-08` | 🟡 P1 | `platform` / `editor` | `DesktopTexture` / `MetalTextureStorage` / `ExportCpuTexture` 非 standard-layout 指针强转 UB 隐患 | ✅ 已解决 |
+| `ISSUE-09` | 🟢 P2 | `editor` / `pipeline` | 10-bit/HDR 全链路与 NLE 算子占位（`effect_op`/`mask_apply` 直通、`transition_op` 写死 dissolve） | 进行中 |
+| `ISSUE-10` | 🟢 P2 | `editor/audio_pipeline` | 音频变速不变调（TimeStretch）缺失 | 待讨论 |
+| `ISSUE-11` | 🔴 P0 | `core/coroutine` | `when_all` / `when_all_on` 最后一个子协程对称转移后永久泄漏协程帧与 `WhenAllState` | ✅ 已解决 |
+| `ISSUE-12` | 🔴 P0 | `editor/editor` | `RendererProxy::ContextProxy` 漏转发 `wait_cpu()` 导致 GPU→CPU 同步静默跳过 | ✅ 已解决 |
+| `ISSUE-13` | 🔴 P0 | `editor/video_pipeline` | `prewarm` 脱离 `Executor`/`EpochSource` 导致 `prepare` 死锁、换草稿串画与 `<2s` 短片段漏预热 | ✅ 已解决 |
+| `ISSUE-14` | 🔴 P0 | `core/runtime` | `SpscAudioRingBuffer::reset()` 与实时音频回调数据竞争及缓存行伪共享 | ✅ 已解决 |
+| `ISSUE-15` | 🔴 P0 | `core/coroutine` / `core/runtime` | 运行时并发与内存安全隐患合集（`CoroutineFramePool` 超大帧溢出、`TokenAdmission` 超时溢出、`PlaybackClock` 撕裂读、`TimerExecutor` 取消 UAF、`PreviewSink` 析构 UAF） | ✅ 已解决（余 `FrameBufferPool` 非拥有指针待 P1 统一收口） |
+| `ISSUE-16` | 🔴 P0 | `pipeline` | `ClipDecoder::ExecutionLock` 逃逸 Strand 竞态与 `ClipSessionManager` `warm_l0→active` 并发竞态 | ✅ 已解决 |
+| `ISSUE-17` | 🟡 P1 | `hal` / `ffmpeg` / `editor` / `platform` | 模块分层反转与循环依赖（`hal <-> ffmpeg`、`editor <-> platform`、`platform/common -> pipeline`） | ✅ 已解决 |
+| `ISSUE-18` | 🟡 P1 | `editor` / `platform` | GPU/导出/Retarget 断层与渲染线程阻塞（`image_load_op` 阻塞且耗尽 `packet_pool`、VideoToolbox 轮询阻塞、Metal 纹理池析构未排空、上屏同步 `wait_cpu`） | 待讨论 |
+| `ISSUE-19` | 🟡 P1 | `core/runtime` | `CachedRenderPlanBuilder` 缓存命中冻结 `EffectOp::local_ts` 且漏算 `transition_extra_clips` | 待讨论 |
+| `ISSUE-20` | 🟢 P2 | `build` / `apps` | CMake 默认配置 `OBJCXX` 缺失导致 macOS/iOS 无头构建失败、缺 `yacut-cli` 目标、双端预览代码重复 | 待讨论 |
 
 > **近期已解决项（存档备查）**：
 > - ✅ 音视频管线统一为 `VideoPipeline`（`RenderPlan + FrameGraphExecutor + ClipSessionManager + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink`）与 `AudioPipeline`（`AudioTrackDecoder + AudioMixer + RealtimeAudioSink / OfflineAudioSink`），全部经 `core::run_on` 治理，执行状态统一为 `ExecStatus` / `ExecError`，封装器为 `ffmpeg::Muxer`。
@@ -132,13 +142,13 @@
 
 ---
 
-### `ISSUE-08`（🟡 P1）：`DesktopTexture` 非 standard-layout 指针强转 UB 隐患
+### `ISSUE-08`（🟡 P1）：非 standard-layout 纹理封装结构体指针强转 UB 隐患
 
-- **涉及文件**：[cpu_renderer.cpp](../src/yacut/platform/common/cpu_renderer.cpp)
+- **涉及文件**：[cpu_renderer.cpp](../src/yacut/platform/common/cpu_renderer.cpp)、[metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm)、[exporter.cpp](../src/yacut/editor/exporter.cpp)
 - **问题描述**：
-  - `DesktopTexture` 包含 `std::vector<std::uint8_t>` 与 `core::FrameRef`（属于非 standard-layout 类型），但上层通过 `handle.as<hal::GpuTexture>()` 直接把 `DesktopTexture*` 强转为 `hal::GpuTexture*` 访问，在 C++ 标准下属于未定义行为（UB）。
-- **方案讨论**：_待讨论_
-- **决议与状态**：`待讨论`
+  - `DesktopTexture`、`MetalTextureStorage`（含 ARC `id<MTLTexture>`、`std::vector`、`FrameRef`、自定义析构）以及 `ExportCpuTexture` 均属于非 standard-layout 类型，但上层通过 `handle.as<hal::GpuTexture>()` 直接把外层对象指针强转为 `hal::GpuTexture*` 访问，在 C++ 标准下属于未定义行为（UB）。
+- **方案讨论**：将全部 7 处后端纹理存储结构体（`MetalTextureStorage`、`VulkanTextureStorage`、`DesktopTexture`、`CpuTextureStorage`、`ExportCpuTexture`、`GrabCpuTexture`、`MockTexture`）改为公有继承 `hal::GpuTexture`（保持无虚函数），在 `hal/renderer.hpp` 提供 `to_texture_payload` / `texture_storage_cast`，池中统一存基类子对象指针（`Derived* → GpuTexture* → void*`），使 `FrameRef::as<hal::GpuTexture>()` 严格同型往返无 UB、后端向下转型合法且完整保留 RAII。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已全部落地并通过全量构建与单测）
 
 ---
 
@@ -154,11 +164,125 @@
 
 ---
 
-### `ISSUE-10`（🟢 P2）：音频变速不变调（TimeStretch）缺失与废弃代码清理
+### `ISSUE-10`（🟢 P2）：音频变速不变调（TimeStretch）缺失
 
-- **涉及文件**：[audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp)、[source_gate.hpp](../src/yacut/editor/source_gate.hpp)、[source_runtime.hpp](../src/yacut/editor/source_runtime.hpp)
+- **涉及文件**：[audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp)
 - **问题描述**：
-  1. 当前音频变速采用线性重采样（变速会变调），尚未接入 WSOLA 等变速不变调算法（以及“是否保持音调”的片段开关）。
-  2. `VideoPipeline` 和 `AudioPipeline` 均已改为独立 Reader，原 `SourceGate` / `SourceRuntime` 已退出生产主链路，需决定保留作为可选工具还是彻底清理减负。
+  - 当前音频变速采用线性重采样（变速会变调），尚未接入 WSOLA 等变速不变调算法（以及“是否保持音调”的片段开关）。（原 `SourceGate` / `SourceRuntime` 已清理完毕。）
+- **方案讨论**：_待讨论_
+- **决议与状态**：`待讨论`
+
+---
+
+### `ISSUE-11`（🔴 P0）：`when_all` / `when_all_on` 协程帧与 `WhenAllState` 永久泄漏
+
+- **涉及文件**：[when_all.hpp](../src/yacut/core/coroutine/when_all.hpp)、[detached.hpp](../src/yacut/core/coroutine/detached.hpp)
+- **问题描述**：
+  - `run_child` 为 `SpawnedCoroutine`，末尾执行 `co_await ResumeHandle{state->complete(index, std::move(value))}`。
+  - 当最后一个子任务在父协程所在执行器（或无 `continuation_executor`）完成时，`state->complete()` 返回非空 `parent` 句柄；`ResumeHandle::await_suspend` 直接对称转移回 `parent` 并丢弃 `run_child` 自身句柄。
+  - 结果 `run_child` 永不恢复、永不到达 `final_suspend()`，其协程帧与持有的 `std::shared_ptr<WhenAllState<T>>`（含 `results_`）永久泄漏。每次多输入节点求值（`frame_graph_executor.cpp:166`）和多轨混音（`audio_mixer.cpp:93`）均会触发。
+- **方案讨论**：
+  - 方案 A（最小改动）：在 `ResumeHandle::await_suspend(std::coroutine_handle<> self)` 中先将 `handle` 拷贝到栈局部变量 `next`，再调用 `self.destroy()` 销毁 `run_child` 帧，最后返回 `next` 完成对称转移。
+  - 方案 B（推荐，更符合 C++20 协程生命周期规范）：为 `run_child` 引入专用 `WhenAllChildCoroutine`，通过 `co_return state->complete(...)` 将待恢复句柄存入 `promise`，在 `final_suspend` 的 `await_suspend(self)` 中拷贝 `next`、`self.destroy()` 并对称转移返回 `next`，确保所有局部变量自然析构后再销毁帧。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已按方案 B 落地 `WhenAllChildCoroutine`，新增 `WhenAllAsyncSymmetricTransferDoesNotLeakFramesOrState` 与 `WhenAllOnCrossExecutorDoesNotLeakFrames` 回归测试验证无帧与状态泄漏）
+
+---
+
+### `ISSUE-12`（🔴 P0）：`RendererProxy::ContextProxy` 漏转发 `wait_cpu()`
+
+- **涉及文件**：[editor.cpp](../src/yacut/editor/editor.cpp)、[renderer.hpp](../src/yacut/hal/renderer.hpp)
+- **问题描述**：
+  - `YACutEditor::RendererProxy::ContextProxy`（`editor.cpp:59-75`）覆写了 `executor()`、`texture_pool()`、`import_texture()`，但遗漏了 `wait_cpu(core::FrameSync)`，直接继承了 `IGpuContext::wait_cpu()` 恒返回 `true` 的空实现。任何经由 `RendererProxy::context()` 触发的 GPU→CPU 同步都会静默跳过等待。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已在 `editor.cpp` 补齐 `ContextProxy::wait_cpu()` 转发）
+
+---
+
+### `ISSUE-13`（🔴 P0）：`prewarm` 脱离 `Executor`/`EpochSource` 导致 `prepare` 死锁、换草稿串画与短片段漏预热
+
+- **涉及文件**：[editor_runtime.hpp](../src/yacut/editor/editor_runtime.hpp)、[clip_session_manager.cpp](../src/yacut/pipeline/clip_session_manager.cpp)、[render_graph_evaluator.cpp](../src/yacut/editor/render_graph_evaluator.cpp)、[video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp)、[player.cpp](../src/yacut/editor/player.cpp)
+- **问题描述**：
+  - 原 `VideoPipeline` 自建野线程 `mf-prewarm` 与 `prewarm_done_cv_`/`seq` 状态机，导致 `prepare(wait_ready=true)` 被 `prewarm_ahead()` 覆盖死锁、`abort_in_flight` 漏唤醒、换草稿期间并发 prewarm 串画，且单点 `playhead ± 2s` 采样漏掉 `<2s` 短片段。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已重写预热架构：移除 `mf-prewarm` 野线程与手写 cv/seq，统一纳入 `EditorRuntime::prewarm` Strand、`TokenContext(epoch, CancelView)` 与 `PlayerSession::InFlightGuard`；`RenderGraphEvaluator::prewarm_window` 改为每轨最多预热 1 个未来片段的区间扫描、默认 `1000ms` 窗口按倍速缩放至 `4000ms` 与稳态零开销短路；`ClipSessionManager` 补齐 `CancelView` 丢弃、`retain_matching_sessions`、`acquire_active` 源校验、`warm_l0→active` 并发守卫、`evict_one_locked` 不远踢近保护与过站僵尸 `warm_l0/l1` 回收；新增 6 项回归测试）
+
+---
+
+### `ISSUE-14`（🔴 P0）：`SpscAudioRingBuffer::reset()` 实时线程数据竞争与伪共享
+
+- **涉及文件**：[spsc_audio_ring.hpp](../src/yacut/core/runtime/spsc_audio_ring.hpp)、[spsc_audio_ring.cpp](../src/yacut/core/runtime/spsc_audio_ring.cpp)
+- **问题描述**：
+  - `reset()` 未等待已在执行中的实时音频回调 `read_or_silence()` 退出即清零 `write_pos_`/`read_pos_`/`played_frames_`，可能将旧高位 `read_pos_` 写回导致持续静音；且 `read_pos_` 与 `write_pos_` 同缓存行存在伪共享。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已引入 `active_readers_`/`active_writers_` + `seq_cst` 无锁 Dekker 守卫让 `reset()` 等待在途拷贝退出，实时回调全程无锁；按 128B 缓存行隔离控制面/生产/消费字段；新增 `SpscRingConcurrentResetNeverCorruptsReadOrWritePosition` 并发压测回归）
+
+---
+
+### `ISSUE-15`（🔴 P0）：核心运行时并发与内存安全隐患合集
+
+- **涉及文件**：[frame_allocator.cpp](../src/yacut/core/coroutine/frame_allocator.cpp)、[token_admission.hpp](../src/yacut/core/runtime/token_admission.hpp)、[audio_media_clock.cpp](../src/yacut/core/runtime/audio_media_clock.cpp)、[playback_clock.cpp](../src/yacut/core/runtime/playback_clock.cpp)、[timer_executor.cpp](../src/yacut/core/executor/timer_executor.cpp)、[preview_sink.cpp](../src/yacut/core/runtime/preview_sink.cpp)、[buffer_pool.cpp](../src/yacut/core/runtime/buffer_pool.cpp)
+- **问题描述**：
+  1. `CoroutineFramePool::allocate`：`round_up_block(needed)` 将大于 4096 字节的请求截断回 4096，一旦在生产启用即触发堆溢出；且未提供 `std::align_val_t` 重载。
+  2. `TokenAdmission::acquire`：默认超时 `milliseconds::max()` 传入 `cv.wait_for` 触发 `steady_clock::now() + max` 有符号整数溢出 UB。
+  3. `AudioMediaClock` / `PlaybackClock`：`reset()` 顺序更新多个独立原子无版本号/seqlock，并发 `snapshot()` 可能读到“新锚点 + 旧 `consumed_frames_`”并被 `clamp_monotonic()` 永久锁死。
+  4. `TimerExecutor`：`Handle::cancel()` 未持锁修改 `cancelled` 存在恢复已销毁协程帧的 UAF 窗口；析构时不排空 `heap_` 导致挂起协程永久泄漏。
+  5. `PreviewSink`：生产代码残留 `// DBG-FLYWIRE：定位完删除` 全局锁 `std::map`（L38-82）；回调解锁后通过裸指针 `owner->drive_paced()`（L115-119）存在与析构并发的 UAF 隐患。
+  6. `FrameBufferPool`：`BufferSlot::owner` 为非拥有裸指针；`allocate_uninitialized` 抛 `std::bad_alloc` 跨越 `Task` 边界直接 `std::terminate()`；`std::free` 释放 placement-new 的 `BufferSlot` 未调用析构函数。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已将 `AudioMediaClock`/`PlaybackClock` 20 个独立原子收敛为 `std::mutex` + 实时回调 `try_lock` + 无损 `pending_frames_`；`TimerExecutor` 取消改持共享 `mutex_` 并在析构排空挂起句柄；`PreviewSink` 补齐 `active_callbacks`/`drive_done_cv` 析构排空并将 `dbg_record_source_pts` 纳入 `YACUT_TRACE_PTS` 门控；修复 `CoroutineFramePool::round_up_block` >4096B 截断与 `TokenAdmission::acquire` `milliseconds::max()` 溢出）
+
+---
+
+### `ISSUE-16`（🔴 P0）：`ClipDecoder` Strand 逃逸与 `ClipSessionManager` 并发升级竞态
+
+- **涉及文件**：[clip_decoder.hpp](../src/yacut/pipeline/clip_decoder.hpp)、[clip_decoder.cpp](../src/yacut/pipeline/clip_decoder.cpp)、[clip_session_manager.cpp](../src/yacut/pipeline/clip_session_manager.cpp)
+- **问题描述**：
+  1. `ClipDecoder` 的 `ExecutionLock` 为无锁设计，但 4 处 `co_await decoder_->retrieve(token)` 未包 `core::await_on(executor_, ...)`，异步硬解回调可能逃逸 Strand 竞态访问 `ExecutionLock`。
+  2. `ClipSessionManager` `warm_l0 → active` 升级未纳入 `opening_clips` 守卫。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已给 `ClipDecoder::ExecutionLock` 补 `std::mutex` 保护并将 4 处 `decoder_->retrieve(token)` 统一包上 `core::await_on(executor_, ...)`；`ClipSessionManager` 已补 `opening_clips` 守卫）
+
+---
+
+### `ISSUE-17`（🟡 P1）：模块分层反转与循环依赖
+
+- **涉及文件**：[hal/encoded_packet.hpp](../src/yacut/hal/encoded_packet.hpp)、[ffmpeg/CMakeLists.txt](../src/yacut/ffmpeg/CMakeLists.txt)、[pipeline/clip_decoder.cpp](../src/yacut/pipeline/clip_decoder.cpp)、[editor/CMakeLists.txt](../src/yacut/editor/CMakeLists.txt)、[platform/macos/CMakeLists.txt](../src/yacut/platform/macos/CMakeLists.txt)、[platform/windows/CMakeLists.txt](../src/yacut/platform/windows/CMakeLists.txt)、[platform/common/CMakeLists.txt](../src/yacut/platform/common/CMakeLists.txt)
+- **问题描述**：
+  1. `hal <-> ffmpeg` 循环：`hal/encoded_packet.hpp` 与 `hal/media_info.hpp` 反向包含 `yacut/ffmpeg/encoded_packet.hpp`，`pipeline/clip_decoder.cpp` 直接调用 `ffmpeg::is_non_reference_slice()`（无 FFmpeg 时无法链接）；同时 `yacut_ffmpeg` 引用了 9 个 `hal` 头却未在 CMake 中链接 `yacut::hal`。
+  2. `editor <-> platform` 循环：`editor` 依赖 `yacut::platform_common`（且在 `src/yacut/CMakeLists.txt` 中位于 `platform` 之前），而 `platform/macos` 与 `platform/windows` 因 `VideoSurface` / `present_geometry` 位于 `editor/` 反向 `PUBLIC` 依赖 `yacut::editor`。
+  3. `platform/common -> pipeline` 倒挂：`cpu_renderer.cpp` 反向依赖 `pipeline/simd/pixel_kernels.hpp`。
+- **方案讨论**：
+  1. `present_geometry.{hpp,cpp}` 与 `simd/pixel_kernels`（纯平台无关几何与像素算术）下沉至 `core/`；
+  2. `EncodedPacket` DTO 与 `VideoSurface` 归位 `hal/`（保持 `yacut_hal` 100% 纯头文件 INTERFACE 库），不留历史转发头；`is_non_reference_slice()` 迁入 `pipeline/clip_decoder.cpp`；`ffmpeg/CMakeLists.txt` 显式链接 `PUBLIC yacut::hal`；
+  3. `platform/macos`、`platform/windows` 移除 `yacut::editor` 依赖，`platform/common` 移除 `yacut::pipeline` 依赖，`src/yacut/CMakeLists.txt` 中 `platform` 排在 `editor` 之前，整棵依赖树恢复严格单向 DAG。
+- **决议与状态**：`✅ 已解决`（2026-12-14 已全部落地并通过全量构建与单测）
+
+---
+
+### `ISSUE-18`（🟡 P1）：GPU / 导出 / Retarget 断层与渲染线程阻塞
+
+- **涉及文件**：[editor.cpp](../src/yacut/editor/editor.cpp)、[exporter.cpp](../src/yacut/editor/exporter.cpp)、[image_load_op.cpp](../src/yacut/editor/ops/image_load_op.cpp)、[color_normalize_op.cpp](../src/yacut/editor/ops/color_normalize_op.cpp)、[videotoolbox_decoder.cpp](../src/yacut/platform/apple/videotoolbox_decoder.cpp)、[metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm)、[cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp)、[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp)
+- **问题描述**：
+  1. `image_load_op` 在 GPU 渲染 Strand 上做同步磁盘 IO + 解码，且无界 `image_cache` 长期持有容量仅 32 的 `packet_pool` 句柄，≥32 张不同图片会耗尽池并卡死解码。
+  2. `YACutExporter` 写死 `DesktopCpuRenderer` 与 `FFmpegSoftVideoEncoder`（忽略 `BackendRegistry` 与 `preferred_backend`）；`detach_target()` 遇到 GPU 图直接销毁 `shared_graph_`，无法热复用。
+  3. `VideoToolboxVideoDecoder::retrieve()` 在协程内用 `cv_.wait_for(5ms)` 轮询阻塞工作线程；`MetalGpuContext::clear_pools()` / `~Impl()` 未排空在途 `MTLCommandBuffer` 即释放池与 `CVMetalTextureCache`。
+  4. `cocoa_surface` / `win32_surface` 上屏前在呈现线程同步 `wait_cpu()`（Vulkan 为 `UINT64_MAX` 无限等待）；`color_normalize_op` GPU 导入失败未按契约回退 CPU 且 CPU 路径未校验 `TextureKind::cpu_buffer`。
+- **方案讨论**：_待讨论_
+- **决议与状态**：`待讨论`
+
+---
+
+### `ISSUE-19`（🟡 P1）：`CachedRenderPlanBuilder` 缓存失效漏洞
+
+- **涉及文件**：[render_plan.cpp](../src/yacut/core/runtime/render_plan.cpp)
+- **问题描述**：
+  - 缓存命中分支（L442-476）未更新 `EffectOp::local_ts`（动画特效在整个有效区间内时间戳冻结）；`compute_valid_interval()`（L44-73）漏算了 `track_modifiers[t].transition_extra_clips`，且 `can_reuse` 未校验 `canvas_width` / `canvas_height` 变化。
+- **方案讨论**：_待讨论_
+- **决议与状态**：`待讨论`
+
+---
+
+### `ISSUE-20`（🟢 P2）：CMake 默认构建缺陷、CLI 缺失与双端预览重复
+
+- **涉及文件**：[CMakeLists.txt](../CMakeLists.txt)、[src/yacut/platform/CMakeLists.txt](../src/yacut/platform/CMakeLists.txt)、[apps/macos_preview/main.cpp](../apps/macos_preview/main.cpp)、[apps/windows_preview/main.cpp](../apps/windows_preview/main.cpp)
+- **问题描述**：
+  1. 根 `CMakeLists.txt:23-25` 仅在 `YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS` 时启用 `OBJCXX`，但 `platform/apple` 在 `APPLE` 下无条件编译 `.mm`，导致默认无头配置（`YACUT_BUILD_DESKTOP_PREVIEW=OFF`）在 macOS/iOS 失败；`platform/windows` 整库（含无头 WIC）则被绑死在桌面预览开关下。
+  2. `README.md` 定位为 AI Agent CLI，但 `apps/` 下尚无 `yacut-cli` 目标。
+  3. `macos_preview` 与 `windows_preview` 重复 ~450 行播控/指标/Scrub 代码，且 macOS 缺少 `E` 键后台导出；`cocoa_surface` / `win32_surface` 重复 ~80 行 CPU letterbox 逻辑且均忽略 `FillMode`。
 - **方案讨论**：_待讨论_
 - **决议与状态**：`待讨论`

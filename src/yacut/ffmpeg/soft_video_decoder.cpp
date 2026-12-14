@@ -304,11 +304,11 @@ class FFmpegSoftVideoDecoder::Impl {
     return {};
   }
 
-  core::Status submit(const EncodedPacket& packet) {
+  core::Status submit(const hal::EncodedPacket& packet) {
     if (!configured_) {
       return core::ErrorCode::not_ready;
     }
-    if (packet.data.empty() || packet.kind != StreamKind::video) {
+    if (packet.data.empty() || packet.kind != hal::StreamKind::video) {
       return core::ErrorCode::invalid_argument;
     }
     // 参数集只在关键帧处可能缺失；硬解后端同样要求先有 SPS/PPS，否则不许静默出空帧。
@@ -326,7 +326,7 @@ class FFmpegSoftVideoDecoder::Impl {
     PendingPacket pending;
     pending.pts = packet.pts;
     pending.dts = packet.dts;
-    if (packet.bitstream_format == BitstreamFormat::annexb) {
+    if (packet.bitstream_format == hal::BitstreamFormat::annexb) {
       pending.data = packet.data;
       // 数据仍是零拷贝视图：持所有者引用直到该包被送入解码器。
       pending.owner = packet.owner;
@@ -617,7 +617,7 @@ core::Status FFmpegSoftVideoDecoder::configure(const hal::DecoderConfig& config)
   return impl_->configure(config);
 }
 
-core::Status FFmpegSoftVideoDecoder::submit_packet(const EncodedPacket& packet) {
+core::Status FFmpegSoftVideoDecoder::submit_packet(const hal::EncodedPacket& packet) {
   return impl_->submit(packet);
 }
 

@@ -30,7 +30,7 @@
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/hal/video_decoder.hpp"
-#include "yacut/pipeline/simd/pixel_kernels.hpp"
+#include "yacut/core/simd/pixel_kernels.hpp"
 
 namespace yacut::editor {
 
@@ -175,7 +175,7 @@ bool decoded_yuv_to_bgra(const hal::DecodedFrame& decoded, std::vector<std::uint
     const std::size_t y_size = static_cast<std::size_t>(w) * h;
     const std::size_t uv_w = (w + 1U) / 2U;
     const std::size_t uv_h = (h + 1U) / 2U;
-    pipeline::simd::YuvToRgbParams params;
+    core::simd::YuvToRgbParams params;
     params.y_plane = src;
     params.y_stride = w;
     params.u_plane = src + y_size;
@@ -188,7 +188,7 @@ bool decoded_yuv_to_bgra(const hal::DecodedFrame& decoded, std::vector<std::uint
     params.width = w;
     params.height = h;
     params.dst_bgra = true;
-    pipeline::simd::yuv420_to_rgb32(params);
+    core::simd::yuv420_to_rgb32(params);
     return true;
   }
   return false;

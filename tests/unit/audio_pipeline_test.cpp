@@ -25,7 +25,7 @@
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/player.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/hal/mock/mock_audio_output.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
 #include "support/coroutine_test_support.hpp"
@@ -62,9 +62,9 @@ using yacut::editor::EditorRuntime;
 using yacut::editor::YACutEditor;
 using yacut::editor::YACutPlayer;
 using yacut::editor::PlayerContent;
-using yacut::editor::SurfaceInfo;
+using yacut::hal::SurfaceInfo;
 using yacut::editor::TrackKind;
-using yacut::editor::VideoSurface;
+using yacut::hal::VideoSurface;
 using yacut::hal::MockAudioOutput;
 using yacut::test::wait_on;
 
@@ -228,6 +228,57 @@ TEST(AudioCore, AudioMediaClockAdvancesBySamplesAndSubtractsLatency) {
   EXPECT_EQ(clock.snapshot().playhead, std::chrono::milliseconds(460));
   fake_now += std::chrono::milliseconds(200);
   EXPECT_EQ(clock.snapshot().playhead, std::chrono::milliseconds(500));
+}
+
+TEST(AudioCore, SpscRingConcurrentResetNeverCorruptsReadOrWritePosition) {
+  SpscAudioRingBuffer ring(1024, 2);
+  ring.reset(1);
+
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> current_epoch{1};
+
+  // 生产者线程：持续写入当前代次样本。
+  std::thread producer([&]() {
+    std::vector<float> block(256 * 2, 0.25F);
+    while (!stop.load(std::memory_order_relaxed)) {
+      const std::uint64_t ep = current_epoch.load(std::memory_order_acquire);
+      static_cast<void>(ring.write(block, ep));
+    }
+  });
+
+  // 实时音频回调线程：持续无锁读取，绝不阻塞。
+  std::thread consumer([&]() {
+    std::vector<float> out(128 * 2, 0.0F);
+    while (!stop.load(std::memory_order_relaxed)) {
+      static_cast<void>(ring.read_or_silence(out));
+    }
+  });
+
+  // 控制面线程：高频连续 reset，验证不会发生 read_pos_ 倒挂或 played_frames_ 污染。
+  for (std::uint64_t ep = 2; ep <= 400; ++ep) {
+    current_epoch.store(ep, std::memory_order_release);
+    ring.reset(ep);
+    std::this_thread::yield();
+  }
+
+  stop.store(true, std::memory_order_relaxed);
+  producer.join();
+  consumer.join();
+
+  // 最终 reset 后：写入 64 帧必须立刻完整可读出 64 帧（若 read_pos_ 被旧回调写回高位，此处会读出 0 帧）。
+  ring.reset(999);
+  EXPECT_EQ(ring.readable_frames(), std::size_t{0});
+  EXPECT_EQ(ring.played_frames(), std::uint64_t{0});
+
+  std::vector<float> verify_in(64 * 2, 0.5F);
+  EXPECT_EQ(ring.write(verify_in, 999), std::size_t{64});
+  EXPECT_EQ(ring.readable_frames(), std::size_t{64});
+
+  std::vector<float> verify_out(64 * 2, 0.0F);
+  EXPECT_EQ(ring.read_or_silence(verify_out), std::size_t{64});
+  EXPECT_EQ(ring.played_frames(), std::uint64_t{64});
+  EXPECT_NEAR(verify_out[0], 0.5F, 1e-5F);
+  EXPECT_NEAR(verify_out[127], 0.5F, 1e-5F);
 }
 
 TEST(AudioCore, AudioMixAndSinksShareUpstreamForRealtimeAndOffline) {

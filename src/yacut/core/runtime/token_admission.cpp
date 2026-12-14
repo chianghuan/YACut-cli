@@ -148,8 +148,10 @@ Expected<TokenAdmission::Slot> TokenAdmission::acquire(const VideoToken& token,
     return ErrorCode::shutting_down;
   }
 
-  if (!state_->cv.wait_for(lock, timeout,
-                           [this, &has_free_slot] { return state_->closed || has_free_slot(); })) {
+  const auto ready = [this, &has_free_slot] { return state_->closed || has_free_slot(); };
+  if (timeout == std::chrono::milliseconds::max()) {
+    state_->cv.wait(lock, ready);
+  } else if (!state_->cv.wait_for(lock, timeout, ready)) {
     return ErrorCode::timeout;
   }
 

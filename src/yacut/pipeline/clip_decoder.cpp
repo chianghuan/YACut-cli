@@ -12,10 +12,11 @@
 #include <cstdlib>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "yacut/core/runtime/run_on.hpp"
-#include "yacut/ffmpeg/encoded_packet.hpp"
+#include "yacut/hal/encoded_packet.hpp"
 
 namespace yacut::pipeline {
 
@@ -24,6 +25,95 @@ namespace {
 using core::ErrorCode;
 using core::ExecError;
 using core::VideoResult;
+
+// 包内 slice 扫描结果：只有"看到过 slice 且没有任何参考 slice"才判定为非参考帧。
+struct SliceScan {
+  bool saw_slice = false;
+  bool saw_reference = false;
+  bool malformed = false;
+};
+
+// H.264 NAL 头：forbidden_zero_bit(1) | nal_ref_idc(2) | nal_unit_type(5)。
+// type 1 为非 IDR slice、5 为 IDR；2/3/4 为数据分区。其余（SEI/SPS/PPS/AUD）与参考性无关。
+void inspect_nal(std::span<const std::uint8_t> nal, SliceScan& scan) noexcept {
+  if (nal.empty()) {
+    return;
+  }
+  const std::uint8_t header = nal[0];
+  const std::uint8_t type = static_cast<std::uint8_t>(header & 0x1F);
+  const std::uint8_t ref_idc = static_cast<std::uint8_t>((header >> 5) & 0x03);
+  if (type < 1 || type > 5) {
+    return;
+  }
+  scan.saw_slice = true;
+  if (type == 5 || ref_idc != 0) {
+    scan.saw_reference = true;
+  }
+}
+
+void scan_avcc(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
+  std::size_t position = 0;
+  while (position < data.size()) {
+    if (data.size() - position < 4) {
+      scan.malformed = true;
+      return;
+    }
+    const std::size_t length = (static_cast<std::size_t>(data[position]) << 24) |
+                               (static_cast<std::size_t>(data[position + 1]) << 16) |
+                               (static_cast<std::size_t>(data[position + 2]) << 8) |
+                               static_cast<std::size_t>(data[position + 3]);
+    position += 4;
+    if (length == 0 || length > data.size() - position) {
+      scan.malformed = true;
+      return;
+    }
+    inspect_nal(data.subspan(position, length), scan);
+    if (scan.saw_reference) {
+      return;
+    }
+    position += length;
+  }
+}
+
+void scan_annexb(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
+  const auto find_start_code = [&data](std::size_t from) noexcept -> std::size_t {
+    for (std::size_t i = from; i + 3 <= data.size(); ++i) {
+      if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
+        return i;
+      }
+    }
+    return data.size();
+  };
+
+  std::size_t start = find_start_code(0);
+  if (start == data.size()) {
+    scan.malformed = true;
+    return;
+  }
+  while (start < data.size()) {
+    const std::size_t nal_begin = start + 3;
+    const std::size_t next = find_start_code(nal_begin);
+    inspect_nal(data.subspan(nal_begin, next - nal_begin), scan);
+    if (scan.saw_reference) {
+      return;
+    }
+    start = next;
+  }
+}
+
+// 判定该压缩包是否可确认为「非参考帧」，仅覆盖 H.264（nal_ref_idc == 0）。
+bool is_non_reference_slice(const hal::EncodedPacket& packet, std::string_view codec) noexcept {
+  if (packet.is_key_frame || codec != "h264" || packet.data.empty()) {
+    return false;
+  }
+  SliceScan scan;
+  if (packet.bitstream_format == hal::BitstreamFormat::annexb) {
+    scan_annexb(packet.data, scan);
+  } else {
+    scan_avcc(packet.data, scan);
+  }
+  return scan.saw_slice && !scan.saw_reference && !scan.malformed;
+}
 
 // 单次 token 内允许连续同步恢复的包数上限。命中预读缓存时 demux/decoder 的
 // co_await 都不会真正挂起，Task 的对称转移让父协程在子协程栈帧内继续执行；
@@ -319,10 +409,10 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       if (!decoder_->submit_packet(packet.value().packet).ok()) {
         co_return VideoResult::failed(ExecError::execution_failed);
       }
-      core::Expected<hal::DecodedFrame> decoded = co_await decoder_->retrieve(token);
+      core::Expected<hal::DecodedFrame> decoded = co_await core::await_on(executor_, decoder_->retrieve(token));
       if (!decoded && decoded.error() == ErrorCode::not_ready) {
         static_cast<void>(decoder_->signal_end_of_stream());
-        decoded = co_await decoder_->retrieve(token);
+        decoded = co_await core::await_on(executor_, decoder_->retrieve(token));
       }
       if (decoder_->flush().ok()) {
         flush_count_.fetch_add(1, std::memory_order_relaxed);
@@ -529,7 +619,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           co_return VideoResult::failed(ExecError::execution_failed);
         }
         for (;;) {
-          core::Expected<hal::DecodedFrame> decoded = co_await decoder_->retrieve(token);
+          core::Expected<hal::DecodedFrame> decoded = co_await core::await_on(executor_, decoder_->retrieve(token));
           if (!decoded) {
             const ErrorCode error = decoded.error();
             if (error == ErrorCode::not_ready || error == ErrorCode::invalid_argument ||
@@ -629,8 +719,8 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         source_forward ? packet_pts < safe_floor
                        : (reverse_drop_enabled && packet_pts <= safe_floor);
     if (config_.skip_non_reference_when_behind && playback_mode && useless_nonref &&
-        ffmpeg::is_non_reference_slice(packet.value().packet,
-                                       config_.decoder.selected_capabilities.codec)) {
+        is_non_reference_slice(packet.value().packet,
+                               config_.decoder.selected_capabilities.codec)) {
       continue;
     }
 
@@ -642,7 +732,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
 
     // 把解码器当前可产出的帧全部取出；not_ready 表示需要更多包。
     for (;;) {
-      core::Expected<hal::DecodedFrame> decoded = co_await decoder_->retrieve(token);
+      core::Expected<hal::DecodedFrame> decoded = co_await core::await_on(executor_, decoder_->retrieve(token));
       if (!decoded) {
         const ErrorCode error = decoded.error();
         if (error == ErrorCode::not_ready || error == ErrorCode::invalid_argument ||

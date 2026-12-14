@@ -40,7 +40,7 @@ add_library(yacut::ffmpeg ALIAS yacut_ffmpeg)
 target_include_directories(yacut_ffmpeg PUBLIC ${PROJECT_SOURCE_DIR}/src)
 # FFMPEG::FFMPEG 是导入目标，其头目录按 SYSTEM 处理，避免第三方头告警触发 -Werror。
 target_link_libraries(yacut_ffmpeg
-  PUBLIC yacut_core
+  PUBLIC yacut::core yacut::hal
   PRIVATE FFMPEG::FFMPEG)
 target_compile_definitions(yacut_ffmpeg PUBLIC YACUT_HAS_FFMPEG=1)
 if(YACUT_BUILD_TESTS)

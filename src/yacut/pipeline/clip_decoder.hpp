@@ -156,8 +156,8 @@ class ClipDecoder final {
     class Waiter {
      public:
       explicit Waiter(ExecutionLock& lock) : lock_(lock) {}
-      bool await_ready() const noexcept { return lock_.try_acquire(); }
-      void await_suspend(std::coroutine_handle<> handle) { lock_.enqueue(handle); }
+      bool await_ready() const noexcept { return false; }
+      bool await_suspend(std::coroutine_handle<> handle) { return lock_.try_acquire_or_enqueue(handle); }
       void await_resume() const noexcept {}
 
      private:
@@ -179,28 +179,34 @@ class ClipDecoder final {
     Waiter acquire() noexcept { return Waiter{*this}; }
 
    private:
-    bool try_acquire() noexcept {
-      if (held_) {
+    // 返回 false 表示直接拿到锁无需挂起；返回 true 表示已入队需挂起。
+    bool try_acquire_or_enqueue(std::coroutine_handle<> handle) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!held_) {
+        held_ = true;
         return false;
       }
-      held_ = true;
+      waiters_.push_back(handle);
       return true;
     }
 
-    void enqueue(std::coroutine_handle<> handle) { waiters_.push_back(handle); }
-
     void release() {
-      if (waiters_.empty()) {
-        held_ = false;
-        return;
+      std::coroutine_handle<> next{};
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (waiters_.empty()) {
+          held_ = false;
+          return;
+        }
+        // 直接交接：保持 held_，锁外恢复下一位持有者后由它结束释放。
+        next = waiters_.front();
+        waiters_.pop_front();
       }
-      // 直接交接：保持 held_，恢复下一位持有者后由它结束释放。
-      std::coroutine_handle<> next = waiters_.front();
-      waiters_.pop_front();
       executor_.post(next);
     }
 
     core::Executor& executor_;
+    std::mutex mutex_;
     bool held_ = false;
     std::deque<std::coroutine_handle<>> waiters_;
   };

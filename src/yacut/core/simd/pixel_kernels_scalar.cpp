@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/pipeline/simd/pixel_kernels_internal.hpp"
+#include "yacut/core/simd/pixel_kernels_internal.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
-namespace yacut::pipeline::simd {
+namespace yacut::core::simd {
 namespace {
 
 // 精确整数除以 255（含四舍五入）：对所有 v ∈ [0, 65535] 与 (v + 127) / 255 完全一致。
@@ -166,4 +166,4 @@ void blit_row_1to1_source_over_scalar(std::uint8_t* dst, const std::uint8_t* src
 }
 
 }  // namespace detail
-}  // namespace yacut::pipeline::simd
+}  // namespace yacut::core::simd

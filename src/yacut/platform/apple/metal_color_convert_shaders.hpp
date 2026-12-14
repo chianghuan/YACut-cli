@@ -219,10 +219,17 @@ vertex PresentVertexOut mf_present_vs(uint vid [[vertex_id]],
   return o;
 }
 
+static inline float mf_dither_tpdf(float2 frag_xy) {
+  float r1 = fract(sin(dot(frag_xy, float2(12.9898, 78.233))) * 43758.5453);
+  float r2 = fract(sin(dot(frag_xy + float2(37.2, 17.1), float2(12.9898, 78.233))) * 43758.5453);
+  return (r1 - r2) / 255.0;
+}
+
 fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                               texture2d<float> tex [[texture(0)]],
                               sampler s [[sampler(0)]]) {
-  return float4(tex.sample(s, in.uv).rgb, 1.0);
+  float3 rgb = clamp(tex.sample(s, in.uv).rgb + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
+  return float4(rgb, 1.0);
 }
 )MSL";
 

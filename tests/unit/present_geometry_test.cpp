@@ -5,13 +5,13 @@
 #include <cstdint>
 
 #include "yacut/core/runtime/frame_ref.hpp"
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 #include "support/test_framework.hpp"
 
 namespace {
 
-using yacut::editor::fit_into;
-using yacut::editor::PresentRect;
+using yacut::core::fit_into;
+using yacut::core::PresentRect;
 
 }  // namespace
 
@@ -63,8 +63,8 @@ TEST(PresentGeometry, ZeroDimensionYieldsEmptyRect) {
 
 TEST(PresentGeometry, AspectFillCenterCropsHorizontallyForTallTarget) {
   // 16:9 横屏画布铺满 9:16 竖屏目标：目标全铺满，源画布保留完整高度并居中裁切左右。
-  const yacut::editor::PresentMapping mapping = yacut::editor::compute_present_mapping(
-      1280, 720, 720, 1280, yacut::editor::FillMode::aspect_fill);
+  const yacut::core::PresentMapping mapping = yacut::core::compute_present_mapping(
+      1280, 720, 720, 1280, yacut::core::FillMode::aspect_fill);
   EXPECT_EQ(mapping.dst.x, std::uint32_t{0});
   EXPECT_EQ(mapping.dst.y, std::uint32_t{0});
   EXPECT_EQ(mapping.dst.width, std::uint32_t{720});
@@ -76,8 +76,8 @@ TEST(PresentGeometry, AspectFillCenterCropsHorizontallyForTallTarget) {
 }
 
 TEST(PresentGeometry, StretchMapsFullCanvasToFullTarget) {
-  const yacut::editor::PresentMapping mapping = yacut::editor::compute_present_mapping(
-      1280, 720, 800, 800, yacut::editor::FillMode::stretch);
+  const yacut::core::PresentMapping mapping = yacut::core::compute_present_mapping(
+      1280, 720, 800, 800, yacut::core::FillMode::stretch);
   EXPECT_EQ(mapping.src.x, std::uint32_t{0});
   EXPECT_EQ(mapping.src.y, std::uint32_t{0});
   EXPECT_EQ(mapping.src.width, std::uint32_t{1280});

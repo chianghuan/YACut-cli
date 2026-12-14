@@ -13,7 +13,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/image_encoder.hpp"
 
 namespace yacut::editor::detail {
@@ -21,7 +21,7 @@ namespace yacut::editor::detail {
 // 统一 BGRA8 双线性重采样（支持 FillMode::aspect_fit / aspect_fill / stretch，留边填不透明黑）。
 void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
                          std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h,
-                         FillMode fill_mode) noexcept;
+                         core::FillMode fill_mode) noexcept;
 
 std::string image_format_extension(hal::ImageEncodeFormat fmt);
 

@@ -6,7 +6,9 @@
 #include <memory>
 #include <vector>
 
+#include "yacut/core/runtime/epoch_source.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
+#include "yacut/core/runtime/token_admission.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
 #include "support/test_framework.hpp"
 
@@ -280,4 +282,130 @@ TEST(ClipSessionManager, IdleCooldownCapProtectsActiveNowAndEvictsOldestIdle) {
   EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::cooldown);
   EXPECT_EQ(mgr.state_of(ClipId{3}), ClipSessionState::cooldown);
   EXPECT_EQ(mgr.stats().cooldown_decoders, std::size_t{2});
+}
+
+TEST(ClipSessionManager, SyncWindowRespectsCancelViewAndDiscardsStaleSession) {
+  yacut::core::EpochSource epochs;
+  yacut::core::TokenAdmission admission(1);
+  const std::uint64_t start_epoch = epochs.current();
+  int opened = 0;
+  int closed = 0;
+
+  class CancellingSession final : public IClipDecodeSession {
+   public:
+    CancellingSession(yacut::core::EpochSource& ep, yacut::core::TokenAdmission& adm,
+                      int& open_cnt, int& close_cnt)
+        : ep_(ep), adm_(adm), open_cnt_(open_cnt), close_cnt_(close_cnt) {}
+    Status open_container() override {
+      ++open_cnt_;
+      // 模拟打开容器期间发生 stop / 换草稿推进硬取消代次。
+      static_cast<void>(ep_.seek(adm_));
+      return {};
+    }
+    Status configure_decoder() override { return {}; }
+    void close() noexcept override { ++close_cnt_; }
+
+   private:
+    yacut::core::EpochSource& ep_;
+    yacut::core::TokenAdmission& adm_;
+    int& open_cnt_;
+    int& close_cnt_;
+  };
+
+  ClipSessionManagerConfig cfg;
+  ClipSessionManager mgr(cfg, [&](ClipId, SourceId) -> std::unique_ptr<IClipDecodeSession> {
+    return std::make_unique<CancellingSession>(epochs, admission, opened, closed);
+  });
+
+  ClipPrewarmTarget target{ClipId{1}, SourceId{10}, ms(500), false};
+  mgr.sync_window(ClipSessionManager::WallClock::now(), ms(0), +1, {target}, false, {},
+                  epochs.view(), start_epoch);
+
+  // 打开中途被 CancelView 取消：新建会话必须被关闭丢弃，不得写入会话池。
+  EXPECT_EQ(opened, 1);
+  EXPECT_EQ(closed, 1);
+  EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cold);
+}
+
+TEST(ClipSessionManager, AcquireActiveAndRetainMatchingPreventDraftSwapStaleReuse) {
+  std::vector<std::unique_ptr<FakeCounters>> log;
+  ClipSessionManagerConfig cfg;
+  ClipSessionManager mgr(cfg, [&](ClipId cid, SourceId sid) -> std::unique_ptr<IClipDecodeSession> {
+    auto c = std::make_unique<FakeCounters>();
+    c->created_clip = cid;
+    c->source = sid;
+    FakeCounters* raw = c.get();
+    log.push_back(std::move(c));
+    return std::make_unique<FakeClipSession>(*raw);
+  });
+
+  const auto t0 = ClipSessionManager::WallClock::now();
+  // 旧草稿：Clip 1 -> Source 100，Clip 2 -> Source 200。
+  {
+    auto g1 = mgr.acquire_active(ClipId{1}, SourceId{100}, t0);
+    ASSERT_TRUE(g1.has_value());
+    auto g2 = mgr.acquire_active(ClipId{2}, SourceId{200}, t0);
+    ASSERT_TRUE(g2.has_value());
+  }
+  EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cooldown);
+  EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::cooldown);
+
+  // 换草稿：Clip 1 保持同源保留，Clip 2 不匹配被立即清理。
+  mgr.retain_matching_sessions([](ClipId cid, SourceId sid) {
+    return cid == ClipId{1} && sid == SourceId{100};
+  });
+  EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cooldown);
+  EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::cold);
+  EXPECT_EQ(log[1]->close_calls, 1);
+
+  // 若直接用不同 SourceId 请求同 ClipId=1，acquire_active 必须淘汰旧会话重开，绝不串画。
+  {
+    auto g1_new = mgr.acquire_active(ClipId{1}, SourceId{999}, t0);
+    ASSERT_TRUE(g1_new.has_value());
+  }
+  ASSERT_EQ(log.size(), std::size_t{3});
+  EXPECT_EQ(log[0]->close_calls, 1);
+  EXPECT_EQ(log[2]->source, SourceId{999});
+}
+
+TEST(ClipSessionManager, SyncWindowNeverEvictsCloserWarmForFartherTargetAndSkipsWhenFull) {
+  SessionRecorder rec;
+  ClipSessionManagerConfig cfg;
+  cfg.soft_max_decoders = 2;
+  ClipSessionManager mgr(cfg, rec.factory());
+
+  const auto t0 = ClipSessionManager::WallClock::now();
+  const std::vector<ClipPrewarmTarget> targets{
+      ClipPrewarmTarget{ClipId{1}, SourceId{101}, ms(200), false, ms(200), ms(500)},
+      ClipPrewarmTarget{ClipId{2}, SourceId{102}, ms(500), false, ms(500), ms(800)},
+      ClipPrewarmTarget{ClipId{3}, SourceId{103}, ms(900), false, ms(900), ms(1200)},
+  };
+  mgr.sync_window(t0, ms(0), +1, targets, false);
+
+  // 只预热最近的 2 个；第 3 个更远目标不得踢掉已热好的近目标，且不产生无意义 open。
+  EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::warm_l1);
+  EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::warm_l1);
+  EXPECT_EQ(mgr.state_of(ClipId{3}), ClipSessionState::cold);
+  EXPECT_EQ(rec.log.size(), std::size_t{2});
+  EXPECT_EQ(mgr.stats().evictions, std::uint64_t{0});
+}
+
+TEST(ClipSessionManager, SyncWindowPurgesPassedWarmSessionsIncludingOverlapCommitted) {
+  SessionRecorder rec;
+  ClipSessionManagerConfig cfg;
+  cfg.overlap_commit_window = std::chrono::milliseconds(400);
+  ClipSessionManager mgr(cfg, rec.factory());
+
+  const auto t0 = ClipSessionManager::WallClock::now();
+  const ClipPrewarmTarget overlap_target{
+      ClipId{5}, SourceId{505}, ms(200), /*is_overlap_transition=*/true, ms(200), ms(500)};
+  mgr.sync_window(t0, ms(0), +1, {overlap_target}, false);
+  EXPECT_EQ(mgr.state_of(ClipId{5}), ClipSessionState::warm_l1);
+
+  // 模拟过载追帧 skip_to 直接跳过 [200ms, 500ms) 来到 600ms：
+  // 即使是 overlap_committed 的过站 warm_l1 也必须立刻回收，不得留成僵尸会话。
+  mgr.sync_window(t0 + std::chrono::milliseconds(80), ms(600), +1, {}, false);
+  EXPECT_EQ(mgr.state_of(ClipId{5}), ClipSessionState::cold);
+  ASSERT_EQ(rec.log.size(), std::size_t{1});
+  EXPECT_EQ(rec.log[0]->close_calls, 1);
 }

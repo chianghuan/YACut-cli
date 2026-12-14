@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/pipeline/simd/pixel_kernels_internal.hpp"
+#include "yacut/core/simd/pixel_kernels_internal.hpp"
 
 #include <immintrin.h>
 
@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace yacut::pipeline::simd::detail {
+namespace yacut::core::simd::detail {
 namespace {
 
 inline __m128i load_u32_portable(const void* ptr) noexcept {
@@ -144,4 +144,4 @@ void blit_row_1to1_source_over_avx2(std::uint8_t* dst, const std::uint8_t* src,
   }
 }
 
-}  // namespace yacut::pipeline::simd::detail
+}  // namespace yacut::core::simd::detail

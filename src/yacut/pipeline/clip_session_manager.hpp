@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/runtime/cancel_view.hpp"
 #include "yacut/core/runtime/request.hpp"
 
 namespace yacut::pipeline {
@@ -59,6 +60,9 @@ struct ClipPrewarmTarget {
   core::SourceId source_id = 0;
   std::chrono::nanoseconds boundary{0};
   bool is_overlap_transition = false;
+  // 可选片段时间线区间 [clip_start, clip_end)；有效时用于在追帧跳过后自动回收过站 warm 会话。
+  std::chrono::nanoseconds clip_start{0};
+  std::chrono::nanoseconds clip_end{0};
 };
 
 struct ClipSessionManagerConfig {
@@ -154,7 +158,8 @@ class ClipSessionManager {
   void sync_window(WallClock::time_point now_wall, std::chrono::nanoseconds playhead,
                    int direction, const std::vector<ClipPrewarmTarget>& future_targets,
                    bool keyframe_scrub_mode = false,
-                   const std::vector<core::ClipId>& active_now_clips = {});
+                   const std::vector<core::ClipId>& active_now_clips = {},
+                   core::CancelView cancel = {}, std::uint64_t epoch = 0);
 
   // 运行期动态调整非活跃 cooldown 槽数上限（如随轨道数按比例更新）。
   void set_max_idle_cooldown_sessions(std::size_t limit) noexcept;
@@ -164,6 +169,10 @@ class ClipSessionManager {
 
   // 强制关闭全部空闲（非 active）会话。
   void clear_idle() noexcept;
+
+  // 草稿替换时推进代次并清理所有不匹配新草稿的空闲会话（仅保留 keep 返回 true 的热会话）。
+  void retain_matching_sessions(
+      const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept;
 
   // 查询某个 ClipId 当前所处 5 态之一。
   ClipSessionState state_of(core::ClipId clip_id) const noexcept;

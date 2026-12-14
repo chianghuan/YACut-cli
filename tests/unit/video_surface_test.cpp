@@ -5,7 +5,7 @@
 
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/runtime/video_token.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
 #include "support/test_framework.hpp"
 
@@ -14,8 +14,8 @@ namespace {
 using yacut::core::FrameRef;
 using yacut::core::Status;
 using yacut::core::VideoToken;
-using yacut::editor::SurfaceInfo;
-using yacut::editor::VideoSurface;
+using yacut::hal::SurfaceInfo;
+using yacut::hal::VideoSurface;
 using yacut::hal::MockRenderer;
 
 // 假输出面：记录呈现次数与最后一帧尺寸，验证接口可被平台无关实现满足。

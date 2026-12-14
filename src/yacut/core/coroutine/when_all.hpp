@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "yacut/core/coroutine/detached.hpp"
+#include "yacut/core/coroutine/frame_allocator.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/executor/executor.hpp"
 
@@ -29,16 +29,48 @@ namespace yacut::core {
 
 namespace detail {
 
-struct ResumeHandle {
-  std::coroutine_handle<> handle{};
+// when_all 专用子协程：执行完毕后在 final_suspend 中自毁协程帧，并把控制权对称转移给
+// 待恢复的父协程（或 noop_coroutine），避免中途对称转移导致自身帧与 WhenAllState 泄漏。
+struct WhenAllChildCoroutine {
+  struct promise_type {
+    std::coroutine_handle<> next_to_resume{};
 
-  bool await_ready() const noexcept { return !handle; }
+    static void* operator new(std::size_t size) {
+      return detail::allocate_coroutine_frame(size);
+    }
 
-  std::coroutine_handle<> await_suspend(std::coroutine_handle<>) const noexcept {
-    return handle ? handle : std::noop_coroutine();
-  }
+    static void operator delete(void* memory) noexcept {
+      detail::deallocate_coroutine_frame(memory);
+    }
 
-  void await_resume() const noexcept {}
+    static void operator delete(void* memory, std::size_t) noexcept {
+      detail::deallocate_coroutine_frame(memory);
+    }
+
+    WhenAllChildCoroutine get_return_object() noexcept { return {}; }
+
+    std::suspend_never initial_suspend() noexcept { return {}; }
+
+    void return_value(std::coroutine_handle<> next) noexcept { next_to_resume = next; }
+
+    void unhandled_exception() noexcept { std::terminate(); }
+
+    struct FinalAwaiter {
+      bool await_ready() const noexcept { return false; }
+
+      std::coroutine_handle<> await_suspend(
+          std::coroutine_handle<promise_type> self) const noexcept {
+        // 必须先拷贝到栈局部变量：self.destroy() 会销毁包含 promise 的整个协程帧。
+        const std::coroutine_handle<> next = self.promise().next_to_resume;
+        self.destroy();
+        return next ? next : std::noop_coroutine();
+      }
+
+      void await_resume() const noexcept {}
+    };
+
+    FinalAwaiter final_suspend() noexcept { return {}; }
+  };
 };
 
 template <class T>
@@ -97,9 +129,10 @@ class WhenAllState {
 };
 
 template <class T>
-SpawnedCoroutine run_child(std::shared_ptr<WhenAllState<T>> state, std::size_t index, Task<T> task) {
+WhenAllChildCoroutine run_child(std::shared_ptr<WhenAllState<T>> state, std::size_t index,
+                                Task<T> task) {
   T value = co_await std::move(task);
-  co_await ResumeHandle{state->complete(index, std::move(value))};
+  co_return state->complete(index, std::move(value));
 }
 
 }  // namespace detail
@@ -117,7 +150,7 @@ class WhenAllAwaiter {
     state_ = std::make_shared<detail::WhenAllState<T>>(tasks_.size(), parent,
                                                        continuation_executor_);
     for (std::size_t index = 0; index < tasks_.size(); ++index) {
-      detail::SpawnedCoroutine runner =
+      detail::WhenAllChildCoroutine runner =
           detail::run_child(state_, index, std::move(tasks_[index]));
       (void)runner;
     }

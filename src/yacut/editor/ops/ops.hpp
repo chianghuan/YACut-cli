@@ -28,7 +28,7 @@
 #include "yacut/hal/image_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
-#include "yacut/pipeline/simd/pixel_kernels.hpp"
+#include "yacut/core/simd/pixel_kernels.hpp"
 #include "yacut/pipeline/video_frame.hpp"
 
 namespace yacut::editor {
@@ -55,9 +55,8 @@ struct DynamicDecodedPacket {
   double sar_scale_y = 1.0;
 };
 
-// CPU 侧 BGRA8 纹理载荷：像素存储与 hal::GpuTexture 视图同生命周期。
-struct CpuTextureStorage {
-  hal::GpuTexture texture;
+// CPU 侧 BGRA8 纹理载荷：公有继承 hal::GpuTexture，像素存储与视图同生命周期且无强转 UB。
+struct CpuTextureStorage : hal::GpuTexture {
   std::vector<std::uint8_t> pixels;
 };
 

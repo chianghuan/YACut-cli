@@ -3,7 +3,7 @@
 
 #include "yacut/editor/player_graph.hpp"
 
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 
 namespace yacut::editor {
 
@@ -32,7 +32,7 @@ PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
       });
 }
 
-PlayerGraph::PlayerGraph(EditorRuntime& runtime, VideoSurface& surface, bool enable_audio,
+PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::VideoSurface& surface, bool enable_audio,
                          AudioPipelineConfig audio_config)
     : PlayerGraph(runtime, surface.renderer(), &surface, enable_audio, audio_config) {}
 

@@ -58,8 +58,7 @@ using yacut::hal::VideoEncoderConfig;
 using yacut::hal::VideoQualityPreset;
 using yacut::hal::VideoRateControlMode;
 
-struct TestCpuTexture {
-  GpuTexture texture;
+struct TestCpuTexture : GpuTexture {
   std::vector<std::uint8_t> pixels;
 };
 
@@ -70,7 +69,7 @@ struct PatternFramePool {
 
   FrameRef next(std::uint32_t frame_index) {
     BufferHandle handle = pool_.acquire();
-    auto* tex = handle.as<TestCpuTexture>();
+    auto* tex = yacut::hal::texture_storage_cast<TestCpuTexture>(handle.data());
     for (std::uint32_t y = 0; y < height_; ++y) {
       for (std::uint32_t x = 0; x < width_; ++x) {
         const std::size_t off = (static_cast<std::size_t>(y) * width_ + x) * 4;
@@ -100,14 +99,16 @@ struct PatternFramePool {
     traits.create = [width, height, format]() -> void* {
       auto* tex = new TestCpuTexture{};
       tex->pixels.resize(static_cast<std::size_t>(width) * height * 4);
-      tex->texture.native_texture = tex->pixels.data();
-      tex->texture.width = width;
-      tex->texture.height = height;
-      tex->texture.format = format;
-      tex->texture.kind = TextureKind::cpu_buffer;
-      return tex;
+      tex->native_texture = tex->pixels.data();
+      tex->width = width;
+      tex->height = height;
+      tex->format = format;
+      tex->kind = TextureKind::cpu_buffer;
+      return yacut::hal::to_texture_payload(tex);
     };
-    traits.destroy = [](void* ptr) { delete static_cast<TestCpuTexture*>(ptr); };
+    traits.destroy = [](void* ptr) {
+      delete yacut::hal::texture_storage_cast<TestCpuTexture>(ptr);
+    };
     return traits;
   }
 

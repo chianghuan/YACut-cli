@@ -19,7 +19,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/media_extract.hpp"
 #include "yacut/editor/media_probe.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
 #include "yacut/ffmpeg/soft_image_encoder.hpp"
@@ -42,7 +42,7 @@ using yacut::editor::ExportConfig;
 using yacut::editor::ExportState;
 using yacut::editor::ExtractAudioOptions;
 using yacut::editor::ExtractedFrameInfo;
-using yacut::editor::FillMode;
+using yacut::core::FillMode;
 using yacut::editor::FrameExtractMode;
 using yacut::editor::GrabOptions;
 using yacut::editor::GrabSaveOptions;
@@ -52,8 +52,8 @@ using yacut::editor::YACutEditor;
 using yacut::editor::MediaKind;
 using yacut::editor::MediaProbe;
 using yacut::editor::PlayerConfig;
-using yacut::editor::SurfaceInfo;
-using yacut::editor::VideoSurface;
+using yacut::hal::SurfaceInfo;
+using yacut::hal::VideoSurface;
 using yacut::editor::extract_audio;
 using yacut::editor::extract_contact_sheet;
 using yacut::editor::extract_frame;

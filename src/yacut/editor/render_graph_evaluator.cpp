@@ -111,110 +111,210 @@ core::Task<core::NodeOutputs> RenderGraphEvaluator::evaluate(
   co_return co_await std::visit(OpDispatcher{impl_->ctx, inputs, token}, node.op);
 }
 
-void RenderGraphEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
-                                           core::Timestamp playhead, int direction,
-                                           bool keyframe_scrub_mode, bool include_now_clips) {
-  const int dir = direction < 0 ? -1 : 1;
-  const core::Timestamp probe_ts =
-      dir > 0 ? (playhead + impl_->config.prewarm_lookahead)
-              : std::max(core::Timestamp{0}, playhead - impl_->config.prewarm_lookahead);
+namespace {
 
-  const core::RenderPlan now_plan = core::build_render_plan(spec, playhead);
-  const core::RenderPlan future_plan = core::build_render_plan(spec, probe_ts);
-  const std::vector<core::ClipDecodeOp> now_ops = core::extract_decode_targets(now_plan);
-  const std::vector<core::ClipDecodeOp> future_ops = core::extract_decode_targets(future_plan);
+std::chrono::milliseconds effective_lookahead(const RenderGraphConfig& cfg,
+                                              double speed) noexcept {
+  const std::int64_t base_ms = std::max<std::int64_t>(0, cfg.prewarm_lookahead.count());
+  const std::int64_t max_ms = std::max<std::int64_t>(base_ms, cfg.max_prewarm_lookahead.count());
+  const double abs_speed = std::max(1.0, std::abs(speed));
+  const auto scaled_ms =
+      static_cast<std::int64_t>(std::llround(static_cast<double>(base_ms) * abs_speed));
+  return std::chrono::milliseconds{std::clamp(scaled_ms, base_ms, max_ms)};
+}
 
-  // 建立当前帧活跃片段集合（既保护当前帧热会话不被闲置裁剪，又用于判定同源无交叠硬切可过户复用）。
+struct WindowScanResult {
   std::vector<core::ClipId> active_now_clips;
-  active_now_clips.reserve(now_ops.size());
-  for (const core::ClipDecodeOp& op : now_ops) {
-    active_now_clips.push_back(op.clip_id);
-  }
-
-  // 构建片段时间线区间查询表，用于精确区分「同源无交叠硬切（复用过户）」与「同源交叠/跨轨并行（必须独立预热）」。
-  std::unordered_map<core::ClipId, std::pair<core::Timestamp, core::Timestamp>> clip_intervals;
-  if (spec.timeline != nullptr) {
-    clip_intervals.reserve(spec.timeline->clips().size());
-    for (const core::Clip& c : spec.timeline->clips()) {
-      clip_intervals.emplace(c.id, std::pair{c.timeline_start, core::clip_end(c)});
-    }
-  }
-  auto intervals_overlap = [&](core::ClipId a, core::ClipId b) noexcept -> bool {
-    const auto ia = clip_intervals.find(a);
-    const auto ib = clip_intervals.find(b);
-    if (ia == clip_intervals.end() || ib == clip_intervals.end()) {
-      return true;  // 未知区间时保守按交叠处理，避免漏预热。
-    }
-    return ia->second.first < ib->second.second && ib->second.first < ia->second.second;
-  };
-
-  std::vector<bool> donor_claimed(now_ops.size(), false);
   std::vector<pipeline::ClipPrewarmTarget> targets;
-  targets.reserve(now_ops.size() + future_ops.size());
+};
 
-  // compile() 初始零阻塞预热模式：先把 playhead 当前帧（如 t=0）的冷片段送入预热队列，
-  // 消除首帧冷启动探测延迟，同时不提前打开更远轨道的闲置解码器。
-  if (include_now_clips) {
-    for (const core::ClipDecodeOp& dec : now_ops) {
-      pipeline::ClipPrewarmTarget t;
-      t.clip_id = dec.clip_id;
-      t.source_id = dec.source_id;
-      t.boundary = playhead;
-      t.is_overlap_transition = dec.is_overlap_transition;
-      targets.push_back(t);
-    }
-  }
+WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
+                                     int direction, std::chrono::milliseconds lookahead,
+                                     bool include_now_clips) {
+  WindowScanResult out;
+  const int dir = direction < 0 ? -1 : 1;
+  const core::Timestamp win_start =
+      dir > 0 ? playhead : std::max(core::Timestamp{0}, playhead - lookahead);
+  const core::Timestamp win_end = dir > 0 ? (playhead + lookahead) : playhead;
 
-  for (const core::ClipDecodeOp& dec : future_ops) {
-    if (std::find(active_now_clips.begin(), active_now_clips.end(), dec.clip_id) !=
-        active_now_clips.end()) {
+  const std::vector<core::Clip>& clips = timeline.clips();
+  std::vector<const core::Clip*> now_clips;
+  std::vector<const core::Clip*> future_clips;
+  now_clips.reserve(4);
+  future_clips.reserve(8);
+
+  for (const core::Clip& clip : clips) {
+    if (clip.offline || clip.is_image) {
       continue;
     }
+    const core::Timestamp start = clip.timeline_start;
+    const core::Timestamp end = core::clip_end(clip);
+    if (end <= start) {
+      continue;
+    }
+    if (start <= playhead && playhead < end) {
+      now_clips.push_back(&clip);
+      out.active_now_clips.push_back(clip.id);
+      continue;
+    }
+    if (dir > 0) {
+      if (start > playhead && start <= win_end) {
+        future_clips.push_back(&clip);
+      }
+    } else {
+      if (end <= playhead && end >= win_start) {
+        future_clips.push_back(&clip);
+      }
+    }
+  }
 
-    // 同源无交叠硬切复用优化：若当前活跃集合中存在同 SourceId 且时间区间严格不交叠的片段 A，
-    // 切点到达时 ClipSessionManager::acquire_active 会零重开原位过户 A 的热解码器给 dec，
-    // 无需提前为 dec 多开一份冗余 L1 解码器（显著削减多段剪辑的峰值内存）。
+  auto has_same_track_overlap = [&](const core::Clip& c) noexcept -> bool {
+    const core::Timestamp c_start = c.timeline_start;
+    const core::Timestamp c_end = core::clip_end(c);
+    for (const core::Clip& other : clips) {
+      if (other.id == c.id || other.offline || other.is_image || other.track != c.track) {
+        continue;
+      }
+      const core::Timestamp o_start = other.timeline_start;
+      const core::Timestamp o_end = core::clip_end(other);
+      if (o_start < c_end && c_start < o_end) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  out.targets.reserve((include_now_clips ? now_clips.size() : 0) + future_clips.size());
+
+  if (include_now_clips) {
+    for (const core::Clip* c : now_clips) {
+      pipeline::ClipPrewarmTarget t;
+      t.clip_id = c->id;
+      t.source_id = c->source;
+      t.boundary = playhead;
+      t.is_overlap_transition = has_same_track_overlap(*c);
+      t.clip_start = c->timeline_start;
+      t.clip_end = core::clip_end(*c);
+      out.targets.push_back(t);
+    }
+  }
+
+  // 先按距 playhead 由近及远排序候选未来片段，确保每条轨道只取最近的 1 个非同源硬切未来片段。
+  std::sort(future_clips.begin(), future_clips.end(),
+            [playhead, dir](const core::Clip* a, const core::Clip* b) noexcept {
+              const core::Timestamp ba = dir > 0 ? a->timeline_start : core::clip_end(*a);
+              const core::Timestamp bb = dir > 0 ? b->timeline_start : core::clip_end(*b);
+              const auto da = std::llabs((ba - playhead).count());
+              const auto db = std::llabs((bb - playhead).count());
+              if (da != db) {
+                return da < db;
+              }
+              return a->id < b->id;
+            });
+
+  std::vector<bool> donor_claimed(now_clips.size(), false);
+  std::unordered_map<core::TrackId, bool> track_claimed;
+  track_claimed.reserve(4);
+  for (const core::Clip* c : future_clips) {
+    if (track_claimed.find(c->track) != track_claimed.end()) {
+      continue;  // 每条轨道在预热窗口内最多预热最近的 1 个未来片段。
+    }
+    const bool overlap = has_same_track_overlap(*c);
     bool covered_by_same_source_handoff = false;
-    if (!dec.is_overlap_transition) {
-      for (std::size_t i = 0; i < now_ops.size(); ++i) {
+    if (!overlap) {
+      const core::Timestamp c_start = c->timeline_start;
+      const core::Timestamp c_end = core::clip_end(*c);
+      for (std::size_t i = 0; i < now_clips.size(); ++i) {
         if (donor_claimed[i]) {
           continue;
         }
-        const core::ClipDecodeOp& active_op = now_ops[i];
-        if (active_op.source_id == dec.source_id && active_op.clip_id != dec.clip_id &&
-            !intervals_overlap(active_op.clip_id, dec.clip_id)) {
+        const core::Clip* active = now_clips[i];
+        const core::Timestamp a_start = active->timeline_start;
+        const core::Timestamp a_end = core::clip_end(*active);
+        const bool intervals_overlap = a_start < c_end && c_start < a_end;
+        if (active->source == c->source && active->id != c->id && !intervals_overlap) {
           donor_claimed[i] = true;
           covered_by_same_source_handoff = true;
           break;
         }
       }
     }
+    track_claimed.emplace(c->track, true);
     if (covered_by_same_source_handoff) {
       continue;
     }
 
     pipeline::ClipPrewarmTarget t;
-    t.clip_id = dec.clip_id;
-    t.source_id = dec.source_id;
-    t.boundary = probe_ts;
-    t.is_overlap_transition = dec.is_overlap_transition;
-    targets.push_back(t);
+    t.clip_id = c->id;
+    t.source_id = c->source;
+    t.boundary = dir > 0 ? c->timeline_start : core::clip_end(*c);
+    t.is_overlap_transition = overlap;
+    t.clip_start = c->timeline_start;
+    t.clip_end = core::clip_end(*c);
+    out.targets.push_back(t);
   }
+
+  // 按距 playhead 由近及远排序，确保即将进入画面的片段优先完成预热。
+  std::sort(out.targets.begin(), out.targets.end(),
+            [playhead](const pipeline::ClipPrewarmTarget& a,
+                       const pipeline::ClipPrewarmTarget& b) noexcept {
+              const auto da = std::llabs((a.boundary - playhead).count());
+              const auto db = std::llabs((b.boundary - playhead).count());
+              return da < db;
+            });
+  return out;
+}
+
+}  // namespace
+
+bool RenderGraphEvaluator::needs_prewarm_work(const core::Timeline& timeline,
+                                              core::Timestamp playhead, int direction,
+                                              bool keyframe_scrub_mode,
+                                              bool include_now_clips, double speed) const noexcept {
+  const auto st = impl_->ctx.sessions().stats();
+  if (st.cooldown_decoders > 0 || st.warm_l0_containers > 0 || st.warm_l1_decoders > 0) {
+    return true;
+  }
+  if (keyframe_scrub_mode && !include_now_clips) {
+    return false;
+  }
+  const auto lookahead = effective_lookahead(impl_->config, speed);
+  const WindowScanResult scanned =
+      scan_prewarm_window(timeline, playhead, direction, lookahead, include_now_clips);
+  return !scanned.targets.empty();
+}
+
+void RenderGraphEvaluator::prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
+                                          int direction, bool keyframe_scrub_mode,
+                                          bool include_now_clips, core::CancelView cancel,
+                                          std::uint64_t epoch, double speed) {
+  if (cancel.cancelled(epoch)) {
+    return;
+  }
+  const int dir = direction < 0 ? -1 : 1;
+  const auto lookahead = effective_lookahead(impl_->config, speed);
+  const WindowScanResult scanned =
+      scan_prewarm_window(timeline, playhead, dir, lookahead, include_now_clips);
 
   pipeline::ClipSessionManager& sessions = impl_->ctx.sessions();
   const auto before_stats = sessions.stats();
-  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir, targets,
-                       keyframe_scrub_mode, active_now_clips);
+  if (scanned.targets.empty() && before_stats.cooldown_decoders == 0 &&
+      before_stats.warm_l0_containers == 0 && before_stats.warm_l1_decoders == 0) {
+    return;
+  }
+
+  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir,
+                       scanned.targets, keyframe_scrub_mode, scanned.active_now_clips, cancel,
+                       epoch);
   if (trace_prewarm_enabled()) {
     const auto after_stats = sessions.stats();
     if (after_stats.warm_l1_decoders != before_stats.warm_l1_decoders ||
         after_stats.warm_l0_containers != before_stats.warm_l0_containers ||
         after_stats.evictions != before_stats.evictions) {
       std::fprintf(stderr,
-                   "[renderplan-prewarm] now=%.3fs probe=%.3fs open=%zu/%zu "
+                   "[renderplan-prewarm] now=%.3fs targets=%zu open=%zu/%zu "
                    "(active=%zu warm_l1=%zu cool=%zu l0=%zu hits=%llu handoffs=%llu)\n",
-                   static_cast<double>(playhead.count()) / 1e9,
-                   static_cast<double>(probe_ts.count()) / 1e9,
+                   static_cast<double>(playhead.count()) / 1e9, scanned.targets.size(),
                    after_stats.total_open_decoders(), after_stats.soft_max_decoders,
                    after_stats.active_decoders, after_stats.warm_l1_decoders,
                    after_stats.cooldown_decoders, after_stats.warm_l0_containers,
@@ -222,6 +322,15 @@ void RenderGraphEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
                    static_cast<unsigned long long>(after_stats.same_source_handoffs));
     }
   }
+}
+
+void RenderGraphEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
+                                           core::Timestamp playhead, int direction,
+                                           bool keyframe_scrub_mode, bool include_now_clips) {
+  if (spec.timeline == nullptr) {
+    return;
+  }
+  prewarm_window(*spec.timeline, playhead, direction, keyframe_scrub_mode, include_now_clips);
 }
 
 void RenderGraphEvaluator::abort_in_flight(bool permanent) noexcept {
@@ -326,6 +435,16 @@ std::size_t RenderGraphEvaluator::gc_expired() noexcept {
 }
 
 void RenderGraphEvaluator::clear_idle() noexcept { impl_->ctx.sessions().clear_idle(); }
+
+void RenderGraphEvaluator::retain_matching_sessions(
+    const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept {
+  impl_->ctx.sessions().retain_matching_sessions(keep);
+}
+
+void RenderGraphEvaluator::clear_image_cache() noexcept {
+  std::lock_guard<std::mutex> lock(impl_->ctx.image_cache_mutex);
+  impl_->ctx.image_cache.clear();
+}
 
 void RenderGraphEvaluator::shutdown() noexcept { impl_->ctx.shutdown(); }
 

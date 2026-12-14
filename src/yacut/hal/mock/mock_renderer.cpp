@@ -13,27 +13,26 @@ namespace yacut::hal {
 
 namespace {
 
-struct MockTexture {
-  GpuTexture texture;
+struct MockTexture : GpuTexture {
   core::FrameRef owner;
 };
 
-// mock 纹理池的 traits：首成员就是 GpuTexture 元数据结构体（D17）。
+// mock 纹理池的 traits：公有继承 GpuTexture，池中存基类指针（D17，无强转 UB）。
 // payload_size 置 0：几何与格式从结构体读取，不按字节长度计算。
 core::BufferTraits texture_traits(const TextureDescriptor& descriptor) {
   core::BufferTraits traits;
   traits.create = [descriptor]() -> void* {
     auto* storage = new MockTexture{};
-    storage->texture.width = descriptor.width;
-    storage->texture.height = descriptor.height;
-    storage->texture.format = descriptor.format;
-    storage->texture.kind = descriptor.kind;
-    return storage;
+    storage->width = descriptor.width;
+    storage->height = descriptor.height;
+    storage->format = descriptor.format;
+    storage->kind = descriptor.kind;
+    return to_texture_payload(storage);
   };
-  traits.destroy = [](void* payload) { delete static_cast<MockTexture*>(payload); };
+  traits.destroy = [](void* payload) { delete texture_storage_cast<MockTexture>(payload); };
   traits.reset = [](void* payload) {
-    auto* storage = static_cast<MockTexture*>(payload);
-    storage->texture.native_texture = nullptr;
+    auto* storage = texture_storage_cast<MockTexture>(payload);
+    storage->native_texture = nullptr;
     storage->owner.reset();
   };
   traits.payload_size = 0;
@@ -100,11 +99,11 @@ core::Expected<ImportedTexture> MockGpuContext::import_texture(const ExternalTex
   if (!handle.valid()) {
     return core::ErrorCode::render_failed;
   }
-  if (auto* storage = handle.as<MockTexture>(); storage != nullptr) {
-    storage->texture.native_texture = external.native_handle;
-    storage->texture.completion_fence = 0;  // mock：立即完成
+  if (auto* storage = texture_storage_cast<MockTexture>(handle.data()); storage != nullptr) {
+    storage->native_texture = external.native_handle;
+    storage->completion_fence = 0;  // mock：立即完成
     // 导入保持源表面的色彩描述，下游据此判定是否走 HDR 转换。
-    storage->texture.color = external.color;
+    storage->color = external.color;
     storage->owner = external.owner;
   }
 

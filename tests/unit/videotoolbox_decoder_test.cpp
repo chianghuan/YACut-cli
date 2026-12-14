@@ -21,7 +21,7 @@
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/player.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/platform/apple/apple_backends.hpp"
@@ -44,8 +44,8 @@ using yacut::draft::AssetOpener;
 using yacut::editor::EditorConfig;
 using yacut::editor::YACutEditor;
 using yacut::editor::YACutPlayer;
-using yacut::editor::SurfaceInfo;
-using yacut::editor::VideoSurface;
+using yacut::hal::SurfaceInfo;
+using yacut::hal::VideoSurface;
 using yacut::ffmpeg::BitstreamFormat;
 using yacut::ffmpeg::EncodedPacket;
 using yacut::ffmpeg::MediaStreamReader;

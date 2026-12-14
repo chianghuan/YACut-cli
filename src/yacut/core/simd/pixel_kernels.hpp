@@ -13,7 +13,7 @@
 
 #include "yacut/hal/renderer.hpp"
 
-namespace yacut::pipeline::simd {
+namespace yacut::core::simd {
 
 // Q13 定点整数色彩矩阵：系数全部落在 int16 范围内，兼容 ARM64 NEON 与 x86_64 AVX2，
 // 与精确 double 路径误差 ≤ 1 LSB。
@@ -61,4 +61,4 @@ void blit_row_1to1_source_over(std::uint8_t* dst, const std::uint8_t* src, std::
 // 返回当前运行期激活的像素内核后端名（"neon" / "avx2" / "scalar"），用于诊断与测试。
 const char* active_pixel_kernel_backend() noexcept;
 
-}  // namespace yacut::pipeline::simd
+}  // namespace yacut::core::simd

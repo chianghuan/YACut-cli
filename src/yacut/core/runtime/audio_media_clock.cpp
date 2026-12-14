@@ -24,64 +24,83 @@ AudioMediaClock::AudioMediaClock(std::uint32_t sample_rate, NowFn now)
   if (!now_) {
     now_ = [] { return std::chrono::steady_clock::now(); };
   }
-  last_callback_wall_ns_.store(to_steady_ns(current_time()), std::memory_order_relaxed);
+  last_callback_wall_ns_ = to_steady_ns(current_time());
 }
 
 AudioMediaClock::TimePoint AudioMediaClock::current_time() const noexcept { return now_(); }
 
+void AudioMediaClock::flush_pending_locked() const noexcept {
+  const std::uint64_t extra = pending_frames_.exchange(0, std::memory_order_acq_rel);
+  if (extra > 0) {
+    consumed_frames_ += extra;
+  }
+}
+
+std::uint64_t AudioMediaClock::consumed_frames() const noexcept {
+  std::lock_guard<std::mutex> lock(mutex_);
+  flush_pending_locked();
+  return consumed_frames_;
+}
+
 void AudioMediaClock::reset_anchor(std::chrono::nanoseconds playhead, double speed,
                                    std::uint64_t epoch, bool running,
                                    std::uint32_t sample_rate) noexcept {
+  const std::int64_t now_ns = to_steady_ns(current_time());
+  std::lock_guard<std::mutex> lock(mutex_);
   if (sample_rate > 0) {
-    sample_rate_.store(sample_rate, std::memory_order_release);
+    sample_rate_ = sample_rate;
   }
-  anchor_playhead_ns_.store(playhead.count(), std::memory_order_release);
-  speed_.store(speed > 0.0 ? speed : 1.0, std::memory_order_release);
-  epoch_.store(epoch, std::memory_order_release);
-  consumed_frames_.store(0, std::memory_order_release);
-  last_callback_wall_ns_.store(to_steady_ns(current_time()), std::memory_order_release);
-  running_.store(running, std::memory_order_release);
+  anchor_playhead_ns_ = playhead.count();
+  speed_ = speed > 0.0 ? speed : 1.0;
+  epoch_ = epoch;
+  consumed_frames_ = 0;
+  pending_frames_.store(0, std::memory_order_release);
+  last_callback_wall_ns_ = now_ns;
+  running_ = running;
 }
 
 void AudioMediaClock::on_frames_consumed(std::size_t frames,
                                          std::chrono::nanoseconds device_latency) noexcept {
-  if (frames > 0) {
-    consumed_frames_.fetch_add(frames, std::memory_order_release);
-    last_callback_wall_ns_.store(to_steady_ns(current_time()), std::memory_order_release);
+  const std::int64_t now_ns = frames > 0 ? to_steady_ns(current_time()) : 0;
+  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    // 绝不阻塞实时音频线程；样本数暂存至原子累加器，由下一次回调或 snapshot() 无损并入。
+    if (frames > 0) {
+      pending_frames_.fetch_add(frames, std::memory_order_relaxed);
+    }
+    return;
   }
-  device_latency_ns_.store(std::max<std::int64_t>(0, device_latency.count()),
-                           std::memory_order_release);
+  flush_pending_locked();
+  if (frames > 0) {
+    consumed_frames_ += frames;
+    last_callback_wall_ns_ = now_ns;
+  }
+  device_latency_ns_ = std::max<std::int64_t>(0, device_latency.count());
 }
 
 MediaClockSnapshot AudioMediaClock::snapshot() const noexcept {
-  const bool running = running_.load(std::memory_order_acquire);
-  const std::uint64_t epoch = epoch_.load(std::memory_order_acquire);
-  const double speed = speed_.load(std::memory_order_acquire);
-  const std::int64_t anchor_ns = anchor_playhead_ns_.load(std::memory_order_acquire);
-  const std::uint32_t rate = sample_rate_.load(std::memory_order_acquire);
-  const std::uint64_t consumed = consumed_frames_.load(std::memory_order_acquire);
-  const std::int64_t latency_ns = device_latency_ns_.load(std::memory_order_acquire);
+  const std::int64_t now_ns = to_steady_ns(current_time());
+  std::lock_guard<std::mutex> lock(mutex_);
+  flush_pending_locked();
 
   std::int64_t audio_ns = 0;
-  if (rate > 0 && consumed > 0) {
-    const long double played_ns = static_cast<long double>(consumed) * 1'000'000'000.0L /
-                                  static_cast<long double>(rate);
+  if (sample_rate_ > 0 && consumed_frames_ > 0) {
+    const long double played_ns = static_cast<long double>(consumed_frames_) * 1'000'000'000.0L /
+                                  static_cast<long double>(sample_rate_);
     audio_ns = static_cast<std::int64_t>(played_ns);
   }
 
   std::int64_t interp_ns = 0;
-  if (running) {
-    const std::int64_t now_ns = to_steady_ns(current_time());
-    const std::int64_t last_ns = last_callback_wall_ns_.load(std::memory_order_acquire);
-    if (now_ns > last_ns) {
-      interp_ns = std::min<std::int64_t>(now_ns - last_ns, kMaxWallInterpolation.count());
-    }
+  if (running_ && now_ns > last_callback_wall_ns_) {
+    interp_ns = std::min<std::int64_t>(now_ns - last_callback_wall_ns_, kMaxWallInterpolation.count());
   }
 
   // 扣除硬件输出延迟（不低于 anchor，避免刚开播时时间线倒退为负值）。
-  const std::int64_t effective_elapsed = std::max<std::int64_t>(0, audio_ns + interp_ns - latency_ns);
-  const auto scaled = static_cast<std::int64_t>(static_cast<long double>(effective_elapsed) * speed);
-  return MediaClockSnapshot{std::chrono::nanoseconds{anchor_ns + scaled}, speed, epoch, running};
+  const std::int64_t effective_elapsed =
+      std::max<std::int64_t>(0, audio_ns + interp_ns - device_latency_ns_);
+  const auto scaled = static_cast<std::int64_t>(static_cast<long double>(effective_elapsed) * speed_);
+  return MediaClockSnapshot{std::chrono::nanoseconds{anchor_playhead_ns_ + scaled}, speed_, epoch_,
+                            running_};
 }
 
 }  // namespace yacut::core

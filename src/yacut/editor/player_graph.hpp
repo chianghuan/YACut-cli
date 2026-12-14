@@ -20,7 +20,7 @@ class PlayerGraph {
               core::IFramePresenter* preview_presenter = nullptr, bool enable_audio = false,
               AudioPipelineConfig audio_config = {},
               std::shared_ptr<hal::IRenderer> renderer_owner = {});
-  PlayerGraph(EditorRuntime& runtime, VideoSurface& surface, bool enable_audio = false,
+  PlayerGraph(EditorRuntime& runtime, hal::VideoSurface& surface, bool enable_audio = false,
               AudioPipelineConfig audio_config = {});
   ~PlayerGraph();
 

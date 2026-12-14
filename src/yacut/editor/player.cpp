@@ -26,7 +26,7 @@
 #include "yacut/core/runtime/token_pump.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/player_graph.hpp"
-#include "yacut/editor/surface.hpp"
+#include "yacut/hal/surface.hpp"
 #include "yacut/hal/audio_output.hpp"
 
 namespace yacut::editor {
@@ -133,7 +133,7 @@ struct RefreshCompletion {
 // Impl（正常同步拆除路径）或独立收尸线程（超时兜底路径）中，从而保证 ThreadPoolExecutor
 // 绝不会在自己的工作线程上析构（避免 worker.join() 自死锁）。
 struct PlayerSession {
-  PlayerSession(EditorRuntime& rt, VideoSurface& surf, bool enable_audio,
+  PlayerSession(EditorRuntime& rt, hal::VideoSurface& surf, bool enable_audio,
                 std::weak_ptr<ControlChannel> ctrl, std::shared_ptr<PlayerGraph> shared_graph = {})
       : surface(&surf),
         transport(rt.control),
@@ -142,7 +142,7 @@ struct PlayerSession {
                            : std::make_shared<PlayerGraph>(rt, surf, enable_audio)),
         control(std::move(ctrl)) {}
 
-  VideoSurface* surface = nullptr;
+  hal::VideoSurface* surface = nullptr;
   // Transport 内部持有 EpochSource（CancelView 指向其原子量），放进 PlayerSession
   // 确保超时转交后台回收时所有在途 token 的 CancelView 始终有效。
   core::Transport transport;
@@ -155,14 +155,29 @@ struct PlayerSession {
   std::atomic<std::size_t> consecutive_skipped{0};
   std::atomic<bool> failed{false};
 
+  struct PendingPrewarm {
+    core::TokenContext ctx;
+    std::chrono::nanoseconds playhead{0};
+    int direction = 1;
+    bool keyframe_scrub_mode = false;
+    bool include_now_clips = false;
+    double speed = 1.0;
+  };
+
+  std::mutex prewarm_mutex;
+  std::optional<PendingPrewarm> pending_prewarm;
+  bool prewarm_running = false;
+
   std::mutex in_flight_mutex;
   std::condition_variable in_flight_cv;
   std::size_t video_tokens_in_flight = 0;
   std::size_t refresh_in_flight = 0;
+  std::size_t prewarm_in_flight = 0;
   bool audio_in_flight = false;
 
   std::size_t total_in_flight_locked() const noexcept {
-    return video_tokens_in_flight + refresh_in_flight + (audio_in_flight ? 1U : 0U);
+    return video_tokens_in_flight + refresh_in_flight + prewarm_in_flight +
+           (audio_in_flight ? 1U : 0U);
   }
 
   bool wait_all_drained(std::chrono::milliseconds timeout) {
@@ -198,9 +213,9 @@ struct PlayerSession {
   }
 };
 
-enum class InFlightKind : std::uint8_t { video_token, refresh, audio_block };
+enum class InFlightKind : std::uint8_t { video_token, refresh, audio_block, prewarm };
 
-// 统一在途守卫：覆盖 run_token / run_refresh / run_audio_block 三条无主协程路径。
+// 统一在途守卫：覆盖 run_token / run_refresh / run_audio_block / run_prewarm 四条无主协程路径。
 // 在派发前同步构造递增计数，协程退出或析构时必然归还计数并唤醒排空等待者。
 class InFlightGuard {
  public:
@@ -221,6 +236,9 @@ class InFlightGuard {
         break;
       case InFlightKind::audio_block:
         session_->audio_in_flight = true;
+        break;
+      case InFlightKind::prewarm:
+        ++session_->prewarm_in_flight;
         break;
     }
   }
@@ -264,6 +282,11 @@ class InFlightGuard {
         case InFlightKind::audio_block:
           session->audio_in_flight = false;
           break;
+        case InFlightKind::prewarm:
+          if (session->prewarm_in_flight > 0) {
+            --session->prewarm_in_flight;
+          }
+          break;
       }
     }
     session->in_flight_cv.notify_all();
@@ -277,7 +300,7 @@ class InFlightGuard {
 struct OrphanedSession {
   // 析构顺序要求：session 先于 surface_owner 与 runtime 拆除释放。
   std::shared_ptr<EditorRuntime> runtime;
-  std::shared_ptr<VideoSurface> surface_owner;
+  std::shared_ptr<hal::VideoSurface> surface_owner;
   bool owns_surface = false;
   std::shared_ptr<PlayerSession> session;
 };
@@ -294,6 +317,29 @@ void retire_orphaned_session(OrphanedSession orphan) {
     state.surface_owner.reset();
     state.runtime.reset();
   }).detach();
+}
+
+core::Task<void> run_prewarm_loop(std::shared_ptr<PlayerSession> session, InFlightGuard guard) {
+  for (;;) {
+    std::optional<PlayerSession::PendingPrewarm> next;
+    {
+      std::lock_guard<std::mutex> lock(session->prewarm_mutex);
+      if (!session->pending_prewarm.has_value()) {
+        session->prewarm_running = false;
+        break;
+      }
+      next = std::move(session->pending_prewarm);
+      session->pending_prewarm.reset();
+    }
+    if (next->ctx.cancelled() || session->graph == nullptr) {
+      continue;
+    }
+    static_cast<void>(co_await session->graph->video().prewarm_async(
+        next->ctx, next->playhead, next->direction, next->keyframe_scrub_mode,
+        next->include_now_clips, next->speed));
+  }
+  guard.release();
+  co_return;
 }
 
 core::Task<void> run_token(std::shared_ptr<PlayerSession> session, InFlightGuard guard,
@@ -352,9 +398,9 @@ core::Task<void> run_audio_block(std::shared_ptr<PlayerSession> session, InFligh
 
 class YACutPlayer::Impl {
  public:
-  Impl(std::shared_ptr<EditorRuntime> runtime, VideoSurface& surface, PlayerContent content,
+  Impl(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface, PlayerContent content,
        std::shared_ptr<PlayerGraph> shared_graph, hal::IAudioOutput* audio_output,
-       std::shared_ptr<VideoSurface> surface_owner,
+       std::shared_ptr<hal::VideoSurface> surface_owner,
        std::shared_ptr<hal::IAudioOutput> audio_output_owner,
        std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout)
       : runtime_(std::move(runtime)),
@@ -419,14 +465,46 @@ class YACutPlayer::Impl {
     return {};
   }
 
+  void dispatch_prewarm(std::chrono::nanoseconds playhead, int direction,
+                        bool keyframe_scrub_mode, bool include_now_clips, double speed = 1.0) {
+    if (!session_ || !session_->graph || !runtime_) {
+      return;
+    }
+    if (!session_->graph->video().should_dispatch_prewarm(playhead, direction, keyframe_scrub_mode,
+                                                          include_now_clips, speed)) {
+      return;
+    }
+    core::TokenContext ctx;
+    ctx.epoch = session_->transport.epoch();
+    ctx.cancel = session_->transport.cancel_view();
+    if (ctx.cancelled()) {
+      return;
+    }
+    bool need_spawn = false;
+    {
+      std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+      const bool prev_include_now =
+          session_->pending_prewarm.has_value() && session_->pending_prewarm->include_now_clips;
+      session_->pending_prewarm = PlayerSession::PendingPrewarm{
+          ctx, playhead, direction, keyframe_scrub_mode, include_now_clips || prev_include_now,
+          speed};
+      if (!session_->prewarm_running) {
+        session_->prewarm_running = true;
+        need_spawn = true;
+      }
+    }
+    if (need_spawn) {
+      InFlightGuard guard(session_, InFlightKind::prewarm);
+      core::dispatch_on(runtime_->prewarm, run_prewarm_loop(session_, std::move(guard)));
+    }
+  }
+
   void start() {
     driver_ = std::thread([this] { run(); });
     driver_id_.store(driver_.get_id(), std::memory_order_release);
-    // 激活播放器即自动向独立后台 mf-prewarm 线程异步投递首拍预热（不阻塞主线程，避免首拍冷开）。
-    if (session_ && session_->graph) {
-      static_cast<void>(session_->graph->video().prepare(
-          snapshot().playhead, /*direction=*/1, /*wait_ready=*/false));
-    }
+    // 激活播放器即自动向 runtime_->prewarm Strand 异步投递首拍预热（不阻塞主线程，受 Epoch 治理）。
+    dispatch_prewarm(snapshot().playhead, /*direction=*/1, /*keyframe_scrub_mode=*/false,
+                     /*include_now_clips=*/true);
   }
 
   Status prepare(PrepareOptions options) {
@@ -440,7 +518,19 @@ class YACutPlayer::Impl {
     } else if (dur > std::chrono::nanoseconds::zero() && target > dur) {
       target = dur;
     }
-    return session_->graph->video().prepare(target, /*direction=*/1, options.wait_ready);
+    const core::TransportSnapshot snap = snapshot();
+    if (!options.wait_ready) {
+      dispatch_prewarm(target, /*direction=*/1, /*keyframe_scrub_mode=*/false,
+                       /*include_now_clips=*/true, snap.speed);
+      return {};
+    }
+    core::TokenContext ctx;
+    ctx.epoch = session_->transport.epoch();
+    ctx.cancel = session_->transport.cancel_view();
+    InFlightGuard guard(session_, InFlightKind::prewarm);
+    return core::sync_wait(session_->graph->video().prewarm_async(
+        ctx, target, /*direction=*/1, /*keyframe_scrub_mode=*/false, /*include_now_clips=*/true,
+        snap.speed));
   }
 
   Status play() { return submit(PlayerCommand::Kind::play); }
@@ -563,8 +653,14 @@ class YACutPlayer::Impl {
     pump_.stop();
     const core::TransportSnapshot stopped = core::sync_wait(transport_.stop(admission_));
     sync_clock(stopped);
-    if (session_ && session_->graph != nullptr) {
-      session_->graph->abort_in_flight(/*permanent=*/true);
+    if (session_) {
+      {
+        std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+        session_->pending_prewarm.reset();
+      }
+      if (session_->graph != nullptr) {
+        session_->graph->abort_in_flight(/*permanent=*/true);
+      }
     }
     admission_.close();
 
@@ -793,9 +889,9 @@ class YACutPlayer::Impl {
     // 音频水位驱动：只要 SPSC 环缓剩余空间 >= 1 块，异步预渲染下一块样本。
     pump_audio_async(state);
 
-    // Dry-Run 前瞻有界预热：按当前播放头探测未来 2s 活跃片段并推进 L0/L1 预热与冷却回收。
-    session_->graph->video().prewarm_ahead(state.playhead, /*direction=*/1,
-                                           /*keyframe_scrub_mode=*/false);
+    // 区间前瞻有界预热：按当前播放头与倍速扫描前方活跃片段并推进 L0/L1 预热与冷却回收（稳态零开销短路）。
+    dispatch_prewarm(state.playhead, /*direction=*/1, /*keyframe_scrub_mode=*/false,
+                     /*include_now_clips=*/false, state.speed);
 
     // 长期过载追帧：如果主时钟已经越过待发视频帧号，先 skip_to 跳过尚未发出的过期帧。
     const std::uint64_t current = playback_index(state.playhead);
@@ -848,10 +944,17 @@ class YACutPlayer::Impl {
   }
 
   bool abort_and_drain(bool permanent) {
-    if (session_ && session_->graph != nullptr) {
-      session_->graph->abort_in_flight(permanent);
+    if (session_) {
+      {
+        std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+        session_->pending_prewarm.reset();
+      }
+      if (session_->graph != nullptr) {
+        session_->graph->abort_in_flight(permanent);
+      }
+      return session_->wait_all_drained(drain_timeout_);
     }
-    return session_ ? session_->wait_all_drained(drain_timeout_) : true;
+    return true;
   }
 
   void preroll_and_start_audio(const core::TransportSnapshot& state) {
@@ -1177,9 +1280,9 @@ class YACutPlayer::Impl {
     }
 
     session_->graph->video().set_scrub_hint(hint);
-    session_->graph->video().prewarm_ahead(
-        target, timeline_direction >= 0 ? 1 : -1,
-        /*keyframe_scrub_mode=*/(accuracy == core::SeekAccuracy::keyframe));
+    dispatch_prewarm(target, timeline_direction >= 0 ? 1 : -1,
+                     /*keyframe_scrub_mode=*/(accuracy == core::SeekAccuracy::keyframe),
+                     /*include_now_clips=*/false);
     if (const Status synced = sync_epoch(state.epoch, target); !synced.ok()) {
       return synced;
     }
@@ -1264,9 +1367,9 @@ class YACutPlayer::Impl {
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
     const Status synced = sync_epoch(state.epoch, state.playhead);
-    if (synced.ok() && session_ && session_->graph) {
-      static_cast<void>(session_->graph->video().prepare(
-          state.playhead, /*direction=*/1, /*wait_ready=*/false));
+    if (synced.ok()) {
+      dispatch_prewarm(state.playhead, /*direction=*/1, /*keyframe_scrub_mode=*/false,
+                       /*include_now_clips=*/true);
     }
     return synced;
   }
@@ -1295,9 +1398,9 @@ class YACutPlayer::Impl {
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
     const Status synced = sync_epoch(state.epoch, state.playhead);
-    if (synced.ok() && session_ && session_->graph) {
-      static_cast<void>(session_->graph->video().prepare(
-          state.playhead, /*direction=*/1, /*wait_ready=*/false));
+    if (synced.ok()) {
+      dispatch_prewarm(state.playhead, /*direction=*/1, /*keyframe_scrub_mode=*/false,
+                       /*include_now_clips=*/true);
     }
     return synced;
   }
@@ -1524,7 +1627,7 @@ class YACutPlayer::Impl {
   }
 
   std::shared_ptr<EditorRuntime> runtime_;
-  std::shared_ptr<VideoSurface> surface_owner_;
+  std::shared_ptr<hal::VideoSurface> surface_owner_;
   std::shared_ptr<hal::IAudioOutput> audio_output_owner_;
   hal::IAudioOutput* audio_output_ = nullptr;
   bool audio_device_open_ = false;
@@ -1720,11 +1823,11 @@ core::Status YACutPlayer::shutdown(bool preserve_shared_graph) {
   return st;
 }
 
-core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime, VideoSurface& surface,
+core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface,
                                        PlayerContent content,
                                        std::shared_ptr<PlayerGraph> shared_graph,
                                        hal::IAudioOutput* audio_output,
-                                       std::shared_ptr<VideoSurface> surface_owner,
+                                       std::shared_ptr<hal::VideoSurface> surface_owner,
                                        std::shared_ptr<hal::IAudioOutput> audio_output_owner,
                                        std::chrono::milliseconds drain_timeout,
                                        std::chrono::milliseconds refresh_timeout) {

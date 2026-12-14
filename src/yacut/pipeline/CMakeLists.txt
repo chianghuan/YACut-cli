@@ -13,29 +13,6 @@
 #   clip_decoder         无 Stage 壳的视频片段解码器（基于 run_on，实例持久复用、flush、失败映射）
 #   clip_session_manager 按 ClipId 的 5 态解码会话生命周期管理器
 
-# 按目标 CPU 架构隔离 SIMD 像素内核编译单元：
-#   - ARM64（macOS/iOS/Android/Linux/Win-ARM64）：编译 pixel_kernels_neon.cpp
-#   - x86_64（Windows MSVC/Clang、Linux、macOS-x64）：仅对 pixel_kernels_avx2.cpp 启用 AVX2 编译选项
-#   - 其余架构或运行期无 AVX2：自动回落 pixel_kernels_scalar.cpp
-string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" yacut_arch)
-set(yacut_simd_sources
-  simd/pixel_kernels_dispatch.cpp
-  simd/pixel_kernels_scalar.cpp
-)
-set(yacut_simd_arch_define "")
-if(yacut_arch MATCHES "^(arm64|aarch64)$")
-  list(APPEND yacut_simd_sources simd/pixel_kernels_neon.cpp)
-  set(yacut_simd_arch_define YACUT_PIXEL_KERNELS_ARCH_NEON=1)
-elseif(yacut_arch MATCHES "^(x86_64|amd64)$")
-  list(APPEND yacut_simd_sources simd/pixel_kernels_avx2.cpp)
-  set(yacut_simd_arch_define YACUT_PIXEL_KERNELS_ARCH_AVX2=1)
-  if(MSVC)
-    set_source_files_properties(simd/pixel_kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
-  else()
-    set_source_files_properties(simd/pixel_kernels_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
-  endif()
-endif()
-
 add_library(yacut_pipeline STATIC
   scrub_planner.cpp
   packet_prefetch.cpp
@@ -44,13 +21,7 @@ add_library(yacut_pipeline STATIC
   clip_decoder.cpp
   clip_session_manager.cpp
   video_frame.cpp
-  ${yacut_simd_sources}
 )
-
-if(yacut_simd_arch_define)
-  set_source_files_properties(simd/pixel_kernels_dispatch.cpp PROPERTIES
-      COMPILE_DEFINITIONS "${yacut_simd_arch_define}")
-endif()
 
 add_library(yacut::pipeline ALIAS yacut_pipeline)
 

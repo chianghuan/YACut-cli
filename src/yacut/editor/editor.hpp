@@ -33,6 +33,7 @@
 
 namespace yacut::hal {
 class IAudioOutput;
+class VideoSurface;
 }  // namespace yacut::hal
 
 namespace yacut::editor {
@@ -42,7 +43,6 @@ class YACutExporter;
 class YACutGrabber;
 class YACutPlayer;
 class PlayerGraph;
-class VideoSurface;
 
 enum class EditorTarget : std::uint8_t {
   none = 0,
@@ -101,12 +101,12 @@ class YACutEditor {
 
   // 绑定输出面（以及可选的音频输出设备与预览目标配置）并激活播控面板。
   // 未加载草稿、已绑定或帧率非法时返回错误。输出面与音频设备必须比编辑器存活更久。
-  core::Status attach_surface(VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
+  core::Status attach_surface(hal::VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
                               PlayerConfig config = {});
 
   // 共享所有权重载：当停机排空因极端驱动卡死超时转交后台回收时，同时保活输出面与音频设备，
   // 直到在途协程彻底退出后再安全析构，宿主无需等待即可释放自身引用。
-  core::Status attach_surface(std::shared_ptr<VideoSurface> surface,
+  core::Status attach_surface(std::shared_ptr<hal::VideoSurface> surface,
                               std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                               PlayerConfig config = {});
 
@@ -130,9 +130,9 @@ class YACutEditor {
   // 切回 player 时自动恢复离开 player 时记录的 playhead 书签）。
   core::Status retarget_to_exporter(ExportConfig config);
   core::Status retarget_to_grabber(GrabberConfig config = {});
-  core::Status retarget_to_player(VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
+  core::Status retarget_to_player(hal::VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
                                   PlayerConfig config = {});
-  core::Status retarget_to_player(std::shared_ptr<VideoSurface> surface,
+  core::Status retarget_to_player(std::shared_ptr<hal::VideoSurface> surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                                   PlayerConfig config = {});
 
@@ -157,9 +157,9 @@ class YACutEditor {
  private:
   class RendererProxy;
   explicit YACutEditor(EditorConfig config);
-  core::Status ensure_shared_graph(VideoSurface* surface, bool need_audio);
-  core::Status attach_player_impl(VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                  std::shared_ptr<VideoSurface> surface_owner,
+  core::Status ensure_shared_graph(hal::VideoSurface* surface, bool need_audio);
+  core::Status attach_player_impl(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
+                                  std::shared_ptr<hal::VideoSurface> surface_owner,
                                   std::shared_ptr<hal::IAudioOutput> audio_output_owner,
                                   PlayerConfig config, bool restore_bookmark);
 

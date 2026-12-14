@@ -31,7 +31,7 @@ struct PresentPushConstants {
   float rect_norm[4];
   std::uint32_t apply_gamut;
   std::uint32_t is_overlay;
-  std::uint32_t pad0;
+  float lut_size;
   std::uint32_t pad1;
   float gamut_row0[4];
   float gamut_row1[4];
@@ -85,15 +85,19 @@ struct VulkanSwapchain::Impl {
       return false;
     }
 
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo dsl_info{};
     dsl_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_info.bindingCount = 1;
-    dsl_info.pBindings = &binding;
+    dsl_info.bindingCount = 2;
+    dsl_info.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(dev, &dsl_info, nullptr, &set_layout) != VK_SUCCESS) {
       return false;
     }
@@ -133,7 +137,7 @@ struct VulkanSwapchain::Impl {
 
       VkDescriptorPoolSize pool_size{};
       pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      pool_size.descriptorCount = 4;
+      pool_size.descriptorCount = 8;
       VkDescriptorPoolCreateInfo dp_info{};
       dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
       dp_info.maxSets = 4;
@@ -157,7 +161,157 @@ struct VulkanSwapchain::Impl {
         return false;
       }
     }
+    // 创建 2×2×2 恒等 3D LUT 占位纹理，确保 binding 1 始终有效（即使直通模式不采样）。
+    const std::array<std::uint16_t, 2 * 2 * 2 * 4> identity_lut = {
+        0, 0, 0, 65535,         65535, 0, 0, 65535,
+        0, 65535, 0, 65535,     65535, 65535, 0, 65535,
+        0, 0, 65535, 65535,     65535, 0, 65535, 65535,
+        0, 65535, 65535, 65535, 65535, 65535, 65535, 65535,
+    };
+    if (!upload_lut3d_image(2U, identity_lut.data(), identity_lut.size() * sizeof(std::uint16_t))) {
+      return false;
+    }
+    lut_generation = 0;
+    has_custom_lut = false;
     return true;
+  }
+
+  void destroy_lut3d_image() noexcept {
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+      return;
+    }
+    VkDevice dev = ctx_impl->device;
+    if (lut_view != VK_NULL_HANDLE) {
+      vkDestroyImageView(dev, lut_view, nullptr);
+      lut_view = VK_NULL_HANDLE;
+    }
+    if (lut_image != VK_NULL_HANDLE) {
+      vkDestroyImage(dev, lut_image, nullptr);
+      lut_image = VK_NULL_HANDLE;
+    }
+    if (lut_memory != VK_NULL_HANDLE) {
+      vkFreeMemory(dev, lut_memory, nullptr);
+      lut_memory = VK_NULL_HANDLE;
+    }
+    lut_size = 0;
+    lut_generation = 0;
+    has_custom_lut = false;
+  }
+
+  bool upload_lut3d_image(std::uint32_t size, const std::uint16_t* rgba16,
+                          std::size_t byte_size) noexcept {
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE || size < 2U ||
+        rgba16 == nullptr) {
+      return false;
+    }
+    VkDevice dev = ctx_impl->device;
+    std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+
+    if (lut_image == VK_NULL_HANDLE || lut_size != size) {
+      vkDeviceWaitIdle(dev);
+      destroy_lut3d_image();
+
+      VkImageCreateInfo img_info{};
+      img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+      img_info.imageType = VK_IMAGE_TYPE_3D;
+      img_info.format = VK_FORMAT_R16G16B16A16_UNORM;
+      img_info.extent = {size, size, size};
+      img_info.mipLevels = 1;
+      img_info.arrayLayers = 1;
+      img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+      img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+      img_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+      img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      if (vkCreateImage(dev, &img_info, nullptr, &lut_image) != VK_SUCCESS) {
+        return false;
+      }
+
+      VkMemoryRequirements req{};
+      vkGetImageMemoryRequirements(dev, lut_image, &req);
+      const std::uint32_t mem_idx =
+          ctx_impl->find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+      if (mem_idx == UINT32_MAX) {
+        destroy_lut3d_image();
+        return false;
+      }
+      VkMemoryAllocateInfo alloc{};
+      alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+      alloc.allocationSize = req.size;
+      alloc.memoryTypeIndex = mem_idx;
+      if (vkAllocateMemory(dev, &alloc, nullptr, &lut_memory) != VK_SUCCESS ||
+          vkBindImageMemory(dev, lut_image, lut_memory, 0) != VK_SUCCESS) {
+        destroy_lut3d_image();
+        return false;
+      }
+
+      VkImageViewCreateInfo iv_info{};
+      iv_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+      iv_info.image = lut_image;
+      iv_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
+      iv_info.format = VK_FORMAT_R16G16B16A16_UNORM;
+      iv_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      iv_info.subresourceRange.levelCount = 1;
+      iv_info.subresourceRange.layerCount = 1;
+      if (vkCreateImageView(dev, &iv_info, nullptr, &lut_view) != VK_SUCCESS) {
+        destroy_lut3d_image();
+        return false;
+      }
+      lut_size = size;
+    }
+
+    auto* slot = ctx_impl->acquire_upload_slot_locked(static_cast<VkDeviceSize>(byte_size));
+    if (slot == nullptr) {
+      return false;
+    }
+    std::memcpy(slot->mapped, rgba16, byte_size);
+
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(slot->cmd, &bi) != VK_SUCCESS) {
+      return false;
+    }
+    vk_cmd_transition_image(slot->cmd, lut_image, VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+
+    VkBufferImageCopy region{};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = {size, size, size};
+    vkCmdCopyBufferToImage(slot->cmd, slot->buffer, lut_image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+    vk_cmd_transition_image(slot->cmd, lut_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+    if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
+      return false;
+    }
+    vkResetFences(dev, 1, &slot->fence);
+    const std::uint64_t wait_seq = ctx_impl->last_timeline_seq_locked();
+    return ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq,
+                                   ctx_impl->next_timeline_seq_locked()) &&
+           vkWaitForFences(dev, 1, &slot->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+
+  void maybe_upload_display_lut(const DisplayColorTransform& display_color) noexcept {
+    if (!display_color.has_lut()) {
+      has_custom_lut = false;
+      return;
+    }
+    if (has_custom_lut && lut_generation == display_color.lut_generation &&
+        lut_size == display_color.lut_size) {
+      return;
+    }
+    const std::size_t bytes = display_color.lut_rgba16->size() * sizeof(std::uint16_t);
+    if (upload_lut3d_image(display_color.lut_size, display_color.lut_rgba16->data(), bytes)) {
+      lut_generation = display_color.lut_generation;
+      has_custom_lut = true;
+    }
   }
 
   void destroy_swapchain_only() noexcept {
@@ -263,6 +417,7 @@ struct VulkanSwapchain::Impl {
         s.desc_pool = VK_NULL_HANDLE;
       }
     }
+    destroy_lut3d_image();
     destroy_overlay_image();
     destroy_swapchain_only();
     if (cmd_pool != VK_NULL_HANDLE) {
@@ -635,6 +790,7 @@ struct VulkanSwapchain::Impl {
     }
 
     maybe_upload_overlay(overlay);
+    maybe_upload_display_lut(display_color);
 
     VkDevice dev = ctx_impl->device;
     PresentSync& sync = syncs[frame_cursor];
@@ -669,18 +825,31 @@ struct VulkanSwapchain::Impl {
       if (vkAllocateDescriptorSets(dev, &ai, &set) != VK_SUCCESS) {
         return VK_NULL_HANDLE;
       }
-      VkDescriptorImageInfo ii{};
-      ii.sampler = sampler;
-      ii.imageView = view;
-      ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      VkWriteDescriptorSet wr{};
-      wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      wr.dstSet = set;
-      wr.dstBinding = 0;
-      wr.descriptorCount = 1;
-      wr.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      wr.pImageInfo = &ii;
-      vkUpdateDescriptorSets(dev, 1, &wr, 0, nullptr);
+      VkDescriptorImageInfo ii0{};
+      ii0.sampler = sampler;
+      ii0.imageView = view;
+      ii0.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      VkDescriptorImageInfo ii1{};
+      ii1.sampler = sampler;
+      ii1.imageView = lut_view;
+      ii1.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      VkWriteDescriptorSet writes[2]{};
+      writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[0].dstSet = set;
+      writes[0].dstBinding = 0;
+      writes[0].descriptorCount = 1;
+      writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[0].pImageInfo = &ii0;
+
+      writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[1].dstSet = set;
+      writes[1].dstBinding = 1;
+      writes[1].descriptorCount = 1;
+      writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[1].pImageInfo = &ii1;
+
+      vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
       return set;
     };
 
@@ -719,7 +888,7 @@ struct VulkanSwapchain::Impl {
     vkCmdSetScissor(sync.cmd, 0, 1, &scissor);
 
     if (video_frame.valid() && rect_w > 0 && rect_h > 0) {
-      const auto* storage = video_frame.as<VulkanTextureStorage>();
+      const auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(video_frame.payload());
       if (storage != nullptr && storage->plane_count > 0 &&
           storage->planes[0].view != VK_NULL_HANDLE) {
         VkDescriptorSet vid_set = make_set(storage->planes[0].view);
@@ -735,7 +904,13 @@ struct VulkanSwapchain::Impl {
           pc.rect_norm[1] = static_cast<float>(rect_y) * inv_h;
           pc.rect_norm[2] = static_cast<float>(rect_x + rect_w) * inv_w;
           pc.rect_norm[3] = static_cast<float>(rect_y + rect_h) * inv_h;
-          pc.apply_gamut = display_color.enabled ? 1U : 0U;
+          if (has_custom_lut && lut_size >= 2U) {
+            pc.apply_gamut = 2U;
+            pc.lut_size = static_cast<float>(lut_size);
+          } else {
+            pc.apply_gamut = display_color.enabled ? 1U : 0U;
+            pc.lut_size = 0.0F;
+          }
           pc.is_overlay = 0U;
           for (int i = 0; i < 4; ++i) {
             pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
@@ -838,6 +1013,13 @@ struct VulkanSwapchain::Impl {
   VulkanPlane overlay_plane{};
   std::uint64_t overlay_generation = 0;
   bool has_overlay_uploaded = false;
+
+  VkImage lut_image = VK_NULL_HANDLE;
+  VkDeviceMemory lut_memory = VK_NULL_HANDLE;
+  VkImageView lut_view = VK_NULL_HANDLE;
+  std::uint32_t lut_size = 0;
+  std::uint64_t lut_generation = 0;
+  bool has_custom_lut = false;
 
   core::FrameRef last_video_frame;
   std::uint32_t last_rect_x = 0;

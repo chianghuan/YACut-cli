@@ -19,9 +19,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
+#include "yacut/core/runtime/cancel_view.hpp"
 #include "yacut/core/runtime/frame_graph_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/editor/content.hpp"
@@ -33,8 +35,9 @@ namespace yacut::editor {
 
 struct RenderGraphConfig {
   pipeline::ClipSessionManagerConfig session_config{};
-  // Dry-Run 前瞻预热窗口（默认 2 秒）。
-  std::chrono::milliseconds prewarm_lookahead{2000};
+  // 常速（1x）前瞻预热窗口（默认 1 秒）；倍速预览时按 |speed| 线性放大至 max_prewarm_lookahead。
+  std::chrono::milliseconds prewarm_lookahead{1000};
+  std::chrono::milliseconds max_prewarm_lookahead{4000};
   // 输出纹理形态：预览接 GPU SwapChain 时为 native_texture，离线导出/CPU 回读时为 cpu_buffer。
   bool prefer_gpu_native_output = false;
 };
@@ -63,9 +66,18 @@ class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
                                          const std::vector<core::EvaluatedInput>& inputs,
                                          const core::VideoToken& token) override;
 
-  // Dry-Run 前瞻预热：对 spec 在 playhead + dir * lookahead 上跑一次纯函数 build_render_plan，
-  // 精准将即将出场的 Clip（含复合片段内部与交叠转场）推入 ClipSessionManager 预热窗口。
-  // include_now_clips=true 时同时预热 playhead 当前帧的冷片段（用于 compile() 后的零阻塞首拍预热）。
+  // 区间前瞻预热：直接扫描 timeline 中 [playhead, playhead ± effective_lookahead(speed)] 的视频片段
+  // （每条轨道最多预热最近的 1 个未来片段、识别同轨交叠转场、保留同源无交叠硬切优化），支持 CancelView 取消。
+  void prewarm_window(const core::Timeline& timeline, core::Timestamp playhead, int direction = 1,
+                      bool keyframe_scrub_mode = false, bool include_now_clips = false,
+                      core::CancelView cancel = {}, std::uint64_t epoch = 0, double speed = 1.0);
+
+  // 轻量判定当前位置是否存在待预热目标或待回收空闲会话；返回 false 时调用方可直接短路免切线程。
+  bool needs_prewarm_work(const core::Timeline& timeline, core::Timestamp playhead,
+                          int direction = 1, bool keyframe_scrub_mode = false,
+                          bool include_now_clips = false, double speed = 1.0) const noexcept;
+
+  // 兼容旧单测入口：转发至 prewarm_window()。
   void prewarm_dry_run(const core::SequenceSpec& spec, core::Timestamp playhead, int direction = 1,
                        bool keyframe_scrub_mode = false, bool include_now_clips = false);
 
@@ -82,9 +94,12 @@ class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
   std::uint64_t total_reader_seeks() const noexcept;
   std::uint64_t total_decoder_flushes() const noexcept;
 
-  // 主动回收过期 cooldown 或清空全部空闲会话。
+  // 主动回收过期 cooldown、按匹配谓词保留会话或清空全部空闲会话。
   std::size_t gc_expired() noexcept;
   void clear_idle() noexcept;
+  void retain_matching_sessions(
+      const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept;
+  void clear_image_cache() noexcept;
   void shutdown() noexcept;
 
   pipeline::ClipSessionState session_state(core::ClipId clip_id) const noexcept;

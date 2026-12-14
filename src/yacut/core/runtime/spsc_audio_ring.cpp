@@ -5,8 +5,27 @@
 
 #include <algorithm>
 #include <cstring>
+#include <thread>
 
 namespace yacut::core {
+namespace {
+
+// 无锁在途活跃守卫：配对 Dekker seq_cst 屏障，确保控制面 reset() 等待在途读写退出后才清零指针，
+// 实时音频回调线程全程无锁、无阻塞、无分配。
+struct ActiveScope {
+  explicit ActiveScope(std::atomic<std::uint32_t>& counter) noexcept : counter_(counter) {
+    counter_.fetch_add(1, std::memory_order_seq_cst);
+  }
+  ~ActiveScope() { counter_.fetch_sub(1, std::memory_order_release); }
+
+  ActiveScope(const ActiveScope&) = delete;
+  ActiveScope& operator=(const ActiveScope&) = delete;
+
+ private:
+  std::atomic<std::uint32_t>& counter_;
+};
+
+}  // namespace
 
 SpscAudioRingBuffer::SpscAudioRingBuffer(std::size_t capacity_frames, std::uint32_t channel_count)
     : capacity_frames_(capacity_frames > 0 ? capacity_frames : 1),
@@ -32,7 +51,8 @@ std::size_t SpscAudioRingBuffer::writable_frames() const noexcept {
 
 std::size_t SpscAudioRingBuffer::write(std::span<const float> interleaved_in,
                                        std::uint64_t epoch) noexcept {
-  if (resetting_.load(std::memory_order_acquire) ||
+  const ActiveScope writer_guard(active_writers_);
+  if (resetting_.load(std::memory_order_seq_cst) ||
       epoch != epoch_.load(std::memory_order_acquire)) {
     return 0;
   }
@@ -63,7 +83,8 @@ std::size_t SpscAudioRingBuffer::write(std::span<const float> interleaved_in,
                 second * channels * sizeof(float));
   }
 
-  // 二次校验：写过程中若发生 reset/epoch 切换则放弃提交，防止旧样本穿透。
+  // 若写过程中仅发生 set_epoch（未走 reset）则放弃提交旧代次样本；
+  // reset() 会等待 active_writers_ 归零后再清零 write_pos_，不会出现旧值覆盖清零态。
   if (resetting_.load(std::memory_order_acquire) ||
       epoch != epoch_.load(std::memory_order_acquire)) {
     return 0;
@@ -80,7 +101,8 @@ std::size_t SpscAudioRingBuffer::read_or_silence(std::span<float> interleaved_ou
     return 0;
   }
 
-  if (resetting_.load(std::memory_order_acquire)) {
+  const ActiveScope reader_guard(active_readers_);
+  if (resetting_.load(std::memory_order_seq_cst)) {
     std::fill(interleaved_out.begin(), interleaved_out.end(), 0.0F);
     return 0;
   }
@@ -118,8 +140,13 @@ void SpscAudioRingBuffer::set_epoch(std::uint64_t epoch) noexcept {
 }
 
 void SpscAudioRingBuffer::reset(std::uint64_t epoch) noexcept {
-  resetting_.store(true, std::memory_order_release);
+  resetting_.store(true, std::memory_order_seq_cst);
   epoch_.store(epoch, std::memory_order_release);
+  // 等待在途的单次读写拷贝退出，确保清零后不会被旧线程把历史高位 read_pos_/write_pos_ 写回。
+  while (active_readers_.load(std::memory_order_seq_cst) > 0 ||
+         active_writers_.load(std::memory_order_seq_cst) > 0) {
+    std::this_thread::yield();
+  }
   write_pos_.store(0, std::memory_order_release);
   read_pos_.store(0, std::memory_order_release);
   played_frames_.store(0, std::memory_order_release);

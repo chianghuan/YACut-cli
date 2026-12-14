@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 
 #include "yacut/core/runtime/media_clock.hpp"
 
@@ -35,29 +36,31 @@ class AudioMediaClock final : public IMediaClock {
   void reset_anchor(std::chrono::nanoseconds playhead, double speed, std::uint64_t epoch,
                     bool running, std::uint32_t sample_rate = 0) noexcept;
 
-  // 音频设备回调线程调用（严格无锁）：上报本次实际播放的有效帧数及当前硬件输出延迟。
+  // 音频设备回调线程调用（非阻塞）：上报本次实际播放的有效帧数及当前硬件输出延迟。
   void on_frames_consumed(std::size_t frames, std::chrono::nanoseconds device_latency) noexcept;
 
   MediaClockSnapshot snapshot() const noexcept override;
 
-  std::uint64_t consumed_frames() const noexcept {
-    return consumed_frames_.load(std::memory_order_acquire);
-  }
+  std::uint64_t consumed_frames() const noexcept;
 
  private:
   TimePoint current_time() const noexcept;
+  void flush_pending_locked() const noexcept;
 
   NowFn now_;
-  // 全部使用原子变量：设备回调线程与视频读取线程彻底无锁并发安全。
-  std::atomic<std::int64_t> anchor_playhead_ns_{0};
-  std::atomic<double> speed_{1.0};
-  std::atomic<std::uint64_t> epoch_{0};
-  std::atomic<bool> running_{false};
-  std::atomic<std::uint32_t> sample_rate_{48000};
+  mutable std::mutex mutex_;
+  std::int64_t anchor_playhead_ns_ = 0;
+  double speed_ = 1.0;
+  std::uint64_t epoch_ = 0;
+  bool running_ = false;
+  std::uint32_t sample_rate_ = 48000;
 
-  std::atomic<std::uint64_t> consumed_frames_{0};
-  std::atomic<std::int64_t> device_latency_ns_{0};
-  std::atomic<std::int64_t> last_callback_wall_ns_{0};
+  mutable std::uint64_t consumed_frames_ = 0;
+  std::int64_t device_latency_ns_ = 0;
+  std::int64_t last_callback_wall_ns_ = 0;
+
+  // 实时回调 try_lock 竞争时的无锁暂存，保证绝不阻塞实时音频线程且不丢任何样本计数。
+  mutable std::atomic<std::uint64_t> pending_frames_{0};
 };
 
 }  // namespace yacut::core

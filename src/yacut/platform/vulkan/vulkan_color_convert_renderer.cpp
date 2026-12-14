@@ -207,11 +207,11 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     co_return core::ErrorCode::unsupported_format;
   }
 
-  const auto* in_storage = request.input.as<VulkanTextureStorage>();
-  if (in_storage == nullptr || !supports_input(in_storage->texture.format)) {
+  const auto* in_storage = hal::texture_storage_cast<VulkanTextureStorage>(request.input.payload());
+  if (in_storage == nullptr || !supports_input(in_storage->format)) {
     co_return core::ErrorCode::unsupported_format;
   }
-  if (in_storage->texture.color.hdr() || request.output_color.hdr()) {
+  if (in_storage->color.hdr() || request.output_color.hdr()) {
     co_return core::ErrorCode::unsupported_format;
   }
 
@@ -222,9 +222,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   if (!out_handle.valid()) {
     co_return core::ErrorCode::render_failed;
   }
-  auto* out_storage = out_handle.as<VulkanTextureStorage>();
-  out_storage->texture.color = request.output_color;
-  out_storage->texture.completion_fence = 0;
+  auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
+  out_storage->color = request.output_color;
+  out_storage->completion_fence = 0;
 
   const std::size_t fmt_idx = request.output_format == hal::PixelFormat::rgba8 ? 1U : 0U;
   VkFramebuffer fb = ensure_framebuffer(*out_storage, impl_->rp_convert[fmt_idx]);
@@ -245,12 +245,12 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   VkPipelineLayout pipe_layout = impl_->layout_rgb;
   VkPipeline pipeline = impl_->pso_rgb[fmt_idx];
   std::size_t expected_planes = 1;
-  if (in_storage->texture.format == hal::PixelFormat::nv12) {
+  if (in_storage->format == hal::PixelFormat::nv12) {
     set_layout = impl_->set_layout_2;
     pipe_layout = impl_->layout_nv12;
     pipeline = impl_->pso_nv12[fmt_idx];
     expected_planes = 2;
-  } else if (in_storage->texture.format == hal::PixelFormat::yuv420p) {
+  } else if (in_storage->format == hal::PixelFormat::yuv420p) {
     set_layout = impl_->set_layout_3;
     pipe_layout = impl_->layout_yuv420p;
     pipeline = impl_->pso_yuv420p[fmt_idx];
@@ -326,7 +326,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
                           0, nullptr);
 
   const ColorConvertPushConstants pc = make_color_push_constants(
-      in_storage->texture.color, request.output_color, request.rotation_cw,
+      in_storage->color, request.output_color, request.rotation_cw,
       request.flip_horizontal);
   vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
@@ -373,7 +373,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
 
   if (async) {
     out_frame.set_sync(core::FrameSync{seq});
-    out_storage->texture.completion_fence = seq;
+    out_storage->completion_fence = seq;
   } else {
     // 无 timeline 能力的驱动退回同步语义，保持行为与引入异步前一致。
     co_await *done;

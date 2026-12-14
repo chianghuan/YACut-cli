@@ -23,7 +23,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/editor/content.hpp"
-#include "yacut/editor/present_geometry.hpp"
+#include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/image_encoder.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -56,7 +56,7 @@ struct GrabberConfig {
 struct GrabOptions {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
-  FillMode fill_mode = FillMode::aspect_fit;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
   bool align_even = false;
   // 极速关键帧模式：跳过 P/B 帧仅解目标前最近 1 个关键帧，适合快速缩略图与粗看网格。
   bool keyframe_only = false;
@@ -83,7 +83,7 @@ struct ContactSheetOptions {
   std::uint32_t padding = 4;
   bool draw_timecode = true;
   bool keyframe_only = false;
-  FillMode fill_mode = FillMode::aspect_fit;
+  core::FillMode fill_mode = core::FillMode::aspect_fit;
   hal::ImageEncodeFormat format = hal::ImageEncodeFormat::jpeg;
   int jpeg_quality = 88;
 };

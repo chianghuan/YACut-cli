@@ -19,7 +19,7 @@ std::uint8_t clamp_u8_i32(std::int32_t v) noexcept {
 
 void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t width,
                                        std::uint32_t height, pipeline::PixelLayout layout,
-                                       const pipeline::simd::IntMatrixQ13& m,
+                                       const core::simd::IntMatrixQ13& m,
                                        std::uint8_t* dst) noexcept {
   const std::size_t y_size = static_cast<std::size_t>(width) * height;
   const std::uint32_t cw =
@@ -97,10 +97,10 @@ void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint3
   }
 }
 
-pipeline::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept {
+core::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept {
   const bool full = color.range == hal::ColorRange::full;
   const bool bt601 = color.matrix == hal::MatrixCoefficients::bt601;
-  pipeline::simd::IntMatrixQ13 m{};
+  core::simd::IntMatrixQ13 m{};
   if (full) {
     m.y_offset = 0;
     m.y_scale = 8192;
@@ -199,13 +199,13 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
   if (!dst_h.valid()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
-  auto* dst_storage = dst_h.as<CpuTextureStorage>();
+  auto* dst_storage = hal::texture_storage_cast<CpuTextureStorage>(dst_h.data());
   const auto* src_bytes = static_cast<const std::uint8_t*>(pkt->raw_frame.payload());
   if (pkt->layout == pipeline::PixelLayout::yuv420p || pkt->layout == pipeline::PixelLayout::nv12) {
     const std::size_t y_size = static_cast<std::size_t>(pkt->width) * pkt->height;
     const std::size_t cw = (pkt->width + 1U) / 2U;
     const std::size_t ch = (pkt->height + 1U) / 2U;
-    pipeline::simd::YuvToRgbParams p{};
+    core::simd::YuvToRgbParams p{};
     p.y_plane = src_bytes;
     p.y_stride = pkt->width;
     p.nv12 = (pkt->layout == pipeline::PixelLayout::nv12);
@@ -224,7 +224,7 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     p.height = pkt->height;
     p.matrix = select_yuv_matrix(pkt->color);
     p.dst_bgra = true;
-    pipeline::simd::yuv420_to_rgb32(p);
+    core::simd::yuv420_to_rgb32(p);
   } else if (pkt->layout == pipeline::PixelLayout::yuv422p ||
              pkt->layout == pipeline::PixelLayout::yuv444p) {
     convert_planar_yuv_to_bgra_scalar(src_bytes, pkt->width, pkt->height, pkt->layout,
@@ -249,8 +249,8 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     if (!xf_h.valid()) {
       co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
     }
-    auto* xf_storage = xf_h.as<CpuTextureStorage>();
-    const auto* pre = result_frame.as<CpuTextureStorage>();
+    auto* xf_storage = hal::texture_storage_cast<CpuTextureStorage>(xf_h.data());
+    const auto* pre = hal::texture_storage_cast<CpuTextureStorage>(result_frame.payload());
     transform_bgra_cpu(pre->pixels.data(), pkt->width, pkt->height, pkt->sar_scale_x,
                        pkt->sar_scale_y, pkt->flip_horizontal, pkt->rotation_cw,
                        xf_storage->pixels.data(), out_w, out_h);
@@ -260,7 +260,7 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
   // 若当前挂载了 GPU 渲染器但输入是 GPU 不直接支持的格式（如 yuv444p），
   // 将 CPU 归一化后的 BGRA8 帧上传为 GPU native_texture，保证后续合成全链路零回读。
   if (color_renderer != nullptr) {
-    const auto* cpu_tex = result_frame.as<CpuTextureStorage>();
+    const auto* cpu_tex = hal::texture_storage_cast<CpuTextureStorage>(result_frame.payload());
     hal::ExternalTexture ext;
     ext.native_handle = cpu_tex->pixels.data();
     ext.kind = hal::TextureKind::cpu_buffer;

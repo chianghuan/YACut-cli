@@ -87,9 +87,9 @@ void DesktopVideoSurface::set_scrub_callback(DesktopWindow::ScrubCallback callba
 
 bool DesktopVideoSurface::is_open() const noexcept { return window_.is_open(); }
 
-editor::SurfaceInfo DesktopVideoSurface::info() const {
+hal::SurfaceInfo DesktopVideoSurface::info() const {
   const auto [width, height] = window_.client_size();
-  return editor::SurfaceInfo{width, height};
+  return hal::SurfaceInfo{width, height};
 }
 
 hal::IRenderer& DesktopVideoSurface::renderer() noexcept {
@@ -130,8 +130,8 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   }
 
   const auto [viewport_width, viewport_height] = window_.client_size();
-  const editor::PresentRect rect =
-      editor::fit_into(texture->width, texture->height, viewport_width, viewport_height);
+  const core::PresentRect rect =
+      core::fit_into(texture->width, texture->height, viewport_width, viewport_height);
   if (rect.width == 0 || rect.height == 0) {
     return core::ErrorCode::invalid_argument;
   }

@@ -97,8 +97,7 @@ bool resolve_target_dimensions(const ExportVideoOptions& video, std::uint32_t ca
   return true;
 }
 
-struct ExportCpuTexture {
-  hal::GpuTexture texture;
+struct ExportCpuTexture : hal::GpuTexture {
   std::vector<std::uint8_t> pixels;
 };
 
@@ -112,14 +111,14 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height,
       auto* words = reinterpret_cast<std::uint32_t*>(tex->pixels.data());
       std::fill_n(words, static_cast<std::size_t>(width) * height, 0xFF000000U);
     }
-    tex->texture.native_texture = tex->pixels.data();
-    tex->texture.width = width;
-    tex->texture.height = height;
-    tex->texture.format = format;
-    tex->texture.kind = hal::TextureKind::cpu_buffer;
-    return tex;
+    tex->native_texture = tex->pixels.data();
+    tex->width = width;
+    tex->height = height;
+    tex->format = format;
+    tex->kind = hal::TextureKind::cpu_buffer;
+    return hal::to_texture_payload(tex);
   };
-  traits.destroy = [](void* ptr) { delete static_cast<ExportCpuTexture*>(ptr); };
+  traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<ExportCpuTexture>(ptr); };
   return traits;
 }
 
@@ -883,7 +882,7 @@ class YACutExporter::Impl {
         core::FrameBufferPool& resample_pool;
         std::uint32_t target_w;
         std::uint32_t target_h;
-        FillMode fill_mode;
+        core::FillMode fill_mode;
         std::uint8_t stream_idx;
         std::chrono::nanoseconds export_in;
         std::chrono::nanoseconds export_duration;
@@ -893,7 +892,7 @@ class YACutExporter::Impl {
 
         VideoCommitter(Impl& o, ffmpeg::FFmpegSoftVideoEncoder& enc, ffmpeg::Muxer& m,
                        std::mutex& mtx, core::FrameBufferPool& rp, std::uint32_t tw,
-                       std::uint32_t th, FillMode fm, std::uint8_t idx,
+                       std::uint32_t th, core::FillMode fm, std::uint8_t idx,
                        std::chrono::nanoseconds in_ts, std::chrono::nanoseconds dur,
                        std::uint64_t total, std::atomic<std::int64_t>& vpts,
                        std::atomic<std::uint64_t>& cframes)
@@ -927,8 +926,8 @@ class YACutExporter::Impl {
             if (!handle.valid()) {
               return core::ErrorCode::encode_failed;
             }
-            auto* dst_tex = handle.as<ExportCpuTexture>();
-            dst_tex->texture.format = src_tex->format;
+            auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
+            dst_tex->format = src_tex->format;
             resample_bgra_frame(static_cast<const std::uint8_t*>(src_tex->native_texture),
                                 src_tex->width, src_tex->height, dst_tex->pixels.data(), target_w,
                                 target_h, fill_mode);

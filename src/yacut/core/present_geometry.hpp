@@ -10,7 +10,7 @@
 
 #include <cstdint>
 
-namespace yacut::editor {
+namespace yacut::core {
 
 // 预览 VideoSurface 与导出编码前 Resample 共用的画幅填充模式。
 enum class FillMode : std::uint8_t {
@@ -42,4 +42,4 @@ PresentMapping compute_present_mapping(std::uint32_t canvas_width, std::uint32_t
 PresentRect fit_into(std::uint32_t canvas_width, std::uint32_t canvas_height,
                      std::uint32_t viewport_width, std::uint32_t viewport_height) noexcept;
 
-}  // namespace yacut::editor
+}  // namespace yacut::core

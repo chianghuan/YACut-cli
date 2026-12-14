@@ -30,6 +30,8 @@ struct EditorRuntime {
   core::ThreadPoolExecutor pool;
   // 专属音频线程池：与视频重算力软解/倒放/色转物理隔离，杜绝音频预渲染被视频饿死导致欠载破音。
   core::ThreadPoolExecutor audio_pool{2, "mf-audio"};
+  // 专属预热线程池：1 线程隔离容器打开与解码器冷初始化，纳入标准 Executor 与 CancelView 治理。
+  core::ThreadPoolExecutor prewarm_pool{1, "mf-prewarm"};
   // 控制面：仅驱动线程访问 Transport，内联基底保证同步调用不跨线程。
   core::InlineExecutor control_base;
   core::SerialExecutor control{control_base};
@@ -38,6 +40,7 @@ struct EditorRuntime {
   core::SerialExecutor token{pool};
   core::SerialExecutor audio{audio_pool};
   core::SerialExecutor audio_mix{audio_pool};
+  core::SerialExecutor prewarm{prewarm_pool};
   // 预览呈现定时执行器：仅负责把到期回调投递到 present strand，不直接执行渲染。
   // 声明在 present 之后，析构时先停定时器线程再拆 present 与 pool。
   core::TimerExecutor present_timer{present, "mf-present-tmr"};
