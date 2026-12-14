@@ -17,16 +17,19 @@ core::Task<core::NodeOutputs> dissolve(OpContext& ctx, std::span<const core::Eva
                                        std::uint32_t canvas_height,
                                        const core::VideoToken& token) {
   const auto* tex_a = inputs[0].frame.as<hal::GpuTexture>();
-  if (tex_a == nullptr || canvas_width == 0 || canvas_height == 0) {
+  const auto* tex_b = inputs[1].frame.as<hal::GpuTexture>();
+  if (tex_a == nullptr || tex_b == nullptr || canvas_width == 0 || canvas_height == 0) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
   std::array<hal::RenderLayer, 2> layers{};
   layers[0].texture = inputs[0].frame;
-  layers[0].transform = transform_matrix(core::LayerTransform{});
+  layers[0].transform = fit_transform_matrix(core::LayerTransform{}, tex_a->width, tex_a->height,
+                                             canvas_width, canvas_height);
   layers[0].opacity = 1.0F;
   layers[0].blend = hal::BlendMode::source_over;
   layers[1].texture = inputs[1].frame;
-  layers[1].transform = transform_matrix(core::LayerTransform{});
+  layers[1].transform = fit_transform_matrix(core::LayerTransform{}, tex_b->width, tex_b->height,
+                                             canvas_width, canvas_height);
   layers[1].opacity = std::clamp(progress, 0.0F, 1.0F);
   layers[1].blend = hal::BlendMode::source_over;
 

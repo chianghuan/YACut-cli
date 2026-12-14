@@ -23,11 +23,16 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
     }
     hal::RenderLayer layer;
     layer.texture = inputs[i].frame;
+    const auto* src_tex = inputs[i].frame.as<hal::GpuTexture>();
+    const std::uint32_t src_w = src_tex != nullptr ? src_tex->width : 0U;
+    const std::uint32_t src_h = src_tex != nullptr ? src_tex->height : 0U;
     if (i < op.layers.size()) {
-      layer.transform = transform_matrix(op.layers[i].transform);
+      layer.transform = fit_transform_matrix(op.layers[i].transform, src_w, src_h, op.canvas_width,
+                                             op.canvas_height);
       layer.opacity = static_cast<float>(op.layers[i].opacity);
     } else {
-      layer.transform = transform_matrix(core::LayerTransform{});
+      layer.transform = fit_transform_matrix(core::LayerTransform{}, src_w, src_h, op.canvas_width,
+                                             op.canvas_height);
       layer.opacity = 1.0F;
     }
     layer.blend = hal::BlendMode::source_over;

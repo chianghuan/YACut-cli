@@ -436,3 +436,119 @@ TEST(RenderGraphE2E, ColorNormalizeFallsBackToCpuOnGpuImportFailureAndRejectsNon
       sync_wait(yacut::editor::eval_color_normalize(cpu_ctx, norm_op, {&in_plat, 1}, tok));
   EXPECT_EQ(fail_out_cpu.status, ExecStatus::failed);
 }
+
+TEST(RenderGraphE2E, FitTransformMatrixComputesAspectFitAndComposesUserTransform) {
+  // 1) 同尺寸直通：保持精确 1:1 单位缩放。
+  {
+    const auto m = yacut::editor::fit_transform_matrix(LayerTransform{}, 1280, 720, 1280, 720);
+    EXPECT_EQ(m[0], 1.0F);
+    EXPECT_EQ(m[5], 1.0F);
+    EXPECT_EQ(m[12], 0.0F);
+    EXPECT_EQ(m[13], 0.0F);
+  }
+  // 2) 同比例大图（1080p -> 720p）：等比缩放到 2/3 铺满画布。
+  {
+    const auto m = yacut::editor::fit_transform_matrix(LayerTransform{}, 1920, 1080, 1280, 720);
+    EXPECT_NEAR(m[0], 1280.0F / 1920.0F, 1e-5F);
+    EXPECT_NEAR(m[5], 720.0F / 1080.0F, 1e-5F);
+    EXPECT_NEAR(m[12], 0.0F, 1e-5F);
+    EXPECT_NEAR(m[13], 0.0F, 1e-5F);
+  }
+  // 3) 竖屏素材进横屏画布（1080x1920 -> 1280x720）：按高适配并水平居中留黑边。
+  {
+    const auto m = yacut::editor::fit_transform_matrix(LayerTransform{}, 1080, 1920, 1280, 720);
+    EXPECT_NEAR(m[0], 720.0F / 1920.0F, 1e-5F);
+    EXPECT_NEAR(m[5], 720.0F / 1920.0F, 1e-5F);
+    EXPECT_NEAR(m[12], 437.5F, 1e-4F);
+    EXPECT_NEAR(m[13], 0.0F, 1e-5F);
+  }
+  // 4) 超宽素材进 16:9 画布（1920x800 -> 1280x720）：按宽适配并垂直居中留黑边。
+  {
+    const auto m = yacut::editor::fit_transform_matrix(LayerTransform{}, 1920, 800, 1280, 720);
+    EXPECT_NEAR(m[0], 1280.0F / 1920.0F, 1e-5F);
+    EXPECT_NEAR(m[5], 1280.0F / 1920.0F, 1e-5F);
+    EXPECT_NEAR(m[12], 0.0F, 1e-5F);
+    EXPECT_NEAR(m[13], (720.0F - 800.0F * (1280.0F / 1920.0F)) * 0.5F, 1e-4F);
+  }
+  // 5) 1080p 画中画叠加用户变换：与 720p 素材产生相同的画布占比与位置。
+  {
+    LayerTransform pip;
+    pip.scale_x = 0.35;
+    pip.scale_y = 0.35;
+    pip.translate_x = 0.62 * 1280.0;
+    pip.translate_y = 0.05 * 720.0;
+    const auto m = yacut::editor::fit_transform_matrix(pip, 1920, 1080, 1280, 720);
+    EXPECT_NEAR(m[0], static_cast<float>((1280.0 / 1920.0) * 0.35), 1e-5F);
+    EXPECT_NEAR(m[5], static_cast<float>((720.0 / 1080.0) * 0.35), 1e-5F);
+    EXPECT_NEAR(m[12], static_cast<float>(0.62 * 1280.0), 1e-4F);
+    EXPECT_NEAR(m[13], static_cast<float>(0.05 * 720.0), 1e-4F);
+  }
+}
+
+TEST(RenderGraphE2E, CompositorOpAspectFitsOversizedSourceToCanvas) {
+  EditorRuntime runtime;
+  yacut::platform::common::DesktopCpuRenderer renderer;
+  yacut::editor::OpContext ctx(runtime, renderer, {});
+
+  // 构造 16x8 源纹理：左半绿色 (0,255,0)，右半红色 (255,0,0)（BGRA8）。
+  BufferHandle src_h = ctx.cpu_bgra_pool(16, 8).acquire();
+  ASSERT_TRUE(src_h.valid());
+  auto* src_tex = yacut::hal::texture_storage_cast<yacut::editor::CpuTextureStorage>(src_h.data());
+  for (std::uint32_t y = 0; y < 8; ++y) {
+    for (std::uint32_t x = 0; x < 16; ++x) {
+      std::uint8_t* px = src_tex->pixels.data() + (y * 16U + x) * 4U;
+      const bool right_half = (x >= 8);
+      px[0] = 0;
+      px[1] = right_half ? 0U : 255U;
+      px[2] = right_half ? 255U : 0U;
+      px[3] = 255U;
+    }
+  }
+  EvaluatedInput in;
+  in.status = ExecStatus::ok;
+  in.frame = FrameRef(std::move(src_h));
+
+  VideoToken tok;
+  // 1) 同比例缩小到 8x4 画布：右半画布（x=6）应能看到源图右半红色，证明未被裁切为左上 8x4。
+  {
+    CompositorOp comp_op;
+    comp_op.canvas_width = 8;
+    comp_op.canvas_height = 4;
+    comp_op.layers.push_back(yacut::core::CompositorLayerDesc{});
+    const NodeOutputs out =
+        sync_wait(yacut::editor::eval_compositor(ctx, comp_op, {&in, 1}, tok));
+    ASSERT_EQ(out.status, ExecStatus::ok);
+    const auto* dst = out.ports[0].as<yacut::hal::GpuTexture>();
+    ASSERT_TRUE(dst != nullptr);
+    const auto* pixels = static_cast<const std::uint8_t*>(dst->native_texture);
+    const std::uint8_t* left_px = pixels + (2U * 8U + 1U) * 4U;
+    const std::uint8_t* right_px = pixels + (2U * 8U + 6U) * 4U;
+    EXPECT_EQ(left_px[1], std::uint8_t{255});
+    EXPECT_EQ(left_px[2], std::uint8_t{0});
+    EXPECT_EQ(right_px[1], std::uint8_t{0});
+    EXPECT_EQ(right_px[2], std::uint8_t{255});
+  }
+
+  // 2) 16x8 宽素材进 8x8 正方形画布：上下各留 2px 黑边（y=0, y=7），中间 y=2..5 完整容纳。
+  {
+    CompositorOp comp_op;
+    comp_op.canvas_width = 8;
+    comp_op.canvas_height = 8;
+    comp_op.layers.push_back(yacut::core::CompositorLayerDesc{});
+    const NodeOutputs out =
+        sync_wait(yacut::editor::eval_compositor(ctx, comp_op, {&in, 1}, tok));
+    ASSERT_EQ(out.status, ExecStatus::ok);
+    const auto* dst = out.ports[0].as<yacut::hal::GpuTexture>();
+    ASSERT_TRUE(dst != nullptr);
+    const auto* pixels = static_cast<const std::uint8_t*>(dst->native_texture);
+    const std::uint8_t* top_bar = pixels + (0U * 8U + 4U) * 4U;
+    const std::uint8_t* bot_bar = pixels + (7U * 8U + 4U) * 4U;
+    const std::uint8_t* mid_right = pixels + (4U * 8U + 6U) * 4U;
+    EXPECT_EQ(top_bar[1], std::uint8_t{0});
+    EXPECT_EQ(top_bar[2], std::uint8_t{0});
+    EXPECT_EQ(bot_bar[1], std::uint8_t{0});
+    EXPECT_EQ(bot_bar[2], std::uint8_t{0});
+    EXPECT_EQ(mid_right[1], std::uint8_t{0});
+    EXPECT_EQ(mid_right[2], std::uint8_t{255});
+  }
+}

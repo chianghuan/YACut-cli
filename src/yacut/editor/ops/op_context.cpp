@@ -96,6 +96,29 @@ std::array<float, 16> transform_matrix(const core::LayerTransform& transform) no
           static_cast<float>(transform.translate_y), 0.0F, 1.0F};
 }
 
+std::array<float, 16> fit_transform_matrix(const core::LayerTransform& transform,
+                                           std::uint32_t src_width, std::uint32_t src_height,
+                                           std::uint32_t canvas_width,
+                                           std::uint32_t canvas_height) noexcept {
+  if (src_width == 0 || src_height == 0 || canvas_width == 0 || canvas_height == 0 ||
+      (src_width == canvas_width && src_height == canvas_height)) {
+    return transform_matrix(transform);
+  }
+  const double sx = static_cast<double>(canvas_width) / static_cast<double>(src_width);
+  const double sy = static_cast<double>(canvas_height) / static_cast<double>(src_height);
+  const double fit = std::min(sx, sy);
+  const double fit_x =
+      (static_cast<double>(canvas_width) - static_cast<double>(src_width) * fit) * 0.5;
+  const double fit_y =
+      (static_cast<double>(canvas_height) - static_cast<double>(src_height) * fit) * 0.5;
+  core::LayerTransform combined;
+  combined.scale_x = fit * transform.scale_x;
+  combined.scale_y = fit * transform.scale_y;
+  combined.translate_x = fit_x * transform.scale_x + transform.translate_x;
+  combined.translate_y = fit_y * transform.scale_y + transform.translate_y;
+  return transform_matrix(combined);
+}
+
 OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
                      const pipeline::ClipSessionManagerConfig& session_config)
     : runtime(rt),

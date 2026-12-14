@@ -68,6 +68,11 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height)
 std::optional<hal::PixelFormat> hal_pixel_format_from_layout(pipeline::PixelLayout layout) noexcept;
 pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept;
 std::array<float, 16> transform_matrix(const core::LayerTransform& transform) noexcept;
+// 先将源纹理按 aspect_fit（等比完整容纳并居中）适配到画布尺寸，再叠加图层用户变换。
+std::array<float, 16> fit_transform_matrix(const core::LayerTransform& transform,
+                                           std::uint32_t src_width, std::uint32_t src_height,
+                                           std::uint32_t canvas_width,
+                                           std::uint32_t canvas_height) noexcept;
 
 // 算子共享上下文：所有 op 实现的服务入口，内部持有解码会话表、缓冲池与渲染器配置状态。
 class OpContext {
