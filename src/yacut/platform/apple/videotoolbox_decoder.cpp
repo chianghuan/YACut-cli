@@ -883,6 +883,8 @@ class VideoToolboxVideoDecoder::Impl {
       pending_waiter->complete();
     }
     if (session_ != nullptr) {
+      // 先等待 VideoToolbox 异步解码回调线程全部返回，再 Invalidate 与释放会话。
+      VTDecompressionSessionWaitForAsynchronousFrames(session_);
       VTDecompressionSessionInvalidate(session_);
       CFRelease(session_);
       session_ = nullptr;
@@ -900,6 +902,7 @@ class VideoToolboxVideoDecoder::Impl {
     {
       std::lock_guard<std::mutex> pool_lock(pool_mutex_);
       pool_.reset();
+      cv_pool_.reset();
       pool_width_ = 0;
       pool_height_ = 0;
     }

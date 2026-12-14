@@ -147,9 +147,10 @@ class FakeSurface final : public VideoSurface {
 };
 
 struct Fixture {
-  explicit Fixture(std::string root) : config{std::move(root), &opener} {}
+  explicit Fixture(std::string root)
+      : opener(std::make_shared<FakeOpener>()), config{std::move(root), opener} {}
 
-  FakeOpener opener;
+  std::shared_ptr<FakeOpener> opener;
   EditorConfig config;
 
   Expected<std::unique_ptr<YACutEditor>> make() {
@@ -355,14 +356,14 @@ TEST(Editor, MissingAssetKeepsClipOffline) {
   EXPECT_EQ(editor.canvas_width(), std::uint32_t{640});
 
   // 纯视频输入仍只创建既有视频图和输出面，不额外装配空音频参与者。
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
   ASSERT_TRUE(player.stop().ok());
   ASSERT_TRUE(player.stop().ok());
   ASSERT_TRUE(editor.detach_surface().ok());
-  EXPECT_EQ(surface.destroyed(), std::size_t{1});
+  EXPECT_EQ(surface->destroyed(), std::size_t{1});
 }
 
 TEST(EditorVideoPipeline, MixedContentDoesNotBuildAudioChain) {
@@ -434,7 +435,7 @@ TEST(EditorPlayer, AttachRequiresLoadedDraft) {
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
 
   const Status attached = editor.attach_surface(surface);
   EXPECT_FALSE(attached.ok());
@@ -443,7 +444,7 @@ TEST(EditorPlayer, AttachRequiresLoadedDraft) {
 }
 
 TEST(EditorPlayer, AudioOnlyDraftDoesNotBuildVideoSource) {
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{"/project"};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -454,12 +455,11 @@ TEST(EditorPlayer, AudioOnlyDraftDoesNotBuildVideoSource) {
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   EXPECT_TRUE(editor.surface_attached());
   ASSERT_TRUE(editor.detach_surface().ok());
-  EXPECT_EQ(surface.destroyed(), std::size_t{1});
+  EXPECT_EQ(surface->destroyed(), std::size_t{1});
 }
 
 TEST(EditorPlayer, SinglePlayerLifecycle) {
-  // 输出面必须比播放器（进而比编辑器）存活更久。
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{""};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -509,8 +509,7 @@ TEST(EditorPlayer, TransportStateMachine) {
   const std::filesystem::path path(media);
   const std::u8string root_utf8 = path.parent_path().u8string();
   const std::u8string file_utf8 = path.filename().u8string();
-  // 输出面必须比播放器（进而比编辑器）存活更久。
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
 
   auto created = fixture.make();
@@ -537,11 +536,11 @@ TEST(EditorPlayer, TransportStateMachine) {
   ASSERT_TRUE(player.pause().ok());
 
   // 暂停态定位：播放头移动并刷新一帧（呈现计数增长）。
-  const std::size_t before_seek = surface.presented();
+  const std::size_t before_seek = surface->presented();
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(500)).ok());
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(500'000'000));
   EXPECT_TRUE(player.snapshot().state == TransportState::paused);
-  EXPECT_TRUE(surface.presented() > before_seek);
+  EXPECT_TRUE(surface->presented() > before_seek);
 
   // 停止：归零且不再播放。
   ASSERT_TRUE(player.stop().ok());
@@ -573,7 +572,7 @@ TEST(EditorPlayer, TransportStateMachine) {
   EXPECT_TRUE(player.pause().ok());
 
   EXPECT_TRUE(editor.detach_surface().ok());
-  EXPECT_EQ(surface.destroyed(), std::size_t{1});
+  EXPECT_EQ(surface->destroyed(), std::size_t{1});
 }
 
 TEST(EditorPlayer, TwoTracksShareSource) {
@@ -586,7 +585,7 @@ TEST(EditorPlayer, TwoTracksShareSource) {
   const std::filesystem::path path(media);
   const std::u8string root_utf8 = path.parent_path().u8string();
   const std::u8string file_utf8 = path.filename().u8string();
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
 
   auto created = fixture.make();
@@ -604,7 +603,7 @@ TEST(EditorPlayer, TwoTracksShareSource) {
   ASSERT_TRUE(wait_until(player, [](const TransportSnapshot& snapshot) {
     return snapshot.state == TransportState::playing && snapshot.playhead.count() > 300'000'000;
   }));
-  EXPECT_TRUE(surface.presented() > 0);
+  EXPECT_TRUE(surface->presented() > 0);
 
   ASSERT_TRUE(player.stop().ok());
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(0));
@@ -762,10 +761,10 @@ TEST(EditorPlayer, DetachTimeoutReapsSafelyOnBlockedRender) {
   auto gate = std::make_shared<RenderBlockGate>();
   auto surface = std::make_shared<BlockingSurface>(gate);
 
-  FakeOpener opener;
+  auto opener = std::make_shared<FakeOpener>();
   EditorConfig config;
   config.resource_root = std::string(root_utf8.begin(), root_utf8.end());
-  config.asset_opener = &opener;
+  config.asset_opener = opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
   config.preferred_renderer = "blocking_test";
@@ -808,10 +807,10 @@ TEST(EditorPlayer, RefreshFrameTimeoutTrackedAndReapedSafely) {
   auto gate = std::make_shared<RenderBlockGate>();
   auto surface = std::make_shared<BlockingSurface>(gate);
 
-  FakeOpener opener;
+  auto opener = std::make_shared<FakeOpener>();
   EditorConfig config;
   config.resource_root = std::string(root_utf8.begin(), root_utf8.end());
-  config.asset_opener = &opener;
+  config.asset_opener = opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
   config.preferred_renderer = "blocking_test";
@@ -855,10 +854,10 @@ TEST(EditorPlayer, SeekAndRebuildFailWithTimeoutWhenDrainBlocked) {
   auto gate = std::make_shared<RenderBlockGate>();
   auto surface = std::make_shared<BlockingSurface>(gate);
 
-  FakeOpener opener;
+  auto opener = std::make_shared<FakeOpener>();
   EditorConfig config;
   config.resource_root = std::string(root_utf8.begin(), root_utf8.end());
-  config.asset_opener = &opener;
+  config.asset_opener = opener;
   config.drain_timeout = std::chrono::milliseconds(80);
   config.refresh_timeout = std::chrono::milliseconds(80);
   config.preferred_renderer = "blocking_test";
@@ -895,7 +894,7 @@ TEST(EditorPlayer, StopAndStoppedSeekRefreshDisplayedFrame) {
   const std::u8string root_utf8 = media->parent_path().u8string();
   const std::u8string file_utf8 = media->filename().u8string();
 
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -910,31 +909,31 @@ TEST(EditorPlayer, StopAndStoppedSeekRefreshDisplayedFrame) {
     return snapshot.state == TransportState::playing && snapshot.playhead.count() >= 150'000'000;
   }));
   ASSERT_TRUE(player.pause().ok());
-  EXPECT_TRUE(surface.last_presented_ts().count() > 0);
+  EXPECT_TRUE(surface->last_presented_ts().count() > 0);
 
   // stop 只负责停播、排空与状态归零，不主动解码刷新画面。
-  const std::size_t before_stop = surface.presented();
-  const std::chrono::nanoseconds ts_before_stop = surface.last_presented_ts();
+  const std::size_t before_stop = surface->presented();
+  const std::chrono::nanoseconds ts_before_stop = surface->last_presented_ts();
   ASSERT_TRUE(player.stop().ok());
   EXPECT_TRUE(player.snapshot().state == TransportState::stopped);
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(0));
-  EXPECT_EQ(surface.presented(), before_stop);
-  EXPECT_EQ(surface.last_presented_ts().count(), ts_before_stop.count());
+  EXPECT_EQ(surface->presented(), before_stop);
+  EXPECT_EQ(surface->last_presented_ts().count(), ts_before_stop.count());
 
   // stopped 状态下 seek(0) 或任意目标，应立即刷新目标帧到画面。
-  const std::size_t before_seek_zero = surface.presented();
+  const std::size_t before_seek_zero = surface->presented();
   ASSERT_TRUE(player.seek(std::chrono::nanoseconds::zero()).ok());
   EXPECT_TRUE(player.snapshot().state == TransportState::stopped);
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(0));
-  EXPECT_TRUE(surface.presented() > before_seek_zero);
-  EXPECT_EQ(surface.last_presented_ts().count(), static_cast<std::int64_t>(0));
+  EXPECT_TRUE(surface->presented() > before_seek_zero);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(0));
 
-  const std::size_t before_seek = surface.presented();
+  const std::size_t before_seek = surface->presented();
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(400)).ok());
   EXPECT_TRUE(player.snapshot().state == TransportState::stopped);
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(400'000'000));
-  EXPECT_TRUE(surface.presented() > before_seek);
-  EXPECT_EQ(surface.last_presented_ts().count(), static_cast<std::int64_t>(400'000'000));
+  EXPECT_TRUE(surface->presented() > before_seek);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(400'000'000));
 
   // 再次 stop 后重新 play，仍能从头正常推进。
   ASSERT_TRUE(player.stop().ok());
@@ -949,7 +948,7 @@ TEST(EditorPlayer, ProgressCallbackReachesExactOneOnNaturalCompletion) {
   const std::u8string root_utf8 = media->parent_path().u8string();
   const std::u8string file_utf8 = media->filename().u8string();
 
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -1070,7 +1069,7 @@ TEST(EditorPlayer, ScrubSessionCoalescesAndEndsPausedWithoutAutoResume) {
   const std::u8string root_utf8 = media->parent_path().u8string();
   const std::u8string file_utf8 = media->filename().u8string();
 
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -1096,12 +1095,12 @@ TEST(EditorPlayer, ScrubSessionCoalescesAndEndsPausedWithoutAutoResume) {
   }
 
   // end_scrub(final_pos) 精确定帧并严格保持暂停态（引擎绝不自动恢复播放）。
-  const std::size_t before_end = surface.presented();
+  const std::size_t before_end = surface->presented();
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(320)).ok());
   EXPECT_TRUE(player.snapshot().state == TransportState::paused);
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(320'000'000));
-  EXPECT_TRUE(surface.presented() > before_end);
-  EXPECT_EQ(surface.last_presented_ts().count(), static_cast<std::int64_t>(320'000'000));
+  EXPECT_TRUE(surface->presented() > before_end);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(320'000'000));
 
   // 重复 end_scrub() 幂等，之后上层可按业务策略自行决定恢复 play()。
   ASSERT_TRUE(player.end_scrub().ok());
@@ -1147,7 +1146,7 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
     std::atomic<std::size_t> exact_steps_{0};
   };
 
-  SlowScrubSurface surface;
+  auto surface = std::make_shared<SlowScrubSurface>();
   Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
   auto created = fixture.make();
   ASSERT_TRUE(created.has_value());
@@ -1166,8 +1165,8 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
   }
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(450)).ok());
 
-  EXPECT_TRUE(surface.exact_steps() >= std::size_t{2});
-  EXPECT_EQ(surface.keyframe_steps(), std::size_t{0});
+  EXPECT_TRUE(surface->exact_steps() >= std::size_t{2});
+  EXPECT_EQ(surface->keyframe_steps(), std::size_t{0});
   ASSERT_TRUE(editor.detach_surface().ok());
 }
 
@@ -1195,8 +1194,8 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
     std::uint64_t next_ = 0;
   };
 
-  RealFileOpener opener;
-  EditorConfig cfg{draft_path.parent_path().string(), &opener};
+  auto opener = std::make_shared<RealFileOpener>();
+  EditorConfig cfg{draft_path.parent_path().string(), opener};
   auto created = YACutEditor::create(cfg);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
@@ -1224,7 +1223,7 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
     std::vector<std::pair<std::chrono::nanoseconds, yacut::core::SeekAccuracy>> steps_;
   };
 
-  MonotonicTraceSurface surface;
+  auto surface = std::make_shared<MonotonicTraceSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.begin_scrub().ok());
@@ -1236,7 +1235,7 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
   }
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(3500)).ok());
 
-  const auto steps = surface.steps();
+  const auto steps = surface->steps();
   ASSERT_TRUE(steps.size() >= std::size_t{5});
   for (std::size_t i = 0; i < steps.size(); ++i) {
     EXPECT_TRUE(steps[i].second == yacut::core::SeekAccuracy::exact);
@@ -1271,36 +1270,36 @@ TEST(EditorPlayer, Draft13RenderPlanMultiSourceCutAndOverlapTransitionPresentCle
     std::uint64_t next_ = 0;
   };
 
-  RealFileOpener opener;
-  EditorConfig cfg{draft_path.parent_path().string(), &opener};
+  auto opener = std::make_shared<RealFileOpener>();
+  EditorConfig cfg{draft_path.parent_path().string(), opener};
   auto created = YACutEditor::create(cfg);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(draft_json).ok());
   EXPECT_TRUE(editor.warnings().empty());
 
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   YACutPlayer& player = editor.player();
 
   // 1. Clip 1 (BigBuckBunny [0, 3s))
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(500)).ok());
-  const std::uint64_t p1 = surface.presented();
+  const std::uint64_t p1 = surface->presented();
   EXPECT_TRUE(p1 > 0);
 
   // 2. 同源硬切 Clip 2 (BigBuckBunny [3s, 6s))
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(3500)).ok());
-  const std::uint64_t p2 = surface.presented();
+  const std::uint64_t p2 = surface->presented();
   EXPECT_TRUE(p2 > p1);
 
   // 3. 异源硬切 Clip 3 (Sintel [6s, 10s))
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(7000)).ok());
-  const std::uint64_t p3 = surface.presented();
+  const std::uint64_t p3 = surface->presented();
   EXPECT_TRUE(p3 > p2);
 
   // 4. 异源交叠转场 [9s, 10s) (Sintel + BigBuckBunny 双路并发叠化)
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(9500)).ok());
-  const std::uint64_t p4 = surface.presented();
+  const std::uint64_t p4 = surface->presented();
   EXPECT_TRUE(p4 > p3);
 
   ASSERT_TRUE(editor.release_resources().ok());
@@ -1322,7 +1321,7 @@ TEST(EditorPlayer, AutoPrewarmsOnActivateAndSupportsExplicitPrepare) {
   EXPECT_EQ(editor.player().prepare().error(), ErrorCode::not_ready);
 
   // attach_surface() 激活播放器后自动向后台预热 Strand 投递非阻塞首拍预热（不阻塞主线程）。
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   YACutPlayer& player = editor.player();
 
@@ -1334,10 +1333,10 @@ TEST(EditorPlayer, AutoPrewarmsOnActivateAndSupportsExplicitPrepare) {
 
   ASSERT_TRUE(player.play().ok());
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (surface.presented() == 0 && std::chrono::steady_clock::now() < deadline) {
+  while (surface->presented() == 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  EXPECT_TRUE(surface.presented() > 0);
+  EXPECT_TRUE(surface->presented() > 0);
   ASSERT_TRUE(editor.detach_surface().ok());
 }
 
@@ -1484,10 +1483,10 @@ TEST(EditorPlayer, NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer) {
   const std::u8string file_utf8 = media->filename().u8string();
 
   auto fake_gpu = std::make_shared<FakeGpuRenderer>();
-  FakeOpener opener;
+  auto opener = std::make_shared<FakeOpener>();
   EditorConfig cfg;
   cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
-  cfg.asset_opener = &opener;
+  cfg.asset_opener = opener;
   cfg.preferred_renderer = "fake_gpu_test";
 
   auto created = YACutEditor::create(cfg);
@@ -1503,18 +1502,18 @@ TEST(EditorPlayer, NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer) {
                   .ok());
   ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 1000)).ok());
 
-  CpuOnlyInspectSurface surface;
+  auto surface = std::make_shared<CpuOnlyInspectSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   EXPECT_TRUE(editor.using_gpu_renderer());
 
   ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(100)).ok());
-  EXPECT_TRUE(surface.presented.load(std::memory_order_acquire) > 0);
-  EXPECT_EQ(surface.last_kind.load(std::memory_order_acquire),
+  EXPECT_TRUE(surface->presented.load(std::memory_order_acquire) > 0);
+  EXPECT_EQ(surface->last_kind.load(std::memory_order_acquire),
             static_cast<int>(TextureKind::cpu_buffer));
   EXPECT_TRUE(fake_gpu->fake_ctx().readback_calls.load(std::memory_order_acquire) > 0);
-  EXPECT_EQ(surface.first_b.load(std::memory_order_acquire), std::uint8_t{0x11});
-  EXPECT_EQ(surface.first_g.load(std::memory_order_acquire), std::uint8_t{0x22});
-  EXPECT_EQ(surface.first_r.load(std::memory_order_acquire), std::uint8_t{0x33});
+  EXPECT_EQ(surface->first_b.load(std::memory_order_acquire), std::uint8_t{0x11});
+  EXPECT_EQ(surface->first_g.load(std::memory_order_acquire), std::uint8_t{0x22});
+  EXPECT_EQ(surface->first_r.load(std::memory_order_acquire), std::uint8_t{0x33});
 
   ASSERT_TRUE(editor.release_resources().ok());
 }
@@ -1526,10 +1525,10 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   const std::u8string root_utf8 = media->parent_path().u8string();
   const std::u8string file_utf8 = media->filename().u8string();
 
-  FakeOpener opener;
+  auto opener = std::make_shared<FakeOpener>();
   EditorConfig cfg;
   cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
-  cfg.asset_opener = &opener;
+  cfg.asset_opener = opener;
   cfg.prefer_gpu = true;
 
   auto created = YACutEditor::create(cfg);
@@ -1538,7 +1537,7 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   static_cast<void>(yacut::platform::windows::register_windows_backends(editor.backends()));
   ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 600)).ok());
 
-  FakeSurface surface;
+  auto surface = std::make_shared<FakeSurface>();
   ASSERT_TRUE(editor.attach_surface(surface).ok());
   if (!editor.using_gpu_renderer()) {
     // 无 Vulkan 驱动/设备的 CI 环境跳过 GPU 断言。
@@ -1548,7 +1547,7 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
 
   // 1. Player（非直通 FakeSurface 自动走 VulkanGpuContext::readback）
   ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(150)).ok());
-  EXPECT_TRUE(surface.presented() > 0);
+  EXPECT_TRUE(surface->presented() > 0);
 
   // 2. 热切 Grabber（保留离屏 Vulkan 渲染器与共享图，走 readback 出 BGRA）
   ASSERT_TRUE(editor.retarget_to_grabber().ok());
@@ -1578,10 +1577,10 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   std::filesystem::remove(out_mp4, ec);
 
   // 4. 热切回 Player（恢复书签，零崩溃）
-  const std::size_t before_return = surface.presented();
+  const std::size_t before_return = surface->presented();
   ASSERT_TRUE(editor.retarget_to_player(surface).ok());
   EXPECT_TRUE(editor.using_gpu_renderer());
-  EXPECT_TRUE(surface.presented() > before_return);
+  EXPECT_TRUE(surface->presented() > before_return);
 
   ASSERT_TRUE(editor.release_resources().ok());
 }

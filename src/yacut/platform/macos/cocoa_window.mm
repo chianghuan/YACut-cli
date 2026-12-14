@@ -202,8 +202,8 @@ struct DesktopWindowImpl {
   bool dragging = false;
   bool hovering_bar = false;
   double drag_fraction = 0.0;
-  std::vector<std::uint8_t> front;
-  std::vector<std::uint8_t> back;
+  std::shared_ptr<std::vector<std::uint8_t>> front;
+  std::shared_ptr<std::vector<std::uint8_t>> back;
   std::uint32_t front_width = 0;
   std::uint32_t front_height = 0;
   std::uint32_t back_width = 0;
@@ -658,7 +658,7 @@ void DesktopWindowImpl::draw_frame_and_overlay(NSRect bounds, NSRect dirty_rect)
 
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (front.empty() || front_width == 0 || front_height == 0) {
+    if (!front || front->empty() || front_width == 0 || front_height == 0) {
       [[NSColor blackColor] setFill];
       NSRectFill(dirty_rect);
     } else {
@@ -675,9 +675,17 @@ void DesktopWindowImpl::draw_frame_and_overlay(NSRect bounds, NSRect dirty_rect)
           CGImageRelease(cached_image);
           cached_image = nullptr;
         }
+        // 通过 CGDataProvider release 回调持有像素缓冲强引用，避免 CoreGraphics / WindowServer
+        // 异步光栅化期间被 submit_pixels() 覆盖或释放导致 UAF。
+        auto* pinned = new std::shared_ptr<std::vector<std::uint8_t>>(front);
+        CGDataProviderReleaseDataCallback release_cb = [](void* info, const void*, std::size_t) {
+          delete static_cast<std::shared_ptr<std::vector<std::uint8_t>>*>(info);
+        };
         CGDataProviderRef provider =
-            CGDataProviderCreateWithData(nullptr, front.data(), front.size(), nullptr);
-        if (provider != nullptr) {
+            CGDataProviderCreateWithData(pinned, (*pinned)->data(), (*pinned)->size(), release_cb);
+        if (provider == nullptr) {
+          delete pinned;
+        } else {
           const CGBitmapInfo bitmap_info = static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little) |
                                            static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipFirst);
           cached_image = CGImageCreate(front_width, front_height, 8, 32,
@@ -1280,15 +1288,21 @@ core::Status DesktopPresenter::submit_pixels(const std::uint8_t* source, std::ui
     }
 
     const std::size_t bytes = static_cast<std::size_t>(width) * height * 4;
-    impl.back.resize(bytes);
+    // 若 back 缓冲仍被 CoreGraphics CGDataProvider 异步持有（use_count > 1），按需分配新块，
+    // 平时无人占用时原地复用零分配。
+    if (!impl.back || impl.back.use_count() > 1) {
+      impl.back = std::make_shared<std::vector<std::uint8_t>>();
+    }
+    impl.back->resize(bytes);
+    std::uint8_t* dst = impl.back->data();
     if (!swap_red_blue) {
-      std::memcpy(impl.back.data(), source, bytes);
+      std::memcpy(dst, source, bytes);
     } else {
       for (std::size_t index = 0; index < bytes; index += 4) {
-        impl.back[index] = source[index + 2];
-        impl.back[index + 1] = source[index + 1];
-        impl.back[index + 2] = source[index];
-        impl.back[index + 3] = source[index + 3];
+        dst[index] = source[index + 2];
+        dst[index + 1] = source[index + 1];
+        dst[index + 2] = source[index];
+        dst[index + 3] = source[index + 3];
       }
     }
     impl.back_width = width;
@@ -1321,14 +1335,16 @@ core::Status DesktopPresenter::submit_pixels(const std::uint8_t* source, std::ui
 DesktopPresenter::Snapshot DesktopPresenter::snapshot() const {
   std::lock_guard<std::mutex> lock(window_.impl_->mutex);
   const auto& impl = *window_.impl_;
-  return Snapshot{impl.front_width, impl.front_height, impl.sequence, impl.front};
+  return Snapshot{impl.front_width, impl.front_height, impl.sequence,
+                  impl.front ? *impl.front : std::vector<std::uint8_t>{}};
 }
 
 core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
                                                   const void* mtl_command_queue,
                                                   core::FrameRef frame, std::uint32_t rect_x,
                                                   std::uint32_t rect_y, std::uint32_t rect_w,
-                                                  std::uint32_t rect_h) {
+                                                  std::uint32_t rect_h,
+                                                  std::shared_ptr<void> completion_guard) {
   if (mtl_texture == nullptr || mtl_command_queue == nullptr || rect_w == 0 || rect_h == 0) {
     return core::ErrorCode::invalid_argument;
   }
@@ -1451,11 +1467,13 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
 
-    if (frame.valid()) {
+    if (frame.valid() || completion_guard != nullptr) {
       auto held_frame = std::make_shared<core::FrameRef>(std::move(frame));
+      auto guard_box = std::make_shared<std::shared_ptr<void>>(std::move(completion_guard));
       [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed_buffer) {
         (void)completed_buffer;
-        (void)held_frame;
+        *held_frame = core::FrameRef{};
+        guard_box->reset();
       }];
     }
     [cmd presentDrawable:drawable];

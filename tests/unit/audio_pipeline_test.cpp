@@ -349,25 +349,25 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
       R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"type":"video","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]},)json" +
       R"json({"id":"a1","kind":"audio","clips":[{"type":"audio","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]}]})json";
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(10));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(draft).ok());
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   // 模拟声卡回调拉取 3 个 20ms quantum：回调必须 100% 填满且产出真实非零音频样本。
   std::size_t nonzero_total = 0;
   for (int i = 0; i < 3; ++i) {
     std::vector<float> quantum(960 * 2, 0.0F);
-    EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+    EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     nonzero_total += count_nonzero(quantum);
   }
   EXPECT_TRUE(nonzero_total > 0);
@@ -375,7 +375,7 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   // Seek 与暂停/停止协同无卡死、无冲突。
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(300)).ok());
   ASSERT_TRUE(player.pause().ok());
-  EXPECT_FALSE(audio_output.running());
+  EXPECT_FALSE(audio_output->running());
   ASSERT_TRUE(player.stop().ok());
   ASSERT_TRUE(editor.detach_surface().ok());
 }
@@ -401,23 +401,23 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       R"json({"type":"video","asset":"a","speed":2.0,"reverse":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
       R"json(]}]})json";
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(10));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(video_only_draft).ok());
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   ASSERT_TRUE(editor.player().play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   std::size_t nonzero_total = 0;
   for (int i = 0; i < 3; ++i) {
     std::vector<float> quantum(960 * 2, 0.0F);
-    EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+    EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     nonzero_total += count_nonzero(quantum);
   }
   EXPECT_TRUE(nonzero_total > 0);
@@ -431,11 +431,11 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       R"json({"type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":600},"source":{"in":0,"out":600}})json" +
       R"json(]}]})json";
 
-  MockAudioOutput silent_output(std::chrono::milliseconds(10));
+  auto silent_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
   ASSERT_TRUE(editor.load(muted_video_draft).ok());
-  ASSERT_TRUE(editor.attach_surface(surface, &silent_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, silent_output).ok());
   ASSERT_TRUE(editor.player().play().ok());
-  EXPECT_FALSE(silent_output.running());
+  EXPECT_FALSE(silent_output->running());
   ASSERT_TRUE(editor.detach_surface().ok());
 }
 
@@ -451,21 +451,21 @@ TEST(AudioPipeline, Draft09ReverseEditPlaysAudioTrackForwardAndReverse) {
   const std::u8string root_u8 = draft_path.parent_path().u8string();
   const std::string root(root_u8.begin(), root_u8.end());
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(10));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(json).ok());
   EXPECT_TRUE(editor.warnings().empty());
   ASSERT_EQ(editor.track_order().size(), std::size_t{4});
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   // 0..60ms 正放段：拉取音频应产出真实非零样本且带淡入，且左右声道波形连续无跨帧爆音跳变。
   std::size_t fwd_nonzero = 0;
@@ -475,7 +475,7 @@ TEST(AudioPipeline, Draft09ReverseEditPlaysAudioTrackForwardAndReverse) {
   bool have_prev = false;
   for (int i = 0; i < 6; ++i) {
     std::vector<float> quantum(960 * 2, 0.0F);
-    EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+    EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     fwd_nonzero += count_nonzero(quantum);
     for (std::size_t f = 0; f < 960; ++f) {
       const float l = quantum[f * 2];
@@ -494,11 +494,11 @@ TEST(AudioPipeline, Draft09ReverseEditPlaysAudioTrackForwardAndReverse) {
 
   // Seek 到 5500ms（后半倒放段）：音频应继续产出真实非零样本。
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(5500)).ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
   std::size_t rev_nonzero = 0;
   for (int i = 0; i < 3; ++i) {
     std::vector<float> quantum(960 * 2, 0.0F);
-    EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+    EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     rev_nonzero += count_nonzero(quantum);
   }
   EXPECT_TRUE(rev_nonzero > 0);
@@ -519,27 +519,27 @@ TEST(AudioPipeline, Draft10EmbeddedMp4AudioFollowsVideoSpeedAndReverse) {
   const std::u8string root_u8 = draft_path.parent_path().u8string();
   const std::string root(root_u8.begin(), root_u8.end());
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(10));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(json).ok());
   EXPECT_TRUE(editor.warnings().empty());
   ASSERT_EQ(editor.track_order().size(), std::size_t{2});  // 无显式 audio 轨
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   auto pull_segment_nonzero = [&]() {
     std::size_t nz = 0;
     for (int i = 0; i < 4; ++i) {
       std::vector<float> quantum(960 * 2, 0.0F);
-      EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+      EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
       nz += count_nonzero(quantum);
     }
     return nz;
@@ -570,20 +570,20 @@ TEST(AudioPipeline, Draft11ClipCMonoAudioSpeedAndReverse) {
   const std::u8string root_u8 = draft_path.parent_path().u8string();
   const std::string root(root_u8.begin(), root_u8.end());
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(10));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(json).ok());
   EXPECT_TRUE(editor.warnings().empty());
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   auto verify_segment = [&](std::chrono::milliseconds seek_ms) {
     if (seek_ms.count() > 0) {
@@ -596,7 +596,7 @@ TEST(AudioPipeline, Draft11ClipCMonoAudioSpeedAndReverse) {
     bool have_prev = false;
     for (int i = 0; i < 4; ++i) {
       std::vector<float> quantum(960 * 2, 0.0F);
-      EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+      EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
       nz += count_nonzero(quantum);
       for (std::size_t f = 0; f < 960; ++f) {
         const float l = quantum[f * 2];
@@ -757,25 +757,25 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
     ]
   })json";
 
-  SimpleOpener opener;
-  DummySurface surface;
-  MockAudioOutput audio_output(std::chrono::milliseconds(200));
+  auto opener = std::make_shared<SimpleOpener>();
+  auto surface = std::make_shared<DummySurface>();
+  auto audio_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(200));
 
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(draft).ok());
-  ASSERT_TRUE(editor.attach_surface(surface, &audio_output).ok());
+  ASSERT_TRUE(editor.attach_surface(surface, audio_output).ok());
 
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.play().ok());
-  EXPECT_TRUE(audio_output.running());
+  EXPECT_TRUE(audio_output->running());
 
   std::vector<float> quantum(960 * 2, 0.0F);
   // 前 200ms（10 块 × 20ms）有声拉流，随后开启静音继续拉 200ms（覆盖完 400ms 素材）。
   std::size_t unmuted_nonzero = 0;
   for (int i = 0; i < 10; ++i) {
-    EXPECT_EQ(audio_output.pull(quantum), std::size_t{0});
+    EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     unmuted_nonzero += count_nonzero(quantum);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
@@ -783,7 +783,7 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
 
   ASSERT_TRUE(player.set_mute(true).ok());
   for (int i = 0; i < 10; ++i) {
-    audio_output.pull(quantum);
+    audio_output->pull(quantum);
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
@@ -798,7 +798,7 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
     if (player.snapshot().state == yacut::core::TransportState::paused) {
       break;
     }
-    audio_output.pull(quantum);
+    audio_output->pull(quantum);
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
   const auto end_snap = player.snapshot();

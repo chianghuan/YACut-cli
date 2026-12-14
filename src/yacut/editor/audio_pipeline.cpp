@@ -161,8 +161,16 @@ struct DecodedPcmWindow {
 class AudioTrackDecoder final {
  public:
   AudioTrackDecoder(std::string name, core::Executor& executor, core::TrackId track,
-                    const SourceTable& sources)
-      : name_(std::move(name)), executor_(executor), track_(track), sources_(sources) {}
+                    std::shared_ptr<const SourceTable> sources)
+      : name_(std::move(name)),
+        executor_(executor),
+        track_(track),
+        sources_(std::move(sources)) {}
+
+  void set_sources(std::shared_ptr<const SourceTable> sources) noexcept {
+    std::lock_guard<std::mutex> lock(sources_mutex_);
+    sources_ = std::move(sources);
+  }
 
   void set_metrics(core::Metrics* metrics) noexcept {
     metrics_.store(metrics, std::memory_order_release);
@@ -188,11 +196,13 @@ class AudioTrackDecoder final {
     needs_reset_.store(true, std::memory_order_release);
   }
 
-  core::Task<AudioResult> decode(const AudioRequest& request) {
+  core::Task<AudioResult> decode(AudioRequest request) {
+    // 先提取轻量 TokenContext 再移动 request，避免同一函数调用实参间的 use-after-move。
+    const core::TokenContext ctx = request.context;
     return core::run_on<AudioResult>(
-        executor_, request, name_, metrics_.load(std::memory_order_acquire),
-        [this, &request]() -> core::Task<AudioResult> {
-          co_return decode_on_executor(request);
+        executor_, ctx, name_, metrics_.load(std::memory_order_acquire),
+        [this, req = std::move(request)]() -> core::Task<AudioResult> {
+          co_return decode_on_executor(req);
         });
   }
 
@@ -265,8 +275,16 @@ class AudioTrackDecoder final {
       return {};
     }
 
-    const auto it = sources_.find(source);
-    if (it == sources_.end()) {
+    std::shared_ptr<const SourceTable> sources;
+    {
+      std::lock_guard<std::mutex> lock(sources_mutex_);
+      sources = sources_;
+    }
+    if (!sources) {
+      return ErrorCode::container_open_failed;
+    }
+    const auto it = sources->find(source);
+    if (it == sources->end()) {
       return ErrorCode::container_open_failed;
     }
 
@@ -545,7 +563,8 @@ class AudioTrackDecoder final {
   core::Executor& executor_;
   std::atomic<core::Metrics*> metrics_{nullptr};
   [[maybe_unused]] core::TrackId track_ = 0;
-  const SourceTable& sources_;
+  mutable std::mutex sources_mutex_;
+  std::shared_ptr<const SourceTable> sources_;
 
   std::mutex reader_mutex_;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
@@ -678,6 +697,7 @@ AudioCompileResult AudioPipeline::compile(const PlayerContent& content) {
   }
 
   content_snapshot_ = content;
+  sources_snapshot_ = std::make_shared<const SourceTable>(content_snapshot_.sources);
   const core::Timeline audio_timeline = content.audio_timeline();
 
   std::vector<core::TrackId> next_tracks;
@@ -697,13 +717,17 @@ AudioCompileResult AudioPipeline::compile(const PlayerContent& content) {
   }
 
   for (core::TrackId track : next_tracks) {
-    if (tracks_.find(track) != tracks_.end()) {
+    const auto existing = tracks_.find(track);
+    if (existing != tracks_.end()) {
+      if (existing->second != nullptr) {
+        existing->second->set_sources(sources_snapshot_);
+      }
       ++result.reused_tracks;
       continue;
     }
     auto decoder = std::make_unique<AudioTrackDecoder>(
         "audio.track." + std::to_string(track), runtime_.audio_track_executor(track), track,
-        content_snapshot_.sources);
+        sources_snapshot_);
     tracks_.emplace(track, std::move(decoder));
     ++result.created_tracks;
   }
@@ -725,12 +749,12 @@ core::Task<core::AudioResult> AudioPipeline::execute(const core::AudioRequest& r
   core::AudioResult mixed = co_await mixer_->mix(
       request, track_order_,
       [this](core::TrackId track,
-             const core::AudioRequest& sub_request) -> core::Task<core::AudioResult> {
+             core::AudioRequest sub_request) -> core::Task<core::AudioResult> {
         const auto it = tracks_.find(track);
         if (it == tracks_.end() || it->second == nullptr) {
           co_return core::AudioResult::failed(core::ExecError::invalid_state);
         }
-        co_return co_await it->second->decode(sub_request);
+        co_return co_await it->second->decode(std::move(sub_request));
       });
 
   if (realtime_sink_ != nullptr) {

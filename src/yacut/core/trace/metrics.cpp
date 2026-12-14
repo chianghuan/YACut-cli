@@ -11,6 +11,13 @@ Metrics::Metrics(MetricsSink& sink, NowFunction now_fn) noexcept : sink_(&sink),
   }
 }
 
+Metrics::Metrics(std::shared_ptr<MetricsSink> sink, NowFunction now_fn) noexcept
+    : sink_owner_(std::move(sink)), sink_(sink_owner_.get()), now_(now_fn) {
+  if (now_ == nullptr) {
+    now_ = &Clock::now;
+  }
+}
+
 void Metrics::phase(WaitPhase phase, std::string_view node, const TokenContext& context,
                     std::chrono::nanoseconds duration) const {
   if (sink_ == nullptr) {

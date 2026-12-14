@@ -77,7 +77,8 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->warnings_ = warnings_;
   copy->track_order_ = track_order_;
   copy->loaded_ = loaded_;
-  copy->runtime_->metrics = runtime_->metrics;
+  copy->runtime_->metrics_owner = runtime_->metrics_owner;
+  copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
   runtime_->backends.copy_to(copy->runtime_->backends);
   if (core::EffectParamsVersion::Snapshot snap = runtime_->params.acquire()) {
@@ -144,8 +145,17 @@ const core::EffectParamsVersion& YACutEditor::effect_params() const noexcept {
   return runtime_->params;
 }
 
-void YACutEditor::set_metrics(core::Metrics* metrics) noexcept {
-  runtime_->metrics = metrics;
+void YACutEditor::set_metrics(std::shared_ptr<core::Metrics> metrics) noexcept {
+  // 仅允许在非激活态（EditorTarget::none）替换，避免运行中释放旧 Metrics 导致在途阶段悬垂。
+  if (target_ != EditorTarget::none) {
+    return;
+  }
+  std::shared_ptr<core::Metrics> old_owner = std::move(runtime_->metrics_owner);
+  runtime_->metrics_owner = std::move(metrics);
+  runtime_->metrics = runtime_->metrics_owner.get();
+  if (shared_graph_) {
+    shared_graph_->sync_metrics();
+  }
 }
 
 core::BackendRegistry& YACutEditor::backends() noexcept { return runtime_->backends; }
@@ -225,32 +235,30 @@ Status YACutEditor::ensure_shared_graph(bool need_audio) {
   return {};
 }
 
-Status YACutEditor::attach_player_impl(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                           std::shared_ptr<hal::VideoSurface> surface_owner,
-                                           std::shared_ptr<hal::IAudioOutput> audio_output_owner,
+Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surface,
+                                           std::shared_ptr<hal::IAudioOutput> audio_output,
                                            PlayerConfig config, bool restore_bookmark) {
   if (!loaded_) {
     return ErrorCode::not_ready;
   }
-  if (target_ != EditorTarget::none || !config.fps.valid()) {
+  if (!surface || target_ != EditorTarget::none || !config.fps.valid()) {
     return ErrorCode::invalid_argument;
   }
 
   runtime_->clock.set_fps(config.fps);
-  surface.set_fill_mode(config.fill_mode);
+  surface->set_fill_mode(config.fill_mode);
 
   const bool need_audio = (audio_output != nullptr);
   if (const Status graph_ok = ensure_shared_graph(need_audio); !graph_ok.ok()) {
     return graph_ok;
   }
 
-  const bool direct_gpu = surface.attach_renderer(renderer_);
+  const bool direct_gpu = surface->attach_renderer(renderer_);
   const Status activated =
-      player_->activate(runtime_, surface, content_, shared_graph_, audio_output,
-                        std::move(surface_owner), std::move(audio_output_owner),
+      player_->activate(runtime_, surface, content_, shared_graph_, std::move(audio_output),
                         config_.drain_timeout, config_.refresh_timeout, direct_gpu);
   if (!activated.ok()) {
-    surface.detach_renderer();
+    surface->detach_renderer();
     return activated;
   }
   target_ = EditorTarget::player;
@@ -264,22 +272,14 @@ Status YACutEditor::attach_player_impl(hal::VideoSurface& surface, hal::IAudioOu
   return {};
 }
 
-Status YACutEditor::attach_surface(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                       PlayerConfig config) {
-  return attach_player_impl(surface, audio_output, nullptr, nullptr, config,
-                            /*restore_bookmark=*/false);
-}
-
 Status YACutEditor::attach_surface(std::shared_ptr<hal::VideoSurface> surface,
                                        std::shared_ptr<hal::IAudioOutput> audio_output,
                                        PlayerConfig config) {
   if (surface == nullptr) {
     return ErrorCode::invalid_argument;
   }
-  hal::VideoSurface& surface_ref = *surface;
-  hal::IAudioOutput* audio_ptr = audio_output.get();
-  return attach_player_impl(surface_ref, audio_ptr, std::move(surface), std::move(audio_output),
-                            config, /*restore_bookmark=*/false);
+  return attach_player_impl(std::move(surface), std::move(audio_output), config,
+                            /*restore_bookmark=*/false);
 }
 
 Status YACutEditor::attach_exporter(ExportConfig config) {
@@ -441,23 +441,6 @@ Status YACutEditor::retarget_to_grabber(GrabberConfig config) {
   return attach_grabber(std::move(config));
 }
 
-Status YACutEditor::retarget_to_player(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                           PlayerConfig config) {
-  if (!loaded_) {
-    return ErrorCode::not_ready;
-  }
-  if (target_ == EditorTarget::exporter && exporter_->running()) {
-    return ErrorCode::invalid_argument;
-  }
-  if (target_ != EditorTarget::none) {
-    if (const Status detached = detach_target(); !detached.ok()) {
-      return detached;
-    }
-  }
-  return attach_player_impl(surface, audio_output, nullptr, nullptr, config,
-                            /*restore_bookmark=*/true);
-}
-
 Status YACutEditor::retarget_to_player(std::shared_ptr<hal::VideoSurface> surface,
                                            std::shared_ptr<hal::IAudioOutput> audio_output,
                                            PlayerConfig config) {
@@ -475,10 +458,8 @@ Status YACutEditor::retarget_to_player(std::shared_ptr<hal::VideoSurface> surfac
       return detached;
     }
   }
-  hal::VideoSurface& surface_ref = *surface;
-  hal::IAudioOutput* audio_ptr = audio_output.get();
-  return attach_player_impl(surface_ref, audio_ptr, std::move(surface), std::move(audio_output),
-                            config, /*restore_bookmark=*/true);
+  return attach_player_impl(std::move(surface), std::move(audio_output), config,
+                            /*restore_bookmark=*/true);
 }
 
 }  // namespace yacut::editor

@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -44,7 +45,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;
-  bool using_metal() const noexcept { return use_metal_; }
+  bool using_metal() const noexcept;
   // 键盘按下回调，透传给窗口。
   void set_key_callback(DesktopWindow::KeyCallback callback);
   // 左上角文本叠层，透传给窗口。
@@ -65,6 +66,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
 
  private:
   // 声明顺序约束：attached_renderer_ 位于 window_ 之前，保证窗口先销毁再释放 Metal 上下文。
+  mutable std::mutex renderer_mutex_;
   std::shared_ptr<hal::IRenderer> attached_renderer_;
   apple::MetalGpuContext* metal_ctx_ = nullptr;
   DesktopWindow window_;

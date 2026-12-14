@@ -42,6 +42,11 @@ void DesktopVideoSurface::set_scrub_callback(DesktopWindow::ScrubCallback callba
 
 bool DesktopVideoSurface::is_open() const noexcept { return window_.is_open(); }
 
+bool DesktopVideoSurface::using_metal() const noexcept {
+  std::lock_guard<std::mutex> lock(renderer_mutex_);
+  return use_metal_;
+}
+
 hal::SurfaceInfo DesktopVideoSurface::info() const {
   const auto [width, height] = window_.client_size();
   return hal::SurfaceInfo{width, height};
@@ -57,16 +62,25 @@ bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> render
     detach_renderer();
     return false;
   }
-  attached_renderer_ = std::move(renderer);
-  metal_ctx_ = ctx;
-  use_metal_ = true;
+  std::shared_ptr<hal::IRenderer> previous_renderer;
+  {
+    std::lock_guard<std::mutex> lock(renderer_mutex_);
+    previous_renderer = std::move(attached_renderer_);
+    attached_renderer_ = std::move(renderer);
+    metal_ctx_ = ctx;
+    use_metal_ = true;
+  }
   return true;
 }
 
 void DesktopVideoSurface::detach_renderer() noexcept {
-  use_metal_ = false;
-  metal_ctx_ = nullptr;
-  attached_renderer_.reset();
+  std::shared_ptr<hal::IRenderer> released_renderer;
+  {
+    std::lock_guard<std::mutex> lock(renderer_mutex_);
+    use_metal_ = false;
+    metal_ctx_ = nullptr;
+    released_renderer = std::move(attached_renderer_);
+  }
 }
 
 core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
@@ -89,16 +103,27 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   }
   last_rect_ = rect;
 
-  // Metal 零回读上屏快路径：直接把合成输出的 MTLTexture 交给 CAMetalLayer（sRGB）。
-  // 与上游合成共用同一条 MTLCommandQueue，Metal GPU 天然保证写后读顺序，无需 wait_cpu 阻塞。
-  if (texture->kind == hal::TextureKind::native_texture && use_metal_ && metal_ctx_ != nullptr) {
-    const core::Status submitted = window_.present_metal_texture(
-        texture->native_texture, metal_ctx_->native_command_queue(), frame, rect.x, rect.y,
-        rect.width, rect.height);
-    if (submitted.ok()) {
-      ++presented_;
+  // Metal 零回读上屏快路径：锁内拷出局部 shared_ptr 保活 MetalGpuContext 与 MTLCommandQueue，
+  // 锁外提交避免与并发 detach_renderer() 发生竞态或 UAF。
+  if (texture->kind == hal::TextureKind::native_texture) {
+    std::shared_ptr<hal::IRenderer> renderer_guard;
+    apple::MetalGpuContext* metal_ctx = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(renderer_mutex_);
+      if (use_metal_ && metal_ctx_ != nullptr && attached_renderer_ != nullptr) {
+        renderer_guard = attached_renderer_;
+        metal_ctx = metal_ctx_;
+      }
     }
-    return submitted;
+    if (metal_ctx != nullptr) {
+      const core::Status submitted = window_.present_metal_texture(
+          texture->native_texture, metal_ctx->native_command_queue(), frame, rect.x, rect.y,
+          rect.width, rect.height, metal_ctx->track_command_completion());
+      if (submitted.ok()) {
+        ++presented_;
+      }
+      return submitted;
+    }
   }
 
   if (texture->kind != hal::TextureKind::cpu_buffer ||

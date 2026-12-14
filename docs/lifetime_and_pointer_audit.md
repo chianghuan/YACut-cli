@@ -21,13 +21,13 @@
 | `L-05` | ✅ 已修复 | `platform/macos` | `CocoaWindow` 非主线程析构先于 `dispatch_async` 释放 `impl_`，导致定时器泄漏与非主线程 AppKit 析构 | **是**（先清回调，非主线程析构强捕获 `shared_ptr<DesktopWindowImpl>` 投递主队列） |
 | `L-06` | 🔴 高危 | `pipeline/prefetch` | `PacketPrefetcher::State` 持有裸 `IEncodedPacketSource*` 与执行器指针，独立协程存在 TOCTOU UAF | **部分是**（`source` 改 `shared_ptr/weak_ptr`；**执行器严禁**） |
 | `L-07` | 🟡 中高危 | `platform/vulkan` | `~VulkanGpuContext::Impl()` 先毁 `VkDevice` 后析构 `gpu_pool`；`VulkanTextureStorage` 持裸 `VkDevice` | **拆分层是**（`~Impl()` 先停 `gpu_pool`；拆独立 `shared_ptr<VkDeviceHolder>` 不含线程池） |
-| `L-08` | 🟡 中高危 | `platform/apple` | `~MetalGpuContext::Impl()` 先释 Metal 对象后析构 `gpu_pool`；`clear_pools()` 未等待 `addCompletedHandler` 与 `present_metal_texture` | **否**（`~Impl()` 先停 `gpu_pool` + 原子计数排空 completion handler） |
+| `L-08` | ✅ 已修复 | `platform/apple` | `~MetalGpuContext::Impl()` 先释 Metal 对象后析构 `gpu_pool`；`clear_pools()` 未等待 `addCompletedHandler` 与 `present_metal_texture` | **否**（`~Impl()` 先 `gpu_pool.stop()` + `CompletionTracker` RAII 计数排空全部 `addCompletedHandler`） |
 | `L-09` | 🟡 潜在高危 | `core/coroutine` | `CoroutineFramePool` `BlockHeader::pool` 存裸指针（当前未在 `editor` 启用 `FramePoolScope`） | **是**（复用 `FrameBufferPool` 存活期 `shared_ptr<PoolState>` 模式） |
-| `L-10` | 🟡 中危（📌 已确认改造） | `editor` / `core` | `attach_surface(VideoSurface&)`、`EditorRuntime::metrics`、`EditorConfig::asset_opener` 在超时收尸、`clone()` 或移动端 Surface 回收后可能悬垂 | **是**（确认采用 `shared_ptr` 改造：`VideoSurface`/`Metrics`/`AssetOpener` 升级共享所有权，适配移动端 Surface 生命周期与跨克隆安全） |
-| `L-11` | 🟡 中危 | `editor/audio` | `AudioTrackDecoder::sources_` 裸引用指向 `content_snapshot_.sources`，`decode()` 按 `[this, &request]` 捕获 | **是**（`shared_ptr<const SourceTable>` 快照 + `request` 按值传递） |
-| `L-12` | 🟡 中危 | `core/runtime` / `pipeline` | `run_on` 捕获 `&token` 与 `this->name_` 视图；`~PreviewSink()` 未等在途 `consume()`；`ClipDecoder::metrics_` 非原子 | **否**（`run_on` 传值 `TokenT`、名称移入 `PacerState`、追踪在途 `consume()`、`metrics_` 改原子） |
-| `L-13` | 🟡 中危 | `platform/apple` / `macos` | `VideoToolbox` `reset_session()` 漏等异步帧；`CocoaSurface` 无锁读写 `metal_ctx_`；`CGDataProvider` 零拷贝指 `front.data()` | **部分是**（VT 补 `WaitForAsynchronousFrames`；`CocoaSurface` 加锁拷 `shared_ptr`；`CGDataProvider` 挂 `shared_ptr` 缓冲） |
-| `L-14` | 🟡 中危 | `editor` / `core` | `VideoPipeline::attach_export_sink` 释放顺序反转；`YACutExporter::worker_` 未加锁；`SequenceSpec` 嵌裸 `Timeline*`/`EffectParams*` | **按需**（前两项用顺序/互斥修；`SequenceSpec` 若跨帧缓存则改 `shared_ptr<const ...>`） |
+| `L-10` | ✅ 已修复 | `editor` / `core` | `attach_surface(VideoSurface&)`、`EditorRuntime::metrics`、`EditorConfig::asset_opener` 在超时收尸、`clone()` 或移动端 Surface 回收后可能悬垂 | **是**（已全部收敛为 `shared_ptr` 共享所有权：`VideoSurface`/`IAudioOutput`/`AssetOpener`/`Metrics`/`MetricsSink`） |
+| `L-11` | ✅ 已修复 | `editor/audio` | `AudioTrackDecoder::sources_` 裸引用指向 `content_snapshot_.sources`，`decode()` 按 `[this, &request]` 捕获 | **是**（`shared_ptr<const SourceTable>` 快照 + `TrackPullFn`/`decode` 移动移交 `AudioRequest` 零拷贝） |
+| `L-12` | ✅ 已修复 | `core/runtime` / `pipeline` | `run_on` 捕获 `&token` 与 `this->name_` 视图；`~PreviewSink()` 释放后 `run_on` 尾段仍读 `name_`；`ClipDecoder::metrics_` 非原子 | **否**（`run_on` 仅按值传 `TokenContext`、`PreviewSink` 名称移入 `PacerState` 保活、`metrics_` 改原子） |
+| `L-13` | ✅ 已修复 | `platform/apple` / `macos` | `VideoToolbox` `reset_session()` 漏等异步帧；`CocoaSurface` 无锁读写 `metal_ctx_`；`CGDataProvider` 零拷贝指 `front.data()` | **部分是**（VT 补 `WaitForAsynchronousFrames` + 清 `cv_pool_`；`CocoaSurface` 加锁拷 `shared_ptr`；`CGDataProvider` 挂 `shared_ptr` COW 缓冲） |
+| `L-14` | ✅ 已收口（`SequenceSpec` 暂缓） | `editor` / `core` | `VideoPipeline` 释放顺序反转（已随 `L-03` 修）；`TimerExecutor::run` 持锁清回调（已修）；`worker_`/`prepare`（按原则 1 关闭）；`SequenceSpec` 复合片段（暂缓） | **否**（`TimerExecutor` 移出锁外析构；`SequenceSpec` 启用跨帧缓存前再改） |
 
 ---
 
@@ -79,10 +79,12 @@
 - **现状**：协程帧隐藏头存储裸 `CoroutineFramePool*`；若跨线程/脱离作用域的协程帧晚于 `CoroutineFramePool` 析构，`deallocate_coroutine_frame()` 会解引用已毁池。当前 `FramePoolScope` 尚未在 `editor` 启用，属于潜伏雷。
 - **方案**：照搬 `ISSUE-15` 中 `FrameBufferPool` 的设计（仅借出态帧头持有 `std::shared_ptr<PoolState>` 或侵入式原子引用计数，归还入空闲链表前释放，避免 `PoolState ↔ Block` 循环引用）。
 
-#### `L-10` / `L-11`：跨克隆/超时收尸的业务对象裸指针（🟡 中危；`L-10` 📌 已确认用 `shared_ptr` 改造）
-- **`attach_surface` + `EditorRuntime::metrics` + `EditorConfig::asset_opener`（`L-10` 确认改造方向）**（[editor.hpp](../src/yacut/editor/editor.hpp#L58)、[editor.hpp](../src/yacut/editor/editor.hpp#L112)、[editor_runtime.hpp](../src/yacut/editor/editor_runtime.hpp#L63)、[editor.cpp](../src/yacut/editor/editor.cpp#L75)、[player.cpp](../src/yacut/editor/player.cpp#L682-L693)）：
-  - `VideoSurface`（含安卓 `surfaceDestroyed()`/`surfaceCreated()` 回收重建场景）：收敛至 `std::shared_ptr<VideoSurface>` 托管（安卓 `AndroidVideoSurface` 内部结合 `ANativeWindow_acquire/release` 与可空换底 `bind_window/unbind_window`，短切亦可用 `detach_target()` + `retarget_to_player()` 保留热图）；
-  - `EditorRuntime::metrics`（`std::shared_ptr<core::Metrics>`）与 `EditorConfig::asset_opener`（`std::shared_ptr<draft::AssetOpener>`）：升级共享所有权，避免 `clone()` 后台克隆体与 `OrphanedSession` 超时收尸线程悬垂。
+#### `L-10` / `L-11`：跨克隆/超时收尸的业务对象裸指针（✅ 均已修复）
+- **`attach_surface` + `EditorRuntime::metrics` + `EditorConfig::asset_opener`（`L-10` ✅ 已修复）**（[editor.hpp](../src/yacut/editor/editor.hpp#L58)、[editor.hpp](../src/yacut/editor/editor.hpp#L112)、[editor_runtime.hpp](../src/yacut/editor/editor_runtime.hpp#L63)、[metrics.hpp](../src/yacut/core/trace/metrics.hpp#L55)）：
+  - 移除裸引用版 `attach_surface(VideoSurface&)` / `retarget_to_player(VideoSurface&)`，统一由 `std::shared_ptr<VideoSurface>` / `std::shared_ptr<IAudioOutput>` 共享所有权（`YACutPlayer::activate` 同步简化，超时收尸线程始终持有 `surface_owner`）；
+  - `EditorConfig::asset_opener` 改为 `std::shared_ptr<draft::AssetOpener>`；
+  - `YACutEditor::set_metrics` 改为 `std::shared_ptr<core::Metrics>`，`EditorRuntime` 新增 `metrics_owner` 并透传至 `clone()` 与收尸线程，`Metrics` 新增 `shared_ptr<MetricsSink>` 构造以同步保活 sink。
+  - `apps/windows_preview`、`apps/macos_preview`、`media_extract.cpp` 及全部单测已完成迁移。
 - **`AudioTrackDecoder::sources_`**（[audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp#L164)）：持裸引用指向 `AudioPipeline::content_snapshot_.sources`，改 `std::shared_ptr<const SourceTable>` 快照可消除 `compile()` 并发读写隐患，同时将 `AudioTrackDecoder::decode()` 的 `AudioRequest` 改为按值传递。
 - **`SequenceSpec::compound_clips`**（[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp#L163-L175)）：共享指针节点内部却嵌裸 `const Timeline*` / `const EffectParams*`，未来启用复合片段缓存时应同步升级为 `std::shared_ptr<const Timeline>` / `std::shared_ptr<const EffectParams>`。
 
@@ -102,12 +104,11 @@
   2. `resample_pool`、`black_pool` 与 `video_committer` 定义在 `if (has_video) { ... }` 内，在 L1065 离开作用域即被销毁，而 `graph->video().detach_sink()` 延迟到 L1154 才执行（中间穿插音频尾刷与编码器 flush，且并发 `cancel()` 可触碰 `graph`）。
 - **方案**：在 `run_export()` 中为音频/视频汇点各挂一个局部 RAII scope guard，确保任何返回路径都先 `detach_sink()` 再析构 `VideoCommitter` / `black_pool` / `AudioCommitter`。同时修复 [video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp#L291-L299) `attach_export_sink` 中先 `presenter_adapter_.reset()` 后 `rebuild_sink()` 的顺序反转，并在 `~YACutGrabber::Impl()` 中补 `deactivate()` 兜底。
 
-#### `L-08`：`MetalGpuContext` 析构顺序与 `addCompletedHandler` 排空缺口（🟡 中高危）
-- **位置**：[metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm#L198-L255)、[cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm#L1440-L1448)、[cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp#L50-L102)
-- **现状**：
-  1. `~MetalGpuContext::Impl()` 先释放 `cv_cache`/`shared_event`/`command_queue`/`device`，之后才析构 `gpu_pool`/`strand`；
-  2. `MTLSharedEvent` 在 GPU 端先于 CPU 侧 `addCompletedHandler` 触发，且 `cocoa_window.mm` 上屏 `MTLCommandBuffer` 未 signal 该 event，`clear_pools()` 返回时 CPU handler 可能尚未运行。
-- **方案**：`~Impl()` 开头先停 `gpu_pool`；对所有 `addCompletedHandler` 维护原子在途计数 + CV 等待排空；`CocoaSurface` 用互斥锁保护 `attached_renderer_`/`metal_ctx_`/`use_metal_` 并在 `present()` 中拷出局部 `shared_ptr`。
+#### `L-08`：`MetalGpuContext` 析构顺序与 `addCompletedHandler` 排空缺口（✅ 已修复）
+- **位置**：[metal_gpu_context.hpp](../src/yacut/platform/apple/metal_gpu_context.hpp#L52-L55)、[metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm#L198-L275)、[metal_color_convert_renderer.mm](../src/yacut/platform/apple/metal_color_convert_renderer.mm#L306-L315)、[metal_compositor_renderer.mm](../src/yacut/platform/apple/metal_compositor_renderer.mm#L144-L155)、[cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm#L1469-L1480)、[cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp#L105-L125)
+- **已落地**：
+  1. `ThreadPoolExecutor` 新增幂等 `stop()`，`~MetalGpuContext::Impl()` 最开头先 `gpu_pool.stop()` 排空 GPU 线程，再调 `clear_pools()` 并释放 Metal 对象；
+  2. `MetalGpuContext` 新增 `track_command_completion()` RAII 计数守卫（由独立 `shared_ptr<CompletionTracker>` 保活，避免超时后回调 UAF），已接入色彩转换、合成与 `CAMetalLayer` 上屏全部 3 处 `addCompletedHandler`（先释 `FrameRef` 再归还计数），`clear_pools()` 在等完 `MTLSharedEvent` 后同步等待全部 CPU completion handler 归零。
 
 #### `L-12`：`run_on`、`PreviewSink` 与 `ClipDecoder` 的异步引用捕获与非原子指标（🟡 中危）
 - **位置**：[run_on.hpp](../src/yacut/core/runtime/run_on.hpp#L30-L48)、[preview_sink.cpp](../src/yacut/core/runtime/preview_sink.cpp#L118-L123)、[clip_decoder.hpp](../src/yacut/pipeline/clip_decoder.hpp#L116)
@@ -118,10 +119,11 @@
 - **方案**：`run_on` 改为按值接收轻量 `TokenT`；将 `name` 移入 `PreviewSink::PacerState` 并追踪在途 `consume()`；`ClipDecoder::metrics_` 改为 `std::atomic<const core::Metrics*>`。
 
 #### `L-13` / `L-14`：其余平台与线程同步细节（🟡 中危）
-- **`VideoToolboxVideoDecoder::Impl::reset_session()`**（[videotoolbox_decoder.cpp](../src/yacut/platform/apple/videotoolbox_decoder.cpp#L875-L918)）：在 `VTDecompressionSessionInvalidate` 之前补 `VTDecompressionSessionWaitForAsynchronousFrames(session_)`（与 `flush()` 对齐），并清理 `cv_pool_`。
-- **`CocoaWindow` `CGDataProviderCreateWithData`**（[cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm#L678-L698)）：零拷贝引用 `front.data()` 且无 release 回调，建议为缓冲挂 `shared_ptr<std::vector<std::uint8_t>>` 到 provider release callback。
-- **`YACutExporter::Impl::worker_`**（[exporter.cpp](../src/yacut/editor/exporter.cpp#L317-L379)）：按需确认是否与 `YACutEditor` 同样遵循单宿主线程契约；`YACutPlayer::Impl::prepare()` 与 `shutdown()` 在单线程契约下已不并发。
-- **`TimerExecutor::run` 关闭清理**（[timer_executor.cpp](../src/yacut/core/executor/timer_executor.cpp#L140)）：退出循环时在持 `*mutex_` 下直接 `callback = {}`，若回调捕获的析构函数调用 `Handle::cancel()` 会自死锁，应像 `Handle::cancel()` 一样移到锁外析构。
+- **`VideoToolboxVideoDecoder::Impl::reset_session()`（✅ 已修复）**（[videotoolbox_decoder.cpp](../src/yacut/platform/apple/videotoolbox_decoder.cpp#L875-L918)）：已在 `VTDecompressionSessionInvalidate` 前补 `VTDecompressionSessionWaitForAsynchronousFrames(session_)` 并清理 `cv_pool_`。
+- **`CocoaWindow` `CGDataProviderCreateWithData`（✅ 已修复）**（[cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm#L660-L710)）：已将 `front`/`back` 升级为按需 COW 的 `shared_ptr<std::vector<std::uint8_t>>` 并挂接 provider release callback 保活。
+- **`CocoaSurface` 跨线程锁保护（✅ 已修复）**（[cocoa_surface.hpp](../src/yacut/platform/macos/cocoa_surface.hpp#L68)、[cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp#L50-L120)）：已加 `renderer_mutex_` 保护并在 `present()` 内拷出局部 `shared_ptr<IRenderer>` 锁外提交。
+- **`YACutExporter::Impl::worker_`**（[exporter.cpp](../src/yacut/editor/exporter.cpp#L317-L379)）：按原则 1（外部串行同步契约）已关闭，无并发调用；`YACutPlayer::Impl::prepare()` 与 `shutdown()` 同理关闭。
+- **`TimerExecutor::run` 关闭清理（✅ 已修复）**（[timer_executor.cpp](../src/yacut/core/executor/timer_executor.cpp#L131-L147)）：已将 `callback` 移至局部 `dropped_callbacks` 在 `lock.unlock()` 后析构，避免自死锁。
 
 ---
 

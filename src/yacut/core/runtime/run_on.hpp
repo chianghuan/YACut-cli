@@ -24,27 +24,44 @@
 
 namespace yacut::core {
 
-// 注意：fn 必须按值传入（不可用万能引用 Fn&&），确保调用方传入的临时 lambda
-// 被移动保存在协程帧内，避免协程挂起后悬垂引用。
-template <class Result, class TokenT, class Fn>
-Task<Result> run_on(Executor& executor, const TokenT& token, std::string_view metric_name,
-                    const Metrics* metrics, Fn fn) {
-  if (token.context.cancelled()) {
+namespace detail {
+
+// 真正的协程体仅按值保存轻量 POD TokenContext（零 vector/堆拷贝，且协程挂起后绝不悬垂）。
+template <class Result, class ContextT, class Fn>
+Task<Result> run_on_impl(Executor& executor, ContextT context, std::string_view metric_name,
+                         const Metrics* metrics, Fn fn) {
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
 
   co_await schedule_on(executor);
-  if (token.context.cancelled()) {
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
 
   PhaseTimer wall(metrics);
   Result result = co_await await_on(executor, fn());
-  wall.record(WaitPhase::wall, metric_name, token.context);
-  if (token.context.cancelled()) {
+  wall.record(WaitPhase::wall, metric_name, context);
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
   co_return result;
+}
+
+}  // namespace detail
+
+// 注意：fn 必须按值传入（不可用万能引用 Fn&&），确保调用方传入的临时 lambda
+// 被移动保存在协程帧内；本函数为非协程薄转发，立即提取 token.context（或直接接受 TokenContext）
+// 按值传入协程体，避免对外部 token/request 的悬垂引用或实参求值顺序陷阱。
+template <class Result, class TokenT, class Fn>
+Task<Result> run_on(Executor& executor, const TokenT& token, std::string_view metric_name,
+                    const Metrics* metrics, Fn fn) {
+  if constexpr (requires { token.context; }) {
+    return detail::run_on_impl<Result>(executor, token.context, metric_name, metrics,
+                                       std::move(fn));
+  } else {
+    return detail::run_on_impl<Result>(executor, token, metric_name, metrics, std::move(fn));
+  }
 }
 
 }  // namespace yacut::core

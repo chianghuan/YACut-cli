@@ -146,8 +146,11 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       held->push_back(layer.texture);
     }
     held->push_back(out_frame);
+    auto completion_guard =
+        std::make_shared<std::shared_ptr<void>>(context_.track_command_completion());
     [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
       held->clear();
+      completion_guard->reset();
     }];
 
     if (async) {

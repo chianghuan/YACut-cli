@@ -413,9 +413,9 @@ TEST(VideoToolboxDecoder, RegistersInBackendRegistryAndPlaysReverseDraftEndToEnd
   const std::u8string root_u8 = draft_path.parent_path().u8string();
   const std::string root(root_u8.begin(), root_u8.end());
 
-  FileOpener opener;
-  CountingSurface surface;
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto opener = std::make_shared<FileOpener>();
+  auto surface = std::make_shared<CountingSurface>();
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(register_apple_backends(editor.backends()).ok());
@@ -428,7 +428,7 @@ TEST(VideoToolboxDecoder, RegistersInBackendRegistryAndPlaysReverseDraftEndToEnd
   // 跳入倒放段（5500ms）继续播放，验证 VideoToolbox + NV12→BGRA8 NEON 全链路。
   ASSERT_TRUE(player.seek(std::chrono::milliseconds(5500)).ok());
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
-  EXPECT_TRUE(surface.presented() >= 2u);
+  EXPECT_TRUE(surface->presented() >= 2u);
 
   ASSERT_TRUE(player.stop().ok());
   ASSERT_TRUE(editor.detach_surface().ok());
@@ -448,9 +448,9 @@ TEST(VideoToolboxDecoder, ScrubKeyframeAndExactOn720pStreamPresentsFrames) {
       file +
       R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]}]})json";
 
-  FileOpener opener;
-  CountingSurface surface;
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto opener = std::make_shared<FileOpener>();
+  auto surface = std::make_shared<CountingSurface>();
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(register_apple_backends(editor.backends()).ok());
@@ -462,26 +462,26 @@ TEST(VideoToolboxDecoder, ScrubKeyframeAndExactOn720pStreamPresentsFrames) {
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
 
   ASSERT_TRUE(player.begin_scrub().ok());
-  const std::size_t after_begin = surface.presented();
+  const std::size_t after_begin = surface->presented();
 
   yacut::editor::ScrubOptions kf_opts;
   kf_opts.accuracy = yacut::editor::ScrubAccuracy::keyframe;
   ASSERT_TRUE(player.scrub_to(std::chrono::milliseconds(5000), kf_opts).ok());
-  for (int i = 0; i < 40 && surface.presented() <= after_begin; ++i) {
+  for (int i = 0; i < 40 && surface->presented() <= after_begin; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  EXPECT_TRUE(surface.presented() > after_begin);
+  EXPECT_TRUE(surface->presented() > after_begin);
 
-  const std::size_t after_kf = surface.presented();
+  const std::size_t after_kf = surface->presented();
   ASSERT_TRUE(player.scrub_to(std::chrono::milliseconds(2000)).ok());
-  for (int i = 0; i < 40 && surface.presented() <= after_kf; ++i) {
+  for (int i = 0; i < 40 && surface->presented() <= after_kf; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  EXPECT_TRUE(surface.presented() > after_kf);
+  EXPECT_TRUE(surface->presented() > after_kf);
 
-  const std::size_t after_move = surface.presented();
+  const std::size_t after_move = surface->presented();
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(2500)).ok());
-  EXPECT_TRUE(surface.presented() > after_move);
+  EXPECT_TRUE(surface->presented() > after_move);
   EXPECT_EQ(player.snapshot().playhead.count(), static_cast<std::int64_t>(2'500'000'000));
 
   ASSERT_TRUE(editor.detach_surface().ok());
@@ -504,15 +504,15 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
       R"json({"id":"a1","kind":"audio","clips":[{"type":"audio","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]})json" +
       R"json(]})json";
 
-  FileOpener opener;
-  CountingSurface surface;
-  yacut::platform::macos::DesktopAudioOutput audio_output;
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto opener = std::make_shared<FileOpener>();
+  auto surface = std::make_shared<CountingSurface>();
+  auto audio_output = std::make_shared<yacut::platform::macos::DesktopAudioOutput>();
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(register_apple_backends(editor.backends()).ok());
   ASSERT_TRUE(editor.load(draft).ok());
-  yacut::core::Status attached = editor.attach_surface(surface, &audio_output);
+  yacut::core::Status attached = editor.attach_surface(surface, audio_output);
   if (!attached.ok() && attached.error() == ErrorCode::audio_failed) {
     attached = editor.attach_surface(surface, nullptr);
   }
@@ -570,7 +570,7 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
                                   .count();
     ASSERT_TRUE(play_st.ok());
 
-    const std::size_t base_presented = surface.presented();
+    const std::size_t base_presented = surface->presented();
     const std::int64_t base_playhead_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(player.snapshot().playhead).count();
 
@@ -581,7 +581,7 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
       const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - play_t0)
                                .count();
-      if (first_frame_ms < 0 && surface.presented() >= base_presented + 2) {
+      if (first_frame_ms < 0 && surface->presented() >= base_presented + 2) {
         first_frame_ms = elapsed;
       }
       const auto cur_ms =
@@ -618,9 +618,9 @@ TEST(VideoToolboxDecoder, Draft01LargeContinuousBackwardScrubResumesPromptly) {
   const std::u8string root_u8 = draft_path.parent_path().u8string();
   const std::string root(root_u8.begin(), root_u8.end());
 
-  FileOpener opener;
-  CountingSurface surface;
-  auto created = YACutEditor::create(EditorConfig{root, &opener});
+  auto opener = std::make_shared<FileOpener>();
+  auto surface = std::make_shared<CountingSurface>();
+  auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(register_apple_backends(editor.backends()).ok());
@@ -684,7 +684,7 @@ TEST(VideoToolboxDecoder, Draft01LargeContinuousBackwardScrubResumesPromptly) {
                                .count();
     const auto snap_after_play = player.snapshot();
 
-    const std::size_t base_presented = surface.presented();
+    const std::size_t base_presented = surface->presented();
     const std::int64_t base_playhead_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(snap_after_play.playhead).count();
 
@@ -696,7 +696,7 @@ TEST(VideoToolboxDecoder, Draft01LargeContinuousBackwardScrubResumesPromptly) {
       const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - play_t0)
                                .count();
-      const std::size_t cur_p = surface.presented();
+      const std::size_t cur_p = surface->presented();
       if (frame1_ms < 0 && cur_p >= base_presented + 1) frame1_ms = elapsed;
       if (frame3_ms < 0 && cur_p >= base_presented + 3) frame3_ms = elapsed;
       const auto cur_snap = player.snapshot();

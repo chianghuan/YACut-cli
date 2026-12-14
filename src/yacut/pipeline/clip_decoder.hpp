@@ -99,7 +99,9 @@ class ClipDecoder final {
 
   std::string_view name() const noexcept { return name_; }
   core::Executor& executor() noexcept { return executor_; }
-  void set_metrics(const core::Metrics* metrics) noexcept { metrics_ = metrics; }
+  void set_metrics(const core::Metrics* metrics) noexcept {
+    metrics_.store(metrics, std::memory_order_release);
+  }
 
   const ClipDecoderConfig& config() const noexcept { return config_; }
   hal::IVideoDecoder& decoder() noexcept { return *decoder_; }
@@ -117,7 +119,7 @@ class ClipDecoder final {
 
   std::string name_;
   core::Executor& executor_;
-  const core::Metrics* metrics_ = nullptr;
+  std::atomic<const core::Metrics*> metrics_{nullptr};
 
   std::unique_ptr<hal::IVideoDecoder> decoder_;
   ClipDemuxer& demux_;

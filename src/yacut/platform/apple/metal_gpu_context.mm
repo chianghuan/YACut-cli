@@ -8,6 +8,8 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <utility>
@@ -195,7 +197,15 @@ struct MetalGpuContext::Impl {
     }
   }
 
+  struct CompletionTracker {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::size_t in_flight = 0;
+  };
+
   ~Impl() {
+    // 严格先停并排空 gpu_pool 工作线程，再等待所有在途 GPU/CPU 回调归零并释放 Metal 对象。
+    gpu_pool.stop();
     clear_pools();
     @autoreleasepool {
       if (cv_cache != nullptr) {
@@ -207,6 +217,16 @@ struct MetalGpuContext::Impl {
       command_queue = nil;
       device = nil;
     }
+  }
+
+  bool wait_completions_drained(
+      std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) const noexcept {
+    if (!completion_tracker) {
+      return true;
+    }
+    std::unique_lock<std::mutex> lock(completion_tracker->mutex);
+    return completion_tracker->cv.wait_for(
+        lock, timeout, [this] { return completion_tracker->in_flight == 0; });
   }
 
   bool wait_timeline(std::uint64_t seq) const noexcept {
@@ -226,8 +246,10 @@ struct MetalGpuContext::Impl {
   }
 
   void clear_pools() noexcept {
-    // 释放纹理池与刷新 CVMetalTextureCache 前，先排空所有已提交的在途 MTLCommandBuffer。
+    // 释放纹理池与刷新 CVMetalTextureCache 前，先等 GPU timeline 到达，再等全部 CPU 侧
+    // addCompletedHandler（含渲染与 CAMetalLayer 上屏）释放完持有的 FrameRef。
     static_cast<void>(wait_timeline(timeline_value.load(std::memory_order_acquire)));
+    static_cast<void>(wait_completions_drained());
     std::lock_guard<std::mutex> lock(pools_mutex);
     pools.clear();
     imported_cv_pool.reset();
@@ -256,6 +278,7 @@ struct MetalGpuContext::Impl {
   id<MTLSharedEvent> shared_event = nil;
   // 提交序号在所有 GPU 提交点共享，必须单调且与 commit 顺序一致。
   std::atomic<std::uint64_t> timeline_value{0};
+  std::shared_ptr<CompletionTracker> completion_tracker = std::make_shared<CompletionTracker>();
   CVMetalTextureCacheRef cv_cache = nullptr;
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
@@ -430,6 +453,27 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
 }
 
 void MetalGpuContext::clear_pools() noexcept { impl_->clear_pools(); }
+
+std::shared_ptr<void> MetalGpuContext::track_command_completion() noexcept {
+  if (!impl_ || !impl_->completion_tracker) {
+    return {};
+  }
+  auto tracker = impl_->completion_tracker;
+  {
+    std::lock_guard<std::mutex> lock(tracker->mutex);
+    ++tracker->in_flight;
+  }
+  void* non_null_tag = tracker.get();
+  return std::shared_ptr<void>(non_null_tag, [tracker = std::move(tracker)](void*) {
+    {
+      std::lock_guard<std::mutex> lock(tracker->mutex);
+      if (tracker->in_flight > 0) {
+        --tracker->in_flight;
+      }
+    }
+    tracker->cv.notify_all();
+  });
+}
 
 void* MetalGpuContext::native_device() const noexcept {
   return (__bridge void*)impl_->device;

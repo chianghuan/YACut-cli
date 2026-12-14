@@ -73,6 +73,7 @@ class AudioPipeline final : public EpochParticipant {
   void detach_sink() noexcept;
 
   void shutdown() noexcept;
+  void sync_metrics() noexcept;
 
   // 主动打断各音频轨独占 Reader 上的阻塞 IO（可跨线程调用）。
   void abort_in_flight() noexcept;
@@ -101,13 +102,12 @@ class AudioPipeline final : public EpochParticipant {
                                   float master_gain, bool master_muted) const;
 
  private:
-  void sync_metrics() noexcept;
-
   EditorRuntime& runtime_;
   AudioPipelineConfig config_;
   core::IAudioCommitter* offline_committer_ = nullptr;
   std::unique_ptr<core::SpscAudioRingBuffer> ring_;
   PlayerContent content_snapshot_;
+  std::shared_ptr<const SourceTable> sources_snapshot_;
   std::vector<core::TrackId> track_order_;
   std::map<core::TrackId, std::unique_ptr<AudioTrackDecoder>> tracks_;
   std::unique_ptr<core::AudioMixer> mixer_;

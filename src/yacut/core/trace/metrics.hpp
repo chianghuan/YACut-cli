@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <string_view>
 
 #include "yacut/core/runtime/request.hpp"
@@ -52,6 +53,7 @@ class Metrics {
 
   Metrics() noexcept = default;
   explicit Metrics(MetricsSink& sink, NowFunction now = &Clock::now) noexcept;
+  explicit Metrics(std::shared_ptr<MetricsSink> sink, NowFunction now = &Clock::now) noexcept;
 
   bool enabled() const noexcept { return sink_ != nullptr; }
 
@@ -61,6 +63,7 @@ class Metrics {
   Clock::time_point now() const noexcept { return now_(); }
 
  private:
+  std::shared_ptr<MetricsSink> sink_owner_;
   MetricsSink* sink_ = nullptr;
   NowFunction now_ = &Clock::now;
 };

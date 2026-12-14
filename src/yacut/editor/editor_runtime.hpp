@@ -59,7 +59,9 @@ struct EditorRuntime {
   core::EffectParamsVersion params;
   // 平台能力工厂：宿主在 attach_surface 前注册硬解/渲染等平台后端，未注册时回落 FFmpeg 软解。
   core::BackendRegistry backends;
-  // 宿主注入可观测性采集器；VideoPipeline / AudioPipeline 编译时自动透传。
+  // 宿主注入可观测性采集器（共享所有权保活，供克隆体与超时后台回收线程安全共享）；
+  // VideoPipeline / AudioPipeline 编译时自动透传缓存指针 metrics。
+  std::shared_ptr<core::Metrics> metrics_owner;
   core::Metrics* metrics = nullptr;
   // 解码器软上限（透传给 ClipSessionManager::soft_max_decoders，默认 12 路）。
   std::size_t decode_session_soft_limit = 12;

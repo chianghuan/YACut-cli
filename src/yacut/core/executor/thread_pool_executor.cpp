@@ -34,7 +34,9 @@ ThreadPoolExecutor::ThreadPoolExecutor(std::size_t thread_count, std::string thr
   }
 }
 
-ThreadPoolExecutor::~ThreadPoolExecutor() {
+ThreadPoolExecutor::~ThreadPoolExecutor() { stop(); }
+
+void ThreadPoolExecutor::stop() noexcept {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     stopping_ = true;

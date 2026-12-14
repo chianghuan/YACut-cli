@@ -74,7 +74,6 @@ class SingleFileOpener final : public draft::AssetOpener {
 };
 
 struct GrabSession {
-  SingleFileOpener opener;
   std::unique_ptr<YACutEditor> editor;
 };
 
@@ -120,7 +119,7 @@ Expected<std::unique_ptr<GrabSession>> open_single_asset_grabber(
 
   auto session = std::make_unique<GrabSession>();
   Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{root, &session->opener});
+      YACutEditor::create(EditorConfig{root, std::make_shared<SingleFileOpener>()});
   if (!created) {
     return created.error();
   }

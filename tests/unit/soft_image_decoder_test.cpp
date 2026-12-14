@@ -306,9 +306,9 @@ TEST(SoftImageDecoder, EndToEndImageDraftExportsToMp4) {
     ]
   })json";
 
-  FileAssetOpener opener;
+  auto opener = std::make_shared<FileAssetOpener>();
   Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{dir.path.string(), &opener});
+      YACutEditor::create(EditorConfig{dir.path.string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
 

@@ -49,6 +49,10 @@ class MetalGpuContext final : public hal::IGpuContext {
   core::Status readback(const core::FrameRef& frame,
                         const hal::ReadbackTarget& target) override;
 
+  // 追踪在途 Metal 命令缓冲的 CPU 侧 addCompletedHandler 生命周期：
+  // 捕获返回的 RAII token 至 completion handler 末尾释放，确保 clear_pools() 与析构前全部回调归零。
+  std::shared_ptr<void> track_command_completion() noexcept;
+
   // 供同层 MetalRenderer 与 macOS CAMetalLayer 呈现器读取底层 Metal 对象（不透明指针）。
   void* native_device() const noexcept;
   void* native_command_queue() const noexcept;

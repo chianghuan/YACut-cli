@@ -201,10 +201,10 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   const std::optional<std::filesystem::path> clip = find_clip_a();
   ASSERT_TRUE(clip.has_value());
 
-  SimpleOpener opener;
+  auto opener = std::make_shared<SimpleOpener>();
   EditorConfig ed_cfg;
   ed_cfg.resource_root = clip->parent_path().string();
-  ed_cfg.asset_opener = &opener;
+  ed_cfg.asset_opener = opener;
   auto created = YACutEditor::create(ed_cfg);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
@@ -257,8 +257,8 @@ TEST(YACutExporter, PreEncodeResampleWithFillModeAndCustom24Fps) {
   const std::optional<std::filesystem::path> clip = find_clip_a();
   ASSERT_TRUE(clip.has_value());
 
-  SimpleOpener opener;
-  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), &opener});
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(make_draft(clip->filename().string(), 320, 180, 500)).ok());
@@ -297,8 +297,8 @@ TEST(YACutExporter, CancelCleansStagingFileAndPreservesExistingTargetFile) {
     existing << "ORIGINAL_GOOD_FILE";
   }
 
-  SimpleOpener opener;
-  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), &opener});
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(make_draft(clip->filename().string(), 320, 180, 2000)).ok());
@@ -335,9 +335,9 @@ TEST(YACutExporter, RetargetPreservesStableFacadesAndRestoresPreviewBookmark) {
   const std::optional<std::filesystem::path> clip = find_clip_a();
   ASSERT_TRUE(clip.has_value());
 
-  SimpleSurface surface;
-  SimpleOpener opener;
-  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), &opener});
+  auto surface = std::make_shared<SimpleSurface>();
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(make_draft(clip->filename().string(), 320, 180, 800)).ok());
@@ -394,9 +394,9 @@ TEST(YACutExporter, CloneSupportsConcurrentPreviewAndBackgroundExport) {
   const std::optional<std::filesystem::path> clip = find_clip_a();
   ASSERT_TRUE(clip.has_value());
 
-  SimpleSurface surface;
-  SimpleOpener opener;
-  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), &opener});
+  auto surface = std::make_shared<SimpleSurface>();
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(make_draft(clip->filename().string(), 320, 180, 600)).ok());

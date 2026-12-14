@@ -407,8 +407,8 @@ TEST(DisplayOrientation, VideoPipelineCorrectsRotationAndFlipAcrossProbeGrabberA
     EXPECT_EQ(probed.value().height, c.expect_h);
 
     // 2) Grabber 验证 VideoPipeline 抽帧结果已按展示尺寸与四象限方向旋正。
-    TestOpener opener;
-    auto created = YACutEditor::create(EditorConfig{in_mp4.parent_path().string(), &opener});
+    auto opener = std::make_shared<TestOpener>();
+    auto created = YACutEditor::create(EditorConfig{in_mp4.parent_path().string(), opener});
     ASSERT_TRUE(created.has_value());
     YACutEditor& editor = *created.value();
     ASSERT_TRUE(editor.load(make_video_draft(in_mp4.filename().string(), c.expect_w, c.expect_h, 180))
@@ -444,7 +444,7 @@ TEST(DisplayOrientation, VideoPipelineCorrectsRotationAndFlipAcrossProbeGrabberA
       EXPECT_EQ(exp_probe.value().height, c.expect_h);
 
       // 重新抽帧确认导出成片四象限方向无二次旋转。
-      auto verify_ed = YACutEditor::create(EditorConfig{out_mp4.parent_path().string(), &opener});
+      auto verify_ed = YACutEditor::create(EditorConfig{out_mp4.parent_path().string(), opener});
       ASSERT_TRUE(verify_ed.has_value());
       ASSERT_TRUE(verify_ed.value()
                       ->load(make_video_draft(out_mp4.filename().string(), c.expect_w, c.expect_h, 150))

@@ -395,22 +395,21 @@ core::Task<void> run_audio_block(std::shared_ptr<PlayerSession> session, InFligh
 
 class YACutPlayer::Impl {
  public:
-  Impl(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface, PlayerContent content,
-       std::shared_ptr<PlayerGraph> shared_graph, hal::IAudioOutput* audio_output,
-       std::shared_ptr<hal::VideoSurface> surface_owner,
-       std::shared_ptr<hal::IAudioOutput> audio_output_owner,
+  Impl(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<hal::VideoSurface> surface,
+       PlayerContent content, std::shared_ptr<PlayerGraph> shared_graph,
+       std::shared_ptr<hal::IAudioOutput> audio_output,
        std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout,
        bool direct_gpu_passthrough)
       : runtime_(std::move(runtime)),
-        surface_owner_(std::move(surface_owner)),
-        audio_output_owner_(std::move(audio_output_owner)),
-        audio_output_(audio_output),
+        surface_owner_(std::move(surface)),
+        audio_output_owner_(std::move(audio_output)),
+        audio_output_(audio_output_owner_.get()),
         direct_gpu_passthrough_(direct_gpu_passthrough),
         drain_timeout_(drain_timeout.count() > 0 ? drain_timeout : kDefaultDrainTimeout),
         refresh_timeout_(refresh_timeout.count() > 0 ? refresh_timeout : kDefaultRefreshTimeout),
         content_(std::move(content)),
         control_(std::make_shared<ControlChannel>()),
-        session_(std::make_shared<PlayerSession>(*runtime_, surface, control_,
+        session_(std::make_shared<PlayerSession>(*runtime_, *surface_owner_, control_,
                                                  std::move(shared_graph))),
         admission_(kAdmissionCapacity),
         transport_(session_->transport),
@@ -1822,21 +1821,19 @@ core::Status YACutPlayer::shutdown(bool preserve_shared_graph) {
   return st;
 }
 
-core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime, hal::VideoSurface& surface,
+core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
+                                       std::shared_ptr<hal::VideoSurface> surface,
                                        PlayerContent content,
                                        std::shared_ptr<PlayerGraph> shared_graph,
-                                       hal::IAudioOutput* audio_output,
-                                       std::shared_ptr<hal::VideoSurface> surface_owner,
-                                       std::shared_ptr<hal::IAudioOutput> audio_output_owner,
+                                       std::shared_ptr<hal::IAudioOutput> audio_output,
                                        std::chrono::milliseconds drain_timeout,
                                        std::chrono::milliseconds refresh_timeout,
                                        bool direct_gpu_passthrough) {
-  if (impl_ || shared_graph == nullptr) {
+  if (impl_ || surface == nullptr || shared_graph == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
-  auto next = std::make_unique<Impl>(std::move(runtime), surface, std::move(content),
-                                     std::move(shared_graph), audio_output,
-                                     std::move(surface_owner), std::move(audio_output_owner),
+  auto next = std::make_unique<Impl>(std::move(runtime), std::move(surface), std::move(content),
+                                     std::move(shared_graph), std::move(audio_output),
                                      drain_timeout, refresh_timeout, direct_gpu_passthrough);
   {
     std::lock_guard<std::mutex> lock(facade_mutex_);

@@ -251,9 +251,9 @@ TEST(Grabber, CapturesMultiTrackDraftInPngBmpYuvAndContactSheet) {
   const std::filesystem::path draft_file = data_path("drafts/12-preview-image-overlay-720p.json");
   ASSERT_TRUE(std::filesystem::exists(draft_file));
 
-  FileAssetOpener opener;
+  auto opener = std::make_shared<FileAssetOpener>();
   Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), &opener});
+      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(read_text(draft_file)).ok());
@@ -324,11 +324,10 @@ TEST(Grabber, RetargetPlayerToGrabberAndBackRestoresPlayheadBookmark) {
   const std::filesystem::path draft_file = data_path("drafts/12-preview-image-overlay-720p.json");
   ASSERT_TRUE(std::filesystem::exists(draft_file));
 
-  // Surface 声明在 Editor 之前，确保析构顺序安全。
-  SimpleSurface surface(1280, 720);
-  FileAssetOpener opener;
+  auto surface = std::make_shared<SimpleSurface>(1280, 720);
+  auto opener = std::make_shared<FileAssetOpener>();
   Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), &opener});
+      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(read_text(draft_file)).ok());
@@ -417,9 +416,9 @@ TEST(MediaExtract, ExtractsSingleAssetAudioWavM4aAndTimelineWavExport) {
 
   // 4) 时间线纯音频 WAV 导出（YACutExporter video.enabled=false, format="wav", 16kHz mono）
   const std::filesystem::path draft_file = data_path("drafts/12-preview-image-overlay-720p.json");
-  FileAssetOpener opener;
+  auto opener = std::make_shared<FileAssetOpener>();
   Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), &opener});
+      YACutEditor::create(EditorConfig{draft_file.parent_path().string(), opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
   ASSERT_TRUE(editor.load(read_text(draft_file)).ok());

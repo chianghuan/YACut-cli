@@ -92,6 +92,7 @@ struct PreviewSink::PendingItem {
 struct PreviewSink::PacerState {
   mutable std::mutex mutex;
   std::condition_variable drive_done_cv;
+  std::string name;
   PreviewSink* owner = nullptr;
   std::map<TokenId, std::shared_ptr<PendingItem>> pending;
   TimerExecutor::Handle timer_handle;
@@ -112,6 +113,7 @@ PreviewSink::PreviewSink(std::string_view name, Executor& executor, IFramePresen
   if (!now_) {
     now_ = [] { return std::chrono::steady_clock::now(); };
   }
+  state_->name = name_;
   state_->owner = this;
 }
 
@@ -356,17 +358,21 @@ void PreviewSink::drive_paced() {
 }
 
 Task<VideoResult> PreviewSink::consume(const VideoToken& token, VideoResult upstream) {
+  // 通过 PacerState 保活 metric_name 视图，避免 ~PreviewSink() 先返回后 run_on 尾段 UAF。
+  std::shared_ptr<PacerState> state = state_;
+  const std::string_view metric_name = state->name;
   return run_on<VideoResult>(
-      executor_, token, name_, metrics(),
-      [this, &token, res = std::move(upstream)]() mutable -> Task<VideoResult> {
+      executor_, token, metric_name, metrics(),
+      [this, state = std::move(state), tok = token,
+       res = std::move(upstream)]() mutable -> Task<VideoResult> {
         {
-          std::lock_guard<std::mutex> lock(state_->mutex);
-          if (state_->aborted) {
+          std::lock_guard<std::mutex> lock(state->mutex);
+          if (state->aborted || state->owner == nullptr) {
             co_return VideoResult::cancelled();
           }
         }
         const std::chrono::steady_clock::time_point started = now_();
-        co_return co_await consume_on_executor(token, std::move(res), started);
+        co_return co_await consume_on_executor(tok, std::move(res), started);
       });
 }
 

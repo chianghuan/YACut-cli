@@ -72,9 +72,7 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     co_return AudioResult::success(std::move(mixed), request.range);
   }
 
-  std::vector<AudioRequest> sub_requests;
   std::vector<Task<AudioResult>> tasks;
-  sub_requests.reserve(tracks.size());
   tasks.reserve(tracks.size());
 
   for (TrackId track : tracks) {
@@ -84,8 +82,7 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     if (!pull_track) {
       co_return AudioResult::failed(ExecError::invalid_state);
     }
-    sub_requests.push_back(sub_request_for(request, track));
-    tasks.push_back(pull_track(track, sub_requests.back()));
+    tasks.push_back(pull_track(track, sub_request_for(request, track)));
   }
 
   if (!tasks.empty()) {

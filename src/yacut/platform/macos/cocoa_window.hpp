@@ -80,11 +80,12 @@ class DesktopWindow {
   void set_scrub_callback(ScrubCallback callback);
 
   // 直接将 Metal 纹理（id<MTLTexture>）经 CAMetalLayer（sRGB）绘制到窗口，零 CPU 回读。
-  // 传入 frame 用于在异步上屏命令完成前保活纹理槽位，避免提前归还纹理池被后续帧覆写。
+  // 传入 frame 与可选 completion_guard 用于在异步上屏命令完成前保活纹理槽位并纳入上下文排空计数。
   core::Status present_metal_texture(const void* mtl_texture, const void* mtl_command_queue,
                                      core::FrameRef frame, std::uint32_t rect_x,
                                      std::uint32_t rect_y, std::uint32_t rect_w,
-                                     std::uint32_t rect_h);
+                                     std::uint32_t rect_h,
+                                     std::shared_ptr<void> completion_guard = {});
 
  private:
   std::shared_ptr<DesktopWindowImpl> impl_;

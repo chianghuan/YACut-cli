@@ -34,6 +34,13 @@ PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
 
 PlayerGraph::~PlayerGraph() { shutdown(); }
 
+void PlayerGraph::sync_metrics() noexcept {
+  video_.sync_sink_metrics();
+  if (audio_ != nullptr) {
+    audio_->sync_metrics();
+  }
+}
+
 void PlayerGraph::abort_in_flight(bool permanent) noexcept {
   video_.abort_in_flight(permanent);
   if (audio_ != nullptr) {

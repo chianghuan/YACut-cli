@@ -23,7 +23,7 @@ namespace yacut::core {
 
 class AudioMixer final {
  public:
-  using TrackPullFn = std::function<Task<AudioResult>(TrackId, const AudioRequest&)>;
+  using TrackPullFn = std::function<Task<AudioResult>(TrackId, AudioRequest)>;
 
   AudioMixer(std::string_view name, Executor& executor);
 

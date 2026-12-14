@@ -32,6 +32,9 @@ class ThreadPoolExecutor final : public Executor {
 
   ~ThreadPoolExecutor() override;
 
+  // 显式停止并等待全部工作线程排空退出（幂等；供上层在释放底层硬件/GPU 句柄前先停线程池）。
+  void stop() noexcept;
+
   ThreadPoolExecutor(const ThreadPoolExecutor&) = delete;
   ThreadPoolExecutor& operator=(const ThreadPoolExecutor&) = delete;
 

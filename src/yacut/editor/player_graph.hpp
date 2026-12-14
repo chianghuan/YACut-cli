@@ -26,6 +26,7 @@ class PlayerGraph {
   PlayerGraph& operator=(const PlayerGraph&) = delete;
 
   VideoCompileResult compile(const PlayerContent& content);
+  void sync_metrics() noexcept;
   void abort_in_flight(bool permanent = false) noexcept;
   void shutdown() noexcept;
 

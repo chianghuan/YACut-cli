@@ -128,8 +128,10 @@ void TimerExecutor::run(std::string thread_name) {
 
   for (;;) {
     if (stopping_) {
-      // 关停排空：释放未取消的协程挂起句柄，避免析构时挂起协程永久泄漏；普通定时回调直接丢弃。
+      // 关停排空：释放未取消的协程挂起句柄，避免析构时挂起协程永久泄漏；普通定时回调移出锁外析构，
+      // 防止回调捕获对象的析构函数调用 Handle::cancel() 造成自死锁。
       std::vector<std::coroutine_handle<>> pending_handles;
+      std::vector<std::function<void()>> dropped_callbacks;
       while (!heap_.empty()) {
         detail::TimerItem item = heap_.top();
         heap_.pop();
@@ -137,9 +139,12 @@ void TimerExecutor::run(std::string thread_name) {
           pending_handles.push_back(item.entry->handle);
           item.entry->handle = {};
         }
-        item.entry->callback = {};
+        if (item.entry->callback) {
+          dropped_callbacks.push_back(std::move(item.entry->callback));
+        }
       }
       lock.unlock();
+      dropped_callbacks.clear();
       for (std::coroutine_handle<> h : pending_handles) {
         base_.post(h);
       }

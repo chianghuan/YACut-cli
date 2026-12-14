@@ -79,6 +79,7 @@ class VideoPipeline final : public EpochParticipant {
 
   // 控制面停止请求后调用：先停 Sink、再排空关闭所有 ClipSession，可重复调用。
   void shutdown() noexcept;
+  void sync_sink_metrics() noexcept;
 
   // 主动打断全链路在途阻塞读与预读等待（可跨线程调用）。
   void abort_in_flight(bool permanent = false) noexcept;
@@ -117,7 +118,6 @@ class VideoPipeline final : public EpochParticipant {
  private:
   void rebuild_sink(
       core::ExportSink::TransparentFrameFactory export_transparent_factory = {});
-  void sync_sink_metrics() noexcept;
   core::RenderPlan build_plan_for_token(const core::VideoToken& token);
 
   EditorRuntime& runtime_;

@@ -57,8 +57,8 @@ enum class EditorTarget : std::uint8_t {
 struct EditorConfig {
   // 资源根目录：草稿里的相对路径一律拼接到它下面。
   std::string resource_root;
-  // 宿主提供的素材打开能力；必须非空，且存活期不短于编辑器。
-  draft::AssetOpener* asset_opener = nullptr;
+  // 宿主提供的素材打开能力（共享所有权）；必须非空，自动随 clone() 共享保活。
+  std::shared_ptr<draft::AssetOpener> asset_opener;
   // 停播、Seek、重建与析构时的在途排空超时上限；<= 0 时回落到默认值 2000ms。
   std::chrono::milliseconds drain_timeout{2000};
   // 暂停态单帧刷新的等待超时上限；<= 0 时回落到默认值 2000ms。
@@ -108,12 +108,8 @@ class YACutEditor {
   EditorTarget current_target() const noexcept { return target_; }
 
   // 绑定输出面（以及可选的音频输出设备与预览目标配置）并激活播控面板。
-  // 未加载草稿、已绑定或帧率非法时返回错误。输出面与音频设备必须比编辑器存活更久。
-  core::Status attach_surface(hal::VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
-                              PlayerConfig config = {});
-
-  // 共享所有权重载：当停机排空因极端驱动卡死超时转交后台回收时，同时保活输出面与音频设备，
-  // 直到在途协程彻底退出后再安全析构，宿主无需等待即可释放自身引用。
+  // 采用 shared_ptr 共享所有权：支持移动端 Surface 生命周期解耦与极端排空超时后台回收保活，
+  // 确保在途协程彻底退出后再安全解绑与析构。未加载草稿、surface 为空、已绑定或帧率非法时返回错误。
   core::Status attach_surface(std::shared_ptr<hal::VideoSurface> surface,
                               std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                               PlayerConfig config = {});
@@ -138,8 +134,6 @@ class YACutEditor {
   // 切回 player 时自动恢复离开 player 时记录的 playhead 书签）。
   core::Status retarget_to_exporter(ExportConfig config);
   core::Status retarget_to_grabber(GrabberConfig config = {});
-  core::Status retarget_to_player(hal::VideoSurface& surface, hal::IAudioOutput* audio_output = nullptr,
-                                  PlayerConfig config = {});
   core::Status retarget_to_player(std::shared_ptr<hal::VideoSurface> surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                                   PlayerConfig config = {});
@@ -155,9 +149,9 @@ class YACutEditor {
   YACutGrabber& grabber() noexcept { return *grabber_; }
   const YACutGrabber& grabber() const noexcept { return *grabber_; }
 
-  // 宿主注入可观测性采集器：非空时所有 stage 自动打点；必须在 attach_surface
-  // 之前设置（或在 detach 后重建图之前），下次 compile 时透传到 Flow。
-  void set_metrics(core::Metrics* metrics) noexcept;
+  // 宿主注入可观测性采集器（共享所有权，自动随 clone() 与超时收尸线程保活）；
+  // 非空时所有 stage 自动打点；必须在 attach_surface 之前设置（或 detach 后重建图之前）。
+  void set_metrics(std::shared_ptr<core::Metrics> metrics) noexcept;
 
   // 平台能力注册表：宿主在 attach_surface 前注册硬解/渲染等平台后端（如 Apple VideoToolbox）。
   core::BackendRegistry& backends() noexcept;
@@ -167,9 +161,8 @@ class YACutEditor {
   explicit YACutEditor(EditorConfig config);
   void ensure_renderer();
   core::Status ensure_shared_graph(bool need_audio);
-  core::Status attach_player_impl(hal::VideoSurface& surface, hal::IAudioOutput* audio_output,
-                                  std::shared_ptr<hal::VideoSurface> surface_owner,
-                                  std::shared_ptr<hal::IAudioOutput> audio_output_owner,
+  core::Status attach_player_impl(std::shared_ptr<hal::VideoSurface> surface,
+                                  std::shared_ptr<hal::IAudioOutput> audio_output,
                                   PlayerConfig config, bool restore_bookmark);
 
   EditorConfig config_;

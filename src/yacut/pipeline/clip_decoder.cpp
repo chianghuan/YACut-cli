@@ -187,7 +187,7 @@ void ClipDecoder::publish_cursor() noexcept {
 core::Task<VideoResult> ClipDecoder::decode(const core::VideoToken& token,
                                             std::optional<core::ClipRequest> request) {
   return core::run_on<VideoResult>(
-      executor_, token, name_, metrics_,
+      executor_, token, name_, metrics_.load(std::memory_order_acquire),
       [this, &token, req = std::move(request)]() mutable -> core::Task<VideoResult> {
         return decode_on_executor(token, std::move(req));
       });

@@ -80,10 +80,10 @@ int run_editor(const PreviewOptions& options) {
     return 3;
   }
 
-  DesktopAssetOpener opener;
+  auto opener = std::make_shared<DesktopAssetOpener>();
   EditorConfig editor_config;
   editor_config.resource_root = prepared->resource_root;
-  editor_config.asset_opener = &opener;
+  editor_config.asset_opener = opener;
   editor_config.prefer_gpu = options.prefer_gpu;
   Expected<std::unique_ptr<YACutEditor>> created = YACutEditor::create(std::move(editor_config));
   if (!created) {
@@ -94,9 +94,9 @@ int run_editor(const PreviewOptions& options) {
   // 注册 Apple VideoToolbox 硬件视频解码器与 ImageIO；不支持的码流自动回落 FFmpeg 软解。
   static_cast<void>(yacut::platform::apple::register_apple_backends(editor.backends()));
 
-  ConsoleMetricsSink metrics_sink;
-  Metrics metrics(metrics_sink);
-  editor.set_metrics(&metrics);
+  auto metrics_sink = std::make_shared<ConsoleMetricsSink>();
+  auto metrics = std::make_shared<Metrics>(metrics_sink);
+  editor.set_metrics(metrics);
 
   const Status loaded = editor.load(prepared->draft_json);
   if (!loaded.ok()) {
@@ -113,27 +113,27 @@ int run_editor(const PreviewOptions& options) {
 
   const std::string title =
       "YACut 桌面预览 - " + yacut::preview_common::utf8_path(prepared->display_name);
-  DesktopVideoSurface surface(DesktopSurfaceConfig{
+  auto surface = std::make_shared<DesktopVideoSurface>(DesktopSurfaceConfig{
       editor.canvas_width(), editor.canvas_height(), title, options.prefer_gpu});
-  if (!surface.create().ok()) {
+  if (!surface->create().ok()) {
     std::cerr << "无法创建预览窗口。\n";
     return 1;
   }
 
-  DesktopAudioOutput audio_output;
+  auto audio_output = std::make_shared<DesktopAudioOutput>();
   const yacut::editor::PlayerConfig player_config{yacut::core::RationalFps{options.fps, 1}};
-  Status attached = editor.attach_surface(surface, &audio_output, player_config);
+  Status attached = editor.attach_surface(surface, audio_output, player_config);
   if (!attached.ok() && attached.error() == ErrorCode::audio_failed) {
     std::cerr << "[音频告警] 无法打开默认 macOS 音频设备，降级为静音视频预览。\n";
     attached = editor.attach_surface(surface, nullptr, player_config);
   }
   if (!attached.ok()) {
     std::cerr << "无法创建播放器，素材可能已损坏或使用了不支持的编码。\n";
-    surface.close();
+    surface->close();
     return 5;
   }
   std::cout << "[渲染] 后端: "
-            << (surface.using_metal()
+            << (surface->using_metal()
                     ? "Metal GPU (零回读 CAMetalLayer)"
                     : (editor.using_gpu_renderer() ? "Metal 离屏 GPU + CPU 回读呈现"
                                                    : "CPU 兜底"))
@@ -144,11 +144,11 @@ int run_editor(const PreviewOptions& options) {
   ScrubController scrub_controller(player, total_duration);
   PreviewActionController actions(editor, player, options.fps, prepared->export_stem);
 
-  surface.set_overlay_provider([&scrub_controller] {
+  surface->set_overlay_provider([&scrub_controller] {
     return yacut::preview_common::format_timecode(scrub_controller.display_position());
   });
 
-  surface.set_progress_provider([&scrub_controller, total_duration] {
+  surface->set_progress_provider([&scrub_controller, total_duration] {
     ProgressOverlay overlay;
     const std::chrono::nanoseconds pos = scrub_controller.display_position();
     if (total_duration.count() > 0) {
@@ -160,26 +160,35 @@ int run_editor(const PreviewOptions& options) {
     return overlay;
   });
 
-  surface.set_scrub_callback([&scrub_controller](ScrubPhase phase, double fraction) {
+  surface->set_scrub_callback([&scrub_controller](ScrubPhase phase, double fraction) {
     scrub_controller.on_scrub(to_common_phase(phase), fraction);
   });
 
+  auto clear_surface_callbacks = [&surface]() {
+    surface->set_key_callback({});
+    surface->set_scrub_callback({});
+    surface->set_overlay_provider({});
+    surface->set_progress_provider({});
+  };
+
   if (!player.play().ok()) {
     std::cerr << "无法开始播放。\n";
+    clear_surface_callbacks();
     scrub_controller.stop();
     editor.detach_surface();
-    surface.close();
+    surface->close();
     return 5;
   }
 
-  surface.set_key_callback(
+  surface->set_key_callback(
       [&actions](DesktopKey key) { actions.handle(translate_desktop_key(key)); });
   yacut::preview_common::print_usage_controls();
 
-  const int window_result = surface.run_message_loop();
+  const int window_result = surface->run_message_loop();
+  clear_surface_callbacks();
   scrub_controller.stop();
   const yacut::core::TransportSnapshot snapshot = player.snapshot();
-  const std::uint64_t presented = surface.presented();
+  const std::uint64_t presented = surface->presented();
   actions.shutdown_export();
 
   const Status released = editor.detach_surface();
