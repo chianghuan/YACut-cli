@@ -51,7 +51,7 @@ class MetalRenderer final : public hal::IRenderer,
                                                        const core::VideoToken& token) override;
 
   // 停播排空后调用，释放 Metal 纹理池与上游引用。
-  void reset_pools() noexcept;
+  void reset_pools() noexcept override;
 
   MetalGpuContext& metal_context() noexcept { return context_; }
 

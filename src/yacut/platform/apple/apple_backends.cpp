@@ -6,9 +6,11 @@
 #include <memory>
 #include <string>
 
+#include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/platform/apple/imageio_image_decoder.hpp"
 #include "yacut/platform/apple/imageio_image_encoder.hpp"
+#include "yacut/platform/apple/metal_renderer.hpp"
 #include "yacut/platform/apple/videotoolbox_decoder.hpp"
 
 namespace yacut::platform::apple {
@@ -34,9 +36,22 @@ core::Status register_apple_backends(core::BackendRegistry& registry) {
     return s;
   }
 
+  if (const core::Status s = registry.register_backend(
+          BackendKind::image_encoder, std::string(kImageIOImageEncoderName),
+          []() -> Result { return Result(std::make_unique<ImageIOImageEncoder>()); });
+      !s.ok()) {
+    return s;
+  }
+
   return registry.register_backend(
-      BackendKind::image_encoder, std::string(kImageIOImageEncoderName),
-      []() -> Result { return Result(std::make_unique<ImageIOImageEncoder>()); });
+      BackendKind::renderer, std::string(kAppleMetalRendererName), []() -> Result {
+        auto renderer = std::make_shared<MetalRenderer>();
+        if (!renderer->valid()) {
+          return core::ErrorCode::backend_creation_failed;
+        }
+        return Result(std::make_unique<hal::RendererBackend>(
+            std::string(kAppleMetalRendererName), std::move(renderer)));
+      });
 }
 
 }  // namespace yacut::platform::apple

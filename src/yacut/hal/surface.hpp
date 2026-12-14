@@ -13,6 +13,7 @@
 // on_pipeline_destroy()，使渲染设备内的纹理池先于图内阶段释放。
 
 #include <cstdint>
+#include <memory>
 
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/core/runtime/frame_output.hpp"
@@ -39,6 +40,16 @@ class VideoSurface : public core::IFramePresenter {
   // 视口画幅填充模式（默认 core::FillMode::aspect_fit）；具体平台 Surface 可覆写以支持实时切换。
   virtual void set_fill_mode(core::FillMode /*mode*/) noexcept {}
   virtual core::FillMode fill_mode() const noexcept { return core::FillMode::aspect_fit; }
+
+  // 尝试绑定编辑器持有的共享渲染器（用于零回读 GPU-to-GPU 直通上屏）。
+  // 返回 true 表示本 Surface 接管直通上屏并强持有该 shared_ptr 直至 detach_renderer()；
+  // 返回 false 表示不支持直通，上游自动回读为 cpu_buffer 后喂给 present()。
+  virtual bool attach_renderer(std::shared_ptr<hal::IRenderer> /*renderer*/) noexcept {
+    return false;
+  }
+
+  // 解绑渲染器：清窗口末帧缓存、拆 SwapChain/Surface 并在锁外释放 renderer 强引用（幂等）。
+  virtual void detach_renderer() noexcept {}
 
   // 图析构前的拆除回调：释放渲染设备中持有上游 FrameRef 的纹理池。
   // 播放器保证在此之前已完成停播与在途排空。

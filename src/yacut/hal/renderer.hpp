@@ -20,10 +20,16 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
+#include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
@@ -122,9 +128,21 @@ struct ImportedTexture {
   std::uint64_t completion_fence = 0;      // 0 = 立即完成
 };
 
+// GPU→CPU 像素回读目标描述（供导出软编、截帧与非直通 Surface 共用）。
+struct ReadbackTarget {
+  std::uint8_t* data = nullptr;
+  // 每行字节跨度；0 表示按 width * 4 紧密排列。
+  std::size_t stride = 0;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  PixelFormat format = PixelFormat::bgra8;
+};
+
 // GPU 上下文：渲染执行器、纹理池与外部纹理导入的归属者。
 //
-// 线程模型：由渲染节点在渲染执行器上单线程访问，接口不保证并发安全。
+// 线程模型：
+// - texture_pool() / import_texture() 由渲染节点在 executor() 上单线程访问；
+// - wait_cpu() 与 readback() 保证跨线程安全，可在导出/截帧/呈现线程直接调用。
 class IGpuContext {
  public:
   IGpuContext() = default;
@@ -142,10 +160,60 @@ class IGpuContext {
   // 导入外部平台纹理；不支持的路径返回错误码，由调用方降级。
   virtual core::Expected<ImportedTexture> import_texture(const ExternalTexture& external) = 0;
 
-  // 等待某帧的上游 GPU 工作完成（CPU 侧阻塞），供呈现/回读等必须读到最终像素的路径调用。
+  // 等待某帧的上游 GPU 工作完成（CPU 侧阻塞），供非直通呈现/回读等必须读到最终像素的路径调用。
   // 异步后端（Vulkan / Metal）实现为等待 timeline 到达 sync.seq；
   // 同步后端（CPU / Mock）载荷天然就绪，默认实现直接返回 true。
   virtual bool wait_cpu(core::FrameSync /*sync*/) { return true; }
+
+  // 跨线程安全的等尺寸像素回读原语（支持 BGRA8 / RGBA8，原生兼容 cpu_buffer 透传）。
+  // GPU 后端覆写此方法处理 native_texture，并在遇 cpu_buffer 时委托基类实现。
+  virtual core::Status readback(const core::FrameRef& frame, const ReadbackTarget& target) {
+    if (!frame.valid() || target.data == nullptr || target.width == 0 || target.height == 0) {
+      return core::ErrorCode::invalid_argument;
+    }
+    if (target.format != PixelFormat::bgra8 && target.format != PixelFormat::rgba8) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const auto* tex = frame.as<GpuTexture>();
+    if (tex == nullptr || tex->native_texture == nullptr || tex->width != target.width ||
+        tex->height != target.height) {
+      return core::ErrorCode::invalid_argument;
+    }
+    if (tex->kind != TextureKind::cpu_buffer ||
+        (tex->format != PixelFormat::bgra8 && tex->format != PixelFormat::rgba8)) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const core::FrameSync sync = frame.sync();
+    if (!sync.ready() && !wait_cpu(sync)) {
+      return core::ErrorCode::render_failed;
+    }
+    const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
+    const std::size_t dst_stride = target.stride == 0 ? row_bytes : target.stride;
+    if (dst_stride < row_bytes) {
+      return core::ErrorCode::invalid_argument;
+    }
+    const auto* src = static_cast<const std::uint8_t*>(tex->native_texture);
+    const bool swap_rb = (tex->format != target.format);
+    if (!swap_rb && dst_stride == row_bytes) {
+      std::memcpy(target.data, src, row_bytes * target.height);
+      return {};
+    }
+    for (std::uint32_t y = 0; y < target.height; ++y) {
+      const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
+      std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
+      if (!swap_rb) {
+        std::memcpy(dst_row, src_row, row_bytes);
+      } else {
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 4U + 2];
+          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
+          dst_row[x * 4U + 2] = src_row[x * 4U + 0];
+          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
+        }
+      }
+    }
+    return {};
+  }
 };
 
 // 渲染能力描述（图编译期经能力工厂查询）。
@@ -270,6 +338,28 @@ class IRenderer {
 
   // 单轨色彩转换能力；CPU / Mock 渲染器返回 nullptr。
   virtual IColorConvertRenderer* color_convert_renderer() noexcept { return nullptr; }
+
+  // 彻底释放图后调用：排空在途 GPU 命令并清理纹理池，释放池内持有的上游引用。
+  virtual void reset_pools() noexcept {}
+};
+
+// 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，
+// 使 YACutEditor 无需直接依赖平台 GPU 头文件即可按能力探测懒创建离屏渲染器。
+class RendererBackend final : public core::Backend {
+ public:
+  RendererBackend(std::string name, std::shared_ptr<IRenderer> renderer)
+      : name_(std::move(name)), renderer_(std::move(renderer)) {}
+
+  core::BackendKind kind() const noexcept override { return core::BackendKind::renderer; }
+  std::string_view name() const noexcept override { return name_; }
+
+  IRenderer* renderer() noexcept { return renderer_.get(); }
+  const IRenderer* renderer() const noexcept { return renderer_.get(); }
+  std::shared_ptr<IRenderer> take_renderer() noexcept { return std::move(renderer_); }
+
+ private:
+  std::string name_;
+  std::shared_ptr<IRenderer> renderer_;
 };
 
 }  // namespace yacut::hal

@@ -60,6 +60,7 @@ class DesktopCpuRenderer final : public hal::IRenderer, public hal::ICompositorR
 
   // 主人侧拆除钩子：必须在引用本渲染器的 Flow 析构之前调用。
   void release_resources() noexcept { context_.clear_texture_pools(); }
+  void reset_pools() noexcept override { release_resources(); }
 
  private:
   DesktopGpuContext context_;

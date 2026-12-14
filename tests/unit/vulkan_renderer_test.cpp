@@ -354,3 +354,59 @@ TEST(VulkanRenderer, ImportAndGpuColorConvertNv12WorksEndToEnd) {
   EXPECT_NEAR(px[2], 0, 5);    // R
   EXPECT_EQ(px[3], 255);       // A
 }
+
+TEST(VulkanRenderer, ReadbackNativeTextureSupportsBgraRgbaAndStride) {
+  VulkanRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  // 4x2 BGRA 纯色输入（B=30, G=120, R=220, A=255）
+  std::vector<std::uint8_t> src(4U * 2U * 4U);
+  for (std::size_t i = 0; i < 8; ++i) {
+    src[i * 4 + 0] = 30;
+    src[i * 4 + 1] = 120;
+    src[i * 4 + 2] = 220;
+    src[i * 4 + 3] = 255;
+  }
+  ExternalTexture ext;
+  ext.native_handle = src.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = 4;
+  ext.height = 2;
+  ext.color = working_color();
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  RenderLayer layer;
+  layer.texture = imported.value().frame;
+  std::array<RenderLayer, 1> layers{layer};
+  RenderRequest req;
+  req.layers = layers;
+  req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 4, 2};
+  req.output_color = working_color();
+  auto rendered = yacut::core::sync_wait(renderer.compositor_renderer()->render(req, VideoToken{}));
+  ASSERT_TRUE(rendered.has_value());
+  ASSERT_TRUE(rendered.value().frame.valid());
+
+  // 1) 紧密 BGRA8 回读
+  std::vector<std::uint8_t> bgra(4U * 2U * 4U, 0);
+  yacut::hal::ReadbackTarget t_bgra{bgra.data(), 0, 4, 2, PixelFormat::bgra8};
+  ASSERT_TRUE(renderer.context().readback(rendered.value().frame, t_bgra).ok());
+  EXPECT_NEAR(bgra[0], 30, 2);
+  EXPECT_NEAR(bgra[1], 120, 2);
+  EXPECT_NEAR(bgra[2], 220, 2);
+  EXPECT_EQ(bgra[3], 255);
+
+  // 2) 带自定义 stride 的 RGBA8 回读（验证同命令缓冲布局闭环还原后可重复回读）
+  constexpr std::size_t kStride = 32;
+  std::vector<std::uint8_t> rgba(kStride * 2U, 0);
+  yacut::hal::ReadbackTarget t_rgba{rgba.data(), kStride, 4, 2, PixelFormat::rgba8};
+  ASSERT_TRUE(renderer.context().readback(rendered.value().frame, t_rgba).ok());
+  EXPECT_NEAR(rgba[0], 220, 2);           // row 0 R
+  EXPECT_NEAR(rgba[1], 120, 2);           // row 0 G
+  EXPECT_NEAR(rgba[2], 30, 2);            // row 0 B
+  EXPECT_NEAR(rgba[kStride + 0], 220, 2); // row 1 R
+  EXPECT_NEAR(rgba[kStride + 2], 30, 2);  // row 1 B
+}

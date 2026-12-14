@@ -27,8 +27,11 @@ target_link_libraries(yacut_platform_windows
   PRIVATE user32 gdi32 ole32 windowscodecs dxgi mscms)
 target_compile_definitions(yacut_platform_windows PRIVATE
   UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+if(YACUT_BUILD_DESKTOP_PREVIEW)
+  target_compile_definitions(yacut_platform_windows PUBLIC YACUT_HAS_WIN32_SURFACE=1)
+endif()
 
-if(YACUT_BUILD_DESKTOP_PREVIEW AND YACUT_VULKAN_FOUND)
+if(YACUT_VULKAN_FOUND)
   find_package(Vulkan REQUIRED)
   target_link_libraries(yacut_platform_windows
     PUBLIC yacut::platform_vulkan

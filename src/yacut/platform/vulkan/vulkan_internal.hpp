@@ -86,6 +86,16 @@ struct VulkanGpuContext::Impl {
     bool in_flight = false;
   };
 
+  struct ReadbackSlot {
+    VkCommandPool cmd_pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    VkDeviceSize capacity = 0;
+  };
+
   explicit Impl(VulkanContextOptions opts);
   ~Impl();
 
@@ -95,6 +105,9 @@ struct VulkanGpuContext::Impl {
                                  VkMemoryPropertyFlags properties) const noexcept;
   bool ensure_upload_slot(UploadSlot& slot, VkDeviceSize required_bytes) noexcept;
   UploadSlot* acquire_upload_slot_locked(VkDeviceSize required_bytes) noexcept;
+  bool ensure_readback_slot(ReadbackSlot& slot, VkDeviceSize required_bytes) noexcept;
+  core::Status readback_native(const core::FrameRef& frame,
+                               const hal::ReadbackTarget& target) noexcept;
   bool create_image_plane(VkFormat format, std::uint32_t width, std::uint32_t height,
                           VkImageUsageFlags usage, VulkanPlane& out) noexcept;
   bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
@@ -142,6 +155,11 @@ struct VulkanGpuContext::Impl {
   std::mutex queue_mutex;
   std::vector<UploadSlot> upload_slots;
   std::size_t upload_cursor = 0;
+
+  // 独立跨线程回读通道：仅在 vkQueueSubmit 瞬间短持 queue_mutex，锁外等 Fence 避免饿死渲染。
+  std::mutex readback_mutex;
+  std::vector<ReadbackSlot> readback_slots;
+  std::size_t readback_cursor = 0;
 
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;

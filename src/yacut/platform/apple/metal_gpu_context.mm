@@ -458,6 +458,116 @@ bool MetalGpuContext::wait_cpu(core::FrameSync sync) {
   return impl_->wait_timeline(sync.seq);
 }
 
+core::Status MetalGpuContext::readback(const core::FrameRef& frame,
+                                       const hal::ReadbackTarget& target) {
+  if (!frame.valid() || target.data == nullptr || target.width == 0 || target.height == 0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const auto* tex = frame.as<hal::GpuTexture>();
+  if (tex == nullptr) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (tex->kind == hal::TextureKind::cpu_buffer) {
+    return hal::IGpuContext::readback(frame, target);
+  }
+  if (tex->kind != hal::TextureKind::native_texture || impl_ == nullptr) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const auto* storage = hal::texture_storage_cast<MetalTextureStorage>(frame.payload());
+  if (storage == nullptr || storage->plane_count == 0 || storage->planes[0] == nil ||
+      storage->width != target.width || storage->height != target.height) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if ((storage->format != hal::PixelFormat::bgra8 && storage->format != hal::PixelFormat::rgba8) ||
+      (target.format != hal::PixelFormat::bgra8 && target.format != hal::PixelFormat::rgba8)) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const core::FrameSync sync = frame.sync();
+  if (!sync.ready() && !wait_cpu(sync)) {
+    return core::ErrorCode::render_failed;
+  }
+
+  const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
+  const std::size_t dst_stride = target.stride == 0 ? row_bytes : target.stride;
+  if (dst_stride < row_bytes) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const bool swap_rb = (storage->format != target.format);
+
+  @autoreleasepool {
+    id<MTLTexture> mtl_tex = storage->planes[0];
+    if (mtl_tex.storageMode == MTLStorageModeShared) {
+      if (!swap_rb) {
+        [mtl_tex getBytes:target.data
+              bytesPerRow:dst_stride
+               fromRegion:MTLRegionMake2D(0, 0, target.width, target.height)
+              mipmapLevel:0];
+        return {};
+      }
+      std::vector<std::uint8_t> tmp(row_bytes * target.height);
+      [mtl_tex getBytes:tmp.data()
+            bytesPerRow:row_bytes
+             fromRegion:MTLRegionMake2D(0, 0, target.width, target.height)
+            mipmapLevel:0];
+      for (std::uint32_t y = 0; y < target.height; ++y) {
+        const std::uint8_t* src_row = tmp.data() + static_cast<std::size_t>(y) * row_bytes;
+        std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 4U + 2];
+          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
+          dst_row[x * 4U + 2] = src_row[x * 4U + 0];
+          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
+        }
+      }
+      return {};
+    }
+
+    // 非 Shared（例如未来切为 MTLStorageModePrivate）：经 blit staging buffer 回读。
+    if (impl_->device == nil || impl_->command_queue == nil) {
+      return core::ErrorCode::render_failed;
+    }
+    const std::size_t total_bytes = row_bytes * target.height;
+    id<MTLBuffer> staging =
+        [impl_->device newBufferWithLength:total_bytes options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    if (staging == nil || cmd == nil || blit == nil) {
+      return core::ErrorCode::render_failed;
+    }
+    [blit copyFromTexture:mtl_tex
+              sourceSlice:0
+              sourceLevel:0
+             sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(target.width, target.height, 1)
+                 toBuffer:staging
+        destinationOffset:0
+   destinationBytesPerRow:row_bytes
+ destinationBytesPerImage:total_bytes];
+    [blit endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if ([cmd status] != MTLCommandBufferStatusCompleted) {
+      return core::ErrorCode::render_failed;
+    }
+    const auto* src = static_cast<const std::uint8_t*>([staging contents]);
+    for (std::uint32_t y = 0; y < target.height; ++y) {
+      const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
+      std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
+      if (!swap_rb) {
+        std::memcpy(dst_row, src_row, row_bytes);
+      } else {
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 4U + 2];
+          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
+          dst_row[x * 4U + 2] = src_row[x * 4U + 0];
+          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
+        }
+      }
+    }
+    return {};
+  }
+}
+
 const void* MetalGpuContext::plane_texture(const core::FrameRef& frame,
                                            std::size_t plane_index) noexcept {
   if (!frame.valid() || plane_index >= 3) {

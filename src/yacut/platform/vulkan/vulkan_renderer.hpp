@@ -50,7 +50,7 @@ class VulkanRenderer final : public hal::IRenderer,
                                                        const core::VideoToken& token) override;
 
   // 停播排空后调用，等待 GPU 空闲并释放 Vulkan 纹理池与上游引用。
-  void reset_pools() noexcept;
+  void reset_pools() noexcept override;
 
   VulkanGpuContext& vulkan_context() noexcept { return context_; }
 

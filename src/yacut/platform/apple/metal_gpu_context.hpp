@@ -44,6 +44,11 @@ class MetalGpuContext final : public hal::IGpuContext {
   std::uint64_t next_timeline_value() noexcept;
   bool wait_cpu(core::FrameSync sync) override;
 
+  // 跨线程安全像素回读：支持 native_texture（UMA Shared 直接 getBytes，非 Shared 走 blit staging）
+  // 与 cpu_buffer 透传。
+  core::Status readback(const core::FrameRef& frame,
+                        const hal::ReadbackTarget& target) override;
+
   // 供同层 MetalRenderer 与 macOS CAMetalLayer 呈现器读取底层 Metal 对象（不透明指针）。
   void* native_device() const noexcept;
   void* native_command_queue() const noexcept;

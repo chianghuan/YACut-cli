@@ -6,6 +6,10 @@
 #include <memory>
 #include <string>
 
+#include "yacut/hal/renderer.hpp"
+#if defined(YACUT_HAS_VULKAN)
+#include "yacut/platform/vulkan/vulkan_renderer.hpp"
+#endif
 #include "yacut/platform/windows/wic_image_decoder.hpp"
 #include "yacut/platform/windows/wic_image_encoder.hpp"
 
@@ -21,9 +25,34 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
       !s.ok()) {
     return s;
   }
-  return registry.register_backend(
-      BackendKind::image_encoder, std::string(kWicImageEncoderName),
-      []() -> Result { return Result(std::make_unique<WicImageEncoder>()); });
+  if (const core::Status s = registry.register_backend(
+          BackendKind::image_encoder, std::string(kWicImageEncoderName),
+          []() -> Result { return Result(std::make_unique<WicImageEncoder>()); });
+      !s.ok()) {
+    return s;
+  }
+
+#if defined(YACUT_HAS_VULKAN)
+  if (const core::Status s = registry.register_backend(
+          BackendKind::renderer, std::string(vulkan::kVulkanRendererName), []() -> Result {
+            // 乐观协商 Win32 Surface / SwapChain 扩展：有显示服务时一次建好即支持后续热挂窗口；
+            // 无头/无显示服务环境自动降级为纯离屏 Vulkan 计算与渲染设备。
+            vulkan::VulkanContextOptions opts;
+            opts.optional_instance_extensions = {
+                "VK_KHR_surface", "VK_KHR_win32_surface", "VK_EXT_swapchain_colorspace"};
+            opts.enable_swapchain = true;
+            auto renderer = std::make_shared<vulkan::VulkanRenderer>(std::move(opts));
+            if (!renderer->valid()) {
+              return core::ErrorCode::backend_creation_failed;
+            }
+            return Result(std::make_unique<hal::RendererBackend>(
+                std::string(vulkan::kVulkanRendererName), std::move(renderer)));
+          });
+      !s.ok()) {
+    return s;
+  }
+#endif
+  return {};
 }
 
 }  // namespace yacut::platform::windows

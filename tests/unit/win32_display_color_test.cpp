@@ -147,7 +147,7 @@ TEST(Win32DisplayColor, Bakes3DLutFromDisplayP3MatrixAndSkipsIdentity) {
   EXPECT_TRUE(std::abs(red[2] - 0.135F) < 0.02F);
 }
 
-#if defined(YACUT_HAS_VULKAN)
+#if defined(YACUT_HAS_VULKAN) && defined(YACUT_HAS_WIN32_SURFACE)
 TEST(Win32VulkanSurface, PresentsNativeTextureViaSwapchainAndCleansUpSafely) {
   using namespace yacut::hal;
   using yacut::platform::windows::DesktopSurfaceConfig;
