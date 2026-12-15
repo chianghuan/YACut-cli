@@ -14,8 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/trace/trace.hpp"
+#include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "support/test_framework.hpp"
@@ -830,5 +832,77 @@ TEST(Muxer, ReaderToMuxToReaderPreservesPacketTimeline) {
       EXPECT_TRUE(result_audio.packets[i].pts > result_audio.packets[i - 1].pts);
       EXPECT_TRUE(result_audio.packets[i].dts > result_audio.packets[i - 1].dts);
     }
+  }
+}
+
+TEST(Muxer, RejectsMismatchedAudioChannelLayoutAndPreserves51Layout) {
+  using yacut::core::ChannelLayout;
+  using yacut::ffmpeg::AudioEncoder;
+  using yacut::ffmpeg::AudioEncoderConfig;
+  using yacut::hal::AudioCodec;
+
+  // 1. channel_layout 与 channel_count 不一致时 open 必须拒绝。
+  {
+    const TempFile bad_out("bad_layout.mp4");
+    Muxer mux;
+    StreamParams bad = audio_stream(48000, 2);
+    bad.audio.channel_layout = ChannelLayout::surround_5_1();
+    EXPECT_EQ(mux.open(bad_out.path.string(), "mp4", std::span<const StreamParams>{&bad, 1}).error(),
+              ErrorCode::invalid_argument);
+  }
+
+  // 2. 5.1 FLAC 写入 MKV 并读回，精确保留 ChannelLayout。
+  {
+    AudioEncoder encoder;
+    AudioEncoderConfig cfg;
+    cfg.codec = AudioCodec::flac;
+    cfg.sample_rate = 48000;
+    cfg.channel_count = 6;
+    cfg.channel_layout = ChannelLayout::surround_5_1();
+    cfg.bitrate = 0;
+    ASSERT_TRUE(encoder.configure(cfg).ok());
+
+    const std::vector<float> silence(4800 * 6, 0.0F);
+    ASSERT_TRUE(encoder.submit(silence, 4800).ok());
+    ASSERT_TRUE(encoder.flush().ok());
+
+    std::vector<EncodedPacket> packets;
+    for (;;) {
+      auto pkt = encoder.next_packet();
+      if (!pkt) {
+        ASSERT_EQ(pkt.error(), ErrorCode::container_eof);
+        break;
+      }
+      packets.push_back(std::move(pkt).value());
+    }
+    ASSERT_FALSE(packets.empty());
+
+    const auto params = encoder.stream_params();
+    ASSERT_TRUE(params.has_value());
+    StreamParams stream;
+    stream.kind = StreamKind::audio;
+    stream.audio = params.value();
+
+    const TempFile out("flac_51.mkv");
+    Muxer mux;
+    ASSERT_TRUE(
+        mux.open(out.path.string(), "matroska", std::span<const StreamParams>{&stream, 1}).ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (EncodedPacket pkt : packets) {
+      pkt.stream_index = 0;
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    MediaStreamReader reader;
+    const auto opened = reader.open(out.path.string());
+    ASSERT_TRUE(opened.has_value());
+    ASSERT_TRUE(opened.value().audio_stream_index.has_value());
+    const auto& ainfo = opened.value().streams[*opened.value().audio_stream_index].audio;
+    EXPECT_EQ(ainfo.codec_name, "flac");
+    EXPECT_EQ(ainfo.sample_rate, 48000U);
+    EXPECT_EQ(ainfo.channel_count, 6U);
+    EXPECT_EQ(ainfo.channel_layout, ChannelLayout::surround_5_1());
   }
 }

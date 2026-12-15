@@ -12,6 +12,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/pixdesc.h>
 }
 
@@ -62,6 +63,18 @@ std::chrono::nanoseconds rescale_duration(std::int64_t duration, AVRational time
   }
   return std::chrono::nanoseconds{
       av_rescale_q(duration, time_base, AVRational{1, 1'000'000'000})};
+}
+
+core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
+  const std::uint32_t nb_channels =
+      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
+  if (nb_channels == 0) {
+    return core::ChannelLayout{};
+  }
+  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
+    return core::ChannelLayout{nb_channels, av_layout.u.mask};
+  }
+  return core::ChannelLayout::default_for_channels(nb_channels);
 }
 
 }  // namespace
@@ -187,6 +200,7 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
     a.sample_rate = par->sample_rate > 0 ? static_cast<std::uint32_t>(par->sample_rate) : 0U;
     a.channel_count =
         par->ch_layout.nb_channels > 0 ? static_cast<std::uint32_t>(par->ch_layout.nb_channels) : 0U;
+    a.channel_layout = extract_channel_layout(par->ch_layout);
     if (const char* cname = avcodec_get_name(par->codec_id); cname != nullptr) {
       a.codec_name = cname;
     }

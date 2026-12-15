@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 
@@ -20,12 +21,14 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/samplefmt.h>
+#include <libswresample/swresample.h>
 }
 
 namespace yacut::ffmpeg {
 namespace {
 
 constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
+constexpr int kStackChannelLimit = 32;
 
 std::string error_text(int error) {
   char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
@@ -33,17 +36,85 @@ std::string error_text(int error) {
   return std::string(buffer);
 }
 
-AVCodecID codec_id_from_name(std::string_view name) noexcept {
-  if (name == "mp3" || name == "mp3float") {
-    return AV_CODEC_ID_MP3;
-  }
-  if (name == "aac") {
-    return AV_CODEC_ID_AAC;
-  }
+AVCodecID codec_id_from_alias(std::string_view name) noexcept {
+  if (name == "mp3" || name == "mp3float") return AV_CODEC_ID_MP3;
+  if (name == "aac") return AV_CODEC_ID_AAC;
+  if (name == "opus") return AV_CODEC_ID_OPUS;
+  if (name == "vorbis") return AV_CODEC_ID_VORBIS;
+  if (name == "flac") return AV_CODEC_ID_FLAC;
+  if (name == "alac") return AV_CODEC_ID_ALAC;
+  if (name == "ac3") return AV_CODEC_ID_AC3;
+  if (name == "eac3") return AV_CODEC_ID_EAC3;
+  if (name == "dts" || name == "dca") return AV_CODEC_ID_DTS;
+  if (name == "wmav1") return AV_CODEC_ID_WMAV1;
+  if (name == "wmav2") return AV_CODEC_ID_WMAV2;
+  if (name == "wmapro") return AV_CODEC_ID_WMAPRO;
+  if (name == "wmalossless") return AV_CODEC_ID_WMALOSSLESS;
+  if (name == "amr_nb" || name == "amrnb") return AV_CODEC_ID_AMR_NB;
+  if (name == "amr_wb" || name == "amrwb") return AV_CODEC_ID_AMR_WB;
+  if (name == "pcm_s16le") return AV_CODEC_ID_PCM_S16LE;
+  if (name == "pcm_s16be") return AV_CODEC_ID_PCM_S16BE;
+  if (name == "pcm_s24le") return AV_CODEC_ID_PCM_S24LE;
+  if (name == "pcm_s24be") return AV_CODEC_ID_PCM_S24BE;
+  if (name == "pcm_s32le") return AV_CODEC_ID_PCM_S32LE;
+  if (name == "pcm_s32be") return AV_CODEC_ID_PCM_S32BE;
+  if (name == "pcm_f32le") return AV_CODEC_ID_PCM_F32LE;
+  if (name == "pcm_f32be") return AV_CODEC_ID_PCM_F32BE;
+  if (name == "pcm_f64le") return AV_CODEC_ID_PCM_F64LE;
+  if (name == "pcm_f64be") return AV_CODEC_ID_PCM_F64BE;
+  if (name == "pcm_u8") return AV_CODEC_ID_PCM_U8;
+  if (name == "pcm_alaw") return AV_CODEC_ID_PCM_ALAW;
+  if (name == "pcm_mulaw") return AV_CODEC_ID_PCM_MULAW;
   return AV_CODEC_ID_NONE;
 }
 
-// 音频附属数据（ASC）原样拼接；不添加起始码。
+const AVCodec* resolve_audio_decoder(const std::string& name) noexcept {
+  if (name.empty()) {
+    return nullptr;
+  }
+  const AVCodecID alias_id = codec_id_from_alias(name);
+  if (alias_id != AV_CODEC_ID_NONE) {
+    const AVCodec* codec = avcodec_find_decoder(alias_id);
+    if (codec != nullptr && codec->type == AVMEDIA_TYPE_AUDIO) {
+      return codec;
+    }
+  }
+  const AVCodecDescriptor* desc = avcodec_descriptor_get_by_name(name.c_str());
+  if (desc != nullptr && desc->type == AVMEDIA_TYPE_AUDIO) {
+    const AVCodec* codec = avcodec_find_decoder(desc->id);
+    if (codec != nullptr && codec->type == AVMEDIA_TYPE_AUDIO) {
+      return codec;
+    }
+  }
+  const AVCodec* codec = avcodec_find_decoder_by_name(name.c_str());
+  if (codec != nullptr && codec->type == AVMEDIA_TYPE_AUDIO) {
+    return codec;
+  }
+  return nullptr;
+}
+
+core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
+  const std::uint32_t nb_channels =
+      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
+  if (nb_channels == 0) {
+    return core::ChannelLayout{};
+  }
+  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
+    return core::ChannelLayout{nb_channels, av_layout.u.mask};
+  }
+  return core::ChannelLayout::default_for_channels(nb_channels);
+}
+
+void set_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
+  av_channel_layout_uninit(&out);
+  const std::uint64_t mask = layout.effective_mask();
+  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
+    return;
+  }
+  av_channel_layout_default(&out, static_cast<int>(layout.channels));
+}
+
+// 音频附属数据原样拼接；不添加起始码。
 bool attach_extradata(AVCodecContext& context,
                       const std::vector<std::span<const std::uint8_t>>& sets) {
   std::size_t total = 0;
@@ -76,21 +147,24 @@ class FFmpegSoftAudioDecoder::Impl {
   explicit Impl(SoftAudioDecoderOptions options) : options_(std::move(options)) {}
   ~Impl() { reset_session(); }
 
-  core::Status configure(const SoftAudioDecoderConfig& config) {
+  hal::AudioDecoderCapabilities query_capabilities() const noexcept {
+    return hal::AudioDecoderCapabilities{"ffmpeg_soft_audio_decoder", false};
+  }
+
+  core::Status configure(const hal::AudioDecoderConfig& config) {
     if (config.codec.empty()) {
       return core::ErrorCode::invalid_argument;
     }
-    const AVCodecID codec_id = codec_id_from_name(config.codec);
-    if (codec_id == AV_CODEC_ID_NONE) {
+    if (!config.channel_layout.unspecified() && !config.channel_layout.valid()) {
+      return core::ErrorCode::invalid_argument;
+    }
+    const AVCodec* codec = resolve_audio_decoder(config.codec);
+    if (codec == nullptr) {
       return core::ErrorCode::unsupported_format;
     }
 
     reset_session();
 
-    const AVCodec* codec = avcodec_find_decoder(codec_id);
-    if (codec == nullptr) {
-      return core::ErrorCode::unsupported_format;
-    }
     AVCodecContext* context = avcodec_alloc_context3(codec);
     if (context == nullptr) {
       return core::ErrorCode::decode_failed;
@@ -99,6 +173,23 @@ class FFmpegSoftAudioDecoder::Impl {
     // 包时间戳为纳秒绝对时间；输出帧沿用同一时间基。
     context_->pkt_timebase = kNanosecondsTimeBase;
     context_->request_sample_fmt = AV_SAMPLE_FMT_FLTP;
+    if (config.sample_rate > 0) {
+      context_->sample_rate = static_cast<int>(config.sample_rate);
+    }
+    if (config.channel_layout.valid()) {
+      set_av_channel_layout(config.channel_layout, context_->ch_layout);
+    } else if (config.channel_count > 0) {
+      av_channel_layout_default(&context_->ch_layout, static_cast<int>(config.channel_count));
+    }
+    if (config.bit_rate > 0) {
+      context_->bit_rate = static_cast<std::int64_t>(config.bit_rate);
+    }
+    if (config.block_align > 0) {
+      context_->block_align = static_cast<int>(config.block_align);
+    }
+    if (config.bits_per_coded_sample > 0) {
+      context_->bits_per_coded_sample = static_cast<int>(config.bits_per_coded_sample);
+    }
     if (config.initial_padding > 0) {
       context_->initial_padding = config.initial_padding;
     }
@@ -160,7 +251,15 @@ class FFmpegSoftAudioDecoder::Impl {
     return {};
   }
 
-  core::Expected<PcmBlock> retrieve(const core::TokenContext& context) {
+  core::Status signal_end_of_stream() {
+    if (!configured_) {
+      return core::ErrorCode::not_ready;
+    }
+    eos_signaled_ = true;
+    return {};
+  }
+
+  core::Expected<hal::AudioDecodedBlock> retrieve(const core::TokenContext& context) {
     if (!configured_) {
       return core::ErrorCode::not_ready;
     }
@@ -176,7 +275,7 @@ class FFmpegSoftAudioDecoder::Impl {
           av_frame_unref(frame_);
           continue;
         }
-        core::Expected<PcmBlock> block = emit_block();
+        core::Expected<hal::AudioDecodedBlock> block = emit_block();
         av_frame_unref(frame_);
         return block;
       }
@@ -188,6 +287,21 @@ class FFmpegSoftAudioDecoder::Impl {
         return core::ErrorCode::decode_failed;
       }
       if (queue_.empty()) {
+        if (eos_signaled_ && !eos_sent_) {
+          const int sent = avcodec_send_packet(context_, nullptr);
+          eos_sent_ = true;
+          if (sent == AVERROR_EOF) {
+            return core::ErrorCode::container_eof;
+          }
+          if (sent < 0 && sent != AVERROR(EAGAIN)) {
+            log_error("avcodec_send_packet(drain)", sent);
+            return core::ErrorCode::decode_failed;
+          }
+          continue;
+        }
+        if (eos_signaled_ && eos_sent_) {
+          return core::ErrorCode::container_eof;
+        }
         // 同步驱动：没有数据可出时不挂起，由调用方继续提交包后再取。
         return core::ErrorCode::not_ready;
       }
@@ -237,6 +351,8 @@ class FFmpegSoftAudioDecoder::Impl {
     }
     avcodec_flush_buffers(context_);
     queue_.clear();
+    eos_signaled_ = false;
+    eos_sent_ = false;
     return {};
   }
 
@@ -250,8 +366,18 @@ class FFmpegSoftAudioDecoder::Impl {
     std::optional<std::array<std::uint8_t, 10>> skip_samples;
   };
 
+  void release_swr() noexcept {
+    if (swr_ != nullptr) {
+      swr_free(&swr_);
+    }
+    av_channel_layout_uninit(&swr_layout_);
+    swr_fmt_ = AV_SAMPLE_FMT_NONE;
+    swr_rate_ = 0;
+  }
+
   void reset_session() noexcept {
     queue_.clear();
+    release_swr();
     if (packet_ != nullptr) {
       av_packet_free(&packet_);
     }
@@ -262,26 +388,64 @@ class FFmpegSoftAudioDecoder::Impl {
       avcodec_free_context(&context_);
     }
     configured_ = false;
+    eos_signaled_ = false;
+    eos_sent_ = false;
     pool_.reset();
     capacity_bytes_ = 0;
     last_submitted_pts_ = std::chrono::nanoseconds{0};
   }
 
-  core::Expected<PcmBlock> emit_block() {
-    if (frame_->format != AV_SAMPLE_FMT_FLTP) {
-      // 不做隐式格式转换：需要转换时由调用方接 SampleConverter。
-      return core::ErrorCode::unsupported_format;
+  bool ensure_swr(const AVChannelLayout& layout, int sample_rate, AVSampleFormat in_fmt) {
+    if (swr_ != nullptr && swr_fmt_ == in_fmt && swr_rate_ == sample_rate &&
+        av_channel_layout_compare(&swr_layout_, &layout) == 0) {
+      return true;
     }
-    const int channels = frame_->ch_layout.nb_channels;
+    release_swr();
+
+    SwrContext* swr = nullptr;
+    const int allocated = swr_alloc_set_opts2(&swr, &layout, AV_SAMPLE_FMT_FLTP, sample_rate,
+                                              &layout, in_fmt, sample_rate, 0, nullptr);
+    if (allocated < 0 || swr == nullptr) {
+      if (swr != nullptr) {
+        swr_free(&swr);
+      }
+      log_error("swr_alloc_set_opts2", allocated);
+      return false;
+    }
+    const int initialized = swr_init(swr);
+    if (initialized < 0) {
+      swr_free(&swr);
+      log_error("swr_init", initialized);
+      return false;
+    }
+    if (av_channel_layout_copy(&swr_layout_, &layout) < 0) {
+      swr_free(&swr);
+      return false;
+    }
+    swr_ = swr;
+    swr_fmt_ = in_fmt;
+    swr_rate_ = sample_rate;
+    return true;
+  }
+
+  core::Expected<hal::AudioDecodedBlock> emit_block() {
+    const AVChannelLayout& effective_layout =
+        frame_->ch_layout.nb_channels > 0 ? frame_->ch_layout : context_->ch_layout;
+    const int channels = effective_layout.nb_channels;
     const int sample_rate = frame_->sample_rate > 0 ? frame_->sample_rate : context_->sample_rate;
     if (channels <= 0 || sample_rate <= 0) {
       return core::ErrorCode::decode_failed;
     }
+    const auto sample_fmt = static_cast<AVSampleFormat>(frame_->format);
+    if (sample_fmt == AV_SAMPLE_FMT_NONE) {
+      return core::ErrorCode::decode_failed;
+    }
+
     const std::size_t frame_count = static_cast<std::size_t>(frame_->nb_samples);
     const std::size_t required = static_cast<std::size_t>(channels) * frame_count * sizeof(float);
 
     if (!pool_ || capacity_bytes_ < required) {
-      // 块长随编码帧长变化（MP3 尾帧更短），池按见过的最大块扩容并复用。
+      // 块长随编码帧长变化（MP3/FLAC 尾帧更短），池按见过的最大块扩容并复用。
       capacity_bytes_ = required;
       pool_ = std::make_unique<core::FrameBufferPool>(core::byte_buffer_traits(capacity_bytes_));
     }
@@ -290,18 +454,68 @@ class FFmpegSoftAudioDecoder::Impl {
       return core::ErrorCode::decode_failed;
     }
     auto* destination = static_cast<float*>(handle.data());
-    for (int channel = 0; channel < channels; ++channel) {
-      if (frame_->data[channel] == nullptr) {
+
+    if (sample_fmt == AV_SAMPLE_FMT_FLTP) {
+      // 零 Swr 开销快速路径：直接拷贝各声道平面。
+      for (int channel = 0; channel < channels; ++channel) {
+        if (frame_->extended_data == nullptr || frame_->extended_data[channel] == nullptr) {
+          return core::ErrorCode::decode_failed;
+        }
+        std::memcpy(destination + static_cast<std::size_t>(channel) * frame_count,
+                    frame_->extended_data[channel], frame_count * sizeof(float));
+      }
+    } else {
+      if (!ensure_swr(effective_layout, sample_rate, sample_fmt)) {
         return core::ErrorCode::decode_failed;
       }
-      std::memcpy(destination + static_cast<std::size_t>(channel) * frame_count,
-                  frame_->data[channel], frame_count * sizeof(float));
+      std::array<std::uint8_t*, kStackChannelLimit> stack_planes{};
+      std::vector<std::uint8_t*> heap_planes;
+      std::uint8_t** out_planes = nullptr;
+      if (channels <= kStackChannelLimit) {
+        for (int ch = 0; ch < channels; ++ch) {
+          stack_planes[static_cast<std::size_t>(ch)] =
+              reinterpret_cast<std::uint8_t*>(destination + static_cast<std::size_t>(ch) * frame_count);
+        }
+        out_planes = stack_planes.data();
+      } else {
+        heap_planes.resize(static_cast<std::size_t>(channels));
+        for (int ch = 0; ch < channels; ++ch) {
+          heap_planes[static_cast<std::size_t>(ch)] =
+              reinterpret_cast<std::uint8_t*>(destination + static_cast<std::size_t>(ch) * frame_count);
+        }
+        out_planes = heap_planes.data();
+      }
+      const int converted =
+          swr_convert(swr_, out_planes, static_cast<int>(frame_count),
+                      const_cast<const std::uint8_t**>(frame_->extended_data), frame_->nb_samples);
+      if (converted < 0) {
+        log_error("swr_convert", converted);
+        return core::ErrorCode::decode_failed;
+      }
+      if (static_cast<std::size_t>(converted) != frame_count) {
+        // 同采样率同布局纯样本格式转换不应产生延迟差；若出现则压缩平面步长以保持契约一致。
+        const std::size_t actual = static_cast<std::size_t>(converted);
+        for (int ch = 1; ch < channels; ++ch) {
+          std::memmove(destination + static_cast<std::size_t>(ch) * actual,
+                       destination + static_cast<std::size_t>(ch) * frame_count,
+                       actual * sizeof(float));
+        }
+        hal::AudioDecodedBlock block;
+        block.samples = core::FrameRef(std::move(handle));
+        block.sample_rate = static_cast<std::uint32_t>(sample_rate);
+        block.channel_count = static_cast<std::uint32_t>(channels);
+        block.channel_layout = extract_channel_layout(effective_layout);
+        block.frame_count = actual;
+        block.pts = frame_pts();
+        return block;
+      }
     }
 
-    PcmBlock block;
+    hal::AudioDecodedBlock block;
     block.samples = core::FrameRef(std::move(handle));
     block.sample_rate = static_cast<std::uint32_t>(sample_rate);
     block.channel_count = static_cast<std::uint32_t>(channels);
+    block.channel_layout = extract_channel_layout(effective_layout);
     block.frame_count = frame_count;
     block.pts = frame_pts();
     return block;
@@ -324,9 +538,15 @@ class FFmpegSoftAudioDecoder::Impl {
 
   SoftAudioDecoderOptions options_;
   bool configured_ = false;
+  bool eos_signaled_ = false;
+  bool eos_sent_ = false;
   AVCodecContext* context_ = nullptr;
   AVFrame* frame_ = nullptr;
   AVPacket* packet_ = nullptr;
+  SwrContext* swr_ = nullptr;
+  AVChannelLayout swr_layout_{};
+  AVSampleFormat swr_fmt_ = AV_SAMPLE_FMT_NONE;
+  int swr_rate_ = 0;
   std::deque<PendingPacket> queue_;
   std::unique_ptr<core::FrameBufferPool> pool_;
   std::size_t capacity_bytes_ = 0;
@@ -338,7 +558,11 @@ FFmpegSoftAudioDecoder::FFmpegSoftAudioDecoder(SoftAudioDecoderOptions options)
 
 FFmpegSoftAudioDecoder::~FFmpegSoftAudioDecoder() = default;
 
-core::Status FFmpegSoftAudioDecoder::configure(const SoftAudioDecoderConfig& config) {
+hal::AudioDecoderCapabilities FFmpegSoftAudioDecoder::query_capabilities() const noexcept {
+  return impl_->query_capabilities();
+}
+
+core::Status FFmpegSoftAudioDecoder::configure(const hal::AudioDecoderConfig& config) {
   return impl_->configure(config);
 }
 
@@ -346,8 +570,13 @@ core::Status FFmpegSoftAudioDecoder::submit_packet(const EncodedPacket& packet) 
   return impl_->submit(packet);
 }
 
-core::Task<core::Expected<PcmBlock>> FFmpegSoftAudioDecoder::retrieve(const core::TokenContext& context) {
+core::Task<core::Expected<hal::AudioDecodedBlock>> FFmpegSoftAudioDecoder::retrieve(
+    const core::TokenContext& context) {
   co_return impl_->retrieve(context);
+}
+
+core::Status FFmpegSoftAudioDecoder::signal_end_of_stream() {
+  return impl_->signal_end_of_stream();
 }
 
 core::Status FFmpegSoftAudioDecoder::flush() { return impl_->flush(); }

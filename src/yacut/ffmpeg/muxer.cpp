@@ -56,14 +56,35 @@ int aac_frequency_index(std::uint32_t sample_rate) noexcept {
 bool build_aac_asc(std::uint32_t sample_rate, std::uint32_t channel_count,
                    std::vector<std::uint8_t>& out) {
   const int index = aac_frequency_index(sample_rate);
-  if (index < 0 || channel_count == 0 || channel_count > 7) {
+  if (index < 0 || channel_count == 0 || channel_count == 7 || channel_count > 8) {
     return false;
   }
+  const std::uint32_t channel_config = (channel_count == 8) ? 7U : channel_count;
   const std::uint16_t asc = static_cast<std::uint16_t>(
       (2U << 11) | (static_cast<std::uint16_t>(index) << 7) |
-      (static_cast<std::uint16_t>(channel_count) << 3));
+      (static_cast<std::uint16_t>(channel_config) << 3));
   out = {static_cast<std::uint8_t>(asc >> 8), static_cast<std::uint8_t>(asc & 0xFF)};
   return true;
+}
+
+void set_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
+  av_channel_layout_uninit(&out);
+  const std::uint64_t mask = layout.effective_mask();
+  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
+    return;
+  }
+  av_channel_layout_default(&out, static_cast<int>(layout.channels));
+}
+
+int frame_samples_from_duration(std::chrono::nanoseconds frame_duration,
+                                std::uint32_t sample_rate) noexcept {
+  if (frame_duration.count() <= 0 || sample_rate == 0) {
+    return 0;
+  }
+  const double samples =
+      static_cast<double>(frame_duration.count()) * static_cast<double>(sample_rate) /
+      static_cast<double>(kNanosecondsPerSecond);
+  return static_cast<int>(std::llround(samples));
 }
 
 // 参数集按 AnnexB 拼接为 extradata；libavformat 在写头时按容器要求转成
@@ -340,44 +361,103 @@ core::Status Muxer::Impl::configure_audio(AVStream* stream,
   AVCodecParameters* codecpar = stream->codecpar;
   codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
   codecpar->codec_id = audio_codec_id(parameters.codec);
+  if (codecpar->codec_id == AV_CODEC_ID_NONE) {
+    return core::ErrorCode::unsupported_format;
+  }
   codecpar->sample_rate = static_cast<int>(parameters.sample_rate);
-  av_channel_layout_default(&codecpar->ch_layout, static_cast<int>(parameters.channel_count));
-
-  if (parameters.codec == hal::AudioCodec::mp3) {
-    // MP3 直通：不带 ASC，帧边界由码流自身界定。
-    codecpar->frame_size = kMp3FrameSamples;
-    if (!parameters.extradata.empty() && !attach_extradata(codecpar, parameters.extradata)) {
-      return core::ErrorCode::container_write_failed;
-    }
-    stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
-    return {};
-  }
-
-  codecpar->frame_size = kAacFrameSamples;
-#ifdef AV_PROFILE_AAC_LOW
-  codecpar->profile = AV_PROFILE_AAC_LOW;
-#else
-  codecpar->profile = FF_PROFILE_AAC_LOW;  // FFmpeg 6.1 之前使用 FF_ 前缀
-#endif
-
-  if (!parameters.extradata.empty()) {
-    if (!attach_extradata(codecpar, parameters.extradata)) {
-      return core::ErrorCode::container_write_failed;
-    }
+  if (parameters.channel_layout.valid()) {
+    set_av_channel_layout(parameters.channel_layout, codecpar->ch_layout);
   } else {
-    std::vector<std::uint8_t> asc;
-    if (!build_aac_asc(parameters.sample_rate, parameters.channel_count, asc)) {
-      tracer_.logf(core::LogLevel::warn, core::TraceContext{},
-                   "mux: AAC parameters need extradata or a supported sample rate/channel count");
-      return core::ErrorCode::unsupported_format;
-    }
-    if (!attach_extradata(codecpar, asc)) {
-      return core::ErrorCode::container_write_failed;
-    }
+    av_channel_layout_default(&codecpar->ch_layout, static_cast<int>(parameters.channel_count));
   }
 
-  stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
-  return {};
+  switch (parameters.codec) {
+    case hal::AudioCodec::mp3:
+      // MP3 直通：不带 ASC，帧边界由码流自身界定。
+      codecpar->frame_size = kMp3FrameSamples;
+      if (!parameters.extradata.empty() && !attach_extradata(codecpar, parameters.extradata)) {
+        return core::ErrorCode::container_write_failed;
+      }
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+
+    case hal::AudioCodec::aac:
+      codecpar->frame_size = kAacFrameSamples;
+#ifdef AV_PROFILE_AAC_LOW
+      codecpar->profile = AV_PROFILE_AAC_LOW;
+#else
+      codecpar->profile = FF_PROFILE_AAC_LOW;  // FFmpeg 6.1 之前使用 FF_ 前缀
+#endif
+      if (!parameters.extradata.empty()) {
+        if (!attach_extradata(codecpar, parameters.extradata)) {
+          return core::ErrorCode::container_write_failed;
+        }
+      } else {
+        std::vector<std::uint8_t> asc;
+        if (!build_aac_asc(parameters.sample_rate, parameters.channel_count, asc)) {
+          tracer_.logf(core::LogLevel::warn, core::TraceContext{},
+                       "mux: AAC parameters need extradata or a supported sample rate/channel count");
+          return core::ErrorCode::unsupported_format;
+        }
+        if (!attach_extradata(codecpar, asc)) {
+          return core::ErrorCode::container_write_failed;
+        }
+      }
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+
+    case hal::AudioCodec::flac: {
+      if (!parameters.extradata.empty() && !attach_extradata(codecpar, parameters.extradata)) {
+        return core::ErrorCode::container_write_failed;
+      }
+      const int samples = frame_samples_from_duration(parameters.frame_duration, parameters.sample_rate);
+      if (samples > 0) {
+        codecpar->frame_size = samples;
+      }
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+    }
+
+    case hal::AudioCodec::opus: {
+      if (!parameters.extradata.empty() && !attach_extradata(codecpar, parameters.extradata)) {
+        return core::ErrorCode::container_write_failed;
+      }
+      const int samples = frame_samples_from_duration(parameters.frame_duration, 48000U);
+      codecpar->frame_size = samples > 0 ? samples : 960;
+      stream->time_base = AVRational{1, 48000};
+      return {};
+    }
+
+    case hal::AudioCodec::alac: {
+      if (!parameters.extradata.empty() && !attach_extradata(codecpar, parameters.extradata)) {
+        return core::ErrorCode::container_write_failed;
+      }
+      const int samples = frame_samples_from_duration(parameters.frame_duration, parameters.sample_rate);
+      codecpar->frame_size = samples > 0 ? samples : 4096;
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+    }
+
+    case hal::AudioCodec::pcm_s16le:
+      codecpar->bits_per_coded_sample = 16;
+      codecpar->bits_per_raw_sample = 16;
+      codecpar->block_align = static_cast<int>(parameters.channel_count * 2U);
+      codecpar->bit_rate =
+          static_cast<std::int64_t>(parameters.sample_rate) * parameters.channel_count * 16LL;
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+
+    case hal::AudioCodec::pcm_f32le:
+      codecpar->bits_per_coded_sample = 32;
+      codecpar->bits_per_raw_sample = 32;
+      codecpar->block_align = static_cast<int>(parameters.channel_count * 4U);
+      codecpar->bit_rate =
+          static_cast<std::int64_t>(parameters.sample_rate) * parameters.channel_count * 32LL;
+      stream->time_base = AVRational{1, static_cast<int>(parameters.sample_rate)};
+      return {};
+  }
+
+  return core::ErrorCode::unsupported_format;
 }
 
 core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
@@ -402,6 +482,11 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
       if (parameters.audio.sample_rate == 0 || parameters.audio.channel_count == 0 ||
           parameters.audio.channel_count > 8) {
         return reject("audio sample rate/channel count is invalid");
+      }
+      if (!parameters.audio.channel_layout.unspecified() &&
+          (!parameters.audio.channel_layout.valid() ||
+           parameters.audio.channel_layout.channels != parameters.audio.channel_count)) {
+        return reject("audio channel layout does not match channel count");
       }
     } else {
       return reject("only video and audio streams can be muxed");
@@ -443,11 +528,28 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
     } else {
       status = configure_audio(stream, parameters.audio);
       state.frame_duration = parameters.audio.frame_duration;
-      const int frame_samples =
-          parameters.audio.codec == hal::AudioCodec::mp3 ? kMp3FrameSamples : kAacFrameSamples;
       if (parameters.audio.sample_rate > 0) {
-        state.frame_duration_rational =
-            AVRational{frame_samples, static_cast<int>(parameters.audio.sample_rate)};
+        switch (parameters.audio.codec) {
+          case hal::AudioCodec::aac:
+            state.frame_duration_rational =
+                AVRational{kAacFrameSamples, static_cast<int>(parameters.audio.sample_rate)};
+            break;
+          case hal::AudioCodec::mp3:
+            state.frame_duration_rational =
+                AVRational{kMp3FrameSamples, static_cast<int>(parameters.audio.sample_rate)};
+            break;
+          case hal::AudioCodec::opus:
+            state.frame_duration_rational = AVRational{960, 48000};
+            break;
+          case hal::AudioCodec::alac:
+            state.frame_duration_rational =
+                AVRational{4096, static_cast<int>(parameters.audio.sample_rate)};
+            break;
+          case hal::AudioCodec::flac:
+          case hal::AudioCodec::pcm_s16le:
+          case hal::AudioCodec::pcm_f32le:
+            break;
+        }
       }
     }
     if (!status.ok()) {

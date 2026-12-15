@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/keyframe_index.hpp"
@@ -51,6 +52,10 @@ struct VideoStreamInfo {
 struct AudioStreamInfo {
   std::uint32_t sample_rate = 0;
   std::uint32_t channel_count = 0;
+  core::ChannelLayout channel_layout{};
+  std::uint32_t bit_rate = 0;
+  std::uint32_t block_align = 0;
+  std::uint32_t bits_per_coded_sample = 0;
   std::string codec_name;  // "aac"
   // AudioSpecificConfig 视图，指向读取器内部存储。
   std::vector<std::span<const std::uint8_t>> parameter_sets;

@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
 
@@ -43,6 +44,7 @@ struct ProbedVideoStream {
 struct ProbedAudioStream {
   std::uint32_t sample_rate = 0;
   std::uint32_t channel_count = 0;
+  core::ChannelLayout channel_layout{};
   std::string codec_name;
   std::uint64_t bitrate_bps = 0;
   std::chrono::nanoseconds duration{0};

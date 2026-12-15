@@ -5,6 +5,7 @@
 
 extern "C" {
 #include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
 #include <libavutil/samplefmt.h>
 #include <libswresample/swresample.h>
 }
@@ -19,6 +20,14 @@ AVSampleFormat av_format_of(SampleFormat format) noexcept {
   return format == SampleFormat::f32_planar ? AV_SAMPLE_FMT_FLTP : AV_SAMPLE_FMT_FLT;
 }
 
+void make_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
+  const std::uint64_t mask = layout.effective_mask();
+  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
+    return;
+  }
+  av_channel_layout_default(&out, static_cast<int>(layout.channels));
+}
+
 }  // namespace
 
 class SampleConverter::Impl {
@@ -28,26 +37,33 @@ class SampleConverter::Impl {
   core::Status configure(SampleFormat in_format, std::uint32_t in_rate,
                          std::uint32_t in_channels, SampleFormat out_format,
                          std::uint32_t out_rate, std::uint32_t out_channels) {
-    if (in_rate == 0 || out_rate == 0 || in_channels == 0 || out_channels == 0) {
+    return configure(in_format, in_rate, core::ChannelLayout::default_for_channels(in_channels),
+                     out_format, out_rate, core::ChannelLayout::default_for_channels(out_channels));
+  }
+
+  core::Status configure(SampleFormat in_format, std::uint32_t in_rate,
+                         core::ChannelLayout in_layout, SampleFormat out_format,
+                         std::uint32_t out_rate, core::ChannelLayout out_layout) {
+    if (in_rate == 0 || out_rate == 0 || !in_layout.valid() || !out_layout.valid()) {
       return core::ErrorCode::invalid_argument;
     }
-    if (in_channels > kMaxChannels || out_channels > kMaxChannels) {
+    if (in_layout.channels > kMaxChannels || out_layout.channels > kMaxChannels) {
       return core::ErrorCode::invalid_argument;
     }
 
     release();
 
-    AVChannelLayout in_layout{};
-    AVChannelLayout out_layout{};
-    av_channel_layout_default(&in_layout, static_cast<int>(in_channels));
-    av_channel_layout_default(&out_layout, static_cast<int>(out_channels));
+    AVChannelLayout av_in_layout{};
+    AVChannelLayout av_out_layout{};
+    make_av_channel_layout(in_layout, av_in_layout);
+    make_av_channel_layout(out_layout, av_out_layout);
 
     SwrContext* context = nullptr;
     const int allocated = swr_alloc_set_opts2(
-        &context, &out_layout, av_format_of(out_format), static_cast<int>(out_rate),
-        &in_layout, av_format_of(in_format), static_cast<int>(in_rate), 0, nullptr);
-    av_channel_layout_uninit(&in_layout);
-    av_channel_layout_uninit(&out_layout);
+        &context, &av_out_layout, av_format_of(out_format), static_cast<int>(out_rate),
+        &av_in_layout, av_format_of(in_format), static_cast<int>(in_rate), 0, nullptr);
+    av_channel_layout_uninit(&av_in_layout);
+    av_channel_layout_uninit(&av_out_layout);
     if (allocated < 0 || context == nullptr) {
       if (context != nullptr) {
         swr_free(&context);
@@ -56,6 +72,16 @@ class SampleConverter::Impl {
     }
 
     swr_ = context;
+    if (in_layout.channels > out_layout.channels) {
+      // 多声道下混（如 5.1 / 5.1(side) / 7.1 -> 立体声/单声道）：采用 ITU-R BS.775 系数
+      // 并将 rematrix_maxval 设为 1.0 归一化行和，保持 L/R/C/环绕能量比例且防止削波。
+      constexpr double kBs775Mix = 0.70710678118654752440;  // 1 / sqrt(2) (-3 dB)
+      av_opt_set_double(swr_, "center_mix_level", kBs775Mix, 0);
+      av_opt_set_double(swr_, "surround_mix_level", kBs775Mix, 0);
+      av_opt_set_double(swr_, "lfe_mix_level", 0.0, 0);
+      av_opt_set_double(swr_, "rematrix_maxval", 1.0, 0);
+    }
+
     const int initialized = swr_init(swr_);
     if (initialized < 0) {
       release();
@@ -66,8 +92,8 @@ class SampleConverter::Impl {
     out_format_ = out_format;
     in_rate_ = in_rate;
     out_rate_ = out_rate;
-    in_channels_ = in_channels;
-    out_channels_ = out_channels;
+    in_channels_ = in_layout.channels;
+    out_channels_ = out_layout.channels;
     configured_ = true;
     return {};
   }
@@ -170,6 +196,12 @@ core::Status SampleConverter::configure(SampleFormat in_format, std::uint32_t in
                                         std::uint32_t in_channels, SampleFormat out_format,
                                         std::uint32_t out_rate, std::uint32_t out_channels) {
   return impl_->configure(in_format, in_rate, in_channels, out_format, out_rate, out_channels);
+}
+
+core::Status SampleConverter::configure(SampleFormat in_format, std::uint32_t in_rate,
+                                        core::ChannelLayout in_layout, SampleFormat out_format,
+                                        std::uint32_t out_rate, core::ChannelLayout out_layout) {
+  return impl_->configure(in_format, in_rate, in_layout, out_format, out_rate, out_layout);
 }
 
 core::Expected<std::size_t> SampleConverter::convert(std::span<const float> in,

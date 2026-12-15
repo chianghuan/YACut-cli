@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <deque>
+#include <limits>
 #include <utility>
 
 #include "yacut/ffmpeg/parameter_sets.hpp"
@@ -18,6 +19,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 }
@@ -43,6 +45,18 @@ std::chrono::nanoseconds rational_to_nanoseconds(AVRational rate) noexcept {
 std::size_t packet_footprint(const EncodedPacket& packet) noexcept {
   return packet.data.size() + packet.side_data.size() * sizeof(SideDataEntry) +
          sizeof(EncodedPacket);
+}
+
+core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
+  const std::uint32_t nb_channels =
+      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
+  if (nb_channels == 0) {
+    return core::ChannelLayout{};
+  }
+  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
+    return core::ChannelLayout{nb_channels, av_layout.u.mask};
+  }
+  return core::ChannelLayout::default_for_channels(nb_channels);
 }
 
 }  // namespace
@@ -349,6 +363,18 @@ class MediaStreamReader::Impl {
             static_cast<std::uint32_t>(std::max(parameters->sample_rate, 0));
         info.audio.channel_count =
             static_cast<std::uint32_t>(std::max(parameters->ch_layout.nb_channels, 0));
+        info.audio.channel_layout = extract_channel_layout(parameters->ch_layout);
+        info.audio.bit_rate =
+            parameters->bit_rate > 0
+                ? static_cast<std::uint32_t>(std::min<std::int64_t>(
+                      parameters->bit_rate, std::numeric_limits<std::uint32_t>::max()))
+                : 0U;
+        info.audio.block_align =
+            parameters->block_align > 0 ? static_cast<std::uint32_t>(parameters->block_align) : 0U;
+        info.audio.bits_per_coded_sample =
+            parameters->bits_per_coded_sample > 0
+                ? static_cast<std::uint32_t>(parameters->bits_per_coded_sample)
+                : 0U;
         info.audio.codec_name = codec_name(parameters->codec_id);
         if (parameters->extradata != nullptr && parameters->extradata_size > 0) {
           state.extradata.assign(parameters->extradata,
