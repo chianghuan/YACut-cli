@@ -326,6 +326,7 @@ class FFmpegSoftVideoDecoder::Impl {
     PendingPacket pending;
     pending.pts = packet.pts;
     pending.dts = packet.dts;
+    pending.is_discard = packet.is_discard;
     if (packet.bitstream_format == hal::BitstreamFormat::annexb) {
       pending.data = packet.data;
       // 数据仍是零拷贝视图：持所有者引用直到该包被送入解码器。
@@ -341,6 +342,9 @@ class FFmpegSoftVideoDecoder::Impl {
       }
       pkt->pts = packet.pts.count();
       pkt->dts = packet.dts.count();
+      if (packet.is_discard) {
+        pkt->flags |= AV_PKT_FLAG_DISCARD;
+      }
       pending.av_packet = std::move(pkt);
     }
     queue_.push_back(std::move(pending));
@@ -367,6 +371,11 @@ class FFmpegSoftVideoDecoder::Impl {
     for (;;) {
       const int received = avcodec_receive_frame(context_, frame_);
       if (received == 0) {
+        if ((frame_->flags & AV_FRAME_FLAG_DISCARD) != 0) {
+          // elst 非关键帧裁切产生的前导参考帧：已入 DPB 维护解码状态，输出帧按契约丢弃。
+          av_frame_unref(frame_);
+          continue;
+        }
         core::Expected<hal::DecodedFrame> decoded = emit_frame(started);
         av_frame_unref(frame_);
         return decoded;
@@ -412,6 +421,9 @@ class FFmpegSoftVideoDecoder::Impl {
         std::memcpy(packet_->data, pending.data.data(), pending.data.size());
         packet_->pts = pending.pts.count();
         packet_->dts = pending.dts.count();
+        if (pending.is_discard) {
+          packet_->flags |= AV_PKT_FLAG_DISCARD;
+        }
         to_send = packet_;
       }
 
@@ -469,6 +481,7 @@ class FFmpegSoftVideoDecoder::Impl {
     std::shared_ptr<const void> owner;      // 未转换时保留原包的引用计数所有者
     std::chrono::nanoseconds pts{0};
     std::chrono::nanoseconds dts{0};
+    bool is_discard = false;
   };
 
   void reset_session() noexcept {

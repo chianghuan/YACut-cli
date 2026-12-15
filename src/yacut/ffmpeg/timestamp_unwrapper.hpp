@@ -46,10 +46,15 @@ class TimestampUnwrapper {
   // 用于 seek / flush 后保持容器时间轴连续，而不是把新位置重新归零。
   void rebase(std::int64_t raw_timestamp, std::chrono::nanoseconds timeline) noexcept;
 
+  // 以容器原点 origin（ns）锚定原始时间戳：输出时间轴 = to_nanoseconds(unwrapped_ticks) - origin，
+  // 保证同流无 B 帧时 packet.dts 与 packet.pts 按同一原点逐纳秒严格一致。
+  void anchor(std::int64_t raw_timestamp, std::chrono::nanoseconds origin) noexcept;
+
   // 输入原始时间戳（解码顺序），输出展开后的纳秒时间。
   UnwrappedTimestamp unwrap(std::int64_t raw_timestamp) noexcept;
 
   bool started() const noexcept { return started_; }
+  std::chrono::nanoseconds last_output() const noexcept { return last_output_; }
 
  private:
   std::chrono::nanoseconds effective_threshold() const noexcept;
@@ -59,6 +64,8 @@ class TimestampUnwrapper {
   std::int64_t last_raw_ = 0;
   std::int64_t unwrapped_ticks_ = 0;
   std::int64_t nominal_ticks_ = 0;
+  std::chrono::nanoseconds base_timeline_{0};
+  std::chrono::nanoseconds origin_offset_{0};
   std::chrono::nanoseconds last_output_{0};
 };
 

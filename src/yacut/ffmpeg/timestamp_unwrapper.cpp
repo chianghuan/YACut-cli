@@ -28,6 +28,8 @@ void TimestampUnwrapper::reset() noexcept {
   started_ = false;
   last_raw_ = 0;
   unwrapped_ticks_ = 0;
+  base_timeline_ = std::chrono::nanoseconds{0};
+  origin_offset_ = std::chrono::nanoseconds{0};
   last_output_ = std::chrono::nanoseconds{0};
 }
 
@@ -35,9 +37,20 @@ void TimestampUnwrapper::rebase(std::int64_t raw_timestamp,
                                 std::chrono::nanoseconds timeline) noexcept {
   started_ = true;
   last_raw_ = raw_timestamp;
-  const auto ticks = from_nanoseconds(timeline, config_.time_base);
-  unwrapped_ticks_ = ticks.value_or(0);
+  unwrapped_ticks_ = 0;
+  base_timeline_ = timeline;
+  origin_offset_ = std::chrono::nanoseconds{0};
   last_output_ = timeline;
+}
+
+void TimestampUnwrapper::anchor(std::int64_t raw_timestamp,
+                                std::chrono::nanoseconds origin) noexcept {
+  started_ = true;
+  last_raw_ = raw_timestamp;
+  unwrapped_ticks_ = raw_timestamp;
+  base_timeline_ = std::chrono::nanoseconds{0};
+  origin_offset_ = origin;
+  last_output_ = nanoseconds_for(unwrapped_ticks_, config_.time_base) - origin_offset_;
 }
 
 std::chrono::nanoseconds TimestampUnwrapper::effective_threshold() const noexcept {
@@ -89,7 +102,8 @@ UnwrappedTimestamp TimestampUnwrapper::unwrap(std::int64_t raw_timestamp) noexce
   unwrapped_ticks_ += ticks_delta;
   last_raw_ = raw_timestamp;
 
-  std::chrono::nanoseconds output = nanoseconds_for(unwrapped_ticks_, config_.time_base);
+  std::chrono::nanoseconds output =
+      base_timeline_ + nanoseconds_for(unwrapped_ticks_, config_.time_base) - origin_offset_;
   if (output <= last_output_) {
     output = last_output_ + std::chrono::nanoseconds{1};
   }

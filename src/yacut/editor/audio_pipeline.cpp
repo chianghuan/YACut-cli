@@ -98,16 +98,52 @@ struct DecodedPcmWindow {
       return;
     }
     ensure_channels(fmt);
+
+    constexpr std::chrono::milliseconds kDriftTolerance{2};
+    constexpr std::chrono::seconds kMaxPadGap{2};
+
+    std::size_t src_offset = 0;
     if (!valid) {
       origin_ts = block_pts;
       trimmed_frames = 0;
       valid = true;
+    } else {
+      const std::chrono::nanoseconds drift = block_pts - end_ts();
+      if (drift > kDriftTolerance) {
+        if (drift <= kMaxPadGap) {
+          // 中小正向空洞（如 edit list 静音段、DISCARD 裁切或丢包）：补静音对齐时间轴。
+          const std::int64_t pad_samples = core::time_to_sample(drift, fmt.sample_rate);
+          if (pad_samples > 0) {
+            const auto pad_count = static_cast<std::size_t>(pad_samples);
+            for (std::uint32_t c = 0; c < fmt.channel_count; ++c) {
+              channels[c].insert(channels[c].end(), pad_count, 0.0F);
+            }
+            frames += pad_count;
+          }
+        } else {
+          // 大跨度不连续：重锚定窗口起点，避免无界分配静音缓冲。
+          clear();
+          origin_ts = block_pts;
+          valid = true;
+        }
+      } else if (drift < -kDriftTolerance) {
+        // 负向重叠/回退：跳过已覆盖的前导样本；整块早于当前窗口尾部时直接丢弃。
+        const std::int64_t overlap = core::time_to_sample(-drift, fmt.sample_rate);
+        if (overlap >= static_cast<std::int64_t>(block_frames)) {
+          return;
+        }
+        if (overlap > 0) {
+          src_offset = static_cast<std::size_t>(overlap);
+        }
+      }
     }
+
+    const std::size_t copy_frames = block_frames - src_offset;
     for (std::uint32_t c = 0; c < fmt.channel_count; ++c) {
-      const float* src = planar_data + static_cast<std::size_t>(c) * channel_stride;
-      channels[c].insert(channels[c].end(), src, src + block_frames);
+      const float* src = planar_data + static_cast<std::size_t>(c) * channel_stride + src_offset;
+      channels[c].insert(channels[c].end(), src, src + copy_frames);
     }
-    frames += block_frames;
+    frames += copy_frames;
   }
 
   void trim_before(std::chrono::nanoseconds cutoff) {
@@ -338,6 +374,9 @@ class AudioTrackDecoder final {
     ffmpeg::SoftAudioDecoderConfig dec_cfg;
     dec_cfg.codec = audio->audio.codec_name;
     dec_cfg.parameter_sets = audio->audio.parameter_sets;
+    dec_cfg.initial_padding = audio->audio.initial_padding;
+    dec_cfg.trailing_padding = audio->audio.trailing_padding;
+    dec_cfg.seek_preroll = audio->audio.seek_preroll;
     if (const Status dec_ok = decoder_.configure(dec_cfg); !dec_ok.ok()) {
       return dec_ok;
     }

@@ -270,10 +270,7 @@ class MediaStreamReader::Impl {
     bool has_video_codec = false;
     BitstreamFormat bitstream_format = BitstreamFormat::annexb;
     bool reanchor_pending = false;
-    std::int64_t first_raw_dts = 0;
-    // 首包 dts 到素材时间轴零点的偏移：仅在容器缺 pts 时用 dts 兜底。
-    std::chrono::nanoseconds dts_to_timeline{0};
-    // 容器给出的流起点（可能为负或大于 0）；format 起点缺失时作为兜底。
+    // 容器给出的流起点（流级 time_base 精确转 ns；可能为负或大于 0）。
     std::optional<std::chrono::nanoseconds> start_time;
     std::unique_ptr<TimestampUnwrapper> unwrapper;
     ParameterSetStore parameter_sets;
@@ -289,6 +286,10 @@ class MediaStreamReader::Impl {
       const AVCodecParameters* parameters = stream->codecpar;
       StreamKind kind;
       if (parameters->codec_type == AVMEDIA_TYPE_VIDEO) {
+        // 音频文件内嵌专辑封面（attached_pic）不是有效视频流，不得占据视频轨或污染 origin_。
+        if ((stream->disposition & AV_DISPOSITION_ATTACHED_PIC) != 0) {
+          continue;
+        }
         kind = StreamKind::video;
       } else if (parameters->codec_type == AVMEDIA_TYPE_AUDIO) {
         kind = StreamKind::audio;
@@ -356,6 +357,9 @@ class MediaStreamReader::Impl {
                                                  state.extradata.size());
         }
         info.audio.frame_duration = audio_frame_duration(parameters);
+        info.audio.initial_padding = std::max(parameters->initial_padding, 0);
+        info.audio.trailing_padding = std::max(parameters->trailing_padding, 0);
+        info.audio.seek_preroll = std::max(parameters->seek_preroll, 0);
         if (nominal.count() == 0) {
           nominal = info.audio.frame_duration;
         }
@@ -417,23 +421,35 @@ class MediaStreamReader::Impl {
     video_keyframes_.assign(std::move(keyframes));
   }
 
-  // 素材时间轴零点：容器呈现起点。编辑列表裁掉开头时大于 0；B 帧预滚 /
-  // 编码器 priming 时可能为负。以 format 级起点为准，缺失时取各流起点最小值。
+  // 素材时间轴零点：容器真实呈现起点（流级 time_base 精确纳秒）。
+  // - 存在非负流起点时取最早非负值：正起点容器（如 MPEG-TS）归一化到 0，同时避免音频 AAC priming
+  //   的负 start_time 把 origin_ 拉成负数导致视频首帧被顶成正偏移；
+  // - 所有有效流起点均为负（纯 priming 音频等）时保持 0，交由 skip_samples / DISCARD 裁剪负预滚；
+  // - 仅当所有流起点均缺失时，退回 format->start_time（仅采纳正值）。
   std::chrono::nanoseconds resolve_origin() const noexcept {
-    if (format_ != nullptr && format_->start_time != AV_NOPTS_VALUE) {
-      return std::chrono::nanoseconds{
-          av_rescale(format_->start_time, 1'000'000'000, AV_TIME_BASE)};
-    }
-    std::optional<std::chrono::nanoseconds> earliest;
+    bool any_stream_start = false;
+    std::optional<std::chrono::nanoseconds> earliest_non_neg;
     for (const StreamState& state : streams_) {
       if (!state.start_time.has_value()) {
         continue;
       }
-      if (!earliest.has_value() || *state.start_time < *earliest) {
-        earliest = state.start_time;
+      any_stream_start = true;
+      if (state.start_time->count() >= 0 &&
+          (!earliest_non_neg.has_value() || *state.start_time < *earliest_non_neg)) {
+        earliest_non_neg = state.start_time;
       }
     }
-    return earliest.value_or(std::chrono::nanoseconds{0});
+    if (earliest_non_neg.has_value()) {
+      return *earliest_non_neg;
+    }
+    if (any_stream_start) {
+      return std::chrono::nanoseconds{0};
+    }
+    if (format_ != nullptr && format_->start_time != AV_NOPTS_VALUE && format_->start_time > 0) {
+      return std::chrono::nanoseconds{
+          av_rescale(format_->start_time, 1'000'000'000, AV_TIME_BASE)};
+    }
+    return std::chrono::nanoseconds{0};
   }
 
   // 比特流布局以流级 extradata 为准：avcC/hvcC 以版本号 1 开头，
@@ -497,6 +513,7 @@ class MediaStreamReader::Impl {
     packet.stream_index = static_cast<std::uint8_t>(state->index);
     packet.kind = state->kind;
     packet.is_key_frame = (native->flags & AV_PKT_FLAG_KEY) != 0;
+    packet.is_discard = (native->flags & AV_PKT_FLAG_DISCARD) != 0;
     packet.bitstream_format = state->bitstream_format;
 
     std::int64_t raw_dts = native->dts != AV_NOPTS_VALUE ? native->dts : native->pts;
@@ -504,36 +521,30 @@ class MediaStreamReader::Impl {
       raw_dts = 0;
     }
 
-    if (!state->unwrapper->started()) {
-      state->first_raw_dts = raw_dts;
-      const auto first_dts = to_nanoseconds(raw_dts, state->time_base);
-      state->dts_to_timeline = first_dts.has_value()
-                                   ? first_dts->value - origin_
-                                   : std::chrono::nanoseconds{0};
-    } else if (state->reanchor_pending) {
+    // 首包及 seek/flush 后首包均按同一 origin_ 锚定 DTS，保证 packet.dts 与 packet.pts 同坐标系：
+    // 无 B 帧时逐纳秒相等，B 帧预滚保留负 DTS（不人为制造 dts > pts），
+    // 且先 seek 后首读不会残留 reanchor_pending。
+    if (!state->unwrapper->started() || state->reanchor_pending) {
       state->reanchor_pending = false;
-      const std::int64_t delta = raw_dts - state->first_raw_dts;
-      const auto timeline = to_nanoseconds(delta, state->time_base);
-      state->unwrapper->rebase(raw_dts, timeline.has_value() ? timeline->value
-                                                             : std::chrono::nanoseconds{0});
-    }
-
-    const UnwrappedTimestamp unwrapped = state->unwrapper->unwrap(raw_dts);
-    packet.dts = unwrapped.value;
-    if (unwrapped.discontinuity) {
-      ++stats_.discontinuities;
-      options_.tracer.logf(core::LogLevel::warn, core::TraceContext{},
-                           "stream %d: timestamp discontinuity at raw dts %lld",
-                           state->index, static_cast<long long>(raw_dts));
+      state->unwrapper->anchor(raw_dts, origin_);
+      packet.dts = state->unwrapper->last_output();
+    } else {
+      const UnwrappedTimestamp unwrapped = state->unwrapper->unwrap(raw_dts);
+      packet.dts = unwrapped.value;
+      if (unwrapped.discontinuity) {
+        ++stats_.discontinuities;
+        options_.tracer.logf(core::LogLevel::warn, core::TraceContext{},
+                             "stream %d: timestamp discontinuity at raw dts %lld",
+                             state->index, static_cast<long long>(raw_dts));
+      }
     }
 
     if (native->pts != AV_NOPTS_VALUE) {
       const auto pts = to_nanoseconds(native->pts, state->time_base);
       // 素材时间 = 容器时间 - 呈现起点；音频流用同一零点，保持音画相对关系。
-      packet.pts = pts.has_value() ? pts->value - origin_
-                                   : packet.dts + state->dts_to_timeline;
+      packet.pts = pts.has_value() ? (pts->value - origin_) : packet.dts;
     } else {
-      packet.pts = packet.dts + state->dts_to_timeline;
+      packet.pts = packet.dts;
     }
     // 负 pts 合法：B 帧的解码顺序可早于呈现起点，编辑列表也允许素材在时间轴
     // 零点之前保留预滚样本；截断为 0 会改变帧的真实位置。

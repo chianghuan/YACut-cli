@@ -39,6 +39,9 @@ enum class SideDataType : std::uint8_t {
   mastering_display,
   dolby_vision_rpu,
   dolby_vision_config,
+  // 音频样本裁剪元数据（与 FFmpeg AV_PKT_DATA_SKIP_SAMPLES 10 字节小端布局一致：
+  // u32 skip_samples | u32 discard_padding | u8 skip_reason | u8 discard_reason）。
+  skip_samples,
 };
 
 // 一条 side data：类型 + 原始字节。
@@ -58,6 +61,9 @@ struct EncodedPacket {
   std::uint8_t stream_index = 0;        // 容器内流序号；封装器据此做每流有序校验
   StreamKind kind = StreamKind::video;  // 流类别，离开读取器后仍可无歧义路由
   bool is_key_frame = false;            // 是否关键帧（flush / seek 判定用）
+  // 映射 AV_PKT_FLAG_DISCARD（如 MP4 elst 非关键帧裁切的预滚帧）：
+  // 必须送入解码器维持参考帧/MDCT 状态，但解码产出不得呈现或混音。
+  bool is_discard = false;
   // 这个包本身是否携带参数集（SPS/PPS/VPS）。
   // 某些码流格式把参数集嵌入关键帧前面的 NAL，用这个 flag 让后端识别。
   bool contains_parameter_sets = false;

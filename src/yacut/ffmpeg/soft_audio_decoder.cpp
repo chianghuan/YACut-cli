@@ -3,9 +3,11 @@
 
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
 
+#include <array>
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -97,6 +99,15 @@ class FFmpegSoftAudioDecoder::Impl {
     // 包时间戳为纳秒绝对时间；输出帧沿用同一时间基。
     context_->pkt_timebase = kNanosecondsTimeBase;
     context_->request_sample_fmt = AV_SAMPLE_FMT_FLTP;
+    if (config.initial_padding > 0) {
+      context_->initial_padding = config.initial_padding;
+    }
+    if (config.trailing_padding > 0) {
+      context_->trailing_padding = config.trailing_padding;
+    }
+    if (config.seek_preroll > 0) {
+      context_->seek_preroll = config.seek_preroll;
+    }
 
     if (!attach_extradata(*context_, config.parameter_sets)) {
       reset_session();
@@ -134,6 +145,15 @@ class FFmpegSoftAudioDecoder::Impl {
     pending.pts = packet.pts;
     pending.dts = packet.dts;
     pending.data = packet.data;
+    pending.is_discard = packet.is_discard;
+    for (const hal::SideDataEntry& entry : packet.side_data) {
+      if (entry.type == hal::SideDataType::skip_samples && entry.data.size() >= 10U) {
+        std::array<std::uint8_t, 10> buf{};
+        std::memcpy(buf.data(), entry.data.data(), buf.size());
+        pending.skip_samples = buf;
+        break;
+      }
+    }
     // 数据是零拷贝视图：持所有者引用直到该包被送入解码器。
     pending.owner = packet.owner;
     queue_.push_back(std::move(pending));
@@ -151,8 +171,8 @@ class FFmpegSoftAudioDecoder::Impl {
     for (;;) {
       const int received = avcodec_receive_frame(context_, frame_);
       if (received == 0) {
-        if (frame_->nb_samples <= 0) {
-          // 某些编码在流边界给出空帧，跳过并继续取下一帧。
+        if ((frame_->flags & AV_FRAME_FLAG_DISCARD) != 0 || frame_->nb_samples <= 0) {
+          // 跳过被 DISCARD 标记或完全被 skip_samples 裁空的帧，继续取下一帧。
           av_frame_unref(frame_);
           continue;
         }
@@ -183,6 +203,18 @@ class FFmpegSoftAudioDecoder::Impl {
       std::memcpy(packet_->data, pending.data.data(), pending.data.size());
       packet_->pts = pending.pts.count();
       packet_->dts = pending.dts.count();
+      if (pending.is_discard) {
+        packet_->flags |= AV_PKT_FLAG_DISCARD;
+      }
+      if (pending.skip_samples.has_value()) {
+        std::uint8_t* sd = av_packet_new_side_data(packet_, AV_PKT_DATA_SKIP_SAMPLES,
+                                                   pending.skip_samples->size());
+        if (sd == nullptr) {
+          av_packet_unref(packet_);
+          return core::ErrorCode::decode_failed;
+        }
+        std::memcpy(sd, pending.skip_samples->data(), pending.skip_samples->size());
+      }
 
       const int sent = avcodec_send_packet(context_, packet_);
       av_packet_unref(packet_);
@@ -214,6 +246,8 @@ class FFmpegSoftAudioDecoder::Impl {
     std::shared_ptr<const void> owner;
     std::chrono::nanoseconds pts{0};
     std::chrono::nanoseconds dts{0};
+    bool is_discard = false;
+    std::optional<std::array<std::uint8_t, 10>> skip_samples;
   };
 
   void reset_session() noexcept {

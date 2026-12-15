@@ -40,6 +40,10 @@ struct SoftAudioDecoderConfig {
   std::string codec;  // "mp3" / "aac"
   // AAC 的 AudioSpecificConfig；MP3 为空。configure 返回前复制，调用方随后可释放。
   std::vector<std::span<const std::uint8_t>> parameter_sets;
+  // 流级编码器前导/尾部填充与 seek 预滚样本数（来自容器 codecpar）。
+  std::int32_t initial_padding = 0;
+  std::int32_t trailing_padding = 0;
+  std::int32_t seek_preroll = 0;
 };
 
 // 解码产出的一块音频：平面 float32，第 c 声道从第 c * frame_count 个样本开始。

@@ -55,6 +55,10 @@ struct AudioStreamInfo {
   // AudioSpecificConfig 视图，指向读取器内部存储。
   std::vector<std::span<const std::uint8_t>> parameter_sets;
   std::chrono::nanoseconds frame_duration{0};
+  // 流级编解码器前导/尾部填充与 seek 预滚样本数（来自 AVCodecParameters，供软解精确裁剪）。
+  std::int32_t initial_padding = 0;
+  std::int32_t trailing_padding = 0;
+  std::int32_t seek_preroll = 0;
 };
 
 struct StreamInfo {

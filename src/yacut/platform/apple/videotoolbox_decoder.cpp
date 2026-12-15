@@ -239,6 +239,7 @@ struct FrameCallbackContext {
   std::uint64_t generation = 0;
   std::chrono::nanoseconds pts{0};
   std::chrono::steady_clock::time_point submitted_at;
+  bool discard = false;
 };
 
 }  // namespace
@@ -391,7 +392,8 @@ class VideoToolboxVideoDecoder::Impl {
       in_flight_pts_.insert(packet.pts.count());
     }
 
-    auto* ctx = new FrameCallbackContext{current_gen, packet.pts, std::chrono::steady_clock::now()};
+    auto* ctx = new FrameCallbackContext{current_gen, packet.pts, std::chrono::steady_clock::now(),
+                                         packet.is_discard};
     const VTDecodeFrameFlags decode_flags = kVTDecodeFrame_EnableAsynchronousDecompression |
                                             kVTDecodeFrame_EnableTemporalProcessing;
     VTDecodeInfoFlags info_flags = 0;
@@ -576,7 +578,9 @@ class VideoToolboxVideoDecoder::Impl {
           }
           early_waiter = std::exchange(waiter_, nullptr);
           abort_early = true;
-        } else if ((info_flags & kVTDecodeInfo_FrameDropped) != 0 || image_buffer == nullptr) {
+        } else if (ctx.discard || (info_flags & kVTDecodeInfo_FrameDropped) != 0 ||
+                   image_buffer == nullptr) {
+          // DISCARD 包已照常完成解码以维护 DPB 参考帧状态，此处仅丢弃输出帧并唤醒等待者。
           early_waiter = std::exchange(waiter_, nullptr);
           abort_early = true;
         }
