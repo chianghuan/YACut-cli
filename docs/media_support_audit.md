@@ -1,20 +1,22 @@
 # YACut.CLI 音视频、图形与色彩支持现状考察与演进评估
 
 > **考察范围**：基于当前代码库（`hal/`、`core/`、`ffmpeg/`、`pipeline/`、`editor/`、`platform/{apple,windows,vulkan,common}/`）的源码级审计，结合项目「Agent-Native 跨平台剪辑引擎 + CLI」的定位，梳理**已支持 / 部分支持 / 不支持**能力，给出**应支持 vs 不必支持**判断与 **P0–P3 优先级**，并对 **H.265、AV1、H.266/VVC、HDR10/HDR10+、HLG、Dolby Vision** 等先进格式及双许可合规做专项评估。
+>
+> **最近更新（音频底座已落地，`36c3775`..`0774f65`）**：已完成 `hal::IAudioDecoder` / `hal::IAudioEncoder` HAL、全链路 `core::ChannelLayout` 保留与 ITU-R BS.775 下混、Windows Media Foundation & Apple AudioToolbox 原生音频编解码、FFmpeg 通用音频软解/软编（WAV/PCM/FLAC/Opus/Vorbis/ALAC/AC-3/E-AC-3/DTS/WMA/AMR）、多声道 `WAVEFORMATEXTENSIBLE` WAV / MKV 导出，以及 `AudioMixer` 软限幅（Soft Limiter）。
 
 ---
 
 ## 一、核心诊断摘要（实锤发现）
 
-当前引擎的**架构骨架与正确性底座非常扎实**（C++20 协程、拉模式背压、同 GOP 免 Flush 续解、硬件主时钟 AV Sync、Edit List / priming / Display Matrix 纠偏、线性 `RGBA16F` GPU 合成与 Windows ICC 3D LUT 校色均已落地），但**媒体格式覆盖面明显偏窄**，在真实用户/手机/网络素材上存在 **5 个高危断层**：
+当前引擎的**架构骨架、音频底座与正确性底座已较扎实**（C++20 协程、拉模式背压、同 GOP 免 Flush 续解、硬件主时钟 AV Sync、Edit List / priming / Display Matrix 纠偏、线性 `RGBA16F` GPU 合成、Windows ICC 3D LUT 校色，以及通用音频编解码 + 声道布局保留 + Win/Mac 原生音频编解码均已落地），但在**视频、HDR 色彩与图片方向**仍存在 **4 个高危断层**（原审计 5 个硬缺口中第 1 项音频缺口已解决）：
 
 > [!CAUTION]
-> **5 个立刻会在真实素材上踩坑的硬缺口：**
-> 1. **音频解码白名单极窄**：[`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp#L36-L44) 仅允许 `aac` 与 `mp3`，且强制要求解码器输出 `AV_SAMPLE_FMT_FLTP`。**WAV/PCM、Opus（YouTube/WebM/录屏标配）、FLAC、ALAC、Vorbis、AC-3/E-AC-3 全部报错**——甚至引擎自己导出的 WAV 无法重新导入时间线播放。
+> **核心硬缺口追踪（1 项已解决，4 项待补齐）：**
+> 1. ~~**音频解码白名单极窄**~~ — **✅ 已解决（`36c3775`..`0774f65`）**：已引入 `hal::IAudioDecoder` / `hal::IAudioEncoder` 与 `core::ChannelLayout`；优先走 Windows Media Foundation / Apple AudioToolbox 原生编解码，自动回落通用 [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp)（内置 `SwrContext` 转 `FLTP` + BS.775 下混），全面打通 WAV/PCM、Opus、FLAC、ALAC、Vorbis、AC-3/E-AC-3、DTS、WMA、AMR 读写与多声道布局保留；`AudioMixer` 已升级软限幅（Soft Limiter）。
 > 2. **10-bit 视频全链路打不开（包含所有现代手机 HDR 素材）**：[`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp) 虽能解出 `yuv420p10le`，但 [`clip_decode_session.cpp`](../src/yacut/editor/clip_decode_session.cpp#L72-L74) 将其映射为 `std::nullopt`，[`video_frame.hpp`](../src/yacut/pipeline/video_frame.hpp) 显式拒绝非 8-bit，Metal/Vulkan 渲染器入口直接拦截 `color.hdr()` 并拒绝 `p010`/`yuv420p10le`。iPhone/安卓默认拍摄的 10-bit HLG/Dolby Vision/PQ 视频会直接失败或色偏。
 > 3. **视频解码只认 H.264 / HEVC**：[`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp#L87-L95) 和 [`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp#L48-L56) 仅支持 H.264 与 HEVC；且打包逻辑强耦合 AnnexB/AVCC NALU。**AV1、VP9（YouTube/B站/WebM）、ProRes（专业素材/透明通道）、MJPEG、MPEG-4/2 全部无法解码**。
 > 4. **无头/跨平台图片存在格式与色彩暗伤**：图片解码器（WIC / ImageIO / FFmpeg）输出全部硬编码标记为 `TransferFunction::sdr`（BT.709）而非 `TransferFunction::srgb`（造成轻微暗部 Gamma 偏差）；Windows 未装商店扩展或 Linux 无头环境下无法解 iPhone `.heic` / `.avif`；动图（GIF/APNG/WebP）仅解首帧。
-> 5. **硬编全空、硬解仅 macOS**：导出写死 `FFmpegSoftVideoEncoder`（8-bit YUV420P 软编），无 Windows/Linux/移动端硬解硬编；`Muxer` 尚未把 `EncodedPacket::side_data`（HDR 静态元数据 / Dolby Vision RPU）写回封装器。
+> 5. **视频硬编全空、视频硬解仅 macOS**：音频已落地 Windows MF / Apple AudioToolbox 原生编解码，但视频导出仍写死 `FFmpegSoftVideoEncoder`（8-bit YUV420P 软编），无 Windows/Linux/移动端视频硬解硬编；`Muxer` 尚未把 `EncodedPacket::side_data`（HDR 静态元数据 / Dolby Vision RPU）写回封装器。
 
 ---
 
@@ -25,13 +27,13 @@
 | 维度 | 类别/格式 | 当前状态 | 代码依据与细节 | 应支持？ | 优先级 |
 | --- | --- | --- | --- | --- | --- |
 | **解封装 (Demux)** | MP4 / MOV / M4A / 3GP | ✅ 已支持 | [`media_stream_reader.cpp`](../src/yacut/ffmpeg/media_stream_reader.cpp) 支持 `avcC`/`hvcC`、Edit List `DISCARD`、Display Matrix、SAR、`stss` 关键帧索引 | 应支持（核心） | 已有 |
-| **解封装 (Demux)** | MKV / WebM / MPEG-TS / FLV / AVI | 🟡 部分支持 | `libavformat` 可解封装，但仅 H.264/HEVC 提取参数集；WebM 常见 VP9/AV1/Opus 因下游解码器缺失而失败 | 应支持（补全下游编解码与非 NALU 包直通） | **P0** |
-| **解封装 (Demux)** | 纯音频容器（WAV / FLAC / OGG / MP3 / AIFF） | 🟡 部分支持 | `MediaStreamReader` 能读出包，但 WAV/FLAC/OGG 被 `FFmpegSoftAudioDecoder` 拦截 | 应支持 | **P0** |
+| **解封装 (Demux)** | MKV / WebM / MPEG-TS / FLV / AVI | 🟡 部分支持 | `libavformat` 可解封装，音频侧（Opus/FLAC/AC-3 等）现已打通；视频侧仍仅 H.264/HEVC 提取参数集，WebM VP9/AV1 仍待下游视频解码泛化 | 应支持（补全视频解码与非 NALU 包直通） | **P0** |
+| **解封装 (Demux)** | 纯音频容器（WAV / FLAC / OGG / MP3 / AIFF） | ✅ 已支持 | `MediaStreamReader` + `hal::IAudioDecoder`（平台原生 MF/AudioToolbox 优先 + FFmpeg 通用软解兜底）已完整支持读取与 `ChannelLayout` 透传 | 核心 | 已有 |
 | **解封装 (Demux)** | 字幕流与多轨流选择（`subtitle` / 多音轨） | ❌ 不支持 | `fill_streams()` 跳过 `AVMEDIA_TYPE_SUBTITLE`，只选首个 video/audio 流，无音轨选择 API | 应支持（多音轨选择 P1，字幕流 P2） | **P1/P2** |
 | **解封装 (Demux)** | 容器流级 HDR Side Data（`mdcv`/`clli`/`dovi`） | 🟡 部分支持 | [`encoded_packet.cpp`](../src/yacut/ffmpeg/encoded_packet.cpp) 仅摘取包级 `AVPacketSideData`，未读取 `AVStream->codecpar->coded_side_data`（MP4/MKV 的 HDR10 元数据常存流级） | 应支持 | **P0** |
-| **封装导出 (Mux)** | MP4 / MOV / M4A（含 `+faststart`） | ✅ 已支持 | [`muxer.cpp`](../src/yacut/ffmpeg/muxer.cpp) 仅允许 H.264/HEVC + AAC/MP3；**显式拒绝 AV1**；未写回 HDR side data | 应支持（补 AV1/Opus/PCM 与 HDR 元数据写出） | **P1** |
-| **封装导出 (Mux)** | WAV（PCM s16le / f32le） | 🟡 部分支持 | [`exporter.cpp`](../src/yacut/editor/exporter.cpp#L507-L689) 手写 44B RIFF 头，仅支持纯音频导出且上限 4GB（不支持 RF64） | 应支持（补 RF64 或切 FFmpeg wav muxer） | **P2** |
-| **封装导出 (Mux)** | WebM / MKV / GIF 导出 | ❌ 不支持 | 未接入 | 应支持（WebM/MKV 走通用 Muxer 成本低；GIF 导出适合 Agent 轻量预览） | **P2** |
+| **封装导出 (Mux)** | MP4 / MOV / M4A（含 `+faststart`） | ✅ 已支持 | [`muxer.cpp`](../src/yacut/ffmpeg/muxer.cpp) 音频侧已支持 `aac`/`mp3`/`flac`/`opus`/`alac`/`pcm_s16le`/`pcm_f32le` 与 `ChannelLayout` 透传；视频侧仍仅允许 H.264/HEVC、**显式拒绝 AV1**、未写回 HDR side data | 应支持（补 AV1 视频与 HDR 元数据写出） | **P1** |
+| **封装导出 (Mux)** | WAV（PCM s16le / f32le，含多声道） | 🟡 部分支持 | [`exporter.cpp`](../src/yacut/editor/exporter.cpp) 与 [`media_extract.cpp`](../src/yacut/editor/media_extract.cpp) 支持 1–2ch 标准 44B RIFF 与 >2ch/自定义布局 68B `WAVEFORMATEXTENSIBLE`（含声道掩码）；仍受 4GB RIFF 上限（不支持 RF64） | 应支持（补 RF64 或切 FFmpeg wav muxer） | **P2** |
+| **封装导出 (Mux)** | MKV / WebM / GIF 导出 | 🟡 部分支持（MKV） | [`exporter.cpp`](../src/yacut/editor/exporter.cpp) 已支持 `.mkv` → `matroska` 封装（含多音频编码导出）；WebM（VP9/AV1 视频）与 GIF 导出未接入 | 应支持（补 WebM 视频封装；GIF 适合 Agent 轻量预览） | **P2** |
 | **封装导出 (Mux)** | MXF / Broadcast TS / HLS / DASH 切片 | ❌ 不支持 | 非个人/Agent 剪辑高频诉求（可由外围工具转封装） | **暂不必支持** | P3/不做 |
 
 ---
@@ -159,25 +161,28 @@
 
 | 类别 | 格式/特性 | 当前状态 | 代码依据与细节 | 应支持？ | 优先级 |
 | --- | --- | --- | --- | --- | --- |
-| **音频解码** | AAC / MP3 | ✅ 已支持 | [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp) 仅白名单这两个，且强制输出 `FLTP` | 核心 | 已有 |
-| **音频解码** | **PCM / WAV（s16/s24/s32/f32/u8/alaw/ulaw）、FLAC、Opus、Vorbis、ALAC** | ❌ 不支持 | 被白名单和 `frame_->format != AV_SAMPLE_FMT_FLTP` 双重拦死！需改为通用 FFmpeg 音频解码 + 内置 `SwrContext` 统一转 `FLTP` | **必须立刻支持（最高优先之一）**，解开后一次性覆盖 99% 音频格式 | **P0** |
-| **音频解码** | **AC-3 / E-AC-3（Dolby Digital / Plus）、DTS、WMA、AMR** | ❌ 不支持 | 同上，解除白名单 + 统一 `SwrContext` 转 `FLTP` 后 FFmpeg 原生即可顺带解码（5.1 自动下混立体声） | **应支持**（随通用解码免费获得） | **P0** |
-| **音频编码** | AAC-LC（FFmpeg 原生）+ WAV（s16le / f32le） | ✅ 已支持 | [`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp) 仅 AAC-LC | 核心 | 已有 |
-| **音频编码** | **FLAC / Opus / MP3 编码 & MOV/MP4 内封 PCM** | ❌ 不支持 | 播客/WebM/无损母带导出需求 | **应支持**（Opus + FLAC + PCM-in-MOV 为 P2；MP3 需注意 `libmp3lame` 依赖） | **P2** |
-| **声道与采样** | 任意采样率重采样、Mono ↔ Stereo、`skip_samples` / priming 裁切、防漂移补静音 | ✅ 已支持 | `SampleConverter` + `AudioTrackDecoder` | 已有 | 已有 |
-| **声道与采样** | **精确声道布局保留与正确 5.1/7.1 Downmix** | 🟡 有缺陷 | [`sample_converter.cpp`](../src/yacut/ffmpeg/sample_converter.cpp#L42-L43) 丢弃源流 `AVChannelLayout` 改用 `default`；[`wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp#L69-L70) >2 声道掩码错误 | **应支持（修复）**（透传源 `AVChannelLayout`、标准 ITU-R BS.775 5.1→2.0 下混、修正 WASAPI 掩码） | **P1** |
-| **空间音频** | **Dolby Atmos（E-AC-3 JOC / TrueHD）/ DTS:X / Ambisonics** | ❌ 不支持 | 需专有对象渲染器与 Dolby 授权；作为导入素材按 E-AC-3 5.1 基底层兼容下混即可 | **对象级空间音频不必支持**（仅保证 E-AC-3 5.1 基底层能正常读） | **不做** |
-| **音频 DSP** | 多轨混音、音量/静音、线性淡入淡出、倒放、变调变速 | ✅ 已支持 | [`audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp) 末尾用硬削波 `clamp(-1, 1)`，多轨叠加易产生刺耳失真 | 已有 | 已有 |
-| **音频 DSP** | **软限幅防爆音（Soft Limiter）+ 响度测量/归一化（LUFS）+ 波形/静音段分析** | ❌ 不支持 | Agent 剪辑（找气口/配乐平衡）与防破音的基础保障 | **必须支持**（Limiter + 静音/波形/LUFS 分析） | **P0/P1** |
+| **音频解码** | AAC / MP3 | ✅ 已支持 | 经 `hal::IAudioDecoder` 优先走 Windows Media Foundation / Apple AudioToolbox 原生解码，自动回落通用 [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp) | 核心 | 已有 |
+| **音频解码** | **PCM / WAV（u8/s16/s24/s32/f32/alaw/ulaw）、FLAC、Opus、Vorbis、ALAC** | ✅ 已支持 | Windows MF / Apple AudioToolbox 零开销直通 PCM 并支持原生 FLAC/ALAC/Opus 等；通用 [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp) 已解除白名单、完整透传流参数并内置 `SwrContext` 自动转 `FLTP` 与 EOS 排空 | 核心 | 已有 |
+| **音频解码** | **AC-3 / E-AC-3（Dolby Digital / Plus）、DTS、WMA、AMR** | ✅ 已支持 | AC-3/E-AC-3/WMA 在系统支持时优先走 Windows MF / Apple AudioToolbox 原生解码，其余及 DTS/AMR 自动回落动态链接 LGPL FFmpeg 软解，完整保留声道布局或按 BS.775 下混 | 核心 | 已有 |
+| **音频编码** | AAC-LC + WAV（s16le / f32le，含多声道） | ✅ 已支持 | AAC-LC 优先 Windows MF / Apple AudioToolbox 原生编码（含 ASC 提取），回落 FFmpeg 软编；WAV 支持 1–2ch 标准 44B RIFF 与 >2ch/自定义布局 68B `WAVEFORMATEXTENSIBLE` | 核心 | 已有 |
+| **音频编码** | **FLAC / Opus / ALAC 编码 & MOV/MP4/MKV 内封 PCM（s16le/f32le）** | ✅ 已支持 | `hal::IAudioEncoder` + Windows MF（FLAC）+ Apple AudioToolbox（FLAC/ALAC/Opus）+ [`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp)（含 `libopus` 优先）+ `YACutExporter` `AudioExportCodec` 已全面接入；注：MP3 编码暂未接入 | 核心（MP3 编码按需补） | 已有（MP3 P2） |
+| **声道与采样** | 任意采样率重采样、Mono ↔ Stereo、`skip_samples` / priming 裁切、防漂移补静音 | ✅ 已支持 | `SampleConverter` + `AudioTrackDecoder`（[`audio_pipeline.cpp`](../src/yacut/editor/audio_pipeline.cpp)） | 已有 | 已有 |
+| **声道与采样** | **精确声道布局保留与正确 5.1/7.1 Downmix** | ✅ 已支持 | [`audio_layout.hpp`](../src/yacut/core/audio_layout.hpp)（`core::ChannelLayout` + SMPTE/WAVE 位掩码预设）全链路透传；[`sample_converter.cpp`](../src/yacut/ffmpeg/sample_converter.cpp) 采用 `av_channel_layout_from_mask` + 归一化 ITU-R BS.775 下混；已修复 [`wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp) `dwChannelMask` 与 [`coreaudio_output.cpp`](../src/yacut/platform/macos/coreaudio_output.cpp) `kAudioQueueProperty_ChannelLayout`；`probe_media` 透出 `channel_layout` | 核心 | 已有 |
+| **空间音频** | **Dolby Atmos（E-AC-3 JOC / TrueHD）/ DTS:X / Ambisonics** | ❌ 不支持 | 需专有对象渲染器与 Dolby 授权；作为导入素材已可按 E-AC-3 5.1 基底层正常读取并按 BS.775 下混 | **对象级空间音频不必支持**（E-AC-3 5.1 基底层已可正常读） | **不做** |
+| **音频 DSP** | 多轨混音、音量/静音、线性淡入淡出、倒放、变调变速、**软限幅防爆音（Soft Limiter）** | ✅ 已支持 | [`audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp) 已将裸硬削波升级为 C1 平滑软膝限幅（`|x| <= 0.95` 线性、`> 0.95` 经 `tanh` 平滑饱和至 `[-1.0, 1.0]`） | 核心 | 已有 |
+| **音频 DSP** | **响度测量/归一化（LUFS）+ 波形/静音段分析** | ❌ 不支持 | 软限幅已落地；LUFS 响度与静音/波形分析仍是 Agent 剪辑（找气口/配乐平衡）基础保障 | **必须支持** | **P1** |
 | **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ❌ 不支持 | 见 `ISSUE-10`，口播 1.2x–1.5x 加速核心刚需（WSOLA / SoundTouch / Signalsmith Stretch） | **必须支持** | **P1** |
 | **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ❌ 不支持 | 短视频/口播高阶质量项 | **应支持** | **P2** |
-| **音频输出后端** | Windows WASAPI / macOS AudioQueue | ✅ 已支持 | iOS（AudioUnit）、Android（AAudio）、Linux（PulseAudio/PipeWire/ALSA）、OHOS（OHAudio）未落地 | 随平台推进补齐 | **P2** |
+| **音频输出后端** | Windows WASAPI / macOS AudioQueue（含多声道布局） | ✅ 已支持 | iOS（AudioUnit）、Android（AAudio）、Linux（PulseAudio/PipeWire/ALSA）、OHOS（OHAudio）未落地 | 随平台推进补齐 | **P2** |
 
 #### 5.2 音频硬/软架构、各平台原生编解码集合与许可证合规回落方案
 
-**1. 现状：软硬件分工**
-- **编解码、重采样与混音：100% 纯软件（CPU）**。[`audio_output.hpp`](../src/yacut/hal/audio_output.hpp#L14-L15) 刻意规定首版不设 `IAudioDecoder` / `IAudioEncoder` HAL，解码/编码/重采样直连动态链接的 LGPL FFmpeg（`libavcodec` + `libswresample`），WAV 导出在 [`exporter.cpp`](../src/yacut/editor/exporter.cpp#L507-L689) 中手写，混音为标量 CPU 循环（详见 [`platform_acceleration.md`](platform_acceleration.md#L80-L92)：音频算力极轻，且移动端硬件 Audio DSP Offload 不支持多轨非线性拼接、变速/倒放与预览导出比特一致）。
-- **播放输出（Sink）：平台原生低延迟硬件回调**（Windows WASAPI、macOS CoreAudio AudioQueue）。
+**1. 现状：软硬件分工（已落地 HAL 原生优先 + 软解/软编自动回落）**
+- **编解码 HAL（[`audio_decoder.hpp`](../src/yacut/hal/audio_decoder.hpp) / [`audio_encoder.hpp`](../src/yacut/hal/audio_encoder.hpp)）**：已引入 `hal::IAudioDecoder`、`hal::IAudioEncoder` 与 `BackendKind::{audio_decoder, audio_encoder}`；`AudioPipeline`、`YACutExporter` 与 `extract_audio` 统一经 `BackendRegistry` 优先选用平台原生编解码器，不支持时自动无缝回落动态链接 LGPL FFmpeg：
+  - **Windows 原生后端（零第三方依赖，仅动态链接系统 `mfplat` / `mfuuid`）**：[`mf_audio_decoder.cpp`](../src/yacut/platform/windows/mf_audio_decoder.cpp)（`"windows_mf_audio_decoder"`，经 `MFTEnumEx` 动态探测 AAC/MP3/FLAC/ALAC/Opus/AC-3/E-AC-3/WMA + 零开销直通 PCM，读取 `MF_MT_AUDIO_CHANNEL_MASK`）与 [`mf_audio_encoder.cpp`](../src/yacut/platform/windows/mf_audio_encoder.cpp)（`"windows_mf_audio_encoder"`，支持 AAC-LC 含 ASC 提取与 FLAC）。**已在真实 Windows 宿主（`build/host` 与 `build/preview`）通过全量单测与烟测验证。**
+  - **Apple / macOS 原生后端（仅链接系统 `AudioToolbox` / `CoreAudio` Framework）**：[`audiotoolbox_audio_decoder.cpp`](../src/yacut/platform/apple/audiotoolbox_audio_decoder.cpp)（`"apple_audiotoolbox_audio_decoder"`，支持 AAC/MP3/FLAC/ALAC/Opus/AC-3/E-AC-3 + 直通 PCM）、[`audiotoolbox_audio_encoder.cpp`](../src/yacut/platform/apple/audiotoolbox_audio_encoder.cpp)（`"apple_audiotoolbox_audio_encoder"`，支持 Apple AAC-LC/FLAC/ALAC/Opus）及 [`apple_audio_layout.hpp`](../src/yacut/platform/apple/apple_audio_layout.hpp)（`ChannelLayout` ↔ CoreAudio 布局与 ISO 14496-1 `esds` ASC 编解码）。*注：Apple 后端已在 Windows 宿主通过严格 Apple SDK Stubs（`g++`/`clang++` `-Werror`）静态编译检查及纯逻辑运行时单测，实机 macOS 执行验收待 macOS 环境补跑。*
+  - **通用软件兜底与重采样/混音**：平台原生不支持或未注册的格式（如 Vorbis、DTS、AMR、Linux 无头环境或 Windows 缺扩展 SKU）自动回落动态链接 LGPL FFmpeg（[`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp) / [`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp)）；重采样与归一化 ITU-R BS.775 下混由 `libswresample` 承接，多轨混音与软限幅在 CPU 执行（详见 [`platform_acceleration.md`](platform_acceleration.md#L80-L92)：保障多轨非线性拼接、变速/倒放与预览导出一致性）。
+- **播放输出（Sink）：平台原生低延迟硬件回调**（Windows WASAPI 已修复多声道 `dwChannelMask`、macOS CoreAudio AudioQueue 已注入 `kAudioQueueProperty_ChannelLayout`）。
 
 **2. 各平台原生音频编解码 API 支持集合**
 > 接入 OS 原生音频编解码 API 的核心价值在于：**减小移动端包体、借助操作系统解决受专利保护格式（AAC / AC-3 / E-AC-3）的合规风险、以及获得更佳的 AAC 编码音质**（尤其是 Apple AAC）。
@@ -217,16 +222,16 @@
 | **变速不变调** | `Signalsmith Stretch` | **MIT** | 免专利 | 现代 C++，音质优于传统 WSOLA/SoundTouch（LGPL） |
 | **AAC / AC-3 / E-AC-3** | 无理想免专利 Permissive 软库 | — | **有专利池** | 商业闭源下**优先走 OS 原生 API**（或用户侧动态链接 LGPL FFmpeg） |
 
-- **推荐分层落地**：
-  1. **近期（桌面 + 无头 CLI）**：直接改造现有动态链接 LGPL FFmpeg 音频软解（去白名单 + `SwrContext` 转 `FLTP`），零新增依赖通吃全部格式；
-  2. **中长期（引入 `IAudioDecoder` / `IAudioEncoder` HAL 适配移动端与商业闭源）**：受专利保护格式（AAC / AC-3 / E-AC-3）与苹果端 AAC 编码走 **OS 原生 API**；平台缺口与免专利格式回落 **动态链接 LGPL FFmpeg（桌面/Linux）** 或 **MIT/BSD 轻量套件（移动端无 FFmpeg 商业版）**。
+- **推荐分层落地与进展**：
+  1. **✅ 已落地（桌面 Windows / macOS + 无头 CLI 软兜底，`36c3775`..`0774f65`）**：已引入 `IAudioDecoder` / `IAudioEncoder` HAL 与 `core::ChannelLayout`，优先走 Windows Media Foundation / Apple AudioToolbox 原生编解码（零第三方依赖），平台缺口与无头环境自动回落动态链接 LGPL FFmpeg 通用软解/软编与 `SwrContext` BS.775 下混；
+  2. **⏳ 后续演进（移动端与无 FFmpeg 商业闭源裁剪）**：按需补齐 iOS / Android（`AMediaCodec`）/ 鸿蒙（`OH_AudioCodec`）/ Linux 原生输出后端；若未来移动端商业版需去 LGPL FFmpeg，再以「OS 原生 API + 上表 MIT/BSD 轻量纯软回落栈」替换软件兜底层。
 
 ---
 
 ## 三、总览：应支持 vs 不必支持 与 优先级汇总
 
 ### 🔴 P0 — 立刻补齐（夯实“真实素材不翻车”底线）
-1. **通用音频解码底座**：废除 `soft_audio_decoder` 的 AAC/MP3 硬编码白名单与 `FLTP` 强断言，改为按 `AVCodecID` 通用解码 + 内置 `SwrContext`（透传真实 `AVChannelLayout`）统一输出 `FLTP`，一次打通 **WAV/PCM、Opus、FLAC、Vorbis、ALAC、AC-3/E-AC-3、DTS**。
+1. ~~**通用音频解码底座**~~ — **✅ 已完成（`36c3775`..`0774f65`）**：已引入 `hal::IAudioDecoder`/`IAudioEncoder` 与 `core::ChannelLayout`，落地 Windows Media Foundation / Apple AudioToolbox 原生编解码与 FFmpeg 通用软解（内置 `SwrContext` 转 `FLTP` + BS.775 下混），一次打通 **WAV/PCM、Opus、FLAC、Vorbis、ALAC、AC-3/E-AC-3、DTS、WMA、AMR**。
 2. **通用视频软解底座**：废除 `soft_video_decoder` 的 H.264/HEVC 白名单，区分 NALU 流（H.264/HEVC/VVC）与非 NALU 帧流（**AV1、VP9、VP8、ProRes、MJPEG、MPEG-4/2**）；补齐 `YUVJ420P/422P/444P`（Full-Range）像素映射。
 3. **10-bit 像素管线 + HDR（HLG / PQ）→ SDR 基础色调映射**：
    - 打通 `yuv420p10le` / `p010` 解码 → GPU `R16_UNORM`/`R16G16_UNORM`（Metal & Vulkan）及 CPU 10-bit 转换；
@@ -235,13 +240,13 @@
    - 识别 **Dolby Vision Profile 8.4/8.1** 走 HLG/PQ 基底层正常剪辑；识别 **Profile 5** 返回明确错误码而非花屏。
 4. **基础细节纠偏与防爆音**：
    - 修正 3 个图片解码器将 sRGB 图片误标 `TransferFunction::sdr` 的问题（改为 `srgb`）；
-   - 音频混音器增加软限幅（Soft Limiter）替换裸 `clamp(-1, 1)` 硬削波；
+   - ✅ **已完成（`0774f65`）**：音频混音器增加软限幅（Soft Limiter）替换裸 `clamp(-1, 1)` 硬削波；
    - 补齐视频基础构图（单片段 Crop / Flip / FillMode）。
 
 ### 🟡 P1 — 重点建设（生产级 NLE & Agent 核心竞争力）
 1. **硬件编解码全面提速**：
-   - `YACutExporter` 接入 `BackendRegistry` 实现硬编（macOS VideoToolbox + Windows NVENC/MediaFoundation，对应 `ISSUE-22`）；
-   - Windows 硬解（D3D11VA / Vulkan Video 零拷贝或 P010/NV12 导出）+ macOS VideoToolbox 补齐 10-bit `P010`（`x420`）与 ProRes/AV1；
+   - `YACutExporter` 接入 `BackendRegistry` 实现视频硬编（macOS VideoToolbox + Windows NVENC/MediaFoundation，对应 `ISSUE-22`）；
+   - Windows 视频硬解（D3D11VA / Vulkan Video 零拷贝或 P010/NV12 导出）+ macOS VideoToolbox 补齐 10-bit `P010`（`x420`）与 ProRes/AV1；
 2. **完整 10-bit HDR 编辑与导出闭环**：
    - 10-bit HEVC Main10 编码 + GPU 10-bit `P010` 回读 + `Muxer` 写回 `mdcv`/`clli` 静态元数据 + SDR 图文→HDR 逆色调映射；
    - 软编 `RGB→YUV` 复用 `color_math.hpp` 补齐 BT.2020 NCL 矩阵。
@@ -250,11 +255,12 @@
    - 跨平台 HEIC / AVIF 图片稳定解码 + 无头环境 ICC Profile 色彩管理；
    - 动图（GIF / APNG / Animated WebP）多帧时间轴播放；
 4. **专业音频与文字/图形**：
-   - 音频变速不变调（Time-Stretch）、LUFS 响度测量/归一化、静音检测与波形包络（Agent 剪辑刚需）、正确 5.1→2.0 下混；
+   - ✅ **已完成（`c423d4e`/`0774f65`）**：精确声道布局保留与正确 ITU-R BS.775 5.1/7.1→2.0 下混（含 WASAPI/CoreAudio 多声道布局修复）；
+   - 音频变速不变调（Time-Stretch）、LUFS 响度测量/归一化、静音检测与波形包络（Agent 剪辑刚需）；
    - 文字与字幕轨（SRT/ASS）、外部 `.cube` 3D LUT、Effect/Mask/扩展混合模式落地。
 
 ### 🟢 P2 — 锦上添花（生态扩展与进阶体验）
-- **编码扩展**：AV1 编码（SVT-AV1 / 硬编）、带 Alpha 视频导出、WebM/MKV/GIF 导出、WebP 图片编码、Opus/FLAC/PCM-in-MOV 音频编码。
+- **编码扩展**：AV1 视频编码（SVT-AV1 / 硬编）、带 Alpha 视频导出、WebM/GIF 导出、WebP 图片编码、MP3 音频编码（✅ **已完成**：Opus / FLAC / ALAC / PCM-in-MOV/MP4/MKV 音频编码与 MKV 封装）。
 - **先进预览与调色**：HDR 显示器直通预览（Vulkan HDR10 SwapChain / Metal EDR）、内置主流相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）转线性曲线、SVG 矢量图层。
 - **VVC / H.266 解码**：随通用 FFmpeg 软解架构自动获得软解能力，不单独优化硬解。
 - **移动端/Linux 原生后端**：iOS / Android / Linux / OHOS 的硬编硬解、原生音频输出与外部纹理直通。
@@ -275,10 +281,10 @@
 
 如果要马上推进“夯实音视频支持”，建议按 **由内向外、先解后编、先通再快** 的顺序分 3 个紧凑迭代执行：
 
-1. **Wave 1（止血与全格式读通 · 约 1–2 周）**：
-   - **音频软解泛化**：移除 AAC/MP3 白名单，接入 `SwrContext` 统一转 `FLTP` + 透传 `AVChannelLayout`（立刻打通 WAV/PCM/Opus/FLAC/Vorbis/ALAC/AC3/EAC3）。
-   - **视频软解泛化**：移除 H.264/HEVC 白名单，支持非 NALU 包直通（AV1/VP9/VP8/ProRes/MJPEG/MPEG4）+ `YUVJ*` 映射 + 正确识别 Dolby Vision Profile 5 拦截。
-   - **图片小修**：修正 WIC/ImageIO/FFmpeg 图片解码的 `TransferFunction::srgb` 标注；混音器加 Soft Limiter。
+1. **Wave 1（止血与全格式读通 · 进行中）**：
+   - **✅ 音频软化、声道布局与 Win/Mac 原生编解码（已完成，`36c3775`..`0774f65`）**：落地 `IAudioDecoder`/`IAudioEncoder` HAL、`core::ChannelLayout` 全链路透传与 ITU-R BS.775 下混、Windows Media Foundation / Apple AudioToolbox 原生音频编解码、FFmpeg 通用音频软解/软编（WAV/PCM/Opus/FLAC/Vorbis/ALAC/AC-3/E-AC-3/DTS/WMA/AMR）、WASAPI/CoreAudio 多声道布局、`WAVEFORMATEXTENSIBLE` WAV / MKV 导出及 `AudioMixer` Soft Limiter（Apple 端待 macOS 实机补测）。
+   - **⏳ 视频软解泛化（待推进）**：移除 H.264/HEVC 白名单，支持非 NALU 包直通（AV1/VP9/VP8/ProRes/MJPEG/MPEG4）+ `YUVJ*` 映射 + 正确识别 Dolby Vision Profile 5 拦截。
+   - **⏳ 图片小修（待推进）**：修正 WIC/ImageIO/FFmpeg 图片解码的 `TransferFunction::srgb` 标注。
 2. **Wave 2（10-bit & HDR→SDR 全链路打通 · 约 2 周）**：
    - 打通 `yuv420p10le` / `p010` 解码输出（FFmpeg 软解 + Apple VideoToolbox `x420`）→ `PixelLayout` / Metal / Vulkan / CPU 10-bit 采样。
    - 提取流级 HDR 静态元数据（`AVStream->codecpar->coded_side_data`）。
