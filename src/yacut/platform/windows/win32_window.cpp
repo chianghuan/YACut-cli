@@ -380,7 +380,6 @@ struct DesktopWindow::Impl {
         vk_surface = VK_NULL_HANDLE;
       }
       vk_instance = VK_NULL_HANDLE;
-      vulkan_attached.store(false, std::memory_order_release);
       released_owner = std::move(vulkan_renderer_owner);
     }
     released_owner.reset();
@@ -883,12 +882,12 @@ struct DesktopWindow::Impl {
   // 声明顺序约束：vulkan_renderer_owner 必须位于 vulkan_swapchain 之前，
   // 确保默认析构时 SwapChain 先销毁、VkDevice / VkInstance 后释放。
   bool is_vulkan_attached() const noexcept {
-    return vulkan_attached.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lock(vulkan_mutex);
+    return vulkan_swapchain != nullptr;
   }
 
-  std::mutex vulkan_mutex;
+  mutable std::mutex vulkan_mutex;
   std::shared_ptr<hal::IRenderer> vulkan_renderer_owner;
-  std::atomic<bool> vulkan_attached{false};
   VkInstance vk_instance = VK_NULL_HANDLE;
   VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
   std::unique_ptr<vulkan::VulkanSwapchain> vulkan_swapchain;
@@ -1094,7 +1093,6 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   impl_->vk_instance = instance;
   impl_->vk_surface = surface;
   impl_->vulkan_swapchain = std::move(swapchain);
-  impl_->vulkan_attached.store(true, std::memory_order_release);
   impl_->refresh_display_color_locked(hwnd);
   return {};
 }
@@ -1131,7 +1129,7 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
   }
 
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-  if (!impl_->is_vulkan_attached() || !impl_->vulkan_swapchain) {
+  if (!impl_->vulkan_swapchain) {
     return core::ErrorCode::not_ready;
   }
   impl_->refresh_display_color_locked(hwnd);

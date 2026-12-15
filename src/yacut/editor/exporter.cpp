@@ -761,7 +761,6 @@ class YACutExporter::Impl {
 
     // 5. 准备编码前重采样缓冲池、CFR 黑底帧池与音视频提交器。
     std::mutex mux_mutex;
-    std::atomic<std::int64_t> video_pts_ns{export_in.count()};
     std::uint64_t committed_video_frames = 0;
 
     core::FixedIntervalClock export_clock(config.video.fps);
@@ -914,7 +913,6 @@ class YACutExporter::Impl {
         std::chrono::nanoseconds export_in;
         std::chrono::nanoseconds export_duration;
         std::uint64_t total_frames;
-        std::atomic<std::int64_t>& video_pts_ns;
         std::uint64_t& committed_frames;
         std::vector<std::uint8_t> readback_scratch;
         bool prefer_nv12_readback = true;
@@ -924,8 +922,7 @@ class YACutExporter::Impl {
                        core::FrameBufferPool& np, hal::ColorInfo ec, std::uint32_t tw,
                        std::uint32_t th, core::FillMode fm, std::uint8_t idx,
                        std::chrono::nanoseconds in_ts, std::chrono::nanoseconds dur,
-                       std::uint64_t total, std::atomic<std::int64_t>& vpts,
-                       std::uint64_t& cframes)
+                       std::uint64_t total, std::uint64_t& cframes)
             : owner(o),
               gpu_ctx(ctx),
               encoder(enc),
@@ -941,7 +938,6 @@ class YACutExporter::Impl {
               export_in(in_ts),
               export_duration(dur),
               total_frames(total),
-              video_pts_ns(vpts),
               committed_frames(cframes) {}
 
         core::Status commit(const core::VideoToken& token, const core::FrameRef& frame) override {
@@ -1044,7 +1040,6 @@ class YACutExporter::Impl {
           }
 
           const std::uint64_t done_frames = ++committed_frames;
-          video_pts_ns.store(token.timeline_ts.count(), std::memory_order_release);
 
           ExportSnapshot snap = owner.snapshot();
           snap.committed_frames = done_frames;
@@ -1063,7 +1058,7 @@ class YACutExporter::Impl {
       VideoCommitter video_committer(*this, graph->renderer().context(), *video_encoder, muxer,
                                      mux_mutex, resample_pool, nv12_pool, config.video.color,
                                      target_w, target_h, config.video.fill_mode, video_stream_idx,
-                                     export_in, export_duration, total_frames, video_pts_ns,
+                                     export_in, export_duration, total_frames,
                                      committed_video_frames);
 
       auto transparent_factory = [&black_pool]() -> core::FrameRef {
@@ -1110,8 +1105,7 @@ class YACutExporter::Impl {
         }
 
         // 协同步进音频，使音频交错水位始终领先视频 <= 200ms，防封装缓冲暴涨。
-        const auto cur_vpts =
-            std::chrono::nanoseconds{video_pts_ns.load(std::memory_order_acquire)};
+        const auto cur_vpts = std::max(export_in, snapshot().exported_pts);
         if (const core::Status a_st =
                 pump_audio_until(std::min(export_out, cur_vpts + kAudioInterleaveLead));
             !a_st.ok()) {

@@ -103,6 +103,7 @@ struct ControlChannel {
   std::mutex mutex;
   std::condition_variable signal;
   std::deque<std::shared_ptr<PlayerCommand>> commands;
+  std::thread::id driver_id{};
   bool quit = false;
   bool refill_requested = false;
   bool scrub_pending = false;
@@ -505,7 +506,10 @@ class YACutPlayer::Impl {
 
   void start() {
     driver_ = std::thread([this] { run(); });
-    driver_id_.store(driver_.get_id(), std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(control_->mutex);
+      control_->driver_id = driver_.get_id();
+    }
     // 激活播放器即自动向 runtime_->prewarm Strand 异步投递首拍预热（不阻塞主线程，受 Epoch 治理）。
     dispatch_prewarm(snapshot().playhead, /*direction=*/1, /*keyframe_scrub_mode=*/false,
                      /*include_now_clips=*/true);
@@ -745,9 +749,6 @@ class YACutPlayer::Impl {
   Status submit(PlayerCommand::Kind kind, std::chrono::nanoseconds position = {},
                 bool flag = false, PlayerContent content = {},
                 core::EffectParamsVersion::Snapshot params = {}) {
-    if (std::this_thread::get_id() == driver_id_.load(std::memory_order_acquire)) {
-      return core::ErrorCode::invalid_argument;
-    }
     auto command = std::make_shared<PlayerCommand>();
     command->kind = kind;
     command->position = position;
@@ -757,6 +758,9 @@ class YACutPlayer::Impl {
 
     {
       std::lock_guard<std::mutex> lock(control_->mutex);
+      if (std::this_thread::get_id() == control_->driver_id) {
+        return core::ErrorCode::invalid_argument;
+      }
       if (control_->quit) {
         return core::ErrorCode::shutting_down;
       }
@@ -772,7 +776,10 @@ class YACutPlayer::Impl {
   // ---- 驱动线程（视频空槽驱动 + 音频水位驱动） ---------------------------
 
   void run() {
-    driver_id_.store(std::this_thread::get_id(), std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(control_->mutex);
+      control_->driver_id = std::this_thread::get_id();
+    }
     for (;;) {
       std::shared_ptr<PlayerCommand> command;
       bool run_scrub = false;
@@ -1694,7 +1701,6 @@ class YACutPlayer::Impl {
   core::TokenPump pump_;
 
   std::thread driver_;
-  std::atomic<std::thread::id> driver_id_{};
   bool playing_ = false;
   bool scrubbing_ = false;
   bool scrub_in_keyframe_mode_ = false;

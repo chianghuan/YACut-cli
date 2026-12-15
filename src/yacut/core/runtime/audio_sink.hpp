@@ -44,10 +44,8 @@ class RealtimeAudioSink final {
   std::string_view name() const noexcept { return name_; }
   Executor& executor() const noexcept { return executor_; }
 
-  void set_metrics(Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
-  }
-  Metrics* metrics() const noexcept { return metrics_.load(std::memory_order_acquire); }
+  void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
+  Metrics* metrics() const noexcept { return metrics_; }
 
   Task<AudioResult> consume(const AudioRequest& request, AudioResult upstream);
 
@@ -60,7 +58,7 @@ class RealtimeAudioSink final {
 
   std::string name_;
   Executor& executor_;
-  std::atomic<Metrics*> metrics_{nullptr};
+  Metrics* metrics_ = nullptr;
   SpscAudioRingBuffer& ring_;
   std::vector<float> scratch_interleaved_;
   std::size_t written_blocks_ = 0;
@@ -79,10 +77,8 @@ class OfflineAudioSink final {
   std::string_view name() const noexcept { return name_; }
   Executor& executor() const noexcept { return executor_; }
 
-  void set_metrics(Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
-  }
-  Metrics* metrics() const noexcept { return metrics_.load(std::memory_order_acquire); }
+  void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
+  Metrics* metrics() const noexcept { return metrics_; }
 
   Task<AudioResult> consume(const AudioRequest& request, AudioResult upstream);
 
@@ -94,7 +90,7 @@ class OfflineAudioSink final {
 
   std::string name_;
   Executor& executor_;
-  std::atomic<Metrics*> metrics_{nullptr};
+  Metrics* metrics_ = nullptr;
   IAudioCommitter& committer_;
   std::vector<float> scratch_interleaved_;
   std::size_t committed_blocks_ = 0;

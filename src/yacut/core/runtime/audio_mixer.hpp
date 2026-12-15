@@ -33,10 +33,8 @@ class AudioMixer final {
   std::string_view name() const noexcept { return name_; }
   Executor& executor() const noexcept { return executor_; }
 
-  void set_metrics(Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
-  }
-  Metrics* metrics() const noexcept { return metrics_.load(std::memory_order_acquire); }
+  void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
+  Metrics* metrics() const noexcept { return metrics_; }
 
   std::size_t mixed_blocks() const noexcept { return mixed_blocks_; }
 
@@ -51,7 +49,7 @@ class AudioMixer final {
 
   std::string name_;
   Executor& executor_;
-  std::atomic<Metrics*> metrics_{nullptr};
+  Metrics* metrics_ = nullptr;
   std::size_t mixed_blocks_ = 0;
 };
 

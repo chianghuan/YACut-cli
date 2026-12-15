@@ -53,10 +53,8 @@ class ExportSink final {
   std::string_view name() const noexcept { return name_; }
   Executor& executor() const noexcept { return executor_; }
 
-  void set_metrics(Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
-  }
-  Metrics* metrics() const noexcept { return metrics_.load(std::memory_order_acquire); }
+  void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
+  Metrics* metrics() const noexcept { return metrics_; }
 
   std::size_t committed() const noexcept { return committed_; }
   std::size_t pending() const noexcept { return pending_.size(); }
@@ -91,7 +89,7 @@ class ExportSink final {
 
   std::string name_;
   Executor& executor_;
-  std::atomic<Metrics*> metrics_{nullptr};
+  Metrics* metrics_ = nullptr;
   IFrameCommitter& committer_;
   TransparentFrameFactory transparent_frame_;
   std::map<TokenId, PendingFrame> pending_;

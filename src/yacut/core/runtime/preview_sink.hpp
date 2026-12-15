@@ -53,10 +53,8 @@ class PreviewSink final {
   std::string_view name() const noexcept { return name_; }
   Executor& executor() const noexcept { return executor_; }
 
-  void set_metrics(Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
-  }
-  Metrics* metrics() const noexcept { return metrics_.load(std::memory_order_acquire); }
+  void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
+  Metrics* metrics() const noexcept { return metrics_; }
 
   // 控制面在主时钟状态变化（play / pause / seek / stop / set_speed）后调用：
   // 线程安全，立即取消当前定时器并在本汇点 strand 上重新评估待呈队头。
@@ -86,7 +84,7 @@ class PreviewSink final {
 
   std::string name_;
   Executor& executor_;
-  std::atomic<Metrics*> metrics_{nullptr};
+  Metrics* metrics_ = nullptr;
   IFramePresenter& presenter_;
   NowFn now_;
   TimerExecutor* timer_ = nullptr;
