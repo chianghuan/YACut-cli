@@ -4,6 +4,8 @@
 # 仅本目录允许包含 <windows.h> / WASAPI / COM / DXGI / Win32-Vulkan Surface 头文件。
 
 set(YACUT_PLATFORM_WINDOWS_SOURCES
+  mf_audio_decoder.cpp
+  mf_audio_encoder.cpp
   wasapi_audio_output.cpp
   wic_image_decoder.cpp
   wic_image_encoder.cpp
@@ -24,7 +26,7 @@ add_library(yacut::platform_windows ALIAS yacut_platform_windows)
 target_include_directories(yacut_platform_windows PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(yacut_platform_windows
   PUBLIC yacut::platform_common
-  PRIVATE user32 gdi32 ole32 windowscodecs dxgi mscms)
+  PRIVATE user32 gdi32 ole32 windowscodecs dxgi mscms mfplat mfuuid)
 target_compile_definitions(yacut_platform_windows PRIVATE
   UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 if(YACUT_BUILD_DESKTOP_PREVIEW)

@@ -61,6 +61,7 @@ target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_common)
 
 if(WIN32)
   target_sources(yacut_unit_tests PRIVATE
+    unit/mf_audio_codec_test.cpp
     unit/wic_image_decoder_test.cpp
     unit/win32_display_color_test.cpp
   )

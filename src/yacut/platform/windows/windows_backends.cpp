@@ -6,10 +6,14 @@
 #include <memory>
 #include <string>
 
+#include "yacut/hal/audio_decoder.hpp"
+#include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #if defined(YACUT_HAS_VULKAN)
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
+#include "yacut/platform/windows/mf_audio_decoder.hpp"
+#include "yacut/platform/windows/mf_audio_encoder.hpp"
 #include "yacut/platform/windows/wic_image_decoder.hpp"
 #include "yacut/platform/windows/wic_image_encoder.hpp"
 
@@ -28,6 +32,22 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
   if (const core::Status s = registry.register_backend(
           BackendKind::image_encoder, std::string(kWicImageEncoderName),
           []() -> Result { return Result(std::make_unique<WicImageEncoder>()); });
+      !s.ok()) {
+    return s;
+  }
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_decoder, std::string(kWindowsMfAudioDecoderName), []() -> Result {
+            return Result(std::make_unique<hal::AudioDecoderBackend>(
+                std::string(kWindowsMfAudioDecoderName), std::make_unique<MfAudioDecoder>()));
+          });
+      !s.ok()) {
+    return s;
+  }
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_encoder, std::string(kWindowsMfAudioEncoderName), []() -> Result {
+            return Result(std::make_unique<hal::AudioEncoderBackend>(
+                std::string(kWindowsMfAudioEncoderName), std::make_unique<MfAudioEncoder>()));
+          });
       !s.ok()) {
     return s;
   }

@@ -56,6 +56,15 @@ constexpr GUID kSubtypeIeeeFloat = {
 // 请求 40ms 共享模式硬件缓冲（单位 100ns REFTIME）。
 constexpr REFERENCE_TIME kRequestedBufferDuration = 400'000;
 
+static_assert(core::channel_bit::front_left == SPEAKER_FRONT_LEFT);
+static_assert(core::channel_bit::front_right == SPEAKER_FRONT_RIGHT);
+static_assert(core::channel_bit::front_center == SPEAKER_FRONT_CENTER);
+static_assert(core::channel_bit::low_frequency == SPEAKER_LOW_FREQUENCY);
+static_assert(core::channel_bit::back_left == SPEAKER_BACK_LEFT);
+static_assert(core::channel_bit::back_right == SPEAKER_BACK_RIGHT);
+static_assert(core::channel_bit::side_left == SPEAKER_SIDE_LEFT);
+static_assert(core::channel_bit::side_right == SPEAKER_SIDE_RIGHT);
+
 WAVEFORMATEXTENSIBLE make_float_format(const hal::AudioOutputConfig& config) noexcept {
   WAVEFORMATEXTENSIBLE fmt{};
   fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
@@ -66,8 +75,7 @@ WAVEFORMATEXTENSIBLE make_float_format(const hal::AudioOutputConfig& config) noe
   fmt.Format.nAvgBytesPerSec = fmt.Format.nSamplesPerSec * fmt.Format.nBlockAlign;
   fmt.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
   fmt.Samples.wValidBitsPerSample = 32;
-  fmt.dwChannelMask = config.channel_count == 1 ? SPEAKER_FRONT_CENTER
-                                                : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+  fmt.dwChannelMask = static_cast<DWORD>(config.effective_layout().effective_mask());
   fmt.SubFormat = kSubtypeIeeeFloat;
   return fmt;
 }
