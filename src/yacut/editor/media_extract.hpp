@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "yacut/core/audio_layout.hpp"
+#include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
 
 namespace yacut::editor {
@@ -29,7 +31,10 @@ struct ExtractAudioOptions {
   // 输出采样率与声道数；0 表示沿用源音频参数（ASR 推荐 16000 / 1）。
   std::uint32_t sample_rate = 16000;
   std::uint32_t channel_count = 1;
+  core::ChannelLayout channel_layout{};
   std::uint32_t bitrate_bps = 192000;  // 仅 m4a_aac 使用
+  // 可选平台能力注册表：非空时优先选用平台原生音频编解码器，不可用时回落 FFmpeg 软编/软解。
+  const core::BackendRegistry* backends = nullptr;
   // 可选裁剪区间；end <= 0 表示提取到素材结尾。
   std::chrono::nanoseconds start{0};
   std::chrono::nanoseconds end{0};

@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -12,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/executor/inline_executor.hpp"
 #include "yacut/core/runtime/audio_media_clock.hpp"
@@ -24,10 +28,16 @@
 #include "yacut/editor/audio_pipeline.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/exporter.hpp"
+#include "yacut/editor/media_probe.hpp"
 #include "yacut/editor/player.hpp"
+#include "yacut/hal/audio_decoder.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/hal/mock/mock_audio_output.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
+#if defined(_WIN32)
+#include "yacut/platform/windows/windows_backends.hpp"
+#endif
 #include "support/coroutine_test_support.hpp"
 #include "support/test_framework.hpp"
 
@@ -808,3 +818,451 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
 
   ASSERT_TRUE(editor.detach_surface().ok());
 }
+
+namespace {
+
+// 写标准 68 字节 WAVEFORMATEXTENSIBLE 5.1 浮点 WAV 文件，供多声道下混与端到端探测验证。
+bool write_51_float_wav(const std::filesystem::path& path, std::uint32_t sample_rate,
+                        std::size_t frames, const std::array<float, 6>& channel_amplitudes,
+                        const std::array<float, 6>& channel_freqs) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    return false;
+  }
+  constexpr std::uint16_t kChannels = 6U;
+  constexpr std::uint16_t kBits = 32U;
+  const std::uint32_t data_bytes = static_cast<std::uint32_t>(frames * kChannels * sizeof(float));
+  const std::uint32_t riff_size = 60U + data_bytes;
+  const std::uint32_t fmt_size = 40U;
+  const std::uint16_t fmt_tag = 0xFFFEU;
+  const std::uint16_t block_align = kChannels * (kBits / 8U);
+  const std::uint32_t byte_rate = sample_rate * block_align;
+  const std::uint16_t cb_size = 22U;
+  const std::uint16_t valid_bits = kBits;
+  const std::uint32_t channel_mask =
+      static_cast<std::uint32_t>(yacut::core::ChannelLayout::surround_5_1().mask);
+  const std::uint8_t subformat[16] = {0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+                                      0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
+
+  std::uint8_t hdr[68]{};
+  std::memcpy(hdr + 0, "RIFF", 4);
+  std::memcpy(hdr + 4, &riff_size, 4);
+  std::memcpy(hdr + 8, "WAVE", 4);
+  std::memcpy(hdr + 12, "fmt ", 4);
+  std::memcpy(hdr + 16, &fmt_size, 4);
+  std::memcpy(hdr + 20, &fmt_tag, 2);
+  std::memcpy(hdr + 22, &kChannels, 2);
+  std::memcpy(hdr + 24, &sample_rate, 4);
+  std::memcpy(hdr + 28, &byte_rate, 4);
+  std::memcpy(hdr + 32, &block_align, 2);
+  std::memcpy(hdr + 34, &kBits, 2);
+  std::memcpy(hdr + 36, &cb_size, 2);
+  std::memcpy(hdr + 38, &valid_bits, 2);
+  std::memcpy(hdr + 40, &channel_mask, 4);
+  std::memcpy(hdr + 44, subformat, 16);
+  std::memcpy(hdr + 60, "data", 4);
+  std::memcpy(hdr + 64, &data_bytes, 4);
+  out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+
+  constexpr double kTwoPi = 6.28318530717958647692;
+  std::vector<float> interleaved(frames * kChannels, 0.0F);
+  for (std::size_t f = 0; f < frames; ++f) {
+    const double t = static_cast<double>(f) / static_cast<double>(sample_rate);
+    for (std::size_t ch = 0; ch < kChannels; ++ch) {
+      interleaved[f * kChannels + ch] =
+          channel_amplitudes[ch] * static_cast<float>(std::sin(kTwoPi * channel_freqs[ch] * t));
+    }
+  }
+  out.write(reinterpret_cast<const char*>(interleaved.data()),
+            static_cast<std::streamsize>(data_bytes));
+  out.flush();
+  return out.good();
+}
+
+// 始终拒绝 configure() 的桩解码器：验证 AudioPipeline 遇到不支持格式时必然回落 FFmpeg 软解。
+class RejectingAudioDecoder final : public yacut::hal::IAudioDecoder {
+ public:
+  explicit RejectingAudioDecoder(std::atomic<int>& attempts) : attempts_(attempts) {}
+  yacut::hal::AudioDecoderCapabilities query_capabilities() const noexcept override {
+    return yacut::hal::AudioDecoderCapabilities{"rejecting_stub_decoder", true};
+  }
+  Status configure(const yacut::hal::AudioDecoderConfig&) override {
+    attempts_.fetch_add(1, std::memory_order_relaxed);
+    return ErrorCode::unsupported_format;
+  }
+  Status submit_packet(const yacut::hal::EncodedPacket&) override {
+    return ErrorCode::not_ready;
+  }
+  Task<Expected<yacut::hal::AudioDecodedBlock>> retrieve(const yacut::core::TokenContext&) override {
+    co_return ErrorCode::not_ready;
+  }
+  Status flush() override { return {}; }
+
+ private:
+  std::atomic<int>& attempts_;
+};
+
+std::filesystem::path stage3_audio_temp_dir(const char* name) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() /
+      (std::string("yacut_audio_stage3_") + name + "_" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+}  // namespace
+
+TEST(AudioCore, AudioMixerSoftLimiterLinearBelowKneeAndSmoothSaturationAbove) {
+  InlineExecutor executor;
+  AudioMixer mixer("soft_limit_mix", executor);
+
+  auto eval_sample = [&](float in_val) -> float {
+    AudioRequest req;
+    req.context.epoch = 1;
+    req.range = SampleRange{0, 1};
+    req.output_format = AudioFormat{48000, 1, yacut::core::ChannelLayout::mono()};
+    req.master_gain = 1.0F;
+    auto pull = [in_val](TrackId, AudioRequest sub) -> Task<AudioResult> {
+      AudioBlock b = AudioBlock::silence(sub.output_format, sub.range.frames);
+      b.channel_data(0)[0] = in_val;
+      co_return AudioResult::success(std::move(b), sub.range);
+    };
+    const AudioResult res = wait_on(executor, mixer.mix(req, {1}, pull));
+    EXPECT_EQ(res.status, ExecStatus::ok);
+    return res.samples.channel_data(0)[0];
+  };
+
+  // |x| <= 0.95 严格线性直通。
+  for (float v : {0.0F, 0.25F, -0.5F, 0.90F, 0.95F, -0.95F}) {
+    EXPECT_NEAR(eval_sample(v), v, 1e-6F);
+  }
+
+  // |x| > 0.95 平滑单调饱和在 (0.95, 1.0]，零硬削波台阶且正负对称。
+  const float y_097 = eval_sample(0.97F);
+  const float y_100 = eval_sample(1.00F);
+  const float y_120 = eval_sample(1.20F);
+  const float y_200 = eval_sample(2.00F);
+  const float y_500 = eval_sample(5.00F);
+
+  EXPECT_TRUE(y_097 > 0.95F && y_097 < 1.0F);
+  EXPECT_NEAR(y_100, 0.95F + 0.05F * std::tanh(1.0F), 1e-5F);
+  EXPECT_TRUE(y_097 < y_100);
+  EXPECT_TRUE(y_100 < y_120);
+  EXPECT_TRUE(y_120 < y_200);
+  EXPECT_TRUE(y_200 <= 1.0F);
+  EXPECT_TRUE(y_500 <= 1.0F && y_500 > 0.999F);
+
+  EXPECT_NEAR(eval_sample(-0.97F), -y_097, 1e-6F);
+  EXPECT_NEAR(eval_sample(-1.00F), -y_100, 1e-6F);
+  EXPECT_NEAR(eval_sample(-2.00F), -y_200, 1e-6F);
+}
+
+TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
+  const std::filesystem::path dir = stage3_audio_temp_dir("surround51");
+  struct Cleanup {
+    std::filesystem::path p;
+    ~Cleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(p, ec);
+    }
+  } cleanup{dir};
+
+  // 1) 全 5.1 声道高电平（每声道 0.65，未归一化下混将远超 1.0）：验证 BS.775 归一化防削波下混。
+  const std::filesystem::path wav_51 = dir / "tone_51.wav";
+  ASSERT_TRUE(write_51_float_wav(wav_51, 48000, 24000,
+                                 {0.65F, 0.65F, 0.65F, 0.80F, 0.65F, 0.65F},
+                                 {220.0F, 330.0F, 440.0F, 60.0F, 550.0F, 660.0F}));
+  const auto probed = yacut::editor::probe_media(wav_51.string());
+  ASSERT_TRUE(probed.has_value());
+  ASSERT_TRUE(probed.value().has_audio());
+  EXPECT_EQ(probed.value().audio->channel_count, 6U);
+  EXPECT_EQ(probed.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
+
+  EditorRuntime runtime(30);
+  PlayerContent content;
+  content.sources.emplace(1, yacut::editor::SourceEntry{wav_51.string()});
+  content.track_kinds.emplace(1, TrackKind::audio);
+  content.duration = std::chrono::milliseconds(500);
+  yacut::core::Clip clip;
+  clip.id = 1;
+  clip.track = 1;
+  clip.source = 1;
+  clip.timeline_start = std::chrono::milliseconds(0);
+  clip.source_in = std::chrono::milliseconds(0);
+  clip.source_out = std::chrono::milliseconds(500);
+  ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+  RecordingAudioCommitter committer;
+  yacut::editor::AudioPipelineConfig pipe_cfg;
+  pipe_cfg.output_format = AudioFormat{48000, 2, yacut::core::ChannelLayout::stereo()};
+  AudioPipeline pipeline(runtime, committer, pipe_cfg);
+  ASSERT_TRUE(pipeline.compile(content).ok());
+
+  for (std::int64_t start = 0; start < 24000; start += 960) {
+    AudioRequest req =
+        pipeline.make_request(SampleRange{start, 960}, 0, {}, 1.0, 1.0F, false);
+    const AudioResult res = yacut::core::sync_wait(pipeline.execute(req));
+    ASSERT_TRUE(res.ok());
+  }
+  pipeline.shutdown();
+
+  EXPECT_EQ(committer.total_frames, std::size_t{24000});
+  float peak_l = 0.0F;
+  float peak_r = 0.0F;
+  for (std::size_t i = 0; i < committer.total_frames; ++i) {
+    peak_l = std::max(peak_l, std::fabs(committer.samples[i * 2]));
+    peak_r = std::max(peak_r, std::fabs(committer.samples[i * 2 + 1]));
+  }
+  EXPECT_TRUE(peak_l > 0.2F && peak_l <= 1.0F);
+  EXPECT_TRUE(peak_r > 0.2F && peak_r <= 1.0F);
+
+  // 2) 纯 LFE 5.1 信号：BS.775 设 lfe_mix_level = 0.0，立体声下混后应近乎静音。
+  const std::filesystem::path wav_lfe = dir / "lfe_only_51.wav";
+  ASSERT_TRUE(write_51_float_wav(wav_lfe, 48000, 9600,
+                                 {0.0F, 0.0F, 0.0F, 0.85F, 0.0F, 0.0F},
+                                 {220.0F, 330.0F, 440.0F, 60.0F, 550.0F, 660.0F}));
+  PlayerContent lfe_content;
+  lfe_content.sources.emplace(1, yacut::editor::SourceEntry{wav_lfe.string()});
+  lfe_content.track_kinds.emplace(1, TrackKind::audio);
+  lfe_content.duration = std::chrono::milliseconds(200);
+  clip.source_out = std::chrono::milliseconds(200);
+  ASSERT_TRUE(lfe_content.timeline.add_clip(clip).ok());
+
+  RecordingAudioCommitter lfe_committer;
+  AudioPipeline lfe_pipeline(runtime, lfe_committer, pipe_cfg);
+  ASSERT_TRUE(lfe_pipeline.compile(lfe_content).ok());
+  for (std::int64_t start = 0; start < 9600; start += 960) {
+    AudioRequest req =
+        lfe_pipeline.make_request(SampleRange{start, 960}, 0, {}, 1.0, 1.0F, false);
+    ASSERT_TRUE(yacut::core::sync_wait(lfe_pipeline.execute(req)).ok());
+  }
+  lfe_pipeline.shutdown();
+
+  float lfe_peak = 0.0F;
+  for (float s : lfe_committer.samples) {
+    lfe_peak = std::max(lfe_peak, std::fabs(s));
+  }
+  EXPECT_TRUE(lfe_peak < 1e-4F);
+}
+
+TEST(AudioPipeline, ReimportsAndPlaysExportedWavFlacAndOpusAndFallsBackGracefully) {
+  const std::filesystem::path bgm =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(bgm));
+
+  const std::filesystem::path dir = stage3_audio_temp_dir("reimport");
+  struct Cleanup {
+    std::filesystem::path p;
+    ~Cleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(p, ec);
+    }
+  } cleanup{dir};
+
+  auto opener = std::make_shared<SimpleOpener>();
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = bgm.parent_path().string();
+  ed_cfg.asset_opener = opener;
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
+  ASSERT_TRUE(editor.load(draft).ok());
+
+  struct Case {
+    const char* filename;
+    const char* container;
+    yacut::editor::AudioExportCodec codec;
+    const char* expected_codec_substr;
+  };
+  const Case cases[] = {
+      {"out_s16.wav", "wav", yacut::editor::AudioExportCodec::pcm_s16le, "pcm_s16le"},
+      {"out_f32.wav", "wav", yacut::editor::AudioExportCodec::pcm_f32le, "pcm_f32le"},
+      {"out.flac", "flac", yacut::editor::AudioExportCodec::flac, "flac"},
+      {"out.ogg", "ogg", yacut::editor::AudioExportCodec::opus, "opus"},
+  };
+
+  for (const Case& c : cases) {
+    const std::filesystem::path out_file = dir / c.filename;
+    yacut::editor::ExportConfig cfg{};
+    cfg.output_path = out_file.string();
+    cfg.container.format = c.container;
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = c.codec;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(600);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(out_file.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_TRUE(probed.value().audio->codec_name.find(c.expected_codec_substr) != std::string::npos);
+    EXPECT_EQ(probed.value().audio->sample_rate, 48000U);
+    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+
+    // 将导出的文件重新导入 AudioPipeline 完整播放到 EOF（覆盖 signal_end_of_stream 排空）。
+    EditorRuntime runtime(30);
+    std::atomic<int> stub_attempts{0};
+    ASSERT_TRUE(runtime.backends
+                    .register_backend(
+                        yacut::core::BackendKind::audio_decoder, "00_rejecting_stub",
+                        [&stub_attempts]() -> Expected<std::unique_ptr<yacut::core::Backend>> {
+                          return std::unique_ptr<yacut::core::Backend>(
+                              std::make_unique<yacut::hal::AudioDecoderBackend>(
+                                  "00_rejecting_stub",
+                                  std::make_unique<RejectingAudioDecoder>(stub_attempts)));
+                        })
+                    .ok());
+
+    PlayerContent reimport;
+    reimport.sources.emplace(1, yacut::editor::SourceEntry{out_file.string()});
+    reimport.track_kinds.emplace(1, TrackKind::audio);
+    reimport.duration = std::chrono::milliseconds(600);
+    yacut::core::Clip clip;
+    clip.id = 1;
+    clip.track = 1;
+    clip.source = 1;
+    clip.timeline_start = std::chrono::milliseconds(0);
+    clip.source_in = std::chrono::milliseconds(0);
+    clip.source_out = std::chrono::milliseconds(600);
+    ASSERT_TRUE(reimport.timeline.add_clip(clip).ok());
+
+    RecordingAudioCommitter committer;
+    AudioPipeline pipeline(runtime, committer);
+    ASSERT_TRUE(pipeline.compile(reimport).ok());
+    for (std::int64_t start = 0; start < 28800; start += 960) {
+      AudioRequest req =
+          pipeline.make_request(SampleRange{start, 960}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(pipeline.execute(req)).ok());
+    }
+    EXPECT_TRUE(stub_attempts.load() >= 1);
+    const std::vector<std::string> backends = pipeline.active_decoder_backends();
+    ASSERT_EQ(backends.size(), std::size_t{1});
+    EXPECT_EQ(backends[0], std::string("ffmpeg_soft_audio_decoder"));
+    pipeline.shutdown();
+
+    EXPECT_EQ(committer.total_frames, std::size_t{28800});
+    EXPECT_TRUE(count_nonzero(committer.samples) > 1000U);
+    for (float s : committer.samples) {
+      EXPECT_TRUE(s >= -1.0F && s <= 1.0F);
+    }
+  }
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+#if defined(_WIN32)
+TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) {
+  const std::filesystem::path bgm =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(bgm));
+
+  const std::filesystem::path dir = stage3_audio_temp_dir("win_mf");
+  struct Cleanup {
+    std::filesystem::path p;
+    ~Cleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(p, ec);
+    }
+  } cleanup{dir};
+
+  EditorRuntime runtime(30);
+  ASSERT_TRUE(yacut::platform::windows::register_windows_backends(runtime.backends).ok());
+
+  // 1) AAC (.m4a)：选中 Windows MF 原生音频解码器并产出有效 PCM。
+  {
+    PlayerContent content;
+    content.sources.emplace(1, yacut::editor::SourceEntry{bgm.string()});
+    content.track_kinds.emplace(1, TrackKind::audio);
+    content.duration = std::chrono::milliseconds(500);
+    yacut::core::Clip clip;
+    clip.id = 1;
+    clip.track = 1;
+    clip.source = 1;
+    clip.timeline_start = std::chrono::milliseconds(0);
+    clip.source_in = std::chrono::milliseconds(0);
+    clip.source_out = std::chrono::milliseconds(500);
+    ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+    RecordingAudioCommitter committer;
+    AudioPipeline pipeline(runtime, committer);
+    ASSERT_TRUE(pipeline.compile(content).ok());
+    for (std::int64_t start = 0; start < 24000; start += 960) {
+      AudioRequest req =
+          pipeline.make_request(SampleRange{start, 960}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(pipeline.execute(req)).ok());
+    }
+    const std::vector<std::string> backends = pipeline.active_decoder_backends();
+    ASSERT_EQ(backends.size(), std::size_t{1});
+    EXPECT_EQ(backends[0], std::string(yacut::platform::windows::kWindowsMfAudioDecoderName));
+    EXPECT_TRUE(count_nonzero(committer.samples) > 1000U);
+    pipeline.shutdown();
+  }
+
+  // 2) Opus (.ogg) 在同一注册 Windows 后端的运行时下解码：系统无 Opus MFT 时无缝回落 FFmpeg 软解，
+  //    有 Opus MFT 时直通原生解码，两种环境下均必须稳定产出非零音频。
+  const std::filesystem::path opus_file = dir / "mf_fallback_test.ogg";
+  {
+    auto opener = std::make_shared<SimpleOpener>();
+    auto created = YACutEditor::create(EditorConfig{bgm.parent_path().string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    const std::string draft =
+        R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
+    ASSERT_TRUE(editor.load(draft).ok());
+    yacut::editor::ExportConfig cfg{};
+    cfg.output_path = opus_file.string();
+    cfg.container.format = "ogg";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.export_out = std::chrono::milliseconds(500);
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    ASSERT_TRUE(editor.release_resources().ok());
+  }
+
+  {
+    PlayerContent content;
+    content.sources.emplace(1, yacut::editor::SourceEntry{opus_file.string()});
+    content.track_kinds.emplace(1, TrackKind::audio);
+    content.duration = std::chrono::milliseconds(500);
+    yacut::core::Clip clip;
+    clip.id = 1;
+    clip.track = 1;
+    clip.source = 1;
+    clip.timeline_start = std::chrono::milliseconds(0);
+    clip.source_in = std::chrono::milliseconds(0);
+    clip.source_out = std::chrono::milliseconds(500);
+    ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+    RecordingAudioCommitter committer;
+    AudioPipeline pipeline(runtime, committer);
+    ASSERT_TRUE(pipeline.compile(content).ok());
+    for (std::int64_t start = 0; start < 24000; start += 960) {
+      AudioRequest req =
+          pipeline.make_request(SampleRange{start, 960}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(pipeline.execute(req)).ok());
+    }
+    const std::vector<std::string> backends = pipeline.active_decoder_backends();
+    ASSERT_EQ(backends.size(), std::size_t{1});
+    EXPECT_TRUE(backends[0] == std::string(yacut::platform::windows::kWindowsMfAudioDecoderName) ||
+                backends[0] == std::string("ffmpeg_soft_audio_decoder"));
+    EXPECT_TRUE(count_nonzero(committer.samples) > 1000U);
+    pipeline.shutdown();
+  }
+}
+#endif

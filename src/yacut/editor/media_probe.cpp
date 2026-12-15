@@ -61,6 +61,7 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     AudioStreamProbe a;
     a.sample_rate = src.audio->sample_rate;
     a.channel_count = src.audio->channel_count;
+    a.channel_layout = src.audio->channel_layout;
     a.codec_name = src.audio->codec_name;
     a.bitrate_bps = src.audio->bitrate_bps;
     a.duration = src.audio->duration;

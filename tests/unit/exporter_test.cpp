@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -24,6 +25,9 @@
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
+#if defined(_WIN32)
+#include "yacut/platform/windows/windows_backends.hpp"
+#endif
 #include "support/test_framework.hpp"
 
 extern "C" {
@@ -662,3 +666,270 @@ TEST(YACutExporter, NtscExportEndToEndExactRationalTimebaseAndCfr) {
     std::filesystem::remove(out_mp4, ec);
   }
 }
+
+TEST(YACutExporter, MultiChannel51WavExtensibleFlacOpusAndAlacExportPreserveLayout) {
+  const std::filesystem::path bgm =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(bgm));
+
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{bgm.parent_path().string(), opener});
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
+  ASSERT_TRUE(editor.load(draft).ok());
+
+  std::error_code ec;
+
+  // 1) 5.1 WAV (WAVEFORMATEXTENSIBLE 68 字节头) -> 校验头字段与 probe_media 声道布局。
+  const std::filesystem::path wav_51 = temp_output_dir() / "export_51_extensible.wav";
+  std::filesystem::remove(wav_51, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = wav_51.string();
+    cfg.container.format = "wav";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::pcm_s16le;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 6;
+    cfg.audio.channel_layout = yacut::core::ChannelLayout::surround_5_1();
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    std::ifstream in(wav_51, std::ios::binary);
+    ASSERT_TRUE(in.good());
+    std::uint8_t hdr[68]{};
+    in.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+    ASSERT_EQ(in.gcount(), std::streamsize{68});
+    std::uint32_t fmt_size = 0;
+    std::uint16_t fmt_tag = 0;
+    std::uint16_t cb_size = 0;
+    std::uint32_t ch_mask = 0;
+    std::memcpy(&fmt_size, hdr + 16, 4);
+    std::memcpy(&fmt_tag, hdr + 20, 2);
+    std::memcpy(&cb_size, hdr + 36, 2);
+    std::memcpy(&ch_mask, hdr + 40, 4);
+    EXPECT_EQ(fmt_size, 40U);
+    EXPECT_EQ(fmt_tag, std::uint16_t{0xFFFE});
+    EXPECT_EQ(cb_size, std::uint16_t{22});
+    EXPECT_EQ(ch_mask, static_cast<std::uint32_t>(yacut::core::ChannelLayout::surround_5_1().mask));
+
+    const auto probed = yacut::editor::probe_media(wav_51.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->sample_rate, 48000U);
+    EXPECT_EQ(probed.value().audio->channel_count, 6U);
+    EXPECT_EQ(probed.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
+  }
+  std::filesystem::remove(wav_51, ec);
+
+  // 2) 5.1 FLAC 导出 -> probe_media 验证 codec == flac 且保留 ChannelLayout::surround_5_1()。
+  const std::filesystem::path flac_51 = temp_output_dir() / "export_51.flac";
+  std::filesystem::remove(flac_51, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = flac_51.string();
+    cfg.container.format = "flac";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::flac;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 6;
+    cfg.audio.channel_layout = yacut::core::ChannelLayout::surround_5_1();
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(flac_51.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("flac"));
+    EXPECT_EQ(probed.value().audio->sample_rate, 48000U);
+    EXPECT_EQ(probed.value().audio->channel_count, 6U);
+    EXPECT_EQ(probed.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
+  }
+  std::filesystem::remove(flac_51, ec);
+
+  // 3) Opus (OGG) 与 ALAC (M4A) 导出 + 44.1kHz 重采样验证。
+  const std::filesystem::path opus_out = temp_output_dir() / "export_opus.ogg";
+  const std::filesystem::path alac_out = temp_output_dir() / "export_alac.m4a";
+  std::filesystem::remove(opus_out, ec);
+  std::filesystem::remove(alac_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = opus_out.string();
+    cfg.container.format = "ogg";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.audio.bitrate_bps = 128000;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(opus_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("opus"));
+    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+  }
+  {
+    ExportConfig cfg{};
+    cfg.output_path = alac_out.string();
+    cfg.container.format = "m4a";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::alac;
+    cfg.audio.sample_rate = 44100;
+    cfg.audio.channel_count = 2;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(alac_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("alac"));
+    EXPECT_EQ(probed.value().audio->sample_rate, 44100U);
+    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+  }
+  std::filesystem::remove(opus_out, ec);
+  std::filesystem::remove(alac_out, ec);
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+#if defined(_WIN32)
+TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
+  const std::filesystem::path bgm =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(bgm));
+
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{bgm.parent_path().string(), opener});
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(yacut::platform::windows::register_windows_backends(editor.backends()).ok());
+
+  const std::string draft =
+      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
+  ASSERT_TRUE(editor.load(draft).ok());
+
+  std::error_code ec;
+
+  // 1) AAC-LC 48kHz stereo：自动选中 Windows MF 音频编码器。
+  const std::filesystem::path aac_out = temp_output_dir() / "win_mf_aac.m4a";
+  std::filesystem::remove(aac_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = aac_out.string();
+    cfg.container.format = "m4a";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::aac_lc;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.audio.bitrate_bps = 192000;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    EXPECT_EQ(editor.exporter().snapshot().active_audio_backend,
+              std::string(yacut::platform::windows::kWindowsMfAudioEncoderName));
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(aac_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("aac"));
+    EXPECT_EQ(probed.value().audio->sample_rate, 48000U);
+    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+  }
+  std::filesystem::remove(aac_out, ec);
+
+  // 2) Opus (MF 不支持 Opus 编码)：平滑回落到 FFmpeg 软编。
+  const std::filesystem::path opus_out = temp_output_dir() / "win_mf_fallback_opus.ogg";
+  std::filesystem::remove(opus_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = opus_out.string();
+    cfg.container.format = "ogg";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.audio.bitrate_bps = 128000;
+    cfg.audio.allow_software_fallback = true;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    EXPECT_EQ(editor.exporter().snapshot().active_audio_backend,
+              std::string("ffmpeg_audio_encoder"));
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(opus_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("opus"));
+  }
+  std::filesystem::remove(opus_out, ec);
+
+  // 3) 关闭软编回落时，请求 MF 不支持的 Opus 编码必须显式失败。
+  const std::filesystem::path no_fb_out = temp_output_dir() / "win_mf_no_fallback_opus.ogg";
+  std::filesystem::remove(no_fb_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = no_fb_out.string();
+    cfg.container.format = "ogg";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.audio.sample_rate = 48000;
+    cfg.audio.channel_count = 2;
+    cfg.audio.allow_software_fallback = false;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(500);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    const Status st = editor.exporter().wait();
+    EXPECT_FALSE(st.ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::failed);
+    EXPECT_FALSE(std::filesystem::exists(no_fb_out));
+    ASSERT_TRUE(editor.detach_target().ok());
+  }
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+#endif

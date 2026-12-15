@@ -35,6 +35,7 @@
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/ffmpeg/soft_video_encoder.hpp"
+#include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
 
 namespace yacut::editor {
@@ -170,6 +171,159 @@ core::Task<void> run_export_video_token(std::shared_ptr<PlayerGraph> graph,
   }
   signal->cv.notify_all();
   co_return;
+}
+
+hal::AudioCodec to_hal_audio_codec(AudioExportCodec codec) noexcept {
+  switch (codec) {
+    case AudioExportCodec::aac_lc:
+      return hal::AudioCodec::aac;
+    case AudioExportCodec::pcm_s16le:
+      return hal::AudioCodec::pcm_s16le;
+    case AudioExportCodec::pcm_f32le:
+      return hal::AudioCodec::pcm_f32le;
+    case AudioExportCodec::flac:
+      return hal::AudioCodec::flac;
+    case AudioExportCodec::opus:
+      return hal::AudioCodec::opus;
+    case AudioExportCodec::alac:
+      return hal::AudioCodec::alac;
+  }
+  return hal::AudioCodec::aac;
+}
+
+struct WavHeaderBuffer {
+  std::uint8_t bytes[68]{};
+  std::size_t size = 44;
+};
+
+bool should_use_wav_extensible(std::uint32_t channels, core::ChannelLayout requested_layout,
+                               core::ChannelLayout effective_layout) noexcept {
+  if (channels > 2U) {
+    return true;
+  }
+  if (requested_layout.unspecified()) {
+    return false;
+  }
+  return effective_layout.effective_mask() !=
+         core::ChannelLayout::default_for_channels(channels).mask;
+}
+
+WavHeaderBuffer build_wav_header(std::uint32_t sample_rate, std::uint32_t channels,
+                                 core::ChannelLayout layout, bool is_f32, bool extensible,
+                                 std::uint64_t data_bytes) noexcept {
+  WavHeaderBuffer hdr;
+  const std::uint16_t bits = is_f32 ? 32U : 16U;
+  const std::uint16_t ch_u16 = static_cast<std::uint16_t>(channels);
+  const std::uint16_t block_align = static_cast<std::uint16_t>(channels * (bits / 8U));
+  const std::uint32_t byte_rate = sample_rate * block_align;
+
+  if (!extensible) {
+    hdr.size = 44;
+    const auto data_u32 = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(data_bytes, 0xFFFFFFFFULL - 36ULL));
+    const std::uint32_t riff_size = 36U + data_u32;
+    const std::uint32_t fmt_size = 16U;
+    const std::uint16_t fmt_tag = is_f32 ? 3U : 1U;  // 3=IEEE_FLOAT, 1=PCM
+    std::memcpy(hdr.bytes + 0, "RIFF", 4);
+    std::memcpy(hdr.bytes + 4, &riff_size, 4);
+    std::memcpy(hdr.bytes + 8, "WAVE", 4);
+    std::memcpy(hdr.bytes + 12, "fmt ", 4);
+    std::memcpy(hdr.bytes + 16, &fmt_size, 4);
+    std::memcpy(hdr.bytes + 20, &fmt_tag, 2);
+    std::memcpy(hdr.bytes + 22, &ch_u16, 2);
+    std::memcpy(hdr.bytes + 24, &sample_rate, 4);
+    std::memcpy(hdr.bytes + 28, &byte_rate, 4);
+    std::memcpy(hdr.bytes + 32, &block_align, 2);
+    std::memcpy(hdr.bytes + 34, &bits, 2);
+    std::memcpy(hdr.bytes + 36, "data", 4);
+    std::memcpy(hdr.bytes + 40, &data_u32, 4);
+  } else {
+    hdr.size = 68;
+    const auto data_u32 = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(data_bytes, 0xFFFFFFFFULL - 60ULL));
+    const std::uint32_t riff_size = 60U + data_u32;
+    const std::uint32_t fmt_size = 40U;
+    const std::uint16_t fmt_tag = 0xFFFEU;  // WAVE_FORMAT_EXTENSIBLE
+    const std::uint16_t cb_size = 22U;
+    const std::uint16_t valid_bits = bits;
+    const std::uint32_t channel_mask =
+        static_cast<std::uint32_t>(layout.effective_mask() & 0xFFFFFFFFULL);
+    const std::uint8_t subformat[16] = {
+        static_cast<std::uint8_t>(is_f32 ? 0x03U : 0x01U),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+    };
+    std::memcpy(hdr.bytes + 0, "RIFF", 4);
+    std::memcpy(hdr.bytes + 4, &riff_size, 4);
+    std::memcpy(hdr.bytes + 8, "WAVE", 4);
+    std::memcpy(hdr.bytes + 12, "fmt ", 4);
+    std::memcpy(hdr.bytes + 16, &fmt_size, 4);
+    std::memcpy(hdr.bytes + 20, &fmt_tag, 2);
+    std::memcpy(hdr.bytes + 22, &ch_u16, 2);
+    std::memcpy(hdr.bytes + 24, &sample_rate, 4);
+    std::memcpy(hdr.bytes + 28, &byte_rate, 4);
+    std::memcpy(hdr.bytes + 32, &block_align, 2);
+    std::memcpy(hdr.bytes + 34, &bits, 2);
+    std::memcpy(hdr.bytes + 36, &cb_size, 2);
+    std::memcpy(hdr.bytes + 38, &valid_bits, 2);
+    std::memcpy(hdr.bytes + 40, &channel_mask, 4);
+    std::memcpy(hdr.bytes + 44, subformat, 16);
+    std::memcpy(hdr.bytes + 60, "data", 4);
+    std::memcpy(hdr.bytes + 64, &data_u32, 4);
+  }
+  return hdr;
+}
+
+std::unique_ptr<hal::IAudioEncoder> try_create_registered_audio_encoder(
+    const core::BackendRegistry& backends, std::string_view name,
+    const hal::AudioEncoderConfig& cfg) {
+  core::Expected<std::unique_ptr<core::Backend>> created =
+      backends.create(core::BackendKind::audio_encoder, name);
+  if (!created || !created.value()) {
+    return nullptr;
+  }
+  auto* backend = dynamic_cast<hal::AudioEncoderBackend*>(created.value().get());
+  if (backend == nullptr) {
+    return nullptr;
+  }
+  std::unique_ptr<hal::IAudioEncoder> enc = backend->take_encoder();
+  if (!enc) {
+    return nullptr;
+  }
+  if (!enc->configure(cfg).ok()) {
+    return nullptr;
+  }
+  return enc;
+}
+
+std::unique_ptr<hal::IAudioEncoder> create_configured_audio_encoder(
+    const core::BackendRegistry& backends, const ExportAudioOptions& opts,
+    const hal::AudioEncoderConfig& cfg, core::Status& out_status) {
+  std::unique_ptr<hal::IAudioEncoder> encoder;
+  if (!opts.preferred_backend.empty()) {
+    encoder = try_create_registered_audio_encoder(backends, opts.preferred_backend, cfg);
+  } else {
+    for (const core::BackendInfo& info : backends.available(core::BackendKind::audio_encoder)) {
+      encoder = try_create_registered_audio_encoder(backends, info.name, cfg);
+      if (encoder) {
+        break;
+      }
+    }
+  }
+  if (encoder) {
+    out_status = {};
+    return encoder;
+  }
+  if (!opts.allow_software_fallback) {
+    out_status = core::ErrorCode::audio_encode_config_unsupported;
+    return nullptr;
+  }
+  auto fallback = std::make_unique<ffmpeg::AudioEncoder>();
+  out_status = fallback->configure(cfg);
+  if (!out_status.ok()) {
+    return nullptr;
+  }
+  return fallback;
 }
 
 }  // namespace
@@ -503,21 +657,30 @@ class YACutExporter::Impl {
     const bool has_audio =
         config.audio.enabled && graph->audio() != nullptr && graph->audio()->has_tracks();
 
-    // 2a. 纯音频 WAV（PCM s16le / f32le）直写路径：支持任意采样率/声道（如 16kHz 单声道给 ASR）。
+    // 2a. 纯音频 WAV（PCM s16le / f32le）直写路径：支持任意采样率/声道布局（>2ch 或自定义布局写 WAVEFORMATEXTENSIBLE）。
     if (!has_video && has_audio && config.container.format == "wav") {
+      if (!config.audio.channel_layout.unspecified() && !config.audio.channel_layout.valid()) {
+        finish_with(ExportState::failed, core::ErrorCode::invalid_argument);
+        return;
+      }
       const bool use_f32 = (config.audio.codec == AudioExportCodec::pcm_f32le);
-      const std::uint32_t out_rate =
-          config.audio.sample_rate > 0 ? config.audio.sample_rate : 48000U;
-      const std::uint32_t out_ch =
-          config.audio.channel_count > 0 ? config.audio.channel_count : 2U;
-      const std::uint16_t bits_per_sample = use_f32 ? 32U : 16U;
-      const std::uint16_t audio_fmt_tag = use_f32 ? 3U : 1U;  // 3=IEEE_FLOAT, 1=PCM
-
       const core::AudioFormat afmt = graph->audio()->format();
+      const std::uint32_t out_rate =
+          config.audio.sample_rate > 0 ? config.audio.sample_rate : afmt.sample_rate;
+      const core::ChannelLayout out_layout =
+          config.audio.channel_layout.valid()
+              ? config.audio.channel_layout
+              : core::ChannelLayout::default_for_channels(
+                    config.audio.channel_count > 0 ? config.audio.channel_count
+                                                   : afmt.channel_count);
+      const std::uint32_t out_ch = out_layout.channels;
+      const bool use_extensible =
+          should_use_wav_extensible(out_ch, config.audio.channel_layout, out_layout);
+
       ffmpeg::SampleConverter converter;
       if (const core::Status conv_ok = converter.configure(
-              ffmpeg::SampleFormat::f32_interleaved, afmt.sample_rate, afmt.channel_count,
-              ffmpeg::SampleFormat::f32_interleaved, out_rate, out_ch);
+              ffmpeg::SampleFormat::f32_interleaved, afmt.sample_rate, afmt.effective_layout(),
+              ffmpeg::SampleFormat::f32_interleaved, out_rate, out_layout);
           !conv_ok.ok()) {
         finish_with(ExportState::failed, conv_ok);
         return;
@@ -528,9 +691,11 @@ class YACutExporter::Impl {
         finish_with(ExportState::failed, core::ErrorCode::container_open_failed);
         return;
       }
-      // 预留 44 字节 RIFF/WAV 头，写完后回填 chunk 长度。
-      std::uint8_t wav_hdr[44]{};
-      wav.write(reinterpret_cast<const char*>(wav_hdr), sizeof(wav_hdr));
+      // 预留 44 字节标准 RIFF/WAV 头或 68 字节 WAVEFORMATEXTENSIBLE 头，写完后回填长度。
+      const WavHeaderBuffer placeholder_hdr =
+          build_wav_header(out_rate, out_ch, out_layout, use_f32, use_extensible, 0);
+      wav.write(reinterpret_cast<const char*>(placeholder_hdr.bytes),
+                static_cast<std::streamsize>(placeholder_hdr.size));
 
       std::uint64_t data_bytes = 0;
       struct WavCommitter final : public core::IAudioCommitter {
@@ -601,6 +766,7 @@ class YACutExporter::Impl {
 
       {
         ExportSnapshot init_snap = snapshot();
+        init_snap.active_audio_backend = use_f32 ? "pcm_wav_f32le" : "pcm_wav_s16le";
         notify_progress(init_snap);
       }
 
@@ -637,28 +803,11 @@ class YACutExporter::Impl {
 
       graph->audio()->detach_sink();
       if (wav_err.ok()) {
-        const auto data_u32 = static_cast<std::uint32_t>(
-            std::min<std::uint64_t>(data_bytes, 0xFFFFFFFFULL - 36ULL));
-        const std::uint32_t riff_size = 36U + data_u32;
-        const std::uint32_t fmt_size = 16U;
-        const std::uint16_t ch_u16 = static_cast<std::uint16_t>(out_ch);
-        const std::uint16_t block_align = static_cast<std::uint16_t>(out_ch * (bits_per_sample / 8U));
-        const std::uint32_t byte_rate = out_rate * block_align;
-        std::memcpy(wav_hdr + 0, "RIFF", 4);
-        std::memcpy(wav_hdr + 4, &riff_size, 4);
-        std::memcpy(wav_hdr + 8, "WAVE", 4);
-        std::memcpy(wav_hdr + 12, "fmt ", 4);
-        std::memcpy(wav_hdr + 16, &fmt_size, 4);
-        std::memcpy(wav_hdr + 20, &audio_fmt_tag, 2);
-        std::memcpy(wav_hdr + 22, &ch_u16, 2);
-        std::memcpy(wav_hdr + 24, &out_rate, 4);
-        std::memcpy(wav_hdr + 28, &byte_rate, 4);
-        std::memcpy(wav_hdr + 32, &block_align, 2);
-        std::memcpy(wav_hdr + 34, &bits_per_sample, 2);
-        std::memcpy(wav_hdr + 36, "data", 4);
-        std::memcpy(wav_hdr + 40, &data_u32, 4);
+        const WavHeaderBuffer final_hdr =
+            build_wav_header(out_rate, out_ch, out_layout, use_f32, use_extensible, data_bytes);
         wav.seekp(0, std::ios::beg);
-        wav.write(reinterpret_cast<const char*>(wav_hdr), sizeof(wav_hdr));
+        wav.write(reinterpret_cast<const char*>(final_hdr.bytes),
+                  static_cast<std::streamsize>(final_hdr.size));
         wav.flush();
         if (!wav.good()) {
           wav_err = core::ErrorCode::container_write_failed;
@@ -688,19 +837,43 @@ class YACutExporter::Impl {
       return;
     }
 
-    std::unique_ptr<ffmpeg::AudioEncoder> audio_encoder;
+    std::unique_ptr<hal::IAudioEncoder> audio_encoder;
     hal::AudioStreamParams audio_stream_params{};
+    std::string active_audio_backend;
+    std::uint32_t audio_out_rate = 0;
+    core::ChannelLayout audio_out_layout{};
     if (has_audio) {
-      audio_encoder = std::make_unique<ffmpeg::AudioEncoder>();
-      ffmpeg::AudioEncoderConfig a_cfg;
-      a_cfg.sample_rate = config.audio.sample_rate;
-      a_cfg.channel_count = config.audio.channel_count;
-      a_cfg.bitrate = config.audio.bitrate_bps;
-      const core::Status a_status = audio_encoder->configure(a_cfg);
-      if (!a_status.ok()) {
-        finish_with(ExportState::failed, a_status);
+      if (!config.audio.channel_layout.unspecified() && !config.audio.channel_layout.valid()) {
+        finish_with(ExportState::failed, core::ErrorCode::invalid_argument);
         return;
       }
+      const core::AudioFormat afmt = graph->audio()->format();
+      audio_out_rate =
+          config.audio.sample_rate > 0 ? config.audio.sample_rate : afmt.sample_rate;
+      audio_out_layout =
+          config.audio.channel_layout.valid()
+              ? config.audio.channel_layout
+              : core::ChannelLayout::default_for_channels(
+                    config.audio.channel_count > 0 ? config.audio.channel_count
+                                                   : afmt.channel_count);
+
+      hal::AudioEncoderConfig a_cfg;
+      a_cfg.codec = to_hal_audio_codec(config.audio.codec);
+      a_cfg.sample_rate = audio_out_rate;
+      a_cfg.channel_count = audio_out_layout.channels;
+      a_cfg.channel_layout = audio_out_layout;
+      a_cfg.bitrate = config.audio.bitrate_bps;
+
+      core::Status a_status{};
+      audio_encoder =
+          create_configured_audio_encoder(runtime->backends, config.audio, a_cfg, a_status);
+      if (!audio_encoder || !a_status.ok()) {
+        finish_with(ExportState::failed,
+                    a_status.ok() ? core::Status(core::ErrorCode::audio_encode_config_unsupported)
+                                  : a_status);
+        return;
+      }
+      active_audio_backend = std::string(audio_encoder->backend_name());
       core::Expected<hal::AudioStreamParams> params = audio_encoder->stream_params();
       if (!params) {
         finish_with(ExportState::failed, params.error());
@@ -733,12 +906,17 @@ class YACutExporter::Impl {
     }
 
     ffmpeg::Muxer muxer;
+    std::string mux_format = config.container.format;
+    if (mux_format == "mkv") {
+      mux_format = "matroska";
+    }
+    const bool is_mp4_family =
+        (mux_format == "mp4" || mux_format == "mov" || mux_format == "m4a");
     hal::MuxOptions mux_opts;
     mux_opts.interleave = true;
-    mux_opts.fast_start = config.container.fast_start;
+    mux_opts.fast_start = config.container.fast_start && is_mp4_family;
     mux_opts.metadata = config.container.metadata;
-    if (const core::Status opened = muxer.open(staged_path.string(), config.container.format,
-                                               streams, mux_opts);
+    if (const core::Status opened = muxer.open(staged_path.string(), mux_format, streams, mux_opts);
         !opened.ok()) {
       std::error_code ec;
       std::filesystem::remove(staged_path, ec);
@@ -782,31 +960,68 @@ class YACutExporter::Impl {
       ExportSnapshot init_snap = snapshot();
       init_snap.total_frames = total_frames;
       init_snap.active_video_backend = active_video_backend;
+      init_snap.active_audio_backend = active_audio_backend;
       notify_progress(init_snap);
     }
 
-    // 音频提交器（由 OfflineAudioSink 回调）：交错 float32 -> AAC 编码 -> 串行写盘。
+    // 音频提交器（由 OfflineAudioSink 回调）：必要时先重采样/重映射声道布局 -> 音频编码 -> 串行写盘。
     struct AudioCommitter final : public core::IAudioCommitter {
-      ffmpeg::AudioEncoder& encoder;
+      hal::IAudioEncoder& encoder;
       ffmpeg::Muxer& mux;
       std::mutex& mux_mtx;
       std::uint8_t stream_idx = 0;
+      bool need_convert = false;
+      std::uint32_t out_channels = 2;
+      ffmpeg::SampleConverter converter;
+      std::vector<float> resampled;
 
-      AudioCommitter(ffmpeg::AudioEncoder& enc, ffmpeg::Muxer& m, std::mutex& mtx,
-                     std::uint8_t idx)
-          : encoder(enc), mux(m), mux_mtx(mtx), stream_idx(idx) {}
+      AudioCommitter(hal::IAudioEncoder& enc, ffmpeg::Muxer& m, std::mutex& mtx, std::uint8_t idx,
+                     std::uint32_t out_ch)
+          : encoder(enc), mux(m), mux_mtx(mtx), stream_idx(idx), out_channels(out_ch) {}
+
+      core::Status configure_converter(const core::AudioFormat& in_fmt, std::uint32_t out_rate,
+                                       core::ChannelLayout out_layout) {
+        const core::ChannelLayout in_layout = in_fmt.effective_layout();
+        if (in_fmt.sample_rate == out_rate && in_fmt.channel_count == out_layout.channels &&
+            in_layout.effective_mask() == out_layout.effective_mask()) {
+          need_convert = false;
+          return {};
+        }
+        need_convert = true;
+        return converter.configure(ffmpeg::SampleFormat::f32_interleaved, in_fmt.sample_rate,
+                                   in_layout, ffmpeg::SampleFormat::f32_interleaved, out_rate,
+                                   out_layout);
+      }
 
       core::Status commit(const core::AudioRequest& req, std::span<const float> interleaved_pcm,
                           std::size_t frames) override {
         if (frames == 0 || interleaved_pcm.empty()) {
           return {};
         }
-        if (const core::Status st = encoder.submit(interleaved_pcm, frames, req.context);
+        std::span<const float> to_encode = interleaved_pcm;
+        std::size_t encode_frames = frames;
+        if (need_convert) {
+          const std::size_t max_out =
+              std::max<std::size_t>(converter.max_output_frames(frames), 1U);
+          resampled.resize(max_out * static_cast<std::size_t>(out_channels));
+          core::Expected<std::size_t> got =
+              converter.convert(interleaved_pcm, frames, resampled, max_out);
+          if (!got) {
+            return got.error();
+          }
+          if (got.value() == 0) {
+            return {};
+          }
+          encode_frames = got.value();
+          to_encode = std::span<const float>(
+              resampled.data(), encode_frames * static_cast<std::size_t>(out_channels));
+        }
+        if (const core::Status st = encoder.submit(to_encode, encode_frames, req.context);
             !st.ok()) {
           return st;
         }
         for (;;) {
-          core::Expected<ffmpeg::EncodedPacket> pkt = encoder.next_packet(req.context);
+          core::Expected<hal::EncodedPacket> pkt = encoder.next_packet(req.context);
           if (!pkt) {
             if (pkt.error() == core::ErrorCode::not_ready) {
               break;
@@ -838,8 +1053,18 @@ class YACutExporter::Impl {
     std::int64_t audio_next_sample = 0;
     std::int64_t audio_end_sample = 0;
     if (has_audio) {
-      audio_committer =
-          std::make_unique<AudioCommitter>(*audio_encoder, muxer, mux_mutex, audio_stream_idx);
+      const core::AudioFormat afmt = graph->audio()->format();
+      audio_committer = std::make_unique<AudioCommitter>(*audio_encoder, muxer, mux_mutex,
+                                                         audio_stream_idx, audio_out_layout.channels);
+      if (const core::Status conv_ok =
+              audio_committer->configure_converter(afmt, audio_out_rate, audio_out_layout);
+          !conv_ok.ok()) {
+        muxer.close();
+        std::error_code ec;
+        std::filesystem::remove(staged_path, ec);
+        finish_with(ExportState::failed, conv_ok);
+        return;
+      }
       if (const core::Status attached = graph->audio()->attach_offline_sink(*audio_committer);
           !attached.ok()) {
         muxer.close();
@@ -849,7 +1074,6 @@ class YACutExporter::Impl {
         return;
       }
       audio_sink_guard.armed = true;
-      const core::AudioFormat afmt = graph->audio()->format();
       audio_next_sample = core::time_to_sample(export_in, afmt.sample_rate);
       audio_end_sample = core::time_to_sample(export_out, afmt.sample_rate);
     }

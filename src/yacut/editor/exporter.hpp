@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/editor/content.hpp"
@@ -99,6 +100,9 @@ enum class AudioExportCodec : std::uint8_t {
   aac_lc = 0,
   pcm_s16le,
   pcm_f32le,
+  flac,
+  opus,
+  alac,
 };
 
 struct ExportAudioOptions {
@@ -106,7 +110,10 @@ struct ExportAudioOptions {
   AudioExportCodec codec = AudioExportCodec::aac_lc;
   std::uint32_t sample_rate = 48000;
   std::uint32_t channel_count = 2;
+  core::ChannelLayout channel_layout{};
   std::uint32_t bitrate_bps = 192000;
+  std::string preferred_backend;        // 空串：优先 BackendRegistry 平台音频编码器
+  bool allow_software_fallback = true;  // 平台编码器不可用时允许回落 FFmpeg 软编
 };
 
 struct ExportContainerOptions {
@@ -143,6 +150,7 @@ struct ExportSnapshot {
   std::chrono::nanoseconds draft_duration{0};
   double progress = 0.0;
   std::string active_video_backend;
+  std::string active_audio_backend;
   core::Status error{};
 };
 

@@ -15,11 +15,13 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/run_on.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
+#include "yacut/hal/audio_decoder.hpp"
 
 namespace yacut::editor {
 namespace {
@@ -189,19 +191,65 @@ struct DecodedPcmWindow {
   }
 };
 
+core::ChannelLayout resolve_channel_layout(core::ChannelLayout layout,
+                                           std::uint32_t channels) noexcept {
+  if (layout.valid() && layout.channels == channels) {
+    return layout;
+  }
+  return core::ChannelLayout::default_for_channels(channels);
+}
+
+std::unique_ptr<hal::IAudioDecoder> create_configured_audio_decoder(
+    const core::BackendRegistry& backends, const hal::AudioDecoderConfig& config,
+    Status& out_status) {
+  for (const core::BackendInfo& info : backends.available(core::BackendKind::audio_decoder)) {
+    Expected<std::unique_ptr<core::Backend>> created =
+        backends.create(core::BackendKind::audio_decoder, info.name);
+    if (!created || !created.value()) {
+      continue;
+    }
+    auto* backend = dynamic_cast<hal::AudioDecoderBackend*>(created.value().get());
+    if (backend == nullptr) {
+      continue;
+    }
+    std::unique_ptr<hal::IAudioDecoder> candidate = backend->take_decoder();
+    if (!candidate) {
+      continue;
+    }
+    if (candidate->configure(config).ok()) {
+      out_status = {};
+      return candidate;
+    }
+  }
+
+  auto fallback = std::make_unique<ffmpeg::FFmpegSoftAudioDecoder>();
+  out_status = fallback->configure(config);
+  if (!out_status.ok()) {
+    return nullptr;
+  }
+  return fallback;
+}
+
 }  // namespace
 
 // 单条音频轨的端到端解码器（经 core::run_on 治理切到轨道专属 strand）：
-// 独占独立的音频 MediaStreamReader + SoftAudioDecoder + SampleConverter，
+// 独占独立的音频 MediaStreamReader + hal::IAudioDecoder（平台优先、软解兜底）+ SampleConverter，
 // 支持同轨多素材自动切源、正放流式解码、变速重采样以及 2 秒有界滑窗倒放。
 class AudioTrackDecoder final {
  public:
   AudioTrackDecoder(std::string name, core::Executor& executor, core::TrackId track,
+                    const core::BackendRegistry& backends,
                     std::shared_ptr<const SourceTable> sources)
       : name_(std::move(name)),
         executor_(executor),
         track_(track),
+        backends_(backends),
         sources_(std::move(sources)) {}
+
+  std::string active_decoder_backend() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return active_decoder_name_;
+  }
 
   void set_sources(std::shared_ptr<const SourceTable> sources) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -313,8 +361,8 @@ class AudioTrackDecoder final {
     forward_window_.clear();
     reverse_window_.clear();
     eof_ = false;
-    if (decoder_configured_) {
-      static_cast<void>(decoder_.flush());
+    if (decoder_ != nullptr && decoder_configured_) {
+      static_cast<void>(decoder_->flush());
     }
     if (converter_configured_) {
       static_cast<void>(converter_.reset());
@@ -360,7 +408,10 @@ class AudioTrackDecoder final {
       {
         std::lock_guard<std::mutex> lock(mutex_);
         reader_.reset();
+        active_decoder_name_.clear();
       }
+      decoder_.reset();
+      decoder_configured_ = false;
       active_source_ = source;
       target_format_ = target_format;
       source_has_no_audio_ = true;
@@ -371,38 +422,115 @@ class AudioTrackDecoder final {
     }
     source_has_no_audio_ = false;
 
-    ffmpeg::SoftAudioDecoderConfig dec_cfg;
+    const core::ChannelLayout in_layout =
+        resolve_channel_layout(audio->audio.channel_layout, audio->audio.channel_count);
+    hal::AudioDecoderConfig dec_cfg;
     dec_cfg.codec = audio->audio.codec_name;
+    dec_cfg.sample_rate = audio->audio.sample_rate;
+    dec_cfg.channel_count = audio->audio.channel_count;
+    dec_cfg.channel_layout = in_layout;
+    dec_cfg.bit_rate = audio->audio.bit_rate;
+    dec_cfg.block_align = audio->audio.block_align;
+    dec_cfg.bits_per_coded_sample = audio->audio.bits_per_coded_sample;
     dec_cfg.parameter_sets = audio->audio.parameter_sets;
     dec_cfg.initial_padding = audio->audio.initial_padding;
     dec_cfg.trailing_padding = audio->audio.trailing_padding;
     dec_cfg.seek_preroll = audio->audio.seek_preroll;
-    if (const Status dec_ok = decoder_.configure(dec_cfg); !dec_ok.ok()) {
-      return dec_ok;
-    }
-    decoder_configured_ = true;
 
+    Status dec_ok{};
+    std::unique_ptr<hal::IAudioDecoder> next_decoder =
+        create_configured_audio_decoder(backends_, dec_cfg, dec_ok);
+    if (!next_decoder || !dec_ok.ok()) {
+      return dec_ok.ok() ? Status(ErrorCode::decode_failed) : dec_ok;
+    }
+
+    const core::ChannelLayout out_layout = target_format.effective_layout();
     if (const Status conv_ok = converter_.configure(
-            ffmpeg::SampleFormat::f32_planar, audio->audio.sample_rate, audio->audio.channel_count,
-            ffmpeg::SampleFormat::f32_planar, target_format.sample_rate,
-            target_format.channel_count);
+            ffmpeg::SampleFormat::f32_planar, audio->audio.sample_rate, in_layout,
+            ffmpeg::SampleFormat::f32_planar, target_format.sample_rate, out_layout);
         !conv_ok.ok()) {
       return conv_ok;
     }
     converter_configured_ = true;
 
+    const std::string backend_name(next_decoder->query_capabilities().name);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       reader_ = std::move(next_reader);
+      active_decoder_name_ = backend_name;
     }
+    decoder_ = std::move(next_decoder);
+    decoder_configured_ = true;
     active_source_ = source;
     source_sample_rate_ = audio->audio.sample_rate;
     source_channels_ = audio->audio.channel_count;
+    source_layout_ = in_layout;
     target_format_ = target_format;
     forward_window_.clear();
     reverse_window_.clear();
     eof_ = false;
     return {};
+  }
+
+  Status drain_decoded_blocks(const AudioRequest& request, DecodedPcmWindow& window) {
+    for (;;) {
+      Expected<hal::AudioDecodedBlock> decoded = core::sync_wait(decoder_->retrieve(request.context));
+      if (!decoded) {
+        if (decoded.error() == ErrorCode::not_ready ||
+            decoded.error() == ErrorCode::container_eof) {
+          return {};
+        }
+        return decoded.error();
+      }
+
+      const hal::AudioDecodedBlock& block = decoded.value();
+      if (block.frame_count == 0 || !block.samples.valid()) {
+        continue;
+      }
+
+      const core::ChannelLayout block_layout =
+          resolve_channel_layout(block.channel_layout, block.channel_count);
+      const core::ChannelLayout target_layout = target_format_.effective_layout();
+
+      // 若码流首帧或流中揭示的真实采样率/声道数/布局发生变化，动态重配转换器。
+      if (block.sample_rate != source_sample_rate_ || block.channel_count != source_channels_ ||
+          block_layout.effective_mask() != source_layout_.effective_mask()) {
+        if (const Status reconf = converter_.configure(
+                ffmpeg::SampleFormat::f32_planar, block.sample_rate, block_layout,
+                ffmpeg::SampleFormat::f32_planar, target_format_.sample_rate, target_layout);
+            !reconf.ok()) {
+          return reconf;
+        }
+        source_sample_rate_ = block.sample_rate;
+        source_channels_ = block.channel_count;
+        source_layout_ = block_layout;
+      }
+
+      const auto* in_ptr = static_cast<const float*>(block.samples.payload());
+      if (block.sample_rate == target_format_.sample_rate &&
+          block.channel_count == target_format_.channel_count &&
+          block_layout.effective_mask() == target_layout.effective_mask()) {
+        // 采样率、声道数与声道布局完全一致时直接零重采样拷贝 planar float32。
+        window.append_planar(block.pts, in_ptr, block.frame_count, block.frame_count,
+                             target_format_);
+        continue;
+      }
+
+      const std::size_t max_out = converter_.max_output_frames(block.frame_count);
+      convert_scratch_.resize(max_out * static_cast<std::size_t>(target_format_.channel_count));
+      const std::span<const float> in_span(
+          in_ptr, block.frame_count * static_cast<std::size_t>(block.channel_count));
+      Expected<std::size_t> out_frames =
+          converter_.convert(in_span, block.frame_count, convert_scratch_, max_out);
+      if (!out_frames) {
+        return out_frames.error();
+      }
+      if (out_frames.value() > 0) {
+        // SampleConverter 平面输出按 out_capacity(max_out) 作为声道步长。
+        window.append_planar(block.pts, convert_scratch_.data(), out_frames.value(), max_out,
+                             target_format_);
+      }
+    }
   }
 
   Status decode_until(const AudioRequest& request, DecodedPcmWindow& window,
@@ -416,67 +544,26 @@ class AudioTrackDecoder final {
           core::sync_wait(reader_->next_packet(StreamKind::audio));
       if (!pkt) {
         if (pkt.error() == ErrorCode::container_eof) {
+          if (decoder_ != nullptr) {
+            if (const Status eos = decoder_->signal_end_of_stream(); !eos.ok()) {
+              return eos;
+            }
+            if (const Status drained = drain_decoded_blocks(request, window); !drained.ok()) {
+              return drained;
+            }
+          }
           eof_ = true;
           break;
         }
         return pkt.error();
       }
 
-      if (const Status sub = decoder_.submit_packet(pkt.value()); !sub.ok()) {
+      if (const Status sub = decoder_->submit_packet(pkt.value()); !sub.ok()) {
         return sub;
       }
 
-      for (;;) {
-        Expected<ffmpeg::PcmBlock> decoded = core::sync_wait(decoder_.retrieve(request.context));
-        if (!decoded) {
-          if (decoded.error() == ErrorCode::not_ready ||
-              decoded.error() == ErrorCode::container_eof) {
-            break;
-          }
-          return decoded.error();
-        }
-
-        const ffmpeg::PcmBlock& block = decoded.value();
-        if (block.frame_count == 0 || !block.samples.valid()) {
-          continue;
-        }
-
-        // 若码流首帧揭示的真实采样率/声道数与容器头略有不同，动态重配转换器。
-        if (block.sample_rate != source_sample_rate_ || block.channel_count != source_channels_) {
-          if (const Status reconf = converter_.configure(
-                  ffmpeg::SampleFormat::f32_planar, block.sample_rate, block.channel_count,
-                  ffmpeg::SampleFormat::f32_planar, target_format_.sample_rate,
-                  target_format_.channel_count);
-              !reconf.ok()) {
-            return reconf;
-          }
-          source_sample_rate_ = block.sample_rate;
-          source_channels_ = block.channel_count;
-        }
-
-        const auto* in_ptr = static_cast<const float*>(block.samples.payload());
-        if (block.sample_rate == target_format_.sample_rate &&
-            block.channel_count == target_format_.channel_count) {
-          // 采样率与声道数一致时直接零重采样拷贝 planar float32（无 swr 延迟与步长转换）。
-          window.append_planar(block.pts, in_ptr, block.frame_count, block.frame_count,
-                               target_format_);
-          continue;
-        }
-
-        const std::size_t max_out = converter_.max_output_frames(block.frame_count);
-        convert_scratch_.resize(max_out * static_cast<std::size_t>(target_format_.channel_count));
-        const std::span<const float> in_span(
-            in_ptr, block.frame_count * static_cast<std::size_t>(block.channel_count));
-        Expected<std::size_t> out_frames =
-            converter_.convert(in_span, block.frame_count, convert_scratch_, max_out);
-        if (!out_frames) {
-          return out_frames.error();
-        }
-        if (out_frames.value() > 0) {
-          // SampleConverter 平面输出按 out_capacity(max_out) 作为声道步长。
-          window.append_planar(block.pts, convert_scratch_.data(), out_frames.value(), max_out,
-                               target_format_);
-        }
+      if (const Status drained = drain_decoded_blocks(request, window); !drained.ok()) {
+        return drained;
       }
     }
     return {};
@@ -495,7 +582,9 @@ class AudioTrackDecoder final {
     if (need_seek) {
       forward_window_.clear();
       eof_ = false;
-      static_cast<void>(decoder_.flush());
+      if (decoder_ != nullptr) {
+        static_cast<void>(decoder_->flush());
+      }
       static_cast<void>(converter_.reset());
       reader_->set_abort(false);
       const std::chrono::nanoseconds seek_pos =
@@ -548,7 +637,9 @@ class AudioTrackDecoder final {
 
       reverse_window_.clear();
       eof_ = false;
-      static_cast<void>(decoder_.flush());
+      if (decoder_ != nullptr) {
+        static_cast<void>(decoder_->flush());
+      }
       static_cast<void>(converter_.reset());
       reader_->set_abort(false);
       if (const Status sought = reader_->seek(seek_start); !sought.ok()) {
@@ -617,11 +708,13 @@ class AudioTrackDecoder final {
   std::string name_;
   core::Executor& executor_;
   [[maybe_unused]] core::TrackId track_ = 0;
+  const core::BackendRegistry& backends_;
 
   mutable std::mutex mutex_;
   core::Metrics* metrics_ = nullptr;
   std::shared_ptr<const SourceTable> sources_;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
+  std::string active_decoder_name_;
   std::uint64_t epoch_ = 0;
   bool needs_reset_ = false;
 
@@ -629,9 +722,10 @@ class AudioTrackDecoder final {
   bool source_has_no_audio_ = false;
   std::uint32_t source_sample_rate_ = 0;
   std::uint32_t source_channels_ = 0;
+  core::ChannelLayout source_layout_{};
   AudioFormat target_format_{};
 
-  ffmpeg::FFmpegSoftAudioDecoder decoder_;
+  std::unique_ptr<hal::IAudioDecoder> decoder_;
   ffmpeg::SampleConverter converter_;
   bool decoder_configured_ = false;
   bool converter_configured_ = false;
@@ -782,7 +876,7 @@ AudioCompileResult AudioPipeline::compile(const PlayerContent& content) {
     }
     auto decoder = std::make_unique<AudioTrackDecoder>(
         "audio.track." + std::to_string(track), runtime_.audio_track_executor(track), track,
-        sources_snapshot_);
+        runtime_.backends, sources_snapshot_);
     tracks_.emplace(track, std::move(decoder));
     ++result.created_tracks;
   }
@@ -857,6 +951,20 @@ core::Status AudioPipeline::reset_local(std::uint64_t epoch, std::chrono::nanose
 }
 
 void AudioPipeline::resume(std::uint64_t /*epoch*/) {}
+
+std::vector<std::string> AudioPipeline::active_decoder_backends() const {
+  std::vector<std::string> names;
+  names.reserve(tracks_.size());
+  for (const auto& [track, decoder] : tracks_) {
+    if (decoder != nullptr) {
+      std::string name = decoder->active_decoder_backend();
+      if (!name.empty()) {
+        names.push_back(std::move(name));
+      }
+    }
+  }
+  return names;
+}
 
 core::AudioRequest AudioPipeline::make_request(core::SampleRange range, std::uint64_t epoch,
                                                core::CancelView cancel, double transport_speed,

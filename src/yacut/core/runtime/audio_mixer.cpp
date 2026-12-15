@@ -4,6 +4,7 @@
 #include "yacut/core/runtime/audio_mixer.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <utility>
 
@@ -37,6 +38,20 @@ AudioRequest sub_request_for(const AudioRequest& request, TrackId track) {
     }
   }
   return sub;
+}
+
+float soft_limit_sample(float x) noexcept {
+  if (!std::isfinite(x)) {
+    return 0.0F;
+  }
+  constexpr float kKnee = 0.95F;
+  constexpr float kHeadroom = 0.05F;
+  const float abs_x = std::fabs(x);
+  if (abs_x <= kKnee) {
+    return x;
+  }
+  const float limited = kKnee + kHeadroom * std::tanh((abs_x - kKnee) / kHeadroom);
+  return std::clamp(std::copysign(limited, x), -1.0F, 1.0F);
 }
 
 }  // namespace
@@ -117,10 +132,10 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     }
   }
 
-  // 主增益与防削波钳制（[-1.0, 1.0]）。
+  // 主增益与软拐点峰值限幅（|x| <= 0.95 线性直通，> 0.95 经 tanh 平滑饱和至 [-1.0, 1.0]）。
   const float gain = request.master_gain;
   for (float& sample : mixed.samples) {
-    sample = std::clamp(sample * gain, -1.0F, 1.0F);
+    sample = soft_limit_sample(sample * gain);
   }
 
   ++mixed_blocks_;

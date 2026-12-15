@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "yacut/core/coroutine/task.hpp"
@@ -81,6 +82,7 @@ class AudioPipeline final : public EpochParticipant {
   core::AudioFormat format() const noexcept { return config_.output_format; }
   bool has_tracks() const noexcept { return !tracks_.empty(); }
   std::size_t track_count() const noexcept { return tracks_.size(); }
+  std::vector<std::string> active_decoder_backends() const;
 
   // 实时模式可用；离线导出模式返回 nullptr。
   core::SpscAudioRingBuffer* ring() noexcept { return ring_.get(); }

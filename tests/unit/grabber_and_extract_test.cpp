@@ -25,6 +25,9 @@
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
 #include "yacut/ffmpeg/soft_image_encoder.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
+#if defined(_WIN32)
+#include "yacut/platform/windows/windows_backends.hpp"
+#endif
 #include "support/test_framework.hpp"
 
 namespace {
@@ -905,4 +908,52 @@ TEST(YACutGrabber, GrabBatchAsyncDeliversAllRequestsDedupedAndCallsFinishAfterIt
   EXPECT_EQ(after_cancel.value().width, 160U);
 
   ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(MediaExtract, ExtractsMultiChannel51WavExtensibleAndUsesBackendRegistry) {
+  TempDir dir("extract_51_backends");
+  const std::string src_av = data_path("media-720p/BigBuckBunny-720p-av.mp4").string();
+
+  yacut::core::BackendRegistry backends;
+#if defined(_WIN32)
+  ASSERT_TRUE(yacut::platform::windows::register_windows_backends(backends).ok());
+#endif
+
+  // 1) 提取 5.1 WAVEFORMATEXTENSIBLE WAV，校验 probe_media 保留 ChannelLayout::surround_5_1()。
+  const std::filesystem::path wav_51 = dir.path / "extract_51.wav";
+  ExtractAudioOptions wav_opts;
+  wav_opts.format = AudioExtractFormat::wav_pcm_s16le;
+  wav_opts.sample_rate = 48000;
+  wav_opts.channel_count = 6;
+  wav_opts.channel_layout = yacut::core::ChannelLayout::surround_5_1();
+  wav_opts.backends = &backends;
+  wav_opts.start = std::chrono::milliseconds(0);
+  wav_opts.end = std::chrono::milliseconds(800);
+  ASSERT_TRUE(extract_audio(src_av, wav_51.string(), wav_opts).ok());
+
+  const auto p_wav = probe_media(wav_51.string());
+  ASSERT_TRUE(p_wav.has_value());
+  ASSERT_TRUE(p_wav.value().has_audio());
+  EXPECT_EQ(p_wav.value().audio->sample_rate, 48000U);
+  EXPECT_EQ(p_wav.value().audio->channel_count, 6U);
+  EXPECT_EQ(p_wav.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
+
+  // 2) 使用平台注册表提取 M4A (AAC) 并校验探针结果与声道布局。
+  const std::filesystem::path m4a_out = dir.path / "extract_mf.m4a";
+  ExtractAudioOptions m4a_opts;
+  m4a_opts.format = AudioExtractFormat::m4a_aac;
+  m4a_opts.sample_rate = 48000;
+  m4a_opts.channel_count = 2;
+  m4a_opts.channel_layout = yacut::core::ChannelLayout::stereo();
+  m4a_opts.backends = &backends;
+  m4a_opts.start = std::chrono::milliseconds(0);
+  m4a_opts.end = std::chrono::milliseconds(800);
+  ASSERT_TRUE(extract_audio(src_av, m4a_out.string(), m4a_opts).ok());
+
+  const auto p_m4a = probe_media(m4a_out.string());
+  ASSERT_TRUE(p_m4a.has_value());
+  ASSERT_TRUE(p_m4a.value().has_audio());
+  EXPECT_EQ(p_m4a.value().audio->codec_name, std::string("aac"));
+  EXPECT_EQ(p_m4a.value().audio->channel_count, 2U);
+  EXPECT_EQ(p_m4a.value().audio->channel_layout, yacut::core::ChannelLayout::stereo());
 }
