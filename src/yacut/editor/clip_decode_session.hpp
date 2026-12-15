@@ -9,6 +9,7 @@
 // 复用 ClipDecoder 的 B 帧重排、倒放、长 GOP 预算与 Scrub 优化能力。
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -394,7 +395,8 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     std::unique_ptr<SessionPacketSource> packets;
     std::unique_ptr<ffmpeg::MediaStreamReader> reader;
     {
-      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      std::unique_lock<std::mutex> lock(lifecycle_mutex_);
+      lifecycle_cv_.wait(lock, [this] { return active_epoch_ops_ == 0; });
       dec = std::move(clip_decoder_);
       demux = std::move(demux_);
       packets = std::move(packets_);
@@ -491,7 +493,10 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   bool can_continue_sequentially(const core::ClipRequest& request,
-                                 const core::ScrubHint& scrub_hint) noexcept {
+                                 const core::ScrubHint& scrub_hint,
+                                 pipeline::ClipDecoder* clip_decoder,
+                                 ffmpeg::MediaStreamReader* reader,
+                                 pipeline::ClipDemuxer* demux) noexcept {
     // 打印续解判定结果与原因（YACUT_TRACE_SCRUB）。
     const auto dbg = [&request](const char* reason) {
       static const bool enabled = [] {
@@ -505,12 +510,12 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
                      request.reversed ? 1 : 0);
       }
     };
-    if (clip_decoder_ == nullptr || reader_ == nullptr || demux_ == nullptr) {
+    if (clip_decoder == nullptr || reader == nullptr || demux == nullptr) {
       scrub_planner_.reset();
       dbg("no-session");
       return false;
     }
-    const pipeline::DecodeCursorSnapshot cur = clip_decoder_->cursor_snapshot();
+    const pipeline::DecodeCursorSnapshot cur = clip_decoder->cursor_snapshot();
     if (!cur.active || !cur.has_clip || cur.clip_id != request.clip_id ||
         cur.source != request.source || cur.reversed != request.reversed ||
         !cur.last_decoded_pts.has_value()) {
@@ -520,14 +525,14 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     }
     // 第 0 层：目标已在已解缓冲内。解码器可纯查表返回，不 flush / 不 seek / 不推进 demux，
     // 因此 IO 中断、demux 耗尽、预算淘汰过都不影响命中——它们只约束“能否继续解码”。
-    if (buffer_covers(cur, request.source_ts) && !reader_->io_interrupted() &&
-        !demux_->stream_dropped()) {
+    if (buffer_covers(cur, request.source_ts) && !reader->io_interrupted() &&
+        !demux->stream_dropped()) {
       dbg("buffer-cover");
       return true;
     }
     // 第 1 层：需要继续向前解码，此时才关心 IO、demux 与片段方向。
     if (request.reversed || !cur.can_continue_forward || cur.exhausted ||
-        reader_->io_interrupted() || !demux_->can_continue()) {
+        reader->io_interrupted() || !demux->can_continue()) {
       scrub_planner_.reset();
       dbg(request.reversed ? "reversed"
                            : (!cur.can_continue_forward ? "cannot-forward"
@@ -545,7 +550,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     scrub_planner_.mark_decoded(*cur.last_decoded_pts);
     core::VideoToken plan_token;
     plan_token.scrub = scrub_hint;
-    const core::KeyframeIndex& kf = reader_->video_keyframes();
+    const core::KeyframeIndex& kf = reader->video_keyframes();
     const pipeline::ScrubPlan plan = scrub_planner_.plan(plan_token, request.source_ts, kf);
     if (plan.mode != pipeline::ScrubSeekMode::sequential || plan.flush) {
       dbg(plan.flush ? "plan-flush" : "plan-seek");
@@ -557,23 +562,57 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
 
   core::Status position_for_epoch(std::uint64_t epoch, const core::ClipRequest& request,
                                   const core::ScrubHint& hint, bool force_reposition) {
-    if (packets_ == nullptr || demux_ == nullptr) {
-      return {};
+    SessionPacketSource* packets = nullptr;
+    pipeline::ClipDemuxer* demux = nullptr;
+    ffmpeg::MediaStreamReader* reader = nullptr;
+    pipeline::ClipDecoder* decoder = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_ || packets_ == nullptr || demux_ == nullptr) {
+        return {};
+      }
+      packets = packets_.get();
+      demux = demux_.get();
+      reader = reader_.get();
+      decoder = clip_decoder_.get();
+      ++active_epoch_ops_;
     }
-    demux_->abort(/*preserve_cache=*/true);
-    if (demux_->in_flight() > 0) {
+    struct EpochOpGuard {
+      RealClipDecodeSession* self;
+      ~EpochOpGuard() {
+        std::lock_guard<std::mutex> lock(self->lifecycle_mutex_);
+        if (--self->active_epoch_ops_ == 0) {
+          self->lifecycle_cv_.notify_all();
+        }
+      }
+    } guard{this};
+
+    demux->abort(/*preserve_cache=*/true);
+    if (demux->in_flight() > 0) {
       core::sync_wait(yield_executor(io_exec_));
     }
-    if (!force_reposition && can_continue_sequentially(request, hint)) {
-      continued_epoch_ = epoch;
-      packets_->adopt_epoch(epoch);
+    if (!force_reposition && can_continue_sequentially(request, hint, decoder, reader, demux)) {
+      {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (closing_) {
+          return {};
+        }
+        continued_epoch_ = epoch;
+      }
+      packets->adopt_epoch(epoch);
       return {};
     }
     scrub_planner_.reset();
-    continued_epoch_ = 0;
-    packets_->abort_in_flight();
-    demux_->set_epoch(epoch);
-    if (demux_->in_flight() > 0) {
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      continued_epoch_ = 0;
+      if (closing_) {
+        return {};
+      }
+    }
+    packets->abort_in_flight();
+    demux->set_epoch(epoch);
+    if (demux->in_flight() > 0) {
       core::sync_wait(yield_executor(io_exec_));
     }
     // 发生了真实重定位（seek）时打印目标与强制原因。
@@ -590,18 +629,29 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
                      request.reversed ? 1 : 0);
       }
     }
-    return packets_->reposition(epoch, request.source_ts);
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        return {};
+      }
+    }
+    return packets->reposition(epoch, request.source_ts);
   }
 
   void set_inactive_epoch(std::uint64_t epoch) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     continued_epoch_ = 0;
+    if (closing_) {
+      return;
+    }
     if (demux_ != nullptr) {
       demux_->set_epoch(epoch);
     }
   }
 
   void reset_local_for_epoch(std::uint64_t epoch, std::chrono::nanoseconds source_ts) {
-    if (demux_ == nullptr) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (closing_ || demux_ == nullptr) {
       return;
     }
     if (continued_epoch_ == epoch) {
@@ -654,7 +704,9 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   // 保护 reader_/packets_/demux_/clip_decoder_ 指针在并发 abort_in_flight()/统计读取与
   // close()/configure_decoder() 之间的生命周期同步；加锁顺序严格为 configure_mutex_ -> lifecycle_mutex_。
   mutable std::mutex lifecycle_mutex_;
+  std::condition_variable lifecycle_cv_;
   bool closing_ = false;
+  std::size_t active_epoch_ops_ = 0;
 
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
   std::unique_ptr<SessionPacketSource> packets_;
