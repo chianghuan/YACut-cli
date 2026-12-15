@@ -13,9 +13,13 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/trace/trace.hpp"
+#include "yacut/ffmpeg/audio_encoder.hpp"
+#include "yacut/ffmpeg/file_probe.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
+#include "yacut/ffmpeg/muxer.hpp"
 #include "support/test_framework.hpp"
 
 namespace {
@@ -656,4 +660,74 @@ TEST(MediaStreamReader, PopulatesVideoKeyframeIndexAndTracksSeekCount) {
   ASSERT_TRUE(reader.seek(std::chrono::seconds(5)).ok());
   EXPECT_EQ(reader.stats().seek_count, std::uint64_t{1});
   EXPECT_FALSE(reader.io_interrupted());
+}
+
+TEST(MediaStreamReader, ExtractsAudioChannelLayoutAndCodecMetadataFromWav) {
+  using yacut::core::ChannelLayout;
+  using yacut::ffmpeg::AudioEncoder;
+  using yacut::ffmpeg::AudioEncoderConfig;
+  using yacut::ffmpeg::Muxer;
+  using yacut::hal::AudioCodec;
+  using yacut::hal::StreamParams;
+
+  const std::filesystem::path wav_path =
+      std::filesystem::temp_directory_path() / "yacut_reader_pcm51_meta_test.wav";
+  std::error_code ignored;
+  std::filesystem::remove(wav_path, ignored);
+
+  AudioEncoder encoder;
+  AudioEncoderConfig enc_cfg;
+  enc_cfg.codec = AudioCodec::pcm_s16le;
+  enc_cfg.sample_rate = 48000;
+  enc_cfg.channel_count = 6;
+  enc_cfg.channel_layout = ChannelLayout::surround_5_1();
+  enc_cfg.bitrate = 0;
+  ASSERT_TRUE(encoder.configure(enc_cfg).ok());
+
+  const std::vector<float> samples(2048 * 6, 0.0F);
+  ASSERT_TRUE(encoder.submit(samples, 2048).ok());
+  ASSERT_TRUE(encoder.flush().ok());
+
+  const auto params = encoder.stream_params();
+  ASSERT_TRUE(params.has_value());
+  StreamParams stream;
+  stream.kind = StreamKind::audio;
+  stream.audio = params.value();
+
+  Muxer mux;
+  ASSERT_TRUE(mux.open(wav_path.string(), "wav", std::span<const StreamParams>{&stream, 1}).ok());
+  ASSERT_TRUE(mux.write_header().ok());
+  for (;;) {
+    auto pkt = encoder.next_packet();
+    if (!pkt) {
+      ASSERT_EQ(pkt.error(), ErrorCode::container_eof);
+      break;
+    }
+    EncodedPacket out_pkt = std::move(pkt).value();
+    out_pkt.stream_index = 0;
+    ASSERT_TRUE(mux.submit_packet(out_pkt).ok());
+  }
+  ASSERT_TRUE(mux.write_trailer().ok());
+  mux.close();
+
+  MediaStreamReader reader;
+  const auto opened = reader.open(wav_path.string());
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(opened.value().audio_stream_index.has_value());
+  const auto& ainfo = opened.value().streams[*opened.value().audio_stream_index].audio;
+  EXPECT_EQ(ainfo.codec_name, "pcm_s16le");
+  EXPECT_EQ(ainfo.sample_rate, 48000U);
+  EXPECT_EQ(ainfo.channel_count, 6U);
+  EXPECT_EQ(ainfo.channel_layout, ChannelLayout::surround_5_1());
+  EXPECT_EQ(ainfo.block_align, 12U);
+  EXPECT_EQ(ainfo.bits_per_coded_sample, 16U);
+  EXPECT_EQ(ainfo.bit_rate, 48000U * 6U * 16U);
+
+  const auto probed = yacut::ffmpeg::probe_file(wav_path.string());
+  ASSERT_TRUE(probed.has_value());
+  ASSERT_TRUE(probed.value().audio.has_value());
+  EXPECT_EQ(probed.value().audio->channel_layout, ChannelLayout::surround_5_1());
+
+  reader.close();
+  std::filesystem::remove(wav_path, ignored);
 }

@@ -16,6 +16,7 @@
 #include <memory>
 #include <span>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 
 namespace yacut::ffmpeg {
@@ -37,6 +38,11 @@ class SampleConverter {
   core::Status configure(SampleFormat in_format, std::uint32_t in_rate, std::uint32_t in_channels,
                          SampleFormat out_format, std::uint32_t out_rate,
                          std::uint32_t out_channels);
+
+  // 带显式声道布局的转换器配置；多声道下混采用归一化 ITU-R BS.775 矩阵避免削波。
+  core::Status configure(SampleFormat in_format, std::uint32_t in_rate,
+                         core::ChannelLayout in_layout, SampleFormat out_format,
+                         std::uint32_t out_rate, core::ChannelLayout out_layout);
 
   // in 必须是整块样本（平面格式按声道分段、交错格式按帧交织）。
   // out 的长度必须至少为 out_capacity * out_channels。

@@ -14,12 +14,15 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
+#include "yacut/ffmpeg/file_probe.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
+#include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/muxer.hpp"
 #include "support/test_framework.hpp"
 
@@ -286,4 +289,184 @@ TEST(AudioEncoder, CorruptedContextReportsEncodeErrorAndTokenTrace) {
   EXPECT_EQ(submitted.error(), ErrorCode::audio_encode_failed);
   ASSERT_EQ(logger.entries.size(), static_cast<std::size_t>(1));
   expect_trace(logger.entries.front(), context, "av_frame_get_buffer");
+}
+
+TEST(AudioEncoder, ImplementsHalInterfaceAndSupportsMultiCodec51RoundTrip) {
+  using yacut::core::ChannelLayout;
+  using yacut::hal::AudioCodec;
+  using yacut::hal::IAudioEncoder;
+
+  struct RoundTripCase {
+    AudioCodec codec;
+    const char* container;
+    const char* ext;
+    const char* expected_codec_name;
+    ChannelLayout layout;
+    std::uint32_t bitrate;
+    bool optional_encoder;
+  };
+
+  const RoundTripCase cases[] = {
+      {AudioCodec::flac, "matroska", "flac51.mkv", "flac", ChannelLayout::surround_5_1(), 0, false},
+      {AudioCodec::flac, "matroska", "flac51side.mkv", "flac", ChannelLayout::surround_5_1_side(), 0,
+       false},
+      {AudioCodec::pcm_s16le, "wav", "pcm16_51.wav", "pcm_s16le", ChannelLayout::surround_5_1(), 0,
+       false},
+      {AudioCodec::pcm_f32le, "wav", "pcm32_stereo.wav", "pcm_f32le", ChannelLayout::stereo(), 0,
+       false},
+      {AudioCodec::alac, "mp4", "alac_stereo.mp4", "alac", ChannelLayout::stereo(), 0, false},
+      {AudioCodec::aac, "mp4", "aac51.mp4", "aac", ChannelLayout::surround_5_1(), 320000, false},
+      {AudioCodec::opus, "matroska", "opus51.mkv", "opus", ChannelLayout::surround_5_1(), 256000,
+       true},
+  };
+
+  constexpr std::uint32_t kRate = 48000;
+  constexpr std::size_t kFrames = 12000;  // 0.25s
+
+  for (const RoundTripCase& tc : cases) {
+    AudioEncoder concrete;
+    IAudioEncoder& encoder = concrete;
+    EXPECT_EQ(encoder.backend_name(), std::string_view("ffmpeg_audio_encoder"));
+
+    yacut::hal::AudioEncoderConfig hal_cfg;
+    hal_cfg.codec = tc.codec;
+    hal_cfg.sample_rate = kRate;
+    hal_cfg.channel_count = tc.layout.channels;
+    hal_cfg.channel_layout = tc.layout;
+    hal_cfg.bitrate = tc.bitrate;
+    const auto cfg_st = encoder.configure(hal_cfg);
+    if (!cfg_st.ok() && tc.optional_encoder) {
+      continue;
+    }
+    ASSERT_TRUE(cfg_st.ok());
+
+    const auto params = encoder.stream_params();
+    ASSERT_TRUE(params.has_value());
+    EXPECT_EQ(params.value().codec, tc.codec);
+    EXPECT_EQ(params.value().sample_rate, kRate);
+    EXPECT_EQ(params.value().channel_count, tc.layout.channels);
+    EXPECT_EQ(params.value().channel_layout, tc.layout);
+
+    std::vector<float> samples(kFrames * tc.layout.channels);
+    for (std::size_t i = 0; i < kFrames; ++i) {
+      const float v =
+          0.35F * static_cast<float>(std::sin(2.0 * 3.141592653589793 * 330.0 *
+                                              static_cast<double>(i) / static_cast<double>(kRate)));
+      for (std::uint32_t ch = 0; ch < tc.layout.channels; ++ch) {
+        samples[i * tc.layout.channels + ch] = v * (0.2F + 0.1F * static_cast<float>(ch));
+      }
+    }
+
+    // 刻意按非对齐块大小分批 submit，验证内部半帧缓存。
+    constexpr std::size_t kChunk = 500;
+    for (std::size_t off = 0; off < kFrames; off += kChunk) {
+      const std::size_t take = std::min(kChunk, kFrames - off);
+      ASSERT_TRUE(encoder
+                      .submit(std::span<const float>(samples).subspan(
+                                  off * tc.layout.channels, take * tc.layout.channels),
+                              take)
+                      .ok());
+    }
+    ASSERT_TRUE(encoder.flush().ok());
+
+    std::vector<EncodedPacket> packets;
+    for (;;) {
+      auto next = encoder.next_packet();
+      if (!next) {
+        ASSERT_EQ(next.error(), ErrorCode::container_eof);
+        break;
+      }
+      packets.push_back(std::move(next).value());
+    }
+    ASSERT_FALSE(packets.empty());
+
+    StreamParams stream;
+    stream.kind = StreamKind::audio;
+    stream.audio = params.value();
+
+    const TempFile output(tc.ext);
+    Muxer mux;
+    ASSERT_TRUE(
+        mux.open(output.path().string(), tc.container, std::span<const StreamParams>{&stream, 1})
+            .ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (EncodedPacket pkt : packets) {
+      pkt.stream_index = 0;
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    // 验证 file_probe 与 MediaStreamReader 均完整保留声道布局与编码元数据。
+    const auto probed = yacut::ffmpeg::probe_file(output.path().string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().audio.has_value());
+    EXPECT_EQ(probed.value().audio->codec_name, tc.expected_codec_name);
+    EXPECT_EQ(probed.value().audio->sample_rate, kRate);
+    EXPECT_EQ(probed.value().audio->channel_count, tc.layout.channels);
+    EXPECT_EQ(probed.value().audio->channel_layout.channels, tc.layout.channels);
+
+    MediaStreamReader reader;
+    const auto opened = reader.open(output.path().string());
+    ASSERT_TRUE(opened.has_value());
+    ASSERT_TRUE(opened.value().audio_stream_index.has_value());
+    const auto& ainfo = opened.value().streams[*opened.value().audio_stream_index].audio;
+    EXPECT_EQ(ainfo.codec_name, tc.expected_codec_name);
+    EXPECT_EQ(ainfo.sample_rate, kRate);
+    EXPECT_EQ(ainfo.channel_count, tc.layout.channels);
+    EXPECT_EQ(ainfo.channel_layout.channels, tc.layout.channels);
+    if (tc.codec == AudioCodec::flac || tc.codec == AudioCodec::pcm_s16le ||
+        tc.codec == AudioCodec::pcm_f32le) {
+      EXPECT_EQ(ainfo.channel_layout, tc.layout);
+      EXPECT_EQ(probed.value().audio->channel_layout, tc.layout);
+    }
+
+    // 端到端解复用再解码回平面 float32。
+    SoftAudioDecoderConfig dec_cfg;
+    dec_cfg.codec = ainfo.codec_name;
+    dec_cfg.sample_rate = ainfo.sample_rate;
+    dec_cfg.channel_count = ainfo.channel_count;
+    dec_cfg.channel_layout = ainfo.channel_layout;
+    dec_cfg.bit_rate = ainfo.bit_rate;
+    dec_cfg.block_align = ainfo.block_align;
+    dec_cfg.bits_per_coded_sample = ainfo.bits_per_coded_sample;
+    dec_cfg.parameter_sets = ainfo.parameter_sets;
+    dec_cfg.initial_padding = ainfo.initial_padding;
+    dec_cfg.trailing_padding = ainfo.trailing_padding;
+    dec_cfg.seek_preroll = ainfo.seek_preroll;
+
+    FFmpegSoftAudioDecoder decoder;
+    ASSERT_TRUE(decoder.configure(dec_cfg).ok());
+
+    std::size_t decoded_frames = 0;
+    for (;;) {
+      auto next_pkt = yacut::core::sync_wait(reader.next_packet(StreamKind::audio));
+      if (!next_pkt) {
+        ASSERT_EQ(next_pkt.error(), ErrorCode::container_eof);
+        break;
+      }
+      ASSERT_TRUE(decoder.submit_packet(next_pkt.value()).ok());
+      for (;;) {
+        auto blk = yacut::core::sync_wait(decoder.retrieve(TokenContext{}));
+        if (!blk) {
+          ASSERT_EQ(blk.error(), ErrorCode::not_ready);
+          break;
+        }
+        EXPECT_EQ(blk.value().sample_rate, kRate);
+        EXPECT_EQ(blk.value().channel_count, tc.layout.channels);
+        EXPECT_EQ(blk.value().channel_layout.channels, tc.layout.channels);
+        decoded_frames += blk.value().frame_count;
+      }
+    }
+    ASSERT_TRUE(decoder.signal_end_of_stream().ok());
+    for (;;) {
+      auto blk = yacut::core::sync_wait(decoder.retrieve(TokenContext{}));
+      if (!blk) {
+        ASSERT_EQ(blk.error(), ErrorCode::container_eof);
+        break;
+      }
+      decoded_frames += blk.value().frame_count;
+    }
+    EXPECT_TRUE(decoded_frames >= kFrames - 1024);
+  }
 }
