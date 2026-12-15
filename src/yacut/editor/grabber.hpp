@@ -15,7 +15,9 @@
 //   以及面向 AI Agent 视觉检索的带时间码网格拼图（Contact Sheet）。
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -97,6 +99,24 @@ struct GrabbedFrame {
   std::chrono::nanoseconds pts{0};
 };
 
+// 异步批量抓帧单次回调载荷：携带调用方原始下标、原始请求时刻与抓取结果。
+struct GrabBatchItem {
+  std::size_t request_index = 0;
+  std::chrono::nanoseconds requested_pts{0};
+  core::Expected<GrabbedFrame> frame = core::ErrorCode::not_ready;
+};
+
+// 异步批量抓帧完成汇总。
+struct GrabBatchSummary {
+  core::Status status{};
+  std::size_t requested_count = 0;       // 原始请求总数（== timestamps.size()）
+  std::size_t completed_count = 0;       // 已回调完成的请求项数
+  std::size_t unique_decoded_count = 0;  // 排序去重后实际解码的唯一时刻数
+};
+
+using GrabBatchItemCallback = std::function<void(GrabBatchItem)>;
+using GrabBatchFinishCallback = std::function<void(const GrabBatchSummary&)>;
+
 class YACutGrabber {
  public:
   ~YACutGrabber();
@@ -105,6 +125,7 @@ class YACutGrabber {
   YACutGrabber& operator=(const YACutGrabber&) = delete;
 
   bool active() const noexcept;
+  bool batch_running() const noexcept;
 
   // 抓取时间线指定时刻的合成画面（内存 BGRA8）。
   core::Expected<GrabbedFrame> grab(std::chrono::nanoseconds pts,
@@ -115,9 +136,24 @@ class YACutGrabber {
                     const GrabSaveOptions& options = {});
 
   // 批量抓取多个时间戳并按序号保存到目标目录，返回生成文件路径列表。
+  // 内部对 timestamps 做越界容错钳位、排序与去重，保证返回数目与顺序和请求严格一致。
   core::Expected<std::vector<std::string>> save_batch(
       const std::vector<std::chrono::nanoseconds>& timestamps, std::string_view output_dir,
       std::string_view prefix = "frame_", const GrabSaveOptions& options = {});
+
+  // 异步批量抓取多个时间戳（非阻塞返回，内部排序去重后同 epoch 多槽流水请求）：
+  // - 对每个原始请求项触发一次 on_item（理论上按 pts 升序到达，但不作顺序契约，请按 request_index 归位）；
+  // - 全部请求完成或取消/出错排空后，保证恰好触发一次 on_finish（严格晚于所有 on_item）。
+  core::Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+                                GrabBatchItemCallback on_item,
+                                GrabBatchFinishCallback on_finish,
+                                const GrabOptions& options = {});
+
+  // 取消当前正在进行的异步批量抓帧（无运行中批次时为空操作）。
+  core::Status cancel_batch() noexcept;
+
+  // 等待当前异步批量抓帧结束（含 on_finish 返回）；无运行中批次时立即返回 ok。
+  core::Status wait_batch();
 
   // 抓取多帧并拼成 N×M 网格拼图（Contact Sheet，可选左上角 5×7 点阵时间码）。
   core::Status save_contact_sheet(std::string_view output_path,

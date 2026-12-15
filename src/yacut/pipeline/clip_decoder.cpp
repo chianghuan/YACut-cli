@@ -310,14 +310,13 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
     }
   }
 
-  // 正放 / 正向 scrub 大跨度前跳：目标已经越过远处的下一个关键帧（距上次解出超过 6 帧）时，
+  // 正放 / 正向 scrub / 批量抽帧大跨度前跳：目标已经越过远处的下一个关键帧（距上次解出超过 6 帧）时，
   // 直接 seek 到该关键帧起解，而不是顺序解过中间大量废帧；
-  // 正常顺播靠近 GOP 边界时直接顺序读过关键帧，避免 MP4 索引 DTS 小于 PTS 导致
+  // 正常顺播与逐帧导出靠近 GOP 边界时步进小于阈值，直接顺序读过关键帧，避免 MP4 索引 DTS 小于 PTS 导致
   // AVSEEK_FLAG_BACKWARD 错退回上一个 GOP 起点产生重解卡顿。倒放不适用。
   bool jump_to_keyframe = false;
-  if ((playback_mode || token.scrub.active) && source_forward && have_epoch_ &&
-      last_decoded_pts_.has_value() && config_.keyframes != nullptr &&
-      !config_.keyframes->empty()) {
+  if (!keyframe_mode && source_forward && have_epoch_ && last_decoded_pts_.has_value() &&
+      config_.keyframes != nullptr && !config_.keyframes->empty()) {
     const std::chrono::nanoseconds jump_threshold =
         frame_duration * static_cast<std::int64_t>(std::max<std::size_t>(
                              config_.forward_keyframe_jump_frames, 1));

@@ -602,3 +602,302 @@ TEST(VideoPipeline, SameGopForwardSeekSkipsReaderSeekAndDecoderFlush) {
 
   video.shutdown();
 }
+
+TEST(VideoPipeline, SameEpochExportTokensAutoJumpAcrossGopsWithoutEpochSwitch) {
+  const std::filesystem::path bbb = data_path("media-720p/BigBuckBunny-720p.mp4");
+  ASSERT_TRUE(std::filesystem::exists(bbb));
+
+  yacut::editor::PlayerContent content;
+  content.canvas_width = 1280;
+  content.canvas_height = 720;
+  content.duration = std::chrono::seconds(10);
+  content.sources[1] = yacut::editor::SourceEntry{bbb.string()};
+  content.track_kinds[1] = yacut::editor::TrackKind::video;
+  yacut::core::Clip clip;
+  clip.id = 1;
+  clip.track = 1;
+  clip.source = 1;
+  clip.timeline_start = std::chrono::nanoseconds::zero();
+  clip.source_in = std::chrono::nanoseconds::zero();
+  clip.source_out = std::chrono::seconds(10);
+  clip.speed = 1.0;
+  ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+  yacut::editor::EditorRuntime runtime(yacut::core::RationalFps{24, 1});
+  DesktopCpuRenderer renderer;
+  yacut::editor::VideoPipeline video(runtime, renderer);
+
+  struct RecordingCommitter final : public yacut::core::IFrameCommitter {
+    std::vector<std::chrono::nanoseconds> committed_ts;
+    Status commit(const yacut::core::VideoToken& token,
+                  const yacut::core::FrameRef& frame) override {
+      if (!frame.valid()) {
+        return ErrorCode::decode_failed;
+      }
+      committed_ts.push_back(token.timeline_ts);
+      return {};
+    }
+  } committer;
+
+  ASSERT_TRUE(video.compile(content).ok());
+  ASSERT_TRUE(video.attach_export_sink(committer).ok());
+
+  // 全程仅 1 个 epoch、仅起点做 1 次屏障定位；后续不切换 epoch、连续发出跨 GOP Token。
+  yacut::core::EpochSource epochs;
+  const std::uint64_t epoch = epochs.advance();
+  const auto first_pts = std::chrono::milliseconds(500);
+  video.quiesce(epoch, first_pts);
+  ASSERT_TRUE(video.position_sources(epoch, first_pts, /*force_reposition=*/true).ok());
+  ASSERT_TRUE(video.reset_local(epoch, first_pts).ok());
+  video.resume(epoch);
+  ASSERT_TRUE(video.export_sink() != nullptr);
+  video.export_sink()->resume(/*next_token_id=*/1, std::chrono::nanoseconds::zero(), false);
+
+  auto send_same_epoch = [&](yacut::core::TokenId id, std::chrono::nanoseconds pts) {
+    yacut::core::VideoToken token;
+    token.context.id = id;
+    token.context.epoch = epoch;
+    token.context.speed = 1.0;
+    token.context.output_kind = yacut::core::OutputKind::export_;
+    token.context.cancel = epochs.view();
+    token.timeline_ts = pts;
+    const yacut::core::VideoResult res = yacut::core::sync_wait(video.execute(token));
+    ASSERT_EQ(res.status, yacut::core::ExecStatus::ok);
+  };
+
+  // BigBuckBunny-720p.mp4 关键帧在 0.000s / 4.167s / 8.333s。
+  send_same_epoch(1, std::chrono::milliseconds(500));
+  const std::uint64_t seeks_after_first = video.total_reader_seeks();
+  const std::uint64_t flushes_after_first = video.total_decoder_flushes();
+
+  // 同 GOP 前向推进（500ms -> 1500ms）：零额外 seek、零额外 flush。
+  send_same_epoch(2, std::chrono::milliseconds(1500));
+  EXPECT_EQ(video.total_reader_seeks(), seeks_after_first);
+  EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first);
+
+  // 同 epoch 跨 GOP（1500ms -> 5500ms，越过 4.167s 关键帧）：ClipDecoder 自动跳关键帧 Seek。
+  send_same_epoch(3, std::chrono::milliseconds(5500));
+  EXPECT_EQ(video.total_reader_seeks(), seeks_after_first + 1U);
+  EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first + 1U);
+
+  // 同 epoch 再次跨 GOP（5500ms -> 9200ms，越过 8.333s 关键帧）：再次自动跳关键帧 Seek。
+  send_same_epoch(4, std::chrono::milliseconds(9200));
+  EXPECT_EQ(video.total_reader_seeks(), seeks_after_first + 2U);
+  EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first + 2U);
+
+  ASSERT_EQ(committer.committed_ts.size(), std::size_t{4});
+  EXPECT_EQ(committer.committed_ts[0], std::chrono::milliseconds(500));
+  EXPECT_EQ(committer.committed_ts[3], std::chrono::milliseconds(9200));
+
+  video.shutdown();
+}
+
+TEST(YACutGrabber, PipelinedBatchHandlesUnsortedDuplicateAndKeyframeModes) {
+  const std::filesystem::path bbb = data_path("media-720p/BigBuckBunny-720p.mp4");
+  ASSERT_TRUE(std::filesystem::exists(bbb));
+  const TempDir dir("yacut_grab_pipelined_batch");
+
+  auto opener = std::make_shared<FileAssetOpener>();
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = data_path("media-720p").string();
+  ed_cfg.asset_opener = opener;
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"({"version":1,"canvas":{"width":640,"height":360},"assets":[{"id":"a1","path":"BigBuckBunny-720p.mp4"}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
+  ASSERT_TRUE(editor.load(draft).ok());
+  ASSERT_TRUE(editor.attach_grabber().ok());
+
+  // 1) 乱序 + 重复时间戳 + 跨多 GOP 批量抓取（精确模式）：
+  //    内部去重排序后同 epoch 多槽连发，输出顺序保持调用方索引，重复时间戳产出一致。
+  const std::vector<std::chrono::nanoseconds> ts = {
+      std::chrono::milliseconds(8500), std::chrono::milliseconds(500),
+      std::chrono::milliseconds(4500), std::chrono::milliseconds(500),
+      std::chrono::milliseconds(1500), std::chrono::milliseconds(8500),
+  };
+  GrabSaveOptions opts;
+  opts.grab.width = 160;
+  opts.grab.height = 90;
+  opts.format = ImageEncodeFormat::png;
+
+  const Expected<std::vector<std::string>> paths =
+      editor.grabber().save_batch(ts, (dir.path / "exact").string(), "f_", opts);
+  ASSERT_TRUE(paths.has_value());
+  ASSERT_EQ(paths.value().size(), ts.size());
+  for (std::size_t i = 0; i < ts.size(); ++i) {
+    ASSERT_TRUE(std::filesystem::exists(paths.value()[i]));
+    EXPECT_TRUE(std::filesystem::file_size(paths.value()[i]) > 0U);
+  }
+  EXPECT_EQ(std::filesystem::file_size(paths.value()[1]),
+            std::filesystem::file_size(paths.value()[3]));
+  EXPECT_EQ(std::filesystem::file_size(paths.value()[0]),
+            std::filesystem::file_size(paths.value()[5]));
+
+  // 2) keyframe_only 批量同 epoch 流水模式。
+  GrabSaveOptions kf_opts = opts;
+  kf_opts.grab.keyframe_only = true;
+  const std::vector<std::chrono::nanoseconds> kf_ts = {
+      std::chrono::milliseconds(9000), std::chrono::milliseconds(1000),
+      std::chrono::milliseconds(5000),
+  };
+  const Expected<std::vector<std::string>> kf_paths =
+      editor.grabber().save_batch(kf_ts, (dir.path / "kf").string(), "k_", kf_opts);
+  ASSERT_TRUE(kf_paths.has_value());
+  ASSERT_EQ(kf_paths.value().size(), kf_ts.size());
+  for (const auto& p : kf_paths.value()) {
+    ASSERT_TRUE(std::filesystem::exists(p));
+    EXPECT_TRUE(std::filesystem::file_size(p) > 0U);
+  }
+
+  // 3) 网格拼图含重复与乱序时间戳。
+  const std::filesystem::path sheet = dir.path / "dup_sheet.png";
+  ContactSheetOptions cs;
+  cs.columns = 2;
+  cs.rows = 2;
+  cs.cell_width = 160;
+  cs.format = ImageEncodeFormat::png;
+  cs.timestamps = {
+      std::chrono::milliseconds(5000), std::chrono::milliseconds(500),
+      std::chrono::milliseconds(500), std::chrono::milliseconds(9000),
+  };
+  ASSERT_TRUE(editor.grabber().save_contact_sheet(sheet.string(), cs).ok());
+  const auto probed = probe_media(sheet.string());
+  ASSERT_TRUE(probed.has_value());
+  EXPECT_EQ(probed.value().width, 2U * 160U + 3U * cs.padding);
+
+  // 4) 越界容错：负值钳位到 0、超 duration 钳位到尾帧，返回数量与顺序严格与请求一致。
+  const std::vector<std::chrono::nanoseconds> dirty_ts = {
+      std::chrono::milliseconds(-200),  std::chrono::milliseconds(8500),
+      std::chrono::milliseconds(0),     std::chrono::milliseconds(10000),
+      std::chrono::milliseconds(500),   std::chrono::milliseconds(25000),
+  };
+  const Expected<std::vector<std::string>> dirty_paths =
+      editor.grabber().save_batch(dirty_ts, (dir.path / "dirty").string(), "d_", opts);
+  ASSERT_TRUE(dirty_paths.has_value());
+  ASSERT_EQ(dirty_paths.value().size(), dirty_ts.size());
+  for (std::size_t i = 0; i < dirty_ts.size(); ++i) {
+    ASSERT_TRUE(std::filesystem::exists(dirty_paths.value()[i]));
+    EXPECT_TRUE(std::filesystem::file_size(dirty_paths.value()[i]) > 0U);
+  }
+  // -200ms 与 0ms 钳位去重为同一帧；10000ms 与 25000ms 钳位去重为同一尾帧。
+  EXPECT_EQ(std::filesystem::file_size(dirty_paths.value()[0]),
+            std::filesystem::file_size(dirty_paths.value()[2]));
+  EXPECT_EQ(std::filesystem::file_size(dirty_paths.value()[3]),
+            std::filesystem::file_size(dirty_paths.value()[5]));
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(YACutGrabber, GrabBatchAsyncDeliversAllRequestsDedupedAndCallsFinishAfterItems) {
+  const std::filesystem::path bbb = data_path("media-720p/BigBuckBunny-720p.mp4");
+  ASSERT_TRUE(std::filesystem::exists(bbb));
+
+  auto opener = std::make_shared<FileAssetOpener>();
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = data_path("media-720p").string();
+  ed_cfg.asset_opener = opener;
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"({"version":1,"canvas":{"width":640,"height":360},"assets":[{"id":"a1","path":"BigBuckBunny-720p.mp4"}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
+  ASSERT_TRUE(editor.load(draft).ok());
+  ASSERT_TRUE(editor.attach_grabber().ok());
+
+  // 6 个请求：含负值(-100ms)、乱序、重复(500ms×2)、越界(15000ms) -> 实际去重仅 4 个唯一时刻。
+  const std::vector<std::chrono::nanoseconds> req_ts = {
+      std::chrono::milliseconds(-100),  std::chrono::milliseconds(8500),
+      std::chrono::milliseconds(0),     std::chrono::milliseconds(15000),
+      std::chrono::milliseconds(500),   std::chrono::milliseconds(500),
+  };
+
+  std::mutex cb_mtx;
+  std::vector<std::optional<yacut::editor::GrabBatchItem>> results(req_ts.size());
+  std::size_t item_callbacks = 0;
+  std::size_t finish_callbacks = 0;
+  bool item_after_finish = false;
+  yacut::editor::GrabBatchSummary final_summary{};
+
+  GrabOptions gopts;
+  gopts.width = 160;
+  gopts.height = 90;
+
+  ASSERT_TRUE(editor.grabber()
+                  .grab_batch_async(
+                      req_ts,
+                      [&](yacut::editor::GrabBatchItem item) {
+                        std::lock_guard<std::mutex> lock(cb_mtx);
+                        if (finish_callbacks > 0) {
+                          item_after_finish = true;
+                        }
+                        ++item_callbacks;
+                        if (item.request_index < results.size()) {
+                          results[item.request_index] = std::move(item);
+                        }
+                      },
+                      [&](const yacut::editor::GrabBatchSummary& summary) {
+                        std::lock_guard<std::mutex> lock(cb_mtx);
+                        ++finish_callbacks;
+                        final_summary = summary;
+                      },
+                      gopts)
+                  .ok());
+
+  ASSERT_TRUE(editor.grabber().wait_batch().ok());
+  EXPECT_FALSE(editor.grabber().batch_running());
+  EXPECT_FALSE(item_after_finish);
+  EXPECT_EQ(finish_callbacks, std::size_t{1});
+  EXPECT_EQ(item_callbacks, req_ts.size());
+  EXPECT_TRUE(final_summary.status.ok());
+  EXPECT_EQ(final_summary.requested_count, req_ts.size());
+  EXPECT_EQ(final_summary.completed_count, req_ts.size());
+  EXPECT_EQ(final_summary.unique_decoded_count, std::size_t{4});
+
+  for (std::size_t i = 0; i < req_ts.size(); ++i) {
+    ASSERT_TRUE(results[i].has_value());
+    EXPECT_EQ(results[i]->request_index, i);
+    EXPECT_EQ(results[i]->requested_pts, req_ts[i]);
+    ASSERT_TRUE(results[i]->frame.has_value());
+    EXPECT_EQ(results[i]->frame.value().width, 160U);
+    EXPECT_EQ(results[i]->frame.value().height, 90U);
+    EXPECT_EQ(results[i]->frame.value().pixels.size(), std::size_t{160U * 90U * 4U});
+  }
+  // 去重项像素完全一致：-100ms 与 0ms 相同，两个 500ms 相同。
+  EXPECT_TRUE(results[0]->frame.value().pixels == results[2]->frame.value().pixels);
+  EXPECT_TRUE(results[4]->frame.value().pixels == results[5]->frame.value().pixels);
+
+  // 取消与恢复验证：发起一批长列表，立即 cancel_batch，仍保证恰好回调一次 finish，随后单帧 grab 正常。
+  std::vector<std::chrono::nanoseconds> long_ts;
+  for (int i = 0; i < 20; ++i) {
+    long_ts.push_back(std::chrono::milliseconds(i * 500));
+  }
+  std::size_t cancel_finish_count = 0;
+  yacut::editor::GrabBatchSummary cancel_summary{};
+  ASSERT_TRUE(editor.grabber()
+                  .grab_batch_async(
+                      long_ts,
+                      [](yacut::editor::GrabBatchItem) {},
+                      [&](const yacut::editor::GrabBatchSummary& s) {
+                        std::lock_guard<std::mutex> lock(cb_mtx);
+                        ++cancel_finish_count;
+                        cancel_summary = s;
+                      },
+                      gopts)
+                  .ok());
+  ASSERT_TRUE(editor.grabber().cancel_batch().ok());
+  ASSERT_TRUE(editor.grabber().wait_batch().ok());
+  EXPECT_EQ(cancel_finish_count, std::size_t{1});
+  EXPECT_TRUE(cancel_summary.status.ok() ||
+              cancel_summary.status.error() == ErrorCode::cancelled);
+  EXPECT_FALSE(editor.grabber().batch_running());
+
+  // 取消后可继续正常同步抓帧。
+  auto after_cancel = editor.grabber().grab(std::chrono::milliseconds(1000), gopts);
+  ASSERT_TRUE(after_cancel.has_value());
+  EXPECT_EQ(after_cancel.value().width, 160U);
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}

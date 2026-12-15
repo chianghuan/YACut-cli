@@ -112,7 +112,8 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
 }
 
 Status YACutEditor::load(std::string_view json) {
-  if (target_ == EditorTarget::exporter && exporter_->running()) {
+  if ((target_ == EditorTarget::exporter && exporter_->running()) ||
+      (target_ == EditorTarget::grabber && grabber_->batch_running())) {
     return ErrorCode::invalid_argument;
   }
 
