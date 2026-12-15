@@ -32,6 +32,8 @@ std::optional<hal::SideDataType> map_side_data_type(AVPacketSideDataType type) n
 #endif
     case AV_PKT_DATA_SKIP_SAMPLES:
       return hal::SideDataType::skip_samples;
+    case AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL:
+      return hal::SideDataType::matroska_block_additional;
     default:
       return std::nullopt;
   }

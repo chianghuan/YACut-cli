@@ -25,6 +25,9 @@ enum class PixelLayout : std::uint8_t {
   yuv422p,    // Y + U + V，色度仅水平减半
   yuv444p,    // Y + U + V，全采样
   nv12,       // Y + 交错 UV
+  yuva420p,   // Y + U + V + A，色度水平/垂直各半，Alpha 全分辨率
+  yuva422p,   // Y + U + V + A，色度仅水平减半，Alpha 全分辨率
+  yuva444p,   // Y + U + V + A，全采样
 };
 
 struct VideoFrameFormat {
@@ -37,6 +40,8 @@ struct VideoFrameFormat {
 };
 
 bool is_rgb_layout(PixelLayout layout) noexcept;
+bool is_yuva_layout(PixelLayout layout) noexcept;
+bool has_alpha_layout(PixelLayout layout) noexcept;
 
 // 8bit 或未声明位深视为可处理；10/12/float16 由调用方显式失败。
 bool is_8bit_layout(const hal::ColorInfo& color) noexcept;

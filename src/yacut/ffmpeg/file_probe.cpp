@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/file_probe.hpp"
+#include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 
 #include <cmath>
@@ -13,6 +14,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
 #include <libavutil/pixdesc.h>
 }
 
@@ -77,6 +79,38 @@ core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noe
   return core::ChannelLayout::default_for_channels(nb_channels);
 }
 
+std::string dict_value(const AVDictionary* dict, const char* key) {
+  if (dict == nullptr || key == nullptr) {
+    return {};
+  }
+  const AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
+  return (entry != nullptr && entry->value != nullptr) ? std::string(entry->value) : std::string{};
+}
+
+ProbedAudioStream build_probed_audio(const AVStream* stream, std::chrono::nanoseconds fallback_dur) {
+  const AVCodecParameters* par = stream->codecpar;
+  ProbedAudioStream a;
+  a.stream_index = static_cast<std::uint8_t>(stream->index);
+  a.sample_rate = par->sample_rate > 0 ? static_cast<std::uint32_t>(par->sample_rate) : 0U;
+  a.channel_count =
+      par->ch_layout.nb_channels > 0 ? static_cast<std::uint32_t>(par->ch_layout.nb_channels) : 0U;
+  a.channel_layout = extract_channel_layout(par->ch_layout);
+  if (const char* cname = avcodec_get_name(par->codec_id); cname != nullptr) {
+    a.codec_name = cname;
+  }
+  a.language = dict_value(stream->metadata, "language");
+  a.title = dict_value(stream->metadata, "title");
+  a.is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
+  if (par->bit_rate > 0) {
+    a.bitrate_bps = static_cast<std::uint64_t>(par->bit_rate);
+  }
+  a.duration = rescale_duration(stream->duration, stream->time_base);
+  if (a.duration.count() <= 0) {
+    a.duration = fallback_dur;
+  }
+  return a;
+}
+
 }  // namespace
 
 core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
@@ -126,8 +160,21 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
         continue;
       }
       primary_video = stream;
-    } else if (type == AVMEDIA_TYPE_AUDIO && primary_audio == nullptr) {
-      primary_audio = stream;
+    } else if (type == AVMEDIA_TYPE_AUDIO) {
+      if (primary_audio == nullptr) {
+        primary_audio = stream;
+      }
+      info.audio_streams.push_back(build_probed_audio(stream, info.duration));
+    } else if (type == AVMEDIA_TYPE_SUBTITLE) {
+      ProbedSubtitleStream sub;
+      sub.stream_index = static_cast<std::uint8_t>(stream->index);
+      if (const char* cname = avcodec_get_name(stream->codecpar->codec_id); cname != nullptr) {
+        sub.codec_name = cname;
+      }
+      sub.language = dict_value(stream->metadata, "language");
+      sub.title = dict_value(stream->metadata, "title");
+      sub.is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
+      info.subtitle_streams.push_back(std::move(sub));
     }
   }
 
@@ -139,6 +186,7 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
   if (primary_video != nullptr) {
     const AVCodecParameters* par = primary_video->codecpar;
     ProbedVideoStream v;
+    v.stream_index = static_cast<std::uint8_t>(primary_video->index);
     v.width = par->width > 0 ? static_cast<std::uint32_t>(par->width) : 0U;
     v.height = par->height > 0 ? static_cast<std::uint32_t>(par->height) : 0U;
 
@@ -174,6 +222,18 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
     if (const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(pix_fmt); desc != nullptr) {
       v.has_alpha = (desc->flags & AV_PIX_FMT_FLAG_ALPHA) != 0;
     }
+    if (!v.has_alpha) {
+      if (const AVDictionaryEntry* am = av_dict_get(primary_video->metadata, "alpha_mode", nullptr, 0);
+          am != nullptr && am->value != nullptr && std::string_view(am->value) == "1") {
+        v.has_alpha = true;
+      }
+    }
+    v.color = extract_av_color_info(par->color_primaries, par->color_trc, par->color_space,
+                                    par->color_range, pix_fmt);
+    ExtractedStreamSideData sd =
+        extract_coded_side_data(par->coded_side_data, par->nb_coded_side_data);
+    v.hdr_metadata = sd.hdr_metadata;
+    v.dolby_vision = sd.dolby_vision;
     if (par->bit_rate > 0) {
       v.bitrate_bps = static_cast<std::uint64_t>(par->bit_rate);
     }
@@ -195,22 +255,7 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
   }
 
   if (primary_audio != nullptr) {
-    const AVCodecParameters* par = primary_audio->codecpar;
-    ProbedAudioStream a;
-    a.sample_rate = par->sample_rate > 0 ? static_cast<std::uint32_t>(par->sample_rate) : 0U;
-    a.channel_count =
-        par->ch_layout.nb_channels > 0 ? static_cast<std::uint32_t>(par->ch_layout.nb_channels) : 0U;
-    a.channel_layout = extract_channel_layout(par->ch_layout);
-    if (const char* cname = avcodec_get_name(par->codec_id); cname != nullptr) {
-      a.codec_name = cname;
-    }
-    if (par->bit_rate > 0) {
-      a.bitrate_bps = static_cast<std::uint64_t>(par->bit_rate);
-    }
-    a.duration = rescale_duration(primary_audio->duration, primary_audio->time_base);
-    if (a.duration.count() <= 0) {
-      a.duration = info.duration;
-    }
+    ProbedAudioStream a = build_probed_audio(primary_audio, info.duration);
     if (info.duration.count() <= 0) {
       info.duration = a.duration;
     }

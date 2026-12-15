@@ -5,6 +5,7 @@
 #include "yacut/ffmpeg/color_mapping.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 
@@ -20,6 +22,7 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -35,22 +38,221 @@ std::string error_text(int error) {
   return std::string(buffer);
 }
 
-bool map_av_format(int format, YuvFormat& out) noexcept {
+std::string to_lower_ascii(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (const char ch : text) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return out;
+}
+
+bool is_nalu_codec(AVCodecID id) noexcept {
+  return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC;
+}
+
+// 通用视频解码器解析：
+// - AV1 优先 libdav1d（BSD-2，高吞吐）；
+// - 带 Alpha 的 VP9 / VP8 优先 libvpx-vp9 / libvpx（FFmpeg 原生 vp9/vp8 不解 WebM BlockAdditional Alpha）；
+// - 支持 H.264 / HEVC / AV1 / VP9 / VP8 / MJPEG / MPEG-4 / MPEG-2 / MPEG-1 / WMV1-3 / VC-1 / H.266(VVC) / GIF 等；
+// - 未知名称回退 avcodec_find_decoder_by_name。
+const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) noexcept {
+  if (name.empty()) {
+    return nullptr;
+  }
+  const std::string lower = to_lower_ascii(name);
+
+  if (lower == "h264" || lower == "avc" || lower == "avc1") {
+    return avcodec_find_decoder(AV_CODEC_ID_H264);
+  }
+  if (lower == "hevc" || lower == "h265" || lower == "hvc1" || lower == "hev1") {
+    return avcodec_find_decoder(AV_CODEC_ID_HEVC);
+  }
+  if (lower == "av1" || lower == "av01") {
+    if (const AVCodec* dav1d = avcodec_find_decoder_by_name("libdav1d"); dav1d != nullptr) {
+      return dav1d;
+    }
+    return avcodec_find_decoder(AV_CODEC_ID_AV1);
+  }
+  if (lower == "vp9" || lower == "vp09") {
+    if (has_alpha) {
+      if (const AVCodec* vpx9 = avcodec_find_decoder_by_name("libvpx-vp9"); vpx9 != nullptr) {
+        return vpx9;
+      }
+    }
+    if (const AVCodec* native = avcodec_find_decoder(AV_CODEC_ID_VP9); native != nullptr) {
+      return native;
+    }
+    return avcodec_find_decoder_by_name("libvpx-vp9");
+  }
+  if (lower == "vp8" || lower == "vp08") {
+    if (has_alpha) {
+      if (const AVCodec* vpx8 = avcodec_find_decoder_by_name("libvpx"); vpx8 != nullptr) {
+        return vpx8;
+      }
+    }
+    if (const AVCodec* native = avcodec_find_decoder(AV_CODEC_ID_VP8); native != nullptr) {
+      return native;
+    }
+    return avcodec_find_decoder_by_name("libvpx");
+  }
+  if (lower == "mjpeg" || lower == "mjpg" || lower == "jpeg") {
+    return avcodec_find_decoder(AV_CODEC_ID_MJPEG);
+  }
+  if (lower == "mpeg4" || lower == "mp4v" || lower == "divx" || lower == "xvid") {
+    return avcodec_find_decoder(AV_CODEC_ID_MPEG4);
+  }
+  if (lower == "mpeg2video" || lower == "mpeg2" || lower == "mpg2") {
+    return avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
+  }
+  if (lower == "mpeg1video" || lower == "mpeg1") {
+    return avcodec_find_decoder(AV_CODEC_ID_MPEG1VIDEO);
+  }
+  if (lower == "wmv3") {
+    return avcodec_find_decoder(AV_CODEC_ID_WMV3);
+  }
+  if (lower == "wmv2") {
+    return avcodec_find_decoder(AV_CODEC_ID_WMV2);
+  }
+  if (lower == "wmv1") {
+    return avcodec_find_decoder(AV_CODEC_ID_WMV1);
+  }
+  if (lower == "vc1" || lower == "wvc1") {
+    return avcodec_find_decoder(AV_CODEC_ID_VC1);
+  }
+  if (lower == "vvc" || lower == "h266" || lower == "vvc1" || lower == "vvi1") {
+    return avcodec_find_decoder_by_name("vvc");
+  }
+  if (lower == "gif") {
+    return avcodec_find_decoder(AV_CODEC_ID_GIF);
+  }
+  if (lower == "theora") {
+    return avcodec_find_decoder(AV_CODEC_ID_THEORA);
+  }
+  if (lower == "flv1" || lower == "flv") {
+    return avcodec_find_decoder(AV_CODEC_ID_FLV1);
+  }
+  if (lower == "h263") {
+    return avcodec_find_decoder(AV_CODEC_ID_H263);
+  }
+  if (lower == "msmpeg4v3" || lower == "msmpeg4") {
+    return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V3);
+  }
+  if (lower == "msmpeg4v2") {
+    return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V2);
+  }
+  if (lower == "msmpeg4v1") {
+    return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V1);
+  }
+
+  if (const AVCodec* by_name = avcodec_find_decoder_by_name(lower.c_str());
+      by_name != nullptr && by_name->type == AVMEDIA_TYPE_VIDEO) {
+    return by_name;
+  }
+  return nullptr;
+}
+
+// 是否可直接拷贝平面（零转换）；YUVJ* 与对应 YUV* 字节布局一致，范围由 ColorInfo::range=full 携带。
+bool map_direct_av_format(int format, YuvFormat& out) noexcept {
   switch (format) {
     case AV_PIX_FMT_YUV420P:
+    case AV_PIX_FMT_YUVJ420P:
       out = YuvFormat::yuv420p;
       return true;
     case AV_PIX_FMT_YUV420P10LE:
       out = YuvFormat::yuv420p10le;
       return true;
     case AV_PIX_FMT_YUV422P:
+    case AV_PIX_FMT_YUVJ422P:
       out = YuvFormat::yuv422p;
       return true;
     case AV_PIX_FMT_YUV444P:
+    case AV_PIX_FMT_YUVJ444P:
       out = YuvFormat::yuv444p;
       return true;
     case AV_PIX_FMT_NV12:
       out = YuvFormat::nv12;
+      return true;
+    case AV_PIX_FMT_YUVA420P:
+      out = YuvFormat::yuva420p;
+      return true;
+    case AV_PIX_FMT_YUVA422P:
+      out = YuvFormat::yuva422p;
+      return true;
+    case AV_PIX_FMT_YUVA444P:
+      out = YuvFormat::yuva444p;
+      return true;
+    case AV_PIX_FMT_RGBA:
+      out = YuvFormat::rgba8;
+      return true;
+    case AV_PIX_FMT_BGRA:
+      out = YuvFormat::bgra8;
+      return true;
+    default:
+      return false;
+  }
+}
+
+// 将非 10-bit 边缘 8-bit 格式无损归一化到核心原生格式（零 libswscale 依赖）。
+bool map_normalized_av_format(int format, YuvFormat& out) noexcept {
+  if (map_direct_av_format(format, out)) {
+    return true;
+  }
+  switch (format) {
+    case AV_PIX_FMT_NV21:
+      out = YuvFormat::nv12;
+      return true;
+    case AV_PIX_FMT_YUYV422:
+    case AV_PIX_FMT_UYVY422:
+    case AV_PIX_FMT_YUV411P:
+    case AV_PIX_FMT_YUVJ411P:
+      out = YuvFormat::yuv422p;
+      return true;
+    case AV_PIX_FMT_YUV440P:
+    case AV_PIX_FMT_YUVJ440P:
+      out = YuvFormat::yuv444p;
+      return true;
+    case AV_PIX_FMT_YUV410P:
+      out = YuvFormat::yuv420p;
+      return true;
+    case AV_PIX_FMT_RGB0:
+    case AV_PIX_FMT_RGB24:
+    case AV_PIX_FMT_ARGB:
+    case AV_PIX_FMT_0RGB:
+    case AV_PIX_FMT_GBRP:
+    case AV_PIX_FMT_GBRAP:
+    case AV_PIX_FMT_GRAY8:
+    case AV_PIX_FMT_YA8:
+    case AV_PIX_FMT_PAL8:
+      out = YuvFormat::rgba8;
+      return true;
+    case AV_PIX_FMT_BGR0:
+    case AV_PIX_FMT_BGR24:
+    case AV_PIX_FMT_ABGR:
+    case AV_PIX_FMT_0BGR:
+      out = YuvFormat::bgra8;
+      return true;
+    default:
+      return false;
+  }
+}
+
+bool is_rgb_output_format(YuvFormat format) noexcept {
+  return format == YuvFormat::rgba8 || format == YuvFormat::bgra8;
+}
+
+bool is_alpha_av_format(int format) noexcept {
+  switch (format) {
+    case AV_PIX_FMT_YUVA420P:
+    case AV_PIX_FMT_YUVA422P:
+    case AV_PIX_FMT_YUVA444P:
+    case AV_PIX_FMT_RGBA:
+    case AV_PIX_FMT_BGRA:
+    case AV_PIX_FMT_ARGB:
+    case AV_PIX_FMT_ABGR:
+    case AV_PIX_FMT_GBRAP:
+    case AV_PIX_FMT_YA8:
+    case AV_PIX_FMT_PAL8:
       return true;
     default:
       return false;
@@ -69,34 +271,54 @@ AVPixelFormat av_format_of(YuvFormat format) noexcept {
       return AV_PIX_FMT_YUV444P;
     case YuvFormat::nv12:
       return AV_PIX_FMT_NV12;
+    case YuvFormat::yuva420p:
+      return AV_PIX_FMT_YUVA420P;
+    case YuvFormat::yuva422p:
+      return AV_PIX_FMT_YUVA422P;
+    case YuvFormat::yuva444p:
+      return AV_PIX_FMT_YUVA444P;
+    case YuvFormat::rgba8:
+      return AV_PIX_FMT_RGBA;
+    case YuvFormat::bgra8:
+      return AV_PIX_FMT_BGRA;
   }
   return AV_PIX_FMT_NONE;
 }
 
-// get_format 回调：在解码器给出的候选里挑第一个平面 YUV 格式；都不支持时返回 NONE。
-AVPixelFormat select_planar_yuv(AVCodecContext* /*context*/, const AVPixelFormat* formats) {
+// get_format 回调：优先挑选零转换 8-bit 软解格式，其次支持无损归一化的 8-bit 格式，
+// 再次保留 yuv420p10le 供严格 10-bit 契约识别；跳过所有 HWACCEL 表面。
+AVPixelFormat select_supported_pixel_format(AVCodecContext* /*context*/,
+                                            const AVPixelFormat* formats) {
+  AVPixelFormat normalized_candidate = AV_PIX_FMT_NONE;
+  AVPixelFormat p10_candidate = AV_PIX_FMT_NONE;
   for (const AVPixelFormat* candidate = formats; *candidate != AV_PIX_FMT_NONE; ++candidate) {
-    YuvFormat ignored = YuvFormat::yuv420p;
-    if (map_av_format(*candidate, ignored)) {
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(*candidate);
+    if (desc != nullptr && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0) {
+      continue;
+    }
+    YuvFormat mapped = YuvFormat::yuv420p;
+    if (map_direct_av_format(*candidate, mapped)) {
+      if (mapped == YuvFormat::yuv420p10le) {
+        if (p10_candidate == AV_PIX_FMT_NONE) {
+          p10_candidate = *candidate;
+        }
+        continue;
+      }
       return *candidate;
     }
+    if (normalized_candidate == AV_PIX_FMT_NONE && map_normalized_av_format(*candidate, mapped)) {
+      normalized_candidate = *candidate;
+    }
   }
-  return AV_PIX_FMT_NONE;
-}
-
-AVCodecID codec_id_from_name(std::string_view name) noexcept {
-  if (name == "h264" || name == "avc" || name == "avc1") {
-    return AV_CODEC_ID_H264;
+  if (normalized_candidate != AV_PIX_FMT_NONE) {
+    return normalized_candidate;
   }
-  if (name == "hevc" || name == "h265" || name == "hvc1" || name == "hev1") {
-    return AV_CODEC_ID_HEVC;
-  }
-  return AV_CODEC_ID_NONE;
+  return p10_candidate;
 }
 
 // 把参数集按 AnnexB 起始码拼成 extradata；调用方在 configure 返回后可释放原始字节。
-bool attach_extradata(AVCodecContext& context,
-                      const std::vector<std::span<const std::uint8_t>>& sets) {
+bool attach_annexb_extradata(AVCodecContext& context,
+                             const std::vector<std::span<const std::uint8_t>>& sets) {
   std::size_t total = 0;
   for (const auto& set : sets) {
     total += 4 + set.size();
@@ -125,10 +347,24 @@ bool attach_extradata(AVCodecContext& context,
   return true;
 }
 
-// 长度前缀（AVCC/HVCC）→ 起始码，直接写入目标缓冲（4 字节长度前缀与 4 字节起始码等长，
-// 总长度与 input.size() 完全一致）。字节布局非法时不产生部分结果。
+bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t> bytes) {
+  if (bytes.empty()) {
+    return true;
+  }
+  auto* buffer =
+      static_cast<std::uint8_t*>(av_mallocz(bytes.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+  if (buffer == nullptr) {
+    return false;
+  }
+  std::memcpy(buffer, bytes.data(), bytes.size());
+  av_freep(&context.extradata);
+  context.extradata = buffer;
+  context.extradata_size = static_cast<int>(bytes.size());
+  return true;
+}
+
+// 长度前缀（AVCC/HVCC）→ 起始码，直接写入目标缓冲。
 bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept {
-  // 先校验完整 NALU 链，非法包直接失败。
   std::size_t position = 0;
   while (position < input.size()) {
     if (input.size() - position < 4) {
@@ -171,7 +407,27 @@ struct AvPacketDeleter {
 };
 using AvPacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 
-// 拷贝 YUV 平面并去掉 AVFrame::linesize 行对齐填充；无填充时按整平面一次 memcpy。
+bool attach_packet_side_data(AVPacket* dst, const std::vector<hal::OwnedSideData>& entries) {
+  for (const hal::OwnedSideData& entry : entries) {
+    if (entry.data.empty()) {
+      continue;
+    }
+    AVPacketSideDataType av_type = AV_PKT_DATA_NB;
+    if (entry.type == hal::SideDataType::matroska_block_additional) {
+      av_type = AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL;
+    } else {
+      continue;
+    }
+    std::uint8_t* dst_buf = av_packet_new_side_data(dst, av_type, entry.data.size());
+    if (dst_buf == nullptr) {
+      return false;
+    }
+    std::memcpy(dst_buf, entry.data.data(), entry.data.size());
+  }
+  return true;
+}
+
+// 拷贝直通平面并去掉 AVFrame::linesize 行对齐填充；无填充时按整平面一次 memcpy。
 void copy_planes(const AVFrame& frame, const YuvLayout& layout, const int (&linesizes)[4],
                  std::uint8_t* destination) noexcept {
   std::size_t offset = 0;
@@ -193,6 +449,333 @@ void copy_planes(const AVFrame& frame, const YuvLayout& layout, const int (&line
     }
     offset += layout.plane_sizes[plane];
   }
+}
+
+void copy_luma_plane(const AVFrame& frame, std::uint32_t width, std::uint32_t height,
+                     std::uint8_t* dst_y) noexcept {
+  for (std::uint32_t y = 0; y < height; ++y) {
+    std::memcpy(dst_y + static_cast<std::size_t>(y) * width,
+                frame.data[0] + static_cast<std::ptrdiff_t>(y) * frame.linesize[0], width);
+  }
+}
+
+// 将非直通 8-bit 像素格式无损转换为目标核心格式（零 libswscale）。
+bool normalize_frame_to_layout(const AVFrame& frame, const YuvLayout& layout,
+                               std::uint8_t* dst) noexcept {
+  const std::uint32_t w = layout.width;
+  const std::uint32_t h = layout.height;
+  if (w == 0 || h == 0 || dst == nullptr) {
+    return false;
+  }
+
+  switch (frame.format) {
+    case AV_PIX_FMT_NV21: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
+        return false;
+      }
+      copy_luma_plane(frame, w, h, dst);
+      const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
+      const std::size_t ch = (static_cast<std::size_t>(h) + 1U) / 2U;
+      std::uint8_t* uv_dst = dst + layout.plane_sizes[0];
+      for (std::size_t r = 0; r < ch; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
+        std::uint8_t* dst_row = uv_dst + r * cw * 2U;
+        for (std::size_t x = 0; x < cw; ++x) {
+          dst_row[x * 2U + 0] = src_row[x * 2U + 1];  // U
+          dst_row[x * 2U + 1] = src_row[x * 2U + 0];  // V
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_YUYV422:
+    case AV_PIX_FMT_UYVY422: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      const bool uyvy = (frame.format == AV_PIX_FMT_UYVY422);
+      const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
+      std::uint8_t* y_dst = dst;
+      std::uint8_t* u_dst = y_dst + layout.plane_sizes[0];
+      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* yr = y_dst + static_cast<std::size_t>(r) * w;
+        std::uint8_t* ur = u_dst + static_cast<std::size_t>(r) * cw;
+        std::uint8_t* vr = v_dst + static_cast<std::size_t>(r) * cw;
+        for (std::size_t cx = 0; cx < cw; ++cx) {
+          const std::uint8_t* mp = src_row + cx * 4U;
+          const std::uint32_t x0 = static_cast<std::uint32_t>(cx * 2U);
+          if (uyvy) {
+            ur[cx] = mp[0];
+            yr[x0] = mp[1];
+            vr[cx] = mp[2];
+            if (x0 + 1U < w) {
+              yr[x0 + 1U] = mp[3];
+            }
+          } else {
+            yr[x0] = mp[0];
+            ur[cx] = mp[1];
+            if (x0 + 1U < w) {
+              yr[x0 + 1U] = mp[2];
+            }
+            vr[cx] = mp[3];
+          }
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_YUV440P:
+    case AV_PIX_FMT_YUVJ440P: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
+        return false;
+      }
+      copy_luma_plane(frame, w, h, dst);
+      const std::uint32_t src_ch = (h + 1U) / 2U;
+      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
+      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint32_t sr = std::min(r / 2U, src_ch - 1U);
+        std::memcpy(u_dst + static_cast<std::size_t>(r) * w,
+                    frame.data[1] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[1], w);
+        std::memcpy(v_dst + static_cast<std::size_t>(r) * w,
+                    frame.data[2] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[2], w);
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_YUV410P: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
+        return false;
+      }
+      copy_luma_plane(frame, w, h, dst);
+      const std::uint32_t dst_cw = (w + 1U) / 2U;
+      const std::uint32_t dst_ch = (h + 1U) / 2U;
+      const std::uint32_t src_cw = (w + 3U) / 4U;
+      const std::uint32_t src_ch = (h + 3U) / 4U;
+      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
+      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
+      for (std::uint32_t r = 0; r < dst_ch; ++r) {
+        const std::uint32_t sr = std::min(r / 2U, src_ch - 1U);
+        const std::uint8_t* su =
+            frame.data[1] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[1];
+        const std::uint8_t* sv =
+            frame.data[2] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[2];
+        std::uint8_t* du = u_dst + static_cast<std::size_t>(r) * dst_cw;
+        std::uint8_t* dv = v_dst + static_cast<std::size_t>(r) * dst_cw;
+        for (std::uint32_t x = 0; x < dst_cw; ++x) {
+          const std::uint32_t sx = std::min(x / 2U, src_cw - 1U);
+          du[x] = su[sx];
+          dv[x] = sv[sx];
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_YUV411P:
+    case AV_PIX_FMT_YUVJ411P: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
+        return false;
+      }
+      copy_luma_plane(frame, w, h, dst);
+      const std::uint32_t dst_cw = (w + 1U) / 2U;
+      const std::uint32_t src_cw = (w + 3U) / 4U;
+      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
+      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* su =
+            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
+        const std::uint8_t* sv =
+            frame.data[2] + static_cast<std::ptrdiff_t>(r) * frame.linesize[2];
+        std::uint8_t* du = u_dst + static_cast<std::size_t>(r) * dst_cw;
+        std::uint8_t* dv = v_dst + static_cast<std::size_t>(r) * dst_cw;
+        for (std::uint32_t x = 0; x < dst_cw; ++x) {
+          const std::uint32_t sx = std::min(x / 2U, src_cw - 1U);
+          du[x] = su[sx];
+          dv[x] = sv[sx];
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_RGB0:
+    case AV_PIX_FMT_BGR0: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 4U + 0];
+          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
+          dst_row[x * 4U + 2] = src_row[x * 4U + 2];
+          dst_row[x * 4U + 3] = 255U;
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_RGB24:
+    case AV_PIX_FMT_BGR24: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 3U + 0];
+          dst_row[x * 4U + 1] = src_row[x * 3U + 1];
+          dst_row[x * 4U + 2] = src_row[x * 3U + 2];
+          dst_row[x * 4U + 3] = 255U;
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_ARGB:
+    case AV_PIX_FMT_0RGB:
+    case AV_PIX_FMT_ABGR:
+    case AV_PIX_FMT_0BGR: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      const bool opaque = (frame.format == AV_PIX_FMT_0RGB || frame.format == AV_PIX_FMT_0BGR);
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dst_row[x * 4U + 0] = src_row[x * 4U + 1];
+          dst_row[x * 4U + 1] = src_row[x * 4U + 2];
+          dst_row[x * 4U + 2] = src_row[x * 4U + 3];
+          dst_row[x * 4U + 3] = opaque ? 255U : src_row[x * 4U + 0];
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_GBRP:
+    case AV_PIX_FMT_GBRAP: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
+        return false;
+      }
+      const bool has_a = (frame.format == AV_PIX_FMT_GBRAP && frame.data[3] != nullptr);
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* g_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        const std::uint8_t* b_row =
+            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
+        const std::uint8_t* r_row =
+            frame.data[2] + static_cast<std::ptrdiff_t>(r) * frame.linesize[2];
+        const std::uint8_t* a_row =
+            has_a ? (frame.data[3] + static_cast<std::ptrdiff_t>(r) * frame.linesize[3]) : nullptr;
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dst_row[x * 4U + 0] = r_row[x];
+          dst_row[x * 4U + 1] = g_row[x];
+          dst_row[x * 4U + 2] = b_row[x];
+          dst_row[x * 4U + 3] = a_row != nullptr ? a_row[x] : 255U;
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_GRAY8: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          const std::uint8_t y = src_row[x];
+          dst_row[x * 4U + 0] = y;
+          dst_row[x * 4U + 1] = y;
+          dst_row[x * 4U + 2] = y;
+          dst_row[x * 4U + 3] = 255U;
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_YA8: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          const std::uint8_t y = src_row[x * 2U + 0];
+          const std::uint8_t a = src_row[x * 2U + 1];
+          dst_row[x * 4U + 0] = y;
+          dst_row[x * 4U + 1] = y;
+          dst_row[x * 4U + 2] = y;
+          dst_row[x * 4U + 3] = a;
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_PAL8: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
+        return false;
+      }
+      std::uint32_t palette[256] = {};
+      std::memcpy(palette, frame.data[1], sizeof(palette));
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const std::uint8_t* src_row =
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
+        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          const std::uint32_t entry = palette[src_row[x]];
+          dst_row[x * 4U + 0] = static_cast<std::uint8_t>((entry >> 16U) & 0xFFU);  // R
+          dst_row[x * 4U + 1] = static_cast<std::uint8_t>((entry >> 8U) & 0xFFU);   // G
+          dst_row[x * 4U + 2] = static_cast<std::uint8_t>(entry & 0xFFU);           // B
+          dst_row[x * 4U + 3] = static_cast<std::uint8_t>((entry >> 24U) & 0xFFU);  // A
+        }
+      }
+      return true;
+    }
+
+    default:
+      return false;
+  }
+}
+
+hal::DecodedPixelFormat decoded_pixel_format_of(YuvFormat format) noexcept {
+  switch (format) {
+    case YuvFormat::yuv420p:
+      return hal::DecodedPixelFormat::yuv420p;
+    case YuvFormat::yuv422p:
+      return hal::DecodedPixelFormat::yuv422p;
+    case YuvFormat::yuv444p:
+      return hal::DecodedPixelFormat::yuv444p;
+    case YuvFormat::nv12:
+      return hal::DecodedPixelFormat::nv12;
+    case YuvFormat::yuv420p10le:
+      return hal::DecodedPixelFormat::yuv420p10le;
+    case YuvFormat::yuva420p:
+      return hal::DecodedPixelFormat::yuva420p;
+    case YuvFormat::yuva422p:
+      return hal::DecodedPixelFormat::yuva422p;
+    case YuvFormat::yuva444p:
+      return hal::DecodedPixelFormat::yuva444p;
+    case YuvFormat::rgba8:
+      return hal::DecodedPixelFormat::rgba8;
+    case YuvFormat::bgra8:
+      return hal::DecodedPixelFormat::bgra8;
+  }
+  return hal::DecodedPixelFormat::unknown;
 }
 
 }  // namespace
@@ -240,39 +823,54 @@ class FFmpegSoftVideoDecoder::Impl {
         .codec = "h264",
         .max_width = kMaxDimension,
         .max_height = kMaxDimension,
-        .max_session_count = 1,
+        .max_session_count = 16,
         .supports_adaptive_resolution = true,
+        .hardware_accelerated = false,
     };
+  }
+
+  bool supports_codec(std::string_view codec) const noexcept {
+    return find_soft_video_decoder(codec, false) != nullptr;
   }
 
   core::Status configure(const hal::DecoderConfig& config) {
     if (config.width == 0 || config.height == 0) {
       return core::ErrorCode::invalid_argument;
     }
-    const AVCodecID codec_id = codec_id_from_name(config.selected_capabilities.codec);
-    if (codec_id == AV_CODEC_ID_NONE) {
+    const AVCodec* codec =
+        find_soft_video_decoder(config.selected_capabilities.codec, config.has_alpha);
+    if (codec == nullptr) {
       return core::ErrorCode::unsupported_format;
     }
-    if (options_.strict_parameter_sets && config.parameter_sets.empty()) {
+    const bool nalu_stream = is_nalu_codec(codec->id);
+    if (nalu_stream && options_.strict_parameter_sets && config.parameter_sets.empty() &&
+        config.extradata.empty()) {
       return core::ErrorCode::missing_parameter_sets;
     }
 
     reset_session();
 
-    const AVCodec* codec = avcodec_find_decoder(codec_id);
-    if (codec == nullptr) {
-      return core::ErrorCode::unsupported_format;
-    }
     AVCodecContext* context = avcodec_alloc_context3(codec);
     if (context == nullptr) {
       return core::ErrorCode::decode_failed;
     }
     context_ = context;
-    // 包时间戳统一为纳秒绝对时间；解码器输出沿用同一时间基。
     context_->pkt_timebase = kNanosecondsTimeBase;
-    context_->get_format = select_planar_yuv;
-    // 开启 FFmpeg 帧级 + 切片级多线程软解：自动模式下按核心数折半并限制在 [2, 6]，
-    // 兼顾单轨吞吐与多轨并播时不造成过度线程争抢。
+    context_->get_format = select_supported_pixel_format;
+    context_->width = static_cast<int>(config.width);
+    context_->height = static_cast<int>(config.height);
+    if (config.codec_tag != 0) {
+      context_->codec_tag = config.codec_tag;
+    }
+    if (!config.source_pixel_format.empty()) {
+      const std::string pix_name(config.source_pixel_format);
+      const AVPixelFormat src_fmt = av_get_pix_fmt(pix_name.c_str());
+      if (src_fmt != AV_PIX_FMT_NONE) {
+        context_->pix_fmt = src_fmt;
+      }
+    }
+
+    // 开启 FFmpeg 帧级 + 切片级多线程软解：自动模式下按核心数折半并限制在 [2, 6]。
     const unsigned hw = std::thread::hardware_concurrency();
     const unsigned auto_threads = hw > 0 ? std::clamp(hw / 2U, 2U, 6U) : 2U;
     context_->thread_count = options_.thread_count > 0
@@ -280,10 +878,21 @@ class FFmpegSoftVideoDecoder::Impl {
                                  : static_cast<int>(auto_threads);
     context_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
 
-    if (!attach_extradata(*context_, config.parameter_sets)) {
+    bool extradata_ok = true;
+    if (nalu_stream) {
+      if (!config.parameter_sets.empty()) {
+        extradata_ok = attach_annexb_extradata(*context_, config.parameter_sets);
+      } else if (!config.extradata.empty()) {
+        extradata_ok = attach_raw_extradata(*context_, config.extradata);
+      }
+    } else if (!config.extradata.empty()) {
+      extradata_ok = attach_raw_extradata(*context_, config.extradata);
+    }
+    if (!extradata_ok) {
       reset_session();
       return core::ErrorCode::decode_failed;
     }
+
     const int opened = avcodec_open2(context_, codec, nullptr);
     if (opened < 0) {
       log_error("avcodec_open2", opened);
@@ -298,8 +907,9 @@ class FFmpegSoftVideoDecoder::Impl {
       return core::ErrorCode::decode_failed;
     }
 
+    is_nalu_codec_ = nalu_stream;
     output_color_ = config.output_color;
-    has_parameter_sets_ = !config.parameter_sets.empty();
+    has_parameter_sets_ = !nalu_stream || !config.parameter_sets.empty() || !config.extradata.empty();
     configured_ = true;
     return {};
   }
@@ -311,8 +921,7 @@ class FFmpegSoftVideoDecoder::Impl {
     if (packet.data.empty() || packet.kind != hal::StreamKind::video) {
       return core::ErrorCode::invalid_argument;
     }
-    // 参数集只在关键帧处可能缺失；硬解后端同样要求先有 SPS/PPS，否则不许静默出空帧。
-    if (packet.is_key_frame && !has_parameter_sets_) {
+    if (is_nalu_codec_ && packet.is_key_frame && !has_parameter_sets_) {
       if (!packet.contains_parameter_sets) {
         return core::ErrorCode::missing_parameter_sets;
       }
@@ -327,11 +936,18 @@ class FFmpegSoftVideoDecoder::Impl {
     pending.pts = packet.pts;
     pending.dts = packet.dts;
     pending.is_discard = packet.is_discard;
-    if (packet.bitstream_format == hal::BitstreamFormat::annexb) {
-      pending.data = packet.data;
-      // 数据仍是零拷贝视图：持所有者引用直到该包被送入解码器。
-      pending.owner = packet.owner;
-    } else {
+    if (!packet.side_data.empty()) {
+      for (const hal::SideDataEntry& sd : packet.side_data) {
+        if (sd.type == hal::SideDataType::matroska_block_additional && !sd.data.empty()) {
+          pending.side_data.push_back(hal::OwnedSideData{
+              sd.type,
+              std::vector<std::uint8_t>(sd.data.begin(), sd.data.end()),
+          });
+        }
+      }
+    }
+
+    if (is_nalu_codec_ && packet.bitstream_format == hal::BitstreamFormat::avcc) {
       // AVCC/HVCC 直接转码写入 AVPacket，省去中间 vector 分配与 retrieve 时的二次拷贝。
       AvPacketPtr pkt(av_packet_alloc());
       if (!pkt || av_new_packet(pkt.get(), static_cast<int>(packet.data.size())) < 0) {
@@ -345,7 +961,14 @@ class FFmpegSoftVideoDecoder::Impl {
       if (packet.is_discard) {
         pkt->flags |= AV_PKT_FLAG_DISCARD;
       }
+      if (!pending.side_data.empty() && !attach_packet_side_data(pkt.get(), pending.side_data)) {
+        return core::ErrorCode::decode_failed;
+      }
       pending.av_packet = std::move(pkt);
+    } else {
+      // AnnexB 与非 NALU（AV1/VP9/VP8/MJPEG/MPEG-4/MPEG-2/WMV/VVC/GIF）保持零拷贝视图。
+      pending.data = packet.data;
+      pending.owner = packet.owner;
     }
     queue_.push_back(std::move(pending));
     return {};
@@ -372,7 +995,6 @@ class FFmpegSoftVideoDecoder::Impl {
       const int received = avcodec_receive_frame(context_, frame_);
       if (received == 0) {
         if ((frame_->flags & AV_FRAME_FLAG_DISCARD) != 0) {
-          // elst 非关键帧裁切产生的前导参考帧：已入 DPB 维护解码状态，输出帧按契约丢弃。
           av_frame_unref(frame_);
           continue;
         }
@@ -389,7 +1011,6 @@ class FFmpegSoftVideoDecoder::Impl {
       }
       if (queue_.empty()) {
         if (eos_signaled_ && !eos_sent_) {
-          // 排空解码器内部 DPB / 帧级多线程队列里残留的尾帧，避免片尾丢帧。
           const int sent = avcodec_send_packet(context_, nullptr);
           eos_sent_ = true;
           if (sent == AVERROR_EOF) {
@@ -401,7 +1022,6 @@ class FFmpegSoftVideoDecoder::Impl {
           }
           continue;
         }
-        // 同步驱动：没有帧可出时不挂起，由调用方继续提交包后再取。
         return core::ErrorCode::not_ready;
       }
 
@@ -424,6 +1044,11 @@ class FFmpegSoftVideoDecoder::Impl {
         if (pending.is_discard) {
           packet_->flags |= AV_PKT_FLAG_DISCARD;
         }
+        if (!pending.side_data.empty() &&
+            !attach_packet_side_data(packet_, pending.side_data)) {
+          av_packet_unref(packet_);
+          return core::ErrorCode::decode_failed;
+        }
         to_send = packet_;
       }
 
@@ -432,7 +1057,6 @@ class FFmpegSoftVideoDecoder::Impl {
         av_packet_unref(packet_);
       }
       if (sent == AVERROR(EAGAIN)) {
-        // 解码器未接收该包：放回队首，下一轮先取帧再重试，保证不丢包。
         queue_.push_front(std::move(pending));
         continue;
       }
@@ -476,12 +1100,13 @@ class FFmpegSoftVideoDecoder::Impl {
 
  private:
   struct PendingPacket {
-    AvPacketPtr av_packet;                  // AVCC 转 AnnexB 时直接拥有 AVPacket
-    std::span<const std::uint8_t> data;     // AnnexB 零拷贝视图
-    std::shared_ptr<const void> owner;      // 未转换时保留原包的引用计数所有者
+    AvPacketPtr av_packet;
+    std::span<const std::uint8_t> data;
+    std::shared_ptr<const void> owner;
     std::chrono::nanoseconds pts{0};
     std::chrono::nanoseconds dts{0};
     bool is_discard = false;
+    std::vector<hal::OwnedSideData> side_data;
   };
 
   void reset_session() noexcept {
@@ -496,12 +1121,14 @@ class FFmpegSoftVideoDecoder::Impl {
       avcodec_free_context(&context_);
     }
     configured_ = false;
+    is_nalu_codec_ = true;
     has_parameter_sets_ = false;
     eos_signaled_ = false;
     eos_sent_ = false;
     layout_.reset();
     pool_.reset();
     cached_av_format_ = AV_PIX_FMT_NONE;
+    cached_direct_copy_ = true;
     cached_width_ = 0;
     cached_height_ = 0;
     std::fill(std::begin(cached_linesizes_), std::end(cached_linesizes_), 0);
@@ -509,11 +1136,11 @@ class FFmpegSoftVideoDecoder::Impl {
   }
 
   core::Expected<hal::DecodedFrame> emit_frame(std::chrono::steady_clock::time_point started) {
-    // 仅在分辨率或像素格式变化时重新计算布局并重建缓冲池，避免热路径每帧堆分配 vector。
     if (!pool_ || !layout_.has_value() || frame_->format != cached_av_format_ ||
         frame_->width != cached_width_ || frame_->height != cached_height_) {
       YuvFormat format = YuvFormat::yuv420p;
-      if (!map_av_format(frame_->format, format)) {
+      const bool direct = map_direct_av_format(frame_->format, format);
+      if (!direct && !map_normalized_av_format(frame_->format, format)) {
         return core::ErrorCode::unsupported_format;
       }
       const YuvLayout current =
@@ -523,16 +1150,17 @@ class FFmpegSoftVideoDecoder::Impl {
         return core::ErrorCode::decode_failed;
       }
       int linesizes[4] = {};
-      if (av_image_fill_linesizes(linesizes, static_cast<AVPixelFormat>(frame_->format),
-                                  frame_->width) < 0) {
-        return core::ErrorCode::decode_failed;
+      if (direct) {
+        if (av_image_fill_linesizes(linesizes, av_format_of(format), frame_->width) < 0) {
+          return core::ErrorCode::decode_failed;
+        }
       }
       layout_ = current;
       cached_av_format_ = frame_->format;
+      cached_direct_copy_ = direct;
       cached_width_ = frame_->width;
       cached_height_ = frame_->height;
       std::copy(std::begin(linesizes), std::end(linesizes), std::begin(cached_linesizes_));
-      // 保留上限设为 64（匹配 FrameReorderBuffer 倒放 60 帧预算），避免倒放切 GOP 时反复 malloc/free。
       pool_ = std::make_unique<core::FrameBufferPool>(
           core::byte_buffer_traits(layout_->total_bytes()), 64);
     }
@@ -541,17 +1169,30 @@ class FFmpegSoftVideoDecoder::Impl {
     if (!handle.valid()) {
       return core::ErrorCode::decode_failed;
     }
-    copy_planes(*frame_, *layout_, cached_linesizes_, static_cast<std::uint8_t*>(handle.data()));
+    auto* dst = static_cast<std::uint8_t*>(handle.data());
+    if (cached_direct_copy_) {
+      copy_planes(*frame_, *layout_, cached_linesizes_, dst);
+    } else if (!normalize_frame_to_layout(*frame_, *layout_, dst)) {
+      return core::ErrorCode::unsupported_format;
+    }
 
     hal::DecodedFrame decoded;
     decoded.frame = core::FrameRef(std::move(handle));
     decoded.pts = frame_pts();
-    decoded.completion_fence = 0;  // 同步解码：立即完成
-    // 优先保留调用方显式指定的 output_color_，未指定字段由码流 VUI（AVFrame）补全。
+    decoded.completion_fence = 0;
+
+    const auto src_pix = static_cast<AVPixelFormat>(frame_->format);
     const hal::ColorInfo frame_color = extract_av_color_info(
         frame_->color_primaries, frame_->color_trc, frame_->colorspace, frame_->color_range,
-        static_cast<AVPixelFormat>(frame_->format));
+        src_pix);
     hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
+    if (is_rgb_output_format(layout_->format)) {
+      color.matrix = hal::MatrixCoefficients::identity;
+      color.range = hal::ColorRange::full;
+    }
+    if (is_alpha_av_format(frame_->format)) {
+      color.alpha = hal::AlphaMode::straight;
+    }
     if (color.bit_depth == hal::BitDepth::unknown) {
       color.bit_depth =
           layout_->format == YuvFormat::yuv420p10le ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
@@ -559,23 +1200,7 @@ class FFmpegSoftVideoDecoder::Impl {
     decoded.color = color;
     decoded.width = layout_->width;
     decoded.height = layout_->height;
-    switch (layout_->format) {
-      case YuvFormat::yuv420p:
-        decoded.pixel_format = hal::DecodedPixelFormat::yuv420p;
-        break;
-      case YuvFormat::yuv422p:
-        decoded.pixel_format = hal::DecodedPixelFormat::yuv422p;
-        break;
-      case YuvFormat::yuv444p:
-        decoded.pixel_format = hal::DecodedPixelFormat::yuv444p;
-        break;
-      case YuvFormat::nv12:
-        decoded.pixel_format = hal::DecodedPixelFormat::nv12;
-        break;
-      case YuvFormat::yuv420p10le:
-        decoded.pixel_format = hal::DecodedPixelFormat::yuv420p10le;
-        break;
-    }
+    decoded.pixel_format = decoded_pixel_format_of(layout_->format);
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started);
     latency_ = decoded.decode_latency;
@@ -599,6 +1224,7 @@ class FFmpegSoftVideoDecoder::Impl {
 
   SoftDecoderOptions options_;
   bool configured_ = false;
+  bool is_nalu_codec_ = true;
   bool has_parameter_sets_ = false;
   bool eos_signaled_ = false;
   bool eos_sent_ = false;
@@ -610,6 +1236,7 @@ class FFmpegSoftVideoDecoder::Impl {
   std::optional<YuvLayout> layout_;
   std::unique_ptr<core::FrameBufferPool> pool_;
   int cached_av_format_ = AV_PIX_FMT_NONE;
+  bool cached_direct_copy_ = true;
   int cached_width_ = 0;
   int cached_height_ = 0;
   int cached_linesizes_[4] = {};
@@ -624,6 +1251,10 @@ FFmpegSoftVideoDecoder::~FFmpegSoftVideoDecoder() = default;
 
 hal::DecoderCapabilities FFmpegSoftVideoDecoder::query_capabilities() const noexcept {
   return impl_->capabilities();
+}
+
+bool FFmpegSoftVideoDecoder::supports_codec(std::string_view codec) const noexcept {
+  return impl_->supports_codec(codec);
 }
 
 core::Status FFmpegSoftVideoDecoder::configure(const hal::DecoderConfig& config) {
@@ -652,7 +1283,7 @@ std::chrono::nanoseconds FFmpegSoftVideoDecoder::latency() const noexcept {
 std::optional<YuvLayout> FFmpegSoftVideoDecoder::layout() const { return impl_->layout(); }
 
 core::Status FFmpegSoftVideoDecoder::copy_yuv(const core::FrameRef& frame,
-                                             std::span<std::uint8_t> out) const {
+                                              std::span<std::uint8_t> out) const {
   return impl_->copy_yuv(frame, out);
 }
 

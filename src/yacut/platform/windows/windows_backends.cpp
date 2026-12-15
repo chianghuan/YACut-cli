@@ -9,6 +9,10 @@
 #include "yacut/hal/audio_decoder.hpp"
 #include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
+#include "yacut/hal/video_decoder.hpp"
+#if defined(YACUT_HAS_D3D11VA_DECODER)
+#include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
+#endif
 #if defined(YACUT_HAS_VULKAN)
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
@@ -51,6 +55,20 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
       !s.ok()) {
     return s;
   }
+
+#if defined(YACUT_HAS_D3D11VA_DECODER)
+  if (ffmpeg::probe_d3d11va_capabilities().available) {
+    if (const core::Status s = registry.register_backend(
+            BackendKind::decoder, std::string(ffmpeg::kD3D11VAVideoDecoderName), []() -> Result {
+              return Result(std::make_unique<hal::VideoDecoderBackend>(
+                  std::string(ffmpeg::kD3D11VAVideoDecoderName),
+                  std::make_unique<ffmpeg::FFmpegD3D11VAVideoDecoder>()));
+            });
+        !s.ok()) {
+      return s;
+    }
+  }
+#endif
 
 #if defined(YACUT_HAS_VULKAN)
   if (const core::Status s = registry.register_backend(

@@ -36,11 +36,12 @@ namespace yacut::hal {
 
 // 解码能力描述（图编译期经 BackendRegistry::available() 查询）。
 struct DecoderCapabilities {
-  std::string_view codec;                     // "h264" / "hevc" / "av1"
+  std::string_view codec;                     // "h264" / "hevc" / "av1" / "vp9" / "*"
   std::uint32_t max_width = 0;
   std::uint32_t max_height = 0;
   std::uint32_t max_session_count = 0;       // 并发解码会话上限
   bool supports_adaptive_resolution = false;  // 是否支持运行时分辨率变更
+  bool hardware_accelerated = false;          // 是否为平台硬件加速解码器
 };
 
 // 解码会话配置（图编译成功后一次性提交给后端）。
@@ -60,9 +61,22 @@ struct DecoderConfig {
   std::uint32_t fps_numerator = 30;
   std::uint32_t fps_denominator = 1;
 
-  // 可选：码流参数集列表。顺序由 codec 约定。
+  // 可选：码流参数集列表。顺序由 codec 约定（H.264/HEVC 为 NALU 列表）。
   // 调用方持有数据；configure 返回后可安全释放。
   std::vector<std::span<const std::uint8_t>> parameter_sets;
+
+  // 可选：非 NALU 码流的容器原样 extradata（如 AV1 av1C、MPEG-4 VOL、WMV3 头、VP9 vpcC 等）。
+  std::span<const std::uint8_t> extradata;
+
+  // 可选：输入比特流格式（H.264/HEVC 走 annexb/avcc；AV1/VP9/VP8/MJPEG/MPEG-4/2/WMV 等走 raw_packet）。
+  BitstreamFormat bitstream_format = BitstreamFormat::annexb;
+
+  // 源视频流是否携带 Alpha 通道（如 WebM VP9/VP8 Alpha）；硬解通常不支持 Alpha，应回落软解。
+  bool has_alpha = false;
+
+  // 可选：容器声明的编码标签（FourCC）与像素格式名（供 rawvideo 等无内嵌头码流初始化解码器）。
+  std::uint32_t codec_tag = 0;
+  std::string_view source_pixel_format;
 
   // 可选：期望的输出色彩描述。unspecified 表示由码流/后端决定。
   // 显式设置时后端必须按该描述输出，不支持则返回 unsupported_format。
@@ -72,7 +86,7 @@ struct DecoderConfig {
   bool prefer_platform_buffer = false;
 };
 
-// 解码产出的紧凑平面 YUV 格式标识（自描述，供装配层按真实解码输出建色转链，
+// 解码产出的紧凑像素格式标识（自描述，供装配层按真实解码输出建色转链，
 // 不依赖具体解码器子类）。
 enum class DecodedPixelFormat : std::uint8_t {
   unknown = 0,
@@ -81,6 +95,11 @@ enum class DecodedPixelFormat : std::uint8_t {
   yuv444p,
   nv12,
   yuv420p10le,
+  yuva420p,
+  yuva422p,
+  yuva444p,
+  rgba8,
+  bgra8,
 };
 
 // 解码输出：FrameRef + fence 完成信号 + 实际解码延迟。
@@ -123,6 +142,13 @@ class IVideoDecoder {
 
   // 能力查询（图编译期调用，不是 token 热路径）。
   virtual DecoderCapabilities query_capabilities() const noexcept = 0;
+
+  // 运行期编解码器能力探测：多格式后端（如 D3D11VA / VideoToolbox / 通用软解）可覆写，
+  // 按实际宿主硬件/驱动/库支持情况精准回报，供上层决定直走硬解还是自动回落软解。
+  virtual bool supports_codec(std::string_view codec) const noexcept {
+    const std::string_view advertised = query_capabilities().codec;
+    return advertised == "*" || advertised == codec;
+  }
 
   // 配置会话；在 submit_packet 之前调用。重复调用可重置（允许分辨率变更）。
   virtual core::Status configure(const DecoderConfig& config) = 0;

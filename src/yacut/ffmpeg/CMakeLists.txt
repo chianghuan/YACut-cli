@@ -20,6 +20,7 @@ set(YACUT_FFMPEG_INCLUDE_DIRS "${FFMPEG_INCLUDE_DIRS}" CACHE INTERNAL "FFmpeg å¤
 
 add_library(yacut_ffmpeg STATIC
   audio_encoder.cpp
+  d3d11va_video_decoder.cpp
   display_orientation.cpp
   encoded_packet.cpp
   file_probe.cpp
@@ -42,6 +43,9 @@ target_include_directories(yacut_ffmpeg PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(yacut_ffmpeg
   PUBLIC yacut::core yacut::hal
   PRIVATE FFMPEG::FFMPEG)
+if(WIN32)
+  target_link_libraries(yacut_ffmpeg PRIVATE d3d11)
+endif()
 target_compile_definitions(yacut_ffmpeg PUBLIC YACUT_HAS_FFMPEG=1)
 if(YACUT_BUILD_TESTS)
   target_compile_definitions(yacut_ffmpeg PUBLIC YACUT_AUDIO_ENCODER_TESTING=1)

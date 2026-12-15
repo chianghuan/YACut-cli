@@ -34,13 +34,18 @@
 
 namespace yacut::ffmpeg {
 
-// 实际输出的平面 YUV 像素格式（不包含缩放/色彩转换后的格式）。
+// 实际输出的紧凑像素格式（不包含缩放；10bit 仅保留 yuv420p10le 供严格 10-bit 契约识别）。
 enum class YuvFormat : std::uint8_t {
   yuv420p = 0,
   yuv420p10le,
   yuv422p,
   yuv444p,
   nv12,
+  yuva420p,
+  yuva422p,
+  yuva444p,
+  rgba8,
+  bgra8,
 };
 
 // 实际输出布局；测试按此把帧写成裸 YUV，下游色彩转换也据此读平面。
@@ -84,6 +89,7 @@ class FFmpegSoftVideoDecoder final : public hal::IVideoDecoder {
   FFmpegSoftVideoDecoder& operator=(const FFmpegSoftVideoDecoder&) = delete;
 
   hal::DecoderCapabilities query_capabilities() const noexcept override;
+  bool supports_codec(std::string_view codec) const noexcept override;
   core::Status configure(const hal::DecoderConfig& config) override;
   core::Status submit_packet(const hal::EncodedPacket& packet) override;
   core::Task<core::Expected<hal::DecodedFrame>> retrieve(const core::VideoToken& token) override;

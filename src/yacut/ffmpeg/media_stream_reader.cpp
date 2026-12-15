@@ -20,6 +20,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/dict.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 }
@@ -57,6 +58,26 @@ core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noe
     return core::ChannelLayout{nb_channels, av_layout.u.mask};
   }
   return core::ChannelLayout::default_for_channels(nb_channels);
+}
+
+std::string dict_value(const AVDictionary* dict, const char* key) {
+  if (dict == nullptr || key == nullptr) {
+    return {};
+  }
+  const AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
+  return (entry != nullptr && entry->value != nullptr) ? std::string(entry->value) : std::string{};
+}
+
+bool stream_has_alpha(const AVStream* stream) noexcept {
+  if (stream == nullptr || stream->codecpar == nullptr) {
+    return false;
+  }
+  if (av_pix_fmt_has_alpha(static_cast<AVPixelFormat>(stream->codecpar->format))) {
+    return true;
+  }
+  const AVDictionaryEntry* alpha_mode = av_dict_get(stream->metadata, "alpha_mode", nullptr, 0);
+  return alpha_mode != nullptr && alpha_mode->value != nullptr &&
+         std::string_view(alpha_mode->value) == "1";
 }
 
 }  // namespace
@@ -112,11 +133,22 @@ class MediaStreamReader::Impl {
     io_interrupted_.store(false, std::memory_order_relaxed);
 
     std::fill(std::begin(has_kind_), std::end(has_kind_), false);
-    for (const auto& state : streams_) {
+    for (auto& state : streams_) {
       const bool subscribed =
           (options_.subscribed_kinds & (1U << static_cast<unsigned>(state.kind))) != 0;
-      if (!subscribed) {
-        // 未订阅的流不产生包：既避免无界积压，也避免误以为存在可用包。
+      std::optional<std::uint8_t> selected_index;
+      if (state.kind == StreamKind::video) {
+        selected_index = info_.video_stream_index;
+      } else if (state.kind == StreamKind::audio) {
+        selected_index = info_.audio_stream_index;
+      } else if (state.kind == StreamKind::subtitle) {
+        selected_index = info_.subtitle_stream_index;
+      }
+      const bool is_selected =
+          !selected_index.has_value() || static_cast<int>(*selected_index) == state.index;
+      state.active = subscribed && is_selected;
+      if (!state.active) {
+        // 未订阅或未被选中的同类别辅流不产生包：既避免无界积压，也防止多音轨/多字幕包混入同一队列。
         if (format_->streams != nullptr &&
             static_cast<unsigned>(state.index) < format_->nb_streams) {
           format_->streams[state.index]->discard = AVDISCARD_ALL;
@@ -279,6 +311,7 @@ class MediaStreamReader::Impl {
   struct StreamState {
     int index = -1;
     StreamKind kind = StreamKind::video;
+    bool active = true;
     Rational time_base{1, 1000};
     VideoCodec video_codec = VideoCodec::h264;
     bool has_video_codec = false;
@@ -307,6 +340,8 @@ class MediaStreamReader::Impl {
         kind = StreamKind::video;
       } else if (parameters->codec_type == AVMEDIA_TYPE_AUDIO) {
         kind = StreamKind::audio;
+      } else if (parameters->codec_type == AVMEDIA_TYPE_SUBTITLE) {
+        kind = StreamKind::subtitle;
       } else {
         continue;
       }
@@ -326,6 +361,10 @@ class MediaStreamReader::Impl {
       info.stream_index = static_cast<std::uint8_t>(i);
       info.kind = kind;
 
+      const std::string language = dict_value(stream->metadata, "language");
+      const std::string title = dict_value(stream->metadata, "title");
+      const bool is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
+
       std::chrono::nanoseconds nominal = options_.nominal_interval;
       if (kind == StreamKind::video) {
         info.video.width = static_cast<std::uint32_t>(std::max(parameters->width, 0));
@@ -337,28 +376,51 @@ class MediaStreamReader::Impl {
         info.video.sar_num = sar_num;
         info.video.sar_den = sar_den;
         info.video.codec_name = codec_name(parameters->codec_id);
+        if (const char* pix_name =
+                av_get_pix_fmt_name(static_cast<AVPixelFormat>(parameters->format));
+            pix_name != nullptr) {
+          info.video.pixel_format_name = pix_name;
+        }
+        info.video.codec_tag = parameters->codec_tag;
+        info.video.language = language;
+        info.video.title = title;
+        info.video.is_default = is_default;
+        info.video.has_alpha = stream_has_alpha(stream);
         info.video.color = extract_av_color_info(
             parameters->color_primaries, parameters->color_trc, parameters->color_space,
             parameters->color_range, static_cast<AVPixelFormat>(parameters->format));
+        ExtractedStreamSideData stream_sd =
+            extract_coded_side_data(parameters->coded_side_data, parameters->nb_coded_side_data);
+        info.video.hdr_metadata = stream_sd.hdr_metadata;
+        info.video.dolby_vision = stream_sd.dolby_vision;
+        info.video.side_data = std::move(stream_sd.raw_entries);
+
         state.has_video_codec = parameters->codec_id == AV_CODEC_ID_H264 ||
                                 parameters->codec_id == AV_CODEC_ID_HEVC;
         state.video_codec = parameters->codec_id == AV_CODEC_ID_HEVC ? VideoCodec::hevc
                                                                      : VideoCodec::h264;
-        state.bitstream_format =
-            detect_bitstream_format(parameters, container_format_);
-        if (state.has_video_codec && parameters->extradata != nullptr &&
-            parameters->extradata_size > 0) {
-          state.parameter_sets.parse_extradata(
-              std::span<const std::uint8_t>(
-                  parameters->extradata,
-                  static_cast<std::size_t>(parameters->extradata_size)),
-              state.video_codec);
+        if (state.has_video_codec) {
+          state.bitstream_format = detect_bitstream_format(parameters, container_format_);
+          if (parameters->extradata != nullptr && parameters->extradata_size > 0) {
+            state.parameter_sets.parse_extradata(
+                std::span<const std::uint8_t>(
+                    parameters->extradata,
+                    static_cast<std::size_t>(parameters->extradata_size)),
+                state.video_codec);
+          }
+        } else {
+          // 非 H.264/HEVC 视频码流（AV1/VP9/VP8/MJPEG/MPEG-4/MPEG-2/WMV/VVC/GIF 等）按完整包透传。
+          state.bitstream_format = BitstreamFormat::raw_packet;
         }
-        info.video.parameter_sets = state.parameter_sets.sets();
+        info.video.bitstream_format = state.bitstream_format;
+        if (parameters->extradata != nullptr && parameters->extradata_size > 0) {
+          state.extradata.assign(parameters->extradata,
+                                 parameters->extradata + parameters->extradata_size);
+        }
         if (nominal.count() == 0) {
           nominal = rational_to_nanoseconds(stream->avg_frame_rate);
         }
-      } else {
+      } else if (kind == StreamKind::audio) {
         info.audio.sample_rate =
             static_cast<std::uint32_t>(std::max(parameters->sample_rate, 0));
         info.audio.channel_count =
@@ -376,11 +438,12 @@ class MediaStreamReader::Impl {
                 ? static_cast<std::uint32_t>(parameters->bits_per_coded_sample)
                 : 0U;
         info.audio.codec_name = codec_name(parameters->codec_id);
+        info.audio.language = language;
+        info.audio.title = title;
+        info.audio.is_default = is_default;
         if (parameters->extradata != nullptr && parameters->extradata_size > 0) {
           state.extradata.assign(parameters->extradata,
                                  parameters->extradata + parameters->extradata_size);
-          info.audio.parameter_sets.emplace_back(state.extradata.data(),
-                                                 state.extradata.size());
         }
         info.audio.frame_duration = audio_frame_duration(parameters);
         info.audio.initial_padding = std::max(parameters->initial_padding, 0);
@@ -388,6 +451,16 @@ class MediaStreamReader::Impl {
         info.audio.seek_preroll = std::max(parameters->seek_preroll, 0);
         if (nominal.count() == 0) {
           nominal = info.audio.frame_duration;
+        }
+      } else {
+        info.subtitle.codec_name = codec_name(parameters->codec_id);
+        info.subtitle.language = language;
+        info.subtitle.title = title;
+        info.subtitle.is_default = is_default;
+        state.bitstream_format = BitstreamFormat::raw_packet;
+        if (parameters->extradata != nullptr && parameters->extradata_size > 0) {
+          state.extradata.assign(parameters->extradata,
+                                 parameters->extradata + parameters->extradata_size);
         }
       }
 
@@ -401,10 +474,52 @@ class MediaStreamReader::Impl {
       info_.streams.push_back(std::move(info));
 
       const auto public_index = static_cast<std::uint8_t>(i);
-      if (kind == StreamKind::video && !info_.video_stream_index.has_value()) {
-        info_.video_stream_index = public_index;
-      } else if (kind == StreamKind::audio && !info_.audio_stream_index.has_value()) {
-        info_.audio_stream_index = public_index;
+      if (kind == StreamKind::video) {
+        if (options_.selected_video_stream.has_value() &&
+            *options_.selected_video_stream == public_index) {
+          info_.video_stream_index = public_index;
+        } else if (!info_.video_stream_index.has_value()) {
+          info_.video_stream_index = public_index;
+        }
+      } else if (kind == StreamKind::audio) {
+        info_.audio_stream_indices.push_back(public_index);
+        if (options_.selected_audio_stream.has_value() &&
+            *options_.selected_audio_stream == public_index) {
+          info_.audio_stream_index = public_index;
+        } else if (!info_.audio_stream_index.has_value()) {
+          info_.audio_stream_index = public_index;
+        }
+      } else if (kind == StreamKind::subtitle) {
+        info_.subtitle_stream_indices.push_back(public_index);
+        if (options_.selected_subtitle_stream.has_value() &&
+            *options_.selected_subtitle_stream == public_index) {
+          info_.subtitle_stream_index = public_index;
+        } else if (!info_.subtitle_stream_index.has_value()) {
+          info_.subtitle_stream_index = public_index;
+        }
+      }
+    }
+
+    // 全部流写入 streams_ 后再绑定指向 state.extradata / state.parameter_sets 的 span 视图，
+    // 防止 vector 扩容重分配导致 span 悬空。
+    for (std::size_t idx = 0; idx < streams_.size(); ++idx) {
+      const StreamState& state = streams_[idx];
+      StreamInfo& info = info_.streams[idx];
+      if (state.kind == StreamKind::video) {
+        info.video.parameter_sets = state.parameter_sets.sets();
+        if (!state.extradata.empty()) {
+          info.video.extradata =
+              std::span<const std::uint8_t>(state.extradata.data(), state.extradata.size());
+        }
+      } else if (state.kind == StreamKind::audio) {
+        if (!state.extradata.empty()) {
+          info.audio.parameter_sets.emplace_back(state.extradata.data(), state.extradata.size());
+        }
+      } else if (state.kind == StreamKind::subtitle) {
+        if (!state.extradata.empty()) {
+          info.subtitle.extradata =
+              std::span<const std::uint8_t>(state.extradata.data(), state.extradata.size());
+        }
       }
     }
   }
@@ -526,7 +641,7 @@ class MediaStreamReader::Impl {
 
   void enqueue(AVPacket* native) {
     StreamState* state = find_state(native->stream_index);
-    if (state == nullptr) {
+    if (state == nullptr || !state->active) {
       ++stats_.packets_skipped;
       return;
     }

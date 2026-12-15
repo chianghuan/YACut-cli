@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include "yacut/hal/encoded_packet.hpp"
 
@@ -94,7 +95,35 @@ struct HdrStaticMetadata {
   float mastering_max_luminance = 0.0F;        // 母版最大亮度，单位 nits
   float mastering_min_luminance = 0.0F;        // 母版最小亮度，单位 nits
 
+  bool valid() const noexcept {
+    return max_content_light_level > 0.0F || max_frame_average_light_level > 0.0F ||
+           mastering_max_luminance > 0.0F || mastering_min_luminance > 0.0F;
+  }
+
   friend bool operator==(const HdrStaticMetadata&, const HdrStaticMetadata&) noexcept = default;
+};
+
+// Dolby Vision 流级配置摘要（提取自 AV_PKT_DATA_DOVI_CONF）。
+struct DolbyVisionInfo {
+  std::uint8_t profile = 0;
+  std::uint8_t level = 0;
+  std::uint8_t bl_signal_compatibility_id = 0;
+  bool rpu_present = false;
+  bool el_present = false;
+  bool bl_present = false;
+
+  // Profile 5 使用专有 IPTPQc2 色彩空间，无兼容 SDR/HLG/PQ 基底层，直接按常规 YUV 解码会紫绿花屏。
+  bool is_proprietary_profile5() const noexcept { return profile == 5U; }
+
+  friend bool operator==(const DolbyVisionInfo&, const DolbyVisionInfo&) noexcept = default;
+};
+
+// 流级持久 side data 条目（容器流头携带的 mdcv / clli / dovi_conf 原始字节）。
+struct OwnedSideData {
+  SideDataType type = SideDataType::hdr_static_metadata;
+  std::vector<std::uint8_t> data;
+
+  friend bool operator==(const OwnedSideData&, const OwnedSideData&) noexcept = default;
 };
 
 }  // namespace yacut::hal

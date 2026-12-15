@@ -42,4 +42,9 @@ if(YACUT_VULKAN_FOUND)
   target_compile_definitions(yacut_platform_windows PUBLIC YACUT_HAS_VULKAN=1)
 endif()
 
+if(YACUT_FFMPEG_FOUND)
+  target_link_libraries(yacut_platform_windows PRIVATE yacut::ffmpeg)
+  target_compile_definitions(yacut_platform_windows PRIVATE YACUT_HAS_D3D11VA_DECODER=1)
+endif()
+
 yacut_set_project_options(yacut_platform_windows)

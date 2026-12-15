@@ -11,7 +11,7 @@ namespace {
 
 // 色度平面在半采样布局下的尺寸：420 水平与垂直各半，422 仅水平减半，444 全采样。
 std::uint32_t chroma_shift_y(PixelLayout layout) noexcept {
-  return layout == PixelLayout::yuv420p ? 1U : 0U;
+  return (layout == PixelLayout::yuv420p || layout == PixelLayout::yuva420p) ? 1U : 0U;
 }
 
 std::size_t half_up(std::uint32_t value) noexcept {
@@ -24,6 +24,15 @@ bool is_rgb_layout(PixelLayout layout) noexcept {
   return layout == PixelLayout::rgba8 || layout == PixelLayout::bgra8;
 }
 
+bool is_yuva_layout(PixelLayout layout) noexcept {
+  return layout == PixelLayout::yuva420p || layout == PixelLayout::yuva422p ||
+         layout == PixelLayout::yuva444p;
+}
+
+bool has_alpha_layout(PixelLayout layout) noexcept {
+  return is_rgb_layout(layout) || is_yuva_layout(layout);
+}
+
 bool is_8bit_layout(const hal::ColorInfo& color) noexcept {
   return color.bit_depth == hal::BitDepth::unknown || color.bit_depth == hal::BitDepth::bit8;
 }
@@ -32,14 +41,17 @@ std::size_t plane_count(PixelLayout layout) noexcept {
   if (is_rgb_layout(layout)) {
     return 1U;
   }
-  return layout == PixelLayout::nv12 ? 2U : 3U;
+  if (layout == PixelLayout::nv12) {
+    return 2U;
+  }
+  return is_yuva_layout(layout) ? 4U : 3U;
 }
 
 std::size_t plane_width(const VideoFrameFormat& format, std::size_t plane) noexcept {
-  if (plane == 0) {
+  if (plane == 0 || plane == 3) {
     return format.width;
   }
-  if (format.layout == PixelLayout::yuv444p) {
+  if (format.layout == PixelLayout::yuv444p || format.layout == PixelLayout::yuva444p) {
     return format.width;
   }
   // 420 / 422 / nv12 的色度水平减半；nv12 的每采样点 2 字节在 row_bytes 中体现。
@@ -47,7 +59,7 @@ std::size_t plane_width(const VideoFrameFormat& format, std::size_t plane) noexc
 }
 
 std::size_t plane_height(const VideoFrameFormat& format, std::size_t plane) noexcept {
-  if (plane == 0) {
+  if (plane == 0 || plane == 3) {
     return format.height;
   }
   if (format.layout == PixelLayout::nv12) {
@@ -83,9 +95,12 @@ std::size_t plane_offset(const VideoFrameFormat& format, std::size_t plane) noex
 }
 
 std::size_t frame_byte_size(const VideoFrameFormat& format) noexcept {
-  return plane_size(format, 0) +
-         (plane_count(format.layout) > 1 ? plane_size(format, 1) : 0) +
-         (plane_count(format.layout) > 2 ? plane_size(format, 2) : 0);
+  const std::size_t count = plane_count(format.layout);
+  std::size_t total = 0;
+  for (std::size_t plane = 0; plane < count; ++plane) {
+    total += plane_size(format, plane);
+  }
+  return total;
 }
 
 }  // namespace yacut::pipeline

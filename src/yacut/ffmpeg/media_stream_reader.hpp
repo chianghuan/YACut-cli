@@ -40,13 +40,26 @@ struct VideoStreamInfo {
   bool flip_horizontal = false;
   std::uint32_t sar_num = 1;
   std::uint32_t sar_den = 1;
-  std::string codec_name;  // "h264" / "hevc"
+  std::string codec_name;  // "h264" / "hevc" / "av1" / "vp9" / "vp8" / "mjpeg" / "vvc" ...
+  std::string pixel_format_name;
+  std::uint32_t codec_tag = 0;
+  std::string language;
+  std::string title;
+  bool is_default = false;
+  bool has_alpha = false;
+  BitstreamFormat bitstream_format = BitstreamFormat::annexb;
   // 容器头声明的色彩描述（未标注字段为 unspecified，由播放/编辑链按标准兜底）。
   hal::ColorInfo color{hal::ColorPrimaries::unspecified, hal::TransferFunction::unspecified,
                        hal::MatrixCoefficients::unspecified, hal::ColorRange::unspecified,
                        hal::BitDepth::unknown};
-  // 参数集视图，指向读取器内部存储；顺序见 ParameterSetStore。
+  // 流级 HDR 静态元数据与 Dolby Vision 配置（提取自 AVCodecParameters::coded_side_data）。
+  std::optional<hal::HdrStaticMetadata> hdr_metadata;
+  std::optional<hal::DolbyVisionInfo> dolby_vision;
+  std::vector<hal::OwnedSideData> side_data;
+  // 参数集视图，指向读取器内部存储；H.264/HEVC 为 NALU 列表，顺序见 ParameterSetStore。
   std::vector<std::span<const std::uint8_t>> parameter_sets;
+  // 容器原始 extradata 视图（AV1 av1C / VP9 vpcC / MPEG-4 VOL / WMV3 等非 NALU 码流使用）。
+  std::span<const std::uint8_t> extradata;
 };
 
 struct AudioStreamInfo {
@@ -56,8 +69,11 @@ struct AudioStreamInfo {
   std::uint32_t bit_rate = 0;
   std::uint32_t block_align = 0;
   std::uint32_t bits_per_coded_sample = 0;
-  std::string codec_name;  // "aac"
-  // AudioSpecificConfig 视图，指向读取器内部存储。
+  std::string codec_name;  // "aac" / "opus" / "flac" ...
+  std::string language;
+  std::string title;
+  bool is_default = false;
+  // AudioSpecificConfig / OpusHead 等流级 extradata 视图，指向读取器内部存储。
   std::vector<std::span<const std::uint8_t>> parameter_sets;
   std::chrono::nanoseconds frame_duration{0};
   // 流级编解码器前导/尾部填充与 seek 预滚样本数（来自 AVCodecParameters，供软解精确裁剪）。
@@ -66,11 +82,21 @@ struct AudioStreamInfo {
   std::int32_t seek_preroll = 0;
 };
 
+struct SubtitleStreamInfo {
+  std::string codec_name;  // "subrip" / "ass" / "webvtt" / "mov_text" ...
+  std::string language;
+  std::string title;
+  bool is_default = false;
+  // 字幕头（如 ASS/SSA Script Info & Styles），指向读取器内部存储。
+  std::span<const std::uint8_t> extradata;
+};
+
 struct StreamInfo {
   std::uint8_t stream_index = 0;
   StreamKind kind = StreamKind::video;
   VideoStreamInfo video;
   AudioStreamInfo audio;
+  SubtitleStreamInfo subtitle;
 };
 
 struct ContainerInfo {
@@ -78,6 +104,9 @@ struct ContainerInfo {
   std::vector<StreamInfo> streams;
   std::optional<std::uint8_t> video_stream_index;
   std::optional<std::uint8_t> audio_stream_index;
+  std::optional<std::uint8_t> subtitle_stream_index;
+  std::vector<std::uint8_t> audio_stream_indices;
+  std::vector<std::uint8_t> subtitle_stream_indices;
 };
 
 struct ReaderOptions {
@@ -87,6 +116,10 @@ struct ReaderOptions {
   // 订阅的流类别掩码（1 << StreamKind）。未订阅的流在打开时设为 AVDISCARD_ALL，
   // 不产生包、不占预算；纯视频会话因此不会把整片音频缓存进内存。
   std::uint32_t subscribed_kinds = 0x0FU;
+  // 可选：多轨容器中显式指定要读取的流序号（为空时默认选该类别主轨）。
+  std::optional<std::uint8_t> selected_video_stream;
+  std::optional<std::uint8_t> selected_audio_stream;
+  std::optional<std::uint8_t> selected_subtitle_stream;
   // 时间戳展开位宽：MPEG-TS 为 33，32 位微秒源为 32，MP4 通常为 64（不回绕）。
   std::uint32_t wrap_bits = 64;
   // 名义帧间隔；未知时留 0，由不连续检测使用 1 秒下限。

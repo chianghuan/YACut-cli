@@ -27,10 +27,11 @@ enum class StreamKind : std::uint8_t {
   data,
 };
 
-// 压缩比特流格式：起始码（AnnexB）或长度前缀（AVCC/HVCC）。
+// 压缩比特流格式：起始码（AnnexB）、长度前缀（AVCC/HVCC）或非 NALU 完整帧包。
 enum class BitstreamFormat : std::uint8_t {
   annexb = 0,
   avcc,
+  raw_packet,  // AV1 OBU / VP9 / VP8 / MJPEG / MPEG-4 / MPEG-2 / WMV / GIF / 字幕等完整包
 };
 
 // side data 类型。字节布局由类型自身的规范决定，本层只做透传。
@@ -42,6 +43,8 @@ enum class SideDataType : std::uint8_t {
   // 音频样本裁剪元数据（与 FFmpeg AV_PKT_DATA_SKIP_SAMPLES 10 字节小端布局一致：
   // u32 skip_samples | u32 discard_padding | u8 skip_reason | u8 discard_reason）。
   skip_samples,
+  // Matroska / WebM 附加块（如 VP8/VP9 Alpha 通道平面，对应 AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL）。
+  matroska_block_additional,
 };
 
 // 一条 side data：类型 + 原始字节。

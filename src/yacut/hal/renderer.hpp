@@ -48,6 +48,11 @@ enum class PixelFormat : std::uint8_t {
   bgra8,
   nv12,
   yuv420p,
+  yuv422p,
+  yuv444p,
+  yuva420p,
+  yuva422p,
+  yuva444p,
   p010,
   rgb10a2,  // 10bit RGB，A2 为填充位
   rgba16f,  // 半精度浮点 RGBA（线性工作空间）
