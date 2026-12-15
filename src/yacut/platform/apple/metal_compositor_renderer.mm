@@ -43,7 +43,8 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       out_desc.height > kMaxTextureSize) {
     co_return core::ErrorCode::invalid_argument;
   }
-  if (out_desc.format != hal::PixelFormat::bgra8 && out_desc.format != hal::PixelFormat::rgba8) {
+  if (out_desc.format != hal::PixelFormat::bgra8 && out_desc.format != hal::PixelFormat::rgba8 &&
+      out_desc.format != hal::PixelFormat::rgba16f) {
     co_return core::ErrorCode::unsupported_format;
   }
   if (out_desc.kind != hal::TextureKind::native_texture &&
@@ -61,6 +62,10 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   }
   auto* out_gpu = out_handle.as<hal::GpuTexture>();
   out_gpu->color = request.output_color;
+  out_gpu->color.alpha = hal::AlphaMode::premultiplied;
+  if (out_desc.format == hal::PixelFormat::rgba16f) {
+    out_gpu->color.bit_depth = hal::BitDepth::float16;
+  }
   out_gpu->completion_fence = 0;
 
   core::FrameRef out_frame(std::move(out_handle));
@@ -86,7 +91,9 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = dst_tex;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+    rpd.colorAttachments[0].clearColor =
+        request.clear_transparent ? MTLClearColorMake(0.0, 0.0, 0.0, 0.0)
+                                  : MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
     rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
@@ -94,7 +101,7 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       co_return core::ErrorCode::render_failed;
     }
 
-    const std::size_t fmt_idx = out_desc.format == hal::PixelFormat::rgba8 ? 1U : 0U;
+    const std::size_t fmt_idx = format_index(out_desc.format);
     [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
 
     for (const hal::RenderLayer& layer : request.layers) {
@@ -131,6 +138,8 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       u.dst_size[1] = static_cast<float>(out_desc.height);
       u.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
       u.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
+      u.src_is_straight = (src_meta->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
+      u.pad1 = 0U;
 
       [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
       [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];

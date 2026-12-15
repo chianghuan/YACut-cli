@@ -36,7 +36,7 @@ core::Task<core::NodeOutputs> dissolve(OpContext& ctx, std::span<const core::Eva
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(layers.data(), layers.size()),
       .output = ctx.output_descriptor(canvas_width, canvas_height),
-      .output_color = kWorkingColor,
+      .output_color = ctx.working_color(),
       .pts = token.timeline_ts,
       .epoch = token.context.epoch,
   };

@@ -14,16 +14,21 @@ layout(push_constant) uniform ComposePC {
   vec2 dst_size;
   float opacity;
   uint multiply_mode;
-  uint pad0;
+  uint src_is_straight;
   uint pad1;
 } pc;
 
 void main() {
   vec4 c = texture(tex, v_uv);
-  float a = clamp(c.a * pc.opacity, 0.0, 1.0);
+  if (pc.src_is_straight != 0u) {
+    c.rgb *= clamp(c.a, 0.0, 1.0);
+  }
+  float op = clamp(pc.opacity, 0.0, 1.0);
+  c *= op;
   if (pc.multiply_mode != 0u) {
-    out_color = vec4(mix(vec3(1.0), c.rgb, a), 1.0);
+    float a = clamp(c.a, 0.0, 1.0);
+    out_color = vec4(c.rgb + vec3(1.0 - a), a);
     return;
   }
-  out_color = vec4(c.rgb, a);
+  out_color = c;
 }

@@ -64,6 +64,12 @@ enum class BitDepth : std::uint8_t {
   float16 = 16,
 };
 
+// Alpha 通道编码约定：内部工作空间统一为 premultiplied，外部素材默认 straight。
+enum class AlphaMode : std::uint8_t {
+  straight = 0,
+  premultiplied,
+};
+
 // 一帧/一个表面的色彩描述。逐跳携带，使色彩判定不依赖约定。
 struct ColorInfo {
   ColorPrimaries primaries = ColorPrimaries::unspecified;
@@ -71,6 +77,7 @@ struct ColorInfo {
   MatrixCoefficients matrix = MatrixCoefficients::identity;
   ColorRange range = ColorRange::unspecified;
   BitDepth bit_depth = BitDepth::unknown;
+  AlphaMode alpha = AlphaMode::straight;
 
   // HDR 仅由传递函数判定；色域与位深单独表达。
   bool hdr() const noexcept {

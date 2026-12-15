@@ -153,6 +153,7 @@ TEST(VulkanRenderer, ConvertsDisplayP3PrimariesToBt709PreservingGray) {
   creq.output_height = 1;
   creq.output_format = PixelFormat::bgra8;
   creq.output_color = working_color();
+  creq.output_color.transfer = TransferFunction::srgb;
   auto converted = yacut::core::sync_wait(renderer.render(creq, VideoToken{}));
   ASSERT_TRUE(converted.has_value());
 

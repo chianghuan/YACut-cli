@@ -65,6 +65,8 @@ struct EditorRuntime {
   core::Metrics* metrics = nullptr;
   // 解码器软上限（透传给 ClipSessionManager::soft_max_decoders，默认 12 路）。
   std::size_t decode_session_soft_limit = 12;
+  // 是否优先启用 rgba16f 线性工作空间（桌面端默认 true，移动端默认 false；由 EditorConfig 解析）。
+  bool prefer_float16_working_space = true;
 
   // 声明在 pool 之后：析构时先销毁各轨 strand，再销毁底层线程池。
   std::unordered_map<core::TrackId, std::unique_ptr<core::SerialExecutor>>

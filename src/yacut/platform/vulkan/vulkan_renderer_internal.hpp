@@ -29,12 +29,20 @@
 
 namespace yacut::platform::vulkan {
 
-inline constexpr std::array<hal::PixelFormat, 2> kOutputFormats{
-    hal::PixelFormat::bgra8, hal::PixelFormat::rgba8};
-inline constexpr std::array<hal::TransferFunction, 2> kTransferFunctions{
-    hal::TransferFunction::sdr, hal::TransferFunction::srgb};
+inline constexpr std::array<hal::PixelFormat, 3> kOutputFormats{
+    hal::PixelFormat::bgra8, hal::PixelFormat::rgba8, hal::PixelFormat::rgba16f};
+inline constexpr std::array<hal::TransferFunction, 3> kTransferFunctions{
+    hal::TransferFunction::sdr, hal::TransferFunction::srgb, hal::TransferFunction::linear};
 inline constexpr std::uint32_t kMaxTextureSize = 8192;
 inline constexpr std::uint32_t kMaxLayerCount = 64;
+
+inline constexpr std::size_t kFormatCount = 3;
+
+inline constexpr std::size_t format_index(hal::PixelFormat fmt) noexcept {
+  if (fmt == hal::PixelFormat::rgba8) return 1U;
+  if (fmt == hal::PixelFormat::rgba16f) return 2U;
+  return 0U;
+}
 
 // convert 片元的 push constant，须与 shaders/color_convert*.frag 的 layout 逐字节一致。
 struct ColorConvertPushConstants {
@@ -62,7 +70,7 @@ struct ComposePushConstants {
   float dst_size[2];
   float opacity;
   std::uint32_t multiply_mode;
-  std::uint32_t pad0;
+  std::uint32_t src_is_straight;
   std::uint32_t pad1;
 };
 static_assert(sizeof(ComposePushConstants) == 96);
@@ -103,13 +111,13 @@ struct VulkanRenderer::Impl {
   VkPipelineLayout layout_rgb = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose = VK_NULL_HANDLE;
 
-  std::array<VkRenderPass, 2> rp_convert{VK_NULL_HANDLE, VK_NULL_HANDLE};
-  std::array<VkRenderPass, 2> rp_compose{VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkRenderPass, kFormatCount> rp_convert{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkRenderPass, kFormatCount> rp_compose{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
 
-  std::array<VkPipeline, 2> pso_nv12{VK_NULL_HANDLE, VK_NULL_HANDLE};
-  std::array<VkPipeline, 2> pso_yuv420p{VK_NULL_HANDLE, VK_NULL_HANDLE};
-  std::array<VkPipeline, 2> pso_rgb{VK_NULL_HANDLE, VK_NULL_HANDLE};
-  std::array<std::array<VkPipeline, 3>, 2> pso_compose{};
+  std::array<VkPipeline, kFormatCount> pso_nv12{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkPipeline, kFormatCount> pso_yuv420p{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkPipeline, kFormatCount> pso_rgb{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<std::array<VkPipeline, 3>, kFormatCount> pso_compose{};
 
   std::mutex slot_mutex;
   std::vector<std::unique_ptr<CommandSlot>> all_slots;

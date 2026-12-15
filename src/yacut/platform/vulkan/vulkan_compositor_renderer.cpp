@@ -43,7 +43,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
       out_desc.height > kMaxTextureSize) {
     co_return core::ErrorCode::invalid_argument;
   }
-  if (out_desc.format != hal::PixelFormat::bgra8 && out_desc.format != hal::PixelFormat::rgba8) {
+  if (out_desc.format != hal::PixelFormat::bgra8 && out_desc.format != hal::PixelFormat::rgba8 &&
+      out_desc.format != hal::PixelFormat::rgba16f) {
     co_return core::ErrorCode::unsupported_format;
   }
   if (out_desc.kind != hal::TextureKind::native_texture &&
@@ -61,9 +62,13 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
   auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
   out_storage->color = request.output_color;
+  out_storage->color.alpha = hal::AlphaMode::premultiplied;
+  if (out_desc.format == hal::PixelFormat::rgba16f) {
+    out_storage->color.bit_depth = hal::BitDepth::float16;
+  }
   out_storage->completion_fence = 0;
 
-  const std::size_t fmt_idx = out_desc.format == hal::PixelFormat::rgba8 ? 1U : 0U;
+  const std::size_t fmt_idx = format_index(out_desc.format);
   VkFramebuffer fb = ensure_framebuffer(*out_storage, impl_->rp_compose[fmt_idx]);
   if (fb == VK_NULL_HANDLE) {
     co_return core::ErrorCode::render_failed;
@@ -87,7 +92,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
 
   VkClearValue clear_val{};
-  clear_val.color = {{0.0F, 0.0F, 0.0F, 1.0F}};
+  clear_val.color =
+      request.clear_transparent ? VkClearColorValue{{0.0F, 0.0F, 0.0F, 0.0F}}
+                                : VkClearColorValue{{0.0F, 0.0F, 0.0F, 1.0F}};
 
   VkRenderPassBeginInfo rp_begin{};
   rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -180,6 +187,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     pc.dst_size[1] = static_cast<float>(out_desc.height);
     pc.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
     pc.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
+    pc.src_is_straight = (src_storage->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
+    pc.pad1 = 0U;
 
     vkCmdPushConstants(slot->cmd, impl_->layout_compose,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),

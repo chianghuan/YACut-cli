@@ -106,10 +106,17 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height,
   core::BufferTraits traits;
   traits.create = [width, height, format, fill_black]() -> void* {
     auto* tex = new ExportCpuTexture{};
-    tex->pixels.resize(static_cast<std::size_t>(width) * height * 4, 0);
-    if (fill_black) {
-      auto* words = reinterpret_cast<std::uint32_t*>(tex->pixels.data());
-      std::fill_n(words, static_cast<std::size_t>(width) * height, 0xFF000000U);
+    if (format == hal::PixelFormat::nv12) {
+      const std::size_t y_bytes = static_cast<std::size_t>(width) * height;
+      const std::size_t uv_bytes =
+          static_cast<std::size_t>((width + 1U) / 2U) * 2U * ((height + 1U) / 2U);
+      tex->pixels.resize(y_bytes + uv_bytes, 0);
+    } else {
+      tex->pixels.resize(static_cast<std::size_t>(width) * height * 4, 0);
+      if (fill_black) {
+        auto* words = reinterpret_cast<std::uint32_t*>(tex->pixels.data());
+        std::fill_n(words, static_cast<std::size_t>(width) * height, 0xFF000000U);
+      }
     }
     tex->native_texture = tex->pixels.data();
     tex->width = width;
@@ -881,9 +888,11 @@ class YACutExporter::Impl {
     core::Status run_error{};
 
     if (has_video) {
-      // 编码前重采样缓冲池与 CFR 黑底帧池。
+      // 编码前重采样缓冲池、GPU NV12 直出回读缓冲池与 CFR 黑底帧池。
       core::FrameBufferPool resample_pool(
           cpu_texture_traits(target_w, target_h, hal::PixelFormat::bgra8, false), 2);
+      core::FrameBufferPool nv12_pool(
+          cpu_texture_traits(target_w, target_h, hal::PixelFormat::nv12, false), 2);
       core::FrameBufferPool black_pool(
           cpu_texture_traits(content.canvas_width, content.canvas_height, hal::PixelFormat::bgra8,
                              true),
@@ -896,6 +905,8 @@ class YACutExporter::Impl {
         ffmpeg::Muxer& mux;
         std::mutex& mux_mtx;
         core::FrameBufferPool& resample_pool;
+        core::FrameBufferPool& nv12_pool;
+        hal::ColorInfo export_color;
         std::uint32_t target_w;
         std::uint32_t target_h;
         core::FillMode fill_mode;
@@ -906,10 +917,12 @@ class YACutExporter::Impl {
         std::atomic<std::int64_t>& video_pts_ns;
         std::atomic<std::uint64_t>& committed_frames;
         std::vector<std::uint8_t> readback_scratch;
+        bool prefer_nv12_readback = true;
 
         VideoCommitter(Impl& o, hal::IGpuContext& ctx, ffmpeg::FFmpegSoftVideoEncoder& enc,
                        ffmpeg::Muxer& m, std::mutex& mtx, core::FrameBufferPool& rp,
-                       std::uint32_t tw, std::uint32_t th, core::FillMode fm, std::uint8_t idx,
+                       core::FrameBufferPool& np, hal::ColorInfo ec, std::uint32_t tw,
+                       std::uint32_t th, core::FillMode fm, std::uint8_t idx,
                        std::chrono::nanoseconds in_ts, std::chrono::nanoseconds dur,
                        std::uint64_t total, std::atomic<std::int64_t>& vpts,
                        std::atomic<std::uint64_t>& cframes)
@@ -919,6 +932,8 @@ class YACutExporter::Impl {
               mux(m),
               mux_mtx(mtx),
               resample_pool(rp),
+              nv12_pool(np),
+              export_color(ec),
               target_w(tw),
               target_h(th),
               fill_mode(fm),
@@ -943,18 +958,44 @@ class YACutExporter::Impl {
           const bool same_size = (src_tex->width == target_w && src_tex->height == target_h);
 
           if (need_readback && same_size) {
-            core::BufferHandle handle = resample_pool.acquire();
-            if (!handle.valid()) {
-              return core::ErrorCode::encode_failed;
+            bool readback_done = false;
+            if (prefer_nv12_readback) {
+              core::BufferHandle nv_handle = nv12_pool.acquire();
+              if (!nv_handle.valid()) {
+                return core::ErrorCode::encode_failed;
+              }
+              auto* nv_tex = hal::texture_storage_cast<ExportCpuTexture>(nv_handle.data());
+              nv_tex->format = hal::PixelFormat::nv12;
+              std::uint8_t* y_ptr = nv_tex->pixels.data();
+              std::uint8_t* uv_ptr = y_ptr + static_cast<std::size_t>(target_w) * target_h;
+              const hal::ReadbackTarget rb{y_ptr, target_w, target_w, target_h,
+                                           hal::PixelFormat::nv12, uv_ptr,
+                                           static_cast<std::size_t>((target_w + 1U) / 2U) * 2U,
+                                           export_color};
+              const core::Status st = gpu_ctx.readback(frame, rb);
+              if (st.ok()) {
+                to_encode = core::FrameRef(std::move(nv_handle));
+                readback_done = true;
+              } else if (st.error() == core::ErrorCode::unsupported_format) {
+                prefer_nv12_readback = false;
+              } else {
+                return st;
+              }
             }
-            auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
-            dst_tex->format = hal::PixelFormat::bgra8;
-            const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, target_w, target_h,
-                                         hal::PixelFormat::bgra8};
-            if (const core::Status st = gpu_ctx.readback(frame, rb); !st.ok()) {
-              return st;
+            if (!readback_done) {
+              core::BufferHandle handle = resample_pool.acquire();
+              if (!handle.valid()) {
+                return core::ErrorCode::encode_failed;
+              }
+              auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
+              dst_tex->format = hal::PixelFormat::bgra8;
+              const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, target_w, target_h,
+                                           hal::PixelFormat::bgra8, nullptr, 0, export_color};
+              if (const core::Status st = gpu_ctx.readback(frame, rb); !st.ok()) {
+                return st;
+              }
+              to_encode = core::FrameRef(std::move(handle));
             }
-            to_encode = core::FrameRef(std::move(handle));
           } else if (!same_size) {
             core::BufferHandle handle = resample_pool.acquire();
             if (!handle.valid()) {
@@ -965,7 +1006,8 @@ class YACutExporter::Impl {
               readback_scratch.resize(static_cast<std::size_t>(src_tex->width) * src_tex->height *
                                       4U);
               const hal::ReadbackTarget rb{readback_scratch.data(), 0, src_tex->width,
-                                           src_tex->height, hal::PixelFormat::bgra8};
+                                           src_tex->height, hal::PixelFormat::bgra8, nullptr, 0,
+                                           export_color};
               if (const core::Status st = gpu_ctx.readback(frame, rb); !st.ok()) {
                 return st;
               }
@@ -1020,9 +1062,9 @@ class YACutExporter::Impl {
       };
 
       VideoCommitter video_committer(*this, graph->renderer().context(), *video_encoder, muxer,
-                                     mux_mutex, resample_pool, target_w, target_h,
-                                     config.video.fill_mode, video_stream_idx, export_in,
-                                     export_duration, total_frames, video_pts_ns,
+                                     mux_mutex, resample_pool, nv12_pool, config.video.color,
+                                     target_w, target_h, config.video.fill_mode, video_stream_idx,
+                                     export_in, export_duration, total_frames, video_pts_ns,
                                      committed_video_frames);
 
       auto transparent_factory = [&black_pool]() -> core::FrameRef {

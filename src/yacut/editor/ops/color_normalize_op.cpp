@@ -6,6 +6,7 @@
 #include <cstring>
 #include <utility>
 
+#include "yacut/core/color_math.hpp"
 #include "yacut/editor/ops/ops.hpp"
 
 namespace yacut::editor {
@@ -54,83 +55,167 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
   }
 }
 
-// SAR 缩放 + 水平翻转 + 顺时针旋转，一次性输出到目标 BGRA8 缓冲。
+// SAR 缩放 + 水平翻转 + 顺时针旋转，使用 Premultiplied 双线性采样输出到目标 BGRA8 缓冲。
 void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
                         double scale_x, double scale_y, bool flip_h, int rotation_cw,
                         std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h) noexcept {
-  const auto mid_w = static_cast<std::uint32_t>(
-      std::max<long long>(1, static_cast<long long>(std::llround(src_w * scale_x))));
-  const auto mid_h = static_cast<std::uint32_t>(
-      std::max<long long>(1, static_cast<long long>(std::llround(src_h * scale_y))));
-  const auto* src_u32 = reinterpret_cast<const std::uint32_t*>(src);
-  auto* dst_u32 = reinterpret_cast<std::uint32_t*>(dst);
+  const double mid_w =
+      std::max<double>(1.0, static_cast<double>(std::llround(src_w * scale_x)));
+  const double mid_h =
+      std::max<double>(1.0, static_cast<double>(std::llround(src_h * scale_y)));
+  const auto sw_max = static_cast<std::int32_t>(src_w - 1U);
+  const auto sh_max = static_cast<std::int32_t>(src_h - 1U);
   for (std::uint32_t dy = 0; dy < dst_h; ++dy) {
+    std::uint8_t* dst_row = dst + static_cast<std::size_t>(dy) * dst_w * 4U;
     for (std::uint32_t dx = 0; dx < dst_w; ++dx) {
-      std::uint32_t mx = dx;
-      std::uint32_t my = dy;
+      double mx = static_cast<double>(dx) + 0.5;
+      double my = static_cast<double>(dy) + 0.5;
       switch (rotation_cw) {
-        case 90:
-          mx = dy;
-          my = mid_h - 1U - dx;
+        case 90: {
+          const double ox = my;
+          const double oy = mid_h - mx;
+          mx = ox;
+          my = oy;
           break;
+        }
         case 180:
-          mx = mid_w - 1U - dx;
-          my = mid_h - 1U - dy;
+          mx = mid_w - mx;
+          my = mid_h - my;
           break;
-        case 270:
-          mx = mid_w - 1U - dy;
-          my = dx;
+        case 270: {
+          const double ox = mid_w - my;
+          const double oy = mx;
+          mx = ox;
+          my = oy;
           break;
+        }
         default:
           break;
       }
       if (flip_h) {
-        mx = mid_w - 1U - mx;
+        mx = mid_w - mx;
       }
-      const std::uint32_t sx =
-          std::min<std::uint32_t>(static_cast<std::uint32_t>(mx / scale_x), src_w - 1U);
-      const std::uint32_t sy =
-          std::min<std::uint32_t>(static_cast<std::uint32_t>(my / scale_y), src_h - 1U);
-      dst_u32[static_cast<std::size_t>(dy) * dst_w + dx] =
-          src_u32[static_cast<std::size_t>(sy) * src_w + sx];
+      const double u = std::clamp(mx / scale_x - 0.5, 0.0, static_cast<double>(sw_max));
+      const double v = std::clamp(my / scale_y - 0.5, 0.0, static_cast<double>(sh_max));
+      const auto x0 = static_cast<std::int32_t>(std::floor(u));
+      const auto y0 = static_cast<std::int32_t>(std::floor(v));
+      const std::int32_t x1 = std::min(x0 + 1, sw_max);
+      const std::int32_t y1 = std::min(y0 + 1, sh_max);
+      const float fx = static_cast<float>(u - static_cast<double>(x0));
+      const float fy = static_cast<float>(v - static_cast<double>(y0));
+      const float w00 = (1.0F - fx) * (1.0F - fy);
+      const float w10 = fx * (1.0F - fy);
+      const float w01 = (1.0F - fx) * fy;
+      const float w11 = fx * fy;
+
+      const std::uint8_t* p00 =
+          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x0)) * 4U;
+      const std::uint8_t* p10 =
+          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x1)) * 4U;
+      const std::uint8_t* p01 =
+          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x0)) * 4U;
+      const std::uint8_t* p11 =
+          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x1)) * 4U;
+      for (int ch = 0; ch < 4; ++ch) {
+        const float val = static_cast<float>(p00[ch]) * w00 + static_cast<float>(p10[ch]) * w10 +
+                          static_cast<float>(p01[ch]) * w01 + static_cast<float>(p11[ch]) * w11;
+        dst_row[dx * 4U + static_cast<std::size_t>(ch)] =
+            clamp_u8_i32(static_cast<std::int32_t>(std::lround(val)));
+      }
     }
   }
 }
 
 core::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept {
-  const bool full = color.range == hal::ColorRange::full;
-  const bool bt601 = color.matrix == hal::MatrixCoefficients::bt601;
-  core::simd::IntMatrixQ13 m{};
-  if (full) {
-    m.y_offset = 0;
-    m.y_scale = 8192;
-    if (bt601) {
-      m.r_v = 11485;
-      m.g_u = -2819;
-      m.g_v = -5850;
-      m.b_u = 14516;
-    } else {
-      m.r_v = 12901;
-      m.g_u = -1535;
-      m.g_v = -3835;
-      m.b_u = 15201;
-    }
-  } else {
-    m.y_offset = 16;
-    m.y_scale = 9539;
-    if (bt601) {
-      m.r_v = 13074;
-      m.g_u = -3209;
-      m.g_v = -6660;
-      m.b_u = 16525;
-    } else {
-      m.r_v = 14686;
-      m.g_u = -1747;
-      m.g_v = -4365;
-      m.b_u = 17305;
-    }
+  return core::color_math::yuv_to_rgb_q13(color.matrix, color.range);
+}
+
+// CPU 兜底色彩归一化：精确区分 sRGB vs BT.709 传递函数 + 线性光 Primaries 3×3 + Premultiplied Alpha。
+void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_count,
+                                      const hal::ColorInfo& src, const hal::ColorInfo& dst,
+                                      bool source_has_alpha) noexcept {
+  const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
+  const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
+  const bool need_gamut = (sp != dp);
+  const std::uint32_t src_tf = core::color_math::transfer_code(src.transfer);
+  const std::uint32_t dst_tf = core::color_math::transfer_code(dst.transfer);
+  const bool need_transfer = (src_tf != dst_tf);
+  const bool need_color = need_gamut || need_transfer;
+  const bool src_premult = !source_has_alpha || (src.alpha == hal::AlphaMode::premultiplied);
+  const bool dst_premult = (dst.alpha == hal::AlphaMode::premultiplied);
+
+  if (!need_color && src_premult == dst_premult) {
+    return;
   }
-  return m;
+
+  const core::color_math::Mat3 gm = need_gamut ? core::color_math::gamut_matrix(sp, dp)
+                                               : core::color_math::Mat3{};
+  const core::color_math::TransferLuts& luts = core::color_math::transfer_luts();
+  const float* to_lin = (src_tf == core::color_math::kTransferSrgb)
+                            ? luts.u8_to_linear_srgb.data()
+                            : luts.u8_to_linear_bt709.data();
+  const std::uint8_t* from_lin = (dst_tf == core::color_math::kTransferSrgb)
+                                     ? luts.linear_to_u8_srgb.data()
+                                     : luts.linear_to_u8_bt709.data();
+  const bool src_is_linear = (src_tf == core::color_math::kTransferLinear);
+  const bool dst_is_linear = (dst_tf == core::color_math::kTransferLinear);
+
+  auto* bgra32 = reinterpret_cast<std::uint32_t*>(bgra);
+  for (std::size_t i = 0; i < pixel_count; ++i) {
+    const std::uint32_t word = bgra32[i];
+    const std::uint8_t a_u8 = static_cast<std::uint8_t>(word >> 24U);
+    std::uint8_t b_u8 = static_cast<std::uint8_t>(word & 0xFFU);
+    std::uint8_t g_u8 = static_cast<std::uint8_t>((word >> 8U) & 0xFFU);
+    std::uint8_t r_u8 = static_cast<std::uint8_t>((word >> 16U) & 0xFFU);
+    if (!need_color) {
+      if (dst_premult && !src_premult && a_u8 < 255U) {
+        b_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(b_u8) * a_u8 + 127U) / 255U);
+        g_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(g_u8) * a_u8 + 127U) / 255U);
+        r_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(r_u8) * a_u8 + 127U) / 255U);
+        bgra32[i] = (static_cast<std::uint32_t>(a_u8) << 24U) |
+                    (static_cast<std::uint32_t>(r_u8) << 16U) |
+                    (static_cast<std::uint32_t>(g_u8) << 8U) | b_u8;
+      }
+      continue;
+    }
+
+    if (src_premult && a_u8 > 0U && a_u8 < 255U) {
+      b_u8 = static_cast<std::uint8_t>(std::min<std::uint32_t>(255U, (b_u8 * 255U + a_u8 / 2U) / a_u8));
+      g_u8 = static_cast<std::uint8_t>(std::min<std::uint32_t>(255U, (g_u8 * 255U + a_u8 / 2U) / a_u8));
+      r_u8 = static_cast<std::uint8_t>(std::min<std::uint32_t>(255U, (r_u8 * 255U + a_u8 / 2U) / a_u8));
+    }
+    float r = src_is_linear ? (static_cast<float>(r_u8) * (1.0F / 255.0F)) : to_lin[r_u8];
+    float g = src_is_linear ? (static_cast<float>(g_u8) * (1.0F / 255.0F)) : to_lin[g_u8];
+    float b = src_is_linear ? (static_cast<float>(b_u8) * (1.0F / 255.0F)) : to_lin[b_u8];
+    if (need_gamut) {
+      const float nr = gm.m[0][0] * r + gm.m[0][1] * g + gm.m[0][2] * b;
+      const float ng = gm.m[1][0] * r + gm.m[1][1] * g + gm.m[1][2] * b;
+      const float nb = gm.m[2][0] * r + gm.m[2][1] * g + gm.m[2][2] * b;
+      r = nr;
+      g = ng;
+      b = nb;
+    }
+    const float cr = std::clamp(r, 0.0F, 1.0F);
+    const float cg = std::clamp(g, 0.0F, 1.0F);
+    const float cb = std::clamp(b, 0.0F, 1.0F);
+    if (dst_is_linear) {
+      r_u8 = static_cast<std::uint8_t>(cr * 255.0F + 0.5F);
+      g_u8 = static_cast<std::uint8_t>(cg * 255.0F + 0.5F);
+      b_u8 = static_cast<std::uint8_t>(cb * 255.0F + 0.5F);
+    } else {
+      r_u8 = from_lin[static_cast<std::size_t>(cr * 4095.0F + 0.5F)];
+      g_u8 = from_lin[static_cast<std::size_t>(cg * 4095.0F + 0.5F)];
+      b_u8 = from_lin[static_cast<std::size_t>(cb * 4095.0F + 0.5F)];
+    }
+    if (dst_premult && a_u8 < 255U) {
+      b_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(b_u8) * a_u8 + 127U) / 255U);
+      g_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(g_u8) * a_u8 + 127U) / 255U);
+      r_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(r_u8) * a_u8 + 127U) / 255U);
+    }
+    bgra32[i] = (static_cast<std::uint32_t>(a_u8) << 24U) |
+                (static_cast<std::uint32_t>(r_u8) << 16U) |
+                (static_cast<std::uint32_t>(g_u8) << 8U) | b_u8;
+  }
 }
 
 }  // namespace
@@ -181,8 +266,8 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
       req.input = std::move(imported.value().frame);
       req.output_width = out_w;
       req.output_height = out_h;
-      req.output_format = hal::PixelFormat::bgra8;
-      req.output_color = kWorkingColor;
+      req.output_format = ctx.working_format();
+      req.output_color = ctx.working_color();
       req.rotation_cw = pkt->rotation_cw;
       req.flip_horizontal = pkt->flip_horizontal;
       auto converted = co_await color_renderer->render(req, token);
@@ -250,6 +335,13 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
 
+  const bool source_has_alpha = (pkt->layout == pipeline::PixelLayout::bgra8 ||
+                                 pkt->layout == pipeline::PixelLayout::rgba8);
+  apply_color_and_premult_bgra_cpu(dst_storage->pixels.data(),
+                                   static_cast<std::size_t>(pkt->width) * pkt->height, pkt->color,
+                                   kWorkingColor, source_has_alpha);
+  dst_storage->color = kWorkingColor;
+
   core::FrameRef result_frame(std::move(dst_h));
   if (needs_transform) {
     core::BufferHandle xf_h = ctx.cpu_bgra_pool(out_w, out_h).acquire();
@@ -261,11 +353,12 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     transform_bgra_cpu(pre->pixels.data(), pkt->width, pkt->height, pkt->sar_scale_x,
                        pkt->sar_scale_y, pkt->flip_horizontal, pkt->rotation_cw,
                        xf_storage->pixels.data(), out_w, out_h);
+    xf_storage->color = kWorkingColor;
     result_frame = core::FrameRef(std::move(xf_h));
   }
 
   // 若当前挂载了 GPU 渲染器但输入是 GPU 不直接支持的格式（如 yuv444p），
-  // 将 CPU 归一化后的 BGRA8 帧上传为 GPU native_texture，保证后续合成全链路零回读。
+  // 将 CPU 归一化后的 BGRA8 帧上传为 GPU native_texture，并在 float16 工作空间下转为 rgba16f 线性。
   if (color_renderer != nullptr) {
     const auto* cpu_tex = hal::texture_storage_cast<CpuTextureStorage>(result_frame.payload());
     hal::ExternalTexture ext;
@@ -278,6 +371,19 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     ext.owner = result_frame;
     auto imported = ctx.renderer.context().import_texture(ext);
     if (imported) {
+      if (ctx.working_format() == hal::PixelFormat::rgba16f) {
+        hal::ColorConvertRequest req;
+        req.input = std::move(imported.value().frame);
+        req.output_width = out_w;
+        req.output_height = out_h;
+        req.output_format = hal::PixelFormat::rgba16f;
+        req.output_color = ctx.working_color();
+        auto converted = co_await color_renderer->render(req, token);
+        if (converted) {
+          co_return core::NodeOutputs::single(std::move(converted.value().frame));
+        }
+        co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+      }
       co_return core::NodeOutputs::single(std::move(imported.value().frame));
     }
   }

@@ -131,11 +131,17 @@ struct ImportedTexture {
 // GPU→CPU 像素回读目标描述（供导出软编、截帧与非直通 Surface 共用）。
 struct ReadbackTarget {
   std::uint8_t* data = nullptr;
-  // 每行字节跨度；0 表示按 width * 4 紧密排列。
+  // 每行字节跨度；0 表示按目标格式紧密排列（bgra8/rgba8 为 width * 4，nv12 Y 平面为 width）。
   std::size_t stride = 0;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   PixelFormat format = PixelFormat::bgra8;
+  // 多平面目标（如 NV12 的 UV 平面）使用；单平面格式置 nullptr。
+  std::uint8_t* uv_data = nullptr;
+  // NV12 UV 平面每行字节跨度；0 表示紧密排列（((width + 1) / 2) * 2）。
+  std::size_t uv_stride = 0;
+  // 目标色彩描述（GPU 回读转换如 rgba16f → bgra8 / nv12 时决定 OETF、YUV 矩阵与量化范围）。
+  ColorInfo output_color{};
 };
 
 // GPU 上下文：渲染执行器、纹理池与外部纹理导入的归属者。
@@ -256,6 +262,8 @@ struct RenderRequest {
   ColorInfo output_color;
   std::chrono::nanoseconds pts{0};  // 呈现时间戳
   std::uint64_t epoch = 0;          // 时间线代次，代次失效时后端应提前放弃
+  // 为 true 时画布清空为透明 (0,0,0,0)（用于嵌套合成 / 透明画布输出）；默认 false 清空为不透明黑 (0,0,0,1)。
+  bool clear_transparent = false;
 };
 
 // 合成输出。

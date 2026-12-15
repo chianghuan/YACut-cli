@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include "yacut/core/color_math.hpp"
 #include "yacut/platform/vulkan/vulkan_gpu_context.hpp"
 
 #include <algorithm>
@@ -1098,17 +1099,29 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
       storage->height != target.height) {
     return core::ErrorCode::invalid_argument;
   }
-  if ((storage->format != hal::PixelFormat::bgra8 && storage->format != hal::PixelFormat::rgba8) ||
-      (target.format != hal::PixelFormat::bgra8 && target.format != hal::PixelFormat::rgba8)) {
+  const bool src_supported =
+      (storage->format == hal::PixelFormat::bgra8 || storage->format == hal::PixelFormat::rgba8 ||
+       storage->format == hal::PixelFormat::rgba16f);
+  const bool dst_supported =
+      (target.format == hal::PixelFormat::bgra8 || target.format == hal::PixelFormat::rgba8 ||
+       target.format == hal::PixelFormat::nv12);
+  if (!src_supported || !dst_supported) {
     return core::ErrorCode::unsupported_format;
   }
-
-  const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
-  const std::size_t dst_stride = target.stride == 0 ? row_bytes : target.stride;
-  if (dst_stride < row_bytes) {
+  if (target.format == hal::PixelFormat::nv12 && target.uv_data == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
-  const VkDeviceSize total_bytes = static_cast<VkDeviceSize>(row_bytes) * target.height;
+
+  const std::size_t src_bpp = (storage->format == hal::PixelFormat::rgba16f) ? 8U : 4U;
+  const std::size_t src_row_bytes = static_cast<std::size_t>(target.width) * src_bpp;
+  const std::size_t dst_row_bytes = (target.format == hal::PixelFormat::nv12)
+                                        ? static_cast<std::size_t>(target.width)
+                                        : static_cast<std::size_t>(target.width) * 4U;
+  const std::size_t dst_stride = target.stride == 0 ? dst_row_bytes : target.stride;
+  if (dst_stride < dst_row_bytes) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const VkDeviceSize total_bytes = static_cast<VkDeviceSize>(src_row_bytes) * target.height;
 
   std::lock_guard<std::mutex> rlock(readback_mutex);
   if (readback_slots.empty()) {
@@ -1199,16 +1212,146 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
   }
 
   const auto* src = static_cast<const std::uint8_t*>(slot.mapped);
+  const auto f16_to_f32 = [](std::uint16_t h) noexcept -> float {
+    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000U) << 16U;
+    const std::uint32_t exp = (h >> 10U) & 0x1FU;
+    const std::uint32_t mant = h & 0x03FFU;
+    std::uint32_t bits = 0;
+    if (exp == 0) {
+      if (mant != 0) {
+        float v = static_cast<float>(mant) / 1024.0F * (1.0F / 16384.0F);
+        return (sign != 0U) ? -v : v;
+      }
+      bits = sign;
+    } else if (exp == 31U) {
+      bits = sign | 0x7F800000U | (mant << 13U);
+    } else {
+      bits = sign | ((exp + 112U) << 23U) | (mant << 13U);
+    }
+    float out = 0.0F;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+  };
+
+  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12) {
+    const std::uint32_t dst_tf = core::color_math::transfer_code(
+        target.output_color.transfer == hal::TransferFunction::unspecified
+            ? hal::TransferFunction::sdr
+            : target.output_color.transfer);
+    const bool src_is_f16 = (storage->format == hal::PixelFormat::rgba16f);
+    const bool src_is_bgra = (storage->format == hal::PixelFormat::bgra8);
+    const auto fetch_encoded_rgb = [&](std::uint32_t x, std::uint32_t y, float& r, float& g,
+                                       float& b, float& a) noexcept {
+      if (src_is_f16) {
+        const auto* px = reinterpret_cast<const std::uint16_t*>(
+            src + (static_cast<std::size_t>(y) * target.width + x) * 8U);
+        r = core::color_math::from_linear(std::clamp(f16_to_f32(px[0]), 0.0F, 1.0F), dst_tf);
+        g = core::color_math::from_linear(std::clamp(f16_to_f32(px[1]), 0.0F, 1.0F), dst_tf);
+        b = core::color_math::from_linear(std::clamp(f16_to_f32(px[2]), 0.0F, 1.0F), dst_tf);
+        a = std::clamp(f16_to_f32(px[3]), 0.0F, 1.0F);
+      } else {
+        const std::uint8_t* px = src + (static_cast<std::size_t>(y) * target.width + x) * 4U;
+        r = static_cast<float>(src_is_bgra ? px[2] : px[0]) / 255.0F;
+        g = static_cast<float>(px[1]) / 255.0F;
+        b = static_cast<float>(src_is_bgra ? px[0] : px[2]) / 255.0F;
+        a = static_cast<float>(px[3]) / 255.0F;
+      }
+    };
+
+    if (target.format == hal::PixelFormat::nv12) {
+      const std::uint32_t cw = (target.width + 1U) / 2U;
+      const std::uint32_t ch = (target.height + 1U) / 2U;
+      const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
+      const std::size_t uv_dst_stride = target.uv_stride == 0 ? uv_row_bytes : target.uv_stride;
+      if (uv_dst_stride < uv_row_bytes) {
+        return core::ErrorCode::invalid_argument;
+      }
+      const hal::MatrixCoefficients out_mat =
+          target.output_color.matrix == hal::MatrixCoefficients::identity ||
+                  target.output_color.matrix == hal::MatrixCoefficients::unspecified
+              ? hal::MatrixCoefficients::bt709
+              : target.output_color.matrix;
+      const hal::ColorRange out_range = target.output_color.range == hal::ColorRange::unspecified
+                                            ? hal::ColorRange::limited
+                                            : target.output_color.range;
+      const core::color_math::RgbToYuvCoeffs r2y =
+          core::color_math::rgb_to_yuv_coeffs(out_mat, out_range);
+      for (std::uint32_t cy = 0; cy < ch; ++cy) {
+        const std::uint32_t y0 = cy * 2U;
+        const std::uint32_t y1 = std::min(y0 + 1U, target.height - 1U);
+        std::uint8_t* uv_row = target.uv_data + static_cast<std::size_t>(cy) * uv_dst_stride;
+        for (std::uint32_t cx = 0; cx < cw; ++cx) {
+          const std::uint32_t x0 = cx * 2U;
+          const std::uint32_t x1 = std::min(x0 + 1U, target.width - 1U);
+          float r00 = 0, g00 = 0, b00 = 0, a00 = 0;
+          float r10 = 0, g10 = 0, b10 = 0, a10 = 0;
+          float r01 = 0, g01 = 0, b01 = 0, a01 = 0;
+          float r11 = 0, g11 = 0, b11 = 0, a11 = 0;
+          fetch_encoded_rgb(x0, y0, r00, g00, b00, a00);
+          fetch_encoded_rgb(x1, y0, r10, g10, b10, a10);
+          fetch_encoded_rgb(x0, y1, r01, g01, b01, a01);
+          fetch_encoded_rgb(x1, y1, r11, g11, b11, a11);
+          auto to_y = [&](float r, float g, float b) noexcept -> std::uint8_t {
+            const float v = r2y.y_offset + r2y.y_scale * (r2y.kr * r + r2y.kg * g + r2y.kb * b);
+            return static_cast<std::uint8_t>(std::clamp(std::lround(v * 255.0F), 0L, 255L));
+          };
+          target.data[static_cast<std::size_t>(y0) * dst_stride + x0] = to_y(r00, g00, b00);
+          if (x0 + 1U < target.width) {
+            target.data[static_cast<std::size_t>(y0) * dst_stride + (x0 + 1U)] =
+                to_y(r10, g10, b10);
+          }
+          if (y0 + 1U < target.height) {
+            target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + x0] =
+                to_y(r01, g01, b01);
+            if (x0 + 1U < target.width) {
+              target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + (x0 + 1U)] =
+                  to_y(r11, g11, b11);
+            }
+          }
+          const float ar = 0.25F * (r00 + r10 + r01 + r11);
+          const float ag = 0.25F * (g00 + g10 + g01 + g11);
+          const float ab = 0.25F * (b00 + b10 + b01 + b11);
+          const float luma = r2y.kr * ar + r2y.kg * ag + r2y.kb * ab;
+          const float cb = r2y.uv_offset + r2y.uv_scale * ((ab - luma) / (2.0F * (1.0F - r2y.kb)));
+          const float cr = r2y.uv_offset + r2y.uv_scale * ((ar - luma) / (2.0F * (1.0F - r2y.kr)));
+          uv_row[cx * 2U + 0] =
+              static_cast<std::uint8_t>(std::clamp(std::lround(cb * 255.0F), 0L, 255L));
+          uv_row[cx * 2U + 1] =
+              static_cast<std::uint8_t>(std::clamp(std::lround(cr * 255.0F), 0L, 255L));
+        }
+      }
+      return {};
+    }
+
+    const bool dst_is_bgra = (target.format == hal::PixelFormat::bgra8);
+    for (std::uint32_t y = 0; y < target.height; ++y) {
+      std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
+      for (std::uint32_t x = 0; x < target.width; ++x) {
+        float r = 0, g = 0, b = 0, a = 0;
+        fetch_encoded_rgb(x, y, r, g, b, a);
+        const auto ru = static_cast<std::uint8_t>(std::clamp(std::lround(r * 255.0F), 0L, 255L));
+        const auto gu = static_cast<std::uint8_t>(std::clamp(std::lround(g * 255.0F), 0L, 255L));
+        const auto bu = static_cast<std::uint8_t>(std::clamp(std::lround(b * 255.0F), 0L, 255L));
+        const auto au = static_cast<std::uint8_t>(std::clamp(std::lround(a * 255.0F), 0L, 255L));
+        dst_row[x * 4U + 0] = dst_is_bgra ? bu : ru;
+        dst_row[x * 4U + 1] = gu;
+        dst_row[x * 4U + 2] = dst_is_bgra ? ru : bu;
+        dst_row[x * 4U + 3] = au;
+      }
+    }
+    return {};
+  }
+
   const bool swap_rb = (storage->format != target.format);
-  if (!swap_rb && dst_stride == row_bytes) {
+  if (!swap_rb && dst_stride == dst_row_bytes) {
     std::memcpy(target.data, src, static_cast<std::size_t>(total_bytes));
     return {};
   }
   for (std::uint32_t y = 0; y < target.height; ++y) {
-    const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
+    const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * src_row_bytes;
     std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
     if (!swap_rb) {
-      std::memcpy(dst_row, src_row, row_bytes);
+      std::memcpy(dst_row, src_row, dst_row_bytes);
     } else {
       for (std::uint32_t x = 0; x < target.width; ++x) {
         dst_row[x * 4U + 0] = src_row[x * 4U + 2];
