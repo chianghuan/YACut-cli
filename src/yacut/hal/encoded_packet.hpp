@@ -58,6 +58,13 @@ struct EncodedPacket {
   std::span<const std::uint8_t> data;   // 压缩比特流（NAL 单元或完整包）
   std::chrono::nanoseconds pts{0};      // 呈现时间（素材时间轴，0 = 素材最早呈现时刻，可为负）
   std::chrono::nanoseconds dts{0};      // 解码顺序时间；无 B 帧时等于 pts
+  // 可选精确有理时间戳（编码器 → 封装器直通，消除 NTSC 与 44.1kHz 经 ns 往返产生的 ±1 tick 抖动）。
+  // time_base_num > 0 && time_base_den > 0 时有效；否则下游回退使用 pts / dts（ns）。
+  std::int64_t raw_pts = 0;
+  std::int64_t raw_dts = 0;
+  std::int64_t raw_duration = 0;
+  std::uint32_t time_base_num = 0;
+  std::uint32_t time_base_den = 1;
   std::uint8_t stream_index = 0;        // 容器内流序号；封装器据此做每流有序校验
   StreamKind kind = StreamKind::video;  // 流类别，离开读取器后仍可无歧义路由
   bool is_key_frame = false;            // 是否关键帧（flush / seek 判定用）
@@ -76,6 +83,10 @@ struct EncodedPacket {
   // 类型擦除所有者：仅由 demux 填充；为空表示「不拥有数据」。
   // 最后一个引用销毁时归还底层缓冲区。
   std::shared_ptr<const void> owner;
+
+  bool has_rational_timestamps() const noexcept {
+    return time_base_num > 0 && time_base_den > 0;
+  }
 };
 
 }  // namespace yacut::hal

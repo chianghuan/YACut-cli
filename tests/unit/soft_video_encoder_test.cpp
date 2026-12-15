@@ -16,11 +16,16 @@
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "support/test_framework.hpp"
+
+extern "C" {
+#include <libavformat/avformat.h>
+}
 
 namespace {
 
@@ -449,4 +454,299 @@ TEST(FFmpegSoftVideoEncoder, HevcRoundTrip) {
 
   std::error_code ec;
   std::filesystem::remove(mp4, ec);
+}
+
+namespace {
+
+struct Mp4StreamTiming {
+  bool found = false;
+  int tb_num = 0;
+  int tb_den = 0;
+  int avg_fps_num = 0;
+  int avg_fps_den = 0;
+  std::vector<std::int64_t> pts;
+  std::vector<std::int64_t> dts;
+  std::vector<std::int64_t> durations;
+};
+
+struct Mp4RationalTiming {
+  bool opened = false;
+  Mp4StreamTiming video;
+  Mp4StreamTiming audio;
+};
+
+Mp4RationalTiming inspect_mp4_rational_timing(const std::filesystem::path& mp4) {
+  Mp4RationalTiming out;
+  AVFormatContext* fmt = nullptr;
+  if (avformat_open_input(&fmt, mp4.string().c_str(), nullptr, nullptr) < 0 || fmt == nullptr) {
+    return out;
+  }
+  if (avformat_find_stream_info(fmt, nullptr) < 0) {
+    avformat_close_input(&fmt);
+    return out;
+  }
+  out.opened = true;
+  int video_idx = -1;
+  int audio_idx = -1;
+  for (unsigned int i = 0; i < fmt->nb_streams; ++i) {
+    const AVStream* st = fmt->streams[i];
+    if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && video_idx < 0) {
+      video_idx = static_cast<int>(i);
+      out.video.found = true;
+      out.video.tb_num = st->time_base.num;
+      out.video.tb_den = st->time_base.den;
+      out.video.avg_fps_num = st->avg_frame_rate.num;
+      out.video.avg_fps_den = st->avg_frame_rate.den;
+    } else if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_idx < 0) {
+      audio_idx = static_cast<int>(i);
+      out.audio.found = true;
+      out.audio.tb_num = st->time_base.num;
+      out.audio.tb_den = st->time_base.den;
+    }
+  }
+  AVPacket* pkt = av_packet_alloc();
+  while (pkt != nullptr && av_read_frame(fmt, pkt) >= 0) {
+    if (pkt->stream_index == video_idx) {
+      out.video.pts.push_back(pkt->pts);
+      out.video.dts.push_back(pkt->dts);
+      out.video.durations.push_back(pkt->duration);
+    } else if (pkt->stream_index == audio_idx) {
+      out.audio.pts.push_back(pkt->pts);
+      out.audio.dts.push_back(pkt->dts);
+      out.audio.durations.push_back(pkt->duration);
+    }
+    av_packet_unref(pkt);
+  }
+  av_packet_free(&pkt);
+  avformat_close_input(&fmt);
+  return out;
+}
+
+}  // namespace
+
+TEST(FFmpegSoftVideoEncoder, ComputeExportVideoTimeBaseCoversStandardAndNtsc) {
+  using yacut::core::RationalFps;
+  using yacut::hal::ExportVideoTimeBase;
+  using yacut::hal::compute_export_video_time_base;
+
+  // 便捷工厂校验。
+  EXPECT_EQ(RationalFps::fps_24(), (RationalFps{24, 1}));
+  EXPECT_EQ(RationalFps::fps_25(), (RationalFps{25, 1}));
+  EXPECT_EQ(RationalFps::fps_30(), (RationalFps{30, 1}));
+  EXPECT_EQ(RationalFps::fps_50(), (RationalFps{50, 1}));
+  EXPECT_EQ(RationalFps::fps_60(), (RationalFps{60, 1}));
+  EXPECT_EQ(RationalFps::ntsc_23_976(), (RationalFps{24000, 1001}));
+  EXPECT_EQ(RationalFps::ntsc_29_97(), (RationalFps{30000, 1001}));
+  EXPECT_EQ(RationalFps::ntsc_59_94(), (RationalFps{60000, 1001}));
+
+  // NTSC 帧率：timescale 精确等于 num，每帧 1001 ticks。
+  const ExportVideoTimeBase tb23976 = compute_export_video_time_base(24000, 1001);
+  EXPECT_EQ(tb23976.fps_num, std::uint32_t{24000});
+  EXPECT_EQ(tb23976.fps_den, std::uint32_t{1001});
+  EXPECT_EQ(tb23976.timescale, std::uint32_t{24000});
+  EXPECT_EQ(tb23976.ticks_per_frame, std::int64_t{1001});
+
+  const ExportVideoTimeBase tb2997 = compute_export_video_time_base(30000, 1001);
+  EXPECT_EQ(tb2997.timescale, std::uint32_t{30000});
+  EXPECT_EQ(tb2997.ticks_per_frame, std::int64_t{1001});
+
+  const ExportVideoTimeBase tb5994 = compute_export_video_time_base(60000, 1001);
+  EXPECT_EQ(tb5994.timescale, std::uint32_t{60000});
+  EXPECT_EQ(tb5994.ticks_per_frame, std::int64_t{1001});
+
+  const ExportVideoTimeBase tb11988 = compute_export_video_time_base(120000, 1001);
+  EXPECT_EQ(tb11988.timescale, std::uint32_t{120000});
+  EXPECT_EQ(tb11988.ticks_per_frame, std::int64_t{1001});
+
+  // 未约分输入自动约分：60000/2002 -> 30000/1001。
+  const ExportVideoTimeBase tb_unreduced = compute_export_video_time_base(60000, 2002);
+  EXPECT_EQ(tb_unreduced.fps_num, std::uint32_t{30000});
+  EXPECT_EQ(tb_unreduced.fps_den, std::uint32_t{1001});
+  EXPECT_EQ(tb_unreduced.timescale, std::uint32_t{30000});
+  EXPECT_EQ(tb_unreduced.ticks_per_frame, std::int64_t{1001});
+
+  // 整数帧率：timescale 放大至 >= 10000 且保持精确整数倍。
+  const struct {
+    std::uint32_t num;
+    std::uint32_t den;
+  } cases[] = {
+      {24, 1}, {25, 1}, {30, 1}, {50, 1}, {60, 1}, {120, 1}, {2997, 100}, {1, 1},
+  };
+  for (const auto& c : cases) {
+    const ExportVideoTimeBase tb = compute_export_video_time_base(c.num, c.den);
+    EXPECT_TRUE(tb.timescale >= 10000U);
+    EXPECT_EQ(static_cast<std::uint64_t>(tb.ticks_per_frame) * tb.fps_num,
+              static_cast<std::uint64_t>(tb.timescale) * tb.fps_den);
+  }
+}
+
+TEST(FFmpegSoftVideoEncoder, NtscSubmitFrameTicksAndMuxExactCfrWithBFrames) {
+  const struct {
+    std::uint32_t num;
+    std::uint32_t den;
+    const char* file;
+  } cases[] = {
+      {24000, 1001, "ntsc_23976_bframes.mp4"},
+      {30000, 1001, "ntsc_2997_bframes.mp4"},
+      {60000, 1001, "ntsc_5994_bframes.mp4"},
+  };
+
+  for (const auto& c : cases) {
+    FFmpegSoftVideoEncoder encoder;
+    VideoEncoderConfig config;
+    config.codec = VideoCodec::h264;
+    config.width = 160;
+    config.height = 120;
+    config.fps_numerator = c.num;
+    config.fps_denominator = c.den;
+    config.speed_preset = EncoderSpeedPreset::fast;
+    config.max_b_frames = 2;
+
+    ASSERT_TRUE(encoder.configure(config).ok());
+    const auto params = encoder.stream_params();
+    EXPECT_EQ(params.fps_numerator, c.num);
+    EXPECT_EQ(params.fps_denominator, c.den);
+    EXPECT_EQ(params.time_base_num, std::uint32_t{1});
+    EXPECT_EQ(params.time_base_den, c.num);
+
+    const auto tb = yacut::hal::compute_export_video_time_base(c.num, c.den);
+    PatternFramePool pool(160, 120);
+    std::vector<EncodedPacket> packets;
+    constexpr std::uint32_t kFrameCount = 15;
+    for (std::uint32_t i = 0; i < kFrameCount; ++i) {
+      FrameRef frame = pool.next(i);
+      const std::int64_t pts_ticks = static_cast<std::int64_t>(i) * tb.ticks_per_frame;
+      ASSERT_TRUE(encoder.submit_frame_ticks(frame, pts_ticks, 1U, tb.timescale).ok());
+      for (;;) {
+        Expected<EncodedPacket> pkt = sync_wait(encoder.retrieve_packet());
+        if (!pkt) {
+          break;
+        }
+        EXPECT_TRUE(pkt.value().has_rational_timestamps());
+        EXPECT_EQ(pkt.value().time_base_num, std::uint32_t{1});
+        EXPECT_EQ(pkt.value().time_base_den, tb.timescale);
+        packets.push_back(std::move(pkt).value());
+      }
+    }
+    ASSERT_TRUE(encoder.flush().ok());
+    for (;;) {
+      Expected<EncodedPacket> pkt = sync_wait(encoder.retrieve_packet());
+      if (!pkt) {
+        break;
+      }
+      EXPECT_TRUE(pkt.value().has_rational_timestamps());
+      packets.push_back(std::move(pkt).value());
+    }
+    ASSERT_EQ(packets.size(), std::size_t{kFrameCount});
+
+    const std::filesystem::path mp4 = temp_mp4_path(c.file);
+    Muxer mux;
+    StreamParams stream;
+    stream.kind = StreamKind::video;
+    stream.video = params;
+    ASSERT_TRUE(mux.open(mp4.string(), "mp4", std::span<const StreamParams>(&stream, 1)).ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (const EncodedPacket& pkt : packets) {
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    const Mp4RationalTiming timing = inspect_mp4_rational_timing(mp4);
+    ASSERT_TRUE(timing.opened);
+    ASSERT_TRUE(timing.video.found);
+    EXPECT_EQ(timing.video.tb_num, 1);
+    EXPECT_EQ(timing.video.tb_den, static_cast<int>(c.num));
+    EXPECT_EQ(timing.video.avg_fps_num, static_cast<int>(c.num));
+    EXPECT_EQ(timing.video.avg_fps_den, static_cast<int>(c.den));
+    ASSERT_EQ(timing.video.pts.size(), std::size_t{kFrameCount});
+
+    bool has_b_reorder = false;
+    for (std::size_t i = 0; i < timing.video.pts.size(); ++i) {
+      EXPECT_EQ(timing.video.durations[i], std::int64_t{1001});
+      if (i > 0) {
+        EXPECT_TRUE(timing.video.dts[i] > timing.video.dts[i - 1]);
+      }
+      if (timing.video.pts[i] != timing.video.dts[i]) {
+        has_b_reorder = true;
+      }
+    }
+    EXPECT_TRUE(has_b_reorder);
+
+    std::vector<std::int64_t> sorted_pts = timing.video.pts;
+    std::sort(sorted_pts.begin(), sorted_pts.end());
+    for (std::size_t i = 0; i < sorted_pts.size(); ++i) {
+      EXPECT_EQ(sorted_pts[i], static_cast<std::int64_t>(i) * 1001);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove(mp4, ec);
+  }
+}
+
+TEST(FFmpegSoftVideoEncoder, Audio44100AacMuxHasExactSampleRateTicks) {
+  yacut::ffmpeg::AudioEncoder encoder;
+  yacut::ffmpeg::AudioEncoderConfig cfg;
+  cfg.sample_rate = 44100;
+  cfg.channel_count = 2;
+  cfg.bitrate = 128000;
+  ASSERT_TRUE(encoder.configure(cfg).ok());
+
+  const auto audio_params = encoder.stream_params();
+  ASSERT_TRUE(audio_params.has_value());
+
+  std::vector<float> pcm(1024U * 2U, 0.0F);
+  std::vector<EncodedPacket> packets;
+  for (int block = 0; block < 12; ++block) {
+    ASSERT_TRUE(encoder.submit(pcm, 1024).ok());
+    for (;;) {
+      Expected<EncodedPacket> pkt = encoder.next_packet();
+      if (!pkt) {
+        break;
+      }
+      EXPECT_TRUE(pkt.value().has_rational_timestamps());
+      EXPECT_EQ(pkt.value().time_base_num, std::uint32_t{1});
+      EXPECT_EQ(pkt.value().time_base_den, std::uint32_t{44100});
+      packets.push_back(std::move(pkt).value());
+    }
+  }
+  ASSERT_TRUE(encoder.flush().ok());
+  for (;;) {
+    Expected<EncodedPacket> pkt = encoder.next_packet();
+    if (!pkt) {
+      break;
+    }
+    EXPECT_TRUE(pkt.value().has_rational_timestamps());
+    packets.push_back(std::move(pkt).value());
+  }
+  ASSERT_TRUE(packets.size() >= 10U);
+
+  const std::filesystem::path m4a = temp_mp4_path("audio_44100_exact.m4a");
+  Muxer mux;
+  StreamParams stream;
+  stream.kind = StreamKind::audio;
+  stream.audio = audio_params.value();
+  ASSERT_TRUE(mux.open(m4a.string(), "m4a", std::span<const StreamParams>(&stream, 1)).ok());
+  ASSERT_TRUE(mux.write_header().ok());
+  for (const EncodedPacket& pkt : packets) {
+    ASSERT_TRUE(mux.submit_packet(pkt).ok());
+  }
+  ASSERT_TRUE(mux.write_trailer().ok());
+  mux.close();
+
+  const Mp4RationalTiming timing = inspect_mp4_rational_timing(m4a);
+  ASSERT_TRUE(timing.opened);
+  ASSERT_TRUE(timing.audio.found);
+  EXPECT_EQ(timing.audio.tb_num, 1);
+  EXPECT_EQ(timing.audio.tb_den, 44100);
+  ASSERT_TRUE(timing.audio.dts.size() >= 10U);
+  for (std::size_t i = 0; i < timing.audio.dts.size(); ++i) {
+    EXPECT_EQ(timing.audio.durations[i], std::int64_t{1024});
+    if (i > 0) {
+      EXPECT_EQ(timing.audio.dts[i] - timing.audio.dts[i - 1], std::int64_t{1024});
+    }
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(m4a, ec);
 }

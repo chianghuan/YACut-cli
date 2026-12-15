@@ -29,7 +29,6 @@ namespace {
 
 constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000LL;
 constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
-constexpr AVRational kEncoderTimeBase{1, 1'000'000};
 
 constexpr std::uint32_t kMaxSoftWidth = 7680;
 constexpr std::uint32_t kMaxSoftHeight = 4320;
@@ -332,12 +331,14 @@ class FFmpegSoftVideoEncoder::Impl {
       return core::ErrorCode::backend_creation_failed;
     }
 
+    const hal::ExportVideoTimeBase tb =
+        hal::compute_export_video_time_base(config.fps_numerator, config.fps_denominator);
+
     context_->width = static_cast<int>(config.width);
     context_->height = static_cast<int>(config.height);
     context_->pix_fmt = AV_PIX_FMT_YUV420P;
-    context_->time_base = kEncoderTimeBase;
-    context_->framerate = AVRational{static_cast<int>(config.fps_numerator),
-                                     static_cast<int>(config.fps_denominator)};
+    context_->time_base = AVRational{1, static_cast<int>(tb.timescale)};
+    context_->framerate = AVRational{static_cast<int>(tb.fps_num), static_cast<int>(tb.fps_den)};
     context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if (config.closed_gop) {
       context_->flags |= AV_CODEC_FLAG_CLOSED_GOP;
@@ -477,6 +478,7 @@ class FFmpegSoftVideoEncoder::Impl {
     }
 
     config_ = config;
+    time_base_ = tb;
     backend_name_ = "ffmpeg-" + codec_name;
     flushed_ = false;
     configured_ = true;
@@ -484,6 +486,33 @@ class FFmpegSoftVideoEncoder::Impl {
   }
 
   core::Status submit_frame(const core::FrameRef& frame, std::chrono::nanoseconds pts) {
+    if (!configured_ || context_ == nullptr) {
+      return core::ErrorCode::not_ready;
+    }
+    const std::int64_t pts_ticks =
+        av_rescale_q_rnd(pts.count(), kNanosecondsTimeBase, context_->time_base, AV_ROUND_NEAR_INF);
+    return submit_frame_internal(frame, pts_ticks);
+  }
+
+  core::Status submit_frame_ticks(const core::FrameRef& frame, std::int64_t pts_ticks,
+                                  std::uint32_t time_base_num, std::uint32_t time_base_den) {
+    if (!configured_ || context_ == nullptr) {
+      return core::ErrorCode::not_ready;
+    }
+    if (time_base_num == 0 || time_base_den == 0) {
+      return core::ErrorCode::invalid_argument;
+    }
+    const std::int64_t scaled =
+        (time_base_num == 1U && time_base_den == time_base_.timescale)
+            ? pts_ticks
+            : av_rescale_q_rnd(pts_ticks,
+                               AVRational{static_cast<int>(time_base_num),
+                                          static_cast<int>(time_base_den)},
+                               context_->time_base, AV_ROUND_NEAR_INF);
+    return submit_frame_internal(frame, scaled);
+  }
+
+  core::Status submit_frame_internal(const core::FrameRef& frame, std::int64_t pts_ticks) {
     if (!configured_ || context_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
@@ -536,7 +565,10 @@ class FFmpegSoftVideoEncoder::Impl {
                                config_.width, config_.height, is_rgba, effective_color_, frame_);
     }
 
-    frame_->pts = av_rescale_q(pts.count(), kNanosecondsTimeBase, context_->time_base);
+    frame_->pts = pts_ticks;
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+    frame_->duration = time_base_.ticks_per_frame;
+#endif
     frame_->color_primaries = context_->color_primaries;
     frame_->color_trc = context_->color_trc;
     frame_->colorspace = context_->colorspace;
@@ -581,6 +613,11 @@ class FFmpegSoftVideoEncoder::Impl {
         av_rescale_q(pts_ticks, context_->time_base, kNanosecondsTimeBase)};
     out.dts = std::chrono::nanoseconds{
         av_rescale_q(dts_ticks, context_->time_base, kNanosecondsTimeBase)};
+    out.raw_pts = pts_ticks;
+    out.raw_dts = dts_ticks;
+    out.raw_duration = packet_->duration > 0 ? packet_->duration : time_base_.ticks_per_frame;
+    out.time_base_num = static_cast<std::uint32_t>(context_->time_base.num);
+    out.time_base_den = static_cast<std::uint32_t>(context_->time_base.den);
     out.kind = StreamKind::video;
     out.stream_index = 0;
     out.is_key_frame = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
@@ -625,8 +662,12 @@ class FFmpegSoftVideoEncoder::Impl {
     params.width = config_.width;
     params.height = config_.height;
     params.frame_duration = std::chrono::nanoseconds{
-        kNanosecondsPerSecond * static_cast<std::int64_t>(config_.fps_denominator) /
-        static_cast<std::int64_t>(config_.fps_numerator)};
+        kNanosecondsPerSecond * static_cast<std::int64_t>(time_base_.fps_den) /
+        static_cast<std::int64_t>(time_base_.fps_num)};
+    params.fps_numerator = time_base_.fps_num;
+    params.fps_denominator = time_base_.fps_den;
+    params.time_base_num = 1U;
+    params.time_base_den = time_base_.timescale;
     params.parameter_sets = parameter_sets_.sets();
     params.color = effective_color_;
     return params;
@@ -656,6 +697,7 @@ class FFmpegSoftVideoEncoder::Impl {
   AVPacket* packet_ = nullptr;
   ParameterSetStore parameter_sets_;
   hal::VideoEncoderConfig config_;
+  hal::ExportVideoTimeBase time_base_{};
   hal::ColorInfo effective_color_;
   std::string backend_name_;
   bool flushed_ = false;
@@ -677,6 +719,13 @@ core::Status FFmpegSoftVideoEncoder::configure(const hal::VideoEncoderConfig& co
 core::Status FFmpegSoftVideoEncoder::submit_frame(const core::FrameRef& frame,
                                                   std::chrono::nanoseconds pts) {
   return impl_->submit_frame(frame, pts);
+}
+
+core::Status FFmpegSoftVideoEncoder::submit_frame_ticks(const core::FrameRef& frame,
+                                                        std::int64_t pts_ticks,
+                                                        std::uint32_t time_base_num,
+                                                        std::uint32_t time_base_den) {
+  return impl_->submit_frame_ticks(frame, pts_ticks, time_base_num, time_base_den);
 }
 
 core::Task<core::Expected<hal::EncodedPacket>> FFmpegSoftVideoEncoder::retrieve_packet() {

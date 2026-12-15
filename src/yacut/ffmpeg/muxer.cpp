@@ -253,8 +253,12 @@ class Muxer::Impl {
   struct StreamState {
     hal::StreamKind kind = hal::StreamKind::video;
     std::chrono::nanoseconds frame_duration{0};
+    AVRational frame_duration_rational{0, 1};
     bool has_last_dts = false;
     std::chrono::nanoseconds last_dts{0};
+    bool has_last_raw_dts = false;
+    std::int64_t last_raw_dts = 0;
+    AVRational last_raw_tb{0, 1};
     std::int64_t duration_ticks = 0;
   };
 
@@ -301,10 +305,23 @@ core::Status Muxer::Impl::configure_video(AVStream* stream,
     return core::ErrorCode::container_write_failed;
   }
 
-  const AVRational time_base = video_time_base(parameters.frame_duration);
-  stream->time_base = time_base;
-  stream->avg_frame_rate = AVRational{time_base.den, time_base.num};
-  stream->r_frame_rate = stream->avg_frame_rate;
+  if (parameters.fps_numerator > 0 && parameters.fps_denominator > 0) {
+    const hal::ExportVideoTimeBase tb =
+        hal::compute_export_video_time_base(parameters.fps_numerator, parameters.fps_denominator);
+    const AVRational time_base =
+        (parameters.time_base_num > 0 && parameters.time_base_den > 0)
+            ? AVRational{static_cast<int>(parameters.time_base_num),
+                         static_cast<int>(parameters.time_base_den)}
+            : AVRational{1, static_cast<int>(tb.timescale)};
+    stream->time_base = time_base;
+    stream->avg_frame_rate = AVRational{static_cast<int>(tb.fps_num), static_cast<int>(tb.fps_den)};
+    stream->r_frame_rate = stream->avg_frame_rate;
+  } else {
+    const AVRational time_base = video_time_base(parameters.frame_duration);
+    stream->time_base = time_base;
+    stream->avg_frame_rate = AVRational{time_base.den, time_base.num};
+    stream->r_frame_rate = stream->avg_frame_rate;
+  }
   return {};
 }
 
@@ -407,9 +424,21 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
     if (parameters.kind == hal::StreamKind::video) {
       status = configure_video(stream, parameters.video);
       state.frame_duration = parameters.video.frame_duration;
+      if (parameters.video.fps_numerator > 0 && parameters.video.fps_denominator > 0) {
+        const hal::ExportVideoTimeBase tb = hal::compute_export_video_time_base(
+            parameters.video.fps_numerator, parameters.video.fps_denominator);
+        state.frame_duration_rational =
+            AVRational{static_cast<int>(tb.fps_den), static_cast<int>(tb.fps_num)};
+      }
     } else {
       status = configure_audio(stream, parameters.audio);
       state.frame_duration = parameters.audio.frame_duration;
+      const int frame_samples =
+          parameters.audio.codec == hal::AudioCodec::mp3 ? kMp3FrameSamples : kAacFrameSamples;
+      if (parameters.audio.sample_rate > 0) {
+        state.frame_duration_rational =
+            AVRational{frame_samples, static_cast<int>(parameters.audio.sample_rate)};
+      }
     }
     if (!status.ok()) {
       close();
@@ -464,6 +493,12 @@ void Muxer::Impl::refresh_durations() noexcept {
   for (std::size_t i = 0; i < streams_.size(); ++i) {
     const AVStream* stream = format_->streams[i];
     StreamState& state = streams_[i];
+    if (state.frame_duration_rational.num > 0 && state.frame_duration_rational.den > 0) {
+      state.duration_ticks = av_rescale_q(state.frame_duration_rational.num,
+                                          AVRational{1, state.frame_duration_rational.den},
+                                          stream->time_base);
+      continue;
+    }
     if (state.kind == hal::StreamKind::audio && state.frame_duration.count() <= 0) {
       state.duration_ticks = kAacFrameSamples;
       continue;
@@ -489,15 +524,39 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
     return reject("packet kind does not match its stream parameters");
   }
   // 同流按解码序（DTS）严格递增校验：兼容含 B 帧的合法重排码流，同时拒绝乱序/重复包。
-  if (packet.pts < packet.dts) {
-    tracer_.logf(core::LogLevel::warn, core::TraceContext{},
-                 "mux: stream %u packet pts < dts", packet.stream_index);
-    return core::ErrorCode::mux_pts_not_monotonic;
-  }
-  if (state.has_last_dts && packet.dts <= state.last_dts) {
-    tracer_.logf(core::LogLevel::warn, core::TraceContext{},
-                 "mux: stream %u dts is not strictly increasing", packet.stream_index);
-    return core::ErrorCode::mux_pts_not_monotonic;
+  const bool use_rational = packet.has_rational_timestamps();
+  const AVRational pkt_tb = use_rational
+                                ? AVRational{static_cast<int>(packet.time_base_num),
+                                             static_cast<int>(packet.time_base_den)}
+                                : AVRational{0, 1};
+  if (use_rational) {
+    if (packet.raw_pts < packet.raw_dts) {
+      tracer_.logf(core::LogLevel::warn, core::TraceContext{},
+                   "mux: stream %u packet raw_pts < raw_dts", packet.stream_index);
+      return core::ErrorCode::mux_pts_not_monotonic;
+    }
+    if (state.has_last_dts) {
+      const bool non_increasing =
+          state.has_last_raw_dts
+              ? (av_compare_ts(packet.raw_dts, pkt_tb, state.last_raw_dts, state.last_raw_tb) <= 0)
+              : (packet.dts <= state.last_dts);
+      if (non_increasing) {
+        tracer_.logf(core::LogLevel::warn, core::TraceContext{},
+                     "mux: stream %u dts is not strictly increasing", packet.stream_index);
+        return core::ErrorCode::mux_pts_not_monotonic;
+      }
+    }
+  } else {
+    if (packet.pts < packet.dts) {
+      tracer_.logf(core::LogLevel::warn, core::TraceContext{},
+                   "mux: stream %u packet pts < dts", packet.stream_index);
+      return core::ErrorCode::mux_pts_not_monotonic;
+    }
+    if (state.has_last_dts && packet.dts <= state.last_dts) {
+      tracer_.logf(core::LogLevel::warn, core::TraceContext{},
+                   "mux: stream %u dts is not strictly increasing", packet.stream_index);
+      return core::ErrorCode::mux_pts_not_monotonic;
+    }
   }
   if (packet.kind == hal::StreamKind::video) {
     if (!video_input_format_.has_value()) {
@@ -528,9 +587,22 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
       return reject("video packet is not a valid length-prefixed bitstream");
     }
   }
-  native->pts = rescale_to(stream->time_base, packet.pts);
-  native->dts = rescale_to(stream->time_base, packet.dts);
-  native->duration = state.duration_ticks;
+  if (use_rational) {
+    const bool same_tb =
+        (pkt_tb.num == stream->time_base.num && pkt_tb.den == stream->time_base.den);
+    native->pts = same_tb ? packet.raw_pts : av_rescale_q(packet.raw_pts, pkt_tb, stream->time_base);
+    native->dts = same_tb ? packet.raw_dts : av_rescale_q(packet.raw_dts, pkt_tb, stream->time_base);
+    if (packet.raw_duration > 0) {
+      native->duration = same_tb ? packet.raw_duration
+                                 : av_rescale_q(packet.raw_duration, pkt_tb, stream->time_base);
+    } else {
+      native->duration = state.duration_ticks;
+    }
+  } else {
+    native->pts = rescale_to(stream->time_base, packet.pts);
+    native->dts = rescale_to(stream->time_base, packet.dts);
+    native->duration = state.duration_ticks;
+  }
   native->stream_index = static_cast<int>(stream_index);
   native->flags = packet.is_key_frame ? AV_PKT_FLAG_KEY : 0;
 
@@ -543,6 +615,13 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
 
   state.last_dts = packet.dts;
   state.has_last_dts = true;
+  if (use_rational) {
+    state.last_raw_dts = packet.raw_dts;
+    state.last_raw_tb = pkt_tb;
+    state.has_last_raw_dts = true;
+  } else {
+    state.has_last_raw_dts = false;
+  }
   return {};
 }
 

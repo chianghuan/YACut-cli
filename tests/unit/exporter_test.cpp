@@ -3,6 +3,7 @@
 
 #include "yacut/editor/exporter.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,11 +19,16 @@
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
+#include "yacut/editor/media_probe.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 #include "support/test_framework.hpp"
+
+extern "C" {
+#include <libavformat/avformat.h>
+}
 
 namespace {
 
@@ -487,4 +493,172 @@ TEST(YACutExporter, RetargetSwitchesFpsBetweenPlayer30AndExporter60WithoutAffect
 
   ASSERT_TRUE(editor.release_resources().ok());
   std::filesystem::remove(out_mp4, ec);
+}
+
+namespace {
+
+struct ExportedMp4Timing {
+  bool opened = false;
+  int video_tb_num = 0;
+  int video_tb_den = 0;
+  int video_avg_fps_num = 0;
+  int video_avg_fps_den = 0;
+  std::vector<std::int64_t> video_pts;
+  std::vector<std::int64_t> video_durations;
+  bool has_audio = false;
+  int audio_tb_num = 0;
+  int audio_tb_den = 0;
+  std::vector<std::int64_t> audio_dts;
+  std::vector<std::int64_t> audio_durations;
+};
+
+ExportedMp4Timing inspect_exported_timing(const std::filesystem::path& mp4) {
+  ExportedMp4Timing out;
+  AVFormatContext* fmt = nullptr;
+  if (avformat_open_input(&fmt, mp4.string().c_str(), nullptr, nullptr) < 0 || fmt == nullptr) {
+    return out;
+  }
+  if (avformat_find_stream_info(fmt, nullptr) < 0) {
+    avformat_close_input(&fmt);
+    return out;
+  }
+  out.opened = true;
+  int video_idx = -1;
+  int audio_idx = -1;
+  for (unsigned int i = 0; i < fmt->nb_streams; ++i) {
+    const AVStream* st = fmt->streams[i];
+    if (st->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && video_idx < 0) {
+      video_idx = static_cast<int>(i);
+      out.video_tb_num = st->time_base.num;
+      out.video_tb_den = st->time_base.den;
+      out.video_avg_fps_num = st->avg_frame_rate.num;
+      out.video_avg_fps_den = st->avg_frame_rate.den;
+    } else if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_idx < 0) {
+      audio_idx = static_cast<int>(i);
+      out.has_audio = true;
+      out.audio_tb_num = st->time_base.num;
+      out.audio_tb_den = st->time_base.den;
+    }
+  }
+  AVPacket* pkt = av_packet_alloc();
+  while (pkt != nullptr && av_read_frame(fmt, pkt) >= 0) {
+    if (pkt->stream_index == video_idx) {
+      out.video_pts.push_back(pkt->pts);
+      out.video_durations.push_back(pkt->duration);
+    } else if (pkt->stream_index == audio_idx) {
+      out.audio_dts.push_back(pkt->dts);
+      out.audio_durations.push_back(pkt->duration);
+    }
+    av_packet_unref(pkt);
+  }
+  av_packet_free(&pkt);
+  avformat_close_input(&fmt);
+  return out;
+}
+
+std::string make_av_draft(const std::string& filename, std::uint32_t canvas_w,
+                          std::uint32_t canvas_h, std::int64_t duration_ms) {
+  return R"json({"version":1,"canvas":{"width":)json" + std::to_string(canvas_w) +
+         R"json(,"height":)json" + std::to_string(canvas_h) +
+         R"json(},"assets":[{"id":"a1","path":")json" + filename +
+         R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a1","layer":0,"timeline":{"start":0,"end":)json" +
+         std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
+         std::to_string(duration_ms) +
+         R"json(}}]},{"id":"au1","kind":"audio","clips":[{"id":"ca1","type":"audio","asset":"a1","timeline":{"start":0,"end":)json" +
+         std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
+         std::to_string(duration_ms) + R"json(}}]}]})json";
+}
+
+}  // namespace
+
+TEST(YACutExporter, NtscExportEndToEndExactRationalTimebaseAndCfr) {
+  const std::optional<std::filesystem::path> clip = find_clip_a();
+  ASSERT_TRUE(clip.has_value());
+
+  const auto src_probe = yacut::editor::probe_media(clip->string());
+  ASSERT_TRUE(src_probe.has_value());
+  const bool clip_has_audio = src_probe.value().has_audio();
+
+  const struct {
+    RationalFps fps;
+    std::int64_t export_in_ms;
+    std::int64_t export_out_ms;
+    std::uint32_t audio_sample_rate;
+    const char* file;
+  } cases[] = {
+      {RationalFps::ntsc_23_976(), 0, 500, 48000, "ntsc_23976_e2e.mp4"},
+      {RationalFps::ntsc_29_97(), 0, 500, 44100, "ntsc_2997_44k_e2e.mp4"},
+      {RationalFps::ntsc_59_94(), 200, 700, 44100, "ntsc_5994_subrange_e2e.mp4"},
+  };
+
+  for (const auto& c : cases) {
+    auto opener = std::make_shared<SimpleOpener>();
+    auto created = YACutEditor::create(EditorConfig{clip->parent_path().string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+
+    const std::string draft_json =
+        clip_has_audio ? make_av_draft(clip->filename().string(), 320, 180, 1000)
+                       : make_draft(clip->filename().string(), 320, 180, 1000);
+    ASSERT_TRUE(editor.load(draft_json).ok());
+
+    const std::filesystem::path out_mp4 = temp_output_dir() / c.file;
+    std::error_code ec;
+    std::filesystem::remove(out_mp4, ec);
+
+    ExportConfig exp_cfg;
+    exp_cfg.output_path = out_mp4.string();
+    exp_cfg.video.fps = c.fps;
+    exp_cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+    exp_cfg.audio.sample_rate = c.audio_sample_rate;
+    exp_cfg.export_in = std::chrono::milliseconds(c.export_in_ms);
+    exp_cfg.export_out = std::chrono::milliseconds(c.export_out_ms);
+
+    ASSERT_TRUE(editor.attach_exporter(exp_cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().progress, 1.0);
+    EXPECT_TRUE(editor.exporter().snapshot().committed_frames > 0);
+
+    // 1. probe_media 验证对外暴露的有理帧率精确无损。
+    const auto probed = yacut::editor::probe_media(out_mp4.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().video.has_value());
+    EXPECT_EQ(probed.value().video->fps, c.fps);
+
+    // 2. libavformat 底层读回验证：精确 mdhd.timescale、精确 avg_frame_rate、零抖动 CFR stts。
+    const ExportedMp4Timing timing = inspect_exported_timing(out_mp4);
+    ASSERT_TRUE(timing.opened);
+    EXPECT_EQ(timing.video_tb_num, 1);
+    EXPECT_EQ(timing.video_tb_den, static_cast<int>(c.fps.num));
+    EXPECT_EQ(timing.video_avg_fps_num, static_cast<int>(c.fps.num));
+    EXPECT_EQ(timing.video_avg_fps_den, static_cast<int>(c.fps.den));
+    ASSERT_EQ(timing.video_pts.size(),
+              static_cast<std::size_t>(editor.exporter().snapshot().committed_frames));
+
+    for (std::size_t i = 0; i < timing.video_durations.size(); ++i) {
+      EXPECT_EQ(timing.video_durations[i], std::int64_t{1001});
+    }
+    std::vector<std::int64_t> sorted_pts = timing.video_pts;
+    std::sort(sorted_pts.begin(), sorted_pts.end());
+    for (std::size_t i = 0; i < sorted_pts.size(); ++i) {
+      EXPECT_EQ(sorted_pts[i], static_cast<std::int64_t>(i) * 1001);
+    }
+
+    if (clip_has_audio) {
+      ASSERT_TRUE(timing.has_audio);
+      EXPECT_EQ(timing.audio_tb_num, 1);
+      EXPECT_EQ(timing.audio_tb_den, static_cast<int>(c.audio_sample_rate));
+      ASSERT_TRUE(timing.audio_dts.size() >= 2U);
+      for (std::size_t i = 0; i < timing.audio_dts.size(); ++i) {
+        EXPECT_EQ(timing.audio_durations[i], std::int64_t{1024});
+        if (i > 0) {
+          EXPECT_EQ(timing.audio_dts[i] - timing.audio_dts[i - 1], std::int64_t{1024});
+        }
+      }
+    }
+
+    ASSERT_TRUE(editor.release_resources().ok());
+    std::filesystem::remove(out_mp4, ec);
+  }
 }

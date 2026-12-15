@@ -14,8 +14,11 @@
 //    封装器不得自行推断编码格式。
 // 6. 本头文件不含任何平台 SDK 头文件；能力经 query_capabilities() 上报。
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <limits>
+#include <numeric>
 #include <span>
 #include <vector>
 
@@ -94,6 +97,50 @@ struct VideoEncoderConfig {
   bool closed_gop = true;
 };
 
+// 导出视频有理时间基推导结果：时间基固定为 1 / timescale（分子恒为 1，适配 MP4 mdhd.timescale），
+// 且满足 ticks_per_frame / timescale == fps_den / fps_num（零舍入误差）。
+struct ExportVideoTimeBase {
+  std::uint32_t fps_num = 30;
+  std::uint32_t fps_den = 1;
+  std::uint32_t timescale = 30000;
+  std::int64_t ticks_per_frame = 1000;
+};
+
+// 为任意合法有理帧率推导导出时间基（>= 10000 且 <= INT32_MAX，防止 MP4 movenc 私自改写低 timescale）：
+// - NTSC（24000/1001, 30000/1001, 60000/1001, 120000/1001）-> 1/24000, 1/30000, 1/60000, 1/120000，每帧 1001 ticks；
+// - 常见整数帧率（24, 25, 30, 50, 60, 120）-> 1/24000..1/120000，每帧 1000 ticks；
+// - 其余帧率取最小正整数 k 令 num * k >= 10000（不越 int32 上界），每帧 den * k ticks。
+inline ExportVideoTimeBase compute_export_video_time_base(std::uint32_t fps_numerator,
+                                                          std::uint32_t fps_denominator) noexcept {
+  if (fps_numerator == 0 || fps_denominator == 0) {
+    return ExportVideoTimeBase{};
+  }
+  const std::uint32_t g = std::gcd(fps_numerator, fps_denominator);
+  const std::uint32_t num = fps_numerator / g;
+  const std::uint32_t den = fps_denominator / g;
+
+  constexpr std::uint64_t kMinTimescale = 10000ULL;
+  const std::uint64_t max_i32 = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+  const std::uint64_t max_k = std::max<std::uint64_t>(1ULL, max_i32 / num);
+
+  std::uint64_t k = 1ULL;
+  if (num < kMinTimescale) {
+    if (num >= 10U && num <= 1000U) {
+      k = std::min<std::uint64_t>(1000ULL, max_k);
+    } else {
+      const std::uint64_t needed = (kMinTimescale + num - 1ULL) / num;
+      k = std::min<std::uint64_t>(needed, max_k);
+    }
+  }
+
+  ExportVideoTimeBase out;
+  out.fps_num = num;
+  out.fps_den = den;
+  out.timescale = static_cast<std::uint32_t>(std::min<std::uint64_t>(max_i32, num * k));
+  out.ticks_per_frame = static_cast<std::int64_t>(static_cast<std::uint64_t>(den) * k);
+  return out;
+}
+
 // 视频流参数：编码阶段产出、封装阶段消费的流级元信息。
 // parameter_sets 由编码后端在 stream_params() 返回前复制到自有存储，
 // 调用方把内容交给封装器后即可释放原始数据。
@@ -101,7 +148,11 @@ struct VideoStreamParams {
   VideoCodec codec = VideoCodec::h264;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
-  std::chrono::nanoseconds frame_duration{0};  // 1/fps，封装器据此设置流时间基
+  std::chrono::nanoseconds frame_duration{0};  // 兼容字段；优先使用下方有理帧率与时间基
+  std::uint32_t fps_numerator = 0;             // 0 表示未显式提供，封装器回退由 frame_duration 推导
+  std::uint32_t fps_denominator = 1;
+  std::uint32_t time_base_num = 0;             // 0 表示由封装器按 fps 自动推导 {1, timescale}
+  std::uint32_t time_base_den = 1;
   std::vector<std::span<const std::uint8_t>> parameter_sets;  // H.264: SPS,PPS；H.265: VPS,SPS,PPS
   ColorInfo color;
 };
@@ -131,6 +182,22 @@ class IVideoEncoder {
   // 后端不接管 frame 所有权（FrameRef 自带引用计数，可安全持有到编码完成）。
   virtual core::Status submit_frame(const core::FrameRef& frame,
                                     std::chrono::nanoseconds pts) = 0;
+
+  // 可选精确有理时间戳提交（供 CFR 导出按帧序号/精确刻度无损送帧，避免 ns 往返量化误差）。
+  // 默认实现换算为 ns 委托给 submit_frame(frame, pts)。
+  virtual core::Status submit_frame_ticks(const core::FrameRef& frame, std::int64_t pts_ticks,
+                                          std::uint32_t time_base_num,
+                                          std::uint32_t time_base_den) {
+    if (time_base_num == 0 || time_base_den == 0) {
+      return core::ErrorCode::invalid_argument;
+    }
+    const std::int64_t den = static_cast<std::int64_t>(time_base_den);
+    const std::int64_t num = static_cast<std::int64_t>(time_base_num);
+    const std::int64_t whole = pts_ticks / den;
+    const std::int64_t rem = pts_ticks % den;
+    const std::int64_t ns = whole * 1'000'000'000LL * num + (rem * 1'000'000'000LL * num) / den;
+    return submit_frame(frame, std::chrono::nanoseconds{ns});
+  }
 
   // 异步取包：产出一个压缩包或错误。编码器不保证输出 pts 与提交顺序一致，
   // 但不得丢失或合并已接受的帧。

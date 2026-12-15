@@ -31,6 +31,9 @@ class FFmpegSoftVideoEncoder final : public hal::IVideoEncoder {
   core::Status configure(const hal::VideoEncoderConfig& config) override;
   core::Status submit_frame(const core::FrameRef& frame,
                             std::chrono::nanoseconds pts) override;
+  core::Status submit_frame_ticks(const core::FrameRef& frame, std::int64_t pts_ticks,
+                                  std::uint32_t time_base_num,
+                                  std::uint32_t time_base_den) override;
   core::Task<core::Expected<hal::EncodedPacket>> retrieve_packet() override;
   core::Status flush() override;
   std::chrono::nanoseconds latency() const noexcept override;

@@ -916,6 +916,7 @@ class YACutExporter::Impl {
         std::uint8_t stream_idx;
         std::chrono::nanoseconds export_in;
         std::chrono::nanoseconds export_duration;
+        hal::ExportVideoTimeBase video_tb;
         std::uint64_t total_frames;
         std::uint64_t& committed_frames;
         std::vector<std::uint8_t> readback_scratch;
@@ -926,7 +927,7 @@ class YACutExporter::Impl {
                        core::FrameBufferPool& np, hal::ColorInfo ec, std::uint32_t tw,
                        std::uint32_t th, core::FillMode fm, std::uint8_t idx,
                        std::chrono::nanoseconds in_ts, std::chrono::nanoseconds dur,
-                       std::uint64_t total, std::uint64_t& cframes)
+                       hal::ExportVideoTimeBase tb, std::uint64_t total, std::uint64_t& cframes)
             : owner(o),
               gpu_ctx(ctx),
               encoder(enc),
@@ -941,6 +942,7 @@ class YACutExporter::Impl {
               stream_idx(idx),
               export_in(in_ts),
               export_duration(dur),
+              video_tb(tb),
               total_frames(total),
               committed_frames(cframes) {}
 
@@ -1025,7 +1027,11 @@ class YACutExporter::Impl {
 
           const std::chrono::nanoseconds rel_pts =
               std::max(std::chrono::nanoseconds::zero(), token.timeline_ts - export_in);
-          if (const core::Status sub = encoder.submit_frame(to_encode, rel_pts); !sub.ok()) {
+          const std::int64_t pts_ticks =
+              static_cast<std::int64_t>(token.context.id) * video_tb.ticks_per_frame;
+          if (const core::Status sub =
+                  encoder.submit_frame_ticks(to_encode, pts_ticks, 1U, video_tb.timescale);
+              !sub.ok()) {
             return sub;
           }
           for (;;) {
@@ -1059,10 +1065,12 @@ class YACutExporter::Impl {
         }
       };
 
+      const hal::ExportVideoTimeBase video_tb =
+          hal::compute_export_video_time_base(export_fps.num, export_fps.den);
       VideoCommitter video_committer(*this, graph->renderer().context(), *video_encoder, muxer,
                                      mux_mutex, resample_pool, nv12_pool, config.video.color,
                                      target_w, target_h, config.video.fill_mode, video_stream_idx,
-                                     export_in, export_duration, total_frames,
+                                     export_in, export_duration, video_tb, total_frames,
                                      committed_video_frames);
 
       auto transparent_factory = [&black_pool]() -> core::FrameRef {

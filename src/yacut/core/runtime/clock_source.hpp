@@ -30,6 +30,15 @@ struct RationalFps {
 
   constexpr bool valid() const noexcept { return num > 0 && den > 0; }
   friend constexpr bool operator==(const RationalFps&, const RationalFps&) noexcept = default;
+
+  static constexpr RationalFps fps_24() noexcept { return {24, 1}; }
+  static constexpr RationalFps fps_25() noexcept { return {25, 1}; }
+  static constexpr RationalFps fps_30() noexcept { return {30, 1}; }
+  static constexpr RationalFps fps_50() noexcept { return {50, 1}; }
+  static constexpr RationalFps fps_60() noexcept { return {60, 1}; }
+  static constexpr RationalFps ntsc_23_976() noexcept { return {24000, 1001}; }
+  static constexpr RationalFps ntsc_29_97() noexcept { return {30000, 1001}; }
+  static constexpr RationalFps ntsc_59_94() noexcept { return {60000, 1001}; }
 };
 
 class ClockSource {

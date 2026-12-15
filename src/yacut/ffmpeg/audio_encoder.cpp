@@ -287,8 +287,18 @@ class AudioEncoder::Impl {
       }
       EncodedPacket packet = std::move(adopted).value();
       packet.kind = StreamKind::audio;
-      packet.pts = to_nanoseconds(packet_->pts, context_->time_base);
-      packet.dts = to_nanoseconds(packet_->dts, context_->time_base);
+      const std::int64_t pts_ticks =
+          packet_->pts != AV_NOPTS_VALUE ? packet_->pts : packet_->dts;
+      const std::int64_t dts_ticks =
+          packet_->dts != AV_NOPTS_VALUE ? packet_->dts : pts_ticks;
+      packet.pts = to_nanoseconds(pts_ticks, context_->time_base);
+      packet.dts = to_nanoseconds(dts_ticks, context_->time_base);
+      packet.raw_pts = pts_ticks;
+      packet.raw_dts = dts_ticks;
+      packet.raw_duration =
+          packet_->duration > 0 ? packet_->duration : static_cast<std::int64_t>(context_->frame_size);
+      packet.time_base_num = static_cast<std::uint32_t>(context_->time_base.num);
+      packet.time_base_den = static_cast<std::uint32_t>(context_->time_base.den);
       packet.is_key_frame = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
       packets_.push_back(std::move(packet));
       av_packet_unref(packet_);
