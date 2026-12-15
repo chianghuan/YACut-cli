@@ -11,17 +11,19 @@ layout(push_constant) uniform PresentPC {
   uint apply_gamut;  // 0 = 直通, 1 = 3x3 线性光矩阵, 2 = 完整 ICC/EDID 3D LUT
   uint is_overlay;
   float lut_size;
-  uint pad1;
+  uint src_is_linear; // 1 = 输入为线性工作空间 (rgba16f)
   vec4 gamut_row0;
   vec4 gamut_row1;
   vec4 gamut_row2;
 } pc;
 
 float srgb_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
 }
 
 float linear_to_srgb_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
 }
 
@@ -38,12 +40,11 @@ void main() {
     out_color = c;
     return;
   }
-  vec3 rgb = clamp(c.rgb, 0.0, 1.0);
-  if (pc.apply_gamut == 2u && pc.lut_size > 1.0) {
-    vec3 uvw = (rgb * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
-    rgb = clamp(texture(display_lut, uvw).rgb, 0.0, 1.0);
-  } else if (pc.apply_gamut == 1u) {
-    vec3 lin = vec3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
+  vec3 rgb = c.rgb;
+  if (pc.apply_gamut == 1u) {
+    vec3 lin = (pc.src_is_linear != 0u)
+                   ? max(rgb, vec3(0.0))
+                   : vec3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
     vec3 mapped = vec3(dot(pc.gamut_row0.xyz, lin),
                        dot(pc.gamut_row1.xyz, lin),
                        dot(pc.gamut_row2.xyz, lin));
@@ -51,6 +52,16 @@ void main() {
     rgb = vec3(linear_to_srgb_ch(mapped.r),
                linear_to_srgb_ch(mapped.g),
                linear_to_srgb_ch(mapped.b));
+  } else {
+    if (pc.src_is_linear != 0u) {
+      rgb = vec3(linear_to_srgb_ch(rgb.r), linear_to_srgb_ch(rgb.g), linear_to_srgb_ch(rgb.b));
+    } else {
+      rgb = clamp(rgb, 0.0, 1.0);
+    }
+    if (pc.apply_gamut == 2u && pc.lut_size > 1.0) {
+      vec3 uvw = (rgb * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
+      rgb = clamp(texture(display_lut, uvw).rgb, 0.0, 1.0);
+    }
   }
   rgb = clamp(rgb + vec3(dither_tpdf(gl_FragCoord.xy)), 0.0, 1.0);
   out_color = vec4(rgb, 1.0);

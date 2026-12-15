@@ -172,18 +172,23 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
     blend_att.blendEnable = VK_TRUE;
     blend_att.colorBlendOp = VK_BLEND_OP_ADD;
     blend_att.alphaBlendOp = VK_BLEND_OP_ADD;
-    blend_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-    blend_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     if (blend_mode == hal::BlendMode::source_over) {
-      blend_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      // 统一 Premultiplied Alpha Porter-Duff source-over，支持透明画布与嵌套合成。
+      blend_att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
       blend_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      blend_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+      blend_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     } else if (blend_mode == hal::BlendMode::add) {
-      blend_att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      blend_att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
       blend_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+      blend_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+      blend_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     } else {
-      // multiply：片元已输出 mix(1, src, a)，用 dst * src_out 精确混合。
+      // multiply：片元已输出 premult 混合因子 c.rgb + (1 - c.a)，用 dst * src_out 精确混合。
       blend_att.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
       blend_att.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+      blend_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      blend_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     }
   } else {
     blend_att.blendEnable = VK_FALSE;
@@ -320,12 +325,13 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   VkShaderModule mod_comp_fs =
       vk_create_shader_module(dev, kSpvComposeFrag, sizeof(kSpvComposeFrag) / sizeof(std::uint32_t));
 
-  const std::array<VkFormat, 2> fmts{VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
+  const std::array<VkFormat, kFormatCount> fmts{
+      VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT};
   bool ok = (mod_cc_vs != VK_NULL_HANDLE && mod_cc_nv12 != VK_NULL_HANDLE &&
              mod_cc_yuv != VK_NULL_HANDLE && mod_cc_rgb != VK_NULL_HANDLE &&
              mod_comp_vs != VK_NULL_HANDLE && mod_comp_fs != VK_NULL_HANDLE);
 
-  for (std::size_t f = 0; ok && f < 2; ++f) {
+  for (std::size_t f = 0; ok && f < kFormatCount; ++f) {
     rp_convert[f] = create_offscreen_render_pass(dev, fmts[f], VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     rp_compose[f] = create_offscreen_render_pass(dev, fmts[f], VK_ATTACHMENT_LOAD_OP_CLEAR);
     if (rp_convert[f] == VK_NULL_HANDLE || rp_compose[f] == VK_NULL_HANDLE) {
@@ -381,7 +387,7 @@ VulkanRenderer::Impl::~Impl() {
     free_slots.clear();
     all_slots.clear();
   }
-  for (std::size_t f = 0; f < 2; ++f) {
+  for (std::size_t f = 0; f < kFormatCount; ++f) {
     if (pso_nv12[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_nv12[f], nullptr);
     if (pso_yuv420p[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuv420p[f], nullptr);
     if (pso_rgb[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_rgb[f], nullptr);

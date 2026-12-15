@@ -498,7 +498,8 @@ class FFmpegSoftVideoEncoder::Impl {
         texture->kind != hal::TextureKind::cpu_buffer) {
       return core::ErrorCode::invalid_argument;
     }
-    if (texture->format != hal::PixelFormat::bgra8 && texture->format != hal::PixelFormat::rgba8) {
+    if (texture->format != hal::PixelFormat::bgra8 && texture->format != hal::PixelFormat::rgba8 &&
+        texture->format != hal::PixelFormat::nv12) {
       return core::ErrorCode::unsupported_format;
     }
     if (texture->width != config_.width || texture->height != config_.height) {
@@ -508,9 +509,32 @@ class FFmpegSoftVideoEncoder::Impl {
     if (av_frame_make_writable(frame_) < 0) {
       return core::ErrorCode::encode_failed;
     }
-    const bool is_rgba = (texture->format == hal::PixelFormat::rgba8);
-    convert_rgb32_to_yuv420p(static_cast<const std::uint8_t*>(texture->native_texture),
-                             config_.width, config_.height, is_rgba, effective_color_, frame_);
+    if (texture->format == hal::PixelFormat::nv12) {
+      // 紧凑 NV12（Y 平面 + UV 交错平面）直拷 Y 并轻量拆 UV 到 YUV420P，跳过 CPU RGB→YUV 矩阵计算。
+      const auto* src_bytes = static_cast<const std::uint8_t*>(texture->native_texture);
+      const std::uint32_t w = config_.width;
+      const std::uint32_t h = config_.height;
+      for (std::uint32_t y = 0; y < h; ++y) {
+        std::memcpy(frame_->data[0] + static_cast<std::size_t>(y) * frame_->linesize[0],
+                    src_bytes + static_cast<std::size_t>(y) * w, w);
+      }
+      const std::uint32_t cw = (w + 1U) / 2U;
+      const std::uint32_t ch = (h + 1U) / 2U;
+      const std::uint8_t* uv_src = src_bytes + static_cast<std::size_t>(w) * h;
+      for (std::uint32_t cy = 0; cy < ch; ++cy) {
+        const std::uint8_t* uv_row = uv_src + static_cast<std::size_t>(cy) * cw * 2U;
+        std::uint8_t* u_dst = frame_->data[1] + static_cast<std::size_t>(cy) * frame_->linesize[1];
+        std::uint8_t* v_dst = frame_->data[2] + static_cast<std::size_t>(cy) * frame_->linesize[2];
+        for (std::uint32_t cx = 0; cx < cw; ++cx) {
+          u_dst[cx] = uv_row[cx * 2U + 0];
+          v_dst[cx] = uv_row[cx * 2U + 1];
+        }
+      }
+    } else {
+      const bool is_rgba = (texture->format == hal::PixelFormat::rgba8);
+      convert_rgb32_to_yuv420p(static_cast<const std::uint8_t*>(texture->native_texture),
+                               config_.width, config_.height, is_rgba, effective_color_, frame_);
+    }
 
     frame_->pts = av_rescale_q(pts.count(), kNanosecondsTimeBase, context_->time_base);
     frame_->color_primaries = context_->color_primaries;

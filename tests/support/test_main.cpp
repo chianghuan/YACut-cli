@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     }
     ++executed;
     std::printf("[ RUN      ] %s\n", test_case.name);
+    std::fflush(stdout);
     const int failures_before = yacut::test::failure_count();
     try {
       test_case.fn();

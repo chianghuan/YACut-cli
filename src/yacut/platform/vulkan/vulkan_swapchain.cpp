@@ -32,7 +32,7 @@ struct PresentPushConstants {
   std::uint32_t apply_gamut;
   std::uint32_t is_overlay;
   float lut_size;
-  std::uint32_t pad1;
+  std::uint32_t src_is_linear;
   float gamut_row0[4];
   float gamut_row1[4];
   float gamut_row2[4];
@@ -904,6 +904,7 @@ struct VulkanSwapchain::Impl {
           pc.rect_norm[1] = static_cast<float>(rect_y) * inv_h;
           pc.rect_norm[2] = static_cast<float>(rect_x + rect_w) * inv_w;
           pc.rect_norm[3] = static_cast<float>(rect_y + rect_h) * inv_h;
+          pc.src_is_linear = (storage->format == hal::PixelFormat::rgba16f) ? 1U : 0U;
           if (has_custom_lut && lut_size >= 2U) {
             pc.apply_gamut = 2U;
             pc.lut_size = static_cast<float>(lut_size);

@@ -3,6 +3,10 @@
 
 #include "yacut/editor/editor.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -52,6 +56,24 @@ class PathRecordingOpener final : public draft::AssetOpener {
 
 }  // namespace
 
+namespace {
+
+bool resolve_prefer_float16(WorkingPrecision precision) noexcept {
+  if (precision == WorkingPrecision::float16) {
+    return true;
+  }
+  if (precision == WorkingPrecision::bit8) {
+    return false;
+  }
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+  return false;
+#else
+  return true;
+#endif
+}
+
+}  // namespace
+
 YACutEditor::YACutEditor(EditorConfig config)
     : config_(std::move(config)),
       runtime_(std::make_shared<EditorRuntime>()),
@@ -59,6 +81,7 @@ YACutEditor::YACutEditor(EditorConfig config)
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
       grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())) {
   runtime_->decode_session_soft_limit = config_.decode_session_soft_limit;
+  runtime_->prefer_float16_working_space = resolve_prefer_float16(config_.working_precision);
 }
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) {

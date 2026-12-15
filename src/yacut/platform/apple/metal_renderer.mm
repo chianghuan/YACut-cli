@@ -36,18 +36,23 @@ id<MTLRenderPipelineState> build_pso(id<MTLDevice> device, id<MTLLibrary> lib, N
     desc.colorAttachments[0].blendingEnabled = YES;
     desc.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
     desc.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
-    desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
-    desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
     if (blend_mode == hal::BlendMode::source_over) {
-      desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+      // 统一 Premultiplied Alpha Porter-Duff source-over，同时支持透明画布与嵌套合成。
+      desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
       desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+      desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+      desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     } else if (blend_mode == hal::BlendMode::add) {
-      desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+      desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
       desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+      desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+      desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     } else {
-      // multiply：fragment 已输出 mix(1, src, a)，用 dst * src_out 精确混合。
+      // multiply：fragment 已输出 premult 混合因子 c.rgb + (1 - c.a)，用 dst * src_out 精确混合。
       desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
       desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorZero;
+      desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+      desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
     }
   }
   NSError* err = nil;
@@ -77,9 +82,10 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
     sdesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
     linear_sampler = [device newSamplerStateWithDescriptor:sdesc];
 
-    // 预编译 BGRA8 (index 0) 与 RGBA8 (index 1) 两套目标格式的全部 PSO。
-    const std::array<MTLPixelFormat, 2> fmts{MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA8Unorm};
-    for (std::size_t f = 0; f < 2; ++f) {
+    // 预编译 BGRA8 (0)、RGBA8 (1)、RGBA16F (2) 三套目标格式的全部 PSO。
+    const std::array<MTLPixelFormat, kFormatCount> fmts{
+        MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float};
+    for (std::size_t f = 0; f < kFormatCount; ++f) {
       pso_nv12[f] = build_pso(device, library, @"mf_color_vertex", @"mf_convert_nv12", fmts[f],
                               false, hal::BlendMode::source_over);
       pso_yuv420p[f] = build_pso(device, library, @"mf_color_vertex", @"mf_convert_yuv420p",
@@ -96,13 +102,14 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
 
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
              pso_rgb[0] != nil && pso_compose[0][0] != nil && pso_compose[0][1] != nil &&
-             pso_compose[0][2] != nil && pso_nv12[1] != nil && pso_compose[1][0] != nil);
+             pso_compose[0][2] != nil && pso_nv12[1] != nil && pso_compose[1][0] != nil &&
+             pso_nv12[2] != nil && pso_compose[2][0] != nil);
   }
 }
 
 MetalRenderer::Impl::~Impl() {
   @autoreleasepool {
-    for (std::size_t f = 0; f < 2; ++f) {
+    for (std::size_t f = 0; f < kFormatCount; ++f) {
       pso_nv12[f] = nil;
       pso_yuv420p[f] = nil;
       pso_rgb[f] = nil;

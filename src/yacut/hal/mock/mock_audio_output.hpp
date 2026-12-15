@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <mutex>
 #include <span>
 
 #include "yacut/hal/audio_output.hpp"
@@ -39,10 +40,11 @@ class MockAudioOutput final : public IAudioOutput {
   // 未 start 时不调用 fill，返回 out.size()。
   std::size_t pull(std::span<float> out);
 
-  std::size_t pull_count() const noexcept { return pull_count_; }
-  bool running() const noexcept { return running_; }
+  std::size_t pull_count() const noexcept;
+  bool running() const noexcept;
 
  private:
+  mutable std::mutex mutex_;
   std::chrono::nanoseconds fixed_latency_;
   AudioOutputConfig config_;
   AudioFillCallback fill_ = nullptr;

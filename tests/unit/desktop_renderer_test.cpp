@@ -340,3 +340,53 @@ TEST(DesktopCpuRenderer, FullCoverSimdBgraAndPipBoundingBoxCompositeAccurately) 
   // 画中画右侧越界恢复背景
   expect_bgra(output_pixel(result.value(), 30, 4), 10, 20, 30);
 }
+
+TEST(DesktopCpuRenderer, SupportsFullAffineRotationBilinearAndTransparentCanvas) {
+  DesktopCpuRenderer renderer;
+  // 2x2 源图：左上红(0,0,200,255)，右上绿(0,200,0,255)，左下蓝(200,0,0,255)，右下白(200,200,200,255)
+  std::vector<std::uint8_t> pixels = {
+      0,   0,   200, 255, 0,   200, 0,   255,
+      200, 0,   0,   255, 200, 200, 200, 255,
+  };
+  ExternalTexture ext;
+  ext.native_handle = pixels.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = 2;
+  ext.height = 2;
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  // 90° 顺时针旋转 + 平移到 [0, 2) x [0, 2)：
+  // dst_x = -sy + 2, dst_y = sx -> 源左上(0.5, 0.5) 落到 dst(1.5, 0.5) 即像素 (1, 0)。
+  std::array<RenderLayer, 1> layers{};
+  layers[0].texture = imported.value().frame;
+  layers[0].transform = {0.0F, 1.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F, 0.0F,
+                         0.0F, 0.0F, 1.0F, 0.0F, 2.0F,  0.0F, 0.0F, 1.0F};
+  layers[0].opacity = 0.5F;
+
+  RenderRequest req;
+  req.layers = layers;
+  req.output = TextureDescriptor{TextureKind::cpu_buffer, PixelFormat::bgra8, 4, 4};
+  req.output_color = yacut::hal::ColorInfo{
+      yacut::hal::ColorPrimaries::bt709, yacut::hal::TransferFunction::sdr,
+      yacut::hal::MatrixCoefficients::identity, yacut::hal::ColorRange::full,
+      yacut::hal::BitDepth::bit8, yacut::hal::AlphaMode::premultiplied};
+  req.clear_transparent = true;
+  auto result = yacut::core::sync_wait(renderer.render(req, VideoToken{}));
+  ASSERT_TRUE(result.has_value());
+
+  // 未覆盖区保持透明 (0,0,0,0)
+  const auto* empty_px = output_pixel(result.value(), 3, 3);
+  EXPECT_EQ(empty_px[0], 0);
+  EXPECT_EQ(empty_px[1], 0);
+  EXPECT_EQ(empty_px[2], 0);
+  EXPECT_EQ(empty_px[3], 0);
+
+  // 旋转后的 (1, 0) 为原左上红 × 0.5 opacity -> Premultiplied (0, 0, 100, 128)
+  const auto* rot_px = output_pixel(result.value(), 1, 0);
+  EXPECT_NEAR(rot_px[0], 0, 2);
+  EXPECT_NEAR(rot_px[1], 0, 2);
+  EXPECT_NEAR(rot_px[2], 100, 2);
+  EXPECT_NEAR(rot_px[3], 128, 2);
+}

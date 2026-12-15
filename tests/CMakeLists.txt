@@ -130,3 +130,40 @@ add_test(NAME yacut_unit_tests COMMAND yacut_unit_tests)
 set_tests_properties(yacut_unit_tests PROPERTIES
   ENVIRONMENT "YACUT_TEST_OUTPUT_DIR=${CMAKE_BINARY_DIR}/test_output"
   WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+# 引擎全契约冒烟与多线程压力测试套件（含死锁看门狗与结构化轨迹转储，可独立高频循环压测）。
+if(YACUT_FFMPEG_FOUND)
+  add_executable(yacut_engine_smoke_tests
+    support/test_main.cpp
+    unit/engine_smoke_player_test.cpp
+    unit/engine_smoke_retarget_clone_test.cpp
+    unit/engine_smoke_export_grab_test.cpp
+    unit/engine_smoke_threading_contract_test.cpp
+    unit/engine_smoke_adversarial_test.cpp
+  )
+  target_link_libraries(yacut_engine_smoke_tests PRIVATE
+    yacut_test_support
+    yacut::pipeline
+    yacut::ffmpeg
+    yacut::editor
+    yacut::platform_common
+    yacut_hal_mock
+  )
+  target_compile_definitions(yacut_engine_smoke_tests PRIVATE
+    YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+  if(WIN32)
+    target_link_libraries(yacut_engine_smoke_tests PRIVATE yacut::platform_windows)
+    if(YACUT_BUILD_DESKTOP_PREVIEW)
+      target_compile_definitions(yacut_engine_smoke_tests PRIVATE YACUT_HAS_WIN32_DESKTOP_WINDOW=1)
+    endif()
+  endif()
+  if(TARGET yacut::platform_vulkan)
+    target_link_libraries(yacut_engine_smoke_tests PRIVATE yacut::platform_vulkan)
+    target_compile_definitions(yacut_engine_smoke_tests PRIVATE YACUT_HAS_VULKAN=1)
+  endif()
+  yacut_set_project_options(yacut_engine_smoke_tests)
+  add_test(NAME yacut_engine_smoke_tests COMMAND yacut_engine_smoke_tests)
+  set_tests_properties(yacut_engine_smoke_tests PROPERTIES
+    ENVIRONMENT "YACUT_TEST_OUTPUT_DIR=${CMAKE_BINARY_DIR}/test_output"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+endif()

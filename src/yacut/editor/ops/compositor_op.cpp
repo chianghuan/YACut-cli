@@ -44,7 +44,7 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(render_layers.data(), render_layers.size()),
       .output = ctx.output_descriptor(op.canvas_width, op.canvas_height),
-      .output_color = kWorkingColor,
+      .output_color = ctx.working_color(),
       .pts = token.timeline_ts,
       .epoch = token.context.epoch,
   };

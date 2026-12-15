@@ -190,6 +190,45 @@ bool decoded_yuv_to_bgra(const hal::DecodedFrame& decoded, std::vector<std::uint
     core::simd::yuv420_to_rgb32(params);
     return true;
   }
+  if (decoded.pixel_format == hal::DecodedPixelFormat::yuv422p ||
+      decoded.pixel_format == hal::DecodedPixelFormat::yuv444p) {
+    const bool half_x = (decoded.pixel_format == hal::DecodedPixelFormat::yuv422p);
+    const std::uint32_t cw = half_x ? ((w + 1U) / 2U) : w;
+    const std::size_t y_size = static_cast<std::size_t>(w) * h;
+    const std::uint8_t* y_plane = src;
+    const std::uint8_t* u_plane = src + y_size;
+    const std::uint8_t* v_plane = u_plane + static_cast<std::size_t>(cw) * h;
+    const bool full = decoded.color.range == hal::ColorRange::full;
+    const std::int32_t y_offset = full ? 0 : 16;
+    const std::int32_t y_scale = full ? 8192 : 9539;
+    const std::int32_t r_v = full ? 12901 : 14688;
+    const std::int32_t g_u = full ? -1535 : -1747;
+    const std::int32_t g_v = full ? -3835 : -4366;
+    const std::int32_t b_u = full ? 15201 : 17306;
+    auto clamp_u8 = [](std::int32_t v) noexcept -> std::uint8_t {
+      return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
+    };
+    for (std::uint32_t y = 0; y < h; ++y) {
+      const std::uint8_t* y_row = y_plane + static_cast<std::size_t>(y) * w;
+      const std::uint8_t* u_row = u_plane + static_cast<std::size_t>(y) * cw;
+      const std::uint8_t* v_row = v_plane + static_cast<std::size_t>(y) * cw;
+      std::uint8_t* out_row = bgra.data() + static_cast<std::size_t>(y) * w * 4U;
+      for (std::uint32_t x = 0; x < w; ++x) {
+        const std::uint32_t cx = half_x ? (x >> 1U) : x;
+        const std::int32_t yd = static_cast<std::int32_t>(y_row[x]) - y_offset;
+        const std::int32_t ud = static_cast<std::int32_t>(u_row[cx]) - 128;
+        const std::int32_t vd = static_cast<std::int32_t>(v_row[cx]) - 128;
+        const std::int32_t r = (yd * y_scale + vd * r_v + 4096) >> 13;
+        const std::int32_t g = (yd * y_scale + ud * g_u + vd * g_v + 4096) >> 13;
+        const std::int32_t b = (yd * y_scale + ud * b_u + 4096) >> 13;
+        out_row[x * 4U + 0] = clamp_u8(b);
+        out_row[x * 4U + 1] = clamp_u8(g);
+        out_row[x * 4U + 2] = clamp_u8(r);
+        out_row[x * 4U + 3] = 255U;
+      }
+    }
+    return true;
+  }
   return false;
 }
 

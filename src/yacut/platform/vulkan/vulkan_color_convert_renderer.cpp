@@ -20,138 +20,27 @@
 #include <mutex>
 #include <utility>
 
+#include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/executor/executor.hpp"
 
 namespace yacut::platform::vulkan {
 namespace {
 
-struct Mat3 {
-  double m[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
-};
-
-struct PrimariesXy {
-  double rx, ry, gx, gy, bx, by;
-};
-
-PrimariesXy primaries_xy(hal::ColorPrimaries p) noexcept {
-  switch (p) {
-    case hal::ColorPrimaries::bt601:
-      return {0.630, 0.340, 0.310, 0.595, 0.155, 0.070};
-    case hal::ColorPrimaries::display_p3:
-      return {0.680, 0.320, 0.265, 0.690, 0.150, 0.060};
-    case hal::ColorPrimaries::bt2020:
-      return {0.708, 0.292, 0.170, 0.797, 0.131, 0.046};
-    case hal::ColorPrimaries::bt709:
-    case hal::ColorPrimaries::unspecified:
-    default:
-      return {0.640, 0.330, 0.300, 0.600, 0.150, 0.060};
-  }
-}
-
-Mat3 invert_mat3(const Mat3& a) noexcept {
-  const double c00 = a.m[1][1] * a.m[2][2] - a.m[1][2] * a.m[2][1];
-  const double c01 = -(a.m[1][0] * a.m[2][2] - a.m[1][2] * a.m[2][0]);
-  const double c02 = a.m[1][0] * a.m[2][1] - a.m[1][1] * a.m[2][0];
-  const double c10 = -(a.m[0][1] * a.m[2][2] - a.m[0][2] * a.m[2][1]);
-  const double c11 = a.m[0][0] * a.m[2][2] - a.m[0][2] * a.m[2][0];
-  const double c12 = -(a.m[0][0] * a.m[2][1] - a.m[0][1] * a.m[2][0]);
-  const double c20 = a.m[0][1] * a.m[1][2] - a.m[0][2] * a.m[1][1];
-  const double c21 = -(a.m[0][0] * a.m[1][2] - a.m[0][2] * a.m[1][0]);
-  const double c22 = a.m[0][0] * a.m[1][1] - a.m[0][1] * a.m[1][0];
-  const double det = a.m[0][0] * c00 + a.m[0][1] * c01 + a.m[0][2] * c02;
-  if (std::abs(det) < 1e-12) {
-    return Mat3{};
-  }
-  const double inv = 1.0 / det;
-  Mat3 r;
-  r.m[0][0] = c00 * inv;
-  r.m[0][1] = c10 * inv;
-  r.m[0][2] = c20 * inv;
-  r.m[1][0] = c01 * inv;
-  r.m[1][1] = c11 * inv;
-  r.m[1][2] = c21 * inv;
-  r.m[2][0] = c02 * inv;
-  r.m[2][1] = c12 * inv;
-  r.m[2][2] = c22 * inv;
-  return r;
-}
-
-Mat3 mul_mat3(const Mat3& a, const Mat3& b) noexcept {
-  Mat3 r{};
-  for (int i = 0; i < 3; ++i) {
-    for (int j = 0; j < 3; ++j) {
-      r.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
-    }
-  }
-  return r;
-}
-
-Mat3 rgb_to_xyz_mat3(hal::ColorPrimaries p) noexcept {
-  constexpr double kD65X = 0.3127;
-  constexpr double kD65Y = 0.3290;
-  const PrimariesXy xy = primaries_xy(p);
-  Mat3 basis;
-  basis.m[0][0] = xy.rx / xy.ry;
-  basis.m[1][0] = 1.0;
-  basis.m[2][0] = (1.0 - xy.rx - xy.ry) / xy.ry;
-  basis.m[0][1] = xy.gx / xy.gy;
-  basis.m[1][1] = 1.0;
-  basis.m[2][1] = (1.0 - xy.gx - xy.gy) / xy.gy;
-  basis.m[0][2] = xy.bx / xy.by;
-  basis.m[1][2] = 1.0;
-  basis.m[2][2] = (1.0 - xy.bx - xy.by) / xy.by;
-
-  const double wx = kD65X / kD65Y;
-  const double wy = 1.0;
-  const double wz = (1.0 - kD65X - kD65Y) / kD65Y;
-  const Mat3 inv_b = invert_mat3(basis);
-  const double sr = inv_b.m[0][0] * wx + inv_b.m[0][1] * wy + inv_b.m[0][2] * wz;
-  const double sg = inv_b.m[1][0] * wx + inv_b.m[1][1] * wy + inv_b.m[1][2] * wz;
-  const double sb = inv_b.m[2][0] * wx + inv_b.m[2][1] * wy + inv_b.m[2][2] * wz;
-
-  Mat3 res;
-  for (int row = 0; row < 3; ++row) {
-    res.m[row][0] = basis.m[row][0] * sr;
-    res.m[row][1] = basis.m[row][1] * sg;
-    res.m[row][2] = basis.m[row][2] * sb;
-  }
-  return res;
-}
-
 ColorConvertPushConstants make_color_push_constants(const hal::ColorInfo& src,
                                                     const hal::ColorInfo& dst, int rotation_cw,
-                                                    bool flip_horizontal) noexcept {
+                                                    bool flip_horizontal,
+                                                    bool dst_is_linear) noexcept {
   ColorConvertPushConstants pc{};
-  const bool full_range = src.range == hal::ColorRange::full;
-  pc.y_offset = full_range ? 0.0F : (16.0F / 255.0F);
-  pc.y_scale = full_range ? 1.0F : (255.0F / 219.0F);
-  pc.chroma_scale = full_range ? 1.0F : (255.0F / 224.0F);
-
-  switch (src.matrix) {
-    case hal::MatrixCoefficients::bt601:
-      pc.r_v = 1.402F;
-      pc.g_u = -0.344136F;
-      pc.g_v = -0.714136F;
-      pc.b_u = 1.772F;
-      break;
-    case hal::MatrixCoefficients::bt2020_ncl:
-      pc.r_v = 1.4746F;
-      pc.g_u = -0.164553F;
-      pc.g_v = -0.571353F;
-      pc.b_u = 1.8814F;
-      break;
-    case hal::MatrixCoefficients::bt709:
-    case hal::MatrixCoefficients::smpte2085:
-    case hal::MatrixCoefficients::identity:
-    case hal::MatrixCoefficients::unspecified:
-    default:
-      pc.r_v = 1.5748F;
-      pc.g_u = -0.187324F;
-      pc.g_v = -0.468124F;
-      pc.b_u = 1.8556F;
-      break;
-  }
+  const core::color_math::YuvToRgbCoeffs yuv =
+      core::color_math::yuv_to_rgb_coeffs(src.matrix, src.range);
+  pc.y_offset = yuv.y_offset;
+  pc.y_scale = yuv.y_scale;
+  pc.r_v = yuv.r_v;
+  pc.g_u = yuv.g_u;
+  pc.g_v = yuv.g_v;
+  pc.b_u = yuv.b_u;
+  pc.chroma_scale = yuv.chroma_scale;
 
   const int norm_rot = ((rotation_cw % 360) + 360) % 360;
   std::uint32_t rot_bits = 0;
@@ -162,17 +51,23 @@ ColorConvertPushConstants make_color_push_constants(const hal::ColorInfo& src,
   } else if (norm_rot == 270) {
     rot_bits = 3U;
   }
-  pc.flags = rot_bits | (flip_horizontal ? 4U : 0U);
+  const std::uint32_t src_tf = core::color_math::transfer_code(src.transfer);
+  const std::uint32_t dst_tf = dst_is_linear ? core::color_math::kTransferLinear
+                                             : core::color_math::transfer_code(dst.transfer);
+  pc.flags = rot_bits | (flip_horizontal ? 4U : 0U) | ((src_tf & 3U) << 4U) |
+             ((dst_tf & 3U) << 6U) |
+             ((src.alpha == hal::AlphaMode::premultiplied) ? 256U : 0U) |
+             ((dst.alpha == hal::AlphaMode::premultiplied) ? 512U : 0U);
 
-  if (src.primaries != hal::ColorPrimaries::unspecified &&
-      dst.primaries != hal::ColorPrimaries::unspecified && src.primaries != dst.primaries) {
-    const Mat3 m =
-        mul_mat3(invert_mat3(rgb_to_xyz_mat3(dst.primaries)), rgb_to_xyz_mat3(src.primaries));
+  const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
+  const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
+  if (sp != dp) {
+    const core::color_math::Mat3 m = core::color_math::gamut_matrix(sp, dp);
     pc.flags |= 8U;
     for (int j = 0; j < 3; ++j) {
-      pc.gamut_row0[j] = static_cast<float>(m.m[0][j]);
-      pc.gamut_row1[j] = static_cast<float>(m.m[1][j]);
-      pc.gamut_row2[j] = static_cast<float>(m.m[2][j]);
+      pc.gamut_row0[j] = m.m[0][j];
+      pc.gamut_row1[j] = m.m[1][j];
+      pc.gamut_row2[j] = m.m[2][j];
     }
   }
   return pc;
@@ -203,7 +98,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     co_return core::ErrorCode::invalid_argument;
   }
   if (request.output_format != hal::PixelFormat::bgra8 &&
-      request.output_format != hal::PixelFormat::rgba8) {
+      request.output_format != hal::PixelFormat::rgba8 &&
+      request.output_format != hal::PixelFormat::rgba16f) {
     co_return core::ErrorCode::unsupported_format;
   }
 
@@ -224,9 +120,15 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
   auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
   out_storage->color = request.output_color;
+  if (request.output_format == hal::PixelFormat::rgba16f) {
+    out_storage->color.bit_depth = hal::BitDepth::float16;
+    if (out_storage->color.transfer == hal::TransferFunction::unspecified) {
+      out_storage->color.transfer = hal::TransferFunction::linear;
+    }
+  }
   out_storage->completion_fence = 0;
 
-  const std::size_t fmt_idx = request.output_format == hal::PixelFormat::rgba8 ? 1U : 0U;
+  const std::size_t fmt_idx = format_index(request.output_format);
   VkFramebuffer fb = ensure_framebuffer(*out_storage, impl_->rp_convert[fmt_idx]);
   if (fb == VK_NULL_HANDLE) {
     co_return core::ErrorCode::render_failed;
@@ -325,9 +227,11 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &desc_set,
                           0, nullptr);
 
+  const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
+                              out_storage->color.transfer == hal::TransferFunction::linear);
   const ColorConvertPushConstants pc = make_color_push_constants(
-      in_storage->color, request.output_color, request.rotation_cw,
-      request.flip_horizontal);
+      in_storage->color, out_storage->color, request.rotation_cw, request.flip_horizontal,
+      dst_is_linear);
   vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(slot->cmd);

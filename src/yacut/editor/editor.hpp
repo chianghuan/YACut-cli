@@ -54,6 +54,15 @@ enum class EditorTarget : std::uint8_t {
   grabber,
 };
 
+enum class WorkingPrecision : std::uint8_t {
+  // 自动策略：桌面端默认 float16 线性工作空间，移动端默认 bit8。
+  auto_detect = 0,
+  // 8-bit 整数工作空间（BGRA8 Premultiplied）。
+  bit8,
+  // 16-bit 浮点线性工作空间（RGBA16F Linear Premultiplied）；GPU 不支持时自动回落 bit8。
+  float16,
+};
+
 struct EditorConfig {
   // 资源根目录：草稿里的相对路径一律拼接到它下面。
   std::string resource_root;
@@ -70,6 +79,8 @@ struct EditorConfig {
   // 可选：显式指定优先尝试的渲染后端名称（如 "vulkan" / "apple_metal" 或测试注入名）；
   // 为空时按 BackendRegistry 注册顺序选择首个可用渲染后端。
   std::string preferred_renderer{};
+  // 渲染工作空间精度：桌面端默认 float16，移动端默认 bit8；可显式覆盖。
+  WorkingPrecision working_precision = WorkingPrecision::auto_detect;
 };
 
 class YACutEditor {

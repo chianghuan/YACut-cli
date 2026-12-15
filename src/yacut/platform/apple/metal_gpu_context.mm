@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/platform/apple/metal_gpu_context.hpp"
+#include "yacut/core/color_math.hpp"
+#include "yacut/platform/apple/metal_color_convert_shaders.hpp"
 
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
@@ -64,21 +66,23 @@ MTLPixelFormat mtl_pixel_format_for_single_plane(hal::PixelFormat fmt) noexcept 
 }
 
 id<MTLTexture> make_2d_texture(id<MTLDevice> device, MTLPixelFormat fmt, std::uint32_t width,
-                               std::uint32_t height, MTLTextureUsage usage) {
+                               std::uint32_t height, MTLTextureUsage usage,
+                               MTLStorageMode storage_mode) {
   MTLTextureDescriptor* desc =
       [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
                                                          width:width
                                                         height:height
                                                      mipmapped:NO];
-  desc.storageMode = MTLStorageModeShared;
+  desc.storageMode = storage_mode;
   desc.usage = usage;
   return [device newTextureWithDescriptor:desc];
 }
 
 core::BufferTraits pool_texture_traits(id<MTLDevice> device,
-                                       const hal::TextureDescriptor& descriptor) {
+                                       const hal::TextureDescriptor& descriptor,
+                                       bool force_shared) {
   core::BufferTraits traits;
-  traits.create = [device, descriptor]() -> void* {
+  traits.create = [device, descriptor, force_shared]() -> void* {
     @autoreleasepool {
       auto* storage = new MetalTextureStorage{};
       storage->completion_fence = 0;
@@ -87,34 +91,41 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
       storage->format = descriptor.format;
       storage->kind = descriptor.kind;
 
+      const bool is_yuv = (descriptor.format == hal::PixelFormat::nv12 ||
+                           descriptor.format == hal::PixelFormat::yuv420p);
       const MTLTextureUsage usage =
-          (descriptor.format == hal::PixelFormat::nv12 ||
-           descriptor.format == hal::PixelFormat::yuv420p)
-              ? MTLTextureUsageShaderRead
-              : (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+          is_yuv ? MTLTextureUsageShaderRead
+                 : (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+      // 纯 GPU 中间渲染纹理走 MTLStorageModePrivate，降低 TBDR 内存与带宽开销；
+      // cpu_buffer 输出及 CPU replaceRegion 上传池使用 MTLStorageModeShared。
+      const MTLStorageMode storage_mode =
+          (force_shared || descriptor.kind == hal::TextureKind::cpu_buffer || is_yuv)
+              ? MTLStorageModeShared
+              : MTLStorageModePrivate;
 
       if (descriptor.format == hal::PixelFormat::nv12) {
         const std::uint32_t cw = (descriptor.width + 1U) / 2U;
         const std::uint32_t ch = (descriptor.height + 1U) / 2U;
-        storage->planes[0] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width, descriptor.height,
-                            usage);
-        storage->planes[1] = make_2d_texture(device, MTLPixelFormatRG8Unorm, cw, ch, usage);
+        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
+                                             descriptor.height, usage, storage_mode);
+        storage->planes[1] =
+            make_2d_texture(device, MTLPixelFormatRG8Unorm, cw, ch, usage, storage_mode);
         storage->plane_count = 2;
       } else if (descriptor.format == hal::PixelFormat::yuv420p) {
         const std::uint32_t cw = (descriptor.width + 1U) / 2U;
         const std::uint32_t ch = (descriptor.height + 1U) / 2U;
-        storage->planes[0] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width, descriptor.height,
-                            usage);
-        storage->planes[1] = make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage);
-        storage->planes[2] = make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage);
+        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
+                                             descriptor.height, usage, storage_mode);
+        storage->planes[1] =
+            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
+        storage->planes[2] =
+            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
         storage->plane_count = 3;
       } else {
         const MTLPixelFormat mtl_fmt = mtl_pixel_format_for_single_plane(descriptor.format);
         if (mtl_fmt != MTLPixelFormatInvalid) {
-          storage->planes[0] =
-              make_2d_texture(device, mtl_fmt, descriptor.width, descriptor.height, usage);
+          storage->planes[0] = make_2d_texture(device, mtl_fmt, descriptor.width, descriptor.height,
+                                               usage, storage_mode);
           storage->plane_count = 1;
         }
       }
@@ -213,6 +224,9 @@ struct MetalGpuContext::Impl {
         CFRelease(cv_cache);
         cv_cache = nullptr;
       }
+      pso_readback_nv12 = nil;
+      pso_readback_u8 = nil;
+      readback_library = nil;
       shared_event = nil;
       command_queue = nil;
       device = nil;
@@ -252,6 +266,7 @@ struct MetalGpuContext::Impl {
     static_cast<void>(wait_completions_drained());
     std::lock_guard<std::mutex> lock(pools_mutex);
     pools.clear();
+    upload_pools.clear();
     imported_cv_pool.reset();
     if (cv_cache != nullptr) {
       CVMetalTextureCacheFlush(cv_cache, 0);
@@ -265,10 +280,49 @@ struct MetalGpuContext::Impl {
         return *entry.pool;
       }
     }
-    pools.push_back(PoolEntry{
-        descriptor,
-        std::make_unique<core::FrameBufferPool>(pool_texture_traits(device, descriptor), 16)});
+    pools.push_back(PoolEntry{descriptor, std::make_unique<core::FrameBufferPool>(
+                                              pool_texture_traits(device, descriptor, false), 16)});
     return *pools.back().pool;
+  }
+
+  core::FrameBufferPool& upload_pool(const hal::TextureDescriptor& descriptor) {
+    std::lock_guard<std::mutex> lock(pools_mutex);
+    for (PoolEntry& entry : upload_pools) {
+      if (entry.descriptor == descriptor) {
+        return *entry.pool;
+      }
+    }
+    upload_pools.push_back(PoolEntry{
+        descriptor,
+        std::make_unique<core::FrameBufferPool>(pool_texture_traits(device, descriptor, true), 16)});
+    return *upload_pools.back().pool;
+  }
+
+  bool ensure_readback_pipelines() noexcept {
+    std::lock_guard<std::mutex> lock(readback_mutex);
+    if (pso_readback_u8 != nil && pso_readback_nv12 != nil) {
+      return true;
+    }
+    if (device == nil) {
+      return false;
+    }
+    @autoreleasepool {
+      NSError* err = nil;
+      MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+      NSString* src = [NSString stringWithUTF8String:kMetalReadbackShaderSource];
+      readback_library = [device newLibraryWithSource:src options:opts error:&err];
+      if (readback_library == nil) {
+        return false;
+      }
+      id<MTLFunction> fn_u8 = [readback_library newFunctionWithName:@"mf_readback_to_u8"];
+      id<MTLFunction> fn_nv12 = [readback_library newFunctionWithName:@"mf_readback_to_nv12"];
+      if (fn_u8 == nil || fn_nv12 == nil) {
+        return false;
+      }
+      pso_readback_u8 = [device newComputePipelineStateWithFunction:fn_u8 error:&err];
+      pso_readback_nv12 = [device newComputePipelineStateWithFunction:fn_nv12 error:&err];
+      return pso_readback_u8 != nil && pso_readback_nv12 != nil;
+    }
   }
 
   core::ThreadPoolExecutor gpu_pool;
@@ -282,7 +336,12 @@ struct MetalGpuContext::Impl {
   CVMetalTextureCacheRef cv_cache = nullptr;
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
+  std::vector<PoolEntry> upload_pools;
   std::unique_ptr<core::FrameBufferPool> imported_cv_pool;
+  std::mutex readback_mutex;
+  id<MTLLibrary> readback_library = nil;
+  id<MTLComputePipelineState> pso_readback_u8 = nil;
+  id<MTLComputePipelineState> pso_readback_nv12 = nil;
 };
 
 MetalGpuContext::MetalGpuContext() : impl_(std::make_unique<Impl>()) {}
@@ -386,7 +445,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
 
       const hal::TextureDescriptor desc{hal::TextureKind::native_texture, external.format,
                                         external.width, external.height};
-      core::BufferHandle handle = texture_pool(desc).acquire();
+      core::BufferHandle handle = impl_->upload_pool(desc).acquire();
       if (!handle.valid()) {
         return core::ErrorCode::render_failed;
       }
@@ -522,13 +581,166 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
       storage->width != target.width || storage->height != target.height) {
     return core::ErrorCode::invalid_argument;
   }
-  if ((storage->format != hal::PixelFormat::bgra8 && storage->format != hal::PixelFormat::rgba8) ||
-      (target.format != hal::PixelFormat::bgra8 && target.format != hal::PixelFormat::rgba8)) {
+  const bool src_supported =
+      (storage->format == hal::PixelFormat::bgra8 || storage->format == hal::PixelFormat::rgba8 ||
+       storage->format == hal::PixelFormat::rgba16f);
+  const bool dst_supported =
+      (target.format == hal::PixelFormat::bgra8 || target.format == hal::PixelFormat::rgba8 ||
+       target.format == hal::PixelFormat::nv12);
+  if (!src_supported || !dst_supported) {
     return core::ErrorCode::unsupported_format;
+  }
+  if (target.format == hal::PixelFormat::nv12 && target.uv_data == nullptr) {
+    return core::ErrorCode::invalid_argument;
   }
   const core::FrameSync sync = frame.sync();
   if (!sync.ready() && !wait_cpu(sync)) {
     return core::ErrorCode::render_failed;
+  }
+
+  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12。
+  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12) {
+    if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
+      return core::ErrorCode::render_failed;
+    }
+    struct ReadbackUniformsCpu {
+      std::uint32_t width = 0;
+      std::uint32_t height = 0;
+      std::uint32_t src_transfer = 0;
+      std::uint32_t dst_transfer = 1;
+      std::uint32_t dst_bgra = 1;
+      std::uint32_t pad0 = 0;
+      float y_offset = 16.0F / 255.0F;
+      float y_scale = 219.0F / 255.0F;
+      float uv_offset = 128.0F / 255.0F;
+      float uv_scale = 224.0F / 255.0F;
+      float kr = 0.2126F;
+      float kg = 0.7152F;
+      float kb = 0.0722F;
+      float pad1 = 0.0F;
+    } u{};
+    u.width = target.width;
+    u.height = target.height;
+    u.src_transfer =
+        (storage->format == hal::PixelFormat::rgba16f &&
+         (storage->color.transfer == hal::TransferFunction::linear ||
+          storage->color.transfer == hal::TransferFunction::unspecified))
+            ? core::color_math::kTransferLinear
+            : core::color_math::transfer_code(storage->color.transfer);
+    u.dst_transfer = core::color_math::transfer_code(
+        target.output_color.transfer == hal::TransferFunction::unspecified
+            ? hal::TransferFunction::sdr
+            : target.output_color.transfer);
+    u.dst_bgra = (target.format == hal::PixelFormat::bgra8) ? 1U : 0U;
+
+    const hal::MatrixCoefficients out_mat =
+        target.output_color.matrix == hal::MatrixCoefficients::identity ||
+                target.output_color.matrix == hal::MatrixCoefficients::unspecified
+            ? hal::MatrixCoefficients::bt709
+            : target.output_color.matrix;
+    const hal::ColorRange out_range = target.output_color.range == hal::ColorRange::unspecified
+                                          ? hal::ColorRange::limited
+                                          : target.output_color.range;
+    const core::color_math::RgbToYuvCoeffs r2y =
+        core::color_math::rgb_to_yuv_coeffs(out_mat, out_range);
+    u.y_offset = r2y.y_offset;
+    u.y_scale = r2y.y_scale;
+    u.uv_offset = r2y.uv_offset;
+    u.uv_scale = r2y.uv_scale;
+    u.kr = r2y.kr;
+    u.kg = r2y.kg;
+    u.kb = r2y.kb;
+
+    @autoreleasepool {
+      id<MTLTexture> mtl_tex = storage->planes[0];
+      id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+      if (cmd == nil || enc == nil) {
+        return core::ErrorCode::render_failed;
+      }
+
+      if (target.format == hal::PixelFormat::nv12) {
+        const std::size_t y_row_bytes = target.width;
+        const std::size_t y_dst_stride = target.stride == 0 ? y_row_bytes : target.stride;
+        const std::uint32_t cw = (target.width + 1U) / 2U;
+        const std::uint32_t ch = (target.height + 1U) / 2U;
+        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
+        const std::size_t uv_dst_stride = target.uv_stride == 0 ? uv_row_bytes : target.uv_stride;
+        if (y_dst_stride < y_row_bytes || uv_dst_stride < uv_row_bytes) {
+          [enc endEncoding];
+          return core::ErrorCode::invalid_argument;
+        }
+        const std::size_t y_total = y_row_bytes * target.height;
+        const std::size_t uv_total = uv_row_bytes * ch;
+        id<MTLBuffer> y_buf =
+            [impl_->device newBufferWithLength:y_total options:MTLResourceStorageModeShared];
+        id<MTLBuffer> uv_buf =
+            [impl_->device newBufferWithLength:uv_total options:MTLResourceStorageModeShared];
+        if (y_buf == nil || uv_buf == nil) {
+          [enc endEncoding];
+          return core::ErrorCode::render_failed;
+        }
+        [enc setComputePipelineState:impl_->pso_readback_nv12];
+        [enc setTexture:mtl_tex atIndex:0];
+        [enc setBuffer:y_buf offset:0 atIndex:0];
+        [enc setBuffer:uv_buf offset:0 atIndex:1];
+        [enc setBytes:&u length:sizeof(u) atIndex:2];
+        const MTLSize tg = MTLSizeMake(16, 16, 1);
+        const MTLSize grid = MTLSizeMake(cw, ch, 1);
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if ([cmd status] != MTLCommandBufferStatusCompleted) {
+          return core::ErrorCode::render_failed;
+        }
+        const auto* y_src = static_cast<const std::uint8_t*>([y_buf contents]);
+        for (std::uint32_t y = 0; y < target.height; ++y) {
+          std::memcpy(target.data + static_cast<std::size_t>(y) * y_dst_stride,
+                      y_src + static_cast<std::size_t>(y) * y_row_bytes, y_row_bytes);
+        }
+        const auto* uv_src = static_cast<const std::uint8_t*>([uv_buf contents]);
+        for (std::uint32_t y = 0; y < ch; ++y) {
+          std::memcpy(target.uv_data + static_cast<std::size_t>(y) * uv_dst_stride,
+                      uv_src + static_cast<std::size_t>(y) * uv_row_bytes, uv_row_bytes);
+        }
+        return {};
+      }
+
+      // rgba16f -> bgra8 / rgba8
+      const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
+      const std::size_t dst_stride = target.stride == 0 ? row_bytes : target.stride;
+      if (dst_stride < row_bytes) {
+        [enc endEncoding];
+        return core::ErrorCode::invalid_argument;
+      }
+      id<MTLBuffer> dst_buf =
+          [impl_->device newBufferWithLength:row_bytes * target.height
+                                     options:MTLResourceStorageModeShared];
+      if (dst_buf == nil) {
+        [enc endEncoding];
+        return core::ErrorCode::render_failed;
+      }
+      [enc setComputePipelineState:impl_->pso_readback_u8];
+      [enc setTexture:mtl_tex atIndex:0];
+      [enc setBuffer:dst_buf offset:0 atIndex:0];
+      [enc setBytes:&u length:sizeof(u) atIndex:1];
+      const MTLSize tg = MTLSizeMake(16, 16, 1);
+      const MTLSize grid = MTLSizeMake(target.width, target.height, 1);
+      [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+      [enc endEncoding];
+      [cmd commit];
+      [cmd waitUntilCompleted];
+      if ([cmd status] != MTLCommandBufferStatusCompleted) {
+        return core::ErrorCode::render_failed;
+      }
+      const auto* src_ptr = static_cast<const std::uint8_t*>([dst_buf contents]);
+      for (std::uint32_t y = 0; y < target.height; ++y) {
+        std::memcpy(target.data + static_cast<std::size_t>(y) * dst_stride,
+                    src_ptr + static_cast<std::size_t>(y) * row_bytes, row_bytes);
+      }
+      return {};
+    }
   }
 
   const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;

@@ -183,6 +183,22 @@ core::FrameBufferPool& OpContext::cpu_bgra_pool(std::uint32_t width, std::uint32
   return *it->second;
 }
 
+hal::PixelFormat OpContext::working_format() const noexcept {
+  if (renderer.color_convert_renderer() != nullptr && runtime.prefer_float16_working_space) {
+    const hal::RendererCapabilities caps = renderer.compositor_renderer()->query_capabilities();
+    for (const hal::PixelFormat fmt : caps.supported_output_formats) {
+      if (fmt == hal::PixelFormat::rgba16f) {
+        return hal::PixelFormat::rgba16f;
+      }
+    }
+  }
+  return hal::PixelFormat::bgra8;
+}
+
+hal::ColorInfo OpContext::working_color() const noexcept {
+  return working_format() == hal::PixelFormat::rgba16f ? kWorkingColorLinearF16 : kWorkingColor;
+}
+
 hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,
                                                     std::uint32_t height) noexcept {
   // 有 GPU 渲染器时图内恒定输出 native_texture（零常驻 staging 浪费），
@@ -190,7 +206,7 @@ hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,
   const hal::TextureKind out_kind =
       (renderer.color_convert_renderer() != nullptr) ? hal::TextureKind::native_texture
                                                      : hal::TextureKind::cpu_buffer;
-  return hal::TextureDescriptor{out_kind, hal::PixelFormat::bgra8, width, height};
+  return hal::TextureDescriptor{out_kind, working_format(), width, height};
 }
 
 std::optional<std::string> OpContext::source_path(core::SourceId source_id) {

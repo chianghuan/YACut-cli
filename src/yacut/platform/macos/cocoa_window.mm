@@ -1460,10 +1460,19 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     const float rect_norm[4] = {x0, y0, x1, y1};
 
     id<MTLTexture> src_tex = (__bridge id<MTLTexture>)mtl_texture;
+    struct PresentFragUniforms {
+      std::uint32_t src_transfer = 2U;
+      std::uint32_t dst_transfer = 2U;
+      std::uint32_t pad0 = 0U;
+      std::uint32_t pad1 = 0U;
+    } frag_u{};
+    frag_u.src_transfer = (src_tex.pixelFormat == MTLPixelFormatRGBA16Float) ? 0U : 2U;
+    frag_u.dst_transfer = 2U;  // CAMetalLayer colorspace = kCGColorSpaceSRGB
     [enc setRenderPipelineState:pso];
     [enc setVertexBytes:rect_norm length:sizeof(rect_norm) atIndex:0];
     [enc setFragmentTexture:src_tex atIndex:0];
     [enc setFragmentSamplerState:sampler atIndex:0];
+    [enc setFragmentBytes:&frag_u length:sizeof(frag_u) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
 

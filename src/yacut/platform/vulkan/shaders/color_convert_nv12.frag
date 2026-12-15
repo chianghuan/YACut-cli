@@ -37,26 +37,56 @@ vec2 apply_orientation_uv(vec2 uv) {
 }
 
 float srgb_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
 }
 
 float linear_to_srgb_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
 }
 
-vec3 maybe_apply_gamut(vec3 rgb) {
+float bt709_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
+
+float linear_to_bt709_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
+vec3 to_linear_rgb(vec3 c, uint code) {
+  if (code == 0u) return c;
+  if (code == 2u) return vec3(srgb_to_linear_ch(c.r), srgb_to_linear_ch(c.g), srgb_to_linear_ch(c.b));
+  return vec3(bt709_to_linear_ch(c.r), bt709_to_linear_ch(c.g), bt709_to_linear_ch(c.b));
+}
+
+vec3 from_linear_rgb(vec3 c, uint code) {
+  if (code == 0u) return c;
+  if (code == 2u) return vec3(linear_to_srgb_ch(c.r), linear_to_srgb_ch(c.g), linear_to_srgb_ch(c.b));
+  return vec3(linear_to_bt709_ch(c.r), linear_to_bt709_ch(c.g), linear_to_bt709_ch(c.b));
+}
+
+vec3 convert_color_space(vec3 rgb) {
   rgb = clamp(rgb, 0.0, 1.0);
-  if ((pc.flags & 8u) == 0u) {
+  uint src_tf = (pc.flags >> 4u) & 3u;
+  uint dst_tf = (pc.flags >> 6u) & 3u;
+  bool apply_gamut = (pc.flags & 8u) != 0u;
+  if (!apply_gamut && src_tf == dst_tf) {
     return rgb;
   }
-  vec3 lin = vec3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
-  vec3 mapped = vec3(dot(pc.gamut_row0.xyz, lin),
-                     dot(pc.gamut_row1.xyz, lin),
-                     dot(pc.gamut_row2.xyz, lin));
-  mapped = clamp(mapped, 0.0, 1.0);
-  return vec3(linear_to_srgb_ch(mapped.r),
-              linear_to_srgb_ch(mapped.g),
-              linear_to_srgb_ch(mapped.b));
+  vec3 lin = to_linear_rgb(rgb, src_tf);
+  if (apply_gamut) {
+    lin = vec3(dot(pc.gamut_row0.xyz, lin),
+               dot(pc.gamut_row1.xyz, lin),
+               dot(pc.gamut_row2.xyz, lin));
+    lin = max(lin, vec3(0.0));
+  }
+  if (dst_tf == 0u) {
+    return lin;
+  }
+  return from_linear_rgb(clamp(lin, 0.0, 1.0), dst_tf);
 }
 
 void main() {
@@ -69,5 +99,5 @@ void main() {
   vec3 rgb = vec3(y + pc.r_v * cr,
                   y + pc.g_u * cb + pc.g_v * cr,
                   y + pc.b_u * cb);
-  out_color = vec4(maybe_apply_gamut(rgb), 1.0);
+  out_color = vec4(convert_color_space(rgb), 1.0);
 }

@@ -37,11 +37,17 @@ namespace yacut::editor {
 
 struct SourceProbeCache;
 
-// 工作色彩空间：BT.709 / SDR / full range / 8bit。
+// 8-bit 工作色彩空间：BT.709 / SDR / full range / 8bit / Premultiplied Alpha。
 inline constexpr hal::ColorInfo kWorkingColor{hal::ColorPrimaries::bt709,
                                               hal::TransferFunction::sdr,
                                               hal::MatrixCoefficients::identity,
-                                              hal::ColorRange::full, hal::BitDepth::bit8};
+                                              hal::ColorRange::full, hal::BitDepth::bit8,
+                                              hal::AlphaMode::premultiplied};
+
+// 16-bit 浮点线性工作色彩空间：BT.709 / Linear / full range / float16 / Premultiplied Alpha。
+inline constexpr hal::ColorInfo kWorkingColorLinearF16{
+    hal::ColorPrimaries::bt709, hal::TransferFunction::linear, hal::MatrixCoefficients::identity,
+    hal::ColorRange::full, hal::BitDepth::float16, hal::AlphaMode::premultiplied};
 
 // 每帧动态携带的解码元数据包裹：消除下游归一化/合成对建图期固定分辨率与格式的耦合。
 struct DynamicDecodedPacket {
@@ -94,7 +100,11 @@ class OpContext {
   // 按输出分辨率分桶的 CPU BGRA8 缓冲池。
   core::FrameBufferPool& cpu_bgra_pool(std::uint32_t width, std::uint32_t height);
 
-  // 当前后端的输出描述：纹理形态随预览/导出切换，格式固定 BGRA8。
+  // 当前工作空间像素格式与色彩空间（GPU 支持且开启 float16 时返回 rgba16f 线性，否则 bgra8 SDR）。
+  hal::PixelFormat working_format() const noexcept;
+  hal::ColorInfo working_color() const noexcept;
+
+  // 当前后端的输出描述：纹理形态随 GPU/CPU 切换，格式随 working_format() 切换。
   // 合成类算子用它填充 RenderRequest.output，避免依赖会话级单槽配置。
   hal::TextureDescriptor output_descriptor(std::uint32_t width, std::uint32_t height) noexcept;
 

@@ -29,12 +29,20 @@
 
 namespace yacut::platform::apple {
 
-inline constexpr std::array<hal::PixelFormat, 2> kOutputFormats{
-    hal::PixelFormat::bgra8, hal::PixelFormat::rgba8};
-inline constexpr std::array<hal::TransferFunction, 2> kTransferFunctions{
-    hal::TransferFunction::sdr, hal::TransferFunction::srgb};
+inline constexpr std::array<hal::PixelFormat, 3> kOutputFormats{
+    hal::PixelFormat::bgra8, hal::PixelFormat::rgba8, hal::PixelFormat::rgba16f};
+inline constexpr std::array<hal::TransferFunction, 3> kTransferFunctions{
+    hal::TransferFunction::sdr, hal::TransferFunction::srgb, hal::TransferFunction::linear};
 inline constexpr std::uint32_t kMaxTextureSize = 8192;
 inline constexpr std::uint32_t kMaxLayerCount = 64;
+
+inline constexpr std::size_t kFormatCount = 3;
+
+inline constexpr std::size_t format_index(hal::PixelFormat fmt) noexcept {
+  if (fmt == hal::PixelFormat::rgba8) return 1U;
+  if (fmt == hal::PixelFormat::rgba16f) return 2U;
+  return 0U;
+}
 
 // convert 片元的 uniform，须与 metal_color_convert_shaders.hpp 中的 MSL 布局一致。
 struct ColorConvertUniformsCpu {
@@ -48,6 +56,10 @@ struct ColorConvertUniformsCpu {
   std::uint32_t rotation_cw = 0;
   std::uint32_t flip_horizontal = 0;
   std::uint32_t apply_gamut = 0;
+  std::uint32_t src_transfer = 1;
+  std::uint32_t dst_transfer = 1;
+  std::uint32_t src_premultiplied = 0;
+  std::uint32_t dst_premultiplied = 1;
   std::uint32_t pad0 = 0;
   std::uint32_t pad1 = 0;
   float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
@@ -65,7 +77,7 @@ struct ComposeUniformsCpu {
   float dst_size[2];
   float opacity;
   std::uint32_t multiply_mode;
-  std::uint32_t pad0;
+  std::uint32_t src_is_straight;
   std::uint32_t pad1;
 };
 
@@ -78,10 +90,10 @@ struct MetalRenderer::Impl {
 
   id<MTLLibrary> library = nil;
   id<MTLSamplerState> linear_sampler = nil;
-  std::array<id<MTLRenderPipelineState>, 2> pso_nv12{nil, nil};
-  std::array<id<MTLRenderPipelineState>, 2> pso_yuv420p{nil, nil};
-  std::array<id<MTLRenderPipelineState>, 2> pso_rgb{nil, nil};
-  std::array<std::array<id<MTLRenderPipelineState>, 3>, 2> pso_compose{};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_nv12{nil, nil, nil};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuv420p{nil, nil, nil};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_rgb{nil, nil, nil};
+  std::array<std::array<id<MTLRenderPipelineState>, 3>, kFormatCount> pso_compose{};
 };
 
 }  // namespace yacut::platform::apple

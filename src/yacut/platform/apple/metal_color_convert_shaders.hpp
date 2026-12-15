@@ -3,13 +3,13 @@
 
 #pragma once
 
-// Apple Metal 内置色彩转换（GpuColorConvertStage）及基础合成/上屏着色器源码。
+// Apple Metal 内置色彩转换（GpuColorConvertStage）、基础合成（CompositorStage）、
+// CAMetalLayer 视口上屏与 GPU 回读/NV12 导出计算着色器源码。
 //
-// 职责边界：
-// - 仅服务于核心颜色转换（NV12 / YUV420P / RGB → 工作空间 BGRA8/RGBA8 + 朝向归一化）、
-//   基础多轨混合（CompositorStage）与 CAMetalLayer 视口上屏；
-// - 未来单轨/多轨动态 Effect（滤镜、转场、ISF Shader）各自独立管理与编译，不放入本文件。
-// - 纯 C++ 常量字符串，不含 Objective-C/Metal SDK 头文件。
+// 内部工作空间统一约定：
+// - Premultiplied Alpha（RGB 已预乘 A）；
+// - 支持 rgba16f 线性工作空间（dst_transfer == 0）与 bgra8/rgba8 SDR 工作空间；
+// - 精确区分 sRGB 与 BT.709 传递函数（与 core/color_math.hpp 编码一致）。
 
 namespace yacut::platform::apple {
 
@@ -28,6 +28,10 @@ struct ColorConvertUniforms {
   uint32_t rotation_cw;
   uint32_t flip_horizontal;
   uint32_t apply_gamut;
+  uint32_t src_transfer;      // 0=linear, 1=bt709, 2=srgb
+  uint32_t dst_transfer;      // 0=linear, 1=bt709, 2=srgb
+  uint32_t src_premultiplied; // 0=straight, 1=premultiplied
+  uint32_t dst_premultiplied; // 0=straight, 1=premultiplied
   uint32_t pad0;
   uint32_t pad1;
   float4 gamut_row0;
@@ -74,26 +78,58 @@ static inline float2 apply_orientation_uv(float2 uv, uint32_t rotation_cw,
 }
 
 static inline float srgb_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
 }
 
 static inline float linear_to_srgb_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
   return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
 }
 
-static inline float3 maybe_apply_gamut(float3 rgb, constant ColorConvertUniforms& u) {
+static inline float bt709_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
+
+static inline float linear_to_bt709_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
+static inline float3 to_linear_rgb(float3 c, uint32_t code) {
+  if (code == 0u) return c;
+  if (code == 2u) {
+    return float3(srgb_to_linear_ch(c.r), srgb_to_linear_ch(c.g), srgb_to_linear_ch(c.b));
+  }
+  return float3(bt709_to_linear_ch(c.r), bt709_to_linear_ch(c.g), bt709_to_linear_ch(c.b));
+}
+
+static inline float3 from_linear_rgb(float3 c, uint32_t code) {
+  if (code == 0u) return c;
+  if (code == 2u) {
+    return float3(linear_to_srgb_ch(c.r), linear_to_srgb_ch(c.g), linear_to_srgb_ch(c.b));
+  }
+  return float3(linear_to_bt709_ch(c.r), linear_to_bt709_ch(c.g), linear_to_bt709_ch(c.b));
+}
+
+static inline float3 convert_color_space(float3 rgb, constant ColorConvertUniforms& u) {
   rgb = clamp(rgb, 0.0, 1.0);
-  if (u.apply_gamut == 0u) {
+  const bool need_linear = (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
+  if (!need_linear) {
     return rgb;
   }
-  float3 lin = float3(srgb_to_linear_ch(rgb.r), srgb_to_linear_ch(rgb.g), srgb_to_linear_ch(rgb.b));
-  float3 mapped = float3(dot(u.gamut_row0.xyz, lin),
-                         dot(u.gamut_row1.xyz, lin),
-                         dot(u.gamut_row2.xyz, lin));
-  mapped = clamp(mapped, 0.0, 1.0);
-  return float3(linear_to_srgb_ch(mapped.r),
-                linear_to_srgb_ch(mapped.g),
-                linear_to_srgb_ch(mapped.b));
+  float3 lin = to_linear_rgb(rgb, u.src_transfer);
+  if (u.apply_gamut != 0u) {
+    lin = float3(dot(u.gamut_row0.xyz, lin),
+                 dot(u.gamut_row1.xyz, lin),
+                 dot(u.gamut_row2.xyz, lin));
+    lin = max(lin, float3(0.0));
+  }
+  if (u.dst_transfer == 0u) {
+    return lin;
+  }
+  return from_linear_rgb(clamp(lin, 0.0, 1.0), u.dst_transfer);
 }
 
 static inline float3 yuv_to_rgb(float y_raw, float u_raw, float v_raw,
@@ -104,7 +140,7 @@ static inline float3 yuv_to_rgb(float y_raw, float u_raw, float v_raw,
   float r = y + u.r_v * cr;
   float g = y + u.g_u * cb + u.g_v * cr;
   float b = y + u.b_u * cb;
-  return maybe_apply_gamut(float3(r, g, b), u);
+  return convert_color_space(float3(r, g, b), u);
 }
 
 fragment float4 mf_convert_nv12(ColorVertexOut in [[stage_in]],
@@ -137,7 +173,16 @@ fragment float4 mf_convert_rgb(ColorVertexOut in [[stage_in]],
                                constant ColorConvertUniforms& u [[buffer(0)]]) {
   float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
   float4 c = tex_rgb.sample(linear_sampler, uv);
-  return float4(maybe_apply_gamut(c.rgb, u), c.a);
+  float a = clamp(c.a, 0.0, 1.0);
+  float3 rgb = c.rgb;
+  if (u.src_premultiplied != 0u) {
+    rgb = (a > 1e-5) ? (rgb / a) : float3(0.0);
+  }
+  rgb = convert_color_space(rgb, u);
+  if (u.dst_premultiplied != 0u) {
+    rgb *= a;
+  }
+  return float4(rgb, a);
 }
 
 struct ComposeUniforms {
@@ -149,7 +194,7 @@ struct ComposeUniforms {
   float2 dst_size;
   float opacity;
   uint32_t multiply_mode;
-  uint32_t pad0;
+  uint32_t src_is_straight;
   uint32_t pad1;
 };
 
@@ -183,11 +228,16 @@ fragment float4 mf_compose_fragment(ComposeVertexOut in [[stage_in]],
                                     sampler linear_sampler [[sampler(0)]],
                                     constant ComposeUniforms& u [[buffer(0)]]) {
   float4 c = tex.sample(linear_sampler, in.uv);
-  float a = clamp(c.a * u.opacity, 0.0, 1.0);
-  if (u.multiply_mode != 0u) {
-    return float4(mix(float3(1.0), c.rgb, a), 1.0);
+  if (u.src_is_straight != 0u) {
+    c.rgb *= clamp(c.a, 0.0, 1.0);
   }
-  return float4(c.rgb, a);
+  float op = clamp(u.opacity, 0.0, 1.0);
+  c *= op;
+  if (u.multiply_mode != 0u) {
+    // Premultiplied multiply 系数：c.rgb + (1 - c.a) 等价于 mix(1, c_straight, c.a)，无除法。
+    return float4(c.rgb + float3(1.0 - clamp(c.a, 0.0, 1.0)), clamp(c.a, 0.0, 1.0));
+  }
+  return c;
 }
 )MSL";
 
@@ -197,6 +247,13 @@ using namespace metal;
 
 struct PresentUniforms {
   float4 rect_norm; // (x0, y0, x1, y1) in [0,1] viewport space
+};
+
+struct PresentFragmentUniforms {
+  uint32_t src_transfer; // 0=linear, 1=bt709, 2=srgb
+  uint32_t dst_transfer; // 1=bt709, 2=srgb
+  uint32_t pad0;
+  uint32_t pad1;
 };
 
 struct PresentVertexOut {
@@ -219,6 +276,16 @@ vertex PresentVertexOut mf_present_vs(uint vid [[vertex_id]],
   return o;
 }
 
+static inline float mf_linear_to_srgb(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+static inline float mf_linear_to_bt709(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
 static inline float mf_dither_tpdf(float2 frag_xy) {
   float r1 = fract(sin(dot(frag_xy, float2(12.9898, 78.233))) * 43758.5453);
   float r2 = fract(sin(dot(frag_xy + float2(37.2, 17.1), float2(12.9898, 78.233))) * 43758.5453);
@@ -227,9 +294,139 @@ static inline float mf_dither_tpdf(float2 frag_xy) {
 
 fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                               texture2d<float> tex [[texture(0)]],
-                              sampler s [[sampler(0)]]) {
-  float3 rgb = clamp(tex.sample(s, in.uv).rgb + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
+                              sampler s [[sampler(0)]],
+                              constant PresentFragmentUniforms& u [[buffer(0)]]) {
+  float3 rgb = tex.sample(s, in.uv).rgb;
+  if (u.src_transfer == 0u) {
+    if (u.dst_transfer == 1u) {
+      rgb = float3(mf_linear_to_bt709(rgb.r), mf_linear_to_bt709(rgb.g), mf_linear_to_bt709(rgb.b));
+    } else {
+      rgb = float3(mf_linear_to_srgb(rgb.r), mf_linear_to_srgb(rgb.g), mf_linear_to_srgb(rgb.b));
+    }
+  }
+  rgb = clamp(rgb + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
   return float4(rgb, 1.0);
+}
+)MSL";
+
+inline constexpr const char* kMetalReadbackShaderSource = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct ReadbackUniforms {
+  uint32_t width;
+  uint32_t height;
+  uint32_t src_transfer; // 0=linear, 1=bt709, 2=srgb
+  uint32_t dst_transfer; // 1=bt709, 2=srgb
+  uint32_t dst_bgra;     // 1=BGRA8, 0=RGBA8 (u8 path)
+  uint32_t pad0;
+  float y_offset;
+  float y_scale;
+  float uv_offset;
+  float uv_scale;
+  float kr;
+  float kg;
+  float kb;
+  float pad1;
+};
+
+static inline float rb_linear_to_srgb(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+static inline float rb_linear_to_bt709(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
+static inline float rb_dither_tpdf(float2 xy) {
+  float r1 = fract(sin(dot(xy, float2(12.9898, 78.233))) * 43758.5453);
+  float r2 = fract(sin(dot(xy + float2(37.2, 17.1), float2(12.9898, 78.233))) * 43758.5453);
+  return (r1 - r2) / 255.0;
+}
+
+static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUniforms& u) {
+  if (u.src_transfer == 0u) {
+    if (u.dst_transfer == 2u) {
+      rgb = float3(rb_linear_to_srgb(rgb.r), rb_linear_to_srgb(rgb.g), rb_linear_to_srgb(rgb.b));
+    } else {
+      rgb = float3(rb_linear_to_bt709(rgb.r), rb_linear_to_bt709(rgb.g), rb_linear_to_bt709(rgb.b));
+    }
+    rgb = clamp(rgb + float3(rb_dither_tpdf(xy)), 0.0, 1.0);
+  } else {
+    rgb = clamp(rgb, 0.0, 1.0);
+  }
+  return rgb;
+}
+
+kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
+                              device uchar4* dst [[buffer(0)]],
+                              constant ReadbackUniforms& u [[buffer(1)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+  if (gid.x >= u.width || gid.y >= u.height) {
+    return;
+  }
+  float4 c = src.read(gid);
+  float3 rgb = rb_encode_rgb(c.rgb, float2(gid), u);
+  float a = clamp(c.a, 0.0, 1.0);
+  uchar4 px;
+  if (u.dst_bgra != 0u) {
+    px = uchar4(uchar(round(rgb.b * 255.0)),
+                uchar(round(rgb.g * 255.0)),
+                uchar(round(rgb.r * 255.0)),
+                uchar(round(a * 255.0)));
+  } else {
+    px = uchar4(uchar(round(rgb.r * 255.0)),
+                uchar(round(rgb.g * 255.0)),
+                uchar(round(rgb.b * 255.0)),
+                uchar(round(a * 255.0)));
+  }
+  dst[gid.y * u.width + gid.x] = px;
+}
+
+kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]],
+                                device uchar* y_out [[buffer(0)]],
+                                device uchar2* uv_out [[buffer(1)]],
+                                constant ReadbackUniforms& u [[buffer(2)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+  uint cw = (u.width + 1u) / 2u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gid.x >= cw || gid.y >= ch) {
+    return;
+  }
+  uint x0 = gid.x * 2u;
+  uint y0 = gid.y * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u);
+  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u);
+  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u);
+  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u);
+
+  float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
+  float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
+  float y01 = u.y_offset + u.y_scale * (u.kr * c01.r + u.kg * c01.g + u.kb * c01.b);
+  float y11 = u.y_offset + u.y_scale * (u.kr * c11.r + u.kg * c11.g + u.kb * c11.b);
+
+  y_out[y0 * u.width + x0] = uchar(round(clamp(y00, 0.0, 1.0) * 255.0));
+  if (x0 + 1u < u.width) {
+    y_out[y0 * u.width + (x0 + 1u)] = uchar(round(clamp(y10, 0.0, 1.0) * 255.0));
+  }
+  if (y0 + 1u < u.height) {
+    y_out[(y0 + 1u) * u.width + x0] = uchar(round(clamp(y01, 0.0, 1.0) * 255.0));
+    if (x0 + 1u < u.width) {
+      y_out[(y0 + 1u) * u.width + (x0 + 1u)] = uchar(round(clamp(y11, 0.0, 1.0) * 255.0));
+    }
+  }
+
+  float3 avg = 0.25 * (c00 + c10 + c01 + c11);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  float cb = u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb)));
+  float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
+  uv_out[gid.y * cw + gid.x] = uchar2(uchar(round(clamp(cb, 0.0, 1.0) * 255.0)),
+                                      uchar(round(clamp(cr, 0.0, 1.0) * 255.0)));
 }
 )MSL";
 
