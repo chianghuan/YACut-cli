@@ -35,7 +35,7 @@ struct EditorRuntime;
 class YACutEditor;
 class PlayerGraph;
 
-// 预览目标配置：fps 为空时沿用 EditorConfig::fps（默认 60/1），设置时可按需覆写本次预览帧率。
+// 预览目标配置：fps 为空时沿用 EditorConfig::fps（默认 30/1），设置时可按需覆写本次预览帧率。
 struct PlayerConfig {
   std::optional<core::RationalFps> fps = std::nullopt;
   core::FillMode fill_mode = core::FillMode::aspect_fit;

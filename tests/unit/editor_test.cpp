@@ -1596,7 +1596,7 @@ TEST(EditorPlayer, NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer) {
   ASSERT_TRUE(editor.release_resources().ok());
 }
 
-TEST(EditorPlayer, EditorConfigFpsDefaultsTo60AndDrivesPlayback) {
+TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
   auto opener = std::make_shared<FakeOpener>();
 
   // 1. 非法帧率在 create 阶段被拒绝。
@@ -1616,15 +1616,15 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo60AndDrivesPlayback) {
     EXPECT_TRUE(created2.error() == ErrorCode::invalid_argument);
   }
 
-  // 2. 默认帧率为 60/1，且 clone() 继承配置帧率。
+  // 2. 默认帧率为 30/1，且 clone() 继承配置帧率。
   {
     EditorConfig default_cfg;
     default_cfg.asset_opener = opener;
-    EXPECT_EQ(default_cfg.fps, (yacut::core::RationalFps{60, 1}));
+    EXPECT_EQ(default_cfg.fps, (yacut::core::RationalFps{30, 1}));
 
     auto created = YACutEditor::create(default_cfg);
     ASSERT_TRUE(created.has_value());
-    EXPECT_EQ(created.value()->fps(), (yacut::core::RationalFps{60, 1}));
+    EXPECT_EQ(created.value()->fps(), (yacut::core::RationalFps{30, 1}));
 
     EditorConfig custom_cfg;
     custom_cfg.asset_opener = opener;

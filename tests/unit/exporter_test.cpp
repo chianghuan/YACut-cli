@@ -219,11 +219,11 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   ExportConfig exp_cfg;
   exp_cfg.output_path = out_mp4.string();
   exp_cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
-  // 不指定 width/height（默认沿用 canvas 320x180），不指定 fps（默认沿用 EditorConfig::fps = 60/1）。
+  // 不指定 width/height（默认沿用 canvas 320x180），不指定 fps（默认沿用 EditorConfig::fps = 30/1）。
 
   ASSERT_TRUE(editor.attach_exporter(exp_cfg).ok());
   EXPECT_TRUE(editor.current_target() == EditorTarget::exporter);
-  EXPECT_EQ(editor.fps(), (RationalFps{60, 1}));
+  EXPECT_EQ(editor.fps(), (RationalFps{30, 1}));
 
   std::mutex mtx;
   std::vector<ExportSnapshot> progress_events;
@@ -238,8 +238,8 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   const ExportSnapshot final_snap = exporter.snapshot();
   EXPECT_TRUE(final_snap.state == ExportState::completed);
   EXPECT_EQ(final_snap.progress, 1.0);
-  EXPECT_EQ(final_snap.committed_frames, std::uint64_t{30});
-  EXPECT_EQ(final_snap.total_frames, std::uint64_t{30});
+  EXPECT_EQ(final_snap.committed_frames, std::uint64_t{15});
+  EXPECT_EQ(final_snap.total_frames, std::uint64_t{15});
   EXPECT_TRUE(final_snap.bytes_written > 0);
   EXPECT_FALSE(final_snap.active_video_backend.empty());
   ASSERT_FALSE(progress_events.empty());
@@ -247,7 +247,7 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   EXPECT_TRUE(progress_events.back().state == ExportState::completed);
 
   const DecodedSummary decoded = inspect_mp4(out_mp4);
-  EXPECT_EQ(decoded.video_frames, std::size_t{30});
+  EXPECT_EQ(decoded.video_frames, std::size_t{15});
   EXPECT_EQ(decoded.width, std::uint32_t{320});
   EXPECT_EQ(decoded.height, std::uint32_t{180});
 

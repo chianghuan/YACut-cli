@@ -69,9 +69,9 @@ struct EditorConfig {
   std::string resource_root;
   // 宿主提供的素材打开能力（共享所有权）；必须非空，自动随 clone() 共享保活。
   std::shared_ptr<draft::AssetOpener> asset_opener;
-  // 编辑器播放/时间基准帧率（默认 60/1，支持有理数帧率如 30000/1001）；
+  // 编辑器播放/时间基准帧率（默认 30/1，支持有理数帧率如 60/1、30000/1001）；
   // 须满足 num > 0 && den > 0；未在 PlayerConfig 中显式覆写时自动作为播放帧率，并随 clone() 继承。
-  core::RationalFps fps{60, 1};
+  core::RationalFps fps{30, 1};
   // 停播、Seek、重建与析构时的在途排空超时上限；<= 0 时回落到默认值 2000ms。
   std::chrono::milliseconds drain_timeout{2000};
   // 暂停态单帧刷新的等待超时上限；<= 0 时回落到默认值 2000ms。
