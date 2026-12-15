@@ -18,6 +18,7 @@
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/media_extract.hpp"
+#include "yacut/editor/media_grabber.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
@@ -41,13 +42,17 @@ using yacut::editor::EditorTarget;
 using yacut::editor::ExportConfig;
 using yacut::editor::ExportState;
 using yacut::editor::ExtractAudioOptions;
-using yacut::editor::ExtractedFrameInfo;
 using yacut::core::FillMode;
-using yacut::editor::FrameExtractMode;
 using yacut::editor::GrabOptions;
 using yacut::editor::GrabSaveOptions;
 using yacut::editor::GrabSize;
-using yacut::editor::KeyframeExtractOptions;
+using yacut::editor::GrabTolerance;
+using yacut::editor::KeyframeFilterOptions;
+using yacut::editor::MediaContactSheetOptions;
+using yacut::editor::MediaGrabOptions;
+using yacut::editor::MediaGrabSaveOptions;
+using yacut::editor::MediaGrabber;
+using yacut::editor::MediaKeyframeInfo;
 using yacut::editor::YACutEditor;
 using yacut::editor::MediaKind;
 using yacut::editor::MediaProbe;
@@ -55,9 +60,6 @@ using yacut::editor::PlayerConfig;
 using yacut::hal::SurfaceInfo;
 using yacut::hal::VideoSurface;
 using yacut::editor::extract_audio;
-using yacut::editor::extract_contact_sheet;
-using yacut::editor::extract_frame;
-using yacut::editor::extract_keyframes;
 using yacut::editor::probe_media;
 using yacut::editor::resolve_grab_size;
 using yacut::ffmpeg::FFmpegSoftImageDecoder;
@@ -393,24 +395,26 @@ TEST(MediaExtract, ExtractsSingleAssetAudioWavM4aAndTimelineWavExport) {
   ASSERT_TRUE(p_m4a.value().has_audio());
   EXPECT_EQ(p_m4a.value().audio->codec_name, std::string("aac"));
 
-  // 3) 单素材单帧抽帧与网格拼图
+  // 3) 单素材单帧抽帧与网格拼图（改走轻量独立 MediaGrabber）
+  MediaGrabber grabber(src_av);
+  ASSERT_TRUE(grabber.valid());
   const std::filesystem::path frame_out = dir.path / "single.png";
-  GrabSaveOptions f_opts;
+  MediaGrabSaveOptions f_opts;
   f_opts.grab.width = 320;
   f_opts.grab.height = 0;
   f_opts.format = ImageEncodeFormat::png;
-  ASSERT_TRUE(extract_frame(src_av, std::chrono::seconds(1), frame_out.string(), f_opts).ok());
+  ASSERT_TRUE(grabber.save(std::chrono::seconds(1), frame_out.string(), f_opts).ok());
   const auto p_frame = probe_media(frame_out.string());
   ASSERT_TRUE(p_frame.has_value());
   EXPECT_EQ(p_frame.value().width, 320U);
   EXPECT_EQ(p_frame.value().height, 180U);
 
   const std::filesystem::path sheet_out = dir.path / "asset_sheet.jpg";
-  ContactSheetOptions cs_opts;
+  MediaContactSheetOptions cs_opts;
   cs_opts.columns = 2;
   cs_opts.rows = 1;
   cs_opts.cell_width = 240;
-  ASSERT_TRUE(extract_contact_sheet(src_av, sheet_out.string(), cs_opts).ok());
+  ASSERT_TRUE(grabber.save_contact_sheet(sheet_out.string(), cs_opts).ok());
   EXPECT_TRUE(std::filesystem::exists(sheet_out));
   EXPECT_TRUE(std::filesystem::file_size(sheet_out) > 0U);
 
@@ -450,16 +454,19 @@ TEST(MediaExtract, KeyframeOnlyModesExtractAllKeyframesAndNearestKeyframeFast) {
   TempDir dir("keyframe_only");
   // Sintel-720p.mp4 共有 6 个关键帧（0.00, 2.42, 3.67, 4.92, 6.96, 8.25s）。
   const std::string sintel = data_path("media-720p/Sintel-720p.mp4").string();
+  MediaGrabber grabber(sintel);
+  ASSERT_TRUE(grabber.valid());
 
   // 1) 全关键帧扫描导出（跳过全部 P/B 帧）
-  KeyframeExtractOptions kf_opts;
-  kf_opts.save.grab.width = 320;
-  kf_opts.save.grab.height = 0;
-  kf_opts.save.format = ImageEncodeFormat::jpeg;
-  kf_opts.min_interval = std::chrono::milliseconds(500);
-  kf_opts.max_frames = 32;
-  const Expected<std::vector<ExtractedFrameInfo>> all_kf =
-      extract_keyframes(sintel, (dir.path / "all_kf").string(), "kf_", kf_opts);
+  KeyframeFilterOptions kf_filter;
+  kf_filter.min_interval = std::chrono::milliseconds(500);
+  kf_filter.max_frames = 32;
+  MediaGrabSaveOptions kf_save;
+  kf_save.grab.width = 320;
+  kf_save.grab.height = 0;
+  kf_save.format = ImageEncodeFormat::jpeg;
+  const Expected<std::vector<MediaKeyframeInfo>> all_kf =
+      grabber.save_keyframes((dir.path / "all_kf").string(), "kf_", kf_filter, kf_save);
   ASSERT_TRUE(all_kf.has_value());
   EXPECT_EQ(all_kf.value().size(), std::size_t{6});
   for (std::size_t i = 0; i < all_kf.value().size(); ++i) {
@@ -472,37 +479,35 @@ TEST(MediaExtract, KeyframeOnlyModesExtractAllKeyframesAndNearestKeyframeFast) {
   }
 
   // 2) 验证 min_interval 与 max_frames 防爆上限生效
-  KeyframeExtractOptions capped_opts = kf_opts;
-  capped_opts.min_interval = std::chrono::seconds(3);
-  capped_opts.max_frames = 2;
-  const Expected<std::vector<ExtractedFrameInfo>> capped_kf =
-      extract_keyframes(sintel, (dir.path / "capped_kf").string(), "kf_", capped_opts);
+  KeyframeFilterOptions capped_filter = kf_filter;
+  capped_filter.min_interval = std::chrono::seconds(3);
+  capped_filter.max_frames = 2;
+  const Expected<std::vector<MediaKeyframeInfo>> capped_kf =
+      grabber.save_keyframes((dir.path / "capped_kf").string(), "kf_", capped_filter, kf_save);
   ASSERT_TRUE(capped_kf.has_value());
   EXPECT_EQ(capped_kf.value().size(), std::size_t{2});
   EXPECT_TRUE(capped_kf.value()[1].pts - capped_kf.value()[0].pts >= std::chrono::seconds(3));
 
   // 3) nearest_keyframe 单帧与网格拼图模式
   const std::filesystem::path near_png = dir.path / "nearest.png";
-  GrabSaveOptions near_opts;
+  MediaGrabSaveOptions near_opts;
   near_opts.grab.width = 0;
   near_opts.grab.height = 240;
+  near_opts.grab.tolerance = GrabTolerance::nearest_keyframe();
   near_opts.format = ImageEncodeFormat::png;
-  ASSERT_TRUE(extract_frame(sintel, std::chrono::seconds(4), near_png.string(), near_opts,
-                            FrameExtractMode::nearest_keyframe)
-                  .ok());
+  ASSERT_TRUE(grabber.save(std::chrono::seconds(4), near_png.string(), near_opts).ok());
   const auto p_near = probe_media(near_png.string());
   ASSERT_TRUE(p_near.has_value());
   EXPECT_EQ(p_near.value().height, 240U);
 
   const std::filesystem::path near_sheet = dir.path / "nearest_sheet.jpg";
-  ContactSheetOptions cs_opts;
+  MediaContactSheetOptions cs_opts;
   cs_opts.columns = 3;
   cs_opts.rows = 2;
   cs_opts.cell_width = 240;
   cs_opts.draw_timecode = true;
-  ASSERT_TRUE(extract_contact_sheet(sintel, near_sheet.string(), cs_opts,
-                                    FrameExtractMode::nearest_keyframe)
-                  .ok());
+  cs_opts.tolerance = GrabTolerance::nearest_keyframe();
+  ASSERT_TRUE(grabber.save_contact_sheet(near_sheet.string(), cs_opts).ok());
   const auto p_sheet = probe_media(near_sheet.string());
   ASSERT_TRUE(p_sheet.has_value());
   EXPECT_TRUE(p_sheet.value().width > 700U);

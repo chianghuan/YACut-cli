@@ -96,7 +96,10 @@ struct GrabbedFrame {
   std::uint32_t height = 0;
   std::uint32_t stride = 0;
   hal::PixelFormat format = hal::PixelFormat::bgra8;
-  std::chrono::nanoseconds pts{0};
+  // 调用方期望抓帧的时刻（经范围钳位或原始目标时刻）。
+  std::chrono::nanoseconds expect_pts{0};
+  // 解码器实际产出的帧呈现时刻（在 tolerance > 0 或源帧率对齐时可能与 expect_pts 存在偏差）。
+  std::chrono::nanoseconds actual_pts{0};
 };
 
 // 异步批量抓帧单次回调载荷：携带调用方原始下标、原始请求时刻与抓取结果。

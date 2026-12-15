@@ -132,6 +132,39 @@ class FrameReorderBuffer {
     }
     return best;
   }
+
+  // 仅用于抓帧容差路径（只读不裁剪，不改变播放/导出 take_for 的窗口开闭语义）：
+  // 在 [lo, hi] 闭区间内查找已缓存帧（含 hold 保留帧），命中时返回距 target 最近的一帧。
+  std::optional<hal::DecodedFrame> peek_nearest_in_window(
+      std::chrono::nanoseconds lo, std::chrono::nanoseconds hi,
+      std::chrono::nanoseconds target) const noexcept {
+    if (lo > hi) {
+      return std::nullopt;
+    }
+    const hal::DecodedFrame* best = nullptr;
+    std::uint64_t best_dist = 0;
+    auto consider = [&](const hal::DecodedFrame& f) noexcept {
+      if (f.pts < lo || f.pts > hi) {
+        return;
+      }
+      const std::int64_t diff = f.pts.count() - target.count();
+      const auto dist = static_cast<std::uint64_t>(diff < 0 ? -(diff + 1) + 1ULL : diff);
+      if (best == nullptr || dist < best_dist || (dist == best_dist && f.pts < best->pts)) {
+        best = &f;
+        best_dist = dist;
+      }
+    };
+    for (const auto& f : frames_) {
+      consider(f);
+    }
+    if (held_.has_value()) {
+      consider(*held_);
+    }
+    if (best == nullptr) {
+      return std::nullopt;
+    }
+    return *best;
+  }
   bool end_of_stream() const noexcept { return end_of_stream_; }
 
  private:

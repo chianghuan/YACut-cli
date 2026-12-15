@@ -7,30 +7,21 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/platform/atomic_file.hpp"
-#include "yacut/draft/draft_asset.hpp"
-#include "yacut/editor/bgra_utils.hpp"
-#include "yacut/editor/editor.hpp"
-#include "yacut/editor/media_probe.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
-#include "yacut/ffmpeg/soft_video_decoder.hpp"
-#include "yacut/hal/video_decoder.hpp"
-#include "yacut/core/simd/pixel_kernels.hpp"
 
 namespace yacut::editor {
 
@@ -38,20 +29,7 @@ namespace {
 
 using core::ErrorCode;
 using core::Expected;
-using core::SourceId;
 using core::Status;
-
-std::string escape_json(std::string_view text) {
-  std::string out;
-  out.reserve(text.size() + 8);
-  for (const char ch : text) {
-    if (ch == '\\' || ch == '"') {
-      out.push_back('\\');
-    }
-    out.push_back(ch);
-  }
-  return out;
-}
 
 Status atomic_replace_path(const std::filesystem::path& staged,
                            const std::filesystem::path& target) {
@@ -61,175 +39,6 @@ Status atomic_replace_path(const std::filesystem::path& staged,
     std::filesystem::remove(staged, ec);
   }
   return replaced;
-}
-
-class SingleFileOpener final : public draft::AssetOpener {
- public:
-  Expected<SourceId> open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
-    if (!std::filesystem::exists(core::utf8_to_path(resolved_path))) {
-      return ErrorCode::container_open_failed;
-    }
-    return SourceId{1};
-  }
-};
-
-struct GrabSession {
-  std::unique_ptr<YACutEditor> editor;
-};
-
-Expected<std::unique_ptr<GrabSession>> open_single_asset_grabber(
-    std::string_view media_path, const core::BackendRegistry* backends) {
-  if (media_path.empty()) {
-    return ErrorCode::invalid_argument;
-  }
-  const Expected<MediaProbe> probed = probe_media(media_path);
-  if (!probed) {
-    return probed.error();
-  }
-  const MediaProbe& info = probed.value();
-  if (!info.has_video() || info.width == 0 || info.height == 0) {
-    return ErrorCode::unsupported_format;
-  }
-
-  const std::filesystem::path abs_path = std::filesystem::absolute(core::utf8_to_path(media_path));
-  const std::string root = core::path_to_utf8(abs_path.parent_path());
-  const std::string filename = escape_json(core::path_to_utf8(abs_path.filename()));
-
-  const std::int64_t end_ms =
-      info.kind == MediaKind::image
-          ? 1000
-          : std::max<std::int64_t>(
-                100, std::chrono::duration_cast<std::chrono::milliseconds>(info.duration).count());
-
-  std::string draft_json;
-  if (info.kind == MediaKind::image) {
-    draft_json = R"json({"version":1,"canvas":{"width":)json" + std::to_string(info.width) +
-                 R"json(,"height":)json" + std::to_string(info.height) +
-                 R"json(},"assets":[{"id":"a","path":")json" + filename +
-                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"extract-c1","type":"image","asset":"a","timeline":{"start":0,"end":)json" +
-                 std::to_string(end_ms) + R"json(}}]}]})json";
-  } else {
-    draft_json = R"json({"version":1,"canvas":{"width":)json" + std::to_string(info.width) +
-                 R"json(,"height":)json" + std::to_string(info.height) +
-                 R"json(},"assets":[{"id":"a","path":")json" + filename +
-                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"extract-c1","type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":)json" +
-                 std::to_string(end_ms) + R"json(},"source":{"in":0,"out":)json" +
-                 std::to_string(end_ms) + R"json(}}]}]})json";
-  }
-
-  auto session = std::make_unique<GrabSession>();
-  Expected<std::unique_ptr<YACutEditor>> created =
-      YACutEditor::create(EditorConfig{root, std::make_shared<SingleFileOpener>()});
-  if (!created) {
-    return created.error();
-  }
-  session->editor = std::move(created.value());
-  if (backends != nullptr) {
-    backends->copy_to(session->editor->backends());
-  }
-  if (const Status loaded = session->editor->load(draft_json); !loaded.ok()) {
-    return loaded.error();
-  }
-  if (const Status attached = session->editor->attach_grabber(); !attached.ok()) {
-    return attached.error();
-  }
-  return session;
-}
-
-std::unique_ptr<hal::IVideoDecoder> create_keyframe_decoder(
-    const core::BackendRegistry* backends, const hal::DecoderConfig& cfg) {
-  if (backends != nullptr) {
-    for (const core::BackendInfo& info : backends->available(core::BackendKind::decoder)) {
-      Expected<std::unique_ptr<core::Backend>> created =
-          backends->create(core::BackendKind::decoder, info.name);
-      if (!created || !created.value()) continue;
-      auto* wrapper = dynamic_cast<hal::VideoDecoderBackend*>(created.value().get());
-      if (wrapper == nullptr) continue;
-      std::unique_ptr<hal::IVideoDecoder> dec = wrapper->take_decoder();
-      if (dec && dec->configure(cfg).ok()) {
-        return dec;
-      }
-    }
-  }
-  ffmpeg::SoftDecoderOptions soft_opts;
-  soft_opts.thread_count = 1;
-  auto soft = std::make_unique<ffmpeg::FFmpegSoftVideoDecoder>(soft_opts);
-  if (!soft->configure(cfg).ok()) {
-    return nullptr;
-  }
-  return soft;
-}
-
-bool decoded_yuv_to_bgra(const hal::DecodedFrame& decoded, std::vector<std::uint8_t>& bgra) {
-  if (!decoded.frame.valid() || decoded.width == 0 || decoded.height == 0) {
-    return false;
-  }
-  const std::uint32_t w = decoded.width;
-  const std::uint32_t h = decoded.height;
-  bgra.resize(static_cast<std::size_t>(w) * h * 4U);
-  const auto* src = decoded.frame.as<std::uint8_t>();
-
-  if (decoded.pixel_format == hal::DecodedPixelFormat::yuv420p ||
-      decoded.pixel_format == hal::DecodedPixelFormat::nv12) {
-    const std::size_t y_size = static_cast<std::size_t>(w) * h;
-    const std::size_t uv_w = (w + 1U) / 2U;
-    const std::size_t uv_h = (h + 1U) / 2U;
-    core::simd::YuvToRgbParams params;
-    params.y_plane = src;
-    params.y_stride = w;
-    params.u_plane = src + y_size;
-    params.nv12 = (decoded.pixel_format == hal::DecodedPixelFormat::nv12);
-    params.u_stride = params.nv12 ? (uv_w * 2U) : uv_w;
-    params.v_plane = params.nv12 ? nullptr : (src + y_size + uv_w * uv_h);
-    params.v_stride = params.nv12 ? 0 : uv_w;
-    params.dst = bgra.data();
-    params.dst_stride = static_cast<std::size_t>(w) * 4U;
-    params.width = w;
-    params.height = h;
-    params.dst_bgra = true;
-    core::simd::yuv420_to_rgb32(params);
-    return true;
-  }
-  if (decoded.pixel_format == hal::DecodedPixelFormat::yuv422p ||
-      decoded.pixel_format == hal::DecodedPixelFormat::yuv444p) {
-    const bool half_x = (decoded.pixel_format == hal::DecodedPixelFormat::yuv422p);
-    const std::uint32_t cw = half_x ? ((w + 1U) / 2U) : w;
-    const std::size_t y_size = static_cast<std::size_t>(w) * h;
-    const std::uint8_t* y_plane = src;
-    const std::uint8_t* u_plane = src + y_size;
-    const std::uint8_t* v_plane = u_plane + static_cast<std::size_t>(cw) * h;
-    const bool full = decoded.color.range == hal::ColorRange::full;
-    const std::int32_t y_offset = full ? 0 : 16;
-    const std::int32_t y_scale = full ? 8192 : 9539;
-    const std::int32_t r_v = full ? 12901 : 14688;
-    const std::int32_t g_u = full ? -1535 : -1747;
-    const std::int32_t g_v = full ? -3835 : -4366;
-    const std::int32_t b_u = full ? 15201 : 17306;
-    auto clamp_u8 = [](std::int32_t v) noexcept -> std::uint8_t {
-      return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-    };
-    for (std::uint32_t y = 0; y < h; ++y) {
-      const std::uint8_t* y_row = y_plane + static_cast<std::size_t>(y) * w;
-      const std::uint8_t* u_row = u_plane + static_cast<std::size_t>(y) * cw;
-      const std::uint8_t* v_row = v_plane + static_cast<std::size_t>(y) * cw;
-      std::uint8_t* out_row = bgra.data() + static_cast<std::size_t>(y) * w * 4U;
-      for (std::uint32_t x = 0; x < w; ++x) {
-        const std::uint32_t cx = half_x ? (x >> 1U) : x;
-        const std::int32_t yd = static_cast<std::int32_t>(y_row[x]) - y_offset;
-        const std::int32_t ud = static_cast<std::int32_t>(u_row[cx]) - 128;
-        const std::int32_t vd = static_cast<std::int32_t>(v_row[cx]) - 128;
-        const std::int32_t r = (yd * y_scale + vd * r_v + 4096) >> 13;
-        const std::int32_t g = (yd * y_scale + ud * g_u + vd * g_v + 4096) >> 13;
-        const std::int32_t b = (yd * y_scale + ud * b_u + 4096) >> 13;
-        out_row[x * 4U + 0] = clamp_u8(b);
-        out_row[x * 4U + 1] = clamp_u8(g);
-        out_row[x * 4U + 2] = clamp_u8(r);
-        out_row[x * 4U + 3] = 255U;
-      }
-    }
-    return true;
-  }
-  return false;
 }
 
 }  // namespace
@@ -554,176 +363,6 @@ Status extract_audio(std::string_view media_path, std::string_view output_path,
     return run_status;
   }
   return atomic_replace_path(staged_path, target_path);
-}
-
-Status extract_frame(std::string_view media_path, std::chrono::nanoseconds pts,
-                     std::string_view output_path, const GrabSaveOptions& options,
-                     FrameExtractMode mode, const core::BackendRegistry* backends) {
-  Expected<std::unique_ptr<GrabSession>> session = open_single_asset_grabber(media_path, backends);
-  if (!session) {
-    return session.error();
-  }
-  GrabSaveOptions effective = options;
-  effective.grab.keyframe_only = (mode == FrameExtractMode::nearest_keyframe);
-  return session.value()->editor->grabber().save(pts, output_path, effective);
-}
-
-Expected<std::vector<std::string>> extract_frames(
-    std::string_view media_path, const std::vector<std::chrono::nanoseconds>& timestamps,
-    std::string_view output_dir, std::string_view prefix, const GrabSaveOptions& options,
-    FrameExtractMode mode, const core::BackendRegistry* backends) {
-  Expected<std::unique_ptr<GrabSession>> session = open_single_asset_grabber(media_path, backends);
-  if (!session) {
-    return session.error();
-  }
-  GrabSaveOptions effective = options;
-  effective.grab.keyframe_only = (mode == FrameExtractMode::nearest_keyframe);
-  return session.value()->editor->grabber().save_batch(timestamps, output_dir, prefix, effective);
-}
-
-Status extract_contact_sheet(std::string_view media_path, std::string_view output_path,
-                             const ContactSheetOptions& options, FrameExtractMode mode,
-                             const core::BackendRegistry* backends) {
-  Expected<std::unique_ptr<GrabSession>> session = open_single_asset_grabber(media_path, backends);
-  if (!session) {
-    return session.error();
-  }
-  ContactSheetOptions effective = options;
-  effective.keyframe_only = (mode == FrameExtractMode::nearest_keyframe);
-  return session.value()->editor->grabber().save_contact_sheet(output_path, effective);
-}
-
-Expected<std::vector<ExtractedFrameInfo>> extract_keyframes(
-    std::string_view media_path, std::string_view output_dir, std::string_view prefix,
-    const KeyframeExtractOptions& options, const core::BackendRegistry* backends) {
-  if (media_path.empty() || output_dir.empty() ||
-      options.start < std::chrono::nanoseconds::zero() ||
-      options.min_interval < std::chrono::nanoseconds::zero()) {
-    return ErrorCode::invalid_argument;
-  }
-  if (options.end > std::chrono::nanoseconds::zero() && options.end <= options.start) {
-    return ErrorCode::invalid_argument;
-  }
-
-  ffmpeg::ReaderOptions r_opts;
-  r_opts.subscribed_kinds = 1U << static_cast<unsigned>(hal::StreamKind::video);
-  ffmpeg::MediaStreamReader reader(r_opts);
-  Expected<ffmpeg::ContainerInfo> opened = reader.open(std::string(media_path));
-  if (!opened) {
-    return opened.error();
-  }
-  const ffmpeg::ContainerInfo& info = opened.value();
-  if (!info.video_stream_index.has_value()) {
-    return ErrorCode::unsupported_format;
-  }
-  const ffmpeg::StreamInfo* vs = nullptr;
-  for (const ffmpeg::StreamInfo& s : info.streams) {
-    if (s.kind == hal::StreamKind::video && s.stream_index == info.video_stream_index.value()) {
-      vs = &s;
-      break;
-    }
-  }
-  if (vs == nullptr || vs->video.width == 0 || vs->video.height == 0) {
-    return ErrorCode::unsupported_format;
-  }
-
-  hal::DecoderConfig dec_cfg;
-  dec_cfg.width = vs->video.width;
-  dec_cfg.height = vs->video.height;
-  dec_cfg.selected_capabilities.codec = vs->video.codec_name;
-  dec_cfg.parameter_sets = vs->video.parameter_sets;
-  std::unique_ptr<hal::IVideoDecoder> decoder = create_keyframe_decoder(backends, dec_cfg);
-  if (!decoder) {
-    return ErrorCode::decode_failed;
-  }
-  if (options.start > std::chrono::nanoseconds::zero()) {
-    if (const Status sought = reader.seek(options.start); !sought.ok()) {
-      return sought.error();
-    }
-  }
-
-  const auto encoders = detail::create_image_encoders(backends);
-  const std::string ext = detail::image_format_extension(options.save.format);
-  GrabOptions grab_opts = options.save.grab;
-  if (options.save.format == hal::ImageEncodeFormat::yuv420p) {
-    grab_opts.align_even = true;
-  }
-
-  std::vector<ExtractedFrameInfo> results;
-  std::optional<std::chrono::nanoseconds> last_emitted_pts;
-  std::vector<std::uint8_t> raw_bgra;
-  std::vector<std::uint8_t> resized_bgra;
-  std::size_t idx = 0;
-
-  for (;;) {
-    if (options.max_frames > 0 && results.size() >= options.max_frames) break;
-    Expected<ffmpeg::EncodedPacket> pkt =
-        core::sync_wait(reader.next_packet(hal::StreamKind::video));
-    if (!pkt) {
-      if (pkt.error() == ErrorCode::container_eof) break;
-      return pkt.error();
-    }
-    if (!pkt.value().is_key_frame) continue;
-    if (pkt.value().pts < options.start) continue;
-    if (options.end > std::chrono::nanoseconds::zero() && pkt.value().pts >= options.end) break;
-    if (last_emitted_pts.has_value() &&
-        (pkt.value().pts - *last_emitted_pts) < options.min_interval) {
-      continue;
-    }
-
-    static_cast<void>(decoder->flush());
-    if (const Status sub = decoder->submit_packet(pkt.value()); !sub.ok()) {
-      return sub.error();
-    }
-    core::VideoToken tok;
-    Expected<hal::DecodedFrame> decoded = core::sync_wait(decoder->retrieve(tok));
-    if (!decoded && decoded.error() == ErrorCode::not_ready) {
-      static_cast<void>(decoder->signal_end_of_stream());
-      decoded = core::sync_wait(decoder->retrieve(tok));
-    }
-    static_cast<void>(decoder->flush());
-    if (!decoded) {
-      return decoded.error();
-    }
-    if (!decoded_yuv_to_bgra(decoded.value(), raw_bgra)) {
-      return ErrorCode::unsupported_format;
-    }
-
-    const GrabSize out_size = resolve_grab_size(grab_opts.width, grab_opts.height,
-                                                decoded.value().width, decoded.value().height,
-                                                grab_opts.align_even);
-    const std::uint8_t* final_ptr = raw_bgra.data();
-    if (out_size.width != decoded.value().width || out_size.height != decoded.value().height) {
-      resized_bgra.resize(static_cast<std::size_t>(out_size.width) * out_size.height * 4U);
-      detail::resample_bgra_frame(raw_bgra.data(), decoded.value().width, decoded.value().height,
-                                  resized_bgra.data(), out_size.width, out_size.height,
-                                  grab_opts.fill_mode);
-      final_ptr = resized_bgra.data();
-    }
-
-    char num_buf[32];
-    std::snprintf(num_buf, sizeof(num_buf), "%04zu", idx++);
-    std::string file_path(output_dir);
-    if (!file_path.empty() && file_path.back() != '/' && file_path.back() != '\\') {
-      file_path.push_back('/');
-    }
-    file_path += prefix;
-    file_path += num_buf;
-    file_path += ext;
-
-    hal::ImageInput img_in{final_ptr, out_size.width, out_size.height, out_size.width * 4U,
-                           hal::PixelFormat::bgra8};
-    hal::ImageEncodeOptions enc_opts{options.save.format, options.save.jpeg_quality,
-                                     options.save.color};
-    if (const Status saved = detail::encode_image_to_file(encoders, img_in, file_path, enc_opts);
-        !saved.ok()) {
-      return saved.error();
-    }
-    last_emitted_pts = decoded.value().pts;
-    results.push_back(ExtractedFrameInfo{std::move(file_path), decoded.value().pts, out_size.width,
-                                         out_size.height});
-  }
-  return results;
 }
 
 }  // namespace yacut::editor

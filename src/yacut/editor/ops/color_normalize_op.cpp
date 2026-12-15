@@ -55,77 +55,6 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
   }
 }
 
-// SAR 缩放 + 水平翻转 + 顺时针旋转，使用 Premultiplied 双线性采样输出到目标 BGRA8 缓冲。
-void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
-                        double scale_x, double scale_y, bool flip_h, int rotation_cw,
-                        std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h) noexcept {
-  const double mid_w =
-      std::max<double>(1.0, static_cast<double>(std::llround(src_w * scale_x)));
-  const double mid_h =
-      std::max<double>(1.0, static_cast<double>(std::llround(src_h * scale_y)));
-  const auto sw_max = static_cast<std::int32_t>(src_w - 1U);
-  const auto sh_max = static_cast<std::int32_t>(src_h - 1U);
-  for (std::uint32_t dy = 0; dy < dst_h; ++dy) {
-    std::uint8_t* dst_row = dst + static_cast<std::size_t>(dy) * dst_w * 4U;
-    for (std::uint32_t dx = 0; dx < dst_w; ++dx) {
-      double mx = static_cast<double>(dx) + 0.5;
-      double my = static_cast<double>(dy) + 0.5;
-      switch (rotation_cw) {
-        case 90: {
-          const double ox = my;
-          const double oy = mid_h - mx;
-          mx = ox;
-          my = oy;
-          break;
-        }
-        case 180:
-          mx = mid_w - mx;
-          my = mid_h - my;
-          break;
-        case 270: {
-          const double ox = mid_w - my;
-          const double oy = mx;
-          mx = ox;
-          my = oy;
-          break;
-        }
-        default:
-          break;
-      }
-      if (flip_h) {
-        mx = mid_w - mx;
-      }
-      const double u = std::clamp(mx / scale_x - 0.5, 0.0, static_cast<double>(sw_max));
-      const double v = std::clamp(my / scale_y - 0.5, 0.0, static_cast<double>(sh_max));
-      const auto x0 = static_cast<std::int32_t>(std::floor(u));
-      const auto y0 = static_cast<std::int32_t>(std::floor(v));
-      const std::int32_t x1 = std::min(x0 + 1, sw_max);
-      const std::int32_t y1 = std::min(y0 + 1, sh_max);
-      const float fx = static_cast<float>(u - static_cast<double>(x0));
-      const float fy = static_cast<float>(v - static_cast<double>(y0));
-      const float w00 = (1.0F - fx) * (1.0F - fy);
-      const float w10 = fx * (1.0F - fy);
-      const float w01 = (1.0F - fx) * fy;
-      const float w11 = fx * fy;
-
-      const std::uint8_t* p00 =
-          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x0)) * 4U;
-      const std::uint8_t* p10 =
-          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x1)) * 4U;
-      const std::uint8_t* p01 =
-          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x0)) * 4U;
-      const std::uint8_t* p11 =
-          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x1)) * 4U;
-      for (int ch = 0; ch < 4; ++ch) {
-        const float val = static_cast<float>(p00[ch]) * w00 + static_cast<float>(p10[ch]) * w10 +
-                          static_cast<float>(p01[ch]) * w01 + static_cast<float>(p11[ch]) * w11;
-        dst_row[dx * 4U + static_cast<std::size_t>(ch)] =
-            clamp_u8_i32(static_cast<std::int32_t>(std::lround(val)));
-      }
-    }
-  }
-}
-
 core::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept {
   return core::color_math::yuv_to_rgb_q13(color.matrix, color.range);
 }
@@ -220,6 +149,185 @@ void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_coun
 
 }  // namespace
 
+NormalizedDimensions compute_normalized_dimensions(const DynamicDecodedPacket& pkt) noexcept {
+  if (pkt.width == 0 || pkt.height == 0) {
+    return {};
+  }
+  const auto mid_w = static_cast<std::uint32_t>(
+      std::max<long long>(1, static_cast<long long>(std::llround(pkt.width * pkt.sar_scale_x))));
+  const auto mid_h = static_cast<std::uint32_t>(
+      std::max<long long>(1, static_cast<long long>(std::llround(pkt.height * pkt.sar_scale_y))));
+  const bool swap_wh = (pkt.rotation_cw == 90 || pkt.rotation_cw == 270);
+  NormalizedDimensions dims;
+  dims.width = swap_wh ? mid_h : mid_w;
+  dims.height = swap_wh ? mid_w : mid_h;
+  dims.needs_transform = pkt.rotation_cw != 0 || pkt.flip_horizontal ||
+                         std::abs(pkt.sar_scale_x - 1.0) > 1e-4 ||
+                         std::abs(pkt.sar_scale_y - 1.0) > 1e-4;
+  return dims;
+}
+
+void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
+                        double scale_x, double scale_y, bool flip_h, int rotation_cw,
+                        std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h) noexcept {
+  const double mid_w =
+      std::max<double>(1.0, static_cast<double>(std::llround(src_w * scale_x)));
+  const double mid_h =
+      std::max<double>(1.0, static_cast<double>(std::llround(src_h * scale_y)));
+  const auto sw_max = static_cast<std::int32_t>(src_w - 1U);
+  const auto sh_max = static_cast<std::int32_t>(src_h - 1U);
+  for (std::uint32_t dy = 0; dy < dst_h; ++dy) {
+    std::uint8_t* dst_row = dst + static_cast<std::size_t>(dy) * dst_w * 4U;
+    for (std::uint32_t dx = 0; dx < dst_w; ++dx) {
+      double mx = static_cast<double>(dx) + 0.5;
+      double my = static_cast<double>(dy) + 0.5;
+      switch (rotation_cw) {
+        case 90: {
+          const double ox = my;
+          const double oy = mid_h - mx;
+          mx = ox;
+          my = oy;
+          break;
+        }
+        case 180:
+          mx = mid_w - mx;
+          my = mid_h - my;
+          break;
+        case 270: {
+          const double ox = mid_w - my;
+          const double oy = mx;
+          mx = ox;
+          my = oy;
+          break;
+        }
+        default:
+          break;
+      }
+      if (flip_h) {
+        mx = mid_w - mx;
+      }
+      const double u = std::clamp(mx / scale_x - 0.5, 0.0, static_cast<double>(sw_max));
+      const double v = std::clamp(my / scale_y - 0.5, 0.0, static_cast<double>(sh_max));
+      const auto x0 = static_cast<std::int32_t>(std::floor(u));
+      const auto y0 = static_cast<std::int32_t>(std::floor(v));
+      const std::int32_t x1 = std::min(x0 + 1, sw_max);
+      const std::int32_t y1 = std::min(y0 + 1, sh_max);
+      const float fx = static_cast<float>(u - static_cast<double>(x0));
+      const float fy = static_cast<float>(v - static_cast<double>(y0));
+      const float w00 = (1.0F - fx) * (1.0F - fy);
+      const float w10 = fx * (1.0F - fy);
+      const float w01 = (1.0F - fx) * fy;
+      const float w11 = fx * fy;
+
+      const std::uint8_t* p00 =
+          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x0)) * 4U;
+      const std::uint8_t* p10 =
+          src + (static_cast<std::size_t>(y0) * src_w + static_cast<std::size_t>(x1)) * 4U;
+      const std::uint8_t* p01 =
+          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x0)) * 4U;
+      const std::uint8_t* p11 =
+          src + (static_cast<std::size_t>(y1) * src_w + static_cast<std::size_t>(x1)) * 4U;
+      for (int ch = 0; ch < 4; ++ch) {
+        const float val = static_cast<float>(p00[ch]) * w00 + static_cast<float>(p10[ch]) * w10 +
+                          static_cast<float>(p01[ch]) * w01 + static_cast<float>(p11[ch]) * w11;
+        dst_row[dx * 4U + static_cast<std::size_t>(ch)] =
+            clamp_u8_i32(static_cast<std::int32_t>(std::lround(val)));
+      }
+    }
+  }
+}
+
+core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
+                                        const hal::ColorInfo& target_color,
+                                        std::uint8_t* dst_bgra) noexcept {
+  if (!pkt.raw_frame.valid() || pkt.width == 0 || pkt.height == 0 || dst_bgra == nullptr ||
+      pkt.kind != hal::TextureKind::cpu_buffer) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const auto* src_bytes = static_cast<const std::uint8_t*>(pkt.raw_frame.payload());
+  if (src_bytes == nullptr) {
+    return core::ErrorCode::invalid_argument;
+  }
+
+  if (pkt.layout == pipeline::PixelLayout::yuv420p || pkt.layout == pipeline::PixelLayout::nv12) {
+    const std::size_t y_size = static_cast<std::size_t>(pkt.width) * pkt.height;
+    const std::size_t cw = (pkt.width + 1U) / 2U;
+    const std::size_t ch = (pkt.height + 1U) / 2U;
+    core::simd::YuvToRgbParams p{};
+    p.y_plane = src_bytes;
+    p.y_stride = pkt.width;
+    p.nv12 = (pkt.layout == pipeline::PixelLayout::nv12);
+    if (p.nv12) {
+      p.u_plane = src_bytes + y_size;
+      p.u_stride = cw * 2U;
+    } else {
+      p.u_plane = src_bytes + y_size;
+      p.u_stride = cw;
+      p.v_plane = src_bytes + y_size + cw * ch;
+      p.v_stride = cw;
+    }
+    p.dst = dst_bgra;
+    p.dst_stride = static_cast<std::size_t>(pkt.width) * 4U;
+    p.width = pkt.width;
+    p.height = pkt.height;
+    p.matrix = select_yuv_matrix(pkt.color);
+    p.dst_bgra = true;
+    core::simd::yuv420_to_rgb32(p);
+  } else if (pkt.layout == pipeline::PixelLayout::yuv422p ||
+             pkt.layout == pipeline::PixelLayout::yuv444p) {
+    convert_planar_yuv_to_bgra_scalar(src_bytes, pkt.width, pkt.height, pkt.layout,
+                                      select_yuv_matrix(pkt.color), dst_bgra);
+  } else if (pkt.layout == pipeline::PixelLayout::bgra8) {
+    std::memcpy(dst_bgra, src_bytes, static_cast<std::size_t>(pkt.width) * pkt.height * 4U);
+  } else if (pkt.layout == pipeline::PixelLayout::rgba8) {
+    const std::size_t n = static_cast<std::size_t>(pkt.width) * pkt.height;
+    for (std::size_t i = 0; i < n; ++i) {
+      dst_bgra[i * 4 + 0] = src_bytes[i * 4 + 2];
+      dst_bgra[i * 4 + 1] = src_bytes[i * 4 + 1];
+      dst_bgra[i * 4 + 2] = src_bytes[i * 4 + 0];
+      dst_bgra[i * 4 + 3] = src_bytes[i * 4 + 3];
+    }
+  } else {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  const bool source_has_alpha = (pkt.layout == pipeline::PixelLayout::bgra8 ||
+                                 pkt.layout == pipeline::PixelLayout::rgba8);
+  apply_color_and_premult_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
+                                   pkt.color, target_color, source_has_alpha);
+  return {};
+}
+
+core::Status normalize_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
+                                          const hal::ColorInfo& target_color,
+                                          std::vector<std::uint8_t>& dst_bgra,
+                                          std::uint32_t& out_width, std::uint32_t& out_height,
+                                          std::vector<std::uint8_t>* scratch) {
+  const NormalizedDimensions dims = compute_normalized_dimensions(pkt);
+  if (dims.width == 0 || dims.height == 0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  out_width = dims.width;
+  out_height = dims.height;
+
+  if (!dims.needs_transform) {
+    dst_bgra.resize(static_cast<std::size_t>(pkt.width) * pkt.height * 4U);
+    return convert_cpu_packet_to_bgra(pkt, target_color, dst_bgra.data());
+  }
+
+  std::vector<std::uint8_t> local_scratch;
+  std::vector<std::uint8_t>& pre = scratch != nullptr ? *scratch : local_scratch;
+  pre.resize(static_cast<std::size_t>(pkt.width) * pkt.height * 4U);
+  if (const core::Status st = convert_cpu_packet_to_bgra(pkt, target_color, pre.data()); !st.ok()) {
+    return st;
+  }
+  dst_bgra.resize(static_cast<std::size_t>(dims.width) * dims.height * 4U);
+  transform_bgra_cpu(pre.data(), pkt.width, pkt.height, pkt.sar_scale_x, pkt.sar_scale_y,
+                     pkt.flip_horizontal, pkt.rotation_cw, dst_bgra.data(), dims.width,
+                     dims.height);
+  return {};
+}
+
 // ColorNormalizeOp：把解码帧统一到 BGRA8 / BT.709 工作色彩空间，并完成 SAR 缩放与朝向修正。
 // GPU 直接支持输入格式时零回读；否则走 CPU SIMD/标量路径，必要时再上传回 GPU。
 core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::ColorNormalizeOp&,
@@ -238,16 +346,10 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
 
-  const auto mid_w = static_cast<std::uint32_t>(
-      std::max<long long>(1, static_cast<long long>(std::llround(pkt->width * pkt->sar_scale_x))));
-  const auto mid_h = static_cast<std::uint32_t>(
-      std::max<long long>(1, static_cast<long long>(std::llround(pkt->height * pkt->sar_scale_y))));
-  const bool swap_wh = (pkt->rotation_cw == 90 || pkt->rotation_cw == 270);
-  const std::uint32_t out_w = swap_wh ? mid_h : mid_w;
-  const std::uint32_t out_h = swap_wh ? mid_w : mid_h;
-  const bool needs_transform =
-      pkt->rotation_cw != 0 || pkt->flip_horizontal || std::abs(pkt->sar_scale_x - 1.0) > 1e-4 ||
-      std::abs(pkt->sar_scale_y - 1.0) > 1e-4;
+  const NormalizedDimensions dims = compute_normalized_dimensions(*pkt);
+  const std::uint32_t out_w = dims.width;
+  const std::uint32_t out_h = dims.height;
+  const bool needs_transform = dims.needs_transform;
 
   hal::IColorConvertRenderer* color_renderer = ctx.renderer.color_convert_renderer();
   const std::optional<hal::PixelFormat> gpu_fmt = hal_pixel_format_from_layout(pkt->layout);
@@ -292,54 +394,9 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
   auto* dst_storage = hal::texture_storage_cast<CpuTextureStorage>(dst_h.data());
-  const auto* src_bytes = static_cast<const std::uint8_t*>(pkt->raw_frame.payload());
-  if (pkt->layout == pipeline::PixelLayout::yuv420p || pkt->layout == pipeline::PixelLayout::nv12) {
-    const std::size_t y_size = static_cast<std::size_t>(pkt->width) * pkt->height;
-    const std::size_t cw = (pkt->width + 1U) / 2U;
-    const std::size_t ch = (pkt->height + 1U) / 2U;
-    core::simd::YuvToRgbParams p{};
-    p.y_plane = src_bytes;
-    p.y_stride = pkt->width;
-    p.nv12 = (pkt->layout == pipeline::PixelLayout::nv12);
-    if (p.nv12) {
-      p.u_plane = src_bytes + y_size;
-      p.u_stride = cw * 2U;
-    } else {
-      p.u_plane = src_bytes + y_size;
-      p.u_stride = cw;
-      p.v_plane = src_bytes + y_size + cw * ch;
-      p.v_stride = cw;
-    }
-    p.dst = dst_storage->pixels.data();
-    p.dst_stride = static_cast<std::size_t>(pkt->width) * 4U;
-    p.width = pkt->width;
-    p.height = pkt->height;
-    p.matrix = select_yuv_matrix(pkt->color);
-    p.dst_bgra = true;
-    core::simd::yuv420_to_rgb32(p);
-  } else if (pkt->layout == pipeline::PixelLayout::yuv422p ||
-             pkt->layout == pipeline::PixelLayout::yuv444p) {
-    convert_planar_yuv_to_bgra_scalar(src_bytes, pkt->width, pkt->height, pkt->layout,
-                                      select_yuv_matrix(pkt->color), dst_storage->pixels.data());
-  } else if (pkt->layout == pipeline::PixelLayout::bgra8) {
-    std::memcpy(dst_storage->pixels.data(), src_bytes, dst_storage->pixels.size());
-  } else if (pkt->layout == pipeline::PixelLayout::rgba8) {
-    const std::size_t n = static_cast<std::size_t>(pkt->width) * pkt->height;
-    for (std::size_t i = 0; i < n; ++i) {
-      dst_storage->pixels[i * 4 + 0] = src_bytes[i * 4 + 2];
-      dst_storage->pixels[i * 4 + 1] = src_bytes[i * 4 + 1];
-      dst_storage->pixels[i * 4 + 2] = src_bytes[i * 4 + 0];
-      dst_storage->pixels[i * 4 + 3] = src_bytes[i * 4 + 3];
-    }
-  } else {
+  if (!convert_cpu_packet_to_bgra(*pkt, kWorkingColor, dst_storage->pixels.data()).ok()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
-
-  const bool source_has_alpha = (pkt->layout == pipeline::PixelLayout::bgra8 ||
-                                 pkt->layout == pipeline::PixelLayout::rgba8);
-  apply_color_and_premult_bgra_cpu(dst_storage->pixels.data(),
-                                   static_cast<std::size_t>(pkt->width) * pkt->height, pkt->color,
-                                   kWorkingColor, source_has_alpha);
   dst_storage->color = kWorkingColor;
 
   core::FrameRef result_frame(std::move(dst_h));

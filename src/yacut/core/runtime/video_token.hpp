@@ -16,6 +16,16 @@ struct VideoToken {
   ScrubHint scrub;
   // 极速关键帧模式：解码阶段仅解目标前最近 1 个关键帧即返回（跳过 P/B 帧），供快速缩略图/网格拼图使用。
   bool keyframe_only = false;
+  // 抓帧时间容差窗口（仅非播放抓帧按需设置；默认 0，对播放与精确导出完全无影响）：
+  // 任一为正时，解码器可在 [source_ts - tolerance_before, source_ts + tolerance_after] 闭区间内
+  // 命中缓存帧或提前停解返回首达有效帧。
+  std::chrono::nanoseconds tolerance_before{0};
+  std::chrono::nanoseconds tolerance_after{0};
+
+  bool has_tolerance() const noexcept {
+    return tolerance_before > std::chrono::nanoseconds::zero() ||
+           tolerance_after > std::chrono::nanoseconds::zero();
+  }
 
   bool cancelled() const noexcept { return context.cancelled(); }
   bool stale() const noexcept { return context.stale(); }

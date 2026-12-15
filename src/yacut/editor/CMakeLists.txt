@@ -16,6 +16,7 @@ add_library(yacut_editor STATIC
   exporter.cpp
   grabber.cpp
   media_extract.cpp
+  media_grabber.cpp
   media_probe.cpp
   ops/clip_decode_op.cpp
   ops/color_normalize_op.cpp

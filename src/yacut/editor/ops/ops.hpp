@@ -73,6 +73,34 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height)
 
 std::optional<hal::PixelFormat> hal_pixel_format_from_layout(pipeline::PixelLayout layout) noexcept;
 pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept;
+
+// 计算应用 SAR 缩放与顺时针旋转后的目标显示宽高，及是否需要几何变换。
+struct NormalizedDimensions {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  bool needs_transform = false;
+};
+
+NormalizedDimensions compute_normalized_dimensions(const DynamicDecodedPacket& pkt) noexcept;
+
+// 将 CPU 载荷的解码帧（YUV420P / NV12 / YUV422P / YUV444P / BGRA8 / RGBA8）
+// 转为紧密 BGRA8 并执行色彩空间与 Premultiplied Alpha 归一化（不含 SAR / 旋转）。
+// 调用方保证 dst_bgra 至少可写 pkt.width * pkt.height * 4 字节。
+core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
+                                        const hal::ColorInfo& target_color,
+                                        std::uint8_t* dst_bgra) noexcept;
+
+// SAR 缩放 + 水平翻转 + 顺时针旋转，使用 Premultiplied 双线性采样输出到目标 BGRA8 缓冲。
+void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
+                        double scale_x, double scale_y, bool flip_h, int rotation_cw,
+                        std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h) noexcept;
+
+// 一步式 CPU 色彩 + SAR + 朝向归一化（供 MediaGrabber 等轻量路径复用，与 ColorNormalizeOp 保持 SSOT）。
+core::Status normalize_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
+                                          const hal::ColorInfo& target_color,
+                                          std::vector<std::uint8_t>& dst_bgra,
+                                          std::uint32_t& out_width, std::uint32_t& out_height,
+                                          std::vector<std::uint8_t>* scratch = nullptr);
 std::array<float, 16> transform_matrix(const core::LayerTransform& transform) noexcept;
 // 先将源纹理按 aspect_fit（等比完整容纳并居中）适配到画布尺寸，再叠加图层用户变换。
 std::array<float, 16> fit_transform_matrix(const core::LayerTransform& transform,

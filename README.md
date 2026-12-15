@@ -38,7 +38,7 @@
 
 ### 5. 离线导出、抽帧与素材探测
 - **离线导出（`YACutExporter`）**：支持 MP4（H.264 + AAC，支持 `fast_start`）与纯音频（M4A / WAV）导出；支持分辨率预设、自定义有理帧率、构图 `FillMode`、码率/质量档位、GPU `RGBA→NV12` 回读、运行中取消与 `.part` 临时文件原子重命名落盘。
-- **感知与抽帧（C++ API）**：提供 `probe_media`（对外统一 `[0, duration)` 坐标系，隐藏底层容器 `start_time` 细节）、`YACutGrabber`（单帧/批量抽帧、Contact Sheet 网格拼图、关键帧扫描）与 `extract_audio` 音频提取。
+- **感知与抽帧（C++ API）**：提供 `probe_media`（对外统一 `[0, duration)` 坐标系，隐藏底层容器 `start_time` 细节）、`YACutGrabber`（草稿多轨单帧/批量流水/异步抽帧与 Contact Sheet 网格拼图）、轻量独立的 `MediaGrabber`（单视频免多轨开销抽帧、支持 `GrabTolerance` 容差短路与关键帧扫描导出）以及 `extract_audio` 音频提取。
 - **桌面原生后端**：已落地 Windows（Vulkan / GDI / WIC / WASAPI）与 macOS（Metal / VideoToolbox / ImageIO / CoreAudio）后端及预览程序。
 
 ---

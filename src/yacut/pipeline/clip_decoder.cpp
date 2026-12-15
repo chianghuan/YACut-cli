@@ -264,6 +264,27 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
   const bool keyframe_mode =
       token.keyframe_only ||
       (token.scrub.active && token.scrub.accuracy == core::SeekAccuracy::keyframe);
+  // 抓帧时间容差早停：仅非播放、非倒放、非 scrub、非 keyframe_mode 且显式设置正容差时启用。
+  // 播放与常规导出路径 tolerance_before/after 恒为 0，本标志恒为 false，完全不改变既有窗口语义。
+  const bool use_tolerance = token.context.output_kind != core::OutputKind::playback &&
+                             !token.scrub.active && !reversed && !keyframe_mode &&
+                             token.has_tolerance();
+  auto sat_sub = [](std::chrono::nanoseconds a, std::chrono::nanoseconds b) noexcept {
+    if (b <= std::chrono::nanoseconds::zero()) return a;
+    const std::int64_t min_v = std::chrono::nanoseconds::min().count();
+    if (a.count() <= min_v + b.count()) return std::chrono::nanoseconds::min();
+    return a - b;
+  };
+  auto sat_add = [](std::chrono::nanoseconds a, std::chrono::nanoseconds b) noexcept {
+    if (b <= std::chrono::nanoseconds::zero()) return a;
+    const std::int64_t max_v = std::chrono::nanoseconds::max().count();
+    if (a.count() >= max_v - b.count()) return std::chrono::nanoseconds::max();
+    return a + b;
+  };
+  const std::chrono::nanoseconds tol_lo =
+      use_tolerance ? sat_sub(source_ts, token.tolerance_before) : source_ts;
+  const std::chrono::nanoseconds tol_hi =
+      use_tolerance ? sat_add(source_ts, token.tolerance_after) : source_ts;
 
   // 一帧时长（配置缺省按 30fps 兜底）：用于「非参考帧丢弃窗口」等落后量估算。
   const std::uint32_t fps_num = std::max<std::uint32_t>(config_.decoder.fps_numerator, 1u);
@@ -283,6 +304,22 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
   // 帧容量同时受帧数上限与字节上限约束，高分辨率单帧更大，字节先到、窗口更短。
   const bool reverse_drop_enabled = config_.reorder_budget.max_frames != 0 ||
                                     config_.reorder_budget.max_bytes != 0;
+
+  // 第 0 层（抓帧容差短路）：已解缓存已有帧落在 [tol_lo, tol_hi] 闭区间内 → 零解码直接返回。
+  if (use_tolerance && have_epoch_ && request.has_value() && !clip_changed) {
+    if (std::optional<hal::DecodedFrame> hit =
+            reorder_.peek_nearest_in_window(tol_lo, tol_hi, source_ts)) {
+      if (token.cancelled()) {
+        co_return VideoResult::cancelled();
+      }
+      if (!stream_continuity_broken_ && !demux_.stream_dropped()) {
+        epoch_ = token.context.epoch;
+        request_ = request;
+      }
+      publish_cursor();
+      co_return VideoResult::success(std::move(hit->frame), hit->pts);
+    }
+  }
 
   // 第 0 层：已解缓冲覆盖目标 → 纯查表返回，不 flush、不 seek、不推进 demux。
   // 这里刻意不看 IO / demux 状态：已解出的帧本身可用性与之无关，反向后挪一小步
@@ -332,7 +369,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
   const bool stream_broken =
       (!demux_exhausted_ && stream_continuity_broken_) || demux_.stream_dropped();
   if (!have_epoch_ || token.context.epoch != epoch_ || clip_changed || jump_to_keyframe ||
-      stream_broken) {
+      stream_broken || keyframe_mode) {
     const bool can_continue_same_gop =
         have_epoch_ && !clip_changed && !reversed && !demux_exhausted_ &&
         !stream_broken && !keyframe_mode && !jump_to_keyframe &&
@@ -526,6 +563,15 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           co_return VideoResult::failed(ExecError::execution_failed);
         }
         continue;
+      }
+    }
+
+    // 抓帧容差早停：首个解出帧落入 [tol_lo, tol_hi] 闭区间即立刻返回，省去后续 P/B 帧解码。
+    if (use_tolerance) {
+      if (std::optional<hal::DecodedFrame> hit =
+              reorder_.peek_nearest_in_window(tol_lo, tol_hi, source_ts)) {
+        gop_seek_armed_ = true;
+        co_return VideoResult::success(std::move(hit->frame), hit->pts);
       }
     }
 

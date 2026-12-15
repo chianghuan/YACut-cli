@@ -25,6 +25,7 @@
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/media_extract.hpp"
+#include "yacut/editor/media_grabber.hpp"
 #include "yacut/editor/player.hpp"
 #if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
 #include "yacut/platform/windows/win32_surface.hpp"
@@ -49,11 +50,14 @@ using yacut::editor::ExportConfig;
 using yacut::editor::ExportSnapshot;
 using yacut::editor::ExportState;
 using yacut::editor::ExtractAudioOptions;
-using yacut::editor::FrameExtractMode;
 using yacut::editor::GrabberConfig;
 using yacut::editor::GrabOptions;
 using yacut::editor::GrabSaveOptions;
-using yacut::editor::KeyframeExtractOptions;
+using yacut::editor::GrabTolerance;
+using yacut::editor::KeyframeFilterOptions;
+using yacut::editor::MediaContactSheetOptions;
+using yacut::editor::MediaGrabSaveOptions;
+using yacut::editor::MediaGrabber;
 using yacut::editor::PlayerConfig;
 using yacut::editor::PrepareOptions;
 using yacut::editor::ResolutionPreset;
@@ -417,47 +421,62 @@ TEST(EngineSmokeAdversarial, MediaExtractConcurrentWithActiveEditorPlaybackAndEx
   });
 
   std::thread t_frames([&]() {
-    GrabSaveOptions save_opts;
+    MediaGrabber grabber(clip_c.string());
+    if (!grabber.valid()) {
+      session.step("FAIL MediaGrabber::open(t_frames) err=" +
+                   std::to_string(static_cast<int>(grabber.status().error())));
+      failures.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    MediaGrabSaveOptions save_opts;
     save_opts.format = ImageEncodeFormat::png;
     const std::filesystem::path f_exact = tmp.path() / "exact.png";
     const std::filesystem::path f_kf = tmp.path() / "kf.png";
-    const Status st_exact = yacut::editor::extract_frame(clip_c.string(), 400ms, f_exact.string(),
-                                                         save_opts, FrameExtractMode::exact);
+    const Status st_exact = grabber.save(400ms, f_exact.string(), save_opts);
     if (!st_exact.ok() || !file_non_empty(f_exact)) {
-      session.step("FAIL extract_frame(exact) err=" +
+      session.step("FAIL MediaGrabber::save(exact) err=" +
                    std::to_string(static_cast<int>(st_exact.error())));
       failures.fetch_add(1, std::memory_order_relaxed);
     }
-    const Status st_kf = yacut::editor::extract_frame(clip_c.string(), 900ms, f_kf.string(),
-                                                      save_opts, FrameExtractMode::nearest_keyframe);
+    MediaGrabSaveOptions kf_save_opts = save_opts;
+    kf_save_opts.grab.tolerance = GrabTolerance::nearest_keyframe();
+    const Status st_kf = grabber.save(900ms, f_kf.string(), kf_save_opts);
     if (!st_kf.ok() || !file_non_empty(f_kf)) {
-      session.step("FAIL extract_frame(kf) err=" + std::to_string(static_cast<int>(st_kf.error())));
+      session.step("FAIL MediaGrabber::save(kf) err=" +
+                   std::to_string(static_cast<int>(st_kf.error())));
       failures.fetch_add(1, std::memory_order_relaxed);
     }
-    KeyframeExtractOptions kf_opts;
-    kf_opts.max_frames = 4;
-    kf_opts.min_interval = 200ms;
-    kf_opts.save.format = ImageEncodeFormat::jpeg;
-    auto kfs = yacut::editor::extract_keyframes(clip_c.string(), (tmp.path() / "kfs").string(),
-                                                "kf_", kf_opts);
+    KeyframeFilterOptions kf_filter;
+    kf_filter.max_frames = 4;
+    kf_filter.min_interval = 200ms;
+    MediaGrabSaveOptions kf_img_opts;
+    kf_img_opts.format = ImageEncodeFormat::jpeg;
+    auto kfs = grabber.save_keyframes((tmp.path() / "kfs").string(), "kf_", kf_filter, kf_img_opts);
     if (!kfs.has_value() || kfs.value().empty()) {
-      session.step("FAIL extract_keyframes err=" +
+      session.step("FAIL MediaGrabber::save_keyframes err=" +
                    std::to_string(kfs.has_value() ? 0 : static_cast<int>(kfs.error())));
       failures.fetch_add(1, std::memory_order_relaxed);
     }
   });
 
   std::thread t_sheet([&]() {
-    ContactSheetOptions sheet_opts;
+    MediaGrabber grabber(clip_c.string());
+    if (!grabber.valid()) {
+      session.step("FAIL MediaGrabber::open(t_sheet) err=" +
+                   std::to_string(static_cast<int>(grabber.status().error())));
+      failures.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    MediaContactSheetOptions sheet_opts;
     sheet_opts.columns = 2;
     sheet_opts.rows = 2;
     sheet_opts.cell_width = 120;
     sheet_opts.format = ImageEncodeFormat::jpeg;
+    sheet_opts.tolerance = GrabTolerance::nearest_keyframe();
     const std::filesystem::path sheet_out = tmp.path() / "sheet.jpg";
-    const Status st_sheet = yacut::editor::extract_contact_sheet(
-        clip_c.string(), sheet_out.string(), sheet_opts, FrameExtractMode::nearest_keyframe);
+    const Status st_sheet = grabber.save_contact_sheet(sheet_out.string(), sheet_opts);
     if (!st_sheet.ok() || !file_non_empty(sheet_out)) {
-      session.step("FAIL extract_contact_sheet err=" +
+      session.step("FAIL MediaGrabber::save_contact_sheet err=" +
                    std::to_string(static_cast<int>(st_sheet.error())));
       failures.fetch_add(1, std::memory_order_relaxed);
     }

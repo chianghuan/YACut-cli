@@ -188,6 +188,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     if (video == nullptr) {
       return core::ErrorCode::container_open_failed;
     }
+    duration_ = opened.value().duration;
     width_ = video->video.width;
     height_ = video->video.height;
     rotation_cw_ = video->video.rotation_cw;
@@ -670,6 +671,19 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     return clip_decoder_ != nullptr ? clip_decoder_->flush_count() : 0;
   }
 
+  pipeline::DecodeCursorSnapshot cursor_snapshot() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return clip_decoder_ != nullptr ? clip_decoder_->cursor_snapshot()
+                                    : pipeline::DecodeCursorSnapshot{};
+  }
+
+  const core::KeyframeIndex* video_keyframes() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return reader_ != nullptr ? &reader_->video_keyframes() : nullptr;
+  }
+
+  std::chrono::nanoseconds duration() const noexcept { return duration_; }
+
  private:
   hal::DecoderConfig build_decoder_config() const {
     hal::DecoderConfig cfg;
@@ -725,6 +739,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   bool flip_horizontal_ = false;
   std::uint32_t sar_num_ = 1;
   std::uint32_t sar_den_ = 1;
+  std::chrono::nanoseconds duration_{0};
   std::uint64_t continued_epoch_ = 0;
   pipeline::ScrubPlanner scrub_planner_;
 };

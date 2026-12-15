@@ -115,96 +115,6 @@ core::BufferTraits black_texture_traits(std::uint32_t width, std::uint32_t heigh
   return traits;
 }
 
-// 极简 5×7 点阵字模（0-9、':'、'.'），用于网格拼图左上角时间码，零字体库依赖。
-const std::array<std::uint8_t, 7>* glyph_5x7(char ch) noexcept {
-  static constexpr std::array<std::array<std::uint8_t, 7>, 12> kGlyphs = {{
-      {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E},  // 0
-      {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},  // 1
-      {0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F},  // 2
-      {0x1F, 0x02, 0x04, 0x06, 0x01, 0x11, 0x0E},  // 3
-      {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},  // 4
-      {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},  // 5
-      {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E},  // 6
-      {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},  // 7
-      {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},  // 8
-      {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},  // 9
-      {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00},  // :
-      {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C},  // .
-  }};
-  if (ch >= '0' && ch <= '9') return &kGlyphs[static_cast<std::size_t>(ch - '0')];
-  if (ch == ':') return &kGlyphs[10];
-  if (ch == '.') return &kGlyphs[11];
-  return nullptr;
-}
-
-std::string format_short_timecode(std::chrono::nanoseconds ts) {
-  const auto total_ms = std::max<std::int64_t>(
-      0, std::chrono::duration_cast<std::chrono::milliseconds>(ts).count());
-  const std::int64_t minutes = total_ms / 60'000;
-  const std::int64_t seconds = (total_ms / 1'000) % 60;
-  const std::int64_t tenths = (total_ms % 1'000) / 100;
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "%02lld:%02lld.%lld", static_cast<long long>(minutes),
-                static_cast<long long>(seconds), static_cast<long long>(tenths));
-  return std::string(buf);
-}
-
-void draw_timecode_badge(std::uint8_t* canvas, std::uint32_t canvas_w, std::uint32_t canvas_h,
-                         std::uint32_t origin_x, std::uint32_t origin_y, std::uint32_t max_w,
-                         std::uint32_t max_h, std::string_view text) noexcept {
-  constexpr std::uint32_t kScale = 2U;
-  constexpr std::uint32_t kCharW = 6U * kScale;
-  constexpr std::uint32_t kCharH = 7U * kScale;
-  constexpr std::uint32_t kPad = 4U;
-
-  const std::uint32_t box_w =
-      std::min(max_w, static_cast<std::uint32_t>(text.size()) * kCharW + kPad * 2U);
-  const std::uint32_t box_h = std::min(max_h, kCharH + kPad * 2U);
-  // 半透明黑底条
-  for (std::uint32_t y = 0; y < box_h && origin_y + y < canvas_h; ++y) {
-    std::uint8_t* row =
-        canvas + (static_cast<std::size_t>(origin_y + y) * canvas_w + origin_x) * 4U;
-    for (std::uint32_t x = 0; x < box_w && origin_x + x < canvas_w; ++x) {
-      std::uint8_t* px = row + x * 4U;
-      px[0] = static_cast<std::uint8_t>((px[0] * 80U) / 255U);
-      px[1] = static_cast<std::uint8_t>((px[1] * 80U) / 255U);
-      px[2] = static_cast<std::uint8_t>((px[2] * 80U) / 255U);
-      px[3] = 255U;
-    }
-  }
-  // 白色点阵字符
-  for (std::size_t idx = 0; idx < text.size(); ++idx) {
-    const auto* bits = glyph_5x7(text[idx]);
-    if (bits == nullptr) {
-      continue;
-    }
-    const std::uint32_t gx = origin_x + kPad + static_cast<std::uint32_t>(idx) * kCharW;
-    const std::uint32_t gy = origin_y + kPad;
-    for (std::uint32_t r = 0; r < 7U; ++r) {
-      const std::uint8_t row_bits = (*bits)[r];
-      for (std::uint32_t c = 0; c < 5U; ++c) {
-        if ((row_bits & (1U << (4U - c))) == 0U) {
-          continue;
-        }
-        for (std::uint32_t sy = 0; sy < kScale; ++sy) {
-          const std::uint32_t py = gy + r * kScale + sy;
-          if (py >= canvas_h || py >= origin_y + box_h) continue;
-          for (std::uint32_t sx = 0; sx < kScale; ++sx) {
-            const std::uint32_t px_x = gx + c * kScale + sx;
-            if (px_x >= canvas_w || px_x >= origin_x + box_w) continue;
-            std::uint8_t* px =
-                canvas + (static_cast<std::size_t>(py) * canvas_w + px_x) * 4U;
-            px[0] = 255U;
-            px[1] = 255U;
-            px[2] = 255U;
-            px[3] = 255U;
-          }
-        }
-      }
-    }
-  }
-}
-
 }  // namespace
 
 GrabSize resolve_grab_size(std::uint32_t req_width, std::uint32_t req_height,
@@ -466,7 +376,8 @@ class YACutGrabber::Impl {
     out.height = target_size.height;
     out.stride = target_size.width * 4U;
     out.format = hal::PixelFormat::bgra8;
-    out.pts = pts;
+    out.expect_pts = pts;
+    out.actual_pts = pts;
     out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
 
     hal::IGpuContext& gpu_ctx = graph_->renderer().context();
@@ -535,60 +446,8 @@ class YACutGrabber::Impl {
     return save_locked(pts, output_path, options);
   }
 
-  struct RequestSlot {
-    std::size_t request_index = 0;
-    std::chrono::nanoseconds requested_pts{0};
-  };
-
-  struct TimestampGroup {
-    std::chrono::nanoseconds effective_pts{0};
-    std::vector<RequestSlot> requests;
-  };
-
-  // 对 pts 列表做容错钳位、升序排序与去重：
-  // - 负值钳位到 0；超过 duration 时钳位到 duration - 1ns（落在有效半开区间 [0, duration) 尾帧）；
-  // - 相同 effective_pts 归并为同一组，保留全部原始 (request_index, requested_pts)，
-  //   保证外部返回数量与顺序和原始请求严格一致，且满足 ExportSink 严格递增契约。
-  static std::vector<TimestampGroup> build_timestamp_groups(
-      const std::vector<std::chrono::nanoseconds>& timestamps,
-      std::chrono::nanoseconds duration) {
-    std::vector<std::pair<std::chrono::nanoseconds, std::size_t>> entries;
-    entries.reserve(timestamps.size());
-    const bool has_duration = duration > std::chrono::nanoseconds::zero();
-    const std::chrono::nanoseconds max_valid =
-        has_duration ? (duration - std::chrono::nanoseconds{1}) : std::chrono::nanoseconds::zero();
-
-    for (std::size_t i = 0; i < timestamps.size(); ++i) {
-      std::chrono::nanoseconds clamped =
-          timestamps[i] < std::chrono::nanoseconds::zero() ? std::chrono::nanoseconds::zero()
-                                                           : timestamps[i];
-      if (has_duration && clamped >= duration) {
-        clamped = max_valid;
-      }
-      entries.emplace_back(clamped, i);
-    }
-
-    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
-      if (a.first != b.first) {
-        return a.first < b.first;
-      }
-      return a.second < b.second;
-    });
-
-    std::vector<TimestampGroup> groups;
-    groups.reserve(entries.size());
-    for (const auto& [clamped, idx] : entries) {
-      if (!groups.empty() && groups.back().effective_pts == clamped) {
-        groups.back().requests.push_back(RequestSlot{idx, timestamps[idx]});
-      } else {
-        TimestampGroup g;
-        g.effective_pts = clamped;
-        g.requests.push_back(RequestSlot{idx, timestamps[idx]});
-        groups.push_back(std::move(g));
-      }
-    }
-    return groups;
-  }
+  using RequestSlot = detail::GrabRequestSlot;
+  using TimestampGroup = detail::GrabTimestampGroup;
 
   // 同 epoch 升序多槽流水批量抓帧核心（供同步 save_batch / save_contact_sheet 与异步 grab_batch_async 共用）：
   // - 仅在批次起点执行一次代次屏障，随后以 4 槽 TokenAdmission 连续派发同 epoch Token；
@@ -667,7 +526,8 @@ class YACutGrabber::Impl {
       out.height = target_size.height;
       out.stride = target_size.width * 4U;
       out.format = hal::PixelFormat::bgra8;
-      out.pts = groups[gidx].effective_pts;
+      out.expect_pts = groups[gidx].effective_pts;
+      out.actual_pts = groups[gidx].effective_pts;
       out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
 
       Status st{};
@@ -802,7 +662,7 @@ class YACutGrabber::Impl {
     }
 
     const std::vector<TimestampGroup> groups =
-        build_timestamp_groups(timestamps, content_.duration);
+        detail::build_grab_timestamp_groups(timestamps, content_.duration);
     current_epoch_ = epochs_.advance();
     const bool force_reposition = !has_grabbed_ || options.keyframe_only;
     const core::TokenId first_token_id = next_token_id_;
@@ -848,7 +708,7 @@ class YACutGrabber::Impl {
         return ErrorCode::invalid_argument;
       }
 
-      groups = build_timestamp_groups(timestamps, content_.duration);
+      groups = detail::build_grab_timestamp_groups(timestamps, content_.duration);
       current_epoch_ = epochs_.advance();
       batch_epoch = current_epoch_;
       force_reposition = !has_grabbed_ || options.keyframe_only;
@@ -891,9 +751,12 @@ class YACutGrabber::Impl {
               item.request_index = slot.request_index;
               item.requested_pts = slot.requested_pts;
               if (i + 1U == count) {
+                frame.expect_pts = slot.requested_pts;
                 item.frame = std::move(frame);
               } else {
-                item.frame = frame;
+                GrabbedFrame copy = frame;
+                copy.expect_pts = slot.requested_pts;
+                item.frame = std::move(copy);
               }
               ++completed_items;
               if (on_item) {
@@ -1070,10 +933,11 @@ class YACutGrabber::Impl {
                   static_cast<std::size_t>(cell_size.width) * 4U);
             }
             if (options.draw_timecode) {
-              draw_timecode_badge(canvas.data(), sheet_w, sheet_h, dst_x + 4U, dst_y + 4U,
-                                  cell_size.width > 8U ? cell_size.width - 8U : cell_size.width,
-                                  cell_size.height > 8U ? cell_size.height - 8U : cell_size.height,
-                                  format_short_timecode(group.effective_pts));
+              detail::draw_timecode_badge(
+                  canvas.data(), sheet_w, sheet_h, dst_x + 4U, dst_y + 4U,
+                  cell_size.width > 8U ? cell_size.width - 8U : cell_size.width,
+                  cell_size.height > 8U ? cell_size.height - 8U : cell_size.height,
+                  detail::format_short_timecode(group.effective_pts));
             }
           }
           return {};

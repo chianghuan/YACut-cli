@@ -109,6 +109,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/editor_test.cpp
     unit/exporter_test.cpp
     unit/grabber_and_extract_test.cpp
+    unit/media_grabber_test.cpp
     unit/present_geometry_test.cpp
     unit/render_graph_e2e_test.cpp
     unit/soft_image_decoder_test.cpp
