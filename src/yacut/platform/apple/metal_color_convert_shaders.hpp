@@ -167,6 +167,25 @@ fragment float4 mf_convert_yuv420p(ColorVertexOut in [[stage_in]],
   return float4(yuv_to_rgb(y, cb, cr, u), 1.0);
 }
 
+fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
+                                texture2d<float> tex_y [[texture(0)]],
+                                texture2d<float> tex_u [[texture(1)]],
+                                texture2d<float> tex_v [[texture(2)]],
+                                texture2d<float> tex_a [[texture(3)]],
+                                sampler linear_sampler [[sampler(0)]],
+                                constant ColorConvertUniforms& u [[buffer(0)]]) {
+  float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
+  float y = tex_y.sample(linear_sampler, uv).r;
+  float cb = tex_u.sample(linear_sampler, uv).r;
+  float cr = tex_v.sample(linear_sampler, uv).r;
+  float a = clamp(tex_a.sample(linear_sampler, uv).r, 0.0, 1.0);
+  float3 rgb = yuv_to_rgb(y, cb, cr, u);
+  if (u.dst_premultiplied != 0u) {
+    rgb *= a;
+  }
+  return float4(rgb, a);
+}
+
 fragment float4 mf_convert_rgb(ColorVertexOut in [[stage_in]],
                                texture2d<float> tex_rgb [[texture(0)]],
                                sampler linear_sampler [[sampler(0)]],

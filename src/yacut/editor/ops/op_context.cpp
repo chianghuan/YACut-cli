@@ -63,13 +63,20 @@ std::optional<hal::PixelFormat> hal_pixel_format_from_layout(
       return hal::PixelFormat::nv12;
     case pipeline::PixelLayout::yuv420p:
       return hal::PixelFormat::yuv420p;
+    case pipeline::PixelLayout::yuv422p:
+      return hal::PixelFormat::yuv422p;
+    case pipeline::PixelLayout::yuv444p:
+      return hal::PixelFormat::yuv444p;
+    case pipeline::PixelLayout::yuva420p:
+      return hal::PixelFormat::yuva420p;
+    case pipeline::PixelLayout::yuva422p:
+      return hal::PixelFormat::yuva422p;
+    case pipeline::PixelLayout::yuva444p:
+      return hal::PixelFormat::yuva444p;
     case pipeline::PixelLayout::bgra8:
       return hal::PixelFormat::bgra8;
     case pipeline::PixelLayout::rgba8:
       return hal::PixelFormat::rgba8;
-    case pipeline::PixelLayout::yuv422p:
-    case pipeline::PixelLayout::yuv444p:
-      return std::nullopt;
   }
   return std::nullopt;
 }
@@ -80,6 +87,16 @@ pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept {
       return pipeline::PixelLayout::nv12;
     case hal::PixelFormat::yuv420p:
       return pipeline::PixelLayout::yuv420p;
+    case hal::PixelFormat::yuv422p:
+      return pipeline::PixelLayout::yuv422p;
+    case hal::PixelFormat::yuv444p:
+      return pipeline::PixelLayout::yuv444p;
+    case hal::PixelFormat::yuva420p:
+      return pipeline::PixelLayout::yuva420p;
+    case hal::PixelFormat::yuva422p:
+      return pipeline::PixelLayout::yuva422p;
+    case hal::PixelFormat::yuva444p:
+      return pipeline::PixelLayout::yuva444p;
     case hal::PixelFormat::rgba8:
       return pipeline::PixelLayout::rgba8;
     case hal::PixelFormat::bgra8:

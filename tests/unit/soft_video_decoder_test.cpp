@@ -191,7 +191,7 @@ TEST(SoftVideoDecoder, ConfigureRejectsInvalidArgumentsAndUnknownCodec) {
   bad = make_config("h264", 640, 0);
   EXPECT_EQ(decoder.configure(bad).error(), ErrorCode::invalid_argument);
 
-  const DecoderConfig unknown = make_config("vp9", 640, 480);
+  const DecoderConfig unknown = make_config("unknown_codec_xyz", 640, 480);
   EXPECT_EQ(decoder.configure(unknown).error(), ErrorCode::unsupported_format);
 }
 

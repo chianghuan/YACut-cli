@@ -40,6 +40,7 @@ Expected<MediaProbe> probe_media(std::string_view path) {
 
   if (src.video.has_value()) {
     VideoStreamProbe v;
+    v.stream_index = src.video->stream_index;
     v.width = src.video->width;
     v.height = src.video->height;
     v.rotation_cw = src.video->rotation_cw;
@@ -53,19 +54,43 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     v.pixel_format = src.video->pixel_format;
     v.bitrate_bps = src.video->bitrate_bps;
     v.has_alpha = src.video->has_alpha;
+    v.color = src.video->color;
+    v.hdr_metadata = src.video->hdr_metadata;
+    v.dolby_vision = src.video->dolby_vision;
     out.width = v.display_width;
     out.height = v.display_height;
     out.video = std::move(v);
   }
-  if (src.audio.has_value()) {
+  auto copy_audio = [](const ffmpeg::ProbedAudioStream& s) {
     AudioStreamProbe a;
-    a.sample_rate = src.audio->sample_rate;
-    a.channel_count = src.audio->channel_count;
-    a.channel_layout = src.audio->channel_layout;
-    a.codec_name = src.audio->codec_name;
-    a.bitrate_bps = src.audio->bitrate_bps;
-    a.duration = src.audio->duration;
-    out.audio = std::move(a);
+    a.stream_index = s.stream_index;
+    a.sample_rate = s.sample_rate;
+    a.channel_count = s.channel_count;
+    a.channel_layout = s.channel_layout;
+    a.codec_name = s.codec_name;
+    a.language = s.language;
+    a.title = s.title;
+    a.is_default = s.is_default;
+    a.bitrate_bps = s.bitrate_bps;
+    a.duration = s.duration;
+    return a;
+  };
+  if (src.audio.has_value()) {
+    out.audio = copy_audio(*src.audio);
+  }
+  out.audio_streams.reserve(src.audio_streams.size());
+  for (const auto& s : src.audio_streams) {
+    out.audio_streams.push_back(copy_audio(s));
+  }
+  out.subtitle_streams.reserve(src.subtitle_streams.size());
+  for (const auto& s : src.subtitle_streams) {
+    SubtitleStreamProbe sub;
+    sub.stream_index = s.stream_index;
+    sub.codec_name = s.codec_name;
+    sub.language = s.language;
+    sub.title = s.title;
+    sub.is_default = s.is_default;
+    out.subtitle_streams.push_back(std::move(sub));
   }
   return out;
 }

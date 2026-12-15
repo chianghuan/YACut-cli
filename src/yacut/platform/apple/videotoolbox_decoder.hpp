@@ -41,6 +41,7 @@ class VideoToolboxVideoDecoder final : public hal::IVideoDecoder {
   VideoToolboxVideoDecoder& operator=(const VideoToolboxVideoDecoder&) = delete;
 
   hal::DecoderCapabilities query_capabilities() const noexcept override;
+  bool supports_codec(std::string_view codec) const noexcept override;
   core::Status configure(const hal::DecoderConfig& config) override;
   core::Status submit_packet(const hal::EncodedPacket& packet) override;
   core::Task<core::Expected<hal::DecodedFrame>> retrieve(const core::VideoToken& token) override;

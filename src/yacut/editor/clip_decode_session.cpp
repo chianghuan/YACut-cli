@@ -69,6 +69,16 @@ std::optional<pipeline::PixelLayout> pixel_layout_from_decoded(
       return pipeline::PixelLayout::yuv422p;
     case hal::DecodedPixelFormat::yuv444p:
       return pipeline::PixelLayout::yuv444p;
+    case hal::DecodedPixelFormat::yuva420p:
+      return pipeline::PixelLayout::yuva420p;
+    case hal::DecodedPixelFormat::yuva422p:
+      return pipeline::PixelLayout::yuva422p;
+    case hal::DecodedPixelFormat::yuva444p:
+      return pipeline::PixelLayout::yuva444p;
+    case hal::DecodedPixelFormat::rgba8:
+      return pipeline::PixelLayout::rgba8;
+    case hal::DecodedPixelFormat::bgra8:
+      return pipeline::PixelLayout::bgra8;
     case hal::DecodedPixelFormat::yuv420p10le:
     case hal::DecodedPixelFormat::unknown:
       return std::nullopt;

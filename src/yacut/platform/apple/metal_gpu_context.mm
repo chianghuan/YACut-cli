@@ -26,7 +26,7 @@ namespace {
 // 公有继承 hal::GpuTexture，池中存 hal::to_texture_payload(storage)，确保 FrameRef::as<hal::GpuTexture>() 无 UB。
 struct MetalTextureStorage : hal::GpuTexture {
   std::size_t plane_count = 0;
-  std::array<id<MTLTexture>, 3> planes{nil, nil, nil};
+  std::array<id<MTLTexture>, 4> planes{nil, nil, nil, nil};
   // 零拷贝 CVPixelBuffer 导入时持有 CVMetalTextureRef，复位/归还池时显式 CFRelease。
   std::array<CVMetalTextureRef, 2> cv_textures{nullptr, nullptr};
   // 仅 cpu_buffer 形态（导出/抓帧/单测）使用；native_texture 形态下为空。
@@ -78,6 +78,37 @@ id<MTLTexture> make_2d_texture(id<MTLDevice> device, MTLPixelFormat fmt, std::ui
   return [device newTextureWithDescriptor:desc];
 }
 
+bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::yuv420p ||
+         fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuv444p ||
+         fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
+         fmt == hal::PixelFormat::yuva444p;
+}
+
+bool is_3plane_yuv(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::yuv420p || fmt == hal::PixelFormat::yuv422p ||
+         fmt == hal::PixelFormat::yuv444p;
+}
+
+bool is_4plane_yuva(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
+         fmt == hal::PixelFormat::yuva444p;
+}
+
+void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
+                       std::uint32_t& cw, std::uint32_t& ch) noexcept {
+  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p) {
+    cw = width;
+    ch = height;
+  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p) {
+    cw = (width + 1U) / 2U;
+    ch = height;
+  } else {
+    cw = (width + 1U) / 2U;
+    ch = (height + 1U) / 2U;
+  }
+}
+
 core::BufferTraits pool_texture_traits(id<MTLDevice> device,
                                        const hal::TextureDescriptor& descriptor,
                                        bool force_shared) {
@@ -91,8 +122,7 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
       storage->format = descriptor.format;
       storage->kind = descriptor.kind;
 
-      const bool is_yuv = (descriptor.format == hal::PixelFormat::nv12 ||
-                           descriptor.format == hal::PixelFormat::yuv420p);
+      const bool is_yuv = is_planar_yuv_format(descriptor.format);
       const MTLTextureUsage usage =
           is_yuv ? MTLTextureUsageShaderRead
                  : (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
@@ -111,9 +141,10 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
         storage->planes[1] =
             make_2d_texture(device, MTLPixelFormatRG8Unorm, cw, ch, usage, storage_mode);
         storage->plane_count = 2;
-      } else if (descriptor.format == hal::PixelFormat::yuv420p) {
-        const std::uint32_t cw = (descriptor.width + 1U) / 2U;
-        const std::uint32_t ch = (descriptor.height + 1U) / 2U;
+      } else if (is_3plane_yuv(descriptor.format)) {
+        std::uint32_t cw = 0;
+        std::uint32_t ch = 0;
+        chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
         storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
                                              descriptor.height, usage, storage_mode);
         storage->planes[1] =
@@ -121,6 +152,19 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
         storage->planes[2] =
             make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
         storage->plane_count = 3;
+      } else if (is_4plane_yuva(descriptor.format)) {
+        std::uint32_t cw = 0;
+        std::uint32_t ch = 0;
+        chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
+        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
+                                             descriptor.height, usage, storage_mode);
+        storage->planes[1] =
+            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
+        storage->planes[2] =
+            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
+        storage->planes[3] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
+                                             descriptor.height, usage, storage_mode);
+        storage->plane_count = 4;
       } else {
         const MTLPixelFormat mtl_fmt = mtl_pixel_format_for_single_plane(descriptor.format);
         if (mtl_fmt != MTLPixelFormatInvalid) {
@@ -422,6 +466,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
       storage->planes[0] = CVMetalTextureGetTexture(cv_y);
       storage->planes[1] = CVMetalTextureGetTexture(cv_uv);
       storage->planes[2] = nil;
+      storage->planes[3] = nil;
       storage->plane_count = 2;
       storage->owner = external.owner;
       storage->native_texture = (__bridge const void*)storage->planes[0];
@@ -436,8 +481,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
 
     // 路径 2：CPU 紧致平面缓冲上传至 UMA MTLStorageModeShared 池化纹理。
     if (external.kind == hal::TextureKind::cpu_buffer) {
-      if (external.format != hal::PixelFormat::nv12 &&
-          external.format != hal::PixelFormat::yuv420p &&
+      if (!is_planar_yuv_format(external.format) &&
           external.format != hal::PixelFormat::bgra8 &&
           external.format != hal::PixelFormat::rgba8) {
         return core::ErrorCode::unsupported_format;
@@ -470,16 +514,19 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
                               mipmapLevel:0
                                 withBytes:uv
                               bytesPerRow:static_cast<std::size_t>(cw) * 2U];
-      } else if (external.format == hal::PixelFormat::yuv420p) {
-        if (storage->planes[0] == nil || storage->planes[1] == nil || storage->planes[2] == nil) {
+      } else if (is_3plane_yuv(external.format) || is_4plane_yuva(external.format)) {
+        const bool has_alpha = is_4plane_yuva(external.format);
+        if (storage->planes[0] == nil || storage->planes[1] == nil || storage->planes[2] == nil ||
+            (has_alpha && storage->planes[3] == nil)) {
           return core::ErrorCode::render_failed;
         }
         [storage->planes[0] replaceRegion:MTLRegionMake2D(0, 0, w, h)
                               mipmapLevel:0
                                 withBytes:src
                               bytesPerRow:w];
-        const std::uint32_t cw = (w + 1U) / 2U;
-        const std::uint32_t ch = (h + 1U) / 2U;
+        std::uint32_t cw = 0;
+        std::uint32_t ch = 0;
+        chroma_dimensions(external.format, w, h, cw, ch);
         const std::size_t y_bytes = static_cast<std::size_t>(w) * h;
         const std::size_t c_bytes = static_cast<std::size_t>(cw) * ch;
         [storage->planes[1] replaceRegion:MTLRegionMake2D(0, 0, cw, ch)
@@ -490,6 +537,12 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
                               mipmapLevel:0
                                 withBytes:src + y_bytes + c_bytes
                               bytesPerRow:cw];
+        if (has_alpha) {
+          [storage->planes[3] replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                                mipmapLevel:0
+                                  withBytes:src + y_bytes + c_bytes * 2U
+                                bytesPerRow:w];
+        }
       } else {
         if (storage->planes[0] == nil) {
           return core::ErrorCode::render_failed;
@@ -826,7 +879,7 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
 
 const void* MetalGpuContext::plane_texture(const core::FrameRef& frame,
                                            std::size_t plane_index) noexcept {
-  if (!frame.valid() || plane_index >= 3) {
+  if (!frame.valid() || plane_index >= 4) {
     return nullptr;
   }
   const auto* storage = hal::texture_storage_cast<MetalTextureStorage>(frame.payload());

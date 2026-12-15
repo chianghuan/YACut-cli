@@ -63,7 +63,7 @@ struct VulkanTextureStorage : hal::GpuTexture {
   std::shared_ptr<VkDeviceHolder> device_holder;
   VkDevice device = VK_NULL_HANDLE;
   std::size_t plane_count = 0;
-  std::array<VulkanPlane, 3> planes{};
+  std::array<VulkanPlane, 4> planes{};
 
   // 仅作为单平面渲染目标时按需缓存（BGRA8 / RGBA8 各自对应兼容 RenderPass）。
   VkFramebuffer cached_framebuffer = VK_NULL_HANDLE;

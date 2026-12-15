@@ -105,9 +105,11 @@ struct VulkanRenderer::Impl {
   VkDescriptorSetLayout set_layout_1 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_2 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_3 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_4 = VK_NULL_HANDLE;
 
   VkPipelineLayout layout_nv12 = VK_NULL_HANDLE;
   VkPipelineLayout layout_yuv420p = VK_NULL_HANDLE;
+  VkPipelineLayout layout_yuva = VK_NULL_HANDLE;
   VkPipelineLayout layout_rgb = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose = VK_NULL_HANDLE;
 
@@ -116,6 +118,7 @@ struct VulkanRenderer::Impl {
 
   std::array<VkPipeline, kFormatCount> pso_nv12{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_yuv420p{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkPipeline, kFormatCount> pso_yuva{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_rgb{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<std::array<VkPipeline, 3>, kFormatCount> pso_compose{};
 

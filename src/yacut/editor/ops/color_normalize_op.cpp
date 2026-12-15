@@ -23,21 +23,27 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
                                        const core::simd::IntMatrixQ13& m,
                                        std::uint8_t* dst) noexcept {
   const std::size_t y_size = static_cast<std::size_t>(width) * height;
-  const std::uint32_t cw =
-      (layout == pipeline::PixelLayout::yuv444p) ? width : (width + 1U) / 2U;
-  const std::uint32_t ch =
-      (layout == pipeline::PixelLayout::yuv420p) ? (height + 1U) / 2U : height;
+  const bool full_x = (layout == pipeline::PixelLayout::yuv444p ||
+                       layout == pipeline::PixelLayout::yuva444p);
+  const bool half_y = (layout == pipeline::PixelLayout::yuv420p ||
+                       layout == pipeline::PixelLayout::yuva420p);
+  const bool has_alpha = pipeline::is_yuva_layout(layout);
+  const std::uint32_t cw = full_x ? width : (width + 1U) / 2U;
+  const std::uint32_t ch = half_y ? (height + 1U) / 2U : height;
+  const std::size_t c_size = static_cast<std::size_t>(cw) * ch;
   const std::uint8_t* y_plane = src;
   const std::uint8_t* u_plane = src + y_size;
-  const std::uint8_t* v_plane = u_plane + static_cast<std::size_t>(cw) * ch;
-  const bool half_x = (layout != pipeline::PixelLayout::yuv444p);
-  const bool half_y = (layout == pipeline::PixelLayout::yuv420p);
+  const std::uint8_t* v_plane = u_plane + c_size;
+  const std::uint8_t* a_plane = has_alpha ? (v_plane + c_size) : nullptr;
+  const bool half_x = !full_x;
 
   for (std::uint32_t y = 0; y < height; ++y) {
     const std::uint32_t cy = half_y ? (y >> 1U) : y;
     const std::uint8_t* y_row = y_plane + static_cast<std::size_t>(y) * width;
     const std::uint8_t* u_row = u_plane + static_cast<std::size_t>(cy) * cw;
     const std::uint8_t* v_row = v_plane + static_cast<std::size_t>(cy) * cw;
+    const std::uint8_t* a_row =
+        a_plane != nullptr ? (a_plane + static_cast<std::size_t>(y) * width) : nullptr;
     std::uint8_t* out_row = dst + static_cast<std::size_t>(y) * width * 4U;
     for (std::uint32_t x = 0; x < width; ++x) {
       const std::uint32_t cx = half_x ? (x >> 1U) : x;
@@ -50,7 +56,7 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
       out_row[x * 4U + 0] = clamp_u8_i32(b);
       out_row[x * 4U + 1] = clamp_u8_i32(g);
       out_row[x * 4U + 2] = clamp_u8_i32(r);
-      out_row[x * 4U + 3] = 255U;
+      out_row[x * 4U + 3] = a_row != nullptr ? a_row[x] : 255U;
     }
   }
 }
@@ -274,7 +280,8 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     p.dst_bgra = true;
     core::simd::yuv420_to_rgb32(p);
   } else if (pkt.layout == pipeline::PixelLayout::yuv422p ||
-             pkt.layout == pipeline::PixelLayout::yuv444p) {
+             pkt.layout == pipeline::PixelLayout::yuv444p ||
+             pipeline::is_yuva_layout(pkt.layout)) {
     convert_planar_yuv_to_bgra_scalar(src_bytes, pkt.width, pkt.height, pkt.layout,
                                       select_yuv_matrix(pkt.color), dst_bgra);
   } else if (pkt.layout == pipeline::PixelLayout::bgra8) {
@@ -291,8 +298,7 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     return core::ErrorCode::unsupported_format;
   }
 
-  const bool source_has_alpha = (pkt.layout == pipeline::PixelLayout::bgra8 ||
-                                 pkt.layout == pipeline::PixelLayout::rgba8);
+  const bool source_has_alpha = pipeline::has_alpha_layout(pkt.layout);
   apply_color_and_premult_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
                                    pkt.color, target_color, source_has_alpha);
   return {};

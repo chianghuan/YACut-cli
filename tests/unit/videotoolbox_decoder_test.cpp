@@ -146,7 +146,8 @@ TEST(VideoToolboxDecoder, QueryCapabilitiesAndRejectsInvalidConfigure) {
   EXPECT_TRUE(caps.supports_adaptive_resolution);
 
   EXPECT_EQ(decoder.configure(make_config("h264", 0, 480)).error(), ErrorCode::invalid_argument);
-  EXPECT_EQ(decoder.configure(make_config("vp9", 640, 480)).error(), ErrorCode::unsupported_format);
+  EXPECT_EQ(decoder.configure(make_config("unknown_codec_xyz", 640, 480)).error(),
+            ErrorCode::unsupported_format);
 
   VideoToolboxOptions strict_opts;
   strict_opts.strict_parameter_sets = true;

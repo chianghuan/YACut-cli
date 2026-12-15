@@ -188,6 +188,11 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     if (video == nullptr) {
       return core::ErrorCode::container_open_failed;
     }
+    // Dolby Vision Profile 5 使用专有 IPTPQc2 空间，无兼容基底层：显式返回 unsupported_format 避免紫绿花屏。
+    if (video->video.dolby_vision.has_value() &&
+        video->video.dolby_vision->is_proprietary_profile5()) {
+      return core::ErrorCode::unsupported_format;
+    }
     duration_ = opened.value().duration;
     width_ = video->video.width;
     height_ = video->video.height;
@@ -196,12 +201,17 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     sar_num_ = video->video.sar_num;
     sar_den_ = video->video.sar_den;
     codec_name_ = video->video.codec_name;
+    pixel_format_name_ = video->video.pixel_format_name;
+    codec_tag_ = video->video.codec_tag;
+    bitstream_format_ = video->video.bitstream_format;
+    has_alpha_ = video->video.has_alpha;
     source_color_ = video->video.color;
     parameter_sets_.clear();
     parameter_sets_.reserve(video->video.parameter_sets.size());
     for (const std::span<const std::uint8_t> set : video->video.parameter_sets) {
       parameter_sets_.emplace_back(set.begin(), set.end());
     }
+    extradata_.assign(video->video.extradata.begin(), video->video.extradata.end());
 
     // 优先命中同源路径探测缓存：跳过单线程探测解码器创建与首帧试解（1080p 可省 50~100ms）。
     bool probed = false;
@@ -227,9 +237,20 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
       candidates.emplace_back();
 
       core::Status last_err = core::ErrorCode::decode_failed;
+      const std::string_view target_codec =
+          codec_name_.empty() ? std::string_view("h264") : std::string_view(codec_name_);
       for (const std::string& candidate : candidates) {
         auto dec = create_video_decoder(backends_, candidate, /*single_thread=*/true);
         if (!dec) continue;
+        // 平台能力预检：不支持该编解码器或带 Alpha 的硬解后端直接跳过，避免无谓建会话。
+        if (!dec->supports_codec(target_codec)) {
+          last_err = core::ErrorCode::unsupported_format;
+          continue;
+        }
+        if (has_alpha_ && dec->query_capabilities().hardware_accelerated) {
+          last_err = core::ErrorCode::unsupported_format;
+          continue;
+        }
         if (const core::Status st = dec->configure(build_decoder_config()); !st.ok()) {
           last_err = st;
           continue;
@@ -683,6 +704,8 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   std::chrono::nanoseconds duration() const noexcept { return duration_; }
+  pipeline::PixelLayout layout() const noexcept { return layout_; }
+  std::string_view active_decoder_backend() const noexcept { return decoder_backend_; }
 
  private:
   hal::DecoderConfig build_decoder_config() const {
@@ -697,11 +720,18 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     cfg.height = height_;
     cfg.fps_numerator = fps_numerator_;
     cfg.fps_denominator = 1;
+    cfg.bitstream_format = bitstream_format_;
+    cfg.has_alpha = has_alpha_;
+    cfg.codec_tag = codec_tag_;
+    cfg.source_pixel_format = pixel_format_name_;
     cfg.output_color = source_color_;
     cfg.prefer_platform_buffer = prefer_platform_buffer_;
     cfg.parameter_sets.reserve(parameter_sets_.size());
     for (const auto& ps : parameter_sets_) {
       cfg.parameter_sets.emplace_back(ps);
+    }
+    if (!extradata_.empty()) {
+      cfg.extradata = std::span<const std::uint8_t>(extradata_.data(), extradata_.size());
     }
     return cfg;
   }
@@ -726,7 +756,12 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::unique_ptr<pipeline::ClipDecoder> clip_decoder_;
 
   std::vector<std::vector<std::uint8_t>> parameter_sets_;
+  std::vector<std::uint8_t> extradata_;
+  hal::BitstreamFormat bitstream_format_ = hal::BitstreamFormat::annexb;
+  bool has_alpha_ = false;
   std::string codec_name_;
+  std::string pixel_format_name_;
+  std::uint32_t codec_tag_ = 0;
   std::string decoder_backend_;
   std::uint32_t width_ = 0;
   std::uint32_t height_ = 0;

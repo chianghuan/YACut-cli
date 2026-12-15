@@ -80,7 +80,10 @@ bool VulkanRenderer::supports_input(hal::PixelFormat format) const noexcept {
     return false;
   }
   return format == hal::PixelFormat::nv12 || format == hal::PixelFormat::yuv420p ||
-         format == hal::PixelFormat::bgra8 || format == hal::PixelFormat::rgba8;
+         format == hal::PixelFormat::yuv422p || format == hal::PixelFormat::yuv444p ||
+         format == hal::PixelFormat::yuva420p || format == hal::PixelFormat::yuva422p ||
+         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::bgra8 ||
+         format == hal::PixelFormat::rgba8;
 }
 
 core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
@@ -152,11 +155,20 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     pipe_layout = impl_->layout_nv12;
     pipeline = impl_->pso_nv12[fmt_idx];
     expected_planes = 2;
-  } else if (in_storage->format == hal::PixelFormat::yuv420p) {
+  } else if (in_storage->format == hal::PixelFormat::yuv420p ||
+             in_storage->format == hal::PixelFormat::yuv422p ||
+             in_storage->format == hal::PixelFormat::yuv444p) {
     set_layout = impl_->set_layout_3;
     pipe_layout = impl_->layout_yuv420p;
     pipeline = impl_->pso_yuv420p[fmt_idx];
     expected_planes = 3;
+  } else if (in_storage->format == hal::PixelFormat::yuva420p ||
+             in_storage->format == hal::PixelFormat::yuva422p ||
+             in_storage->format == hal::PixelFormat::yuva444p) {
+    set_layout = impl_->set_layout_4;
+    pipe_layout = impl_->layout_yuva;
+    pipeline = impl_->pso_yuva[fmt_idx];
+    expected_planes = 4;
   }
 
   if (in_storage->plane_count < expected_planes) {
@@ -175,8 +187,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     co_return core::ErrorCode::render_failed;
   }
 
-  std::array<VkDescriptorImageInfo, 3> img_infos{};
-  std::array<VkWriteDescriptorSet, 3> writes{};
+  std::array<VkDescriptorImageInfo, 4> img_infos{};
+  std::array<VkWriteDescriptorSet, 4> writes{};
   for (std::size_t i = 0; i < expected_planes; ++i) {
     img_infos[i].sampler = impl_->linear_sampler;
     img_infos[i].imageView = in_storage->planes[i].view;

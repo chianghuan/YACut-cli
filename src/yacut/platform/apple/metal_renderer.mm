@@ -90,6 +90,8 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
                               false, hal::BlendMode::source_over);
       pso_yuv420p[f] = build_pso(device, library, @"mf_color_vertex", @"mf_convert_yuv420p",
                                  fmts[f], false, hal::BlendMode::source_over);
+      pso_yuva[f] = build_pso(device, library, @"mf_color_vertex", @"mf_convert_yuva",
+                              fmts[f], false, hal::BlendMode::source_over);
       pso_rgb[f] = build_pso(device, library, @"mf_color_vertex", @"mf_convert_rgb", fmts[f],
                              false, hal::BlendMode::source_over);
       pso_compose[f][0] = build_pso(device, library, @"mf_compose_vertex", @"mf_compose_fragment",
@@ -101,9 +103,10 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
     }
 
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
-             pso_rgb[0] != nil && pso_compose[0][0] != nil && pso_compose[0][1] != nil &&
-             pso_compose[0][2] != nil && pso_nv12[1] != nil && pso_compose[1][0] != nil &&
-             pso_nv12[2] != nil && pso_compose[2][0] != nil);
+             pso_yuva[0] != nil && pso_rgb[0] != nil && pso_compose[0][0] != nil &&
+             pso_compose[0][1] != nil && pso_compose[0][2] != nil && pso_nv12[1] != nil &&
+             pso_yuva[1] != nil && pso_compose[1][0] != nil && pso_nv12[2] != nil &&
+             pso_yuva[2] != nil && pso_compose[2][0] != nil);
   }
 }
 
@@ -112,6 +115,7 @@ MetalRenderer::Impl::~Impl() {
     for (std::size_t f = 0; f < kFormatCount; ++f) {
       pso_nv12[f] = nil;
       pso_yuv420p[f] = nil;
+      pso_yuva[f] = nil;
       pso_rgb[f] = nil;
       for (std::size_t b = 0; b < 3; ++b) {
         pso_compose[f][b] = nil;

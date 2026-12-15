@@ -13,10 +13,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/hal/media_info.hpp"
 
 namespace yacut::editor {
 
@@ -28,6 +30,7 @@ enum class MediaKind : std::uint8_t {
 };
 
 struct VideoStreamProbe {
+  std::uint8_t stream_index = 0;
   std::uint32_t width = 0;           // 原始编码宽
   std::uint32_t height = 0;          // 原始编码高
   int rotation_cw = 0;               // 顺时针展示旋转角（0 / 90 / 180 / 270）
@@ -41,15 +44,30 @@ struct VideoStreamProbe {
   std::string pixel_format;
   std::uint64_t bitrate_bps = 0;
   bool has_alpha = false;
+  hal::ColorInfo color{};
+  std::optional<hal::HdrStaticMetadata> hdr_metadata;
+  std::optional<hal::DolbyVisionInfo> dolby_vision;
 };
 
 struct AudioStreamProbe {
+  std::uint8_t stream_index = 0;
   std::uint32_t sample_rate = 0;
   std::uint32_t channel_count = 0;
   core::ChannelLayout channel_layout{};
   std::string codec_name;
+  std::string language;
+  std::string title;
+  bool is_default = false;
   std::uint64_t bitrate_bps = 0;
   std::chrono::nanoseconds duration{0};
+};
+
+struct SubtitleStreamProbe {
+  std::uint8_t stream_index = 0;
+  std::string codec_name;
+  std::string language;
+  std::string title;
+  bool is_default = false;
 };
 
 struct MediaProbe {
@@ -65,9 +83,12 @@ struct MediaProbe {
 
   std::optional<VideoStreamProbe> video;
   std::optional<AudioStreamProbe> audio;
+  std::vector<AudioStreamProbe> audio_streams;
+  std::vector<SubtitleStreamProbe> subtitle_streams;
 
   bool has_video() const noexcept { return video.has_value(); }
   bool has_audio() const noexcept { return audio.has_value(); }
+  bool has_subtitles() const noexcept { return !subtitle_streams.empty(); }
 };
 
 // 探测媒体文件（视频 / 音频 / 静态图片）的结构化元数据。

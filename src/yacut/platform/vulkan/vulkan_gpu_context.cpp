@@ -70,6 +70,37 @@ bool timeline_supported(VkPhysicalDevice dev, const VkPhysicalDeviceProperties& 
   return features12.timelineSemaphore == VK_TRUE;
 }
 
+bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::yuv420p ||
+         fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuv444p ||
+         fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
+         fmt == hal::PixelFormat::yuva444p;
+}
+
+bool is_3plane_yuv(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::yuv420p || fmt == hal::PixelFormat::yuv422p ||
+         fmt == hal::PixelFormat::yuv444p;
+}
+
+bool is_4plane_yuva(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
+         fmt == hal::PixelFormat::yuva444p;
+}
+
+void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
+                       std::uint32_t& cw, std::uint32_t& ch) noexcept {
+  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p) {
+    cw = width;
+    ch = height;
+  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p) {
+    cw = (width + 1U) / 2U;
+    ch = height;
+  } else {
+    cw = (width + 1U) / 2U;
+    ch = (height + 1U) / 2U;
+  }
+}
+
 core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
                                        const hal::TextureDescriptor& descriptor) {
   core::BufferTraits traits;
@@ -83,8 +114,7 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
     storage->format = descriptor.format;
     storage->kind = descriptor.kind;
 
-    const bool is_yuv = descriptor.format == hal::PixelFormat::nv12 ||
-                        descriptor.format == hal::PixelFormat::yuv420p;
+    const bool is_yuv = is_planar_yuv_format(descriptor.format);
     const VkImageUsageFlags usage =
         is_yuv ? (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
                : (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
@@ -98,14 +128,26 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
                                    storage->planes[0]) &&
            ctx->create_image_plane(VK_FORMAT_R8G8_UNORM, cw, ch, usage, storage->planes[1]);
       storage->plane_count = ok ? 2 : 0;
-    } else if (descriptor.format == hal::PixelFormat::yuv420p) {
-      const std::uint32_t cw = (descriptor.width + 1U) / 2U;
-      const std::uint32_t ch = (descriptor.height + 1U) / 2U;
+    } else if (is_3plane_yuv(descriptor.format)) {
+      std::uint32_t cw = 0;
+      std::uint32_t ch = 0;
+      chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
       ok = ctx->create_image_plane(VK_FORMAT_R8_UNORM, descriptor.width, descriptor.height, usage,
                                    storage->planes[0]) &&
            ctx->create_image_plane(VK_FORMAT_R8_UNORM, cw, ch, usage, storage->planes[1]) &&
            ctx->create_image_plane(VK_FORMAT_R8_UNORM, cw, ch, usage, storage->planes[2]);
       storage->plane_count = ok ? 3 : 0;
+    } else if (is_4plane_yuva(descriptor.format)) {
+      std::uint32_t cw = 0;
+      std::uint32_t ch = 0;
+      chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
+      ok = ctx->create_image_plane(VK_FORMAT_R8_UNORM, descriptor.width, descriptor.height, usage,
+                                   storage->planes[0]) &&
+           ctx->create_image_plane(VK_FORMAT_R8_UNORM, cw, ch, usage, storage->planes[1]) &&
+           ctx->create_image_plane(VK_FORMAT_R8_UNORM, cw, ch, usage, storage->planes[2]) &&
+           ctx->create_image_plane(VK_FORMAT_R8_UNORM, descriptor.width, descriptor.height, usage,
+                                   storage->planes[3]);
+      storage->plane_count = ok ? 4 : 0;
     } else {
       const VkFormat vk_fmt = vk_format_for_single_plane(descriptor.format);
       if (vk_fmt == VK_FORMAT_UNDEFINED) {
@@ -781,22 +823,29 @@ bool VulkanGpuContext::Impl::upload_planes_locked(VulkanTextureStorage& storage,
                                                   const std::uint8_t* src, hal::PixelFormat fmt,
                                                   std::uint32_t width, std::uint32_t height,
                                                   std::uint64_t* out_seq) noexcept {
-  const std::uint32_t cw = (width + 1U) / 2U;
-  const std::uint32_t ch = (height + 1U) / 2U;
+  std::uint32_t cw = 0;
+  std::uint32_t ch = 0;
+  chroma_dimensions(fmt, width, height, cw, ch);
   const std::size_t y_bytes = static_cast<std::size_t>(width) * height;
   const std::size_t c_bytes = static_cast<std::size_t>(cw) * ch;
 
   VkDeviceSize total_bytes = 0;
-  std::array<VkDeviceSize, 3> offsets{0, 0, 0};
+  std::array<VkDeviceSize, 4> offsets{0, 0, 0, 0};
   if (fmt == hal::PixelFormat::nv12) {
     offsets[0] = 0;
     offsets[1] = static_cast<VkDeviceSize>(y_bytes);
     total_bytes = static_cast<VkDeviceSize>(y_bytes + c_bytes * 2U);
-  } else if (fmt == hal::PixelFormat::yuv420p) {
+  } else if (is_3plane_yuv(fmt)) {
     offsets[0] = 0;
     offsets[1] = static_cast<VkDeviceSize>(y_bytes);
     offsets[2] = static_cast<VkDeviceSize>(y_bytes + c_bytes);
     total_bytes = static_cast<VkDeviceSize>(y_bytes + c_bytes * 2U);
+  } else if (is_4plane_yuva(fmt)) {
+    offsets[0] = 0;
+    offsets[1] = static_cast<VkDeviceSize>(y_bytes);
+    offsets[2] = static_cast<VkDeviceSize>(y_bytes + c_bytes);
+    offsets[3] = static_cast<VkDeviceSize>(y_bytes + c_bytes * 2U);
+    total_bytes = static_cast<VkDeviceSize>(y_bytes * 2U + c_bytes * 2U);
   } else {
     offsets[0] = 0;
     total_bytes = static_cast<VkDeviceSize>(width) * height * 4U;
@@ -996,7 +1045,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
   if (external.kind != hal::TextureKind::cpu_buffer) {
     return core::ErrorCode::unsupported_format;
   }
-  if (external.format != hal::PixelFormat::nv12 && external.format != hal::PixelFormat::yuv420p &&
+  if (!is_planar_yuv_format(external.format) &&
       external.format != hal::PixelFormat::bgra8 && external.format != hal::PixelFormat::rgba8) {
     return core::ErrorCode::unsupported_format;
   }

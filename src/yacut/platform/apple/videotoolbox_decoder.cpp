@@ -43,7 +43,21 @@ enum class CodecKind : std::uint8_t {
   unknown = 0,
   h264,
   hevc,
+  vp9,
+  av1,
+  mpeg4,
+  mpeg2,
+  mjpeg,
 };
+
+// 标准 Apple FourCC 常量，避免旧版 macOS SDK 缺少 kCMVideoCodecType_VP9/AV1 枚举。
+constexpr CMVideoCodecType kCodecTypeH264 = kCMVideoCodecType_H264;
+constexpr CMVideoCodecType kCodecTypeHevc = kCMVideoCodecType_HEVC;
+constexpr CMVideoCodecType kCodecTypeVp9 = 0x76703039U;    // 'vp09'
+constexpr CMVideoCodecType kCodecTypeAv1 = 0x61763031U;    // 'av01'
+constexpr CMVideoCodecType kCodecTypeMpeg4 = 0x6d703476U;  // 'mp4v'
+constexpr CMVideoCodecType kCodecTypeMpeg2 = 0x6d703276U;  // 'mp2v'
+constexpr CMVideoCodecType kCodecTypeJpeg = 0x6a706567U;   // 'jpeg'
 
 CodecKind parse_codec(std::string_view name) noexcept {
   if (name == "h264" || name == "avc" || name == "avc1") {
@@ -52,7 +66,86 @@ CodecKind parse_codec(std::string_view name) noexcept {
   if (name == "hevc" || name == "h265" || name == "hvc1" || name == "hev1") {
     return CodecKind::hevc;
   }
+  if (name == "vp9" || name == "vp09") {
+    return CodecKind::vp9;
+  }
+  if (name == "av1" || name == "av01") {
+    return CodecKind::av1;
+  }
+  if (name == "mpeg4" || name == "mp4v" || name == "divx" || name == "xvid") {
+    return CodecKind::mpeg4;
+  }
+  if (name == "mpeg2video" || name == "mpeg2" || name == "mpg2") {
+    return CodecKind::mpeg2;
+  }
+  if (name == "mjpeg" || name == "mjpg" || name == "jpeg") {
+    return CodecKind::mjpeg;
+  }
   return CodecKind::unknown;
+}
+
+bool is_nalu_codec(CodecKind kind) noexcept {
+  return kind == CodecKind::h264 || kind == CodecKind::hevc;
+}
+
+CMVideoCodecType cm_codec_type_of(CodecKind kind) noexcept {
+  switch (kind) {
+    case CodecKind::h264:
+      return kCodecTypeH264;
+    case CodecKind::hevc:
+      return kCodecTypeHevc;
+    case CodecKind::vp9:
+      return kCodecTypeVp9;
+    case CodecKind::av1:
+      return kCodecTypeAv1;
+    case CodecKind::mpeg4:
+      return kCodecTypeMpeg4;
+    case CodecKind::mpeg2:
+      return kCodecTypeMpeg2;
+    case CodecKind::mjpeg:
+      return kCodecTypeJpeg;
+    case CodecKind::unknown:
+      return 0;
+  }
+  return 0;
+}
+
+CFStringRef sample_desc_atom_key(CodecKind kind) noexcept {
+  switch (kind) {
+    case CodecKind::vp9:
+      return CFSTR("vpcC");
+    case CodecKind::av1:
+      return CFSTR("av1C");
+    case CodecKind::mpeg4:
+      return CFSTR("esds");
+    default:
+      return nullptr;
+  }
+}
+
+bool query_vt_codec_supported(CodecKind kind) noexcept {
+  if (kind == CodecKind::unknown) {
+    return false;
+  }
+  const CMVideoCodecType fourcc = cm_codec_type_of(kind);
+  if (fourcc == 0) {
+    return false;
+  }
+  if (kind == CodecKind::h264 || kind == CodecKind::hevc) {
+    return true;
+  }
+  if (kind == CodecKind::vp9 || kind == CodecKind::av1) {
+#if defined(__MAC_11_0) && !TARGET_OS_IPHONE
+    if (kind == CodecKind::vp9) {
+      if (__builtin_available(macOS 11.0, *)) {
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCodecTypeVp9);
+      }
+    }
+#endif
+    return VTIsHardwareDecodeSupported(fourcc) != 0;
+  }
+  // MPEG-4 / MPEG-2 / MJPEG 仅在宿主实际支持硬件解码时走 VideoToolbox，否则让上层回落 FFmpeg 软解。
+  return VTIsHardwareDecodeSupported(fourcc) != 0;
 }
 
 std::span<const std::uint8_t> strip_start_code(std::span<const std::uint8_t> nalu) noexcept {
@@ -256,7 +349,12 @@ class VideoToolboxVideoDecoder::Impl {
         .max_height = kMaxDimension,
         .max_session_count = 8,
         .supports_adaptive_resolution = true,
+        .hardware_accelerated = true,
     };
+  }
+
+  bool supports_codec(std::string_view codec) const noexcept {
+    return query_vt_codec_supported(parse_codec(codec));
   }
 
   core::Status configure(const hal::DecoderConfig& config) {
@@ -264,11 +362,16 @@ class VideoToolboxVideoDecoder::Impl {
         config.height > kMaxDimension) {
       return core::ErrorCode::invalid_argument;
     }
-    const CodecKind codec = parse_codec(config.selected_capabilities.codec);
-    if (codec == CodecKind::unknown) {
+    if (config.has_alpha || config.output_color.bit_depth == hal::BitDepth::bit10 ||
+        config.output_color.bit_depth == hal::BitDepth::bit12 || config.output_color.hdr()) {
       return core::ErrorCode::unsupported_format;
     }
-    if (options_.strict_parameter_sets && config.parameter_sets.empty()) {
+    const CodecKind codec = parse_codec(config.selected_capabilities.codec);
+    if (!query_vt_codec_supported(codec)) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const bool nalu_stream = is_nalu_codec(codec);
+    if (nalu_stream && options_.strict_parameter_sets && config.parameter_sets.empty()) {
       return core::ErrorCode::missing_parameter_sets;
     }
 
@@ -277,16 +380,26 @@ class VideoToolboxVideoDecoder::Impl {
     output_color_ = config.output_color;
     prefer_platform_buffer_ = config.prefer_platform_buffer;
 
-    if (!config.parameter_sets.empty()) {
-      std::vector<std::vector<std::uint8_t>> ps;
-      ps.reserve(config.parameter_sets.size());
-      for (const std::span<const std::uint8_t> set : config.parameter_sets) {
-        const std::span<const std::uint8_t> clean = strip_start_code(set);
-        if (!clean.empty()) {
-          ps.emplace_back(clean.begin(), clean.end());
+    if (nalu_stream) {
+      if (!config.parameter_sets.empty()) {
+        std::vector<std::vector<std::uint8_t>> ps;
+        ps.reserve(config.parameter_sets.size());
+        for (const std::span<const std::uint8_t> set : config.parameter_sets) {
+          const std::span<const std::uint8_t> clean = strip_start_code(set);
+          if (!clean.empty()) {
+            ps.emplace_back(clean.begin(), clean.end());
+          }
         }
+        if (const core::Status created = create_session_from_parameter_sets(ps); !created.ok()) {
+          reset_session();
+          return created;
+        }
+        has_parameter_sets_ = true;
       }
-      if (const core::Status created = create_session_from_parameter_sets(ps); !created.ok()) {
+    } else {
+      if (const core::Status created =
+              create_session_for_non_nalu(config.width, config.height, config.extradata);
+          !created.ok()) {
         reset_session();
         return created;
       }
@@ -307,17 +420,21 @@ class VideoToolboxVideoDecoder::Impl {
     if (packet.data.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
       return core::ErrorCode::invalid_argument;
     }
-    if (packet.is_key_frame && !has_parameter_sets_) {
+
+    const bool nalu_stream = is_nalu_codec(codec_);
+    if (nalu_stream && packet.is_key_frame && !has_parameter_sets_) {
       if (!packet.contains_parameter_sets) {
         return core::ErrorCode::missing_parameter_sets;
       }
     }
 
-    // 准备 4 字节长度前缀 AVCC/HVCC 负载。
+    // H.264/HEVC 准备 4 字节长度前缀 AVCC/HVCC 负载；非 NALU 码流（VP9/AV1/MPEG-4/2/MJPEG）原样透传。
     std::span<const std::uint8_t> avcc_view;
     std::vector<std::uint8_t> converted_storage;
     std::vector<std::vector<std::uint8_t>> in_band_ps;
-    if (packet.bitstream_format == hal::BitstreamFormat::avcc) {
+    if (!nalu_stream) {
+      avcc_view = packet.data;
+    } else if (packet.bitstream_format == hal::BitstreamFormat::avcc) {
       if (!validate_length_prefixed(packet.data)) {
         return core::ErrorCode::invalid_argument;
       }
@@ -803,6 +920,57 @@ class VideoToolboxVideoDecoder::Impl {
       return core::ErrorCode::decode_failed;
     }
 
+    return create_session_with_format_desc(desc);
+  }
+
+  core::Status create_session_for_non_nalu(std::uint32_t width, std::uint32_t height,
+                                           std::span<const std::uint8_t> extradata) {
+    const CMVideoCodecType fourcc = cm_codec_type_of(codec_);
+    if (fourcc == 0) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+    CFDictionaryRef extensions = nullptr;
+    if (!extradata.empty()) {
+      CFStringRef atom_key = sample_desc_atom_key(codec_);
+      if (atom_key != nullptr) {
+        CFDataRef atom_data =
+            CFDataCreate(kCFAllocatorDefault, extradata.data(),
+                         static_cast<CFIndex>(extradata.size()));
+        if (atom_data != nullptr) {
+          const void* atom_keys[] = {atom_key};
+          const void* atom_vals[] = {atom_data};
+          CFDictionaryRef atoms_dict = CFDictionaryCreate(
+              kCFAllocatorDefault, atom_keys, atom_vals, 1, &kCFTypeDictionaryKeyCallBacks,
+              &kCFTypeDictionaryValueCallBacks);
+          CFRelease(atom_data);
+          if (atoms_dict != nullptr) {
+            const void* ext_keys[] = {kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms};
+            const void* ext_vals[] = {atoms_dict};
+            extensions = CFDictionaryCreate(kCFAllocatorDefault, ext_keys, ext_vals, 1,
+                                            &kCFTypeDictionaryKeyCallBacks,
+                                            &kCFTypeDictionaryValueCallBacks);
+            CFRelease(atoms_dict);
+          }
+        }
+      }
+    }
+
+    CMVideoFormatDescriptionRef desc = nullptr;
+    const OSStatus status = CMVideoFormatDescriptionCreate(
+        kCFAllocatorDefault, fourcc, static_cast<std::int32_t>(width),
+        static_cast<std::int32_t>(height), extensions, &desc);
+    if (extensions != nullptr) {
+      CFRelease(extensions);
+    }
+    if (status != noErr || desc == nullptr) {
+      log_osstatus("CMVideoFormatDescriptionCreate(non-nalu)", status);
+      return core::ErrorCode::unsupported_format;
+    }
+    return create_session_with_format_desc(desc);
+  }
+
+  core::Status create_session_with_format_desc(CMVideoFormatDescriptionRef desc) {
     // 目标像素格式：Apple 硬件原生 NV12（420v / 420f）+ IOSurface 支持。
     const std::int32_t cv_pix_fmt =
         (output_color_.range == hal::ColorRange::full)
@@ -847,8 +1015,8 @@ class VideoToolboxVideoDecoder::Impl {
     callback_record.decompressionOutputRefCon = this;
 
     VTDecompressionSessionRef session = nullptr;
-    status = VTDecompressionSessionCreate(kCFAllocatorDefault, desc, decoder_spec, dst_attrs,
-                                          &callback_record, &session);
+    const OSStatus status = VTDecompressionSessionCreate(
+        kCFAllocatorDefault, desc, decoder_spec, dst_attrs, &callback_record, &session);
     if (decoder_spec != nullptr) {
       CFRelease(decoder_spec);
     }
@@ -969,6 +1137,10 @@ VideoToolboxVideoDecoder::~VideoToolboxVideoDecoder() = default;
 
 hal::DecoderCapabilities VideoToolboxVideoDecoder::query_capabilities() const noexcept {
   return impl_->capabilities();
+}
+
+bool VideoToolboxVideoDecoder::supports_codec(std::string_view codec) const noexcept {
+  return impl_->supports_codec(codec);
 }
 
 core::Status VideoToolboxVideoDecoder::configure(const hal::DecoderConfig& config) {

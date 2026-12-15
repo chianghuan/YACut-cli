@@ -71,7 +71,10 @@ bool MetalRenderer::supports_input(hal::PixelFormat format) const noexcept {
     return false;
   }
   return format == hal::PixelFormat::nv12 || format == hal::PixelFormat::yuv420p ||
-         format == hal::PixelFormat::bgra8 || format == hal::PixelFormat::rgba8;
+         format == hal::PixelFormat::yuv422p || format == hal::PixelFormat::yuv444p ||
+         format == hal::PixelFormat::yuva420p || format == hal::PixelFormat::yuva422p ||
+         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::bgra8 ||
+         format == hal::PixelFormat::rgba8;
 }
 
 core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
@@ -137,8 +140,14 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     id<MTLRenderPipelineState> pso = nil;
     if (in_tex->format == hal::PixelFormat::nv12) {
       pso = impl_->pso_nv12[fmt_idx];
-    } else if (in_tex->format == hal::PixelFormat::yuv420p) {
+    } else if (in_tex->format == hal::PixelFormat::yuv420p ||
+               in_tex->format == hal::PixelFormat::yuv422p ||
+               in_tex->format == hal::PixelFormat::yuv444p) {
       pso = impl_->pso_yuv420p[fmt_idx];
+    } else if (in_tex->format == hal::PixelFormat::yuva420p ||
+               in_tex->format == hal::PixelFormat::yuva422p ||
+               in_tex->format == hal::PixelFormat::yuva444p) {
+      pso = impl_->pso_yuva[fmt_idx];
     } else {
       pso = impl_->pso_rgb[fmt_idx];
     }
@@ -180,7 +189,9 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       }
       [enc setFragmentTexture:ty atIndex:0];
       [enc setFragmentTexture:tuv atIndex:1];
-    } else if (in_tex->format == hal::PixelFormat::yuv420p) {
+    } else if (in_tex->format == hal::PixelFormat::yuv420p ||
+               in_tex->format == hal::PixelFormat::yuv422p ||
+               in_tex->format == hal::PixelFormat::yuv444p) {
       id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
       id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
       id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);
@@ -191,6 +202,21 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       [enc setFragmentTexture:ty atIndex:0];
       [enc setFragmentTexture:tu atIndex:1];
       [enc setFragmentTexture:tv atIndex:2];
+    } else if (in_tex->format == hal::PixelFormat::yuva420p ||
+               in_tex->format == hal::PixelFormat::yuva422p ||
+               in_tex->format == hal::PixelFormat::yuva444p) {
+      id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
+      id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
+      id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);
+      id<MTLTexture> ta = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 3);
+      if (ty == nil || tu == nil || tv == nil || ta == nil) {
+        [enc endEncoding];
+        co_return core::ErrorCode::render_failed;
+      }
+      [enc setFragmentTexture:ty atIndex:0];
+      [enc setFragmentTexture:tu atIndex:1];
+      [enc setFragmentTexture:tv atIndex:2];
+      [enc setFragmentTexture:ta atIndex:3];
     } else {
       id<MTLTexture> trgb =
           (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);

@@ -92,6 +92,7 @@ struct MetalRenderer::Impl {
   id<MTLSamplerState> linear_sampler = nil;
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_nv12{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuv420p{nil, nil, nil};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuva{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_rgb{nil, nil, nil};
   std::array<std::array<id<MTLRenderPipelineState>, 3>, kFormatCount> pso_compose{};
 };

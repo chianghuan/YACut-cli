@@ -24,6 +24,7 @@
 #include "color_convert_rgb_frag_spv.hpp"
 #include "color_convert_vert_spv.hpp"
 #include "color_convert_yuv420p_frag_spv.hpp"
+#include "color_convert_yuva_frag_spv.hpp"
 #include "compose_frag_spv.hpp"
 #include "compose_vert_spv.hpp"
 
@@ -292,8 +293,9 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   set_layout_1 = create_sampler_set_layout(dev, 1);
   set_layout_2 = create_sampler_set_layout(dev, 2);
   set_layout_3 = create_sampler_set_layout(dev, 3);
+  set_layout_4 = create_sampler_set_layout(dev, 4);
   if (set_layout_1 == VK_NULL_HANDLE || set_layout_2 == VK_NULL_HANDLE ||
-      set_layout_3 == VK_NULL_HANDLE) {
+      set_layout_3 == VK_NULL_HANDLE || set_layout_4 == VK_NULL_HANDLE) {
     return;
   }
 
@@ -301,6 +303,8 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
                                        sizeof(ColorConvertPushConstants));
   layout_yuv420p = create_pipeline_layout(dev, set_layout_3, VK_SHADER_STAGE_FRAGMENT_BIT,
                                           sizeof(ColorConvertPushConstants));
+  layout_yuva = create_pipeline_layout(dev, set_layout_4, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                       sizeof(ColorConvertPushConstants));
   layout_rgb = create_pipeline_layout(dev, set_layout_1, VK_SHADER_STAGE_FRAGMENT_BIT,
                                       sizeof(ColorConvertPushConstants));
   layout_compose =
@@ -308,7 +312,8 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                              sizeof(ComposePushConstants));
   if (layout_nv12 == VK_NULL_HANDLE || layout_yuv420p == VK_NULL_HANDLE ||
-      layout_rgb == VK_NULL_HANDLE || layout_compose == VK_NULL_HANDLE) {
+      layout_yuva == VK_NULL_HANDLE || layout_rgb == VK_NULL_HANDLE ||
+      layout_compose == VK_NULL_HANDLE) {
     return;
   }
 
@@ -318,6 +323,8 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
       dev, kSpvColorConvertNv12Frag, sizeof(kSpvColorConvertNv12Frag) / sizeof(std::uint32_t));
   VkShaderModule mod_cc_yuv = vk_create_shader_module(
       dev, kSpvColorConvertYuvFrag, sizeof(kSpvColorConvertYuvFrag) / sizeof(std::uint32_t));
+  VkShaderModule mod_cc_yuva = vk_create_shader_module(
+      dev, kSpvColorConvertYuvaFrag, sizeof(kSpvColorConvertYuvaFrag) / sizeof(std::uint32_t));
   VkShaderModule mod_cc_rgb = vk_create_shader_module(
       dev, kSpvColorConvertRgbFrag, sizeof(kSpvColorConvertRgbFrag) / sizeof(std::uint32_t));
   VkShaderModule mod_comp_vs =
@@ -328,8 +335,9 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   const std::array<VkFormat, kFormatCount> fmts{
       VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R16G16B16A16_SFLOAT};
   bool ok = (mod_cc_vs != VK_NULL_HANDLE && mod_cc_nv12 != VK_NULL_HANDLE &&
-             mod_cc_yuv != VK_NULL_HANDLE && mod_cc_rgb != VK_NULL_HANDLE &&
-             mod_comp_vs != VK_NULL_HANDLE && mod_comp_fs != VK_NULL_HANDLE);
+             mod_cc_yuv != VK_NULL_HANDLE && mod_cc_yuva != VK_NULL_HANDLE &&
+             mod_cc_rgb != VK_NULL_HANDLE && mod_comp_vs != VK_NULL_HANDLE &&
+             mod_comp_fs != VK_NULL_HANDLE);
 
   for (std::size_t f = 0; ok && f < kFormatCount; ++f) {
     rp_convert[f] = create_offscreen_render_pass(dev, fmts[f], VK_ATTACHMENT_LOAD_OP_DONT_CARE);
@@ -344,6 +352,9 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
     pso_yuv420p[f] = create_graphics_pipeline(dev, rp_convert[f], layout_yuv420p, mod_cc_vs,
                                               mod_cc_yuv, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
                                               false, hal::BlendMode::source_over);
+    pso_yuva[f] = create_graphics_pipeline(dev, rp_convert[f], layout_yuva, mod_cc_vs,
+                                           mod_cc_yuva, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                                           false, hal::BlendMode::source_over);
     pso_rgb[f] = create_graphics_pipeline(dev, rp_convert[f], layout_rgb, mod_cc_vs, mod_cc_rgb,
                                           VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false,
                                           hal::BlendMode::source_over);
@@ -358,13 +369,15 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
         VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true, hal::BlendMode::multiply);
 
     ok = (pso_nv12[f] != VK_NULL_HANDLE && pso_yuv420p[f] != VK_NULL_HANDLE &&
-          pso_rgb[f] != VK_NULL_HANDLE && pso_compose[f][0] != VK_NULL_HANDLE &&
-          pso_compose[f][1] != VK_NULL_HANDLE && pso_compose[f][2] != VK_NULL_HANDLE);
+          pso_yuva[f] != VK_NULL_HANDLE && pso_rgb[f] != VK_NULL_HANDLE &&
+          pso_compose[f][0] != VK_NULL_HANDLE && pso_compose[f][1] != VK_NULL_HANDLE &&
+          pso_compose[f][2] != VK_NULL_HANDLE);
   }
 
   if (mod_cc_vs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cc_vs, nullptr);
   if (mod_cc_nv12 != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cc_nv12, nullptr);
   if (mod_cc_yuv != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cc_yuv, nullptr);
+  if (mod_cc_yuva != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cc_yuva, nullptr);
   if (mod_cc_rgb != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cc_rgb, nullptr);
   if (mod_comp_vs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_comp_vs, nullptr);
   if (mod_comp_fs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_comp_fs, nullptr);
@@ -390,6 +403,7 @@ VulkanRenderer::Impl::~Impl() {
   for (std::size_t f = 0; f < kFormatCount; ++f) {
     if (pso_nv12[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_nv12[f], nullptr);
     if (pso_yuv420p[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuv420p[f], nullptr);
+    if (pso_yuva[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuva[f], nullptr);
     if (pso_rgb[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_rgb[f], nullptr);
     for (std::size_t b = 0; b < 3; ++b) {
       if (pso_compose[f][b] != VK_NULL_HANDLE) {
@@ -401,11 +415,13 @@ VulkanRenderer::Impl::~Impl() {
   }
   if (layout_nv12 != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_nv12, nullptr);
   if (layout_yuv420p != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuv420p, nullptr);
+  if (layout_yuva != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuva, nullptr);
   if (layout_rgb != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_rgb, nullptr);
   if (layout_compose != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_compose, nullptr);
   if (set_layout_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_1, nullptr);
   if (set_layout_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_2, nullptr);
   if (set_layout_3 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_3, nullptr);
+  if (set_layout_4 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_4, nullptr);
   if (linear_sampler != VK_NULL_HANDLE) vkDestroySampler(dev, linear_sampler, nullptr);
 }
 
@@ -439,7 +455,7 @@ CommandSlot* VulkanRenderer::Impl::acquire_slot() {
 
   VkDescriptorPoolSize pool_size{};
   pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  pool_size.descriptorCount = kMaxLayerCount * 3U;
+  pool_size.descriptorCount = kMaxLayerCount * 4U;
 
   VkDescriptorPoolCreateInfo dp_info{};
   dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
