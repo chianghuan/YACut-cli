@@ -75,7 +75,7 @@ RenderGraphEvaluator::RenderGraphEvaluator(EditorRuntime& runtime, hal::IRendere
 RenderGraphEvaluator::~RenderGraphEvaluator() = default;
 
 void RenderGraphEvaluator::set_sources(std::unordered_map<core::SourceId, SourceEntry> sources) {
-  std::lock_guard<std::mutex> lock(impl_->ctx.sources_mutex);
+  std::lock_guard<std::mutex> lock(impl_->ctx.mutex);
   impl_->ctx.sources = std::move(sources);
 }
 

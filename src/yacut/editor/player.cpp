@@ -150,9 +150,6 @@ struct PlayerSession {
   std::shared_ptr<PlayerGraph> graph;
   std::weak_ptr<ControlChannel> control;
 
-  std::atomic<std::size_t> consecutive_skipped{0};
-  std::atomic<bool> failed{false};
-
   struct PendingPrewarm {
     core::TokenContext ctx;
     std::chrono::nanoseconds playhead{0};
@@ -162,12 +159,13 @@ struct PlayerSession {
     double speed = 1.0;
   };
 
-  std::mutex prewarm_mutex;
-  std::optional<PendingPrewarm> pending_prewarm;
-  bool prewarm_running = false;
-
+  // 单把会话互斥锁统一保护在途计数、预热合并槽与跳过/失败标志。
   std::mutex in_flight_mutex;
   std::condition_variable in_flight_cv;
+  std::size_t consecutive_skipped = 0;
+  bool failed = false;
+  std::optional<PendingPrewarm> pending_prewarm;
+  bool prewarm_running = false;
   std::size_t video_tokens_in_flight = 0;
   std::size_t refresh_in_flight = 0;
   std::size_t prewarm_in_flight = 0;
@@ -320,7 +318,7 @@ core::Task<void> run_prewarm_loop(std::shared_ptr<PlayerSession> session, InFlig
   for (;;) {
     std::optional<PlayerSession::PendingPrewarm> next;
     {
-      std::lock_guard<std::mutex> lock(session->prewarm_mutex);
+      std::lock_guard<std::mutex> lock(session->in_flight_mutex);
       if (!session->pending_prewarm.has_value()) {
         session->prewarm_running = false;
         break;
@@ -345,12 +343,16 @@ core::Task<void> run_token(std::shared_ptr<PlayerSession> session, InFlightGuard
   VideoResult result = co_await session->graph->video().execute(token);
   slot.release();
 
-  if (result.status == ExecStatus::ok) {
-    session->consecutive_skipped.store(0, std::memory_order_relaxed);
-  } else if (result.status == ExecStatus::skipped) {
-    session->consecutive_skipped.fetch_add(1, std::memory_order_relaxed);
-  } else if (result.status == ExecStatus::failed) {
-    session->failed.store(true, std::memory_order_relaxed);
+  if (result.status == ExecStatus::ok || result.status == ExecStatus::skipped ||
+      result.status == ExecStatus::failed) {
+    std::lock_guard<std::mutex> lock(session->in_flight_mutex);
+    if (result.status == ExecStatus::ok) {
+      session->consecutive_skipped = 0;
+    } else if (result.status == ExecStatus::skipped) {
+      ++session->consecutive_skipped;
+    } else if (result.status == ExecStatus::failed) {
+      session->failed = true;
+    }
   }
 
   std::shared_ptr<ControlChannel> ctrl = session->control.lock();
@@ -380,7 +382,8 @@ core::Task<void> run_audio_block(std::shared_ptr<PlayerSession> session, InFligh
                                  core::AudioRequest request) {
   core::AudioResult result = co_await session->graph->audio()->execute(request);
   if (result.status == ExecStatus::failed) {
-    session->failed.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(session->in_flight_mutex);
+    session->failed = true;
   }
   std::shared_ptr<ControlChannel> ctrl = session->control.lock();
   session.reset();
@@ -418,7 +421,10 @@ class YACutPlayer::Impl {
               [this](VideoToken token, core::TokenAdmission::Slot slot) {
                 issue(std::move(token), std::move(slot));
               }) {
-    duration_ns_.store(content_.duration.count(), std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      duration_ns_ = content_.duration.count();
+    }
     // 严重迟到早停阈值：超过 2 帧间隔时后半段 Stage（色转/上传/合成）与预览汇点短路跳过。
     normal_drop_threshold_ = runtime_->clock.frame_interval() * 2;
   }
@@ -480,7 +486,7 @@ class YACutPlayer::Impl {
     }
     bool need_spawn = false;
     {
-      std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+      std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
       const bool prev_include_now =
           session_->pending_prewarm.has_value() && session_->pending_prewarm->include_now_clips;
       session_->pending_prewarm = PlayerSession::PendingPrewarm{
@@ -543,7 +549,7 @@ class YACutPlayer::Impl {
   Status begin_scrub() { return submit(PlayerCommand::Kind::begin_scrub); }
 
   Status scrub_to(std::chrono::nanoseconds position, ScrubOptions options) {
-    const std::chrono::nanoseconds dur{duration_ns_.load(std::memory_order_relaxed)};
+    const std::chrono::nanoseconds dur = duration();
     if (dur <= std::chrono::nanoseconds::zero()) {
       return core::ErrorCode::not_ready;
     }
@@ -587,12 +593,14 @@ class YACutPlayer::Impl {
   }
 
   Status set_volume(float volume) noexcept {
-    master_volume_.store(volume < 0.0F ? 0.0F : volume, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    master_volume_ = volume < 0.0F ? 0.0F : volume;
     return {};
   }
 
   Status set_mute(bool mute) noexcept {
-    master_muted_.store(mute, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    master_muted_ = mute;
     return {};
   }
 
@@ -607,10 +615,14 @@ class YACutPlayer::Impl {
     return published_;
   }
 
-  bool loop_enabled() const noexcept { return loop_.load(std::memory_order_relaxed); }
+  bool loop_enabled() const noexcept {
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    return loop_;
+  }
 
   std::chrono::nanoseconds duration() const noexcept {
-    return std::chrono::nanoseconds{duration_ns_.load(std::memory_order_relaxed)};
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    return std::chrono::nanoseconds{duration_ns_};
   }
 
   Status shutdown(bool preserve_shared_graph = false) {
@@ -653,7 +665,7 @@ class YACutPlayer::Impl {
     sync_clock(stopped);
     if (session_) {
       {
-        std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+        std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
         session_->pending_prewarm.reset();
       }
       if (session_->graph != nullptr) {
@@ -839,8 +851,10 @@ class YACutPlayer::Impl {
       case PlayerCommand::Kind::stop:
         command.status = do_stop();
         break;
-      case PlayerCommand::Kind::set_loop:
-        loop_.store(command.flag, std::memory_order_relaxed);
+      case PlayerCommand::Kind::set_loop: {
+        std::lock_guard<std::mutex> lock(snapshot_mutex_);
+        loop_ = command.flag;
+      }
         command.status = {};
         break;
       case PlayerCommand::Kind::rebuild:
@@ -867,7 +881,12 @@ class YACutPlayer::Impl {
     if (!playing_) {
       return;
     }
-    if (session_->failed.exchange(false, std::memory_order_relaxed)) {
+    bool had_failure = false;
+    {
+      std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
+      had_failure = std::exchange(session_->failed, false);
+    }
+    if (had_failure) {
       finish_session(/*resume_loop=*/false, /*from_failure=*/true);
       publish();
       return;
@@ -881,7 +900,7 @@ class YACutPlayer::Impl {
       state.playhead = std::min(master.playhead, content_.duration);
     }
     if (state.playhead >= content_.duration) {
-      finish_session(loop_.load(std::memory_order_relaxed), /*from_failure=*/false);
+      finish_session(loop_enabled(), /*from_failure=*/false);
       publish();
       return;
     }
@@ -904,15 +923,21 @@ class YACutPlayer::Impl {
       if (runtime_->clock.timestamp(pump_.next_index()) >= content_.duration) {
         break;
       }
-      const bool force_present =
-          session_->consecutive_skipped.load(std::memory_order_relaxed) >= kMaxConsecutiveSkips;
+      bool force_present = false;
+      {
+        std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
+        force_present = session_->consecutive_skipped >= kMaxConsecutiveSkips;
+      }
       pump_.set_late_drop_threshold(
           force_present ? std::chrono::nanoseconds::zero() : normal_drop_threshold_);
       if (!pump_.pump()) {
         break;
       }
       if (force_present) {
-        session_->consecutive_skipped.store(0, std::memory_order_relaxed);
+        {
+          std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
+          session_->consecutive_skipped = 0;
+        }
         pump_.set_late_drop_threshold(normal_drop_threshold_);
       }
     }
@@ -946,7 +971,7 @@ class YACutPlayer::Impl {
   bool abort_and_drain(bool permanent) {
     if (session_) {
       {
-        std::lock_guard<std::mutex> lock(session_->prewarm_mutex);
+        std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
         session_->pending_prewarm.reset();
       }
       if (session_->graph != nullptr) {
@@ -974,11 +999,16 @@ class YACutPlayer::Impl {
         break;
       }
       const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_next_sample_);
+      float vol = 1.0F;
+      bool muted = false;
+      {
+        std::lock_guard<std::mutex> lock(snapshot_mutex_);
+        vol = master_volume_;
+        muted = master_muted_;
+      }
       core::AudioRequest req =
           audio.make_request(core::SampleRange{audio_next_sample_, frames}, state.epoch,
-                             transport_.cancel_view(), state.speed,
-                             master_volume_.load(std::memory_order_relaxed),
-                             master_muted_.load(std::memory_order_relaxed));
+                             transport_.cancel_view(), state.speed, vol, muted);
       const core::AudioResult res = core::sync_wait(audio.execute(req));
       if (!res.ok()) {
         break;
@@ -1024,11 +1054,16 @@ class YACutPlayer::Impl {
     }
 
     const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_next_sample_);
+    float vol = 1.0F;
+    bool muted = false;
+    {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      vol = master_volume_;
+      muted = master_muted_;
+    }
     core::AudioRequest req =
         audio.make_request(core::SampleRange{audio_next_sample_, frames}, state.epoch,
-                           transport_.cancel_view(), state.speed,
-                           master_volume_.load(std::memory_order_relaxed),
-                           master_muted_.load(std::memory_order_relaxed));
+                           transport_.cancel_view(), state.speed, vol, muted);
     audio_next_sample_ += frames;
     if (audio_next_sample_ >= total_samples) {
       audio_eos_.store(true, std::memory_order_release);
@@ -1393,7 +1428,10 @@ class YACutPlayer::Impl {
       return core::ErrorCode::invalid_argument;
     }
     content_ = std::move(content);
-    duration_ns_.store(content_.duration.count(), std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      duration_ns_ = content_.duration.count();
+    }
     // 在新图编译成功后、触发首帧同步与预热前发布新 EffectParams，
     // 消除 rebuild 首帧读到旧参数的竞态，同时保证 rebuild 失败时不污染旧参数。
     runtime_->params.publish(std::move(params));
@@ -1410,7 +1448,10 @@ class YACutPlayer::Impl {
 
   void start_session(std::uint64_t start_index, const core::TransportSnapshot& state,
                      Clock::time_point now) {
-    session_->consecutive_skipped.store(0, std::memory_order_relaxed);
+    {
+      std::lock_guard<std::mutex> lock(session_->in_flight_mutex);
+      session_->consecutive_skipped = 0;
+    }
     has_suspended_session_ = false;
     if (audio_enabled()) {
       preroll_and_start_audio(state);
@@ -1662,12 +1703,11 @@ class YACutPlayer::Impl {
   bool has_suspended_session_ = false;
   Clock::time_point next_tick_{};
   std::chrono::nanoseconds normal_drop_threshold_{0};
-  std::atomic<float> master_volume_{1.0F};
-  std::atomic<bool> master_muted_{false};
-  std::atomic<bool> loop_{false};
-  std::atomic<std::int64_t> duration_ns_{0};
-
   mutable std::mutex snapshot_mutex_;
+  float master_volume_ = 1.0F;
+  bool master_muted_ = false;
+  bool loop_ = false;
+  std::int64_t duration_ns_ = 0;
   core::TransportSnapshot published_;
   YACutPlayer::ProgressCallback progress_callback_;
   PlayerProgress last_progress_{};
@@ -1737,10 +1777,7 @@ core::Status YACutPlayer::stop() {
 }
 
 core::Status YACutPlayer::set_loop(bool enabled) {
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    saved_loop_ = enabled;
-  }
+  saved_loop_ = enabled;
   if (!impl_) {
     return core::ErrorCode::not_ready;
   }
@@ -1748,10 +1785,7 @@ core::Status YACutPlayer::set_loop(bool enabled) {
 }
 
 core::Status YACutPlayer::set_volume(float volume) {
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    saved_volume_ = volume < 0.0F ? 0.0F : volume;
-  }
+  saved_volume_ = volume < 0.0F ? 0.0F : volume;
   if (!impl_) {
     return {};
   }
@@ -1759,10 +1793,7 @@ core::Status YACutPlayer::set_volume(float volume) {
 }
 
 core::Status YACutPlayer::set_mute(bool mute) {
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    saved_muted_ = mute;
-  }
+  saved_muted_ = mute;
   if (!impl_) {
     return {};
   }
@@ -1770,10 +1801,7 @@ core::Status YACutPlayer::set_mute(bool mute) {
 }
 
 void YACutPlayer::set_progress_callback(ProgressCallback callback) {
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    saved_progress_callback_ = callback;
-  }
+  saved_progress_callback_ = callback;
   if (impl_) {
     impl_->set_progress_callback(std::move(callback));
   }
@@ -1783,7 +1811,6 @@ core::TransportSnapshot YACutPlayer::snapshot() const {
   if (impl_) {
     return impl_->snapshot();
   }
-  std::lock_guard<std::mutex> lock(facade_mutex_);
   return frozen_snapshot_;
 }
 
@@ -1791,7 +1818,6 @@ bool YACutPlayer::loop_enabled() const noexcept {
   if (impl_) {
     return impl_->loop_enabled();
   }
-  std::lock_guard<std::mutex> lock(facade_mutex_);
   return saved_loop_;
 }
 
@@ -1799,7 +1825,6 @@ std::chrono::nanoseconds YACutPlayer::duration() const noexcept {
   if (impl_) {
     return impl_->duration();
   }
-  std::lock_guard<std::mutex> lock(facade_mutex_);
   return frozen_duration_;
 }
 
@@ -1817,12 +1842,9 @@ core::Status YACutPlayer::shutdown(bool preserve_shared_graph) {
   if (!impl_) {
     return {};
   }
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    frozen_snapshot_ = impl_->snapshot();
-    frozen_snapshot_.state = core::TransportState::stopped;
-    frozen_duration_ = impl_->duration();
-  }
+  frozen_snapshot_ = impl_->snapshot();
+  frozen_snapshot_.state = core::TransportState::stopped;
+  frozen_duration_ = impl_->duration();
   const core::Status st = impl_->shutdown(preserve_shared_graph);
   impl_.reset();
   return st;
@@ -1842,25 +1864,17 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
   auto next = std::make_unique<Impl>(std::move(runtime), std::move(surface), std::move(content),
                                      std::move(shared_graph), std::move(audio_output),
                                      drain_timeout, refresh_timeout, direct_gpu_passthrough);
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    static_cast<void>(next->set_volume(saved_volume_));
-    static_cast<void>(next->set_mute(saved_muted_));
-    if (saved_progress_callback_) {
-      next->set_progress_callback(saved_progress_callback_);
-    }
+  static_cast<void>(next->set_volume(saved_volume_));
+  static_cast<void>(next->set_mute(saved_muted_));
+  if (saved_progress_callback_) {
+    next->set_progress_callback(saved_progress_callback_);
   }
   if (const core::Status initialized = next->initialize(); !initialized.ok()) {
     static_cast<void>(next->shutdown(/*preserve_shared_graph=*/true));
     return initialized;
   }
   next->start();
-  bool loop_flag = false;
-  {
-    std::lock_guard<std::mutex> lock(facade_mutex_);
-    loop_flag = saved_loop_;
-  }
-  if (loop_flag) {
+  if (saved_loop_) {
     static_cast<void>(next->set_loop(true));
   }
   impl_ = std::move(next);

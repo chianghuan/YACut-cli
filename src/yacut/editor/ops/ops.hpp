@@ -131,7 +131,7 @@ class OpContext {
   core::FrameBufferPool packet_pool;
   std::vector<std::unique_ptr<hal::IImageDecoder>> image_decoders;
 
-  std::mutex sources_mutex;
+  mutable std::mutex mutex;
   std::unordered_map<core::SourceId, SourceEntry> sources;
 
  private:
@@ -141,17 +141,14 @@ class OpContext {
     std::size_t approx_bytes = 0;
   };
 
-  mutable std::mutex image_cache_mutex_;
   std::list<ImageCacheEntry> image_cache_lru_;
   std::unordered_map<core::SourceId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
   std::size_t image_cache_bytes_ = 0;
   std::size_t image_cache_max_entries_ = kDefaultImageCacheMaxEntries;
   std::size_t image_cache_max_bytes_ = kDefaultImageCacheMaxBytes;
-  std::mutex exec_mutex_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_io_execs_;
 
-  std::mutex cpu_pools_mutex_;
   std::unordered_map<std::uint64_t, std::unique_ptr<core::FrameBufferPool>> cpu_pools_;
 
   // 声明顺序：会话管理器与探测缓存排在执行器表之后，

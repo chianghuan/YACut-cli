@@ -184,11 +184,9 @@ struct DesktopWindow::Impl {
     }
 
     if (!ov_provider && !prog_provider) {
-      std::lock_guard<std::mutex> olock(overlay_mutex);
-      const bool had = !overlay_pixels.empty();
-      overlay_pixels.clear();
-      overlay_w = 0;
-      overlay_h = 0;
+      std::lock_guard<std::mutex> lock(mutex);
+      const bool had = overlay_snapshot != nullptr && !overlay_snapshot->pixels.empty();
+      overlay_snapshot.reset();
       if (had) {
         ++overlay_generation;
       }
@@ -288,13 +286,15 @@ struct DesktopWindow::Impl {
       }
     }
 
+    auto next_snap = std::make_shared<OverlaySnapshot>();
+    next_snap->pixels.resize(total_bytes);
+    std::memcpy(next_snap->pixels.data(), overlay_dib_bits, total_bytes);
+    next_snap->width = w;
+    next_snap->height = h;
     {
-      std::lock_guard<std::mutex> olock(overlay_mutex);
-      overlay_pixels.resize(total_bytes);
-      std::memcpy(overlay_pixels.data(), overlay_dib_bits, total_bytes);
-      overlay_w = w;
-      overlay_h = h;
-      ++overlay_generation;
+      std::lock_guard<std::mutex> lock(mutex);
+      next_snap->generation = ++overlay_generation;
+      overlay_snapshot = std::move(next_snap);
     }
 
     last_ov_w = w;
@@ -336,20 +336,25 @@ struct DesktopWindow::Impl {
     const auto w = static_cast<std::uint32_t>(client.right);
     const auto h = static_cast<std::uint32_t>(client.bottom);
 
+    std::shared_ptr<const OverlaySnapshot> snap;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      snap = overlay_snapshot;
+    }
+
     std::lock_guard<std::mutex> vlock(vulkan_mutex);
     if (!vulkan_swapchain) {
       return;
     }
     refresh_display_color_locked(target_hwnd);
 
-    std::lock_guard<std::mutex> olock(overlay_mutex);
     vulkan::OverlayBitmap ov{};
     const vulkan::OverlayBitmap* ov_ptr = nullptr;
-    if (!overlay_pixels.empty() && overlay_w > 0 && overlay_h > 0) {
-      ov.bgra = overlay_pixels.data();
-      ov.width = overlay_w;
-      ov.height = overlay_h;
-      ov.generation = overlay_generation;
+    if (snap && !snap->pixels.empty() && snap->width > 0 && snap->height > 0) {
+      ov.bgra = snap->pixels.data();
+      ov.width = snap->width;
+      ov.height = snap->height;
+      ov.generation = snap->generation;
       ov_ptr = &ov;
     }
     static_cast<void>(
@@ -908,10 +913,14 @@ struct DesktopWindow::Impl {
   bool last_ov_has_prog = false;
 
   // 跨线程共享叠层快照（UI 线程写，present 线程读）
-  std::mutex overlay_mutex;
-  std::vector<std::uint8_t> overlay_pixels;
-  std::uint32_t overlay_w = 0;
-  std::uint32_t overlay_h = 0;
+  struct OverlaySnapshot {
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t generation = 0;
+  };
+  // 由 mutex 保护，读侧在取 vulkan_mutex 之前拷贝 shared_ptr，彻底消除双锁嵌套。
+  std::shared_ptr<const OverlaySnapshot> overlay_snapshot;
   std::uint64_t overlay_generation = 0;
 #endif
 };
@@ -1115,20 +1124,25 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
     return {};
   }
 
+  std::shared_ptr<const DesktopWindowImpl::OverlaySnapshot> snap;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    snap = impl_->overlay_snapshot;
+  }
+
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
   if (!impl_->is_vulkan_attached() || !impl_->vulkan_swapchain) {
     return core::ErrorCode::not_ready;
   }
   impl_->refresh_display_color_locked(hwnd);
 
-  std::lock_guard<std::mutex> olock(impl_->overlay_mutex);
   vulkan::OverlayBitmap ov{};
   const vulkan::OverlayBitmap* ov_ptr = nullptr;
-  if (!impl_->overlay_pixels.empty() && impl_->overlay_w > 0 && impl_->overlay_h > 0) {
-    ov.bgra = impl_->overlay_pixels.data();
-    ov.width = impl_->overlay_w;
-    ov.height = impl_->overlay_h;
-    ov.generation = impl_->overlay_generation;
+  if (snap && !snap->pixels.empty() && snap->width > 0 && snap->height > 0) {
+    ov.bgra = snap->pixels.data();
+    ov.width = snap->width;
+    ov.height = snap->height;
+    ov.generation = snap->generation;
     ov_ptr = &ov;
   }
   return impl_->vulkan_swapchain->present(frame, vp_w, vp_h, rect_x, rect_y, rect_w, rect_h,

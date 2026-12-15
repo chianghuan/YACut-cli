@@ -25,7 +25,6 @@
 #include <functional>
 #include <mutex>
 
-#include "yacut/core/runtime/audio_media_clock.hpp"
 #include "yacut/core/runtime/media_clock.hpp"
 
 namespace yacut::core {
@@ -68,10 +67,13 @@ class PlaybackClock final : public IMediaClock {
   // 当前所处主时钟模式（用于诊断与测试断言）。
   PlaybackClockMode mode() const noexcept;
 
-  std::uint64_t audio_consumed_frames() const noexcept { return audio_.consumed_frames(); }
+  std::uint64_t audio_consumed_frames() const noexcept;
 
  private:
   TimePoint current_time() const noexcept;
+  void flush_pending_locked() const noexcept;
+  std::int64_t eval_wall_locked(std::int64_t now_ns) const noexcept;
+  std::int64_t eval_audio_locked(std::int64_t now_ns) const noexcept;
   std::int64_t clamp_monotonic_locked(std::int64_t candidate_ns) const noexcept;
   std::int64_t latch_or_eval_fallback_locked(std::int64_t now_ns, std::int64_t seed_playhead_ns,
                                              double speed) const noexcept;
@@ -79,9 +81,6 @@ class PlaybackClock final : public IMediaClock {
   NowFn now_;
   std::int64_t startup_grace_ns_ = 0;
   std::int64_t stall_threshold_ns_ = 0;
-
-  WallMediaClock wall_;
-  AudioMediaClock audio_;
 
   mutable std::mutex mutex_;
   std::int64_t anchor_playhead_ns_ = 0;
@@ -91,8 +90,16 @@ class PlaybackClock final : public IMediaClock {
   bool running_ = false;
   bool audio_expected_ = false;
 
-  bool audio_ever_ticked_ = false;
-  std::int64_t audio_last_tick_wall_ns_ = 0;
+  std::uint32_t sample_rate_ = 48000;
+  mutable std::uint64_t consumed_frames_ = 0;
+  mutable std::int64_t device_latency_ns_ = 0;
+  mutable bool audio_ever_ticked_ = false;
+  mutable std::int64_t audio_last_tick_wall_ns_ = 0;
+
+  // 实时音频回调遇锁竞争时的无锁暂存槽，在下一次回调或 snapshot()/mode() 时无损并入。
+  mutable std::atomic<std::uint64_t> pending_frames_{0};
+  mutable std::atomic<std::int64_t> pending_tick_wall_ns_{0};
+  mutable std::atomic<std::int64_t> pending_device_latency_ns_{-1};
 
   mutable bool fallback_active_ = false;
   mutable std::int64_t fallback_anchor_playhead_ns_ = 0;

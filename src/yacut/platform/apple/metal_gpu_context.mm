@@ -299,7 +299,7 @@ struct MetalGpuContext::Impl {
   }
 
   bool ensure_readback_pipelines() noexcept {
-    std::lock_guard<std::mutex> lock(readback_mutex);
+    std::lock_guard<std::mutex> lock(pools_mutex);
     if (pso_readback_u8 != nil && pso_readback_nv12 != nil) {
       return true;
     }
@@ -334,11 +334,11 @@ struct MetalGpuContext::Impl {
   std::atomic<std::uint64_t> timeline_value{0};
   std::shared_ptr<CompletionTracker> completion_tracker = std::make_shared<CompletionTracker>();
   CVMetalTextureCacheRef cv_cache = nullptr;
+  // 保护 pools / upload_pools / imported_cv_pool 与 readback PSO 一次性初始化。
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
   std::vector<PoolEntry> upload_pools;
   std::unique_ptr<core::FrameBufferPool> imported_cv_pool;
-  std::mutex readback_mutex;
   id<MTLLibrary> readback_library = nil;
   id<MTLComputePipelineState> pso_readback_u8 = nil;
   id<MTLComputePipelineState> pso_readback_nv12 = nil;

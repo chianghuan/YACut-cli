@@ -186,8 +186,13 @@ void ClipDecoder::publish_cursor() noexcept {
 
 core::Task<VideoResult> ClipDecoder::decode(const core::VideoToken& token,
                                             std::optional<core::ClipRequest> request) {
+  const core::Metrics* metrics = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(cursor_mutex_);
+    metrics = metrics_;
+  }
   return core::run_on<VideoResult>(
-      executor_, token, name_, metrics_.load(std::memory_order_acquire),
+      executor_, token, name_, metrics,
       [this, &token, req = std::move(request)]() mutable -> core::Task<VideoResult> {
         return decode_on_executor(token, std::move(req));
       });
@@ -349,7 +354,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           stream_continuity_broken_ = true;
           co_return VideoResult::failed(ExecError::execution_failed);
         }
-        flush_count_.fetch_add(1, std::memory_order_relaxed);
+        increment_flush_count();
         needs_keyframe_ = true;
         keyframe_scan_ = 0;
       }
@@ -417,7 +422,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       if (!decoder_->flush().ok()) {
         co_return VideoResult::failed(ExecError::execution_failed);
       }
-      flush_count_.fetch_add(1, std::memory_order_relaxed);
+      increment_flush_count();
       needs_keyframe_ = false;  // 紧接着提交的就是关键帧
       keyframe_scan_ = 0;
       if (!decoder_->submit_packet(packet.value().packet).ok()) {
@@ -429,7 +434,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         decoded = co_await core::await_on(executor_, decoder_->retrieve(token));
       }
       if (decoder_->flush().ok()) {
-        flush_count_.fetch_add(1, std::memory_order_relaxed);
+        increment_flush_count();
         needs_keyframe_ = true;
         keyframe_scan_ = 0;
       }
@@ -504,7 +509,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           stream_continuity_broken_ = true;
           co_return VideoResult::failed(ExecError::execution_failed);
         }
-        flush_count_.fetch_add(1, std::memory_order_relaxed);
+        increment_flush_count();
         needs_keyframe_ = true;
         keyframe_scan_ = 0;
         reorder_.clear();
@@ -568,7 +573,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         stream_continuity_broken_ = true;
         co_return VideoResult::failed(ExecError::execution_failed);
       }
-      flush_count_.fetch_add(1, std::memory_order_relaxed);
+      increment_flush_count();
       needs_keyframe_ = true;
       keyframe_scan_ = 0;
       reorder_.clear();
@@ -618,7 +623,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           stream_continuity_broken_ = true;
           co_return VideoResult::failed(ExecError::execution_failed);
         }
-        flush_count_.fetch_add(1, std::memory_order_relaxed);
+        increment_flush_count();
         needs_keyframe_ = true;
         keyframe_scan_ = 0;
         reorder_.clear();
@@ -733,7 +738,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         stream_continuity_broken_ = true;
         co_return VideoResult::failed(ExecError::execution_failed);
       }
-      flush_count_.fetch_add(1, std::memory_order_relaxed);
+      increment_flush_count();
       needs_keyframe_ = true;
       keyframe_scan_ = 0;
       reorder_.clear();

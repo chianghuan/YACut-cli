@@ -300,7 +300,6 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   }
 
   core::Status configure_decoder() override {
-    std::lock_guard<std::mutex> lock(configure_mutex_);
     SessionPacketSource* packets_ptr = nullptr;
     const core::KeyframeIndex* keyframes_ptr = nullptr;
     pipeline::ClipDemuxer* existing_demux = nullptr;
@@ -700,9 +699,8 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::uint32_t fps_numerator_ = 30;
   bool prefer_platform_buffer_ = false;
   SourceProbeCache* probe_cache_ = nullptr;
-  std::mutex configure_mutex_;
   // 保护 reader_/packets_/demux_/clip_decoder_ 指针在并发 abort_in_flight()/统计读取与
-  // close()/configure_decoder() 之间的生命周期同步；加锁顺序严格为 configure_mutex_ -> lifecycle_mutex_。
+  // close()/configure_decoder() 之间的生命周期同步（per-clip configure 已由 ClipSessionManager 串行化）。
   mutable std::mutex lifecycle_mutex_;
   std::condition_variable lifecycle_cv_;
   bool closing_ = false;

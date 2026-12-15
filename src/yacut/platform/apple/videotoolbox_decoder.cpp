@@ -459,7 +459,7 @@ class VideoToolboxVideoDecoder::Impl {
             auto node = ready_frames_.begin();
             hal::DecodedFrame decoded = std::move(node->second);
             ready_frames_.erase(node);
-            latency_.store(decoded.decode_latency.count(), std::memory_order_relaxed);
+            latency_ns_ = decoded.decode_latency.count();
             co_return decoded;
           }
         }
@@ -522,7 +522,8 @@ class VideoToolboxVideoDecoder::Impl {
   }
 
   std::chrono::nanoseconds latency() const noexcept {
-    return std::chrono::nanoseconds{latency_.load(std::memory_order_relaxed)};
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::chrono::nanoseconds{latency_ns_};
   }
 
   bool using_hardware_decoder() const noexcept { return using_hardware_; }
@@ -601,7 +602,7 @@ class VideoToolboxVideoDecoder::Impl {
     if (prefer_platform_buffer_) {
       // 零拷贝路径：直接持有 CVPixelBufferRef 交给 Metal CVMetalTextureCache，省去整帧 NV12 memcpy。
       {
-        std::lock_guard<std::mutex> pool_lock(pool_mutex_);
+        std::lock_guard<std::mutex> pool_lock(mutex_);
         if (!cv_pool_) {
           core::BufferTraits traits;
           traits.create = []() -> void* { return new CvPixelBufferBox{}; };
@@ -645,7 +646,7 @@ class VideoToolboxVideoDecoder::Impl {
     } else {
       // 获取或按需重建紧凑 NV12 帧池（池操作加 pool_mutex_，NV12 拷贝在锁外完成）。
       {
-        std::lock_guard<std::mutex> pool_lock(pool_mutex_);
+        std::lock_guard<std::mutex> pool_lock(mutex_);
         if (!pool_ || pool_width_ != width || pool_height_ != height) {
           pool_width_ = width;
           pool_height_ = height;
@@ -898,13 +899,11 @@ class VideoToolboxVideoDecoder::Impl {
       ready_frames_.clear();
       in_flight_pts_.clear();
       async_error_ = noErr;
-    }
-    {
-      std::lock_guard<std::mutex> pool_lock(pool_mutex_);
       pool_.reset();
       cv_pool_.reset();
       pool_width_ = 0;
       pool_height_ = 0;
+      latency_ns_ = 0;
     }
     configured_ = false;
     has_parameter_sets_ = false;
@@ -917,7 +916,6 @@ class VideoToolboxVideoDecoder::Impl {
     have_submitted_pts_ = false;
     max_submitted_pts_ = std::chrono::nanoseconds::zero();
     recent_submitted_pts_.clear();
-    latency_.store(0, std::memory_order_relaxed);
   }
 
   void log_osstatus(const char* operation, OSStatus status) const {
@@ -952,13 +950,12 @@ class VideoToolboxVideoDecoder::Impl {
   std::multiset<std::int64_t> in_flight_pts_;
   std::multimap<std::int64_t, hal::DecodedFrame> ready_frames_;
 
-  std::mutex pool_mutex_;
   std::unique_ptr<core::FrameBufferPool> pool_;
   std::unique_ptr<core::FrameBufferPool> cv_pool_;
   std::uint32_t pool_width_ = 0;
   std::uint32_t pool_height_ = 0;
 
-  std::atomic<std::int64_t> latency_{0};
+  std::int64_t latency_ns_ = 0;
 };
 
 VideoToolboxVideoDecoder::VideoToolboxVideoDecoder(VideoToolboxOptions options)

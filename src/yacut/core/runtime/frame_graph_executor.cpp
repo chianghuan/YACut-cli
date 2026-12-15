@@ -69,10 +69,7 @@ class SlotWaitAwaiter {
   SlotWaitAwaiter(NodeEvalSlot& slot, Executor& resume_executor) noexcept
       : slot_(slot), resume_executor_(resume_executor) {}
 
-  bool await_ready() noexcept {
-    std::lock_guard<std::mutex> lock(slot_.mutex);
-    return slot_.state == NodeEvalSlot::State::done;
-  }
+  bool await_ready() const noexcept { return false; }
 
   bool await_suspend(std::coroutine_handle<> handle) {
     std::lock_guard<std::mutex> lock(slot_.mutex);

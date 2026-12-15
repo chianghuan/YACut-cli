@@ -194,7 +194,7 @@ struct DesktopWindowImpl {
   bool running_loop = false;
   std::uint32_t client_width = 0;
   std::uint32_t client_height = 0;
-  std::atomic<bool> present_pending{false};
+  bool present_pending = false;
   DesktopWindow::KeyCallback on_key;
   DesktopWindow::OverlayProvider overlay;
   DesktopWindow::ProgressProvider progress_provider;
@@ -484,6 +484,7 @@ void DesktopWindowImpl::request_redraw_main_thread() {
   YACutPreviewView* target_view = nil;
   {
     std::lock_guard<std::mutex> lock(mutex);
+    present_pending = false;
     if (!open) {
       return;
     }
@@ -1280,6 +1281,7 @@ core::Status DesktopPresenter::present_bgra(const std::uint8_t* pixels, std::uin
 
 core::Status DesktopPresenter::submit_pixels(const std::uint8_t* source, std::uint32_t width,
                                              std::uint32_t height, bool swap_red_blue) {
+  bool need_dispatch = false;
   {
     std::lock_guard<std::mutex> lock(window_.impl_->mutex);
     auto& impl = *window_.impl_;
@@ -1316,16 +1318,19 @@ core::Status DesktopPresenter::submit_pixels(const std::uint8_t* source, std::ui
     std::swap(impl.front_width, impl.back_width);
     std::swap(impl.front_height, impl.back_height);
     ++impl.sequence;
+    if (!impl.present_pending) {
+      impl.present_pending = true;
+      need_dispatch = true;
+    }
   }
 
-  if (!window_.impl_->present_pending.exchange(true, std::memory_order_acq_rel)) {
+  if (need_dispatch) {
     std::weak_ptr<DesktopWindowImpl> weak = window_.impl_;
     dispatch_async(dispatch_get_main_queue(), ^{
       auto locked = weak.lock();
       if (!locked) {
         return;
       }
-      locked->present_pending.store(false, std::memory_order_release);
       locked->request_redraw_main_thread();
     });
   }

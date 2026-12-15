@@ -64,10 +64,10 @@ bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> render
     return false;
   }
   if (!window_.attach_vulkan(std::move(renderer), *vk_ctx).ok()) {
-    use_vulkan_.store(false, std::memory_order_release);
+    use_vulkan_.store(false, std::memory_order_relaxed);
     return false;
   }
-  use_vulkan_.store(true, std::memory_order_release);
+  use_vulkan_.store(true, std::memory_order_relaxed);
   return true;
 #else
   (void)renderer;
@@ -76,7 +76,7 @@ bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> render
 }
 
 void DesktopVideoSurface::detach_renderer() noexcept {
-  use_vulkan_.store(false, std::memory_order_release);
+  use_vulkan_.store(false, std::memory_order_relaxed);
 #if defined(YACUT_HAS_VULKAN)
   window_.detach_vulkan();
 #endif
@@ -96,7 +96,7 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   const auto [viewport_width, viewport_height] = window_.client_size();
   const core::PresentMapping mapping = core::compute_present_mapping(
       texture->width, texture->height, viewport_width, viewport_height,
-      fill_mode_.load(std::memory_order_acquire));
+      fill_mode_.load(std::memory_order_relaxed));
   const core::PresentRect& rect = mapping.dst;
   if (rect.width == 0 || rect.height == 0 || mapping.src.width == 0 || mapping.src.height == 0) {
     return core::ErrorCode::invalid_argument;
@@ -106,11 +106,11 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
 #if defined(YACUT_HAS_VULKAN)
   // Vulkan 零回读上屏快路径：通过 timeline semaphore 做 GPU-to-GPU 同步，呈现线程零 wait_cpu。
   if (texture->kind == hal::TextureKind::native_texture &&
-      use_vulkan_.load(std::memory_order_acquire)) {
+      use_vulkan_.load(std::memory_order_relaxed)) {
     const core::Status submitted =
         window_.present_vulkan_frame(frame, rect.x, rect.y, rect.width, rect.height);
     if (submitted.ok()) {
-      presented_.fetch_add(1, std::memory_order_release);
+      presented_.fetch_add(1, std::memory_order_relaxed);
     }
     return submitted;
   }
@@ -131,7 +131,7 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   const core::Status submitted =
       presenter_.present_bgra(pixels, viewport_width, viewport_height);
   if (submitted.ok()) {
-    presented_.fetch_add(1, std::memory_order_release);
+    presented_.fetch_add(1, std::memory_order_relaxed);
   }
   return submitted;
 }

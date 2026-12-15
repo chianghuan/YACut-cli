@@ -35,17 +35,6 @@ double trace_ms() noexcept {
       .count();
 }
 
-// token id → 该 token 实际使用的源素材帧时刻（诊断日志用，见 YACUT_TRACE_PTS）。
-std::mutex& dbg_pts_mutex() noexcept {
-  static std::mutex mutex;
-  return mutex;
-}
-
-std::map<std::uint64_t, std::chrono::nanoseconds>& dbg_pts_map() noexcept {
-  static std::map<std::uint64_t, std::chrono::nanoseconds> table;
-  return table;
-}
-
 constexpr std::chrono::steady_clock::time_point kNoDeadline{};
 // 提前到达时的直接上屏容差：提前不超过 1ms 视为准点，避免频繁超短定时唤醒。
 constexpr std::chrono::nanoseconds kEarlyPresentTolerance = std::chrono::milliseconds(1);
@@ -61,26 +50,6 @@ Task<void> run_drive_on_strand(std::function<void()> fn) {
 }
 
 }  // namespace
-
-// DBG-FLYWIRE：解码侧记录、呈现侧查询。定位完删除。
-void dbg_record_source_pts(std::uint64_t token_id, std::chrono::nanoseconds pts) noexcept {
-  std::lock_guard<std::mutex> lock(dbg_pts_mutex());
-  auto& table = dbg_pts_map();
-  table[token_id] = pts;
-  while (table.size() > 512) {
-    table.erase(table.begin());
-  }
-}
-
-std::optional<std::chrono::nanoseconds> dbg_lookup_source_pts(std::uint64_t token_id) noexcept {
-  std::lock_guard<std::mutex> lock(dbg_pts_mutex());
-  auto& table = dbg_pts_map();
-  const auto it = table.find(token_id);
-  if (it == table.end()) {
-    return std::nullopt;
-  }
-  return it->second;
-}
 
 struct PreviewSink::PendingItem {
   VideoToken token;
@@ -98,7 +67,6 @@ struct PreviewSink::PacerState {
   TimerExecutor::Handle timer_handle;
   std::uint64_t timer_generation = 0;
   std::size_t active_callbacks = 0;
-  bool driving = false;
   bool aborted = false;
 };
 
@@ -195,14 +163,6 @@ void PreviewSink::schedule_drive_on_executor() noexcept {
 }
 
 void PreviewSink::drive_paced() {
-  {
-    std::lock_guard<std::mutex> lock(state_->mutex);
-    if (state_->aborted || state_->driving) {
-      return;
-    }
-    state_->driving = true;
-  }
-
   for (;;) {
     std::shared_ptr<PendingItem> front;
     bool aborted = false;
@@ -212,7 +172,6 @@ void PreviewSink::drive_paced() {
       if (aborted || state_->pending.empty()) {
         ++state_->timer_generation;
         state_->timer_handle.cancel();
-        state_->driving = false;
         return;
       }
       front = state_->pending.begin()->second;
@@ -240,7 +199,6 @@ void PreviewSink::drive_paced() {
       std::lock_guard<std::mutex> lock(state_->mutex);
       ++state_->timer_generation;
       state_->timer_handle.cancel();
-      state_->driving = false;
       return;
     }
 
@@ -285,7 +243,6 @@ void PreviewSink::drive_paced() {
 
       std::lock_guard<std::mutex> lock(state_->mutex);
       if (state_->aborted) {
-        state_->driving = false;
         return;
       }
       const std::uint64_t gen = ++state_->timer_generation;
@@ -302,7 +259,8 @@ void PreviewSink::drive_paced() {
             ++state->active_callbacks;
             owner = state->owner;
           }
-          owner->drive_paced();
+          // 统一切回 present strand 执行 drive_paced()，消除 timer 线程与 strand 的状态竞态。
+          owner->schedule_drive_on_executor();
           {
             std::lock_guard<std::mutex> inner(state->mutex);
             if (state->active_callbacks > 0) {
@@ -314,7 +272,6 @@ void PreviewSink::drive_paced() {
           }
         }
       });
-      state_->driving = false;
       return;
     }
 
@@ -331,15 +288,11 @@ void PreviewSink::drive_paced() {
     const Status presented = presenter_.present(token, front->frame);
     present.record(WaitPhase::present, name_, token.context);
     if (trace_pts_enabled()) {
-      const std::optional<std::chrono::nanoseconds> src =
-          dbg_lookup_source_pts(token.context.id);
-      std::fprintf(stderr,
-                   "[pts] present tl=%.3fs epoch=%llu ok=%d t=%.1f ph=%.3fs src=%.3fs\n",
+      std::fprintf(stderr, "[pts] present tl=%.3fs epoch=%llu ok=%d t=%.1f ph=%.3fs\n",
                    static_cast<double>(token.timeline_ts.count()) / 1e9,
                    static_cast<unsigned long long>(token.context.epoch),
                    presented.ok() ? 1 : 0, trace_ms(),
-                   static_cast<double>(snap.playhead.count()) / 1e9,
-                   src.has_value() ? static_cast<double>(src->count()) / 1e9 : -1.0);
+                   static_cast<double>(snap.playhead.count()) / 1e9);
     }
 
     if (!presented.ok()) {

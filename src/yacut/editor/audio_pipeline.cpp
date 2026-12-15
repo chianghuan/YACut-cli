@@ -168,55 +168,71 @@ class AudioTrackDecoder final {
         sources_(std::move(sources)) {}
 
   void set_sources(std::shared_ptr<const SourceTable> sources) noexcept {
-    std::lock_guard<std::mutex> lock(sources_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     sources_ = std::move(sources);
   }
 
   void set_metrics(core::Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(mutex_);
+    metrics_ = metrics;
   }
 
   void abort_in_flight() noexcept {
-    std::lock_guard<std::mutex> lock(reader_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
     if (reader_ != nullptr) {
       reader_->set_abort(true);
     }
   }
 
   void set_epoch(std::uint64_t epoch) noexcept {
-    epoch_.store(epoch, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(mutex_);
+    epoch_ = epoch;
   }
 
   void reset_after_barrier(std::uint64_t epoch) noexcept {
-    epoch_.store(epoch, std::memory_order_release);
-    std::lock_guard<std::mutex> lock(reader_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    epoch_ = epoch;
     if (reader_ != nullptr) {
       reader_->set_abort(false);
     }
-    needs_reset_.store(true, std::memory_order_release);
+    needs_reset_ = true;
   }
 
   core::Task<AudioResult> decode(AudioRequest request) {
     // 先提取轻量 TokenContext 再移动 request，避免同一函数调用实参间的 use-after-move。
     const core::TokenContext ctx = request.context;
+    core::Metrics* metrics = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      metrics = metrics_;
+    }
     return core::run_on<AudioResult>(
-        executor_, ctx, name_, metrics_.load(std::memory_order_acquire),
+        executor_, ctx, name_, metrics,
         [this, req = std::move(request)]() -> core::Task<AudioResult> {
           co_return decode_on_executor(req);
         });
   }
 
  private:
+  std::uint64_t current_epoch() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return epoch_;
+  }
+
   AudioResult decode_on_executor(const AudioRequest& request) {
-    if (request.cancelled() || request.context.epoch < epoch_.load(std::memory_order_acquire)) {
-      return AudioResult::cancelled();
+    bool should_reset = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (request.cancelled() || request.context.epoch < epoch_) {
+        return AudioResult::cancelled();
+      }
+      should_reset = std::exchange(needs_reset_, false);
     }
     if (!request.output_format.valid() || request.range.empty()) {
       return AudioResult::failed(ExecError::invalid_state);
     }
 
-    if (needs_reset_.exchange(false, std::memory_order_acq_rel) ||
-        !have_last_epoch_ || last_epoch_ != request.context.epoch) {
+    if (should_reset || !have_last_epoch_ || last_epoch_ != request.context.epoch) {
       reset_local_state();
       last_epoch_ = request.context.epoch;
       have_last_epoch_ = true;
@@ -277,7 +293,7 @@ class AudioTrackDecoder final {
 
     std::shared_ptr<const SourceTable> sources;
     {
-      std::lock_guard<std::mutex> lock(sources_mutex_);
+      std::lock_guard<std::mutex> lock(mutex_);
       sources = sources_;
     }
     if (!sources) {
@@ -306,7 +322,7 @@ class AudioTrackDecoder final {
     if (audio == nullptr || audio->audio.sample_rate == 0 || audio->audio.channel_count == 0) {
       // 视频文件本身不包含音频流：释放读取器并标记无音轨，后续输出静音。
       {
-        std::lock_guard<std::mutex> lock(reader_mutex_);
+        std::lock_guard<std::mutex> lock(mutex_);
         reader_.reset();
       }
       active_source_ = source;
@@ -337,7 +353,7 @@ class AudioTrackDecoder final {
     converter_configured_ = true;
 
     {
-      std::lock_guard<std::mutex> lock(reader_mutex_);
+      std::lock_guard<std::mutex> lock(mutex_);
       reader_ = std::move(next_reader);
     }
     active_source_ = source;
@@ -353,7 +369,7 @@ class AudioTrackDecoder final {
   Status decode_until(const AudioRequest& request, DecodedPcmWindow& window,
                       std::chrono::nanoseconds target_end) {
     while (!eof_ && (!window.valid || window.end_ts() < target_end)) {
-      if (request.cancelled() || request.context.epoch < epoch_.load(std::memory_order_acquire)) {
+      if (request.cancelled() || request.context.epoch < current_epoch()) {
         return ErrorCode::cancelled;
       }
 
@@ -561,13 +577,15 @@ class AudioTrackDecoder final {
 
   std::string name_;
   core::Executor& executor_;
-  std::atomic<core::Metrics*> metrics_{nullptr};
   [[maybe_unused]] core::TrackId track_ = 0;
-  mutable std::mutex sources_mutex_;
-  std::shared_ptr<const SourceTable> sources_;
 
-  std::mutex reader_mutex_;
+  mutable std::mutex mutex_;
+  core::Metrics* metrics_ = nullptr;
+  std::shared_ptr<const SourceTable> sources_;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
+  std::uint64_t epoch_ = 0;
+  bool needs_reset_ = false;
+
   core::SourceId active_source_ = 0;
   bool source_has_no_audio_ = false;
   std::uint32_t source_sample_rate_ = 0;
@@ -585,8 +603,6 @@ class AudioTrackDecoder final {
   std::optional<bool> last_reader_reversed_;
   bool eof_ = false;
 
-  std::atomic<std::uint64_t> epoch_{0};
-  std::atomic<bool> needs_reset_{false};
   std::uint64_t last_epoch_ = 0;
   bool have_last_epoch_ = false;
 };

@@ -15,7 +15,6 @@
 #include <chrono>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 
 #include "yacut/core/error.hpp"
@@ -133,7 +132,6 @@ class YACutPlayer {
   // preserve_shared_graph=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 图供导出复用。
   core::Status shutdown(bool preserve_shared_graph = false);
 
-  mutable std::mutex facade_mutex_;
   std::unique_ptr<Impl> impl_;
   core::TransportSnapshot frozen_snapshot_{};
   std::chrono::nanoseconds frozen_duration_{0};

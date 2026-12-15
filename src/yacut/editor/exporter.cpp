@@ -762,7 +762,7 @@ class YACutExporter::Impl {
     // 5. 准备编码前重采样缓冲池、CFR 黑底帧池与音视频提交器。
     std::mutex mux_mutex;
     std::atomic<std::int64_t> video_pts_ns{export_in.count()};
-    std::atomic<std::uint64_t> committed_video_frames{0};
+    std::uint64_t committed_video_frames = 0;
 
     core::FixedIntervalClock export_clock(config.video.fps);
     std::uint64_t total_frames = 0;
@@ -915,7 +915,7 @@ class YACutExporter::Impl {
         std::chrono::nanoseconds export_duration;
         std::uint64_t total_frames;
         std::atomic<std::int64_t>& video_pts_ns;
-        std::atomic<std::uint64_t>& committed_frames;
+        std::uint64_t& committed_frames;
         std::vector<std::uint8_t> readback_scratch;
         bool prefer_nv12_readback = true;
 
@@ -925,7 +925,7 @@ class YACutExporter::Impl {
                        std::uint32_t th, core::FillMode fm, std::uint8_t idx,
                        std::chrono::nanoseconds in_ts, std::chrono::nanoseconds dur,
                        std::uint64_t total, std::atomic<std::int64_t>& vpts,
-                       std::atomic<std::uint64_t>& cframes)
+                       std::uint64_t& cframes)
             : owner(o),
               gpu_ctx(ctx),
               encoder(enc),
@@ -1043,8 +1043,7 @@ class YACutExporter::Impl {
             }
           }
 
-          const std::uint64_t done_frames =
-              committed_frames.fetch_add(1, std::memory_order_acq_rel) + 1;
+          const std::uint64_t done_frames = ++committed_frames;
           video_pts_ns.store(token.timeline_ts.count(), std::memory_order_release);
 
           ExportSnapshot snap = owner.snapshot();

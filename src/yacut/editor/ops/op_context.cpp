@@ -144,7 +144,7 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
 OpContext::~OpContext() { shutdown(); }
 
 core::SerialExecutor& OpContext::clip_decode_exec(core::ClipId clip_id) {
-  std::lock_guard<std::mutex> lock(exec_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   auto it = clip_decode_execs_.find(clip_id);
   if (it == clip_decode_execs_.end()) {
     it = clip_decode_execs_
@@ -155,7 +155,7 @@ core::SerialExecutor& OpContext::clip_decode_exec(core::ClipId clip_id) {
 }
 
 core::SerialExecutor& OpContext::clip_io_exec(core::ClipId clip_id) {
-  std::lock_guard<std::mutex> lock(exec_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   auto it = clip_io_execs_.find(clip_id);
   if (it == clip_io_execs_.end()) {
     it = clip_io_execs_.emplace(clip_id, std::make_unique<core::SerialExecutor>(runtime.pool)).first;
@@ -172,7 +172,7 @@ core::Executor& OpContext::gpu_or_render_exec() noexcept {
 
 core::FrameBufferPool& OpContext::cpu_bgra_pool(std::uint32_t width, std::uint32_t height) {
   const std::uint64_t key = (static_cast<std::uint64_t>(width) << 32U) | height;
-  std::lock_guard<std::mutex> lock(cpu_pools_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   auto it = cpu_pools_.find(key);
   if (it == cpu_pools_.end()) {
     it = cpu_pools_
@@ -210,7 +210,7 @@ hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,
 }
 
 std::optional<std::string> OpContext::source_path(core::SourceId source_id) {
-  std::lock_guard<std::mutex> lock(sources_mutex);
+  std::lock_guard<std::mutex> lock(mutex);
   const auto it = sources.find(source_id);
   if (it == sources.end()) {
     return std::nullopt;
@@ -219,7 +219,7 @@ std::optional<std::string> OpContext::source_path(core::SourceId source_id) {
 }
 
 std::optional<core::FrameRef> OpContext::find_cached_image(core::SourceId source_id) {
-  std::lock_guard<std::mutex> lock(image_cache_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   const auto it = image_cache_index_.find(source_id);
   if (it == image_cache_index_.end()) {
     return std::nullopt;
@@ -232,7 +232,7 @@ void OpContext::put_cached_image(core::SourceId source_id, core::FrameRef frame,
                                  std::size_t approx_bytes) {
   std::vector<core::FrameRef> evicted;
   {
-    std::lock_guard<std::mutex> lock(image_cache_mutex_);
+    std::lock_guard<std::mutex> lock(mutex);
     if (const auto it = image_cache_index_.find(source_id); it != image_cache_index_.end()) {
       image_cache_bytes_ -= it->second->approx_bytes;
       evicted.push_back(std::move(it->second->frame));
@@ -261,7 +261,7 @@ void OpContext::put_cached_image(core::SourceId source_id, core::FrameRef frame,
 void OpContext::clear_image_cache() noexcept {
   std::vector<core::FrameRef> evicted;
   {
-    std::lock_guard<std::mutex> lock(image_cache_mutex_);
+    std::lock_guard<std::mutex> lock(mutex);
     evicted.reserve(image_cache_lru_.size());
     for (auto& entry : image_cache_lru_) {
       evicted.push_back(std::move(entry.frame));
@@ -275,7 +275,7 @@ void OpContext::clear_image_cache() noexcept {
 void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_bytes) noexcept {
   std::vector<core::FrameRef> evicted;
   {
-    std::lock_guard<std::mutex> lock(image_cache_mutex_);
+    std::lock_guard<std::mutex> lock(mutex);
     image_cache_max_entries_ = std::max<std::size_t>(1U, max_entries);
     image_cache_max_bytes_ = max_bytes;
     while (image_cache_lru_.size() > image_cache_max_entries_ ||
@@ -290,12 +290,12 @@ void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_
 }
 
 std::size_t OpContext::image_cache_size() const noexcept {
-  std::lock_guard<std::mutex> lock(image_cache_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   return image_cache_lru_.size();
 }
 
 std::size_t OpContext::image_cache_bytes() const noexcept {
-  std::lock_guard<std::mutex> lock(image_cache_mutex_);
+  std::lock_guard<std::mutex> lock(mutex);
   return image_cache_bytes_;
 }
 
@@ -305,7 +305,7 @@ void OpContext::shutdown() noexcept {
   }
   clear_image_cache();
   {
-    std::lock_guard<std::mutex> lock(cpu_pools_mutex_);
+    std::lock_guard<std::mutex> lock(mutex);
     cpu_pools_.clear();
   }
   if (probe_cache_ != nullptr) {

@@ -227,8 +227,9 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
     video_timeline_ = next_video_timeline;
     video_timeline_snapshot_ = std::make_shared<const core::Timeline>(next_video_timeline);
     active_tracks_ = next_tracks;
-    ++spec_version_;
+    spec_version_++;
     plan_builder_.invalidate();
+    prewarm_has_last_ = false;
   }
 
   if (evaluator_ != nullptr) {
@@ -261,11 +262,6 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
     evaluator_->clear_image_cache();
     evaluator_->set_sources(content.sources);
     evaluator_->set_track_count(next_tracks.size());
-  }
-
-  {
-    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
-    prewarm_has_last_ = false;
   }
 
   if (!sink_initialized_) {
@@ -361,47 +357,34 @@ bool VideoPipeline::should_dispatch_prewarm(std::chrono::nanoseconds playhead, i
   }
   const int dir = direction < 0 ? -1 : 1;
 
+  constexpr std::chrono::nanoseconds kPrewarmStep = std::chrono::milliseconds(80);
   std::shared_ptr<const core::Timeline> timeline_snap;
   std::uint64_t current_ver = 0;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     timeline_snap = video_timeline_snapshot_;
     current_ver = spec_version_;
-  }
-  if (!timeline_snap || timeline_snap->clips().empty()) {
-    return false;
-  }
-
-  constexpr std::chrono::nanoseconds kPrewarmStep = std::chrono::milliseconds(80);
-  if (!include_now_clips) {
-    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
-    if (prewarm_has_last_ && last_prewarm_spec_version_ == current_ver &&
+    if (!timeline_snap || timeline_snap->clips().empty()) {
+      return false;
+    }
+    if (!include_now_clips && prewarm_has_last_ && last_prewarm_spec_version_ == current_ver &&
         last_prewarm_direction_ == dir && last_prewarm_keyframe_mode_ == keyframe_scrub_mode &&
         std::llabs((playhead - last_prewarm_playhead_).count()) < kPrewarmStep.count()) {
       return false;
     }
   }
 
-  if (!evaluator_->needs_prewarm_work(*timeline_snap, playhead, dir, keyframe_scrub_mode,
-                                      include_now_clips, speed)) {
-    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
-    last_prewarm_playhead_ = playhead;
-    last_prewarm_direction_ = dir;
-    last_prewarm_keyframe_mode_ = keyframe_scrub_mode;
-    last_prewarm_spec_version_ = current_ver;
-    prewarm_has_last_ = true;
-    return false;
-  }
-
+  const bool needed = evaluator_->needs_prewarm_work(*timeline_snap, playhead, dir,
+                                                     keyframe_scrub_mode, include_now_clips, speed);
   {
-    std::lock_guard<std::mutex> lock(prewarm_throttle_mutex_);
+    std::lock_guard<std::mutex> lock(plan_mutex_);
     last_prewarm_playhead_ = playhead;
     last_prewarm_direction_ = dir;
     last_prewarm_keyframe_mode_ = keyframe_scrub_mode;
     last_prewarm_spec_version_ = current_ver;
     prewarm_has_last_ = true;
   }
-  return true;
+  return needed;
 }
 
 core::Task<core::Status> VideoPipeline::prewarm_async(core::TokenContext ctx,

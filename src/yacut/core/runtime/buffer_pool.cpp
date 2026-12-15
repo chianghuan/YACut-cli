@@ -33,11 +33,11 @@ struct PoolState {
   std::size_t retained = 0;
   bool closed = false;
 
-  std::atomic<std::size_t> acquired{0};
-  std::atomic<std::size_t> fabricated{0};
-  std::atomic<std::size_t> recycled{0};
-  std::atomic<std::size_t> destroyed{0};
-  std::atomic<std::size_t> live{0};
+  std::size_t acquired = 0;
+  std::size_t fabricated = 0;
+  std::size_t recycled = 0;
+  std::size_t destroyed = 0;
+  std::size_t live = 0;
 
   PoolState(BufferTraits t, std::size_t max_ret) noexcept
       : traits(std::move(t)), max_retained(max_ret) {}
@@ -82,9 +82,6 @@ struct PoolState {
 
   // 引用归零后的唯一归还入口；可从任意线程调用。
   void release(BufferSlot& slot) noexcept {
-    recycled.fetch_add(1, std::memory_order_relaxed);
-    live.fetch_sub(1, std::memory_order_relaxed);
-
     // 归还前在锁外清理载荷持有的上游引用，防止空闲槽位滞留内存或反向钉住上游帧池。
     if (slot.payload != nullptr && traits.reset) {
       traits.reset(slot.payload);
@@ -93,17 +90,20 @@ struct PoolState {
     bool retained_in_pool = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
+      ++recycled;
+      --live;
       if (!closed && retained < max_retained) {
         slot.next = free_head;
         free_head = &slot;
         ++retained;
         retained_in_pool = true;
+      } else {
+        ++destroyed;
       }
     }
 
     if (!retained_in_pool) {
       // 超出保留上限或所属池已析构：真实销毁载荷与槽位，内存峰值有界且无泄漏。
-      destroyed.fetch_add(1, std::memory_order_relaxed);
       destroy_slot(&slot);
     }
   }
@@ -212,11 +212,11 @@ BufferHandle FrameBufferPool::acquire() {
   if (state_ == nullptr) {
     return BufferHandle();
   }
-  state_->acquired.fetch_add(1, std::memory_order_relaxed);
 
   detail::BufferSlot* slot = nullptr;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
+    ++state_->acquired;
     if (state_->closed) {
       return BufferHandle();
     }
@@ -225,6 +225,7 @@ BufferHandle FrameBufferPool::acquire() {
       state_->free_head = slot->next;
       slot->next = nullptr;
       --state_->retained;
+      ++state_->live;
     }
   }
 
@@ -232,7 +233,6 @@ BufferHandle FrameBufferPool::acquire() {
     // 命中池：零堆分配。释放侧 fetch_sub==1 已保证此槽位无其他引用（refs==0），
     // 由句柄构造抬回 1。锁序保证载荷写入对复用者可见。
     slot->owner = state_;
-    state_->live.fetch_add(1, std::memory_order_relaxed);
     return BufferHandle(slot);
   }
 
@@ -254,8 +254,11 @@ BufferHandle FrameBufferPool::acquire() {
   new_slot->payload = payload;
   new_slot->payload_size = state_->traits.payload_size;
 
-  state_->fabricated.fetch_add(1, std::memory_order_relaxed);
-  state_->live.fetch_add(1, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    ++state_->fabricated;
+    ++state_->live;
+  }
   return BufferHandle(new_slot);
 }
 
@@ -268,23 +271,43 @@ std::size_t FrameBufferPool::retained_count() const noexcept {
 }
 
 std::size_t FrameBufferPool::live_count() const noexcept {
-  return state_ != nullptr ? state_->live.load(std::memory_order_relaxed) : 0;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->live;
 }
 
 std::size_t FrameBufferPool::acquired_count() const noexcept {
-  return state_ != nullptr ? state_->acquired.load(std::memory_order_relaxed) : 0;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->acquired;
 }
 
 std::size_t FrameBufferPool::fabricated_count() const noexcept {
-  return state_ != nullptr ? state_->fabricated.load(std::memory_order_relaxed) : 0;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->fabricated;
 }
 
 std::size_t FrameBufferPool::recycled_count() const noexcept {
-  return state_ != nullptr ? state_->recycled.load(std::memory_order_relaxed) : 0;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->recycled;
 }
 
 std::size_t FrameBufferPool::destroyed_count() const noexcept {
-  return state_ != nullptr ? state_->destroyed.load(std::memory_order_relaxed) : 0;
+  if (state_ == nullptr) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  return state_->destroyed;
 }
 
 }  // namespace yacut::core

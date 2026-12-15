@@ -136,7 +136,6 @@ class VideoPipeline final : public EpochParticipant {
   std::uint64_t spec_version_ = 0;
   core::CachedRenderPlanBuilder plan_builder_;
 
-  std::mutex prewarm_throttle_mutex_;
   bool prewarm_has_last_ = false;
   std::chrono::nanoseconds last_prewarm_playhead_{0};
   int last_prewarm_direction_ = 1;

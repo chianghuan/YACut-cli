@@ -184,7 +184,6 @@ struct VulkanGpuContext::Impl {
   std::vector<ReadbackSlot> readback_slots;
   std::size_t readback_cursor = 0;
 
-  std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
 
   // 独立 FIFO Fence 监控线程：零轮询等待 GPU 完成后唤醒协程并回收命令槽与源帧引用。

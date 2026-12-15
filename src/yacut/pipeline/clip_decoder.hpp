@@ -100,7 +100,8 @@ class ClipDecoder final {
   std::string_view name() const noexcept { return name_; }
   core::Executor& executor() noexcept { return executor_; }
   void set_metrics(const core::Metrics* metrics) noexcept {
-    metrics_.store(metrics, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(cursor_mutex_);
+    metrics_ = metrics;
   }
 
   const ClipDecoderConfig& config() const noexcept { return config_; }
@@ -109,17 +110,22 @@ class ClipDecoder final {
   std::size_t reorder_cached_bytes() const noexcept { return reorder_.cached_bytes(); }
   DecodeCursorSnapshot cursor_snapshot() const noexcept;
   std::uint64_t flush_count() const noexcept {
-    return flush_count_.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(cursor_mutex_);
+    return flush_count_;
   }
 
  private:
+  void increment_flush_count() noexcept {
+    std::lock_guard<std::mutex> lock(cursor_mutex_);
+    ++flush_count_;
+  }
   core::Task<core::VideoResult> decode_on_executor(const core::VideoToken& token,
                                                    std::optional<core::ClipRequest> request);
   void publish_cursor() noexcept;
 
   std::string name_;
   core::Executor& executor_;
-  std::atomic<const core::Metrics*> metrics_{nullptr};
+  const core::Metrics* metrics_ = nullptr;
 
   std::unique_ptr<hal::IVideoDecoder> decoder_;
   ClipDemuxer& demux_;
@@ -138,7 +144,7 @@ class ClipDecoder final {
   bool needs_keyframe_ = true;
   // flush 后为避免死等，最多跳过这么多个包寻找关键帧；超过则判定标记异常并退回原行为。
   std::uint32_t keyframe_scan_ = 0;
-  std::atomic<std::uint64_t> flush_count_{0};
+  std::uint64_t flush_count_ = 0;
   mutable std::mutex cursor_mutex_;
   DecodeCursorSnapshot cursor_snapshot_{};
   // 当前素材请求：换片段 / 换素材 / 换方向时重置解码会话。

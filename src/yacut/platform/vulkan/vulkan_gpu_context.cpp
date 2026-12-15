@@ -874,7 +874,7 @@ bool VulkanGpuContext::Impl::upload_planes_locked(VulkanTextureStorage& storage,
 
 core::FrameBufferPool& VulkanGpuContext::Impl::texture_pool(
     const hal::TextureDescriptor& descriptor) {
-  std::lock_guard<std::mutex> lock(pools_mutex);
+  std::lock_guard<std::mutex> lock(queue_mutex);
   for (PoolEntry& entry : pools) {
     if (entry.descriptor == descriptor) {
       return *entry.pool;
@@ -953,8 +953,12 @@ void VulkanGpuContext::Impl::clear_pools() noexcept {
     }
   }
   released_uploads.clear();
-  std::lock_guard<std::mutex> lock(pools_mutex);
-  pools.clear();
+  std::vector<PoolEntry> old_pools;
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex);
+    old_pools.swap(pools);
+  }
+  old_pools.clear();
 }
 
 VulkanGpuContext::VulkanGpuContext(VulkanContextOptions options)

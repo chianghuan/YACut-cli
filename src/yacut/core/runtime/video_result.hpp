@@ -13,11 +13,6 @@
 
 namespace yacut::core {
 
-// 本 token 实际使用的源素材帧时刻：由解码侧带到呈现侧，用于诊断日志里
-// 对账「请求时刻 vs 上屏帧的真实源时刻」（YACUT_TRACE_PTS）。
-void dbg_record_source_pts(std::uint64_t token_id, std::chrono::nanoseconds pts) noexcept;
-std::optional<std::chrono::nanoseconds> dbg_lookup_source_pts(std::uint64_t token_id) noexcept;
-
 struct VideoResult {
   ExecStatus status = ExecStatus::missing;
   FrameRef frame;
