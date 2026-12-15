@@ -3,6 +3,8 @@
 **YACut.CLI** 目标是面向 AI Agent 的音视频剪辑引擎与 CLI 工具链：提供无 GUI 依赖的命令行接口，让 AI Agent 通过读写 JSON 草稿与调用命令完成素材探测、剪辑编排、基础转场、校验与导出。（完善中）
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
+>
+> **近期重点**：正在**夯实音视频、图形与色彩底层支持能力**——系统补齐主流音视频编解码（AV1 / VP9 / ProRes、WAV / Opus / FLAC / AC-3 等通用解码）、10-bit 与 HDR（HLG / PQ / Dolby Vision 8.x）→ SDR 色调映射、硬件编解码与双许可合规底座。完整现状盘点、平台能力矩阵与优先级规划详见 [docs/media_support_audit.md](docs/media_support_audit.md)。
 
 ---
 
@@ -45,7 +47,7 @@
 
 ## 未完成与规划中
 
-以下列出尚未落地、以及上述大模块中**尚未 100% 完成**的缺口（完整阶段规划见 [docs/roadmap.md](docs/roadmap.md)，历史问题追踪见 [docs/known_issues.md](docs/known_issues.md)）：
+以下列出尚未落地、以及上述大模块中**尚未 100% 完成**的缺口（完整阶段规划见 [docs/roadmap.md](docs/roadmap.md)，音视频/图形/色彩支持盘点与合规评估见 [docs/media_support_audit.md](docs/media_support_audit.md)，历史问题追踪见 [docs/known_issues.md](docs/known_issues.md)）：
 
 ### 1. `yacut-cli` 命令行与 Agent 协议（未开始）
 - 独立 `yacut-cli` 可执行目标与核心子命令：`probe`、`inspect-video`、`extract-audio`、`validate`、`export`。
@@ -118,7 +120,9 @@ ctest --test-dir build/preview --output-on-failure
 
 目标覆盖 Windows、macOS、iOS、Android、Linux 与 HarmonyOS NEXT / OHOS（当前已落地 Windows / macOS，其余平台为架构预留与规划）。
 
-## 许可证（Dual License）
+## 许可证（Dual License · 临时）
+
+> **说明**：本项目目前仍处于开发中，出于现阶段考量暂设以下临时许可限制，后续随项目成熟可能调整。
 
 Copyright © 2026 **Jiang Huan**. All rights reserved.
 
