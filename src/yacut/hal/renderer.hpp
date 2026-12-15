@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -53,11 +54,17 @@ enum class PixelFormat : std::uint8_t {
   yuva420p,
   yuva422p,
   yuva444p,
-  p010,
-  rgb10a2,  // 10bit RGB，A2 为填充位
-  rgba16f,  // 半精度浮点 RGBA（线性工作空间）
-  p210,     // 10bit 4:2:2
-  p410,     // 10bit 4:4:4
+  p010,          // 10-bit 4:2:0 半平面（MSB 对齐）
+  yuv420p10le,   // 10-bit 4:2:0 平面（LSB 对齐）
+  yuv422p10le,   // 10-bit 4:2:2 平面（LSB 对齐）
+  yuv444p10le,   // 10-bit 4:4:4 平面（LSB 对齐）
+  yuva420p10le,  // 10-bit 4:2:0 + Alpha 平面（LSB 对齐）
+  yuva422p10le,  // 10-bit 4:2:2 + Alpha 平面（LSB 对齐）
+  yuva444p10le,  // 10-bit 4:4:4 + Alpha 平面（LSB 对齐）
+  rgb10a2,       // 10bit RGB，A2 为填充位
+  rgba16f,       // 半精度浮点 RGBA（线性工作空间）
+  p210,          // 10bit 4:2:2 半平面
+  p410,          // 10bit 4:4:4 半平面
 };
 
 // 纹理载荷形态，构成池键的一部分。
@@ -279,14 +286,16 @@ struct RenderResult {
 };
 
 // 单轨色彩转换与展示朝向归一化请求。
-// 将上传后的原始纹理（NV12 / YUV420P / BGRA8 / RGBA8）经硬件双线性色度上采样、
-// Range/Matrix、线性光 Primaries 3×3 以及可选 SAR/翻转/旋转归一化为统一工作空间纹理。
+// 将上传后的原始纹理（8-bit / 10-bit YUV/YUVA/NV12/P010 / BGRA8 / RGBA8）经硬件双线性色度上采样、
+// Range/Matrix、PQ/HLG EOTF + BT.2390 HDR→SDR 色调映射、线性光 Primaries 3×3 以及可选 SAR/翻转/旋转
+// 归一化为统一工作空间纹理。
 struct ColorConvertRequest {
   core::FrameRef input;  // payload 为 GpuTexture
   std::uint32_t output_width = 0;
   std::uint32_t output_height = 0;
   PixelFormat output_format = PixelFormat::bgra8;
   ColorInfo output_color;
+  std::optional<HdrStaticMetadata> hdr_metadata;  // HDR10 静态元数据（可选，缺省按 1000 nits 映射）
   int rotation_cw = 0;        // 0 / 90 / 180 / 270
   bool flip_horizontal = false;
 };

@@ -562,7 +562,7 @@ core::Expected<hal::DecodedImage> FFmpegSoftImageDecoder::decode_file(
   out.height = height;
   out.stride = width * 4U;
   out.format = hal::PixelFormat::bgra8;
-  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
                              hal::MatrixCoefficients::identity, hal::ColorRange::full,
                              hal::BitDepth::bit8};
   return out;

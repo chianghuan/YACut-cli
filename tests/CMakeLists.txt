@@ -116,6 +116,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/render_graph_e2e_test.cpp
     unit/soft_image_decoder_test.cpp
     unit/video_codec_and_pixel_format_test.cpp
+    unit/hdr_prores_color_test.cpp
     unit/epoch_barrier_test.cpp
     unit/video_surface_test.cpp
   )

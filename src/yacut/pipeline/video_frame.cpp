@@ -11,7 +11,14 @@ namespace {
 
 // 色度平面在半采样布局下的尺寸：420 水平与垂直各半，422 仅水平减半，444 全采样。
 std::uint32_t chroma_shift_y(PixelLayout layout) noexcept {
-  return (layout == PixelLayout::yuv420p || layout == PixelLayout::yuva420p) ? 1U : 0U;
+  return (layout == PixelLayout::yuv420p || layout == PixelLayout::yuva420p ||
+          layout == PixelLayout::yuv420p10le || layout == PixelLayout::yuva420p10le)
+             ? 1U
+             : 0U;
+}
+
+bool is_semi_planar(PixelLayout layout) noexcept {
+  return layout == PixelLayout::nv12 || layout == PixelLayout::p010;
 }
 
 std::size_t half_up(std::uint32_t value) noexcept {
@@ -26,11 +33,23 @@ bool is_rgb_layout(PixelLayout layout) noexcept {
 
 bool is_yuva_layout(PixelLayout layout) noexcept {
   return layout == PixelLayout::yuva420p || layout == PixelLayout::yuva422p ||
-         layout == PixelLayout::yuva444p;
+         layout == PixelLayout::yuva444p || layout == PixelLayout::yuva420p10le ||
+         layout == PixelLayout::yuva422p10le || layout == PixelLayout::yuva444p10le;
 }
 
 bool has_alpha_layout(PixelLayout layout) noexcept {
   return is_rgb_layout(layout) || is_yuva_layout(layout);
+}
+
+bool is_10bit_layout(PixelLayout layout) noexcept {
+  return layout == PixelLayout::p010 || layout == PixelLayout::yuv420p10le ||
+         layout == PixelLayout::yuv422p10le || layout == PixelLayout::yuv444p10le ||
+         layout == PixelLayout::yuva420p10le || layout == PixelLayout::yuva422p10le ||
+         layout == PixelLayout::yuva444p10le;
+}
+
+std::size_t bytes_per_sample(PixelLayout layout) noexcept {
+  return is_10bit_layout(layout) ? 2U : 1U;
 }
 
 bool is_8bit_layout(const hal::ColorInfo& color) noexcept {
@@ -41,7 +60,7 @@ std::size_t plane_count(PixelLayout layout) noexcept {
   if (is_rgb_layout(layout)) {
     return 1U;
   }
-  if (layout == PixelLayout::nv12) {
+  if (is_semi_planar(layout)) {
     return 2U;
   }
   return is_yuva_layout(layout) ? 4U : 3U;
@@ -51,10 +70,11 @@ std::size_t plane_width(const VideoFrameFormat& format, std::size_t plane) noexc
   if (plane == 0 || plane == 3) {
     return format.width;
   }
-  if (format.layout == PixelLayout::yuv444p || format.layout == PixelLayout::yuva444p) {
+  if (format.layout == PixelLayout::yuv444p || format.layout == PixelLayout::yuva444p ||
+      format.layout == PixelLayout::yuv444p10le || format.layout == PixelLayout::yuva444p10le) {
     return format.width;
   }
-  // 420 / 422 / nv12 的色度水平减半；nv12 的每采样点 2 字节在 row_bytes 中体现。
+  // 420 / 422 / nv12 / p010 的色度水平减半；交错分量字节宽在 row_bytes 中体现。
   return half_up(format.width);
 }
 
@@ -62,7 +82,7 @@ std::size_t plane_height(const VideoFrameFormat& format, std::size_t plane) noex
   if (plane == 0 || plane == 3) {
     return format.height;
   }
-  if (format.layout == PixelLayout::nv12) {
+  if (is_semi_planar(format.layout)) {
     return half_up(format.height);
   }
   if (chroma_shift_y(format.layout) == 0) {
@@ -72,14 +92,15 @@ std::size_t plane_height(const VideoFrameFormat& format, std::size_t plane) noex
 }
 
 std::size_t plane_row_bytes(const VideoFrameFormat& format, std::size_t plane) noexcept {
+  const std::size_t bps = bytes_per_sample(format.layout);
   if (plane == 0) {
     return is_rgb_layout(format.layout) ? static_cast<std::size_t>(format.width) * 4U
-                                        : static_cast<std::size_t>(format.width);
+                                        : static_cast<std::size_t>(format.width) * bps;
   }
-  if (format.layout == PixelLayout::nv12) {
-    return half_up(format.width) * 2U;
+  if (is_semi_planar(format.layout)) {
+    return half_up(format.width) * 2U * bps;
   }
-  return plane_width(format, plane);
+  return plane_width(format, plane) * bps;
 }
 
 std::size_t plane_size(const VideoFrameFormat& format, std::size_t plane) noexcept {

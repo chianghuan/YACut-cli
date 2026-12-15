@@ -4,10 +4,10 @@
 #pragma once
 
 // Windows D3D11VA 硬件视频解码后端（封装于 ffmpeg 子树，公开头零 libav / d3d11 依赖）：
-// - 通过 ID3D11VideoDevice 实机枚举 GPU 支持的硬件解码 Profile GUID，并交叉校验 FFmpeg
-//   对应解码器的 AV_HWDEVICE_TYPE_D3D11VA 能力，绕开微软商店 HEVC / AV1 / VP9 付费扩展；
-// - 严格遵守 8-bit 契约：仅输出 NV12（8-bit），遇 10-bit P010 / Alpha 流 / 不支持编码时
-//   显式返回 unsupported_format，由上层无感回落通用软解。
+// - 通过 ID3D11VideoDevice 实机枚举 GPU 支持的 8-bit 与 10-bit 硬件解码 Profile GUID，
+//   并交叉校验 FFmpeg 对应解码器的 AV_HWDEVICE_TYPE_D3D11VA 能力，绕开微软商店付费扩展；
+// - 支持 8-bit NV12 与 10-bit P010（HEVC Main10 / VP9 Profile 2 / AV1 10-bit HDR）输出；
+//   遇 12-bit / 4:2:2 / 4:4:4 / Alpha / 不支持编码时显式返回 unsupported_format，无感回落软解。
 
 #include <chrono>
 #include <memory>
@@ -28,8 +28,10 @@ inline constexpr std::string_view kD3D11VAVideoDecoderName = "windows_d3d11va_vi
 struct D3D11VACapabilityReport {
   bool available = false;
   std::vector<std::string> supported_codecs;
+  std::vector<std::string> supported_10bit_codecs;
 
   bool supports(std::string_view codec) const noexcept;
+  bool supports_10bit(std::string_view codec) const noexcept;
 };
 
 // 进程级缓存的运行期 D3D11VA 硬件能力查询（非 Windows 平台恒返回 available=false）。

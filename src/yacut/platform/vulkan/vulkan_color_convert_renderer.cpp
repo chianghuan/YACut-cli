@@ -27,13 +27,22 @@
 namespace yacut::platform::vulkan {
 namespace {
 
-ColorConvertPushConstants make_color_push_constants(const hal::ColorInfo& src,
-                                                    const hal::ColorInfo& dst, int rotation_cw,
-                                                    bool flip_horizontal,
-                                                    bool dst_is_linear) noexcept {
+bool is_10bit_input(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::p010 || fmt == hal::PixelFormat::yuv420p10le ||
+         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le ||
+         fmt == hal::PixelFormat::yuva420p10le || fmt == hal::PixelFormat::yuva422p10le ||
+         fmt == hal::PixelFormat::yuva444p10le;
+}
+
+ColorConvertPushConstants make_color_push_constants(
+    const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
+    const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
+    bool flip_horizontal, bool dst_is_linear) noexcept {
   ColorConvertPushConstants pc{};
+  const bool is_10bit = is_10bit_input(input_format);
+  const bool is_msb = (input_format == hal::PixelFormat::p010);
   const core::color_math::YuvToRgbCoeffs yuv =
-      core::color_math::yuv_to_rgb_coeffs(src.matrix, src.range);
+      core::color_math::yuv_to_rgb_coeffs(src.matrix, src.range, is_10bit, is_msb);
   pc.y_offset = yuv.y_offset;
   pc.y_scale = yuv.y_scale;
   pc.r_v = yuv.r_v;
@@ -41,6 +50,9 @@ ColorConvertPushConstants make_color_push_constants(const hal::ColorInfo& src,
   pc.g_v = yuv.g_v;
   pc.b_u = yuv.b_u;
   pc.chroma_scale = yuv.chroma_scale;
+  pc.sample_scale = yuv.sample_scale;
+  pc.chroma_zero = yuv.chroma_zero;
+  pc.hdr_peak_nits = core::color_math::effective_hdr_peak_nits(src.transfer, hdr_metadata);
 
   const int norm_rot = ((rotation_cw % 360) + 360) % 360;
   std::uint32_t rot_bits = 0;
@@ -54,10 +66,10 @@ ColorConvertPushConstants make_color_push_constants(const hal::ColorInfo& src,
   const std::uint32_t src_tf = core::color_math::transfer_code(src.transfer);
   const std::uint32_t dst_tf = dst_is_linear ? core::color_math::kTransferLinear
                                              : core::color_math::transfer_code(dst.transfer);
-  pc.flags = rot_bits | (flip_horizontal ? 4U : 0U) | ((src_tf & 3U) << 4U) |
-             ((dst_tf & 3U) << 6U) |
-             ((src.alpha == hal::AlphaMode::premultiplied) ? 256U : 0U) |
-             ((dst.alpha == hal::AlphaMode::premultiplied) ? 512U : 0U);
+  pc.flags = rot_bits | (flip_horizontal ? 4U : 0U) | ((src_tf & 7U) << 4U) |
+             ((dst_tf & 7U) << 7U) |
+             ((src.alpha == hal::AlphaMode::premultiplied) ? 1024U : 0U) |
+             ((dst.alpha == hal::AlphaMode::premultiplied) ? 2048U : 0U);
 
   const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
   const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
@@ -82,8 +94,11 @@ bool VulkanRenderer::supports_input(hal::PixelFormat format) const noexcept {
   return format == hal::PixelFormat::nv12 || format == hal::PixelFormat::yuv420p ||
          format == hal::PixelFormat::yuv422p || format == hal::PixelFormat::yuv444p ||
          format == hal::PixelFormat::yuva420p || format == hal::PixelFormat::yuva422p ||
-         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::bgra8 ||
-         format == hal::PixelFormat::rgba8;
+         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::p010 ||
+         format == hal::PixelFormat::yuv420p10le || format == hal::PixelFormat::yuv422p10le ||
+         format == hal::PixelFormat::yuv444p10le || format == hal::PixelFormat::yuva420p10le ||
+         format == hal::PixelFormat::yuva422p10le || format == hal::PixelFormat::yuva444p10le ||
+         format == hal::PixelFormat::bgra8 || format == hal::PixelFormat::rgba8;
 }
 
 core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
@@ -110,7 +125,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   if (in_storage == nullptr || !supports_input(in_storage->format)) {
     co_return core::ErrorCode::unsupported_format;
   }
-  if (in_storage->color.hdr() || request.output_color.hdr()) {
+  // 允许 HDR（PQ / HLG）输入经 BT.2390 色调映射至 SDR / 线性 BT.709 工作空间；
+  // HDR 直通输出当前阶段仍显式拒绝。
+  if (request.output_color.hdr()) {
     co_return core::ErrorCode::unsupported_format;
   }
 
@@ -150,21 +167,28 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   VkPipelineLayout pipe_layout = impl_->layout_rgb;
   VkPipeline pipeline = impl_->pso_rgb[fmt_idx];
   std::size_t expected_planes = 1;
-  if (in_storage->format == hal::PixelFormat::nv12) {
+  if (in_storage->format == hal::PixelFormat::nv12 ||
+      in_storage->format == hal::PixelFormat::p010) {
     set_layout = impl_->set_layout_2;
     pipe_layout = impl_->layout_nv12;
     pipeline = impl_->pso_nv12[fmt_idx];
     expected_planes = 2;
   } else if (in_storage->format == hal::PixelFormat::yuv420p ||
              in_storage->format == hal::PixelFormat::yuv422p ||
-             in_storage->format == hal::PixelFormat::yuv444p) {
+             in_storage->format == hal::PixelFormat::yuv444p ||
+             in_storage->format == hal::PixelFormat::yuv420p10le ||
+             in_storage->format == hal::PixelFormat::yuv422p10le ||
+             in_storage->format == hal::PixelFormat::yuv444p10le) {
     set_layout = impl_->set_layout_3;
     pipe_layout = impl_->layout_yuv420p;
     pipeline = impl_->pso_yuv420p[fmt_idx];
     expected_planes = 3;
   } else if (in_storage->format == hal::PixelFormat::yuva420p ||
              in_storage->format == hal::PixelFormat::yuva422p ||
-             in_storage->format == hal::PixelFormat::yuva444p) {
+             in_storage->format == hal::PixelFormat::yuva444p ||
+             in_storage->format == hal::PixelFormat::yuva420p10le ||
+             in_storage->format == hal::PixelFormat::yuva422p10le ||
+             in_storage->format == hal::PixelFormat::yuva444p10le) {
     set_layout = impl_->set_layout_4;
     pipe_layout = impl_->layout_yuva;
     pipeline = impl_->pso_yuva[fmt_idx];
@@ -242,8 +266,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
                               out_storage->color.transfer == hal::TransferFunction::linear);
   const ColorConvertPushConstants pc = make_color_push_constants(
-      in_storage->color, out_storage->color, request.rotation_cw, request.flip_horizontal,
-      dst_is_linear);
+      in_storage->color, out_storage->color, in_storage->format, request.hdr_metadata,
+      request.rotation_cw, request.flip_horizontal, dst_is_linear);
   vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(slot->cmd);

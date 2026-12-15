@@ -34,16 +34,22 @@
 
 namespace yacut::ffmpeg {
 
-// 实际输出的紧凑像素格式（不包含缩放；10bit 仅保留 yuv420p10le 供严格 10-bit 契约识别）。
+// 实际输出的紧凑像素格式（不包含缩放，零 libswscale 依赖；原生支持 8-bit 与 10-bit）。
 enum class YuvFormat : std::uint8_t {
   yuv420p = 0,
   yuv420p10le,
   yuv422p,
+  yuv422p10le,
   yuv444p,
+  yuv444p10le,
   nv12,
+  p010,
   yuva420p,
+  yuva420p10le,
   yuva422p,
+  yuva422p10le,
   yuva444p,
+  yuva444p10le,
   rgba8,
   bgra8,
 };

@@ -4,26 +4,34 @@
 #pragma once
 
 // 跨后端（Metal / Vulkan / CPU）色彩数学单一事实源（SSOT）：
-// - YUV ↔ RGB 浮点与 Q13 定点矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）；
-// - D65 CIE xy 原色 3×3 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020）；
-// - 精确区分 sRGB 与 BT.709 的 EOTF / OETF 曲线（及 CPU 侧 1D LUT 加速）。
+// - YUV ↔ RGB 浮点（8-bit / 10-bit LSB / P010 MSB）与 Q13 定点矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）；
+// - D65 CIE xy 原色 3×3 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020）与亮度保持软色域裁剪；
+// - 精确区分 Linear / BT.709 / sRGB / PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) 传递函数；
+// - ITU-R BT.2390 EETF HDR → SDR 色调映射（以 ITU-R BT.2408 203 nits 为 SDR 漫反射白基准）。
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 #include "yacut/core/simd/pixel_kernels.hpp"
 #include "yacut/hal/media_info.hpp"
 
 namespace yacut::core::color_math {
 
-// 与 GPU Shader 共享的传递函数编码值。
+// 与 GPU Shader 共享的传递函数编码值（3-bit，范围 0..7）。
 enum TransferCode : std::uint32_t {
   kTransferLinear = 0U,
   kTransferBt709 = 1U,
   kTransferSrgb = 2U,
+  kTransferPq = 3U,
+  kTransferHlg = 4U,
 };
+
+inline constexpr bool is_hdr_transfer_code(std::uint32_t code) noexcept {
+  return code == kTransferPq || code == kTransferHlg;
+}
 
 inline constexpr std::uint32_t transfer_code(hal::TransferFunction tf) noexcept {
   switch (tf) {
@@ -31,16 +39,41 @@ inline constexpr std::uint32_t transfer_code(hal::TransferFunction tf) noexcept 
       return kTransferLinear;
     case hal::TransferFunction::srgb:
       return kTransferSrgb;
+    case hal::TransferFunction::pq:
+      return kTransferPq;
+    case hal::TransferFunction::hlg:
+      return kTransferHlg;
     case hal::TransferFunction::sdr:
     case hal::TransferFunction::unspecified:
-    case hal::TransferFunction::pq:
-    case hal::TransferFunction::hlg:
       return kTransferBt709;
   }
   return kTransferBt709;
 }
 
-// ─── 精确 EOTF / OETF ───
+// ITU-R BT.2408 SDR 漫反射白基准亮度（nits）。
+inline constexpr float kSdrReferenceWhiteNits = 203.0F;
+inline constexpr float kPqMaxNits = 10000.0F;
+inline constexpr float kHlgNominalPeakNits = 1000.0F;
+
+inline float effective_hdr_peak_nits(hal::TransferFunction tf,
+                                     const std::optional<hal::HdrStaticMetadata>& meta) noexcept {
+  if (tf == hal::TransferFunction::hlg) {
+    return kHlgNominalPeakNits;
+  }
+  if (meta.has_value()) {
+    if (meta->max_content_light_level > kSdrReferenceWhiteNits &&
+        meta->max_content_light_level <= kPqMaxNits) {
+      return meta->max_content_light_level;
+    }
+    if (meta->mastering_max_luminance > kSdrReferenceWhiteNits &&
+        meta->mastering_max_luminance <= kPqMaxNits) {
+      return meta->mastering_max_luminance;
+    }
+  }
+  return 1000.0F;
+}
+
+// ─── 精确 EOTF / OETF（SDR + PQ + HLG）───
 
 inline float srgb_to_linear(float v) noexcept {
   const float c = std::clamp(v, 0.0F, 1.0F);
@@ -63,9 +96,129 @@ inline float linear_to_bt709(float v) noexcept {
   return (c < 0.018F) ? (c * 4.5F) : (1.099F * std::pow(c, 0.45F) - 0.099F);
 }
 
+// SMPTE ST 2084 (PQ) EOTF：非线性的 PQ 码值 [0, 1] → 物理显示亮度 [0, 10000] nits。
+inline float pq_to_nits(float v) noexcept {
+  constexpr float kM1 = 2610.0F / 16384.0F;
+  constexpr float kM2 = 2523.0F / 4096.0F * 128.0F;
+  constexpr float kC1 = 3424.0F / 4096.0F;
+  constexpr float kC2 = 2413.0F / 4096.0F * 32.0F;
+  constexpr float kC3 = 2392.0F / 4096.0F * 32.0F;
+  const float c = std::clamp(v, 0.0F, 1.0F);
+  if (c <= 0.0F) {
+    return 0.0F;
+  }
+  const float p = std::pow(c, 1.0F / kM2);
+  const float num = std::max(p - kC1, 0.0F);
+  const float den = std::max(kC2 - kC3 * p, 1e-6F);
+  return kPqMaxNits * std::pow(num / den, 1.0F / kM1);
+}
+
+// SMPTE ST 2084 (PQ) 逆 EOTF：物理显示亮度 [0, 10000] nits → PQ 码值 [0, 1]。
+inline float nits_to_pq(float nits) noexcept {
+  constexpr float kM1 = 2610.0F / 16384.0F;
+  constexpr float kM2 = 2523.0F / 4096.0F * 128.0F;
+  constexpr float kC1 = 3424.0F / 4096.0F;
+  constexpr float kC2 = 2413.0F / 4096.0F * 32.0F;
+  constexpr float kC3 = 2392.0F / 4096.0F * 32.0F;
+  const float y = std::clamp(nits / kPqMaxNits, 0.0F, 1.0F);
+  if (y <= 0.0F) {
+    return 0.0F;
+  }
+  const float ym1 = std::pow(y, kM1);
+  return std::pow((kC1 + kC2 * ym1) / (1.0F + kC3 * ym1), kM2);
+}
+
+// ARIB STD-B67 / ITU-R BT.2100 HLG 逆 OETF：[0, 1] → 场景线性光 [0, 1]。
+inline float hlg_oetf_inverse(float v) noexcept {
+  constexpr float kA = 0.17883277F;
+  constexpr float kB = 0.28466892F;
+  constexpr float kC = 0.55991073F;
+  const float c = std::clamp(v, 0.0F, 1.0F);
+  if (c <= 0.5F) {
+    return (c * c) / 3.0F;
+  }
+  return (std::exp((c - kC) / kA) + kB) / 12.0F;
+}
+
+// HLG RGB [0, 1] → 显示线性亮度（nits），含 BT.2100 OOTF（名义 1000 nits，系统 gamma = 1.2）。
+// 75% HLG 信号对应 203 nits（符合 ITU-R BT.2408 漫反射白基准）。
+inline std::array<float, 3> hlg_rgb_to_nits(float r, float g, float b) noexcept {
+  const float sr = hlg_oetf_inverse(r);
+  const float sg = hlg_oetf_inverse(g);
+  const float sb = hlg_oetf_inverse(b);
+  const float ys = 0.2627F * sr + 0.6780F * sg + 0.0593F * sb;
+  const float ootf = (ys > 1e-7F) ? (kHlgNominalPeakNits * std::pow(ys, 0.2F)) : 0.0F;
+  return {sr * ootf, sg * ootf, sb * ootf};
+}
+
+// ITU-R BT.2390 EETF（PQ 感知域 Hermite 软膝映射）：将 [0, src_peak_nits] 映射至 [0, 203] nits。
+inline float bt2390_tonemap_nits(float nits, float src_peak_nits) noexcept {
+  if (nits <= 0.0F) {
+    return 0.0F;
+  }
+  const float clamped_peak = std::clamp(src_peak_nits, kSdrReferenceWhiteNits, kPqMaxNits);
+  if (clamped_peak <= kSdrReferenceWhiteNits + 1.0F) {
+    return std::min(nits, kSdrReferenceWhiteNits);
+  }
+  const float e_src_max = nits_to_pq(clamped_peak);
+  const float e_dst_max = nits_to_pq(kSdrReferenceWhiteNits);
+  const float e1 = nits_to_pq(nits);
+  const float e2 = std::min(e1 / std::max(e_src_max, 1e-6F), 1.0F);
+  const float max_lum = e_dst_max / std::max(e_src_max, 1e-6F);
+  const float ks = std::max(0.0F, 1.5F * max_lum - 0.5F);
+  float e3 = e2;
+  if (e2 > ks && ks < 1.0F) {
+    const float span = 1.0F - ks;
+    const float t = std::clamp((e2 - ks) / span, 0.0F, 1.0F);
+    const float t2 = t * t;
+    const float t3 = t2 * t;
+    e3 = (2.0F * t3 - 3.0F * t2 + 1.0F) * ks + (t3 - 2.0F * t2 + t) * span +
+         (-2.0F * t3 + 3.0F * t2) * max_lum;
+  }
+  const float e4 = std::min(e3 * e_src_max, e_dst_max);
+  return std::clamp(pq_to_nits(e4), 0.0F, kSdrReferenceWhiteNits);
+}
+
+// HDR（PQ / HLG）→ SDR 线性光 [0, 1]（MaxRGB BT.2390，保色相且避免通道硬截断偏色）。
+inline std::array<float, 3> hdr_to_sdr_linear_rgb(float r, float g, float b, std::uint32_t src_tf,
+                                                  float src_peak_nits) noexcept {
+  std::array<float, 3> nits{};
+  if (src_tf == kTransferPq) {
+    nits = {pq_to_nits(r), pq_to_nits(g), pq_to_nits(b)};
+  } else {
+    nits = hlg_rgb_to_nits(r, g, b);
+  }
+  const float peak_ch = std::max({nits[0], nits[1], nits[2]});
+  if (peak_ch <= 1e-6F) {
+    return {0.0F, 0.0F, 0.0F};
+  }
+  const float mapped_nits = bt2390_tonemap_nits(peak_ch, src_peak_nits);
+  const float scale = (mapped_nits / peak_ch) / kSdrReferenceWhiteNits;
+  return {std::clamp(nits[0] * scale, 0.0F, 1.0F), std::clamp(nits[1] * scale, 0.0F, 1.0F),
+          std::clamp(nits[2] * scale, 0.0F, 1.0F)};
+}
+
+// 亮度保持的色域软裁剪（避免 BT.2020 → BT.709 矩阵产生负通道硬截断导致的色相/亮度突变）。
+inline std::array<float, 3> gamut_clip_preserve_luma_bt709(float r, float g, float b) noexcept {
+  const float min_c = std::min({r, g, b});
+  if (min_c < 0.0F) {
+    const float luma = std::max(0.2126F * r + 0.7152F * g + 0.0722F * b, 0.0F);
+    if (luma <= 1e-6F) {
+      return {0.0F, 0.0F, 0.0F};
+    }
+    const float t = luma / (luma - min_c);
+    r = luma + (r - luma) * t;
+    g = luma + (g - luma) * t;
+    b = luma + (b - luma) * t;
+  }
+  return {std::clamp(r, 0.0F, 1.0F), std::clamp(g, 0.0F, 1.0F), std::clamp(b, 0.0F, 1.0F)};
+}
+
 inline float to_linear(float v, std::uint32_t code) noexcept {
   if (code == kTransferLinear) return v;
   if (code == kTransferSrgb) return srgb_to_linear(v);
+  if (code == kTransferPq) return pq_to_nits(v) / kSdrReferenceWhiteNits;
+  if (code == kTransferHlg) return hlg_oetf_inverse(v);
   return bt709_to_linear(v);
 }
 
@@ -146,15 +299,30 @@ struct YuvToRgbCoeffs {
   float g_v = -0.468124F;
   float b_u = 1.8556F;
   float chroma_scale = 255.0F / 224.0F;
+  float chroma_zero = 128.0F / 255.0F;
+  // GPU 归一化采样乘子：8-bit=1.0，P010(MSB)=65535/65472，10-bit 平面(LSB)=65535/1023。
+  float sample_scale = 1.0F;
 };
 
 inline constexpr YuvToRgbCoeffs yuv_to_rgb_coeffs(hal::MatrixCoefficients matrix,
-                                                  hal::ColorRange range) noexcept {
+                                                  hal::ColorRange range,
+                                                  bool is_10bit = false,
+                                                  bool is_msb_aligned = false) noexcept {
   YuvToRgbCoeffs c{};
   const bool full_range = (range == hal::ColorRange::full);
-  c.y_offset = full_range ? 0.0F : (16.0F / 255.0F);
-  c.y_scale = full_range ? 1.0F : (255.0F / 219.0F);
-  c.chroma_scale = full_range ? 1.0F : (255.0F / 224.0F);
+  if (is_10bit) {
+    c.sample_scale = is_msb_aligned ? (65535.0F / 65472.0F) : (65535.0F / 1023.0F);
+    c.chroma_zero = 512.0F / 1023.0F;
+    c.y_offset = full_range ? 0.0F : (64.0F / 1023.0F);
+    c.y_scale = full_range ? 1.0F : (1023.0F / 876.0F);
+    c.chroma_scale = full_range ? 1.0F : (1023.0F / 896.0F);
+  } else {
+    c.sample_scale = 1.0F;
+    c.chroma_zero = 128.0F / 255.0F;
+    c.y_offset = full_range ? 0.0F : (16.0F / 255.0F);
+    c.y_scale = full_range ? 1.0F : (255.0F / 219.0F);
+    c.chroma_scale = full_range ? 1.0F : (255.0F / 224.0F);
+  }
 
   const LumaWeights w = luma_weights_for_matrix(matrix);
   c.r_v = 2.0F * (1.0F - w.kr);

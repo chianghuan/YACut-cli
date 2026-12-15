@@ -60,12 +60,17 @@ struct ColorConvertUniformsCpu {
   std::uint32_t dst_transfer = 1;
   std::uint32_t src_premultiplied = 0;
   std::uint32_t dst_premultiplied = 1;
-  std::uint32_t pad0 = 0;
-  std::uint32_t pad1 = 0;
+  float sample_scale = 1.0F;
+  float chroma_zero = 128.0F / 255.0F;
   float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
   float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+  float hdr_peak_nits = 1000.0F;
+  float pad0 = 0.0F;
+  float pad1 = 0.0F;
+  float pad2 = 0.0F;
 };
+static_assert(sizeof(ColorConvertUniformsCpu) == 128);
 
 // compose 片元的 uniform，须与 metal_color_convert_shaders.hpp 中的 MSL 布局一致。
 struct ComposeUniformsCpu {

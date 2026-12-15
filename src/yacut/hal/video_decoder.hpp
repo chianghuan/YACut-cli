@@ -94,10 +94,16 @@ enum class DecodedPixelFormat : std::uint8_t {
   yuv422p,
   yuv444p,
   nv12,
-  yuv420p10le,
+  p010,          // 10-bit 4:2:0 半平面（MSB 对齐，D3D11VA / VideoToolbox 原生）
+  yuv420p10le,   // 10-bit 4:2:0 平面（LSB 对齐）
+  yuv422p10le,   // 10-bit 4:2:2 平面（LSB 对齐，ProRes 422 / HEVC 422 等）
+  yuv444p10le,   // 10-bit 4:4:4 平面（LSB 对齐，ProRes 4444 无 Alpha 等）
   yuva420p,
   yuva422p,
   yuva444p,
+  yuva420p10le,  // 10-bit 4:2:0 + Alpha 平面（LSB 对齐）
+  yuva422p10le,  // 10-bit 4:2:2 + Alpha 平面（LSB 对齐）
+  yuva444p10le,  // 10-bit 4:4:4 + Alpha 平面（LSB 对齐，ProRes 4444 / 4444 XQ）
   rgba8,
   bgra8,
 };

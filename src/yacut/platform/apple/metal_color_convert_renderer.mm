@@ -26,12 +26,22 @@
 namespace yacut::platform::apple {
 namespace {
 
-ColorConvertUniformsCpu make_color_uniforms(const hal::ColorInfo& src, const hal::ColorInfo& dst,
-                                            int rotation_cw, bool flip_horizontal,
-                                            bool dst_is_linear) noexcept {
+bool is_10bit_input(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::p010 || fmt == hal::PixelFormat::yuv420p10le ||
+         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le ||
+         fmt == hal::PixelFormat::yuva420p10le || fmt == hal::PixelFormat::yuva422p10le ||
+         fmt == hal::PixelFormat::yuva444p10le;
+}
+
+ColorConvertUniformsCpu make_color_uniforms(
+    const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
+    const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
+    bool flip_horizontal, bool dst_is_linear) noexcept {
   ColorConvertUniformsCpu u;
+  const bool is_10bit = is_10bit_input(input_format);
+  const bool is_msb = (input_format == hal::PixelFormat::p010);
   const core::color_math::YuvToRgbCoeffs yuv =
-      core::color_math::yuv_to_rgb_coeffs(src.matrix, src.range);
+      core::color_math::yuv_to_rgb_coeffs(src.matrix, src.range, is_10bit, is_msb);
   u.y_offset = yuv.y_offset;
   u.y_scale = yuv.y_scale;
   u.r_v = yuv.r_v;
@@ -39,6 +49,9 @@ ColorConvertUniformsCpu make_color_uniforms(const hal::ColorInfo& src, const hal
   u.g_v = yuv.g_v;
   u.b_u = yuv.b_u;
   u.chroma_scale = yuv.chroma_scale;
+  u.sample_scale = yuv.sample_scale;
+  u.chroma_zero = yuv.chroma_zero;
+  u.hdr_peak_nits = core::color_math::effective_hdr_peak_nits(src.transfer, hdr_metadata);
 
   const int norm_rot = ((rotation_cw % 360) + 360) % 360;
   u.rotation_cw = static_cast<std::uint32_t>(norm_rot);
@@ -73,8 +86,11 @@ bool MetalRenderer::supports_input(hal::PixelFormat format) const noexcept {
   return format == hal::PixelFormat::nv12 || format == hal::PixelFormat::yuv420p ||
          format == hal::PixelFormat::yuv422p || format == hal::PixelFormat::yuv444p ||
          format == hal::PixelFormat::yuva420p || format == hal::PixelFormat::yuva422p ||
-         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::bgra8 ||
-         format == hal::PixelFormat::rgba8;
+         format == hal::PixelFormat::yuva444p || format == hal::PixelFormat::p010 ||
+         format == hal::PixelFormat::yuv420p10le || format == hal::PixelFormat::yuv422p10le ||
+         format == hal::PixelFormat::yuv444p10le || format == hal::PixelFormat::yuva420p10le ||
+         format == hal::PixelFormat::yuva422p10le || format == hal::PixelFormat::yuva444p10le ||
+         format == hal::PixelFormat::bgra8 || format == hal::PixelFormat::rgba8;
 }
 
 core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
@@ -101,7 +117,9 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   if (in_tex == nullptr || !supports_input(in_tex->format)) {
     co_return core::ErrorCode::unsupported_format;
   }
-  if (in_tex->color.hdr() || request.output_color.hdr()) {
+  // 允许 HDR（PQ / HLG）输入经 BT.2390 色调映射至 SDR / 线性 BT.709 工作空间；
+  // HDR 直通输出当前阶段仍显式拒绝。
+  if (request.output_color.hdr()) {
     co_return core::ErrorCode::unsupported_format;
   }
 
@@ -138,15 +156,21 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
 
     const std::size_t fmt_idx = format_index(request.output_format);
     id<MTLRenderPipelineState> pso = nil;
-    if (in_tex->format == hal::PixelFormat::nv12) {
+    if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {
       pso = impl_->pso_nv12[fmt_idx];
     } else if (in_tex->format == hal::PixelFormat::yuv420p ||
                in_tex->format == hal::PixelFormat::yuv422p ||
-               in_tex->format == hal::PixelFormat::yuv444p) {
+               in_tex->format == hal::PixelFormat::yuv444p ||
+               in_tex->format == hal::PixelFormat::yuv420p10le ||
+               in_tex->format == hal::PixelFormat::yuv422p10le ||
+               in_tex->format == hal::PixelFormat::yuv444p10le) {
       pso = impl_->pso_yuv420p[fmt_idx];
     } else if (in_tex->format == hal::PixelFormat::yuva420p ||
                in_tex->format == hal::PixelFormat::yuva422p ||
-               in_tex->format == hal::PixelFormat::yuva444p) {
+               in_tex->format == hal::PixelFormat::yuva444p ||
+               in_tex->format == hal::PixelFormat::yuva420p10le ||
+               in_tex->format == hal::PixelFormat::yuva422p10le ||
+               in_tex->format == hal::PixelFormat::yuva444p10le) {
       pso = impl_->pso_yuva[fmt_idx];
     } else {
       pso = impl_->pso_rgb[fmt_idx];
@@ -176,10 +200,11 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
                                 out_gpu->color.transfer == hal::TransferFunction::linear);
     const ColorConvertUniformsCpu uniforms = make_color_uniforms(
-        in_tex->color, out_gpu->color, request.rotation_cw, request.flip_horizontal, dst_is_linear);
+        in_tex->color, out_gpu->color, in_tex->format, request.hdr_metadata, request.rotation_cw,
+        request.flip_horizontal, dst_is_linear);
     [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
 
-    if (in_tex->format == hal::PixelFormat::nv12) {
+    if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {
       id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
       id<MTLTexture> tuv =
           (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
@@ -191,7 +216,10 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       [enc setFragmentTexture:tuv atIndex:1];
     } else if (in_tex->format == hal::PixelFormat::yuv420p ||
                in_tex->format == hal::PixelFormat::yuv422p ||
-               in_tex->format == hal::PixelFormat::yuv444p) {
+               in_tex->format == hal::PixelFormat::yuv444p ||
+               in_tex->format == hal::PixelFormat::yuv420p10le ||
+               in_tex->format == hal::PixelFormat::yuv422p10le ||
+               in_tex->format == hal::PixelFormat::yuv444p10le) {
       id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
       id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
       id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);
@@ -204,7 +232,10 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       [enc setFragmentTexture:tv atIndex:2];
     } else if (in_tex->format == hal::PixelFormat::yuva420p ||
                in_tex->format == hal::PixelFormat::yuva422p ||
-               in_tex->format == hal::PixelFormat::yuva444p) {
+               in_tex->format == hal::PixelFormat::yuva444p ||
+               in_tex->format == hal::PixelFormat::yuva420p10le ||
+               in_tex->format == hal::PixelFormat::yuva422p10le ||
+               in_tex->format == hal::PixelFormat::yuva444p10le) {
       id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
       id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
       id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);

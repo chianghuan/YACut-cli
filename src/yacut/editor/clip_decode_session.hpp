@@ -124,6 +124,7 @@ struct SourceProbeMeta {
   pipeline::PixelLayout layout = pipeline::PixelLayout::yuv420p;
   hal::TextureKind texture_kind = hal::TextureKind::cpu_buffer;
   hal::ColorInfo source_color{};
+  std::optional<hal::HdrStaticMetadata> hdr_metadata;
 };
 
 struct SourceProbeCache {
@@ -206,6 +207,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     bitstream_format_ = video->video.bitstream_format;
     has_alpha_ = video->video.has_alpha;
     source_color_ = video->video.color;
+    hdr_metadata_ = video->video.hdr_metadata;
     parameter_sets_.clear();
     parameter_sets_.reserve(video->video.parameter_sets.size());
     for (const std::span<const std::uint8_t> set : video->video.parameter_sets) {
@@ -224,6 +226,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
         layout_ = cached->layout;
         texture_kind_ = cached->texture_kind;
         source_color_ = cached->source_color;
+        hdr_metadata_ = cached->hdr_metadata;
         probed = true;
       }
     }
@@ -296,7 +299,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
           if (probe_cache_ != nullptr) {
             probe_cache_->store(path_, SourceProbeMeta{decoder_backend_, decoded_width_,
                                                        decoded_height_, layout_, texture_kind_,
-                                                       source_color_});
+                                                       source_color_, hdr_metadata_});
           }
           probed = true;
           break;
@@ -458,6 +461,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
     dst.width = decoded_width_;
     dst.height = decoded_height_;
     dst.color = source_color_;
+    dst.hdr_metadata = hdr_metadata_;
     dst.rotation_cw = geo.orientation.rotation_cw;
     dst.flip_horizontal = geo.orientation.flip_horizontal;
     dst.sar_scale_x = geo.sar_scale_x;
@@ -770,6 +774,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   pipeline::PixelLayout layout_ = pipeline::PixelLayout::yuv420p;
   hal::TextureKind texture_kind_ = hal::TextureKind::cpu_buffer;
   hal::ColorInfo source_color_{};
+  std::optional<hal::HdrStaticMetadata> hdr_metadata_;
   int rotation_cw_ = 0;
   bool flip_horizontal_ = false;
   std::uint32_t sar_num_ = 1;

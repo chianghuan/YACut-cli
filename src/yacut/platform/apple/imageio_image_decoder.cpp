@@ -166,7 +166,7 @@ core::Expected<hal::DecodedImage> ImageIOImageDecoder::decode_file(
   out.height = height;
   out.stride = stride;
   out.format = hal::PixelFormat::bgra8;
-  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
                              hal::MatrixCoefficients::identity, hal::ColorRange::full,
                              hal::BitDepth::bit8};
   return out;

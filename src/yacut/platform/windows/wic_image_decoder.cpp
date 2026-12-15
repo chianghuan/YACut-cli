@@ -271,7 +271,7 @@ core::Expected<hal::DecodedImage> WicImageDecoder::decode_file(
   out.height = static_cast<std::uint32_t>(height);
   out.stride = stride;
   out.format = hal::PixelFormat::bgra8;
-  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+  out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
                              hal::MatrixCoefficients::identity, hal::ColorRange::full,
                              hal::BitDepth::bit8};
   return out;

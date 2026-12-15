@@ -61,20 +61,136 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
   }
 }
 
+// 10-bit 紧凑平面 / 半平面（P010 MSB / YUV*10LE / YUVA*10LE LSB）CPU 高精度直出 BGRA8：
+// 复用 core::color_math 单一事实源，完整执行 YUV→RGB、PQ/HLG EOTF + BT.2390 色调映射、
+// 线性色域 3×3 + 亮度保持色域裁剪、目标 OETF 与 Premultiplied Alpha，与 GPU 渲染器语义一致。
+void convert_10bit_yuv_to_bgra_cpu(const std::uint8_t* src, std::uint32_t width,
+                                   std::uint32_t height, pipeline::PixelLayout layout,
+                                   const hal::ColorInfo& src_color,
+                                   const std::optional<hal::HdrStaticMetadata>& hdr_meta,
+                                   const hal::ColorInfo& dst_color, std::uint8_t* dst) noexcept {
+  const bool is_p010 = (layout == pipeline::PixelLayout::p010);
+  const bool full_x = (layout == pipeline::PixelLayout::yuv444p10le ||
+                       layout == pipeline::PixelLayout::yuva444p10le);
+  const bool half_y = (is_p010 || layout == pipeline::PixelLayout::yuv420p10le ||
+                       layout == pipeline::PixelLayout::yuva420p10le);
+  const bool has_alpha = pipeline::is_yuva_layout(layout);
+  const std::uint32_t cw = full_x ? width : (width + 1U) / 2U;
+  const std::uint32_t ch = half_y ? (height + 1U) / 2U : height;
+  const std::size_t y_samples = static_cast<std::size_t>(width) * height;
+  const std::size_t c_samples = static_cast<std::size_t>(cw) * ch;
+
+  const auto* y_plane = reinterpret_cast<const std::uint16_t*>(src);
+  const auto* uv_plane = is_p010 ? (y_plane + y_samples) : nullptr;
+  const auto* u_plane = is_p010 ? nullptr : (y_plane + y_samples);
+  const auto* v_plane = is_p010 ? nullptr : (u_plane + c_samples);
+  const auto* a_plane = has_alpha ? (v_plane + c_samples) : nullptr;
+
+  const core::color_math::YuvToRgbCoeffs yuv =
+      core::color_math::yuv_to_rgb_coeffs(src_color.matrix, src_color.range, true, is_p010);
+  const float norm_scale = is_p010 ? (1.0F / 65472.0F) : (1.0F / 1023.0F);
+
+  const hal::ColorPrimaries sp = core::color_math::effective_primaries(src_color.primaries);
+  const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst_color.primaries);
+  const bool need_gamut = (sp != dp);
+  const core::color_math::Mat3 gm =
+      need_gamut ? core::color_math::gamut_matrix(sp, dp) : core::color_math::Mat3{};
+  const std::uint32_t src_tf = core::color_math::transfer_code(src_color.transfer);
+  const std::uint32_t dst_tf = core::color_math::transfer_code(dst_color.transfer);
+  const bool is_hdr = core::color_math::is_hdr_transfer_code(src_tf);
+  const bool need_color = is_hdr || need_gamut || (src_tf != dst_tf);
+  const float peak_nits = core::color_math::effective_hdr_peak_nits(src_color.transfer, hdr_meta);
+  const bool dst_premult = (dst_color.alpha == hal::AlphaMode::premultiplied);
+  const bool half_x = !full_x;
+
+  for (std::uint32_t row = 0; row < height; ++row) {
+    const std::uint32_t cy = half_y ? (row >> 1U) : row;
+    const std::uint16_t* y_row = y_plane + static_cast<std::size_t>(row) * width;
+    const std::uint16_t* uv_row =
+        is_p010 ? (uv_plane + static_cast<std::size_t>(cy) * cw * 2U) : nullptr;
+    const std::uint16_t* u_row = is_p010 ? nullptr : (u_plane + static_cast<std::size_t>(cy) * cw);
+    const std::uint16_t* v_row = is_p010 ? nullptr : (v_plane + static_cast<std::size_t>(cy) * cw);
+    const std::uint16_t* a_row =
+        has_alpha ? (a_plane + static_cast<std::size_t>(row) * width) : nullptr;
+    std::uint8_t* out_row = dst + static_cast<std::size_t>(row) * width * 4U;
+
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const std::uint32_t cx = half_x ? (x >> 1U) : x;
+      const float y_norm = static_cast<float>(y_row[x]) * norm_scale;
+      const float u_norm =
+          static_cast<float>(is_p010 ? uv_row[cx * 2U + 0U] : u_row[cx]) * norm_scale;
+      const float v_norm =
+          static_cast<float>(is_p010 ? uv_row[cx * 2U + 1U] : v_row[cx]) * norm_scale;
+
+      const float y_val = (y_norm - yuv.y_offset) * yuv.y_scale;
+      const float cb = (u_norm - yuv.chroma_zero) * yuv.chroma_scale;
+      const float cr = (v_norm - yuv.chroma_zero) * yuv.chroma_scale;
+      float r = std::clamp(y_val + yuv.r_v * cr, 0.0F, 1.0F);
+      float g = std::clamp(y_val + yuv.g_u * cb + yuv.g_v * cr, 0.0F, 1.0F);
+      float b = std::clamp(y_val + yuv.b_u * cb, 0.0F, 1.0F);
+
+      if (need_color) {
+        if (is_hdr) {
+          const auto lin = core::color_math::hdr_to_sdr_linear_rgb(r, g, b, src_tf, peak_nits);
+          r = lin[0];
+          g = lin[1];
+          b = lin[2];
+        } else {
+          r = core::color_math::to_linear(r, src_tf);
+          g = core::color_math::to_linear(g, src_tf);
+          b = core::color_math::to_linear(b, src_tf);
+        }
+        if (need_gamut) {
+          const float nr = gm.m[0][0] * r + gm.m[0][1] * g + gm.m[0][2] * b;
+          const float ng = gm.m[1][0] * r + gm.m[1][1] * g + gm.m[1][2] * b;
+          const float nb = gm.m[2][0] * r + gm.m[2][1] * g + gm.m[2][2] * b;
+          if (is_hdr) {
+            const auto clipped = core::color_math::gamut_clip_preserve_luma_bt709(nr, ng, nb);
+            r = clipped[0];
+            g = clipped[1];
+            b = clipped[2];
+          } else {
+            r = std::clamp(nr, 0.0F, 1.0F);
+            g = std::clamp(ng, 0.0F, 1.0F);
+            b = std::clamp(nb, 0.0F, 1.0F);
+          }
+        }
+        r = core::color_math::from_linear(std::clamp(r, 0.0F, 1.0F), dst_tf);
+        g = core::color_math::from_linear(std::clamp(g, 0.0F, 1.0F), dst_tf);
+        b = core::color_math::from_linear(std::clamp(b, 0.0F, 1.0F), dst_tf);
+      }
+
+      const float a = has_alpha ? std::clamp(static_cast<float>(a_row[x]) * norm_scale, 0.0F, 1.0F)
+                                : 1.0F;
+      if (dst_premult && has_alpha) {
+        r *= a;
+        g *= a;
+        b *= a;
+      }
+      out_row[x * 4U + 0U] = static_cast<std::uint8_t>(std::clamp(b, 0.0F, 1.0F) * 255.0F + 0.5F);
+      out_row[x * 4U + 1U] = static_cast<std::uint8_t>(std::clamp(g, 0.0F, 1.0F) * 255.0F + 0.5F);
+      out_row[x * 4U + 2U] = static_cast<std::uint8_t>(std::clamp(r, 0.0F, 1.0F) * 255.0F + 0.5F);
+      out_row[x * 4U + 3U] = static_cast<std::uint8_t>(a * 255.0F + 0.5F);
+    }
+  }
+}
+
 core::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept {
   return core::color_math::yuv_to_rgb_q13(color.matrix, color.range);
 }
 
-// CPU 兜底色彩归一化：精确区分 sRGB vs BT.709 传递函数 + 线性光 Primaries 3×3 + Premultiplied Alpha。
+// CPU 兜底色彩归一化：精确区分 sRGB / BT.709 / PQ / HLG + BT.2390 HDR→SDR + Primaries 3×3 + Premultiplied Alpha。
 void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_count,
-                                      const hal::ColorInfo& src, const hal::ColorInfo& dst,
-                                      bool source_has_alpha) noexcept {
+                                      const hal::ColorInfo& src,
+                                      const std::optional<hal::HdrStaticMetadata>& hdr_meta,
+                                      const hal::ColorInfo& dst, bool source_has_alpha) noexcept {
   const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
   const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
   const bool need_gamut = (sp != dp);
   const std::uint32_t src_tf = core::color_math::transfer_code(src.transfer);
   const std::uint32_t dst_tf = core::color_math::transfer_code(dst.transfer);
-  const bool need_transfer = (src_tf != dst_tf);
+  const bool is_hdr = core::color_math::is_hdr_transfer_code(src_tf);
+  const bool need_transfer = is_hdr || (src_tf != dst_tf);
   const bool need_color = need_gamut || need_transfer;
   const bool src_premult = !source_has_alpha || (src.alpha == hal::AlphaMode::premultiplied);
   const bool dst_premult = (dst.alpha == hal::AlphaMode::premultiplied);
@@ -83,6 +199,7 @@ void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_coun
     return;
   }
 
+  const float peak_nits = core::color_math::effective_hdr_peak_nits(src.transfer, hdr_meta);
   const core::color_math::Mat3 gm = need_gamut ? core::color_math::gamut_matrix(sp, dp)
                                                : core::color_math::Mat3{};
   const core::color_math::TransferLuts& luts = core::color_math::transfer_luts();
@@ -119,16 +236,35 @@ void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_coun
       g_u8 = static_cast<std::uint8_t>(std::min<std::uint32_t>(255U, (g_u8 * 255U + a_u8 / 2U) / a_u8));
       r_u8 = static_cast<std::uint8_t>(std::min<std::uint32_t>(255U, (r_u8 * 255U + a_u8 / 2U) / a_u8));
     }
-    float r = src_is_linear ? (static_cast<float>(r_u8) * (1.0F / 255.0F)) : to_lin[r_u8];
-    float g = src_is_linear ? (static_cast<float>(g_u8) * (1.0F / 255.0F)) : to_lin[g_u8];
-    float b = src_is_linear ? (static_cast<float>(b_u8) * (1.0F / 255.0F)) : to_lin[b_u8];
+    float r = 0.0F;
+    float g = 0.0F;
+    float b = 0.0F;
+    if (is_hdr) {
+      const auto lin = core::color_math::hdr_to_sdr_linear_rgb(
+          static_cast<float>(r_u8) * (1.0F / 255.0F), static_cast<float>(g_u8) * (1.0F / 255.0F),
+          static_cast<float>(b_u8) * (1.0F / 255.0F), src_tf, peak_nits);
+      r = lin[0];
+      g = lin[1];
+      b = lin[2];
+    } else {
+      r = src_is_linear ? (static_cast<float>(r_u8) * (1.0F / 255.0F)) : to_lin[r_u8];
+      g = src_is_linear ? (static_cast<float>(g_u8) * (1.0F / 255.0F)) : to_lin[g_u8];
+      b = src_is_linear ? (static_cast<float>(b_u8) * (1.0F / 255.0F)) : to_lin[b_u8];
+    }
     if (need_gamut) {
       const float nr = gm.m[0][0] * r + gm.m[0][1] * g + gm.m[0][2] * b;
       const float ng = gm.m[1][0] * r + gm.m[1][1] * g + gm.m[1][2] * b;
       const float nb = gm.m[2][0] * r + gm.m[2][1] * g + gm.m[2][2] * b;
-      r = nr;
-      g = ng;
-      b = nb;
+      if (is_hdr) {
+        const auto clipped = core::color_math::gamut_clip_preserve_luma_bt709(nr, ng, nb);
+        r = clipped[0];
+        g = clipped[1];
+        b = clipped[2];
+      } else {
+        r = nr;
+        g = ng;
+        b = nb;
+      }
     }
     const float cr = std::clamp(r, 0.0F, 1.0F);
     const float cg = std::clamp(g, 0.0F, 1.0F);
@@ -255,6 +391,12 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     return core::ErrorCode::invalid_argument;
   }
 
+  if (pipeline::is_10bit_layout(pkt.layout)) {
+    convert_10bit_yuv_to_bgra_cpu(src_bytes, pkt.width, pkt.height, pkt.layout, pkt.color,
+                                  pkt.hdr_metadata, target_color, dst_bgra);
+    return {};
+  }
+
   if (pkt.layout == pipeline::PixelLayout::yuv420p || pkt.layout == pipeline::PixelLayout::nv12) {
     const std::size_t y_size = static_cast<std::size_t>(pkt.width) * pkt.height;
     const std::size_t cw = (pkt.width + 1U) / 2U;
@@ -300,7 +442,7 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
 
   const bool source_has_alpha = pipeline::has_alpha_layout(pkt.layout);
   apply_color_and_premult_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
-                                   pkt.color, target_color, source_has_alpha);
+                                   pkt.color, pkt.hdr_metadata, target_color, source_has_alpha);
   return {};
 }
 
@@ -376,6 +518,7 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
       req.output_height = out_h;
       req.output_format = ctx.working_format();
       req.output_color = ctx.working_color();
+      req.hdr_metadata = pkt->hdr_metadata;
       req.rotation_cw = pkt->rotation_cw;
       req.flip_horizontal = pkt->flip_horizontal;
       auto converted = co_await color_renderer->render(req, token);

@@ -123,6 +123,10 @@ const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) no
   if (lower == "vvc" || lower == "h266" || lower == "vvc1" || lower == "vvi1") {
     return avcodec_find_decoder_by_name("vvc");
   }
+  if (lower == "prores" || lower == "prores_ks" || lower == "apch" || lower == "apcn" ||
+      lower == "apcs" || lower == "apco" || lower == "ap4h" || lower == "ap4x") {
+    return avcodec_find_decoder(AV_CODEC_ID_PRORES);
+  }
   if (lower == "gif") {
     return avcodec_find_decoder(AV_CODEC_ID_GIF);
   }
@@ -166,21 +170,40 @@ bool map_direct_av_format(int format, YuvFormat& out) noexcept {
     case AV_PIX_FMT_YUVJ422P:
       out = YuvFormat::yuv422p;
       return true;
+    case AV_PIX_FMT_YUV422P10LE:
+      out = YuvFormat::yuv422p10le;
+      return true;
     case AV_PIX_FMT_YUV444P:
     case AV_PIX_FMT_YUVJ444P:
       out = YuvFormat::yuv444p;
       return true;
+    case AV_PIX_FMT_YUV444P10LE:
+      out = YuvFormat::yuv444p10le;
+      return true;
     case AV_PIX_FMT_NV12:
       out = YuvFormat::nv12;
+      return true;
+    case AV_PIX_FMT_P010LE:
+    case AV_PIX_FMT_P016LE:
+      out = YuvFormat::p010;
       return true;
     case AV_PIX_FMT_YUVA420P:
       out = YuvFormat::yuva420p;
       return true;
+    case AV_PIX_FMT_YUVA420P10LE:
+      out = YuvFormat::yuva420p10le;
+      return true;
     case AV_PIX_FMT_YUVA422P:
       out = YuvFormat::yuva422p;
       return true;
+    case AV_PIX_FMT_YUVA422P10LE:
+      out = YuvFormat::yuva422p10le;
+      return true;
     case AV_PIX_FMT_YUVA444P:
       out = YuvFormat::yuva444p;
+      return true;
+    case AV_PIX_FMT_YUVA444P10LE:
+      out = YuvFormat::yuva444p10le;
       return true;
     case AV_PIX_FMT_RGBA:
       out = YuvFormat::rgba8;
@@ -193,7 +216,7 @@ bool map_direct_av_format(int format, YuvFormat& out) noexcept {
   }
 }
 
-// 将非 10-bit 边缘 8-bit 格式无损归一化到核心原生格式（零 libswscale 依赖）。
+// 将非直通 8-bit 及 10/12/16-bit 边缘格式高精度归一化到核心原生格式（零 libswscale 依赖）。
 bool map_normalized_av_format(int format, YuvFormat& out) noexcept {
   if (map_direct_av_format(format, out)) {
     return true;
@@ -214,6 +237,37 @@ bool map_normalized_av_format(int format, YuvFormat& out) noexcept {
       return true;
     case AV_PIX_FMT_YUV410P:
       out = YuvFormat::yuv420p;
+      return true;
+    case AV_PIX_FMT_YUV420P12LE:
+    case AV_PIX_FMT_YUV420P16LE:
+    case AV_PIX_FMT_YUV420P10BE:
+    case AV_PIX_FMT_GRAY10LE:
+    case AV_PIX_FMT_GRAY12LE:
+    case AV_PIX_FMT_GRAY16LE:
+      out = YuvFormat::yuv420p10le;
+      return true;
+    case AV_PIX_FMT_YUV422P12LE:
+    case AV_PIX_FMT_YUV422P16LE:
+    case AV_PIX_FMT_YUV422P10BE:
+    case AV_PIX_FMT_P210LE:
+      out = YuvFormat::yuv422p10le;
+      return true;
+    case AV_PIX_FMT_YUV444P12LE:
+    case AV_PIX_FMT_YUV444P16LE:
+    case AV_PIX_FMT_YUV444P10BE:
+    case AV_PIX_FMT_P410LE:
+      out = YuvFormat::yuv444p10le;
+      return true;
+    case AV_PIX_FMT_YUVA420P16LE:
+      out = YuvFormat::yuva420p10le;
+      return true;
+    case AV_PIX_FMT_YUVA422P12LE:
+    case AV_PIX_FMT_YUVA422P16LE:
+      out = YuvFormat::yuva422p10le;
+      return true;
+    case AV_PIX_FMT_YUVA444P12LE:
+    case AV_PIX_FMT_YUVA444P16LE:
+      out = YuvFormat::yuva444p10le;
       return true;
     case AV_PIX_FMT_RGB0:
     case AV_PIX_FMT_RGB24:
@@ -241,11 +295,26 @@ bool is_rgb_output_format(YuvFormat format) noexcept {
   return format == YuvFormat::rgba8 || format == YuvFormat::bgra8;
 }
 
+bool is_10bit_output_format(YuvFormat format) noexcept {
+  return format == YuvFormat::p010 || format == YuvFormat::yuv420p10le ||
+         format == YuvFormat::yuv422p10le || format == YuvFormat::yuv444p10le ||
+         format == YuvFormat::yuva420p10le || format == YuvFormat::yuva422p10le ||
+         format == YuvFormat::yuva444p10le;
+}
+
 bool is_alpha_av_format(int format) noexcept {
   switch (format) {
     case AV_PIX_FMT_YUVA420P:
     case AV_PIX_FMT_YUVA422P:
     case AV_PIX_FMT_YUVA444P:
+    case AV_PIX_FMT_YUVA420P10LE:
+    case AV_PIX_FMT_YUVA422P10LE:
+    case AV_PIX_FMT_YUVA444P10LE:
+    case AV_PIX_FMT_YUVA422P12LE:
+    case AV_PIX_FMT_YUVA444P12LE:
+    case AV_PIX_FMT_YUVA420P16LE:
+    case AV_PIX_FMT_YUVA422P16LE:
+    case AV_PIX_FMT_YUVA444P16LE:
     case AV_PIX_FMT_RGBA:
     case AV_PIX_FMT_BGRA:
     case AV_PIX_FMT_ARGB:
@@ -267,16 +336,28 @@ AVPixelFormat av_format_of(YuvFormat format) noexcept {
       return AV_PIX_FMT_YUV420P10LE;
     case YuvFormat::yuv422p:
       return AV_PIX_FMT_YUV422P;
+    case YuvFormat::yuv422p10le:
+      return AV_PIX_FMT_YUV422P10LE;
     case YuvFormat::yuv444p:
       return AV_PIX_FMT_YUV444P;
+    case YuvFormat::yuv444p10le:
+      return AV_PIX_FMT_YUV444P10LE;
     case YuvFormat::nv12:
       return AV_PIX_FMT_NV12;
+    case YuvFormat::p010:
+      return AV_PIX_FMT_P010LE;
     case YuvFormat::yuva420p:
       return AV_PIX_FMT_YUVA420P;
+    case YuvFormat::yuva420p10le:
+      return AV_PIX_FMT_YUVA420P10LE;
     case YuvFormat::yuva422p:
       return AV_PIX_FMT_YUVA422P;
+    case YuvFormat::yuva422p10le:
+      return AV_PIX_FMT_YUVA422P10LE;
     case YuvFormat::yuva444p:
       return AV_PIX_FMT_YUVA444P;
+    case YuvFormat::yuva444p10le:
+      return AV_PIX_FMT_YUVA444P10LE;
     case YuvFormat::rgba8:
       return AV_PIX_FMT_RGBA;
     case YuvFormat::bgra8:
@@ -285,12 +366,11 @@ AVPixelFormat av_format_of(YuvFormat format) noexcept {
   return AV_PIX_FMT_NONE;
 }
 
-// get_format 回调：优先挑选零转换 8-bit 软解格式，其次支持无损归一化的 8-bit 格式，
-// 再次保留 yuv420p10le 供严格 10-bit 契约识别；跳过所有 HWACCEL 表面。
+// get_format 回调：优先挑选零转换软解格式（原生保留 10-bit 精度不降级），
+// 其次挑选支持纯 C++ 高精度归一化的格式；跳过所有 HWACCEL 表面。
 AVPixelFormat select_supported_pixel_format(AVCodecContext* /*context*/,
                                             const AVPixelFormat* formats) {
   AVPixelFormat normalized_candidate = AV_PIX_FMT_NONE;
-  AVPixelFormat p10_candidate = AV_PIX_FMT_NONE;
   for (const AVPixelFormat* candidate = formats; *candidate != AV_PIX_FMT_NONE; ++candidate) {
     const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(*candidate);
     if (desc != nullptr && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0) {
@@ -298,22 +378,13 @@ AVPixelFormat select_supported_pixel_format(AVCodecContext* /*context*/,
     }
     YuvFormat mapped = YuvFormat::yuv420p;
     if (map_direct_av_format(*candidate, mapped)) {
-      if (mapped == YuvFormat::yuv420p10le) {
-        if (p10_candidate == AV_PIX_FMT_NONE) {
-          p10_candidate = *candidate;
-        }
-        continue;
-      }
       return *candidate;
     }
     if (normalized_candidate == AV_PIX_FMT_NONE && map_normalized_av_format(*candidate, mapped)) {
       normalized_candidate = *candidate;
     }
   }
-  if (normalized_candidate != AV_PIX_FMT_NONE) {
-    return normalized_candidate;
-  }
-  return p10_candidate;
+  return normalized_candidate;
 }
 
 // 把参数集按 AnnexB 起始码拼成 extradata；调用方在 configure 返回后可释放原始字节。
@@ -747,6 +818,124 @@ bool normalize_frame_to_layout(const AVFrame& frame, const YuvLayout& layout,
       return true;
     }
 
+    case AV_PIX_FMT_YUV420P12LE:
+    case AV_PIX_FMT_YUV422P12LE:
+    case AV_PIX_FMT_YUV444P12LE:
+    case AV_PIX_FMT_YUVA422P12LE:
+    case AV_PIX_FMT_YUVA444P12LE:
+    case AV_PIX_FMT_YUV420P16LE:
+    case AV_PIX_FMT_YUV422P16LE:
+    case AV_PIX_FMT_YUV444P16LE:
+    case AV_PIX_FMT_YUVA420P16LE:
+    case AV_PIX_FMT_YUVA422P16LE:
+    case AV_PIX_FMT_YUVA444P16LE:
+    case AV_PIX_FMT_YUV420P10BE:
+    case AV_PIX_FMT_YUV422P10BE:
+    case AV_PIX_FMT_YUV444P10BE: {
+      const bool is_be = (frame.format == AV_PIX_FMT_YUV420P10BE ||
+                          frame.format == AV_PIX_FMT_YUV422P10BE ||
+                          frame.format == AV_PIX_FMT_YUV444P10BE);
+      const bool is_12 = (frame.format == AV_PIX_FMT_YUV420P12LE ||
+                          frame.format == AV_PIX_FMT_YUV422P12LE ||
+                          frame.format == AV_PIX_FMT_YUV444P12LE ||
+                          frame.format == AV_PIX_FMT_YUVA422P12LE ||
+                          frame.format == AV_PIX_FMT_YUVA444P12LE);
+      const std::uint32_t shift = is_be ? 0U : (is_12 ? 2U : 6U);
+      const std::uint32_t round_bias = shift > 0U ? (1U << (shift - 1U)) : 0U;
+      const bool has_a = (layout.plane_sizes.size() == 4U);
+      const bool full_x = (layout.format == YuvFormat::yuv444p10le ||
+                           layout.format == YuvFormat::yuva444p10le);
+      const bool half_y = (layout.format == YuvFormat::yuv420p10le ||
+                           layout.format == YuvFormat::yuva420p10le);
+      const std::uint32_t cw = full_x ? w : (w + 1U) / 2U;
+      const std::uint32_t ch = half_y ? (h + 1U) / 2U : h;
+      const std::size_t planes = has_a ? 4U : 3U;
+      std::size_t offset = 0;
+      for (std::size_t p = 0; p < planes; ++p) {
+        if (frame.data[p] == nullptr) {
+          return false;
+        }
+        const std::uint32_t pw = (p == 0 || p == 3) ? w : cw;
+        const std::uint32_t ph = (p == 0 || p == 3) ? h : ch;
+        auto* plane_dst = reinterpret_cast<std::uint16_t*>(dst + offset);
+        for (std::uint32_t r = 0; r < ph; ++r) {
+          const std::uint8_t* src_row =
+              frame.data[p] + static_cast<std::ptrdiff_t>(r) * frame.linesize[p];
+          std::uint16_t* dst_row = plane_dst + static_cast<std::size_t>(r) * pw;
+          if (is_be) {
+            for (std::uint32_t x = 0; x < pw; ++x) {
+              const std::uint16_t v =
+                  static_cast<std::uint16_t>((static_cast<std::uint16_t>(src_row[x * 2U]) << 8U) |
+                                             src_row[x * 2U + 1U]);
+              dst_row[x] = std::min<std::uint16_t>(v, 1023U);
+            }
+          } else {
+            const auto* src16 = reinterpret_cast<const std::uint16_t*>(src_row);
+            for (std::uint32_t x = 0; x < pw; ++x) {
+              const std::uint32_t v = (static_cast<std::uint32_t>(src16[x]) + round_bias) >> shift;
+              dst_row[x] = static_cast<std::uint16_t>(std::min<std::uint32_t>(v, 1023U));
+            }
+          }
+        }
+        offset += layout.plane_sizes[p];
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_P210LE:
+    case AV_PIX_FMT_P410LE: {
+      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
+        return false;
+      }
+      const bool full_x = (frame.format == AV_PIX_FMT_P410LE);
+      const std::uint32_t cw = full_x ? w : (w + 1U) / 2U;
+      auto* y_dst = reinterpret_cast<std::uint16_t*>(dst);
+      auto* u_dst = reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0]);
+      auto* v_dst =
+          reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0] + layout.plane_sizes[1]);
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const auto* sy = reinterpret_cast<const std::uint16_t*>(
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0]);
+        std::uint16_t* dy = y_dst + static_cast<std::size_t>(r) * w;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dy[x] = static_cast<std::uint16_t>(sy[x] >> 6U);
+        }
+        const auto* suv = reinterpret_cast<const std::uint16_t*>(
+            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1]);
+        std::uint16_t* du = u_dst + static_cast<std::size_t>(r) * cw;
+        std::uint16_t* dv = v_dst + static_cast<std::size_t>(r) * cw;
+        for (std::uint32_t x = 0; x < cw; ++x) {
+          du[x] = static_cast<std::uint16_t>(suv[x * 2U + 0U] >> 6U);
+          dv[x] = static_cast<std::uint16_t>(suv[x * 2U + 1U] >> 6U);
+        }
+      }
+      return true;
+    }
+
+    case AV_PIX_FMT_GRAY10LE:
+    case AV_PIX_FMT_GRAY12LE:
+    case AV_PIX_FMT_GRAY16LE: {
+      if (frame.data[0] == nullptr) {
+        return false;
+      }
+      const std::uint32_t shift = (frame.format == AV_PIX_FMT_GRAY10LE)
+                                      ? 0U
+                                      : ((frame.format == AV_PIX_FMT_GRAY12LE) ? 2U : 6U);
+      auto* y_dst = reinterpret_cast<std::uint16_t*>(dst);
+      for (std::uint32_t r = 0; r < h; ++r) {
+        const auto* sy = reinterpret_cast<const std::uint16_t*>(
+            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0]);
+        std::uint16_t* dy = y_dst + static_cast<std::size_t>(r) * w;
+        for (std::uint32_t x = 0; x < w; ++x) {
+          dy[x] = static_cast<std::uint16_t>(std::min<std::uint32_t>(sy[x] >> shift, 1023U));
+        }
+      }
+      const std::size_t c_samples = (layout.plane_sizes[1] + layout.plane_sizes[2]) / 2U;
+      auto* c_dst = reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0]);
+      std::fill(c_dst, c_dst + c_samples, static_cast<std::uint16_t>(512U));
+      return true;
+    }
+
     default:
       return false;
   }
@@ -762,14 +951,26 @@ hal::DecodedPixelFormat decoded_pixel_format_of(YuvFormat format) noexcept {
       return hal::DecodedPixelFormat::yuv444p;
     case YuvFormat::nv12:
       return hal::DecodedPixelFormat::nv12;
+    case YuvFormat::p010:
+      return hal::DecodedPixelFormat::p010;
     case YuvFormat::yuv420p10le:
       return hal::DecodedPixelFormat::yuv420p10le;
+    case YuvFormat::yuv422p10le:
+      return hal::DecodedPixelFormat::yuv422p10le;
+    case YuvFormat::yuv444p10le:
+      return hal::DecodedPixelFormat::yuv444p10le;
     case YuvFormat::yuva420p:
       return hal::DecodedPixelFormat::yuva420p;
     case YuvFormat::yuva422p:
       return hal::DecodedPixelFormat::yuva422p;
     case YuvFormat::yuva444p:
       return hal::DecodedPixelFormat::yuva444p;
+    case YuvFormat::yuva420p10le:
+      return hal::DecodedPixelFormat::yuva420p10le;
+    case YuvFormat::yuva422p10le:
+      return hal::DecodedPixelFormat::yuva422p10le;
+    case YuvFormat::yuva444p10le:
+      return hal::DecodedPixelFormat::yuva444p10le;
     case YuvFormat::rgba8:
       return hal::DecodedPixelFormat::rgba8;
     case YuvFormat::bgra8:
@@ -785,7 +986,7 @@ YuvLayout make_yuv_layout(YuvFormat format, std::uint32_t width, std::uint32_t h
   layout.width = width;
   layout.height = height;
   layout.format = format;
-  layout.bytes_per_sample = format == YuvFormat::yuv420p10le ? 2 : 1;
+  layout.bytes_per_sample = is_10bit_output_format(format) ? 2 : 1;
   if (width == 0 || height == 0) {
     return layout;
   }
@@ -1189,13 +1390,17 @@ class FFmpegSoftVideoDecoder::Impl {
     if (is_rgb_output_format(layout_->format)) {
       color.matrix = hal::MatrixCoefficients::identity;
       color.range = hal::ColorRange::full;
+    } else if (frame_->format == AV_PIX_FMT_GRAY10LE || frame_->format == AV_PIX_FMT_GRAY12LE ||
+               frame_->format == AV_PIX_FMT_GRAY16LE) {
+      color.range = hal::ColorRange::full;
     }
     if (is_alpha_av_format(frame_->format)) {
       color.alpha = hal::AlphaMode::straight;
     }
-    if (color.bit_depth == hal::BitDepth::unknown) {
+    if (color.bit_depth == hal::BitDepth::unknown ||
+        (color.bit_depth == hal::BitDepth::bit12 && is_10bit_output_format(layout_->format))) {
       color.bit_depth =
-          layout_->format == YuvFormat::yuv420p10le ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
+          is_10bit_output_format(layout_->format) ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
     }
     decoded.color = color;
     decoded.width = layout_->width;

@@ -78,29 +78,41 @@ id<MTLTexture> make_2d_texture(id<MTLDevice> device, MTLPixelFormat fmt, std::ui
   return [device newTextureWithDescriptor:desc];
 }
 
-bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::yuv420p ||
-         fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuv444p ||
-         fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
-         fmt == hal::PixelFormat::yuva444p;
+bool is_10bit_yuv(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::p010 || fmt == hal::PixelFormat::yuv420p10le ||
+         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le ||
+         fmt == hal::PixelFormat::yuva420p10le || fmt == hal::PixelFormat::yuva422p10le ||
+         fmt == hal::PixelFormat::yuva444p10le;
+}
+
+bool is_2plane_yuv(hal::PixelFormat fmt) noexcept {
+  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::p010;
 }
 
 bool is_3plane_yuv(hal::PixelFormat fmt) noexcept {
   return fmt == hal::PixelFormat::yuv420p || fmt == hal::PixelFormat::yuv422p ||
-         fmt == hal::PixelFormat::yuv444p;
+         fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuv420p10le ||
+         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le;
 }
 
 bool is_4plane_yuva(hal::PixelFormat fmt) noexcept {
   return fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
-         fmt == hal::PixelFormat::yuva444p;
+         fmt == hal::PixelFormat::yuva444p || fmt == hal::PixelFormat::yuva420p10le ||
+         fmt == hal::PixelFormat::yuva422p10le || fmt == hal::PixelFormat::yuva444p10le;
+}
+
+bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
+  return is_2plane_yuv(fmt) || is_3plane_yuv(fmt) || is_4plane_yuva(fmt);
 }
 
 void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
                        std::uint32_t& cw, std::uint32_t& ch) noexcept {
-  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p) {
+  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p ||
+      fmt == hal::PixelFormat::yuv444p10le || fmt == hal::PixelFormat::yuva444p10le) {
     cw = width;
     ch = height;
-  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p) {
+  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p ||
+             fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuva422p10le) {
     cw = (width + 1U) / 2U;
     ch = height;
   } else {
@@ -133,37 +145,36 @@ core::BufferTraits pool_texture_traits(id<MTLDevice> device,
               ? MTLStorageModeShared
               : MTLStorageModePrivate;
 
-      if (descriptor.format == hal::PixelFormat::nv12) {
+      const MTLPixelFormat r_fmt =
+          is_10bit_yuv(descriptor.format) ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
+      const MTLPixelFormat rg_fmt =
+          is_10bit_yuv(descriptor.format) ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
+      if (is_2plane_yuv(descriptor.format)) {
         const std::uint32_t cw = (descriptor.width + 1U) / 2U;
         const std::uint32_t ch = (descriptor.height + 1U) / 2U;
-        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
-                                             descriptor.height, usage, storage_mode);
-        storage->planes[1] =
-            make_2d_texture(device, MTLPixelFormatRG8Unorm, cw, ch, usage, storage_mode);
+        storage->planes[0] =
+            make_2d_texture(device, r_fmt, descriptor.width, descriptor.height, usage, storage_mode);
+        storage->planes[1] = make_2d_texture(device, rg_fmt, cw, ch, usage, storage_mode);
         storage->plane_count = 2;
       } else if (is_3plane_yuv(descriptor.format)) {
         std::uint32_t cw = 0;
         std::uint32_t ch = 0;
         chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
-        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
-                                             descriptor.height, usage, storage_mode);
-        storage->planes[1] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
-        storage->planes[2] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
+        storage->planes[0] =
+            make_2d_texture(device, r_fmt, descriptor.width, descriptor.height, usage, storage_mode);
+        storage->planes[1] = make_2d_texture(device, r_fmt, cw, ch, usage, storage_mode);
+        storage->planes[2] = make_2d_texture(device, r_fmt, cw, ch, usage, storage_mode);
         storage->plane_count = 3;
       } else if (is_4plane_yuva(descriptor.format)) {
         std::uint32_t cw = 0;
         std::uint32_t ch = 0;
         chroma_dimensions(descriptor.format, descriptor.width, descriptor.height, cw, ch);
-        storage->planes[0] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
-                                             descriptor.height, usage, storage_mode);
-        storage->planes[1] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
-        storage->planes[2] =
-            make_2d_texture(device, MTLPixelFormatR8Unorm, cw, ch, usage, storage_mode);
-        storage->planes[3] = make_2d_texture(device, MTLPixelFormatR8Unorm, descriptor.width,
-                                             descriptor.height, usage, storage_mode);
+        storage->planes[0] =
+            make_2d_texture(device, r_fmt, descriptor.width, descriptor.height, usage, storage_mode);
+        storage->planes[1] = make_2d_texture(device, r_fmt, cw, ch, usage, storage_mode);
+        storage->planes[2] = make_2d_texture(device, r_fmt, cw, ch, usage, storage_mode);
+        storage->planes[3] =
+            make_2d_texture(device, r_fmt, descriptor.width, descriptor.height, usage, storage_mode);
         storage->plane_count = 4;
       } else {
         const MTLPixelFormat mtl_fmt = mtl_pixel_format_for_single_plane(descriptor.format);
@@ -412,9 +423,9 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
   }
 
   @autoreleasepool {
-    // 路径 1：零拷贝导入 CVPixelBufferRef（VideoToolbox 硬解直通 Metal）。
+    // 路径 1：零拷贝导入 CVPixelBufferRef（VideoToolbox 8-bit NV12 / 10-bit P010 直通 Metal）。
     if (external.kind == hal::TextureKind::platform_buffer) {
-      if (impl_->cv_cache == nullptr || external.format != hal::PixelFormat::nv12) {
+      if (impl_->cv_cache == nullptr || !is_2plane_yuv(external.format)) {
         return core::ErrorCode::unsupported_format;
       }
       const auto* box = static_cast<const CvPixelBufferBox*>(external.native_handle);
@@ -428,18 +439,21 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
       const std::size_t y_h = CVPixelBufferGetHeightOfPlane(pixel_buffer, 0);
       const std::size_t uv_w = CVPixelBufferGetWidthOfPlane(pixel_buffer, 1);
       const std::size_t uv_h = CVPixelBufferGetHeightOfPlane(pixel_buffer, 1);
+      const bool is_p010 = (external.format == hal::PixelFormat::p010);
+      const MTLPixelFormat y_mtl_fmt = is_p010 ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
+      const MTLPixelFormat uv_mtl_fmt = is_p010 ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
 
       CVMetalTextureRef cv_y = nullptr;
       CVMetalTextureRef cv_uv = nullptr;
       const CVReturn r0 = CVMetalTextureCacheCreateTextureFromImage(
-          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, MTLPixelFormatR8Unorm, y_w,
-          y_h, 0, &cv_y);
+          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, y_mtl_fmt, y_w, y_h, 0,
+          &cv_y);
       if (r0 != kCVReturnSuccess || cv_y == nullptr) {
         return core::ErrorCode::render_failed;
       }
       const CVReturn r1 = CVMetalTextureCacheCreateTextureFromImage(
-          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, MTLPixelFormatRG8Unorm, uv_w,
-          uv_h, 1, &cv_uv);
+          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, uv_mtl_fmt, uv_w, uv_h, 1,
+          &cv_uv);
       if (r1 != kCVReturnSuccess || cv_uv == nullptr) {
         CFRelease(cv_y);
         return core::ErrorCode::render_failed;
@@ -473,7 +487,7 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
       storage->completion_fence = 0;
       storage->width = static_cast<std::uint32_t>(y_w);
       storage->height = static_cast<std::uint32_t>(y_h);
-      storage->format = hal::PixelFormat::nv12;
+      storage->format = external.format;
       storage->kind = hal::TextureKind::native_texture;
       storage->color = external.color;
       return hal::ImportedTexture{core::FrameRef(std::move(handle)), 0};
@@ -499,49 +513,53 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
       const std::uint32_t w = external.width;
       const std::uint32_t h = external.height;
 
-      if (external.format == hal::PixelFormat::nv12) {
+      const std::size_t bps = is_10bit_yuv(external.format) ? 2U : 1U;
+      if (is_2plane_yuv(external.format)) {
         if (storage->planes[0] == nil || storage->planes[1] == nil) {
           return core::ErrorCode::render_failed;
         }
+        const std::size_t y_row = static_cast<std::size_t>(w) * bps;
         [storage->planes[0] replaceRegion:MTLRegionMake2D(0, 0, w, h)
                               mipmapLevel:0
                                 withBytes:src
-                              bytesPerRow:w];
+                              bytesPerRow:y_row];
         const std::uint32_t cw = (w + 1U) / 2U;
         const std::uint32_t ch = (h + 1U) / 2U;
-        const std::uint8_t* uv = src + static_cast<std::size_t>(w) * h;
+        const std::uint8_t* uv = src + y_row * h;
         [storage->planes[1] replaceRegion:MTLRegionMake2D(0, 0, cw, ch)
                               mipmapLevel:0
                                 withBytes:uv
-                              bytesPerRow:static_cast<std::size_t>(cw) * 2U];
+                              bytesPerRow:static_cast<std::size_t>(cw) * 2U * bps];
       } else if (is_3plane_yuv(external.format) || is_4plane_yuva(external.format)) {
         const bool has_alpha = is_4plane_yuva(external.format);
         if (storage->planes[0] == nil || storage->planes[1] == nil || storage->planes[2] == nil ||
             (has_alpha && storage->planes[3] == nil)) {
           return core::ErrorCode::render_failed;
         }
+        const std::size_t y_row = static_cast<std::size_t>(w) * bps;
         [storage->planes[0] replaceRegion:MTLRegionMake2D(0, 0, w, h)
                               mipmapLevel:0
                                 withBytes:src
-                              bytesPerRow:w];
+                              bytesPerRow:y_row];
         std::uint32_t cw = 0;
         std::uint32_t ch = 0;
         chroma_dimensions(external.format, w, h, cw, ch);
-        const std::size_t y_bytes = static_cast<std::size_t>(w) * h;
-        const std::size_t c_bytes = static_cast<std::size_t>(cw) * ch;
+        const std::size_t c_row = static_cast<std::size_t>(cw) * bps;
+        const std::size_t y_bytes = y_row * h;
+        const std::size_t c_bytes = c_row * ch;
         [storage->planes[1] replaceRegion:MTLRegionMake2D(0, 0, cw, ch)
                               mipmapLevel:0
                                 withBytes:src + y_bytes
-                              bytesPerRow:cw];
+                              bytesPerRow:c_row];
         [storage->planes[2] replaceRegion:MTLRegionMake2D(0, 0, cw, ch)
                               mipmapLevel:0
                                 withBytes:src + y_bytes + c_bytes
-                              bytesPerRow:cw];
+                              bytesPerRow:c_row];
         if (has_alpha) {
           [storage->planes[3] replaceRegion:MTLRegionMake2D(0, 0, w, h)
                                 mipmapLevel:0
                                   withBytes:src + y_bytes + c_bytes * 2U
-                                bytesPerRow:w];
+                                bytesPerRow:y_row];
         }
       } else {
         if (storage->planes[0] == nil) {

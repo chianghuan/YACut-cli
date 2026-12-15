@@ -9,7 +9,7 @@
 //   - 它是确定性参考实现，可用已知色卡与参考帧做容差验证；
 //   - 不引入任何平台像素缓冲类型，便于在无 GPU 的导出/测试路径复用。
 //
-// 只描述 8bit 布局；10/12bit 与浮点表面由平台后端在 HAL 内处理，本层显式拒绝。
+// 紧凑像素帧布局（支持 8-bit 与 10-bit 紧凑平面 / 半平面布局）。
 
 #include <cstddef>
 #include <cstdint>
@@ -19,15 +19,22 @@
 namespace yacut::pipeline {
 
 enum class PixelLayout : std::uint8_t {
-  rgba8 = 0,  // 1 平面，4 字节/像素（R, G, B, A）
-  bgra8,      // 1 平面，4 字节/像素（B, G, R, A）
-  yuv420p,    // Y + U + V，色度水平/垂直各半
-  yuv422p,    // Y + U + V，色度仅水平减半
-  yuv444p,    // Y + U + V，全采样
-  nv12,       // Y + 交错 UV
-  yuva420p,   // Y + U + V + A，色度水平/垂直各半，Alpha 全分辨率
-  yuva422p,   // Y + U + V + A，色度仅水平减半，Alpha 全分辨率
-  yuva444p,   // Y + U + V + A，全采样
+  rgba8 = 0,     // 1 平面，4 字节/像素（R, G, B, A）
+  bgra8,         // 1 平面，4 字节/像素（B, G, R, A）
+  yuv420p,       // Y + U + V，8-bit，色度水平/垂直各半
+  yuv422p,       // Y + U + V，8-bit，色度仅水平减半
+  yuv444p,       // Y + U + V，8-bit，全采样
+  nv12,          // Y + 交错 UV，8-bit
+  yuva420p,      // Y + U + V + A，8-bit，色度水平/垂直各半，Alpha 全分辨率
+  yuva422p,      // Y + U + V + A，8-bit，色度仅水平减半，Alpha 全分辨率
+  yuva444p,      // Y + U + V + A，8-bit，全采样
+  p010,          // Y + 交错 UV，10-bit MSB 对齐（每分量 uint16 LE）
+  yuv420p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:2:0
+  yuv422p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:2:2
+  yuv444p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:4:4
+  yuva420p10le,  // Y + U + V + A，10-bit LSB 对齐，4:2:0
+  yuva422p10le,  // Y + U + V + A，10-bit LSB 对齐，4:2:2
+  yuva444p10le,  // Y + U + V + A，10-bit LSB 对齐，4:4:4（ProRes 4444 等）
 };
 
 struct VideoFrameFormat {
@@ -42,8 +49,10 @@ struct VideoFrameFormat {
 bool is_rgb_layout(PixelLayout layout) noexcept;
 bool is_yuva_layout(PixelLayout layout) noexcept;
 bool has_alpha_layout(PixelLayout layout) noexcept;
+bool is_10bit_layout(PixelLayout layout) noexcept;
+std::size_t bytes_per_sample(PixelLayout layout) noexcept;
 
-// 8bit 或未声明位深视为可处理；10/12/float16 由调用方显式失败。
+// 8bit 或未声明位深判定辅助。
 bool is_8bit_layout(const hal::ColorInfo& color) noexcept;
 
 std::size_t plane_count(PixelLayout layout) noexcept;

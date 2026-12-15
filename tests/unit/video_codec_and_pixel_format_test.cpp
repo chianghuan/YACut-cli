@@ -694,7 +694,13 @@ TEST(VideoPixelFormat, PixelLayoutGeometryCoversAllNine8BitLayouts) {
   EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva444p), PixelLayout::yuva444p);
   EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::rgba8), PixelLayout::rgba8);
   EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::bgra8), PixelLayout::bgra8);
-  EXPECT_FALSE(pixel_layout_from_decoded(DecodedPixelFormat::yuv420p10le).has_value());
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::p010), PixelLayout::p010);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv420p10le), PixelLayout::yuv420p10le);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv422p10le), PixelLayout::yuv422p10le);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv444p10le), PixelLayout::yuv444p10le);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva420p10le), PixelLayout::yuva420p10le);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva422p10le), PixelLayout::yuva422p10le);
+  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva444p10le), PixelLayout::yuva444p10le);
 }
 
 TEST(ContainerDemuxProbe, MultiAudioTrackSelectionAndSubtitleDemuxWork) {
@@ -893,7 +899,7 @@ TEST(VideoPixelFormat, DecodesAllNon10BitPixelFormatsAndRejects10BitStrictly) {
     EXPECT_TRUE(pixel_layout_from_decoded(df.pixel_format).has_value());
   }
 
-  // 严格 10-bit 契约：10-bit 源在 RealClipDecodeSession 显式返回 unsupported_format（绝不静默降精度）。
+  // 10-bit 原生解码契约：RealClipDecodeSession 原生打开并保留 PixelLayout::yuv420p10le（绝不静默降精度）。
   const std::filesystem::path f10 = dir.path / "hevc_10bit.mkv";
   if (encode_video_fixture(f10, "matroska", "ffv1", AV_PIX_FMT_YUV420P10LE, 32, 32, 2)) {
     BackendRegistry registry;
@@ -902,7 +908,8 @@ TEST(VideoPixelFormat, DecodesAllNon10BitPixelFormatsAndRejects10BitStrictly) {
     SerialExecutor dec_exec(pool);
     RealClipDecodeSession session(f10.string(), registry, io_exec, dec_exec, 30, false, nullptr);
     const Status st = session.open_container();
-    EXPECT_EQ(st.error(), ErrorCode::unsupported_format);
+    EXPECT_TRUE(st.ok());
+    EXPECT_EQ(session.layout(), PixelLayout::yuv420p10le);
   }
 }
 
@@ -914,7 +921,7 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
   EXPECT_FALSE(hw_dec.supports_codec("vvc"));
   EXPECT_FALSE(hw_dec.supports_codec("unknown_codec_xyz"));
 
-  // Alpha 与 10-bit 必须显式拒绝，触发上层无感回落软解。
+  // Alpha 与 12-bit 必须显式拒绝，触发上层无感回落软解；HEVC 10-bit 按宿主 GPU Main10 能力决定。
   DecoderConfig alpha_cfg;
   alpha_cfg.selected_capabilities.codec = "vp9";
   alpha_cfg.width = 64;
@@ -922,12 +929,23 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
   alpha_cfg.has_alpha = true;
   EXPECT_EQ(hw_dec.configure(alpha_cfg).error(), ErrorCode::unsupported_format);
 
+  DecoderConfig bit12_cfg;
+  bit12_cfg.selected_capabilities.codec = "hevc";
+  bit12_cfg.width = 64;
+  bit12_cfg.height = 64;
+  bit12_cfg.output_color.bit_depth = BitDepth::bit12;
+  EXPECT_EQ(hw_dec.configure(bit12_cfg).error(), ErrorCode::unsupported_format);
+
   DecoderConfig bit10_cfg;
   bit10_cfg.selected_capabilities.codec = "hevc";
-  bit10_cfg.width = 64;
-  bit10_cfg.height = 64;
+  bit10_cfg.width = 256;
+  bit10_cfg.height = 256;
   bit10_cfg.output_color.bit_depth = BitDepth::bit10;
-  EXPECT_EQ(hw_dec.configure(bit10_cfg).error(), ErrorCode::unsupported_format);
+  if (report.supports_10bit("hevc")) {
+    EXPECT_TRUE(hw_dec.configure(bit10_cfg).ok());
+  } else {
+    EXPECT_EQ(hw_dec.configure(bit10_cfg).error(), ErrorCode::unsupported_format);
+  }
 
   TempDirGuard dir{make_temp_dir("d3d11va")};
   if (report.available) {

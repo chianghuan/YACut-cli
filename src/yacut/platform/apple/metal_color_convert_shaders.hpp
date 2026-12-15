@@ -28,15 +28,19 @@ struct ColorConvertUniforms {
   uint32_t rotation_cw;
   uint32_t flip_horizontal;
   uint32_t apply_gamut;
-  uint32_t src_transfer;      // 0=linear, 1=bt709, 2=srgb
+  uint32_t src_transfer;      // 0=linear, 1=bt709, 2=srgb, 3=pq, 4=hlg
   uint32_t dst_transfer;      // 0=linear, 1=bt709, 2=srgb
   uint32_t src_premultiplied; // 0=straight, 1=premultiplied
   uint32_t dst_premultiplied; // 0=straight, 1=premultiplied
-  uint32_t pad0;
-  uint32_t pad1;
+  float sample_scale;
+  float chroma_zero;
   float4 gamut_row0;
   float4 gamut_row1;
   float4 gamut_row2;
+  float hdr_peak_nits;
+  float pad0;
+  float pad1;
+  float pad2;
 };
 
 struct ColorVertexOut {
@@ -97,6 +101,90 @@ static inline float linear_to_bt709_ch(float v) {
   return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
 }
 
+static inline float pq_to_nits(float v) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  v = clamp(v, 0.0, 1.0);
+  if (v <= 0.0) return 0.0;
+  float p = pow(v, 1.0 / m2);
+  float num = max(p - c1, 0.0);
+  float den = max(c2 - c3 * p, 1e-6);
+  return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+static inline float nits_to_pq(float nits) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  float y = clamp(nits / 10000.0, 0.0, 1.0);
+  if (y <= 0.0) return 0.0;
+  float ym1 = pow(y, m1);
+  return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
+}
+
+static inline float hlg_oetf_inv(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.5) ? (v * v / 3.0) : ((exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0);
+}
+
+static inline float3 hlg_rgb_to_nits(float3 c) {
+  float3 s = float3(hlg_oetf_inv(c.r), hlg_oetf_inv(c.g), hlg_oetf_inv(c.b));
+  float ys = dot(float3(0.2627, 0.6780, 0.0593), s);
+  float ootf = (ys > 1e-7) ? (1000.0 * pow(ys, 0.2)) : 0.0;
+  return s * ootf;
+}
+
+static inline float bt2390_tonemap_nits(float nits, float src_peak_nits) {
+  const float kSdrWhite = 203.0;
+  if (nits <= 0.0) return 0.0;
+  float peak = clamp(src_peak_nits, kSdrWhite, 10000.0);
+  if (peak <= kSdrWhite + 1.0) return min(nits, kSdrWhite);
+  float e_src_max = nits_to_pq(peak);
+  float e_dst_max = nits_to_pq(kSdrWhite);
+  float e1 = nits_to_pq(nits);
+  float e2 = min(e1 / max(e_src_max, 1e-6), 1.0);
+  float max_lum = e_dst_max / max(e_src_max, 1e-6);
+  float ks = max(0.0, 1.5 * max_lum - 0.5);
+  float e3 = e2;
+  if (e2 > ks && ks < 1.0) {
+    float span = 1.0 - ks;
+    float t = clamp((e2 - ks) / span, 0.0, 1.0);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    e3 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * span +
+         (-2.0 * t3 + 3.0 * t2) * max_lum;
+  }
+  float e4 = min(e3 * e_src_max, e_dst_max);
+  return clamp(pq_to_nits(e4), 0.0, kSdrWhite);
+}
+
+static inline float3 hdr_to_sdr_linear_rgb(float3 rgb, uint32_t src_tf, float peak_nits) {
+  float3 nits = (src_tf == 3u)
+                    ? float3(pq_to_nits(rgb.r), pq_to_nits(rgb.g), pq_to_nits(rgb.b))
+                    : hlg_rgb_to_nits(rgb);
+  float peak_ch = max(nits.r, max(nits.g, nits.b));
+  if (peak_ch <= 1e-6) return float3(0.0);
+  float mapped = bt2390_tonemap_nits(peak_ch, peak_nits);
+  float scale = (mapped / peak_ch) / 203.0;
+  return clamp(nits * scale, 0.0, 1.0);
+}
+
+static inline float3 gamut_clip_preserve_luma(float3 lin) {
+  float min_c = min(lin.r, min(lin.g, lin.b));
+  if (min_c < 0.0) {
+    float luma = max(dot(float3(0.2126, 0.7152, 0.0722), lin), 0.0);
+    if (luma <= 1e-6) return float3(0.0);
+    float t = luma / (luma - min_c);
+    lin = mix(float3(luma), lin, t);
+  }
+  return clamp(lin, 0.0, 1.0);
+}
+
 static inline float3 to_linear_rgb(float3 c, uint32_t code) {
   if (code == 0u) return c;
   if (code == 2u) {
@@ -115,16 +203,18 @@ static inline float3 from_linear_rgb(float3 c, uint32_t code) {
 
 static inline float3 convert_color_space(float3 rgb, constant ColorConvertUniforms& u) {
   rgb = clamp(rgb, 0.0, 1.0);
-  const bool need_linear = (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
+  const bool is_hdr = (u.src_transfer == 3u) || (u.src_transfer == 4u);
+  const bool need_linear = is_hdr || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
   if (!need_linear) {
     return rgb;
   }
-  float3 lin = to_linear_rgb(rgb, u.src_transfer);
+  float3 lin = is_hdr ? hdr_to_sdr_linear_rgb(rgb, u.src_transfer, u.hdr_peak_nits)
+                      : to_linear_rgb(rgb, u.src_transfer);
   if (u.apply_gamut != 0u) {
     lin = float3(dot(u.gamut_row0.xyz, lin),
                  dot(u.gamut_row1.xyz, lin),
                  dot(u.gamut_row2.xyz, lin));
-    lin = max(lin, float3(0.0));
+    lin = is_hdr ? gamut_clip_preserve_luma(lin) : max(lin, float3(0.0));
   }
   if (u.dst_transfer == 0u) {
     return lin;
@@ -134,9 +224,9 @@ static inline float3 convert_color_space(float3 rgb, constant ColorConvertUnifor
 
 static inline float3 yuv_to_rgb(float y_raw, float u_raw, float v_raw,
                                 constant ColorConvertUniforms& u) {
-  float y = (y_raw - u.y_offset) * u.y_scale;
-  float cb = (u_raw - (128.0 / 255.0)) * u.chroma_scale;
-  float cr = (v_raw - (128.0 / 255.0)) * u.chroma_scale;
+  float y = (y_raw * u.sample_scale - u.y_offset) * u.y_scale;
+  float cb = (u_raw * u.sample_scale - u.chroma_zero) * u.chroma_scale;
+  float cr = (v_raw * u.sample_scale - u.chroma_zero) * u.chroma_scale;
   float r = y + u.r_v * cr;
   float g = y + u.g_u * cb + u.g_v * cr;
   float b = y + u.b_u * cb;
@@ -178,7 +268,7 @@ fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
   float y = tex_y.sample(linear_sampler, uv).r;
   float cb = tex_u.sample(linear_sampler, uv).r;
   float cr = tex_v.sample(linear_sampler, uv).r;
-  float a = clamp(tex_a.sample(linear_sampler, uv).r, 0.0, 1.0);
+  float a = clamp(tex_a.sample(linear_sampler, uv).r * u.sample_scale, 0.0, 1.0);
   float3 rgb = yuv_to_rgb(y, cb, cr, u);
   if (u.dst_premultiplied != 0u) {
     rgb *= a;

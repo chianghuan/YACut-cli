@@ -57,8 +57,12 @@ struct ColorConvertPushConstants {
   float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
   float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+  float sample_scale = 1.0F;
+  float chroma_zero = 128.0F / 255.0F;
+  float hdr_peak_nits = 1000.0F;
+  float pad0 = 0.0F;
 };
-static_assert(sizeof(ColorConvertPushConstants) == 80);
+static_assert(sizeof(ColorConvertPushConstants) == 96);
 
 // compose 片元的 push constant，须与 shaders/compose.* 的 layout 逐字节一致。
 struct ComposePushConstants {

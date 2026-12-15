@@ -35,7 +35,11 @@ core::BufferTraits dynamic_packet_traits() {
   core::BufferTraits traits;
   traits.create = []() -> void* { return new DynamicDecodedPacket{}; };
   traits.destroy = [](void* ptr) { delete static_cast<DynamicDecodedPacket*>(ptr); };
-  traits.reset = [](void* ptr) { static_cast<DynamicDecodedPacket*>(ptr)->raw_frame.reset(); };
+  traits.reset = [](void* ptr) {
+    auto* pkt = static_cast<DynamicDecodedPacket*>(ptr);
+    pkt->raw_frame.reset();
+    pkt->hdr_metadata.reset();
+  };
   return traits;
 }
 
@@ -61,18 +65,32 @@ std::optional<hal::PixelFormat> hal_pixel_format_from_layout(
   switch (layout) {
     case pipeline::PixelLayout::nv12:
       return hal::PixelFormat::nv12;
+    case pipeline::PixelLayout::p010:
+      return hal::PixelFormat::p010;
     case pipeline::PixelLayout::yuv420p:
       return hal::PixelFormat::yuv420p;
+    case pipeline::PixelLayout::yuv420p10le:
+      return hal::PixelFormat::yuv420p10le;
     case pipeline::PixelLayout::yuv422p:
       return hal::PixelFormat::yuv422p;
+    case pipeline::PixelLayout::yuv422p10le:
+      return hal::PixelFormat::yuv422p10le;
     case pipeline::PixelLayout::yuv444p:
       return hal::PixelFormat::yuv444p;
+    case pipeline::PixelLayout::yuv444p10le:
+      return hal::PixelFormat::yuv444p10le;
     case pipeline::PixelLayout::yuva420p:
       return hal::PixelFormat::yuva420p;
+    case pipeline::PixelLayout::yuva420p10le:
+      return hal::PixelFormat::yuva420p10le;
     case pipeline::PixelLayout::yuva422p:
       return hal::PixelFormat::yuva422p;
+    case pipeline::PixelLayout::yuva422p10le:
+      return hal::PixelFormat::yuva422p10le;
     case pipeline::PixelLayout::yuva444p:
       return hal::PixelFormat::yuva444p;
+    case pipeline::PixelLayout::yuva444p10le:
+      return hal::PixelFormat::yuva444p10le;
     case pipeline::PixelLayout::bgra8:
       return hal::PixelFormat::bgra8;
     case pipeline::PixelLayout::rgba8:
@@ -85,18 +103,32 @@ pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept {
   switch (fmt) {
     case hal::PixelFormat::nv12:
       return pipeline::PixelLayout::nv12;
+    case hal::PixelFormat::p010:
+      return pipeline::PixelLayout::p010;
     case hal::PixelFormat::yuv420p:
       return pipeline::PixelLayout::yuv420p;
+    case hal::PixelFormat::yuv420p10le:
+      return pipeline::PixelLayout::yuv420p10le;
     case hal::PixelFormat::yuv422p:
       return pipeline::PixelLayout::yuv422p;
+    case hal::PixelFormat::yuv422p10le:
+      return pipeline::PixelLayout::yuv422p10le;
     case hal::PixelFormat::yuv444p:
       return pipeline::PixelLayout::yuv444p;
+    case hal::PixelFormat::yuv444p10le:
+      return pipeline::PixelLayout::yuv444p10le;
     case hal::PixelFormat::yuva420p:
       return pipeline::PixelLayout::yuva420p;
+    case hal::PixelFormat::yuva420p10le:
+      return pipeline::PixelLayout::yuva420p10le;
     case hal::PixelFormat::yuva422p:
       return pipeline::PixelLayout::yuva422p;
+    case hal::PixelFormat::yuva422p10le:
+      return pipeline::PixelLayout::yuva422p10le;
     case hal::PixelFormat::yuva444p:
       return pipeline::PixelLayout::yuva444p;
+    case hal::PixelFormat::yuva444p10le:
+      return pipeline::PixelLayout::yuva444p10le;
     case hal::PixelFormat::rgba8:
       return pipeline::PixelLayout::rgba8;
     case hal::PixelFormat::bgra8:

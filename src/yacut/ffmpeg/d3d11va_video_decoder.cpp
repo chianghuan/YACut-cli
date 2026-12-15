@@ -85,8 +85,12 @@ constexpr GUID kGuidH264VldFgt = {
     0x1b81be69, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
 constexpr GUID kGuidHevcVldMain = {
     0x5b11d51b, 0x2f4c, 0x4452, {0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}};
+constexpr GUID kGuidHevcVldMain10 = {
+    0x107af0e0, 0xef1a, 0x4d19, {0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}};
 constexpr GUID kGuidVp9VldProfile0 = {
     0x463707f8, 0xa1d0, 0x4585, {0x87, 0x6d, 0x83, 0xaa, 0x6d, 0x60, 0xb8, 0x9e}};
+constexpr GUID kGuidVp9Vld10BitProfile2 = {
+    0xa4c749ef, 0x6ecf, 0x48aa, {0x84, 0x48, 0x50, 0xa7, 0xa1, 0x16, 0x5f, 0xf7}};
 constexpr GUID kGuidVp8Vld = {
     0x90b899ea, 0x3a62, 0x4705, {0x88, 0xb3, 0x8d, 0xf0, 0x4b, 0x27, 0x44, 0xe7}};
 constexpr GUID kGuidAv1VldProfile0 = {
@@ -197,25 +201,29 @@ D3D11VACapabilityReport probe_d3d11va_once() {
     return false;
   };
 
-  auto try_add = [&](const char* name, bool gpu_supports) {
-    if (!gpu_supports) {
+  auto try_add = [&](const char* name, bool gpu_supports, bool gpu_supports_10bit = false) {
+    if (!gpu_supports && !gpu_supports_10bit) {
       return;
     }
     const AVCodecID id = codec_id_for_canonical(name);
     if (find_d3d11va_codec(id) != nullptr) {
       report.supported_codecs.emplace_back(name);
+      if (gpu_supports_10bit) {
+        report.supported_10bit_codecs.emplace_back(name);
+      }
     }
   };
 
-  try_add("h264", has_profile(kGuidH264VldNoFgt) || has_profile(kGuidH264VldFgt));
-  try_add("hevc", has_profile(kGuidHevcVldMain));
-  try_add("vp9", has_profile(kGuidVp9VldProfile0));
-  try_add("av1", has_profile(kGuidAv1VldProfile0));
-  try_add("vp8", has_profile(kGuidVp8Vld));
-  try_add("mpeg2video", has_profile(kGuidMpeg2Vld));
+  try_add("h264", has_profile(kGuidH264VldNoFgt) || has_profile(kGuidH264VldFgt), false);
+  try_add("hevc", has_profile(kGuidHevcVldMain), has_profile(kGuidHevcVldMain10));
+  try_add("vp9", has_profile(kGuidVp9VldProfile0), has_profile(kGuidVp9Vld10BitProfile2));
+  const bool av1_p0 = has_profile(kGuidAv1VldProfile0);
+  try_add("av1", av1_p0, av1_p0);
+  try_add("vp8", has_profile(kGuidVp8Vld), false);
+  try_add("mpeg2video", has_profile(kGuidMpeg2Vld), false);
   const bool vc1_ok = has_profile(kGuidVc1Vld) || has_profile(kGuidVc1D2010);
-  try_add("vc1", vc1_ok);
-  try_add("wmv3", vc1_ok);
+  try_add("vc1", vc1_ok, false);
+  try_add("wmv3", vc1_ok, false);
 
   report.available = !report.supported_codecs.empty();
   return report;
@@ -319,24 +327,25 @@ struct AvPacketDeleter {
 };
 using AvPacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 
-std::size_t nv12_compact_bytes(std::uint32_t width, std::uint32_t height) noexcept {
-  const std::size_t y_bytes = static_cast<std::size_t>(width) * height;
-  const std::size_t uv_row = ((static_cast<std::size_t>(width) + 1U) / 2U) * 2U;
+std::size_t semi_planar_compact_bytes(std::uint32_t width, std::uint32_t height,
+                                      std::size_t bytes_per_sample) noexcept {
+  const std::size_t y_bytes = static_cast<std::size_t>(width) * height * bytes_per_sample;
+  const std::size_t uv_row = ((static_cast<std::size_t>(width) + 1U) / 2U) * 2U * bytes_per_sample;
   const std::size_t uv_rows = (static_cast<std::size_t>(height) + 1U) / 2U;
   return y_bytes + uv_row * uv_rows;
 }
 
-bool copy_nv12_frame(const AVFrame& sw_frame, std::uint32_t width, std::uint32_t height,
-                     std::uint8_t* dst) noexcept {
+bool copy_semi_planar_frame(const AVFrame& sw_frame, std::uint32_t width, std::uint32_t height,
+                            std::size_t bytes_per_sample, std::uint8_t* dst) noexcept {
   if (sw_frame.data[0] == nullptr || sw_frame.data[1] == nullptr) {
     return false;
   }
-  const std::size_t y_row = width;
+  const std::size_t y_row = static_cast<std::size_t>(width) * bytes_per_sample;
   for (std::uint32_t r = 0; r < height; ++r) {
     std::memcpy(dst + static_cast<std::size_t>(r) * y_row,
                 sw_frame.data[0] + static_cast<std::ptrdiff_t>(r) * sw_frame.linesize[0], y_row);
   }
-  const std::size_t uv_row = ((static_cast<std::size_t>(width) + 1U) / 2U) * 2U;
+  const std::size_t uv_row = ((static_cast<std::size_t>(width) + 1U) / 2U) * 2U * bytes_per_sample;
   const std::size_t uv_rows = (static_cast<std::size_t>(height) + 1U) / 2U;
   std::uint8_t* uv_dst = dst + y_row * height;
   for (std::size_t r = 0; r < uv_rows; ++r) {
@@ -344,6 +353,14 @@ bool copy_nv12_frame(const AVFrame& sw_frame, std::uint32_t width, std::uint32_t
                 sw_frame.data[1] + static_cast<std::ptrdiff_t>(r) * sw_frame.linesize[1], uv_row);
   }
   return true;
+}
+
+bool is_non_420_source_format(std::string_view pix_fmt) noexcept {
+  return pix_fmt.find("422") != std::string_view::npos ||
+         pix_fmt.find("444") != std::string_view::npos ||
+         pix_fmt.find("rgb") != std::string_view::npos ||
+         pix_fmt.find("bgr") != std::string_view::npos ||
+         pix_fmt.find("gbr") != std::string_view::npos;
 }
 
 #else
@@ -361,6 +378,15 @@ bool D3D11VACapabilityReport::supports(std::string_view codec) const noexcept {
   const std::string canonical = canonical_codec_name(codec);
   return std::find(supported_codecs.begin(), supported_codecs.end(), canonical) !=
          supported_codecs.end();
+}
+
+bool D3D11VACapabilityReport::supports_10bit(std::string_view codec) const noexcept {
+  if (!available || codec.empty()) {
+    return false;
+  }
+  const std::string canonical = canonical_codec_name(codec);
+  return std::find(supported_10bit_codecs.begin(), supported_10bit_codecs.end(), canonical) !=
+         supported_10bit_codecs.end();
 }
 
 const D3D11VACapabilityReport& probe_d3d11va_capabilities() {
@@ -400,14 +426,17 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     if (config.width > kMaxDimension || config.height > kMaxDimension) {
       return core::ErrorCode::unsupported_format;
     }
-    // D3D11VA 硬解输出 NV12，不携带 Alpha 且当前阶段严格拒绝 10/12-bit。
-    if (config.has_alpha || config.output_color.bit_depth == hal::BitDepth::bit10 ||
-        config.output_color.bit_depth == hal::BitDepth::bit12 || config.output_color.hdr()) {
+    // D3D11VA 仅支持 4:2:0（8-bit NV12 / 10-bit P010）；Alpha、12-bit 或 4:2:2/4:4:4 回落软解。
+    if (config.has_alpha || config.output_color.bit_depth == hal::BitDepth::bit12 ||
+        is_non_420_source_format(config.source_pixel_format)) {
       return core::ErrorCode::unsupported_format;
     }
 
     const std::string canonical = canonical_codec_name(config.selected_capabilities.codec);
-    if (!probe_d3d11va_capabilities().supports(canonical)) {
+    const bool needs_10bit =
+        (config.output_color.bit_depth == hal::BitDepth::bit10 || config.output_color.hdr());
+    const auto& caps = probe_d3d11va_capabilities();
+    if (!caps.supports(canonical) || (needs_10bit && !caps.supports_10bit(canonical))) {
       return core::ErrorCode::unsupported_format;
     }
 
@@ -664,25 +693,28 @@ class FFmpegD3D11VAVideoDecoder::Impl {
       src = sw_frame_;
     }
 
-    // 严格遵守 8-bit 契约：10-bit P010 等显式返回 unsupported_format。
-    if (src->format != AV_PIX_FMT_NV12 || src->width <= 0 || src->height <= 0) {
+    const bool is_nv12 = (src->format == AV_PIX_FMT_NV12);
+    const bool is_p010 = (src->format == AV_PIX_FMT_P010LE);
+    if ((!is_nv12 && !is_p010) || src->width <= 0 || src->height <= 0) {
       return core::ErrorCode::unsupported_format;
     }
 
     const auto w = static_cast<std::uint32_t>(src->width);
     const auto h = static_cast<std::uint32_t>(src->height);
-    if (!pool_ || cached_width_ != w || cached_height_ != h) {
+    const std::size_t bps = is_p010 ? 2U : 1U;
+    if (!pool_ || cached_width_ != w || cached_height_ != h || cached_bps_ != bps) {
       cached_width_ = w;
       cached_height_ = h;
+      cached_bps_ = bps;
       pool_ = std::make_unique<core::FrameBufferPool>(
-          core::byte_buffer_traits(nv12_compact_bytes(w, h)), 64);
+          core::byte_buffer_traits(semi_planar_compact_bytes(w, h, bps)), 64);
     }
 
     core::BufferHandle handle = pool_->acquire();
     if (!handle.valid()) {
       return core::ErrorCode::decode_failed;
     }
-    if (!copy_nv12_frame(*src, w, h, static_cast<std::uint8_t*>(handle.data()))) {
+    if (!copy_semi_planar_frame(*src, w, h, bps, static_cast<std::uint8_t*>(handle.data()))) {
       return core::ErrorCode::decode_failed;
     }
 
@@ -698,12 +730,12 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         static_cast<AVPixelFormat>(src->format));
     hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
     if (color.bit_depth == hal::BitDepth::unknown) {
-      color.bit_depth = hal::BitDepth::bit8;
+      color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
     }
     decoded.color = color;
     decoded.width = w;
     decoded.height = h;
-    decoded.pixel_format = hal::DecodedPixelFormat::nv12;
+    decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
     decoded.texture_kind = hal::TextureKind::cpu_buffer;
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started);
@@ -738,6 +770,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     pool_.reset();
     cached_width_ = 0;
     cached_height_ = 0;
+    cached_bps_ = 1;
 #endif
     configured_ = false;
     is_nalu_codec_ = true;
@@ -766,6 +799,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   std::unique_ptr<core::FrameBufferPool> pool_;
   std::uint32_t cached_width_ = 0;
   std::uint32_t cached_height_ = 0;
+  std::size_t cached_bps_ = 1;
 #endif
 };
 

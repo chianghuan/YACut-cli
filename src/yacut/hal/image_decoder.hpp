@@ -36,7 +36,7 @@ struct DecodedImage {
   std::uint32_t height = 0;
   std::uint32_t stride = 0;
   PixelFormat format = PixelFormat::bgra8;
-  ColorInfo color{ColorPrimaries::bt709, TransferFunction::sdr, MatrixCoefficients::identity,
+  ColorInfo color{ColorPrimaries::bt709, TransferFunction::srgb, MatrixCoefficients::identity,
                   ColorRange::full, BitDepth::bit8};
 };
 

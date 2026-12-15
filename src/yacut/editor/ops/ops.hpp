@@ -57,6 +57,7 @@ struct DynamicDecodedPacket {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   hal::ColorInfo color{};
+  std::optional<hal::HdrStaticMetadata> hdr_metadata;
   int rotation_cw = 0;
   bool flip_horizontal = false;
   double sar_scale_x = 1.0;
