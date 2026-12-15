@@ -1046,7 +1046,7 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   bool need_detach = false;
   {
     std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-    if (impl_->is_vulkan_attached()) {
+    if (impl_->vulkan_swapchain != nullptr) {
       if (impl_->vulkan_renderer_owner == renderer_owner) {
         return {};
       }
@@ -1058,7 +1058,7 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   }
 
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
-  if (impl_->is_vulkan_attached()) {
+  if (impl_->vulkan_swapchain != nullptr) {
     return {};
   }
 
@@ -1122,7 +1122,7 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
     return {};
   }
 
-  std::shared_ptr<const DesktopWindowImpl::OverlaySnapshot> snap;
+  std::shared_ptr<const Impl::OverlaySnapshot> snap;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     snap = impl_->overlay_snapshot;

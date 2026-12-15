@@ -16,8 +16,8 @@ DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
     : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title),
                                   config.initially_visible}),
       presenter_(window_),
-      fill_mode_(config.fill_mode),
-      prefer_vulkan_(config.prefer_vulkan) {}
+      prefer_vulkan_(config.prefer_vulkan),
+      fill_mode_(config.fill_mode) {}
 
 DesktopVideoSurface::~DesktopVideoSurface() { detach_renderer(); }
 
