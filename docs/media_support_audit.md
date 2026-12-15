@@ -4,22 +4,25 @@
 >
 > **最近更新**：
 > - **音频底座已落地（`36c3775`..`0774f65`）**：完成 `hal::IAudioDecoder` / `hal::IAudioEncoder` HAL、全链路 `core::ChannelLayout` 保留与 ITU-R BS.775 下混、Windows Media Foundation & Apple AudioToolbox 原生音频编解码、FFmpeg 通用音频软解/软编、多声道 `WAVEFORMATEXTENSIBLE` WAV / MKV 导出及 `AudioMixer` 软限幅（Soft Limiter）。
-> - **视频解码泛化、全量非 10-bit 像素格式与 Windows/macOS 硬解探测已落地**：完成 2.1 节容器 Demux/Probe（非 NALU 完整包直通、多音轨选择、字幕流探测与 Demux、流级 HDR `mdcv`/`clli` 与 Dolby Vision 元数据提取及 Profile 5 显式拦截）；完成 AV1 / VP9 / VP9 Alpha（WebM） / VP8 / MJPEG / MPEG-4 / MPEG-2 / WMV1-3 / VC-1 / 动图 GIF 解码与 H.266/VVC 观察性软解；完成全部非 10-bit 像素格式支持（Vulkan & Metal 复用 3-plane Shader 直通 `422P`/`444P`/`YUVJ*` + 新增 4-plane `YUVA` Shader，边缘 8-bit 在解码边界零 `libswscale` 无损归一化，严格维持 10-bit `unsupported_format` 契约）；完成 Windows D3D11VA 硬件解码（实机 RTX 3060 Ti 验收 H.264/HEVC/VP9/AV1）与 Apple VideoToolbox 多格式能力探测及自动回落软解。
+> - **视频解码泛化、全量像素格式（8-bit + 10-bit/12-bit）、HDR→SDR 色调映射、ProRes 与 Win/Mac 硬解已落地**：
+>   - **容器与元数据**：完成 2.1 节容器 Demux/Probe（非 NALU 完整包直通、多音轨选择、字幕流探测与 Demux、流级 HDR `mdcv`/`clli` 与 Dolby Vision 元数据提取、Profile 8.4/8.1 基底层直通及 Profile 5 显式拦截）。
+>   - **编解码与硬件加速**：支持 H.264 / HEVC（8/10-bit Main10）/ AV1（8/10-bit）/ VP9（8/10-bit Profile 2 含 WebM Alpha）/ VP8 / **Apple ProRes（422 / 422 HQ / LT / Proxy / 4444 Alpha）** / MJPEG / MPEG-4 / MPEG-2 / WMV1-3 / VC-1 / 动图 GIF 与观察性 H.266/VVC 软解；Windows **D3D11VA** 已支持 8-bit `NV12` 与 **10-bit `P010`**（实机 RTX 3060 Ti 验收 H.264/HEVC 8+10-bit/VP9 8+10-bit/AV1 8+10-bit）；Apple **VideoToolbox** 已支持 8-bit `NV12` 与 **10-bit `P010`（`x420`/`xf20`）零拷贝 Metal** 及 ProRes/AV1/VP9 运行期探测回落。
+>   - **像素格式与色彩科学**：Vulkan（`R16_UNORM`/`R16G16_UNORM`）、Metal（`R16Unorm`/`RG16Unorm`）与 CPU 兜底全面支持 **16 种核心格式**（9 种 8-bit + 7 种 10-bit：`P010`/`YUV420P10LE`/`YUV422P10LE`/`YUV444P10LE`/`YUVA420P10LE`/`YUVA422P10LE`/`YUVA444P10LE`），零 `libswscale` 纯 C++ 归一化边缘 8-bit 及 12/16-bit（`YUV*12LE`/`16LE`/`P210LE`/`P410LE`/`P016LE`/`GRAY10-16LE`）；在 [`color_math.hpp`](../src/yacut/core/color_math.hpp)、Vulkan GLSL、Metal MSL 与 CPU 统一落地 **PQ (ST 2084) EOTF、HLG (ARIB STD-B67 + BT.2100 OOTF)、ITU-R BT.2390 EETF（203 nits SDR 白基准）HDR→SDR 色调映射与 BT.2020→BT.709 亮度保持色域裁剪**（当前合成与编码统一转入 SDR / 线性 BT.709 工作空间，HDR 直通输出留待后续）；修复全部 3 个图片解码器将 sRGB 图片误标 `TransferFunction::sdr` 的问题。
 > - **全平台格式与许可汇总表**：详见独立归档文档 [`media_format_support_matrix.md`](media_format_support_matrix.md)。
 
 ---
 
 ## 一、核心诊断摘要（实锤发现）
 
-当前引擎的**架构骨架、音频底座、8-bit 全格式视频解码与容器探测底座已较扎实**（C++20 协程、拉模式背压、同 GOP 免 Flush 续解、硬件主时钟 AV Sync、Edit List / priming / Display Matrix 纠偏、线性 `RGBA16F` GPU 合成、Windows ICC 3D LUT 校色、全格式音频编解码与声道布局、全格式 8-bit 视频解码/像素格式/YUVA Shader，以及 Windows D3D11VA & macOS VideoToolbox 能力探测回落均已落地），在原审计 5 个高危断层中 **2 项（音频与视频解码/8-bit 像素格式）已落地解决**，当前剩余 **3 个核心断层**：
+当前引擎的**架构骨架、音频底座、全格式 8/10-bit 视频解码（含 HDR10 / HLG / Dolby Vision 8.x / ProRes）、色彩科学（PQ/HLG EOTF + BT.2390 HDR→SDR）与容器探测底座已全部夯实**（C++20 协程、拉模式背压、同 GOP 免 Flush 续解、硬件主时钟 AV Sync、Edit List / priming / Display Matrix 纠偏、线性 `RGBA16F` GPU 合成、Windows ICC 3D LUT 校色、全格式音频编解码与声道布局、全格式 8/10-bit 像素格式与 HDR→SDR GPU/CPU 着色器，以及 Windows D3D11VA 8/10-bit & macOS VideoToolbox 8/10-bit/ProRes 能力探测回落均已落地），在原审计 5 个高危断层中 **3 项（音频、视频解码/像素格式、10-bit & HDR 解码管线）已彻底解决**，当前剩余 **2 个中长期缺口**：
 
 > [!CAUTION]
-> **核心硬缺口追踪（2 项已解决，3 项待补齐）：**
+> **核心硬缺口追踪（3 项已解决，2 项待后续演进）：**
 > 1. ~~**音频解码白名单极窄**~~ — **✅ 已解决（`36c3775`..`0774f65`）**：已引入 `hal::IAudioDecoder` / `hal::IAudioEncoder` 与 `core::ChannelLayout`；优先走 Windows Media Foundation / Apple AudioToolbox 原生编解码，自动回落通用 [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp)（内置 `SwrContext` 转 `FLTP` + BS.775 下混），全面打通 WAV/PCM、Opus、FLAC、ALAC、Vorbis、AC-3/E-AC-3、DTS、WMA、AMR 读写与多声道布局保留；`AudioMixer` 已升级软限幅（Soft Limiter）。
-> 2. **10-bit 视频全链路打不开（包含所有现代手机 HDR 素材）**：[`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp) 与 `d3d11va_video_decoder.cpp` 按当前严格 8-bit 契约显式拒绝 10-bit（`pixel_layout_from_decoded` 返回空、Metal/Vulkan 拦截 `color.hdr()`）；流级 HDR/Dolby Vision 元数据提取与 Profile 5 拦截已前置落地，10-bit `P010`/`YUV420P10LE` 与 PQ/HLG→SDR 色调映射留待 Wave 2。
-> 3. ~~**视频解码只认 H.264 / HEVC**~~ — **✅ 已解决**：已打通 `BitstreamFormat::raw_packet` 非 NALU 透传、Windows D3D11VA 硬件解码（[`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp)）与 Apple VideoToolbox 多格式运行期探测（[`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp)）、通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)（AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、GIF、观察性 H.266/VVC）及全部非 10-bit 像素格式（Vulkan/Metal 3-plane + 新增 4-plane YUVA Shader）。
-> 4. **无头/跨平台图片存在格式与色彩暗伤**：图片解码器（WIC / ImageIO / FFmpeg）输出全部硬编码标记为 `TransferFunction::sdr`（BT.709）而非 `TransferFunction::srgb`（造成轻微暗部 Gamma 偏差）；Windows 未装商店扩展或 Linux 无头环境下无法解 iPhone `.heic` / `.avif`；动图（GIF 已可走视频管线解多帧，APNG/Animated WebP 仍仅首帧）。
-> 5. **视频硬编全空、Linux/移动端视频硬解待补**：视频硬解已覆盖 Windows（D3D11VA，实机验收）与 macOS（VideoToolbox）；但视频导出仍写死 `FFmpegSoftVideoEncoder`（8-bit YUV420P 软编，见 `ISSUE-22`），`Muxer` 尚未把 HDR 静态元数据写回封装器。
+> 2. ~~**10-bit 视频与手机 HDR 素材打不开**~~ — **✅ 已解决（解码 + HDR→SDR 合成全通）**：已打通 Windows D3D11VA 10-bit `P010`（实机 RTX 3060 Ti 验收 HEVC Main10 / VP9 Profile 2 / AV1 10-bit）、Apple VideoToolbox 10-bit `P010`（`x420`/`xf20` 零拷贝 Metal + ProRes 探测）、FFmpeg 通用 10-bit/ProRes 软解与纯 C++ 12/16-bit 归一化；Vulkan / Metal / CPU 统一落地 **PQ (ST 2084) + HLG (ARIB STD-B67 + BT.2100 OOTF) + ITU-R BT.2390 EETF HDR→SDR 色调映射 + BT.2020→BT.709 亮度保持色域裁剪**，Dolby Vision Profile 8.4/8.1 无缝走基底层，Profile 5 显式拦截。（注：当前阶段合成与编码统一转至 SDR / 线性 BT.709，HDR 直通上屏与 10-bit HDR 导出留待后续。）
+> 3. ~~**视频解码只认 H.264 / HEVC**~~ — **✅ 已解决**：已打通 `BitstreamFormat::raw_packet` 非 NALU 透传、Windows D3D11VA 硬件解码（[`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp)）与 Apple VideoToolbox 多格式运行期探测（[`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp)）、通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)（AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、**ProRes 422/4444 Alpha**、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、GIF、观察性 H.266/VVC）及全部 8-bit/10-bit 像素格式与 4-plane YUVA Shader。
+> 4. **无头/跨平台图片格式补齐（色彩 Bug 已修）**：✅ 已修复 WIC / ImageIO / FFmpeg 全部图片解码器将 sRGB 图片误标 `TransferFunction::sdr` 的问题（已统一修正为 `TransferFunction::srgb`）；剩余项为 Windows 未装商店扩展或 Linux 无头环境下的 `.heic` / `.avif` 稳定解码、无头 ICC Profile 与 APNG/Animated WebP 多帧动画。
+> 5. **视频硬编全空、10-bit HDR 导出与 Linux/移动端视频硬解待补**：视频硬解已覆盖 Windows（D3D11VA 8/10-bit，实机验收）与 macOS（VideoToolbox 8/10-bit/ProRes）；但视频导出仍写死 `FFmpegSoftVideoEncoder`（8-bit YUV420P SDR 软编，见 `ISSUE-22`），未来再扩展硬件编码、HDR 直通上屏及 10-bit HDR 导出（`Muxer` 写回 `mdcv`/`clli`）。
 
 ---
 
@@ -47,21 +50,21 @@
 | --- | --- | --- | --- | --- | --- |
 | **解码** | H.264 / AVC（8-bit 4:2:0 / 4:2:2 / 4:4:4） | ✅ 已支持 | Windows D3D11VA 硬解 + macOS VideoToolbox 硬解 + FFmpeg 软解回落（支持 AVCC / AnnexB、分层 B 帧、Open-GOP、长 GOP 倒放） | 核心 | 已有 |
 | **解码** | **H.265 / HEVC（8-bit）** | ✅ 已支持 | Windows D3D11VA 硬解 + macOS VideoToolbox 硬解 + FFmpeg 软解回落（支持 HVCC / AnnexB） | 核心 | 已有 |
-| **解码** | **H.265 / HEVC（10-bit Main10）** | ❌ 严格拦截（待 Wave 2） | 按 8-bit 契约在 `d3d11va`/`videotoolbox`/`pixel_layout_from_decoded` 显式返回 `unsupported_format`，不静默降精度 | **必须支持**（Wave 2 补齐 10-bit 管线） | **P0（Wave 2）** |
-| **解码** | **AV1（8-bit）** | ✅ 已支持（8-bit） | Windows D3D11VA 硬解 + macOS M3+ VideoToolbox 探测 + `libdav1d`（BSD-2）软解回落；10-bit 留待 Wave 2 | 核心（10-bit 待 Wave 2） | 已有（8-bit） |
-| **解码** | **VP9 / VP8（含 WebM Alpha）** | ✅ 已支持 | 普通 VP9 优先 Windows D3D11VA / macOS VideoToolbox 硬解；WebM Alpha（`alpha_mode=1` + `AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL`）自动跳过硬解并走 `libvpx-vp9`/`libvpx` 输出 `YUVA420P` 进 GPU 4-plane Shader | 核心 | 已有 |
-| **解码** | **ProRes（422 / 422 HQ / 4444 Alpha，10-bit）** | ❌ 严格拦截（待 Wave 2） | 标准 ProRes 为 10-bit 4:2:2 / 4:4:4，当前按严格 10-bit 契约留待 10-bit 管线统一支持 | **应支持**（随 10-bit 管线补齐） | **P1** |
+| **解码** | **H.265 / HEVC（10-bit Main10，含 HDR10 / HLG / DV 8.x）** | ✅ 已支持 | Windows D3D11VA（`HEVC_VLD_MAIN10` 输出 `P010`，实机 RTX 3060 Ti 验收）+ macOS VideoToolbox（`x420`/`xf20` 零拷贝 Metal）+ FFmpeg 软解回落，经 Vulkan/Metal/CPU PQ/HLG + BT.2390 映射至 SDR/线性 BT.709 | 核心 | 已有 |
+| **解码** | **AV1（8-bit / 10-bit）** | ✅ 已支持 | Windows D3D11VA（8/10-bit `NV12`/`P010`，实机验收）+ macOS M3+ VideoToolbox 探测 + `libdav1d`（BSD-2）软解回落 | 核心 | 已有 |
+| **解码** | **VP9 / VP8（8/10-bit Profile 2，含 WebM Alpha）** | ✅ 已支持 | 普通 VP9 8/10-bit 优先 Windows D3D11VA（`VP9_VLD_10BIT_PROFILE2` 输出 `P010`）/ macOS VideoToolbox 硬解；WebM Alpha（`alpha_mode=1` + `BlockAdditional`）自动走 `libvpx-vp9`/`libvpx` 输出 `YUVA420P` 进 GPU 4-plane Shader | 核心 | 已有 |
+| **解码** | **ProRes（422 / 422 HQ / LT / Proxy / 4444 / 4444 XQ Alpha，10-bit）** | ✅ 已支持 | macOS Apple Silicon 优先 VideoToolbox 硬件探测（`apch`/`apcn`/`apcs`/`apco` 输出 `P010`）；跨平台及 ProRes 4444 Alpha 自动走 LGPL FFmpeg `prores` 输出 `YUV422P10LE` / `YUVA444P10LE` 直通 GPU 3/4-plane `R16_UNORM` Shader | 核心 | 已有 |
 | **解码** | 常见老旧/过渡格式（MJPEG / MPEG-4 / MPEG-2 / MPEG-1 / WMV1-3 / VC-1 / 动图 GIF） | ✅ 已支持 | Windows D3D11VA 硬解（MPEG-2 / VC-1 / WMV3，视 GPU Profile）+ 通用 FFmpeg 软解回落；支持 `YUVJ*` Full-Range 与 `rawvideo` 容器像素格式 | 核心 | 已有 |
-| **解码** | **H.266 / VVC（8-bit）** | 🟡 观察性软解支持 | [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp) 已放开 FFmpeg 7+ 原生 `vvc`/`h266` 软解（不投入硬解与编码） | 观察性支持 | 已有（软解） |
-| **解码** | **像素格式扩展（全量非 10-bit 8-bit）**：`YUV422P/444P`、`YUVJ*`、`YUVA420P/422P/444P`、`NV21`、`YUYV422`/`UYVY422`、`GRAY8`/`YA8`、`RGB24`/`BGR24`/`GBRP`/`GBRAP`/`PAL8` 等 | ✅ 已支持（全部非 10-bit） | Vulkan & Metal GPU 直接支持 9 种 8-bit 布局（复用 3-plane Shader 直通 `422P`/`444P`/`YUVJ*` + 新增 4-plane [`color_convert_yuva.frag`](../src/yacut/platform/vulkan/shaders/color_convert_yuva.frag) / `mf_convert_yuva`）；其余边缘 8-bit 在解码边界纯 C++ 无损归一化（零 `libswscale`）；10-bit `P010`/`YUV420P10LE` 留待 Wave 2 | 核心（10-bit 待 Wave 2） | 已有（8-bit） |
+| **解码** | **H.266 / VVC（8/10-bit）** | 🟡 观察性软解支持 | [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp) 已放开 FFmpeg 7+ 原生 `vvc`/`h266` 软解（含 10-bit，不投入硬解与编码） | 观察性支持 | 已有（软解） |
+| **解码** | **像素格式扩展（全量 8-bit + 10-bit + 12/16-bit 归一化）**：`NV12`/`P010`、`YUV420P/422P/444P`（8/10-bit）、`YUVJ*`、`YUVA420P/422P/444P`（8/10-bit）、`YUV*12LE/16LE`/`P210LE`/`P410LE`/`P016LE`/`GRAY10-16LE` 等 | ✅ 已支持 | Vulkan（`R16_UNORM`/`R16G16_UNORM`）& Metal（`R16Unorm`/`RG16Unorm`）及 CPU 兜底直通 **16 种核心 8/10-bit 格式**（`sample_scale` 统一兼容 8-bit / P010 MSB / 10-bit LSB，零额外 Shader 文件）；其余边缘 8-bit 与 12/16-bit 在解码边界纯 C++ 归一化（零 `libswscale`） | 核心 | 已有 |
 | **编码** | H.264（8-bit YUV420P 软编 `libx264`） | ✅ 已支持 | [`soft_video_encoder.cpp`](../src/yacut/ffmpeg/soft_video_encoder.cpp) 支持 CRF/VBR/CBR、Profile、GOP、All-Intra、VUI | 核心 | 已有 |
 | **编码** | **H.265 / HEVC（8-bit 软编 `libx265`）** | ✅ 已支持 | 已支持 8-bit；但 `configure()` 显式拒绝 `bit10`/`bit12` | 核心（需补齐 10-bit Main10） | **P1** |
 | **编码** | **H.265 / HEVC 10-bit（HDR/宽色域导出）** | ❌ 不支持 | 需放开 `yuv420p10le`/`p010` 输入、GPU 10-bit 回读、BT.2020 矩阵与 VUI/HDR 元数据写盘 | **应支持** | **P1** |
 | **编码** | **AV1 编码（SVT-AV1 / 硬件 AV1）** | ❌ 不支持 | `find_soft_encoder` 返回 `nullptr`，`Muxer` 拒绝 | **应支持**（高压缩比/Web/下一代分发，接入 `libsvtav1` + 硬编） | **P2** |
 | **编码** | **带 Alpha 透明视频导出**（ProRes 4444 / WebM VP9 Alpha / HEVC Alpha） | ❌ 不支持 | 当前导出全部强制 YUV420P 不透明 | **应支持**（特效素材/贴纸/AI 生成叠层资产复用需要） | **P2** |
 | **编码** | **H.266 / VVC 编码** | ❌ 不支持 | 编码极慢、生态/播放器/浏览器支持率极低、专利池复杂 | **当前不必支持** | **不做/P3** |
-| **硬件加速** | macOS VideoToolbox 硬解（H.264/HEVC + VP9/AV1/MPEG-4/2/MJPEG 探测 + 零拷贝 Metal） | ✅ 已支持（8-bit） | 已新增 `supports_codec()` 运行期 `VTIsHardwareDecodeSupported` 探测与非 NALU `av1C`/`vpcC` 透传（经 Windows 严格 Apple SDK Stubs 静态验收，实机待 macOS 复核）；10-bit `P010` 留待 Wave 2 | 补齐 10-bit | **P0/P1** |
-| **硬件加速** | **Windows 硬件解码（D3D11VA）** | ✅ 已支持（8-bit） | [`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp) 经 `ID3D11VideoDevice` 枚举 GPU Profile GUID 绕开微软商店扩展，已在 RTX 3060 Ti 实机验收 H.264/HEVC/VP9/AV1，遇 Alpha / 超小分辨率 / 不支持编码自动回落软解 | 已有（后续可扩展 Vulkan 零拷贝与 10-bit） | 已有（8-bit） |
+| **硬件加速** | macOS VideoToolbox 硬解（H.264/HEVC/VP9/AV1/ProRes 8/10-bit + 零拷贝 Metal） | ✅ 已支持（8/10-bit） | 支持 8-bit `NV12` 与 10-bit `P010`（`x420`/`xf20`）零拷贝 `CVMetalTextureCache`（`R16Unorm`/`RG16Unorm`）及 ProRes/VP9/AV1 运行期 `VTIsHardwareDecodeSupported` 探测（经 Windows 严格 Apple SDK Stubs `-Werror` 静态验收，实机待 macOS 复核） | 已有 | 已有 |
+| **硬件加速** | **Windows 硬件解码（D3D11VA 8/10-bit）** | ✅ 已支持（8/10-bit） | [`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp) 枚举 8/10-bit GPU Profile GUID（含 `HEVC_VLD_MAIN10`、`VP9_VLD_10BIT_PROFILE2`、`AV1_VLD_PROFILE0`），已在 RTX 3060 Ti 实机验收 8-bit `NV12` 与 10-bit `P010` 硬解，遇 Alpha / 12-bit / 4:2:2 / 4:4:4 / 超小分辨率自动回落软解 | 已有（后续可扩展 Vulkan 零拷贝） | 已有 |
 | **硬件加速** | **全平台硬件编码**（VideoToolbox / NVENC / QSV / AMF / MediaFoundation / VA-API / MediaCodec） | ❌ 不支持 | 见 `ISSUE-22`，当前导出走纯 CPU 软编，4K 导出瓶颈明显 | **必须支持**（优先 macOS VT + Windows MF/NVENC） | **P1** |
 | **硬件加速** | **Linux / 移动端视频硬解**（VA-API / MediaCodec / OHOS） | ❌ 不支持 | Linux / Android / iOS / OHOS 硬件视频解码待随平台推进补齐 | 随平台推进补齐 | **P1/P2** |
 | **专业/冷门** | CinemaDNG / RED R3D / ARRI RAW / BRAW / AVCHD 隔行扫描（Interlaced） | ❌ 不支持 | 电影机 RAW 属专业 DI 领域（DaVinci Resolve 范畴）；隔行扫描仅需按需加去隔行滤镜 | **电影机 RAW 不必支持**；去隔行视脏素材情况低优考虑 | **不做/P3** |
@@ -122,12 +125,12 @@
 | --- | --- | --- | --- |
 | YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited/Full） | ✅ 已支持（解码/GPU）<br>🟡 软编缺 BT.2020 | [`color_math.hpp`](../src/yacut/core/color_math.hpp) 完整；[`soft_video_encoder.cpp`](../src/yacut/ffmpeg/soft_video_encoder.cpp#L49-L64) CPU RGB→YUV 仅 BT.601/709 | **P1** 统一软编复用 SSOT 系数 |
 | 原色色域线性转换（BT.601 / BT.709 / Display P3 / BT.2020） | ✅ 已支持 | D65 CIE xy 精确 3×3 矩阵，Metal / Vulkan / CPU 共享 | 已有 |
-| 传递函数（Linear / sRGB / BT.709 SDR） | ✅ 已支持 | 精确区分 sRGB 与 BT.709（注意：图片解码器误标为 `sdr`，需修正为 `srgb`） | **P0** 修正图片传递函数标签 |
-| 线性预乘 Alpha 工作空间（`RGBA16F`）+ TPDF 抖动 | ✅ 已支持（桌面 GPU） | CPU 兜底仍为 8-bit BGRA | 已有（CPU 可保持 8-bit 或 10-bit 降级） |
+| 传递函数（Linear / sRGB / BT.709 SDR） | ✅ 已支持 | 精确区分 sRGB 与 BT.709；✅ 全部 3 个图片解码器（WIC / ImageIO / FFmpeg）已修正为 `TransferFunction::srgb` | 已有 |
+| 线性预乘 Alpha 工作空间（`RGBA16F`）+ TPDF 抖动 | ✅ 已支持（桌面 GPU） | CPU 兜底支持 10-bit 高精度浮点转 SDR `BGRA8` | 已有 |
 | 显示器色彩管理（Windows ICC 33³ 3D LUT / EDID / Win11 ACM 检测） | ✅ 已支持（Windows） | [`win32_display_color.cpp`](../src/yacut/platform/windows/win32_display_color.cpp) 非常完善；macOS 交由 CoreAnimation/Metal `colorspace` | 已有 |
-| **PQ (ST 2084) / HLG (ARIB STD-B67) EOTF 与 HDR→SDR Tone Mapping** | ❌ 未实现 | [`color_math.hpp`](../src/yacut/core/color_math.hpp#L36-L38) 将 `pq`/`hlg` 退化为 `bt709`；Metal/Vulkan 直接 `unsupported_format` | **P0（最高优先）** |
-| **10-bit 纹理上传与采样（`P010` / `YUV420P10LE`）** | ❌ 未实现 | HAL 枚举已定义，Metal（`R16Unorm`/`RG16Unorm`）与 Vulkan（`R16_UNORM`/`R16G16_UNORM`）尚未实现 | **P0（HDR 解码前置依赖）** |
-| **HDR 完整编辑与导出（HDR10 / HLG 10-bit 输出 + 元数据透传）** | ❌ 未实现 | 需 10-bit 工作流、SDR→HDR 逆色调映射（合成 SDR 字幕/图片到 HDR 轨）、10-bit 编码、Muxer 写 `mdcv`/`clli` | **P1** |
+| **PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) EOTF 与 BT.2390 HDR→SDR Tone Mapping** | ✅ 已支持（解码→SDR 合成全通） | [`color_math.hpp`](../src/yacut/core/color_math.hpp)、Vulkan GLSL、Metal MSL 与 CPU 共享同一套数学 SSOT：BT.2408 203 nits 白基准 + 结合 `MaxCLL`/`MasteringMaxLuminance` 的 MaxRGB BT.2390 EETF + BT.2020→BT.709 亮度保持软色域裁剪 | 已有（解码链路） |
+| **10-bit 纹理上传与采样（`P010` / `YUV*10LE` / `YUVA*10LE`）** | ✅ 已支持 | Vulkan（`R16_UNORM`/`R16G16_UNORM`）、Metal（`R16Unorm`/`RG16Unorm` 含 10-bit `CVPixelBuffer` 零拷贝）与 CPU 兜底全面支持，复用同一套 2/3/4-plane Shader（`sample_scale` 区分 MSB/LSB） | 已有 |
+| **HDR 完整编辑与导出（HDR10 / HLG 10-bit 输出 + 元数据透传）** | ⏳ 后续规划 | 当前阶段按既定策略在合成与编码阶段统一转 SDR / 线性 BT.709；未来再扩展无特效直通上屏、10-bit 编码与 `Muxer` 写 `mdcv`/`clli` | **P1（后续）** |
 | **HDR 监视器直通预览（Windows Vulkan HDR SwapChain / macOS Metal EDR）** | ❌ 未实现 | Vulkan SwapChain 写死 `B8G8R8A8_UNORM + SRGB_NONLINEAR` | **P2** |
 | **外部 3D LUT（`.cube`）与相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）** | ❌ 未实现 | Roadmap M3 规划中 | **P1（`.cube` LUT）/ P2（Log 曲线内置）** |
 
@@ -149,7 +152,7 @@
 
 | 类别 | 格式/特性 | 当前状态 | 代码依据与细节 | 应支持？ | 优先级 |
 | --- | --- | --- | --- | --- | --- |
-| **静态图解码** | PNG（含 Alpha）、JPEG、BMP、TIFF | ✅ 已支持 | WIC / ImageIO / FFmpeg 三层落地，支持 EXIF 方向与降采样 | 核心（**需修复 sRGB 误标 `sdr` 的 Bug**） | **P0（修 Bug）** |
+| **静态图解码** | PNG（含 Alpha）、JPEG、BMP、TIFF | ✅ 已支持 | WIC / ImageIO / FFmpeg 三层落地，支持 EXIF 方向、降采样与精确 `TransferFunction::srgb` 标注 | 核心 | 已有 |
 | **静态图解码** | WebP（静态） | ✅ 已支持 | macOS ImageIO + FFmpeg 软解兜底（Windows WIC 需扩展，失败自动回落 FFmpeg） | 已有 | 已有 |
 | **静态图解码** | **HEIC / HEIF & AVIF** | 🟡 平台不均 | macOS ImageIO 原生支持；Windows 依赖商店付费/可选扩展，Linux/无头环境 FFmpeg 软解容易失败（HEIF grid tile） | **应支持**（iPhone 照片默认 HEIC，需确保 Windows/Linux 稳定可读，如接 `libheif` 或升级 FFmpeg 7+） | **P1** |
 | **静态图解码** | **图片内嵌 ICC Profile（Display P3 / AdobeRGB）** | 🟡 平台不均 | Windows WIC ✅、macOS ImageIO ✅；**FFmpeg 软解完全忽略 ICC**（Linux/无头导出会偏色） | **应支持**（Linux 无头下接入轻量 `lcms2` 或优先保留 P3 primaries 走引擎色域矩阵） | **P1** |
@@ -240,13 +243,14 @@
 ### 🔴 P0 — 立刻补齐（夯实“真实素材不翻车”底线）
 1. ~~**通用音频解码底座**~~ — **✅ 已完成（`36c3775`..`0774f65`）**：已引入 `hal::IAudioDecoder`/`IAudioEncoder` 与 `core::ChannelLayout`，落地 Windows Media Foundation / Apple AudioToolbox 原生编解码与 FFmpeg 通用软解（内置 `SwrContext` 转 `FLTP` + BS.775 下混），一次打通 **WAV/PCM、Opus、FLAC、Vorbis、ALAC、AC-3/E-AC-3、DTS、WMA、AMR**。
 2. ~~**通用视频软解底座**~~ — **✅ 已完成**：废除 `soft_video_decoder` 的 H.264/HEVC 白名单，支持 `BitstreamFormat::raw_packet` 非 NALU 帧流直通（**AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、动图 GIF、观察性 H.266/VVC**）；完成全量非 10-bit 像素格式（`YUVJ*` Full-Range、`YUV422P/444P`、`YUVA420P/422P/444P` 及 4-plane GPU Shader、零 `libswscale` 边缘 8-bit 归一化）；同步落地 Windows D3D11VA 硬解与 macOS VideoToolbox 多格式能力探测回落。
-3. **10-bit 像素管线 + HDR（HLG / PQ）→ SDR 基础色调映射**：
-   - ✅ **已完成前置（Demux/Probe）**：`MediaStreamReader` 与 `file_probe`/`probe_media` 已补齐读取**流级** `AVStream->codecpar->coded_side_data`（`mdcv`/`clli`/`dovi_conf`），并在 `RealClipDecodeSession` 显式拦截 **Dolby Vision Profile 5**；
-   - ⏳ **待 Wave 2**：打通 `yuv420p10le` / `p010` 解码 → GPU `R16_UNORM`/`R16G16_UNORM`（Metal & Vulkan）及 CPU 10-bit 转换；在 `color_math.hpp` 与 Metal/Vulkan/CPU 实现 **PQ（ST 2084）& HLG（ARIB STD-B67）EOTF + BT.2390 / Hable 色调映射 → SDR 工作空间**；放行 **Dolby Vision Profile 8.4/8.1** 走 HLG/PQ 基底层。
+3. ~~**10-bit 像素管线 + HDR（HLG / PQ）→ SDR 基础色调映射 + ProRes**~~ — **✅ 已完成（解码→SDR 合成全通）**：
+   - 完成 Windows D3D11VA 10-bit `P010`（HEVC Main10 / VP9 Profile 2 / AV1 10-bit）、Apple VideoToolbox 10-bit `P010`（`x420`/`xf20` 零拷贝 Metal + ProRes 422 探测）、FFmpeg 通用 10-bit/ProRes（422/4444 Alpha）软解及 12/16-bit 零 `libswscale` 纯 C++ 归一化；
+   - Vulkan（`R16_UNORM`/`R16G16_UNORM`）、Metal（`R16Unorm`/`RG16Unorm`）与 CPU 兜底全面支持 7 种 10-bit 布局；
+   - 在 `color_math.hpp`、Vulkan GLSL、Metal MSL 与 CPU 统一实现 **PQ（ST 2084）& HLG（ARIB STD-B67 + BT.2100 OOTF）EOTF + BT.2390 EETF HDR→SDR 色调映射 + BT.2020→BT.709 亮度保持色域裁剪**；放行 **Dolby Vision Profile 8.4/8.1** 走基底层，显式拦截 **Profile 5**。
 4. **基础细节纠偏与防爆音**：
-   - 修正 3 个图片解码器将 sRGB 图片误标 `TransferFunction::sdr` 的问题（改为 `srgb`）；
+   - ✅ **已完成**：修正 WIC / ImageIO / FFmpeg 全部 3 个图片解码器将 sRGB 图片误标 `TransferFunction::sdr` 的问题（统一为 `TransferFunction::srgb`）；
    - ✅ **已完成（`0774f65`）**：音频混音器增加软限幅（Soft Limiter）替换裸 `clamp(-1, 1)` 硬削波；
-   - 补齐视频基础构图（单片段 Crop / Flip / FillMode）。
+   - ⏳ **待补齐**：视频基础构图（单片段 Crop / Flip / FillMode）。
 
 ### 🟡 P1 — 重点建设（生产级 NLE & Agent 核心竞争力）
 1. **硬件编解码全面提速**：
@@ -286,18 +290,17 @@
 
 如果要马上推进“夯实音视频支持”，建议按 **由内向外、先解后编、先通再快** 的顺序分 3 个紧凑迭代执行：
 
-1. **Wave 1（止血与全格式读通 · 核心已收官，仅剩图片小修）**：
+1. **Wave 1（止血与全格式读通 · ✅ 全部收官）**：
    - **✅ 音频软化、声道布局与 Win/Mac 原生编解码（已完成，`36c3775`..`0774f65`）**：落地 `IAudioDecoder`/`IAudioEncoder` HAL、`core::ChannelLayout` 全链路透传与 ITU-R BS.775 下混、Windows Media Foundation / Apple AudioToolbox 原生音频编解码、FFmpeg 通用音频软解/软编（WAV/PCM/Opus/FLAC/Vorbis/ALAC/AC-3/E-AC-3/DTS/WMA/AMR）、WASAPI/CoreAudio 多声道布局、`WAVEFORMATEXTENSIBLE` WAV / MKV 导出及 `AudioMixer` Soft Limiter（Apple 端待 macOS 实机补测）。
-   - **✅ 视频解码泛化、全量非 10-bit 像素格式与 Win/Mac 硬解探测（已完成）**：移除 H.264/HEVC 白名单，打通非 NALU 包直通（AV1/VP9/VP9 Alpha/VP8/MJPEG/MPEG-4/2/1/WMV1-3/VC-1/GIF/观察性 H.266 VVC）、全量 8-bit 像素格式（Vulkan & Metal 3-plane 复用 + 新增 4-plane YUVA Shader + 零 `libswscale` 边缘格式归一化）、容器多音轨选择/字幕流 Demux/流级 HDR 与 Dolby Vision Profile 5 拦截，以及 Windows D3D11VA 硬解（RTX 3060 Ti 实机验收）与 Apple VideoToolbox 多格式探测回落。
-   - **⏳ 图片小修（待推进）**：修正 WIC/ImageIO/FFmpeg 图片解码的 `TransferFunction::srgb` 标注。
-2. **Wave 2（10-bit & HDR→SDR 全链路打通 · 约 2 周）**：
-   - 打通 `yuv420p10le` / `p010` 解码输出（FFmpeg 软解 + Apple VideoToolbox `x420`）→ `PixelLayout` / Metal / Vulkan / CPU 10-bit 采样。
-   - 提取流级 HDR 静态元数据（`AVStream->codecpar->coded_side_data`）。
-   - 在 `color_math.hpp`、Metal、Vulkan、CPU 落地 **PQ / HLG EOTF + BT.2390 色调映射 → SDR**，让 iPhone HLG / 安卓 HDR10 素材开箱即用、色彩准确。
-3. **Wave 3（硬件编解码 & 完整 10-bit HDR 导出 · 约 2–3 周）**：
+   - **✅ 视频解码泛化、全量非 10-bit 像素格式与 Win/Mac 硬解探测（已完成，`cc1a29d`..`5b5131b`）**：移除 H.264/HEVC 白名单，打通非 NALU 包直通（AV1/VP9/VP9 Alpha/VP8/MJPEG/MPEG-4/2/1/WMV1-3/VC-1/GIF/观察性 H.266 VVC）、全量 8-bit 像素格式（Vulkan & Metal 3-plane 复用 + 新增 4-plane YUVA Shader + 零 `libswscale` 边缘格式归一化）、容器多音轨选择/字幕流 Demux/流级 HDR 与 Dolby Vision Profile 5 拦截，以及 Windows D3D11VA 硬解（RTX 3060 Ti 实机验收）与 Apple VideoToolbox 多格式探测回落。
+   - **✅ 图片色彩科学修复（已完成）**：修正 WIC / ImageIO / FFmpeg 图片解码的 `TransferFunction::srgb` 标注。
+2. **Wave 2（10-bit / ProRes / HDR→SDR 全链路打通 · ✅ 全部收官）**：
+   - ✅ 打通 7 种 10-bit 核心格式（`p010` / `yuv420p10le` / `yuv422p10le` / `yuv444p10le` / `yuva420p10le` / `yuva422p10le` / `yuva444p10le`）与纯 C++ 12/16-bit 归一化（零 `libswscale`），覆盖 Windows D3D11VA 10-bit `P010`（实机 RTX 3060 Ti 验收 HEVC Main10 / VP9 Profile 2 / AV1 10-bit）、Apple VideoToolbox 10-bit `P010`（`x420`/`xf20` 零拷贝 Metal + ProRes 探测）与 FFmpeg 软解（含 **ProRes 422 / 4444 Alpha**）。
+   - ✅ 打通容器流级 `HdrStaticMetadata`（`mdcv`/`clli`）透传至 GPU/CPU 色彩转换器。
+   - ✅ 在 `color_math.hpp`、Vulkan GLSL、Metal MSL 与 CPU 落地统一 **PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) EOTF + ITU-R BT.2390 EETF 色调映射 + BT.2020→BT.709 亮度保持色域裁剪 → SDR / 线性 BT.709**，iPhone HLG / Dolby Vision 8.4/8.1 / 安卓 HDR10 素材开箱即用。
+3. **Wave 3（硬件编码、HDR 直通上屏与完整 10-bit HDR 导出 · ⏳ 待推进）**：
    - 落地 `ISSUE-22`（`YACutExporter` 走 `BackendRegistry` 接 VideoToolbox / NVENC / MediaFoundation 硬编）；
-   - 补齐 Windows D3D11VA/Vulkan Video 硬解；
-   - 打通 10-bit HEVC 导出（GPU P010 回读 + `Muxer` 写回 `mdcv`/`clli` + BT.2020 矩阵）。
+   - 按需扩展无特效直通上屏（Vulkan HDR10 SwapChain / Metal EDR）与 10-bit HEVC HDR 导出（GPU `P010` 回读 + `Muxer` 写回 `mdcv`/`clli` + BT.2020 矩阵）。
 
 ---
 

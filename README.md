@@ -54,9 +54,8 @@
 - 统一 `--json` / JSON Lines 结构化进度与错误码协议、字段级草稿强校验器（Draft Validator）与版本化 `draft.schema.json`。
 - 面向 Agent 的基础音频感知：`audio analyze`（波形峰值包络、LUFS 响度、静音段检测）。
 
-### 2. 色彩科学与渲染管线优化（部分完成，以下待补齐）
-- **10-bit HDR（PQ / HLG）→ SDR 色调映射（Tone Mapping）**：目前传递函数框架已预留，但 PQ / HLG EOTF 与 Tone Mapping 曲线尚未实现（当前回落 BT.709）。
-- **完整 10-bit HDR 管线与 3D LUT**：补齐 HDR 编辑/导出全链路（含 HDR 静态元数据 / Dolby Vision 透传写盘）及外部 `.cube` 3D LUT 加载。
+### 2. 色彩科学与渲染管线优化（解码与 HDR→SDR 已落地，以下待补齐）
+- **完整 10-bit HDR 直通预览、导出与 3D LUT**：当前 10-bit（`P010`/`YUV*10LE`/`YUVA*10LE`）、ProRes（422/4444 Alpha）及 HDR（PQ / HLG / Dolby Vision 8.x）解码与 BT.2390 HDR→SDR 合成已落地；后续补齐无特效 HDR 直通上屏（Vulkan HDR10 SwapChain / Metal EDR）、10-bit HDR 导出（含 `mdcv`/`clli` 写盘）及外部 `.cube` 3D LUT 加载。
 - **基于输出约束的反向分辨率推导（Demand-Driven Resolution Back-Propagation）**：依据输出画布分辨率与各轨图层变换（如画中画缩放比例），自底向上反推并限制上游轨道输出纹理分辨率，显著降低多轨 4K 场景下的显存占用与内存带宽。
 
 ### 3. 特效、转场与 NLE 表现力（部分完成，以下待补齐）
