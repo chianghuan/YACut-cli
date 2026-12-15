@@ -76,7 +76,7 @@ bool resolve_prefer_float16(WorkingPrecision precision) noexcept {
 
 YACutEditor::YACutEditor(EditorConfig config)
     : config_(std::move(config)),
-      runtime_(std::make_shared<EditorRuntime>()),
+      runtime_(std::make_shared<EditorRuntime>(config_.fps)),
       player_(std::unique_ptr<YACutPlayer>(new YACutPlayer())),
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
       grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())) {
@@ -85,7 +85,7 @@ YACutEditor::YACutEditor(EditorConfig config)
 }
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) {
-  if (config.asset_opener == nullptr) {
+  if (config.asset_opener == nullptr || !config.fps.valid()) {
     return ErrorCode::invalid_argument;
   }
   auto editor = std::unique_ptr<YACutEditor>(new YACutEditor(std::move(config)));
@@ -166,6 +166,8 @@ Status YACutEditor::load(std::string_view json) {
   }
   return {};
 }
+
+core::RationalFps YACutEditor::fps() const noexcept { return runtime_->clock.fps(); }
 
 core::EffectParamsVersion& YACutEditor::effect_params() noexcept { return runtime_->params; }
 
@@ -269,11 +271,12 @@ Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surfac
   if (!loaded_) {
     return ErrorCode::not_ready;
   }
-  if (!surface || target_ != EditorTarget::none || !config.fps.valid()) {
+  const core::RationalFps target_fps = config.fps.value_or(config_.fps);
+  if (!surface || target_ != EditorTarget::none || !target_fps.valid()) {
     return ErrorCode::invalid_argument;
   }
 
-  runtime_->clock.set_fps(config.fps);
+  runtime_->clock.set_fps(target_fps);
   surface->set_fill_mode(config.fill_mode);
 
   const bool need_audio = (audio_output != nullptr);
@@ -317,11 +320,13 @@ Status YACutEditor::attach_exporter(ExportConfig config) {
   if (target_ != EditorTarget::none) {
     return ErrorCode::invalid_argument;
   }
-  if (config.video.enabled && !config.video.fps.valid()) {
-    return ErrorCode::invalid_argument;
-  }
   if (config.video.enabled) {
-    runtime_->clock.set_fps(config.video.fps);
+    const core::RationalFps target_fps = config.video.fps.value_or(config_.fps);
+    if (!target_fps.valid()) {
+      return ErrorCode::invalid_argument;
+    }
+    config.video.fps = target_fps;
+    runtime_->clock.set_fps(target_fps);
   }
 
   const bool need_audio = config.audio.enabled && !content_.audio_timeline().clips().empty();

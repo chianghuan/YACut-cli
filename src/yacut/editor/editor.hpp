@@ -24,6 +24,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
@@ -68,6 +69,9 @@ struct EditorConfig {
   std::string resource_root;
   // 宿主提供的素材打开能力（共享所有权）；必须非空，自动随 clone() 共享保活。
   std::shared_ptr<draft::AssetOpener> asset_opener;
+  // 编辑器播放/时间基准帧率（默认 60/1，支持有理数帧率如 30000/1001）；
+  // 须满足 num > 0 && den > 0；未在 PlayerConfig 中显式覆写时自动作为播放帧率，并随 clone() 继承。
+  core::RationalFps fps{60, 1};
   // 停播、Seek、重建与析构时的在途排空超时上限；<= 0 时回落到默认值 2000ms。
   std::chrono::milliseconds drain_timeout{2000};
   // 暂停态单帧刷新的等待超时上限；<= 0 时回落到默认值 2000ms。
@@ -99,6 +103,8 @@ class YACutEditor {
   core::Status load(std::string_view json);
 
   bool loaded() const noexcept { return loaded_; }
+  // 当前生效帧率：初始为 EditorConfig::fps，切换 Player / Exporter 时按目标配置更新（Grabber 不改变）。
+  core::RationalFps fps() const noexcept;
   std::uint32_t canvas_width() const noexcept { return content_.canvas_width; }
   std::uint32_t canvas_height() const noexcept { return content_.canvas_height; }
   std::chrono::nanoseconds duration() const noexcept { return content_.duration; }

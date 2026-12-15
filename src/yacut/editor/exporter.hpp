@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,8 +75,8 @@ struct ExportVideoOptions {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
-  // 导出帧率（默认 30/1）：挂载或 retarget 到 Exporter 时同步更新 EditorRuntime::clock(num, den)。
-  core::RationalFps fps{30, 1};
+  // 导出帧率（为空时沿用 EditorConfig::fps；显式指定时在挂载或 retarget 到 Exporter 时切换帧率）。
+  std::optional<core::RationalFps> fps = std::nullopt;
 
   VideoRateControl rate_control{};
 

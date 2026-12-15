@@ -24,7 +24,7 @@
 namespace yacut::editor {
 
 struct EditorRuntime {
-  explicit EditorRuntime(core::RationalFps fps = core::RationalFps{30, 1}) : clock(fps) {}
+  explicit EditorRuntime(core::RationalFps fps = core::RationalFps{60, 1}) : clock(fps) {}
   explicit EditorRuntime(std::uint32_t fps) : clock(core::RationalFps{fps, 1}) {}
 
   core::ThreadPoolExecutor pool;

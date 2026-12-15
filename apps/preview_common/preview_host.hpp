@@ -56,7 +56,7 @@ enum class PreviewAction : std::uint8_t {
 };
 
 struct PreviewOptions {
-  std::uint32_t fps = 30;
+  std::uint32_t fps = 60;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   bool prefer_gpu = true;
@@ -616,7 +616,7 @@ class PreviewActionController {
 
   editor::YACutEditor& editor_;
   editor::YACutPlayer& player_;
-  std::uint32_t fps_ = 30;
+  std::uint32_t fps_ = 60;
   std::filesystem::path export_stem_;
   bool muted_ = false;
   std::unique_ptr<editor::YACutEditor> export_editor_;

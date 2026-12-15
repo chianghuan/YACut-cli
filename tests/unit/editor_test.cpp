@@ -1596,6 +1596,142 @@ TEST(EditorPlayer, NonPassthroughSurfaceReceivesCpuReadbackOnFakeGpuRenderer) {
   ASSERT_TRUE(editor.release_resources().ok());
 }
 
+TEST(EditorPlayer, EditorConfigFpsDefaultsTo60AndDrivesPlayback) {
+  auto opener = std::make_shared<FakeOpener>();
+
+  // 1. 非法帧率在 create 阶段被拒绝。
+  {
+    EditorConfig bad_num;
+    bad_num.asset_opener = opener;
+    bad_num.fps = yacut::core::RationalFps{0, 1};
+    auto created = YACutEditor::create(bad_num);
+    EXPECT_FALSE(created.has_value());
+    EXPECT_TRUE(created.error() == ErrorCode::invalid_argument);
+
+    EditorConfig bad_den;
+    bad_den.asset_opener = opener;
+    bad_den.fps = yacut::core::RationalFps{60, 0};
+    auto created2 = YACutEditor::create(bad_den);
+    EXPECT_FALSE(created2.has_value());
+    EXPECT_TRUE(created2.error() == ErrorCode::invalid_argument);
+  }
+
+  // 2. 默认帧率为 60/1，且 clone() 继承配置帧率。
+  {
+    EditorConfig default_cfg;
+    default_cfg.asset_opener = opener;
+    EXPECT_EQ(default_cfg.fps, (yacut::core::RationalFps{60, 1}));
+
+    auto created = YACutEditor::create(default_cfg);
+    ASSERT_TRUE(created.has_value());
+    EXPECT_EQ(created.value()->fps(), (yacut::core::RationalFps{60, 1}));
+
+    EditorConfig custom_cfg;
+    custom_cfg.asset_opener = opener;
+    custom_cfg.fps = yacut::core::RationalFps{24, 1};
+    auto custom_editor = YACutEditor::create(custom_cfg);
+    ASSERT_TRUE(custom_editor.has_value());
+    EXPECT_EQ(custom_editor.value()->fps(), (yacut::core::RationalFps{24, 1}));
+    auto cloned = custom_editor.value()->clone();
+    ASSERT_TRUE(cloned.has_value());
+    EXPECT_EQ(cloned.value()->fps(), (yacut::core::RationalFps{24, 1}));
+  }
+
+  // 3. 默认 60fps 播放（不显式传 PlayerConfig::fps）按 60/1 时钟网格驱动帧时刻。
+  const std::optional<std::filesystem::path> media = resolve_repo_media();
+  ASSERT_TRUE(media.has_value());
+  const std::u8string root_utf8 = media->parent_path().u8string();
+  const std::u8string file_utf8 = media->filename().u8string();
+
+  class TsRecordingSurface final : public VideoSurface {
+   public:
+    Status present(const yacut::core::VideoToken& token, const yacut::core::FrameRef&) override {
+      std::lock_guard<std::mutex> lock(mutex_);
+      timestamps_.push_back(token.timeline_ts);
+      return {};
+    }
+    SurfaceInfo info() const override { return SurfaceInfo{320, 180}; }
+    std::vector<std::chrono::nanoseconds> timestamps() const {
+      std::lock_guard<std::mutex> lock(mutex_);
+      return timestamps_;
+    }
+
+   private:
+    mutable std::mutex mutex_;
+    std::vector<std::chrono::nanoseconds> timestamps_;
+  };
+
+  auto verify_playback_fps = [&](yacut::core::RationalFps fps) {
+    EditorConfig cfg;
+    cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
+    cfg.asset_opener = opener;
+    cfg.fps = fps;
+    cfg.prefer_gpu = false;
+
+    auto created = YACutEditor::create(cfg);
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    EXPECT_EQ(editor.fps(), fps);
+    ASSERT_TRUE(
+        editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 400)).ok());
+
+    auto surface = std::make_shared<TsRecordingSurface>();
+    // 不传 PlayerConfig::fps，应自动沿用 EditorConfig::fps。
+    ASSERT_TRUE(editor.attach_surface(surface).ok());
+
+    std::mutex cb_mutex;
+    std::condition_variable cb_cv;
+    bool reached_end = false;
+    editor.player().set_progress_callback([&](const yacut::editor::PlayerProgress& p) {
+      if (p.progress >= 1.0 && p.state == TransportState::paused) {
+        {
+          std::lock_guard<std::mutex> lock(cb_mutex);
+          reached_end = true;
+        }
+        cb_cv.notify_all();
+      }
+    });
+
+    ASSERT_TRUE(editor.player().play().ok());
+    {
+      std::unique_lock<std::mutex> lock(cb_mutex);
+      ASSERT_TRUE(cb_cv.wait_for(lock, std::chrono::seconds(5), [&] { return reached_end; }));
+    }
+
+    const auto timestamps = surface->timestamps();
+    ASSERT_TRUE(timestamps.size() >= 3U);
+
+    // 验证所有呈现帧时间戳均严格落在对应 fps 时钟网格上，且存在小于 20ms 的帧步进（针对 60fps）。
+    yacut::core::FixedIntervalClock expected_clock(fps);
+    bool saw_nonzero_grid_step = false;
+    std::chrono::nanoseconds min_positive_step{std::chrono::seconds(10)};
+    for (std::size_t i = 0; i < timestamps.size(); ++i) {
+      const auto ts = timestamps[i];
+      if (ts.count() > 0) {
+        // 找到时钟网格上最接近的 index，校验精确对齐。
+        const auto approx_idx = static_cast<std::uint64_t>(
+            (static_cast<long double>(ts.count()) * static_cast<long double>(fps.num)) /
+                (1'000'000'000.0L * static_cast<long double>(fps.den)) +
+            0.5L);
+        EXPECT_EQ(ts, expected_clock.timestamp(approx_idx));
+        saw_nonzero_grid_step = true;
+      }
+      if (i > 0 && timestamps[i] > timestamps[i - 1]) {
+        min_positive_step = std::min(min_positive_step, timestamps[i] - timestamps[i - 1]);
+      }
+    }
+    EXPECT_TRUE(saw_nonzero_grid_step);
+    if (fps == yacut::core::RationalFps{60, 1}) {
+      // 60fps 帧间隔约 16.67ms，显著小于 30fps 的 33.33ms。
+      EXPECT_TRUE(min_positive_step <= std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(editor.detach_surface().ok());
+  };
+
+  verify_playback_fps(yacut::core::RationalFps{60, 1});
+  verify_playback_fps(yacut::core::RationalFps{24, 1});
+}
+
 #if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
 TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   const std::optional<std::filesystem::path> media = resolve_repo_media();

@@ -107,6 +107,7 @@ int run_editor(const PreviewOptions& options) {
   EditorConfig editor_config;
   editor_config.resource_root = prepared->resource_root;
   editor_config.asset_opener = opener;
+  editor_config.fps = yacut::core::RationalFps{options.fps, 1};
   editor_config.prefer_gpu = options.prefer_gpu;
   Expected<std::unique_ptr<YACutEditor>> created = YACutEditor::create(std::move(editor_config));
   if (!created) {
@@ -149,11 +150,10 @@ int run_editor(const PreviewOptions& options) {
   }
 
   auto audio_output = std::make_shared<DesktopAudioOutput>();
-  const yacut::editor::PlayerConfig player_config{yacut::core::RationalFps{options.fps, 1}};
-  Status attached = editor.attach_surface(surface, audio_output, player_config);
+  Status attached = editor.attach_surface(surface, audio_output);
   if (!attached.ok() && attached.error() == ErrorCode::audio_failed) {
     std::cerr << "[音频告警] 无法打开默认 Windows 音频设备，降级为静音视频预览。\n";
-    attached = editor.attach_surface(surface, nullptr, player_config);
+    attached = editor.attach_surface(surface, nullptr);
   }
   if (!attached.ok()) {
     std::cerr << "无法创建播放器，素材可能已损坏或使用了不支持的编码。\n";
@@ -165,7 +165,7 @@ int run_editor(const PreviewOptions& options) {
                     ? "Vulkan GPU (零回读 SwapChain + 显示器色彩管理)"
                     : (editor.using_gpu_renderer() ? "Vulkan 离屏 GPU + GDI 回读呈现"
                                                    : "CPU (GDI 兜底)"))
-            << "\n";
+            << " | 播放帧率: " << editor.fps().num << "/" << editor.fps().den << " fps\n";
 
   YACutPlayer& player = editor.player();
   const std::chrono::nanoseconds total_duration = editor.duration();

@@ -219,10 +219,11 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   ExportConfig exp_cfg;
   exp_cfg.output_path = out_mp4.string();
   exp_cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
-  // 不指定 width/height（默认沿用 canvas 320x180），不指定 fps（默认 30/1）。
+  // 不指定 width/height（默认沿用 canvas 320x180），不指定 fps（默认沿用 EditorConfig::fps = 60/1）。
 
   ASSERT_TRUE(editor.attach_exporter(exp_cfg).ok());
   EXPECT_TRUE(editor.current_target() == EditorTarget::exporter);
+  EXPECT_EQ(editor.fps(), (RationalFps{60, 1}));
 
   std::mutex mtx;
   std::vector<ExportSnapshot> progress_events;
@@ -237,8 +238,8 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   const ExportSnapshot final_snap = exporter.snapshot();
   EXPECT_TRUE(final_snap.state == ExportState::completed);
   EXPECT_EQ(final_snap.progress, 1.0);
-  EXPECT_EQ(final_snap.committed_frames, std::uint64_t{15});
-  EXPECT_EQ(final_snap.total_frames, std::uint64_t{15});
+  EXPECT_EQ(final_snap.committed_frames, std::uint64_t{30});
+  EXPECT_EQ(final_snap.total_frames, std::uint64_t{30});
   EXPECT_TRUE(final_snap.bytes_written > 0);
   EXPECT_FALSE(final_snap.active_video_backend.empty());
   ASSERT_FALSE(progress_events.empty());
@@ -246,7 +247,7 @@ TEST(YACutExporter, HeadlessExportUsesCanvasSizeAndDefault30FpsAndReportsOne) {
   EXPECT_TRUE(progress_events.back().state == ExportState::completed);
 
   const DecodedSummary decoded = inspect_mp4(out_mp4);
-  EXPECT_EQ(decoded.video_frames, std::size_t{15});
+  EXPECT_EQ(decoded.video_frames, std::size_t{30});
   EXPECT_EQ(decoded.width, std::uint32_t{320});
   EXPECT_EQ(decoded.height, std::uint32_t{180});
 
@@ -428,5 +429,62 @@ TEST(YACutExporter, CloneSupportsConcurrentPreviewAndBackgroundExport) {
   EXPECT_TRUE(editor.current_target() == EditorTarget::player);
   ASSERT_TRUE(editor.detach_surface().ok());
 
+  std::filesystem::remove(out_mp4, ec);
+}
+
+TEST(YACutExporter, RetargetSwitchesFpsBetweenPlayer30AndExporter60WithoutAffectingGrabber) {
+  const std::optional<std::filesystem::path> clip = find_clip_a();
+  ASSERT_TRUE(clip.has_value());
+
+  auto surface = std::make_shared<SimpleSurface>();
+  auto opener = std::make_shared<SimpleOpener>();
+
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = clip->parent_path().string();
+  ed_cfg.asset_opener = opener;
+  ed_cfg.fps = RationalFps{30, 1};
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.load(make_draft(clip->filename().string(), 320, 180, 500)).ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{30, 1}));
+
+  // 1. 以 30fps 播放（沿用 EditorConfig::fps）。
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{30, 1}));
+  ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(200)).ok());
+
+  // 2. 切到 Exporter 并切换为 60fps 导出（500ms -> 30 帧）。
+  const std::filesystem::path out_mp4 = temp_output_dir() / "switch_30_to_60.mp4";
+  std::error_code ec;
+  std::filesystem::remove(out_mp4, ec);
+
+  ExportConfig exp_cfg;
+  exp_cfg.output_path = out_mp4.string();
+  exp_cfg.video.fps = RationalFps{60, 1};
+  exp_cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+  ASSERT_TRUE(editor.retarget_to_exporter(exp_cfg).ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{60, 1}));
+  ASSERT_TRUE(editor.exporter().start().ok());
+  ASSERT_TRUE(editor.exporter().wait().ok());
+  EXPECT_EQ(editor.exporter().snapshot().committed_frames, std::uint64_t{30});
+  EXPECT_EQ(inspect_mp4(out_mp4).video_frames, std::size_t{30});
+
+  // 3. 切到 Grabber：无需帧率参数，不改写当前帧率，抽帧正常。
+  ASSERT_TRUE(editor.retarget_to_grabber().ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{60, 1}));
+  auto grabbed = editor.grabber().grab(std::chrono::milliseconds(150));
+  ASSERT_TRUE(grabbed.has_value());
+  EXPECT_EQ(grabbed.value().width, std::uint32_t{320});
+  EXPECT_EQ(grabbed.value().height, std::uint32_t{180});
+
+  // 4. 切回 Player：不传 PlayerConfig::fps 时自动回到 EditorConfig::fps (30/1)，显式传入也可切到任意帧率。
+  ASSERT_TRUE(editor.retarget_to_player(surface).ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{30, 1}));
+
+  ASSERT_TRUE(editor.retarget_to_player(surface, nullptr, PlayerConfig{RationalFps{60, 1}}).ok());
+  EXPECT_EQ(editor.fps(), (RationalFps{60, 1}));
+
+  ASSERT_TRUE(editor.release_resources().ok());
   std::filesystem::remove(out_mp4, ec);
 }

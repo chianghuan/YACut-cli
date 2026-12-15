@@ -250,9 +250,11 @@ class YACutExporter::Impl {
       return core::ErrorCode::invalid_argument;
     }
     if (config.video.enabled) {
-      if (!config.video.fps.valid()) {
+      const core::RationalFps video_fps = config.video.fps.value_or(runtime->clock.fps());
+      if (!video_fps.valid()) {
         return core::ErrorCode::invalid_argument;
       }
+      config.video.fps = video_fps;
       std::uint32_t tw = 0;
       std::uint32_t th = 0;
       if (!resolve_target_dimensions(config.video, content.canvas_width, content.canvas_height, tw,
@@ -474,8 +476,9 @@ class YACutExporter::Impl {
       enc_cfg.codec = config.video.codec;
       enc_cfg.width = target_w;
       enc_cfg.height = target_h;
-      enc_cfg.fps_numerator = config.video.fps.num;
-      enc_cfg.fps_denominator = config.video.fps.den;
+      const core::RationalFps video_fps = config.video.fps.value_or(runtime->clock.fps());
+      enc_cfg.fps_numerator = video_fps.num;
+      enc_cfg.fps_denominator = video_fps.den;
       enc_cfg.bitrate = config.video.rate_control.target_bitrate_bps;
       enc_cfg.max_bitrate = config.video.rate_control.max_bitrate_bps;
       enc_cfg.input_color = config.video.color;
@@ -763,7 +766,8 @@ class YACutExporter::Impl {
     std::mutex mux_mutex;
     std::uint64_t committed_video_frames = 0;
 
-    core::FixedIntervalClock export_clock(config.video.fps);
+    const core::RationalFps export_fps = config.video.fps.value_or(runtime->clock.fps());
+    core::FixedIntervalClock export_clock(export_fps);
     std::uint64_t total_frames = 0;
     if (has_video) {
       while (export_clock.timestamp(total_frames) < export_duration) {
