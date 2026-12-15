@@ -16,8 +16,13 @@ namespace yacut::platform::apple {
 inline constexpr std::string_view kVideoToolboxDecoderName = "videotoolbox";
 inline constexpr std::string_view kImageIOImageDecoderName = "imageio";
 inline constexpr std::string_view kImageIOImageEncoderName = "imageio";
+inline constexpr std::string_view kAudioToolboxAudioDecoderName =
+    "apple_audiotoolbox_audio_decoder";
+inline constexpr std::string_view kAudioToolboxAudioEncoderName =
+    "apple_audiotoolbox_audio_encoder";
 
-// 向 registry 注册 Apple 平台能力（包含 "videotoolbox" 视频硬解与 "imageio" 静态图片编解码）。
+// 向 registry 注册 Apple 平台能力（VideoToolbox 视频硬解、ImageIO 静态图编解码、
+// AudioToolbox 音频编解码与 Metal GPU 渲染）。
 core::Status register_apple_backends(core::BackendRegistry& registry);
 
 }  // namespace yacut::platform::apple

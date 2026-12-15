@@ -6,8 +6,12 @@
 #include <memory>
 #include <string>
 
+#include "yacut/hal/audio_decoder.hpp"
+#include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
+#include "yacut/platform/apple/audiotoolbox_audio_decoder.hpp"
+#include "yacut/platform/apple/audiotoolbox_audio_encoder.hpp"
 #include "yacut/platform/apple/imageio_image_decoder.hpp"
 #include "yacut/platform/apple/imageio_image_encoder.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
@@ -39,6 +43,26 @@ core::Status register_apple_backends(core::BackendRegistry& registry) {
   if (const core::Status s = registry.register_backend(
           BackendKind::image_encoder, std::string(kImageIOImageEncoderName),
           []() -> Result { return Result(std::make_unique<ImageIOImageEncoder>()); });
+      !s.ok()) {
+    return s;
+  }
+
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_decoder, std::string(kAudioToolboxAudioDecoderName), []() -> Result {
+            return Result(std::make_unique<hal::AudioDecoderBackend>(
+                std::string(kAudioToolboxAudioDecoderName),
+                std::make_unique<AudioToolboxAudioDecoder>()));
+          });
+      !s.ok()) {
+    return s;
+  }
+
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_encoder, std::string(kAudioToolboxAudioEncoderName), []() -> Result {
+            return Result(std::make_unique<hal::AudioEncoderBackend>(
+                std::string(kAudioToolboxAudioEncoderName),
+                std::make_unique<AudioToolboxAudioEncoder>()));
+          });
       !s.ok()) {
     return s;
   }
