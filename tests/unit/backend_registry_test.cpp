@@ -136,3 +136,28 @@ TEST(BackendRegistry, ListsAvailableCapabilitiesByKind) {
   EXPECT_FALSE(registry.supports(BackendKind::decoder, "vt"));
   EXPECT_EQ(registry.available(BackendKind::decoder).size(), static_cast<std::size_t>(1));
 }
+
+TEST(BackendRegistry, BackendKindNamesCoverAudioDecoderAndEncoder) {
+  using yacut::core::backend_kind_name;
+  EXPECT_EQ(backend_kind_name(BackendKind::decoder), std::string_view("decoder"));
+  EXPECT_EQ(backend_kind_name(BackendKind::renderer), std::string_view("renderer"));
+  EXPECT_EQ(backend_kind_name(BackendKind::encoder), std::string_view("encoder"));
+  EXPECT_EQ(backend_kind_name(BackendKind::audio_device), std::string_view("audio_device"));
+  EXPECT_EQ(backend_kind_name(BackendKind::image_decoder), std::string_view("image_decoder"));
+  EXPECT_EQ(backend_kind_name(BackendKind::image_encoder), std::string_view("image_encoder"));
+  EXPECT_EQ(backend_kind_name(BackendKind::audio_decoder), std::string_view("audio_decoder"));
+  EXPECT_EQ(backend_kind_name(BackendKind::audio_encoder), std::string_view("audio_encoder"));
+
+  BackendRegistry registry;
+  EXPECT_TRUE(registry
+                  .register_backend(BackendKind::audio_decoder, "mf",
+                                    make_factory(BackendKind::audio_decoder, "mf"))
+                  .ok());
+  EXPECT_TRUE(registry
+                  .register_backend(BackendKind::audio_encoder, "mf_aac",
+                                    make_factory(BackendKind::audio_encoder, "mf_aac"))
+                  .ok());
+  EXPECT_TRUE(registry.supports(BackendKind::audio_decoder, "mf"));
+  EXPECT_TRUE(registry.supports(BackendKind::audio_encoder, "mf_aac"));
+  EXPECT_FALSE(registry.supports(BackendKind::audio_decoder, "mf_aac"));
+}

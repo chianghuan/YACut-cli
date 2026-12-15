@@ -120,6 +120,16 @@ AVCodecID audio_codec_id(hal::AudioCodec codec) noexcept {
       return AV_CODEC_ID_AAC;
     case hal::AudioCodec::mp3:
       return AV_CODEC_ID_MP3;
+    case hal::AudioCodec::flac:
+      return AV_CODEC_ID_FLAC;
+    case hal::AudioCodec::opus:
+      return AV_CODEC_ID_OPUS;
+    case hal::AudioCodec::alac:
+      return AV_CODEC_ID_ALAC;
+    case hal::AudioCodec::pcm_s16le:
+      return AV_CODEC_ID_PCM_S16LE;
+    case hal::AudioCodec::pcm_f32le:
+      return AV_CODEC_ID_PCM_F32LE;
   }
   return AV_CODEC_ID_NONE;
 }

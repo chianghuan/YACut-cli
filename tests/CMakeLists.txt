@@ -4,6 +4,7 @@ target_link_libraries(yacut_test_support INTERFACE yacut::core yacut::hal)
 
 add_executable(yacut_unit_tests
   support/test_main.cpp
+  unit/audio_layout_test.cpp
   unit/audio_output_test.cpp
   unit/audio_effect_test.cpp
   unit/cancellation_flow_test.cpp

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <span>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 
 namespace yacut::hal {
@@ -27,6 +28,12 @@ namespace yacut::hal {
 struct AudioOutputConfig {
   std::uint32_t sample_rate = 48000;
   std::uint32_t channel_count = 2;
+  core::ChannelLayout channel_layout{};
+
+  core::ChannelLayout effective_layout() const noexcept {
+    return channel_layout.valid() ? channel_layout
+                                  : core::ChannelLayout::default_for_channels(channel_count);
+  }
 
   friend bool operator==(const AudioOutputConfig&, const AudioOutputConfig&) noexcept = default;
 };

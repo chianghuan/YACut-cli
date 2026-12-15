@@ -33,6 +33,8 @@ enum class BackendKind : std::uint8_t {
   audio_device,
   image_decoder,
   image_encoder,
+  audio_decoder,
+  audio_encoder,
 };
 
 std::string_view backend_kind_name(BackendKind kind) noexcept;

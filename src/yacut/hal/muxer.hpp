@@ -21,16 +21,22 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/hal/encoded_packet.hpp"
 #include "yacut/hal/video_encoder.hpp"
 
 namespace yacut::hal {
 
-// 封装器支持的音频编码。aac 由编码阶段产出；mp3 只做直通（不经本库编码）。
+// 封装器支持的音频编码。
 enum class AudioCodec : std::uint8_t {
   aac = 0,
   mp3 = 1,
+  flac = 2,
+  opus = 3,
+  alac = 4,
+  pcm_s16le = 5,
+  pcm_f32le = 6,
 };
 
 // 音频流参数：由编码阶段或读取器产出，封装阶段只透传。
@@ -41,6 +47,7 @@ struct AudioStreamParams {
   std::uint32_t channel_count = 0;
   std::span<const std::uint8_t> extradata;    // AAC: AudioSpecificConfig；MP3: 空
   std::chrono::nanoseconds frame_duration{0};  // 每帧样本数换算的时长
+  core::ChannelLayout channel_layout{};
 };
 
 // 一路流的参数。按 open 时提供的顺序，其下标即 EncodedPacket::stream_index。

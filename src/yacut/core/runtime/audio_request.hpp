@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/audio_layout.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/runtime/exec_result.hpp"
 #include "yacut/core/timeline/timeline.hpp"
@@ -27,8 +28,14 @@ namespace yacut::core {
 struct AudioFormat {
   std::uint32_t sample_rate = 48000;
   std::uint32_t channel_count = 2;
+  ChannelLayout channel_layout{};
 
   bool valid() const noexcept { return sample_rate > 0 && channel_count > 0; }
+
+  ChannelLayout effective_layout() const noexcept {
+    return channel_layout.valid() ? channel_layout
+                                  : ChannelLayout::default_for_channels(channel_count);
+  }
 
   friend bool operator==(const AudioFormat&, const AudioFormat&) noexcept = default;
 };
