@@ -1,9 +1,18 @@
-﻿{
+{
   "version": 1,
-  "canvas": {"width": 1920, "height": 1080},
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
   "assets": [
-    {"id": "bbb", "path": "../media/BigBuckBunny.mp4"},
-    {"id": "sintel", "path": "../media/Sintel.mp4"}
+    {
+      "id": "bbb",
+      "path": "../media/BigBuckBunny.mp4"
+    },
+    {
+      "id": "sintel",
+      "path": "../media/Sintel.mp4"
+    }
   ],
   "tracks": [
     {
@@ -11,11 +20,18 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-bg-c1",
           "type": "video",
           "asset": "bbb",
           "layer": 0,
-          "timeline": {"start": 0, "end": 9000},
-          "source": {"in": 0, "out": 9000}
+          "timeline": {
+            "start": 0,
+            "end": 9000
+          },
+          "source": {
+            "in": 0,
+            "out": 9000
+          }
         }
       ]
     },
@@ -24,13 +40,30 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-c1",
           "type": "video",
           "asset": "sintel",
           "layer": 1,
-          "timeline": {"start": 1000, "end": 8500},
-          "source": {"in": 0, "out": 7500},
+          "timeline": {
+            "start": 1000,
+            "end": 8500
+          },
+          "source": {
+            "in": 0,
+            "out": 7500
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.04}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 0.4,
+                "y": 0.4
+              },
+              "translate": {
+                "x": 0.58,
+                "y": 0.04
+              }
+            }
           ]
         }
       ]

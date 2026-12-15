@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -173,6 +174,12 @@ class ClipSessionManager {
   // 草稿替换时推进代次并清理所有不匹配新草稿的空闲会话（仅保留 keep 返回 true 的热会话）。
   void retain_matching_sessions(
       const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept;
+
+  // 草稿替换时推进代次：若 rebind 返回新 SourceId 则保留热会话并重绑 source_id（适用于
+  // (clip_id, path) 匹配但宿主分配了新 SourceId 的增量编辑）；返回 nullopt 则关闭淘汰。
+  void retain_and_rebind_sessions(
+      const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+          rebind) noexcept;
 
   // 查询某个 ClipId 当前所处 5 态之一。
   ClipSessionState state_of(core::ClipId clip_id) const noexcept;

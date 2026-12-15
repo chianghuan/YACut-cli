@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "yacut/core/runtime/cancel_view.hpp"
@@ -92,8 +93,9 @@ class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
   // 主动回收过期 cooldown、按匹配谓词保留会话或清空全部空闲会话。
   std::size_t gc_expired() noexcept;
   void clear_idle() noexcept;
-  void retain_matching_sessions(
-      const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept;
+  void retain_and_rebind_sessions(
+      const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+          rebind) noexcept;
   void clear_image_cache() noexcept;
   void shutdown() noexcept;
 

@@ -703,21 +703,37 @@ void ClipSessionManager::clear_idle() noexcept {
 
 void ClipSessionManager::retain_matching_sessions(
     const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept {
+  retain_and_rebind_sessions(
+      [&keep](core::ClipId clip_id, core::SourceId source_id) -> std::optional<core::SourceId> {
+        if (keep && keep(clip_id, source_id)) {
+          return source_id;
+        }
+        return std::nullopt;
+      });
+}
+
+void ClipSessionManager::retain_and_rebind_sessions(
+    const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+        rebind) noexcept {
   std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     ++impl_->generation;
     for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
       if (it->second.state != ClipSessionState::active && it->second.in_flight == 0 &&
-          !impl_->is_opening_locked(it->first) &&
-          (!keep || !keep(it->first, it->second.source_id))) {
-        if (it->second.session) {
-          to_close.push_back(std::move(it->second.session));
+          !impl_->is_opening_locked(it->first)) {
+        const std::optional<core::SourceId> rebound =
+            rebind ? rebind(it->first, it->second.source_id) : std::nullopt;
+        if (!rebound.has_value()) {
+          if (it->second.session) {
+            to_close.push_back(std::move(it->second.session));
+          }
+          it = impl_->entries.erase(it);
+          continue;
         }
-        it = impl_->entries.erase(it);
-      } else {
-        ++it;
+        it->second.source_id = *rebound;
       }
+      ++it;
     }
   }
   for (auto& sess : to_close) {

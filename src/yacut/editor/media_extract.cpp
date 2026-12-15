@@ -106,13 +106,13 @@ Expected<std::unique_ptr<GrabSession>> open_single_asset_grabber(
     draft_json = R"json({"version":1,"canvas":{"width":)json" + std::to_string(info.width) +
                  R"json(,"height":)json" + std::to_string(info.height) +
                  R"json(},"assets":[{"id":"a","path":")json" + filename +
-                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"type":"image","asset":"a","timeline":{"start":0,"end":)json" +
+                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"extract-c1","type":"image","asset":"a","timeline":{"start":0,"end":)json" +
                  std::to_string(end_ms) + R"json(}}]}]})json";
   } else {
     draft_json = R"json({"version":1,"canvas":{"width":)json" + std::to_string(info.width) +
                  R"json(,"height":)json" + std::to_string(info.height) +
                  R"json(},"assets":[{"id":"a","path":")json" + filename +
-                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":)json" +
+                 R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"extract-c1","type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":)json" +
                  std::to_string(end_ms) + R"json(},"source":{"in":0,"out":)json" +
                  std::to_string(end_ms) + R"json(}}]}]})json";
   }

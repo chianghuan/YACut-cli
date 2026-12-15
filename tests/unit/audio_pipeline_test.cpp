@@ -346,8 +346,8 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   const std::string draft =
       std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
       file +
-      R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"type":"video","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]},)json" +
-      R"json({"id":"a1","kind":"audio","clips":[{"type":"audio","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]}]})json";
+      R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"v1-c1","type":"video","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]},)json" +
+      R"json({"id":"a1","kind":"audio","clips":[{"id":"a1-c1","type":"audio","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]}]})json";
 
   auto opener = std::make_shared<SimpleOpener>();
   auto surface = std::make_shared<DummySurface>();
@@ -398,7 +398,7 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
       file +
       R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
-      R"json({"type":"video","asset":"a","speed":2.0,"reverse":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
+      R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reverse":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
       R"json(]}]})json";
 
   auto opener = std::make_shared<SimpleOpener>();
@@ -428,7 +428,7 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
       file +
       R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
-      R"json({"type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":600},"source":{"in":0,"out":600}})json" +
+      R"json({"id":"c1","type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":600},"source":{"in":0,"out":600}})json" +
       R"json(]}]})json";
 
   auto silent_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
@@ -750,7 +750,7 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
                             file + R"json("}],
     "tracks": [
       {"id": "v1", "kind": "video", "clips": [
-        {"type": "video", "asset": "c", "layer": 0,
+        {"id": "c1", "type": "video", "asset": "c", "layer": 0,
          "timeline": {"start": 0, "end": 400},
          "source": {"in": 0, "out": 400}}
       ]}

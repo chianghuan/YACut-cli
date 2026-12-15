@@ -20,6 +20,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/transport.hpp"
 #include "yacut/editor/content.hpp"
 #include "yacut/core/present_geometry.hpp"
@@ -124,8 +125,9 @@ class YACutPlayer {
                         std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000},
                         bool direct_gpu_passthrough = true);
 
-  // 由编辑器在停止态下按新草稿增量重建；失败时保持旧内容。
-  core::Status rebuild(PlayerContent content);
+  // 由编辑器在停止态下按新草稿增量重建；新 EffectParams 会在图编译成功后、
+  // 触发首帧同步与预热前原子发布，失败时保持旧内容与旧参数不变。
+  core::Status rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params = {});
 
   // 由编辑器在 detach_target / retarget / detach_surface 时调用；
   // preserve_shared_graph=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 图供导出复用。

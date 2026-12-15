@@ -164,7 +164,7 @@ constexpr std::string_view kDraft = R"json({
   "assets": [{"id": "a1", "path": "media/a.mp4"}],
   "tracks": [
     {"id": "t1", "kind": "video", "clips": [
-      {"type": "video", "asset": "a1", "layer": 0,
+      {"id": "c1", "type": "video", "asset": "a1", "layer": 0,
        "timeline": {"start": 0, "end": 3000},
        "source": {"in": 0, "out": 3000},
        "attachments": [
@@ -191,7 +191,7 @@ constexpr std::string_view kAudioOnlyDraft = R"json({
   "assets": [{"id": "a1", "path": "media/audio.mp4"}],
   "tracks": [
     {"id": "a1", "kind": "audio", "clips": [
-      {"type": "audio", "asset": "a1",
+      {"id": "a1-c1", "type": "audio", "asset": "a1",
        "timeline": {"start": 0, "end": 1000},
        "source": {"in": 0, "out": 1000}}
     ]}
@@ -239,8 +239,18 @@ bool wrapped_to_start(const TransportSnapshot& snapshot) {
          snapshot.playhead.count() < 500'000'000;
 }
 
-std::string clip_json(std::string_view asset, int duration_ms) {
-  return std::string(R"json({"type":"video","asset":")json") + std::string(asset) +
+yacut::core::ClipId fnv1a_clip_id(std::string_view text) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const unsigned char byte : text) {
+    hash ^= byte;
+    hash *= 1099511628211ULL;
+  }
+  return hash == 0 ? 1ULL : hash;
+}
+
+std::string clip_json(std::string_view clip_id, std::string_view asset, int duration_ms) {
+  return std::string(R"json({"id":")json") + std::string(clip_id) +
+         R"json(","type":"video","asset":")json" + std::string(asset) +
          R"json(","timeline":{"start":0,"end":)json" + std::to_string(duration_ms) +
          R"json(},"source":{"in":0,"out":)json" + std::to_string(duration_ms) + R"json(}})json";
 }
@@ -248,15 +258,16 @@ std::string clip_json(std::string_view asset, int duration_ms) {
 std::string media_draft(const std::string& file, int duration_ms) {
   return std::string(R"json({"canvas":{"width":320,"height":180},"assets":[{"id":"a","path":")json") +
          file + R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[)json" +
-         clip_json("a", duration_ms) + R"json(]}]})json";
+         clip_json("t1-c1", "a", duration_ms) + R"json(]}]})json";
 }
 
 std::string two_track_draft(const std::string& file, int duration_ms) {
   return std::string(R"json({"canvas":{"width":320,"height":180},"assets":[{"id":"a","path":")json") +
          file + R"json("}],"tracks":[)json" +
-         R"json({"id":"t1","kind":"video","clips":[)json" + clip_json("a", duration_ms) +
-         R"json(]},{"id":"t2","kind":"video","clips":[)json" + clip_json("a", duration_ms) +
-         R"json(]}]})json";
+         R"json({"id":"t1","kind":"video","clips":[)json" +
+         clip_json("t1-c1", "a", duration_ms) +
+         R"json(]},{"id":"t2","kind":"video","clips":[)json" +
+         clip_json("t2-c1", "a", duration_ms) + R"json(]}]})json";
 }
 
 }  // namespace
@@ -283,7 +294,7 @@ TEST(Editor, LoadsDraftAndExposesCanvas) {
   ASSERT_TRUE(params != nullptr);
   ASSERT_EQ(params->size(), static_cast<std::size_t>(1));
   const yacut::core::LayerTransform* transform =
-      params->find(editor.track_order().front(), yacut::core::ClipId{1});
+      params->find(editor.track_order().front(), fnv1a_clip_id("c1"));
   ASSERT_TRUE(transform != nullptr);
   EXPECT_NEAR(transform->translate_x, 640.0, 1e-6);
   EXPECT_NEAR(transform->translate_y, 360.0, 1e-6);
@@ -343,7 +354,7 @@ TEST(Editor, MissingAssetKeepsClipOffline) {
     "assets": [{"id": "a1", "path": "missing.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "c-missing", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
@@ -497,6 +508,73 @@ TEST(EditorPlayer, SinglePlayerLifecycle) {
   EXPECT_EQ(editor.canvas_height(), std::uint32_t{450});
   EXPECT_TRUE(editor.surface_attached());
   EXPECT_EQ(editor.player().snapshot().playhead.count(), static_cast<std::int64_t>(0));
+}
+
+TEST(EditorPlayer, ReloadPublishesEffectParamsDuringRebuildAndPreservesOnFailure) {
+  std::filesystem::path media;
+  for (const std::filesystem::path& candidate :
+       {std::filesystem::path("tests/data/media/clip-a.mp4"),
+        std::filesystem::path("../tests/data/media/clip-a.mp4"),
+        std::filesystem::path("../../tests/data/media/clip-a.mp4")}) {
+    if (std::filesystem::exists(candidate)) {
+      media = std::filesystem::canonical(candidate);
+      break;
+    }
+  }
+  if (media.empty()) {
+    std::fprintf(stderr, "    skipped: tests/data/media/clip-a.mp4 not found\n");
+    return;
+  }
+
+  const std::u8string root_utf8 = media.parent_path().u8string();
+  const std::u8string file_utf8 = media.filename().u8string();
+  const std::string file(file_utf8.begin(), file_utf8.end());
+  Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
+  auto created = fixture.make();
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  auto make_draft = [&](double sx, double sy, double tx, double ty) {
+    return std::string(R"json({"canvas":{"width":640,"height":360},"assets":[{"id":"a","path":")json") +
+           file +
+           R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a",)json" +
+           R"json("timeline":{"start":0,"end":1000},"source":{"in":0,"out":1000},)json" +
+           R"json("attachments":[{"type":"transform","scale":{"x":)json" + std::to_string(sx) +
+           R"json(,"y":)json" + std::to_string(sy) + R"json(},"translate":{"x":)json" +
+           std::to_string(tx) + R"json(,"y":)json" + std::to_string(ty) + R"json(}}]}]}]})json";
+  };
+
+  ASSERT_TRUE(editor.load(make_draft(1.0, 1.0, 0.1, 0.2)).ok());
+  auto surface = std::make_shared<FakeSurface>();
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+
+  // 附着停止态下重载：新参数随 rebuild 在首帧同步/预热前原子发布。
+  ASSERT_TRUE(editor.load(make_draft(0.5, 0.5, 0.5, 0.25)).ok());
+  const auto after_b = editor.effect_params().acquire();
+  ASSERT_TRUE(after_b != nullptr);
+  ASSERT_EQ(after_b->size(), std::size_t{1});
+  const yacut::core::LayerTransform* tb =
+      after_b->find(editor.track_order().front(), fnv1a_clip_id("c1"));
+  ASSERT_TRUE(tb != nullptr);
+  EXPECT_NEAR(tb->scale_x, 0.5, 1e-6);
+  EXPECT_NEAR(tb->translate_x, 320.0, 1e-6);
+  EXPECT_NEAR(tb->translate_y, 90.0, 1e-6);
+
+  // 播放中拒绝重载：不得污染已生效的 EffectParams。
+  ASSERT_TRUE(editor.player().play().ok());
+  const Status rejected = editor.load(make_draft(2.0, 2.0, 0.9, 0.9));
+  EXPECT_FALSE(rejected.ok());
+  EXPECT_EQ(rejected.error(), ErrorCode::invalid_argument);
+  const auto after_reject = editor.effect_params().acquire();
+  ASSERT_TRUE(after_reject != nullptr);
+  const yacut::core::LayerTransform* tr =
+      after_reject->find(editor.track_order().front(), fnv1a_clip_id("c1"));
+  ASSERT_TRUE(tr != nullptr);
+  EXPECT_NEAR(tr->scale_x, 0.5, 1e-6);
+  EXPECT_NEAR(tr->translate_x, 320.0, 1e-6);
+  EXPECT_NEAR(tr->translate_y, 90.0, 1e-6);
+
+  ASSERT_TRUE(editor.detach_surface().ok());
 }
 
 TEST(EditorPlayer, TransportStateMachine) {

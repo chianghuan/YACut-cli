@@ -59,7 +59,7 @@ constexpr std::string_view kMinimalDraft = R"json({
   "assets": [{"id": "a1", "path": "media/a.mp4"}],
   "tracks": [
     {"id": "t1", "kind": "video", "clips": [
-      {"type": "video", "asset": "a1", "layer": 2,
+      {"id": "c1", "type": "video", "asset": "a1", "layer": 2,
        "timeline": {"start": 0, "end": 3000},
        "source": {"in": 0, "out": 3000}}
     ]}
@@ -125,7 +125,7 @@ TEST(DraftLoader, IgnoresMistypedOptionalFields) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "layer": "top", "speed": "fast",
+        {"id": "c1", "type": "video", "asset": "a1", "layer": "top", "speed": "fast",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
@@ -153,13 +153,13 @@ TEST(DraftLoader, SkipsZeroLengthClipsAndWindows) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 500, "out": 500}},
-        {"type": "video", "asset": "a1",
+        {"id": "c2", "type": "video", "asset": "a1",
          "timeline": {"start": 1000, "end": 1000},
          "source": {"in": 0, "out": 1000}},
-        {"type": "video", "asset": "a1",
+        {"id": "c3", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
@@ -181,7 +181,7 @@ TEST(DraftLoader, NormalizesSpeedAndSwapsReversedSourceRange) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "speed": 0,
+        {"id": "c1", "type": "video", "asset": "a1", "speed": 0,
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 2000, "out": 0}}
       ]}
@@ -213,7 +213,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "speed": 2,
+        {"id": "c1", "type": "video", "asset": "a1", "speed": 2,
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 5000}}
       ]}
@@ -237,7 +237,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "speed": 2, "reverse": true,
+        {"id": "c1", "type": "video", "asset": "a1", "speed": 2, "reverse": true,
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 3000}}
       ]}
@@ -264,7 +264,7 @@ TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "reverse": true,
+        {"id": "c1", "type": "video", "asset": "a1", "reverse": true,
          "timeline": {"start": 1234, "end": 4234},
          "source": {"in": 0, "out": 3000}}
       ]}
@@ -323,7 +323,7 @@ TEST(DraftLoader, TranslatesTransformAttachment) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000},
          "attachments": [
@@ -358,7 +358,7 @@ TEST(DraftLoader, IgnoresUnknownAttachmentAndKeepsClip) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000},
          "attachments": [{"type": "blur"}]}
@@ -381,7 +381,7 @@ TEST(DraftLoader, KeepsClipOfflineWhenAssetCannotBeOpened) {
     "assets": [{"id": "a9", "path": "media/missing.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a9",
+        {"id": "c1", "type": "video", "asset": "a9",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
@@ -414,7 +414,7 @@ TEST(DraftLoader, SkipsClipTypeMismatchAndRejectsInvalidPaths) {
     ],
     "tracks": [
       {"id": "t1", "kind": "audio", "clips": [
-        {"type": "video", "asset": "a2",
+        {"id": "c1", "type": "video", "asset": "a2",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
@@ -437,12 +437,12 @@ TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}, {"id": "a2", "path": "media/b.m4a"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "v1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]},
       {"id": "t2", "kind": "audio", "clips": [
-        {"type": "audio", "asset": "a2",
+        {"id": "a1", "type": "audio", "asset": "a2",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000},
          "attachments": [{"type": "transform", "scale": {"x": 2, "y": 2}}]}
@@ -468,10 +468,10 @@ TEST(DraftLoader, KeepsHalfOpenClipBoundaries) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1",
+        {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}},
-        {"type": "video", "asset": "a1",
+        {"id": "c2", "type": "video", "asset": "a1",
          "timeline": {"start": 1000, "end": 2000},
          "source": {"in": 1000, "out": 2000}}
       ]}
@@ -507,7 +507,7 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
     ],
     "tracks": [
       {"id": "v-overlay", "kind": "video", "clips": [
-        {"type": "video", "asset": "a2", "layer": 1, "reverse": true,
+        {"id": "clip-overlay", "type": "video", "asset": "a2", "layer": 1, "reverse": true,
          "timeline": {"start": 0, "end": 3000},
          "source": {"in": 0, "out": 3000},
          "attachments": [{"type": "transform",
@@ -515,12 +515,12 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
                           "translate": {"x": 0.5, "y": 0}}]}
       ]},
       {"id": "v-main", "kind": "video", "clips": [
-        {"type": "video", "asset": "a1", "layer": 0,
+        {"id": "clip-main", "type": "video", "asset": "a1", "layer": 0,
          "timeline": {"start": 0, "end": 3000},
          "source": {"in": 0, "out": 3000}}
       ]},
       {"id": "a-music", "kind": "audio", "clips": [
-        {"type": "audio", "asset": "a3",
+        {"id": "clip-music", "type": "audio", "asset": "a3",
          "timeline": {"start": 0, "end": 3000},
          "source": {"in": 0, "out": 3000}}
       ]}
@@ -562,4 +562,88 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
     EXPECT_NEAR(transform->scale_x, 0.5, 1e-9);
   }
   EXPECT_TRUE(found_reversed);
+}
+
+TEST(DraftLoader, RequiresUniqueClipId) {
+  Fixture fixture;
+  constexpr std::string_view draft = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "tracks": [
+      {"id": "t1", "kind": "video", "clips": [
+        {"type": "video", "asset": "a1",
+         "timeline": {"start": 0, "end": 1000},
+         "source": {"in": 0, "out": 1000}},
+        {"id": "", "type": "video", "asset": "a1",
+         "timeline": {"start": 1000, "end": 2000},
+         "source": {"in": 0, "out": 1000}},
+        {"id": "dup", "type": "video", "asset": "a1",
+         "timeline": {"start": 2000, "end": 3000},
+         "source": {"in": 0, "out": 1000}}
+      ]},
+      {"id": "t2", "kind": "video", "clips": [
+        {"id": "dup", "type": "video", "asset": "a1",
+         "timeline": {"start": 0, "end": 1000},
+         "source": {"in": 0, "out": 1000}}
+      ]}
+    ]
+  })json";
+
+  const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
+  ASSERT_TRUE(loaded.has_value());
+  ASSERT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(1));
+  EXPECT_TRUE(loaded.value().timeline.clips().front().id != yacut::core::ClipId{0});
+  EXPECT_TRUE(has_warning(loaded.value(), "missing or empty id"));
+  EXPECT_TRUE(has_warning(loaded.value(), "duplicate id 'dup'"));
+}
+
+TEST(DraftLoader, AssignsStableClipIdsAcrossEditsAndTrackMoves) {
+  Fixture fixture;
+  constexpr std::string_view before = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "tracks": [
+      {"id": "t1", "kind": "video", "clips": [
+        {"id": "clip-keep", "type": "video", "asset": "a1",
+         "timeline": {"start": 0, "end": 1000},
+         "source": {"in": 0, "out": 1000}}
+      ]}
+    ]
+  })json";
+
+  // 在前方插入新片段，并将 clip-keep 拖拽到新轨道 t2：ClipId 必须保持完全一致。
+  constexpr std::string_view after = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "tracks": [
+      {"id": "t1", "kind": "video", "clips": [
+        {"id": "clip-inserted", "type": "video", "asset": "a1",
+         "timeline": {"start": 0, "end": 500},
+         "source": {"in": 0, "out": 500}}
+      ]},
+      {"id": "t2", "kind": "video", "clips": [
+        {"id": "clip-keep", "type": "video", "asset": "a1",
+         "timeline": {"start": 500, "end": 1500},
+         "source": {"in": 0, "out": 1000}}
+      ]}
+    ]
+  })json";
+
+  const auto loaded_before = yacut::draft::load_draft(before, fixture.paths, fixture.opener);
+  const auto loaded_after = yacut::draft::load_draft(after, fixture.paths, fixture.opener);
+  ASSERT_TRUE(loaded_before.has_value());
+  ASSERT_TRUE(loaded_after.has_value());
+
+  const yacut::core::ClipId id_before = loaded_before.value().timeline.clips().front().id;
+  const auto t2 = loaded_after.value().track_ids.at("t2");
+  yacut::core::ClipId id_after = 0;
+  for (const yacut::core::Clip& clip : loaded_after.value().timeline.clips()) {
+    if (clip.track == t2) {
+      id_after = clip.id;
+    }
+  }
+  EXPECT_EQ(id_after, id_before);
 }

@@ -1,9 +1,18 @@
 {
   "version": 1,
-  "canvas": {"width": 1920, "height": 1080},
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
   "assets": [
-    {"id": "bbb", "path": "../media/BigBuckBunny.mp4"},
-    {"id": "sintel", "path": "../media/Sintel.mp4"}
+    {
+      "id": "bbb",
+      "path": "../media/BigBuckBunny.mp4"
+    },
+    {
+      "id": "sintel",
+      "path": "../media/Sintel.mp4"
+    }
   ],
   "tracks": [
     {
@@ -11,20 +20,34 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-bg-c1",
           "type": "video",
           "asset": "bbb",
           "layer": 0,
           "reverse": false,
-          "timeline": {"start": 0, "end": 5000},
-          "source": {"in": 1000, "out": 6000}
+          "timeline": {
+            "start": 0,
+            "end": 5000
+          },
+          "source": {
+            "in": 1000,
+            "out": 6000
+          }
         },
         {
+          "id": "v-bg-c2",
           "type": "video",
           "asset": "bbb",
           "layer": 0,
           "reverse": true,
-          "timeline": {"start": 5000, "end": 10000},
-          "source": {"in": 1000, "out": 6000}
+          "timeline": {
+            "start": 5000,
+            "end": 10000
+          },
+          "source": {
+            "in": 1000,
+            "out": 6000
+          }
         }
       ]
     },
@@ -33,14 +56,31 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-sintel-reverse-c1",
           "type": "video",
           "asset": "sintel",
           "layer": 1,
           "reverse": true,
-          "timeline": {"start": 500, "end": 6500},
-          "source": {"in": 1000, "out": 7000},
+          "timeline": {
+            "start": 500,
+            "end": 6500
+          },
+          "source": {
+            "in": 1000,
+            "out": 7000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.04}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 0.4,
+                "y": 0.4
+              },
+              "translate": {
+                "x": 0.58,
+                "y": 0.04
+              }
+            }
           ]
         }
       ]
@@ -50,14 +90,31 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-bbb-cut-c1",
           "type": "video",
           "asset": "bbb",
           "layer": 2,
           "reverse": false,
-          "timeline": {"start": 4500, "end": 10500},
-          "source": {"in": 5000, "out": 9000},
+          "timeline": {
+            "start": 4500,
+            "end": 10500
+          },
+          "source": {
+            "in": 5000,
+            "out": 9000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.56}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 0.4,
+                "y": 0.4
+              },
+              "translate": {
+                "x": 0.58,
+                "y": 0.56
+              }
+            }
           ]
         }
       ]

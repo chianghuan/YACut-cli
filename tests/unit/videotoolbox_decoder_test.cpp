@@ -446,7 +446,7 @@ TEST(VideoToolboxDecoder, ScrubKeyframeAndExactOn720pStreamPresentsFrames) {
   const std::string draft =
       std::string(R"json({"canvas":{"width":1280,"height":720},"assets":[{"id":"a","path":")json") +
       file +
-      R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]}]})json";
+      R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]}]})json";
 
   auto opener = std::make_shared<FileOpener>();
   auto surface = std::make_shared<CountingSurface>();
@@ -500,8 +500,8 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
       std::string(R"json({"canvas":{"width":1280,"height":720},"assets":[{"id":"a","path":")json") +
       file +
       R"json("}],"tracks":[)json" +
-      R"json({"id":"v1","kind":"video","clips":[{"type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]},)json" +
-      R"json({"id":"a1","kind":"audio","clips":[{"type":"audio","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]})json" +
+      R"json({"id":"v1","kind":"video","clips":[{"id":"v1-c1","type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]},)json" +
+      R"json({"id":"a1","kind":"audio","clips":[{"id":"a1-c1","type":"audio","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]})json" +
       R"json(]})json";
 
   auto opener = std::make_shared<FileOpener>();

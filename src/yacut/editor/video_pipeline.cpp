@@ -232,8 +232,8 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
   }
 
   if (evaluator_ != nullptr) {
-    // 换草稿时推进会话代次并清理所有与新草稿 (clip_id, source_id, path) 不匹配的空闲会话，
-    // 同时保留同素材热会话与清理旧图缓存，彻底杜绝换草稿串画。
+    // 换草稿时推进会话代次，以 (clip_id, path) 为准保留热会话并重绑新 SourceId，
+    // 同时清理不匹配的空闲会话与旧图缓存，彻底杜绝换草稿串画。
     std::unordered_map<core::ClipId, std::pair<core::SourceId, std::string>> next_clip_sources;
     next_clip_sources.reserve(next_video_timeline.clips().size());
     for (const core::Clip& clip : next_video_timeline.clips()) {
@@ -244,16 +244,19 @@ VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
         next_clip_sources.emplace(clip.id, std::pair{clip.source, src_it->second.path});
       }
     }
-    evaluator_->retain_matching_sessions(
-        [&next_clip_sources, &previous_sources](core::ClipId clip_id,
-                                                core::SourceId old_source_id) -> bool {
+    evaluator_->retain_and_rebind_sessions(
+        [&next_clip_sources, &previous_sources](
+            core::ClipId clip_id, core::SourceId old_source_id) -> std::optional<core::SourceId> {
           const auto next_it = next_clip_sources.find(clip_id);
-          if (next_it == next_clip_sources.end() || next_it->second.first != old_source_id) {
-            return false;
+          if (next_it == next_clip_sources.end()) {
+            return std::nullopt;
           }
           const auto prev_it = previous_sources.find(old_source_id);
-          return prev_it != previous_sources.end() &&
-                 prev_it->second.path == next_it->second.second;
+          if (prev_it == previous_sources.end() ||
+              prev_it->second.path != next_it->second.second) {
+            return std::nullopt;
+          }
+          return next_it->second.first;
         });
     evaluator_->clear_image_cache();
     evaluator_->set_sources(content.sources);

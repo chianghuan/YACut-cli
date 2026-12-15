@@ -1,8 +1,14 @@
 {
   "version": 1,
-  "canvas": {"width": 1280, "height": 720},
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
   "assets": [
-    {"id": "a", "path": "../media/clip-a.mp4"}
+    {
+      "id": "a",
+      "path": "../media/clip-a.mp4"
+    }
   ],
   "tracks": [
     {
@@ -10,11 +16,18 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v1-c1",
           "type": "video",
           "asset": "a",
           "layer": 0,
-          "timeline": {"start": 0, "end": 4000},
-          "source": {"in": 0, "out": 4000}
+          "timeline": {
+            "start": 0,
+            "end": 4000
+          },
+          "source": {
+            "in": 0,
+            "out": 4000
+          }
         }
       ]
     },
@@ -23,10 +36,17 @@
       "kind": "audio",
       "clips": [
         {
+          "id": "a1-c1",
           "type": "audio",
           "asset": "a",
-          "timeline": {"start": 0, "end": 4000},
-          "source": {"in": 0, "out": 4000}
+          "timeline": {
+            "start": 0,
+            "end": 4000
+          },
+          "source": {
+            "in": 0,
+            "out": 4000
+          }
         }
       ]
     }

@@ -433,9 +433,10 @@ std::size_t RenderGraphEvaluator::gc_expired() noexcept {
 
 void RenderGraphEvaluator::clear_idle() noexcept { impl_->ctx.sessions().clear_idle(); }
 
-void RenderGraphEvaluator::retain_matching_sessions(
-    const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept {
-  impl_->ctx.sessions().retain_matching_sessions(keep);
+void RenderGraphEvaluator::retain_and_rebind_sessions(
+    const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+        rebind) noexcept {
+  impl_->ctx.sessions().retain_and_rebind_sessions(rebind);
 }
 
 void RenderGraphEvaluator::clear_image_cache() noexcept {

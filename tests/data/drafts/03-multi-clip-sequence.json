@@ -1,9 +1,18 @@
 {
   "version": 1,
-  "canvas": {"width": 640, "height": 360},
+  "canvas": {
+    "width": 640,
+    "height": 360
+  },
   "assets": [
-    {"id": "a", "path": "../media/clip-a.mp4"},
-    {"id": "c", "path": "../media/clip-c.mp4"}
+    {
+      "id": "a",
+      "path": "../media/clip-a.mp4"
+    },
+    {
+      "id": "c",
+      "path": "../media/clip-c.mp4"
+    }
   ],
   "tracks": [
     {
@@ -11,25 +20,46 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v1-c1",
           "type": "video",
           "asset": "a",
           "layer": 0,
-          "timeline": {"start": 0, "end": 2000},
-          "source": {"in": 0, "out": 2000}
+          "timeline": {
+            "start": 0,
+            "end": 2000
+          },
+          "source": {
+            "in": 0,
+            "out": 2000
+          }
         },
         {
+          "id": "v1-c2",
           "type": "video",
           "asset": "a",
           "layer": 0,
-          "timeline": {"start": 2000, "end": 5000},
-          "source": {"in": 5000, "out": 8000}
+          "timeline": {
+            "start": 2000,
+            "end": 5000
+          },
+          "source": {
+            "in": 5000,
+            "out": 8000
+          }
         },
         {
+          "id": "v1-c3",
           "type": "video",
           "asset": "c",
           "layer": 0,
-          "timeline": {"start": 5000, "end": 8000},
-          "source": {"in": 0, "out": 3000}
+          "timeline": {
+            "start": 5000,
+            "end": 8000
+          },
+          "source": {
+            "in": 0,
+            "out": 3000
+          }
         }
       ]
     }

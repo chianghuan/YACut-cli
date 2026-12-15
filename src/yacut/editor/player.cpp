@@ -68,6 +68,7 @@ struct PlayerCommand {
   std::chrono::nanoseconds position{0};
   bool flag = false;
   PlayerContent content;
+  core::EffectParamsVersion::Snapshot params;
   Status status{};
   std::mutex mutex;
   std::condition_variable signal;
@@ -581,8 +582,8 @@ class YACutPlayer::Impl {
                   final_position.has_value());
   }
 
-  Status rebuild(PlayerContent content) {
-    return submit(PlayerCommand::Kind::rebuild, {}, false, std::move(content));
+  Status rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params = {}) {
+    return submit(PlayerCommand::Kind::rebuild, {}, false, std::move(content), std::move(params));
   }
 
   Status set_volume(float volume) noexcept {
@@ -730,7 +731,8 @@ class YACutPlayer::Impl {
   // ---- 跨线程命令入口 --------------------------------------------------
 
   Status submit(PlayerCommand::Kind kind, std::chrono::nanoseconds position = {},
-                bool flag = false, PlayerContent content = {}) {
+                bool flag = false, PlayerContent content = {},
+                core::EffectParamsVersion::Snapshot params = {}) {
     if (std::this_thread::get_id() == driver_id_.load(std::memory_order_acquire)) {
       return core::ErrorCode::invalid_argument;
     }
@@ -739,6 +741,7 @@ class YACutPlayer::Impl {
     command->position = position;
     command->flag = flag;
     command->content = std::move(content);
+    command->params = std::move(params);
 
     {
       std::lock_guard<std::mutex> lock(control_->mutex);
@@ -841,7 +844,7 @@ class YACutPlayer::Impl {
         command.status = {};
         break;
       case PlayerCommand::Kind::rebuild:
-        command.status = do_rebuild(std::move(command.content));
+        command.status = do_rebuild(std::move(command.content), std::move(command.params));
         break;
       case PlayerCommand::Kind::shutdown: {
         std::lock_guard<std::mutex> lock(control_->mutex);
@@ -1371,7 +1374,7 @@ class YACutPlayer::Impl {
     return synced;
   }
 
-  Status do_rebuild(PlayerContent content) {
+  Status do_rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params) {
     clear_scrub_state();
     if (playing_) {
       return core::ErrorCode::invalid_argument;
@@ -1391,6 +1394,9 @@ class YACutPlayer::Impl {
     }
     content_ = std::move(content);
     duration_ns_.store(content_.duration.count(), std::memory_order_relaxed);
+    // 在新图编译成功后、触发首帧同步与预热前发布新 EffectParams，
+    // 消除 rebuild 首帧读到旧参数的竞态，同时保证 rebuild 失败时不污染旧参数。
+    runtime_->params.publish(std::move(params));
     core::sync_wait(transport_.seek(std::chrono::nanoseconds::zero(), admission_));
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
@@ -1799,11 +1805,12 @@ std::chrono::nanoseconds YACutPlayer::duration() const noexcept {
 
 bool YACutPlayer::active() const noexcept { return impl_ != nullptr; }
 
-core::Status YACutPlayer::rebuild(PlayerContent content) {
+core::Status YACutPlayer::rebuild(PlayerContent content,
+                                  core::EffectParamsVersion::Snapshot params) {
   if (!impl_) {
     return core::ErrorCode::not_ready;
   }
-  return impl_->rebuild(std::move(content));
+  return impl_->rebuild(std::move(content), std::move(params));
 }
 
 core::Status YACutPlayer::shutdown(bool preserve_shared_graph) {

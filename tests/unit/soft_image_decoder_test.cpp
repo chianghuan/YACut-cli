@@ -293,6 +293,7 @@ TEST(SoftImageDecoder, EndToEndImageDraftExportsToMp4) {
         "kind": "video",
         "clips": [
           {
+            "id": "img1",
             "type": "image",
             "asset": "img1",
             "layer": 0,

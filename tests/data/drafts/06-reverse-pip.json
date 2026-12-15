@@ -1,9 +1,18 @@
 {
   "version": 1,
-  "canvas": {"width": 640, "height": 360},
+  "canvas": {
+    "width": 640,
+    "height": 360
+  },
   "assets": [
-    {"id": "a", "path": "../media/clip-a.mp4"},
-    {"id": "b", "path": "../media/clip-b.mp4"}
+    {
+      "id": "a",
+      "path": "../media/clip-a.mp4"
+    },
+    {
+      "id": "b",
+      "path": "../media/clip-b.mp4"
+    }
   ],
   "tracks": [
     {
@@ -11,13 +20,30 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-bg-c1",
           "type": "video",
           "asset": "a",
           "layer": 0,
-          "timeline": {"start": 0, "end": 8000},
-          "source": {"in": 0, "out": 8000},
+          "timeline": {
+            "start": 0,
+            "end": 8000
+          },
+          "source": {
+            "in": 0,
+            "out": 8000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 1.5, "y": 1.5}, "translate": {"x": 0.125, "y": 0.0}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 1.5,
+                "y": 1.5
+              },
+              "translate": {
+                "x": 0.125,
+                "y": 0.0
+              }
+            }
           ]
         }
       ]
@@ -27,14 +53,31 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-reverse-c1",
           "type": "video",
           "asset": "b",
           "layer": 1,
           "reverse": true,
-          "timeline": {"start": 2000, "end": 8000},
-          "source": {"in": 0, "out": 6000},
+          "timeline": {
+            "start": 2000,
+            "end": 8000
+          },
+          "source": {
+            "in": 0,
+            "out": 6000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 1.2, "y": 1.2}, "translate": {"x": 0.35, "y": 0.12}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 1.2,
+                "y": 1.2
+              },
+              "translate": {
+                "x": 0.35,
+                "y": 0.12
+              }
+            }
           ]
         }
       ]

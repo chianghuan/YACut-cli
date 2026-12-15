@@ -382,7 +382,7 @@ inline std::string media_draft(const std::string& file, std::uint32_t width, std
   return std::string(R"json({"canvas":{"width":)json") + std::to_string(width) +
          R"json(,"height":)json" + std::to_string(height) +
          R"json(},"assets":[{"id":"a","path":")json" + file +
-         R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"type":"video",)json"
+         R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
          R"json("asset":"a","timeline":{"start":0,"end":)json" +
          std::to_string(end_ms) + R"json(},"source":{"in":0,"out":)json" +
          std::to_string(end_ms) + R"json(}}]}]})json";

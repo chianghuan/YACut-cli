@@ -1,10 +1,22 @@
 {
   "version": 1,
-  "canvas": {"width": 1280, "height": 720},
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
   "assets": [
-    {"id": "bbb", "path": "../media-720p/BigBuckBunny-720p.mp4"},
-    {"id": "sintel", "path": "../media-720p/Sintel-720p.mp4"},
-    {"id": "bgm", "path": "../media-720p/bgm-11s.m4a"}
+    {
+      "id": "bbb",
+      "path": "../media-720p/BigBuckBunny-720p.mp4"
+    },
+    {
+      "id": "sintel",
+      "path": "../media-720p/Sintel-720p.mp4"
+    },
+    {
+      "id": "bgm",
+      "path": "../media-720p/bgm-11s.m4a"
+    }
   ],
   "tracks": [
     {
@@ -12,20 +24,34 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-bg-c1",
           "type": "video",
           "asset": "bbb",
           "layer": 0,
           "reverse": false,
-          "timeline": {"start": 0, "end": 5000},
-          "source": {"in": 1000, "out": 6000}
+          "timeline": {
+            "start": 0,
+            "end": 5000
+          },
+          "source": {
+            "in": 1000,
+            "out": 6000
+          }
         },
         {
+          "id": "v-bg-c2",
           "type": "video",
           "asset": "bbb",
           "layer": 0,
           "reverse": true,
-          "timeline": {"start": 5000, "end": 10000},
-          "source": {"in": 1000, "out": 6000}
+          "timeline": {
+            "start": 5000,
+            "end": 10000
+          },
+          "source": {
+            "in": 1000,
+            "out": 6000
+          }
         }
       ]
     },
@@ -34,14 +60,31 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-sintel-reverse-c1",
           "type": "video",
           "asset": "sintel",
           "layer": 1,
           "reverse": true,
-          "timeline": {"start": 500, "end": 6500},
-          "source": {"in": 1000, "out": 7000},
+          "timeline": {
+            "start": 500,
+            "end": 6500
+          },
+          "source": {
+            "in": 1000,
+            "out": 7000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.04}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 0.4,
+                "y": 0.4
+              },
+              "translate": {
+                "x": 0.58,
+                "y": 0.04
+              }
+            }
           ]
         }
       ]
@@ -51,14 +94,31 @@
       "kind": "video",
       "clips": [
         {
+          "id": "v-pip-bbb-cut-c1",
           "type": "video",
           "asset": "bbb",
           "layer": 2,
           "reverse": false,
-          "timeline": {"start": 4500, "end": 10500},
-          "source": {"in": 5000, "out": 9000},
+          "timeline": {
+            "start": 4500,
+            "end": 10500
+          },
+          "source": {
+            "in": 5000,
+            "out": 9000
+          },
           "attachments": [
-            {"type": "transform", "scale": {"x": 0.40, "y": 0.40}, "translate": {"x": 0.58, "y": 0.56}}
+            {
+              "type": "transform",
+              "scale": {
+                "x": 0.4,
+                "y": 0.4
+              },
+              "translate": {
+                "x": 0.58,
+                "y": 0.56
+              }
+            }
           ]
         }
       ]
@@ -69,20 +129,34 @@
       "volume": 0.85,
       "clips": [
         {
+          "id": "a-bgm-c1",
           "type": "audio",
           "asset": "bgm",
           "reverse": false,
           "fade_in": 200,
-          "timeline": {"start": 0, "end": 5000},
-          "source": {"in": 0, "out": 5000}
+          "timeline": {
+            "start": 0,
+            "end": 5000
+          },
+          "source": {
+            "in": 0,
+            "out": 5000
+          }
         },
         {
+          "id": "a-bgm-c2",
           "type": "audio",
           "asset": "bgm",
           "reverse": true,
           "fade_out": 300,
-          "timeline": {"start": 5000, "end": 10500},
-          "source": {"in": 0, "out": 5500}
+          "timeline": {
+            "start": 5000,
+            "end": 10500
+          },
+          "source": {
+            "in": 0,
+            "out": 5500
+          }
         }
       ]
     }

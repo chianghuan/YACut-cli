@@ -137,16 +137,23 @@ Status YACutEditor::load(std::string_view json) {
   next.canvas_height = result.canvas_height;
   next.duration = next.timeline.duration();
 
-  // 播放中不接受新内容；rebuild 自身也会拒绝并保持旧图。
+  auto params = std::make_shared<core::EffectParams>(std::move(result.effect_params));
+
+  // 播放中不接受新内容；rebuild 自身也会拒绝并保持旧图与旧参数。
+  // 播放器激活态由 rebuild 在图编译成功后、首帧同步/预热前原子发布新参数，
+  // 消除发布晚于 rebuild 的首帧竞态，同时避免 rebuild 失败时污染在播参数。
   if (target_ == EditorTarget::player) {
-    if (const Status rebuilt = player_->rebuild(next); !rebuilt.ok()) {
+    if (const Status rebuilt = player_->rebuild(next, std::move(params)); !rebuilt.ok()) {
       return rebuilt;
     }
-  } else if (shared_graph_) {
-    // 处于空闲或已停导出态但保留了热图：增量编译更新共享图。
-    if (!shared_graph_->compile(next).ok()) {
-      return ErrorCode::invalid_argument;
+  } else {
+    if (shared_graph_) {
+      // 处于空闲或已停导出态但保留了热图：增量编译更新共享图。
+      if (!shared_graph_->compile(next).ok()) {
+        return ErrorCode::invalid_argument;
+      }
     }
+    runtime_->params.publish(std::move(params));
   }
 
   content_ = std::move(next);
@@ -154,8 +161,6 @@ Status YACutEditor::load(std::string_view json) {
   warnings_ = std::move(result.warnings);
   loaded_ = true;
 
-  auto params = std::make_shared<core::EffectParams>(std::move(result.effect_params));
-  runtime_->params.publish(std::move(params));
   if (target_ == EditorTarget::grabber) {
     grabber_->update_content(content_);
   }

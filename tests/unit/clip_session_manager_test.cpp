@@ -368,6 +368,49 @@ TEST(ClipSessionManager, AcquireActiveAndRetainMatchingPreventDraftSwapStaleReus
   EXPECT_EQ(log[2]->source, SourceId{999});
 }
 
+TEST(ClipSessionManager, RetainAndRebindReusesSessionWhenSourceIdChangesForSamePath) {
+  std::vector<std::unique_ptr<FakeCounters>> log;
+  ClipSessionManagerConfig cfg;
+  cfg.soft_max_decoders = 4;
+  ClipSessionManager mgr(cfg, [&](ClipId cid, SourceId sid) -> std::unique_ptr<IClipDecodeSession> {
+    auto c = std::make_unique<FakeCounters>();
+    c->created_clip = cid;
+    c->source = sid;
+    FakeCounters* raw = c.get();
+    log.push_back(std::move(c));
+    return std::make_unique<FakeClipSession>(*raw);
+  });
+
+  const auto t0 = ClipSessionManager::WallClock::now();
+  {
+    auto g1 = mgr.acquire_active(ClipId{42}, SourceId{100}, t0);
+    ASSERT_TRUE(g1.has_value());
+    auto g2 = mgr.acquire_active(ClipId{99}, SourceId{200}, t0);
+    ASSERT_TRUE(g2.has_value());
+  }
+
+  // 同 clip_id=42 对应同路径但宿主分配了新 SourceId=500：保留并重绑；clip_id=99 淘汰。
+  mgr.retain_and_rebind_sessions([](ClipId cid, SourceId /*old_sid*/) -> std::optional<SourceId> {
+    if (cid == ClipId{42}) {
+      return SourceId{500};
+    }
+    return std::nullopt;
+  });
+  EXPECT_EQ(mgr.state_of(ClipId{42}), ClipSessionState::cooldown);
+  EXPECT_EQ(mgr.state_of(ClipId{99}), ClipSessionState::cold);
+  EXPECT_EQ(log[0]->close_calls, 0);
+  EXPECT_EQ(log[1]->close_calls, 1);
+
+  // 使用新 SourceId=500 再次获取 clip_id=42：必须直接命中热会话，零重开。
+  {
+    auto g1_reused = mgr.acquire_active(ClipId{42}, SourceId{500}, t0);
+    ASSERT_TRUE(g1_reused.has_value());
+  }
+  EXPECT_EQ(log.size(), std::size_t{2});
+  EXPECT_EQ(log[0]->close_calls, 0);
+  EXPECT_EQ(mgr.stats().cooldown_hits, std::uint64_t{1});
+}
+
 TEST(ClipSessionManager, SyncWindowNeverEvictsCloserWarmForFartherTargetAndSkipsWhenFull) {
   SessionRecorder rec;
   ClipSessionManagerConfig cfg;

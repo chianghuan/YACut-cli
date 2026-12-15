@@ -694,7 +694,7 @@ TEST(EngineSmokePlayer, LiveDraftReloadMatrixAndFailureRollback) {
     "assets": [{"id": "missing", "path": "media/does-not-exist-98.mp4"}],
     "tracks": [
       {"id": "v1", "kind": "video", "clips": [
-        {"type": "video", "asset": "missing", "layer": 0,
+        {"id": "c-missing", "type": "video", "asset": "missing", "layer": 0,
          "timeline": {"start": 0, "end": 2000}, "source": {"in": 0, "out": 2000}}
       ]}
     ]

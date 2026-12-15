@@ -106,6 +106,17 @@ TrackId hash_track_id(std::string_view text) noexcept {
   return hash;
 }
 
+// FNV-1a 64 位：把草稿中的全局唯一字符串片段 id 映射为运行时 ClipId。
+// 同一字符串在任何加载中得到相同值；结果 0 被跳过（运行时以 0 作缺省）。
+ClipId hash_clip_id(std::string_view text) noexcept {
+  std::uint64_t hash = 14695981039346656037ULL;
+  for (const unsigned char byte : text) {
+    hash ^= byte;
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
 // ---------- transform 附件 ----------
 
 void read_xy(const json& object, const char* key, double fallback, std::string_view label,
@@ -195,12 +206,24 @@ std::optional<LayerTransform> read_transform_attachment(
 void load_clip(const json& clip_object, std::size_t index, TrackId track,
                std::string_view track_id, TrackKind kind, float track_volume, bool track_muted,
                const Canvas& canvas, const std::unordered_map<std::string, SourceId>& assets,
-               LoadResult& result, ClipId& next_clip_id) {
+               const std::unordered_map<std::string, ClipId>& assigned_clips,
+               std::unordered_set<std::string>& seen_clip_ids, LoadResult& result) {
   const std::string label =
       "track '" + std::string(track_id) + "' clip #" + std::to_string(index);
 
   if (!clip_object.is_object()) {
     result.warnings.push_back(label + ": not an object; skipped");
+    return;
+  }
+
+  // 片段必须提供非空且全草稿唯一的字符串 id，用于跨增量编辑稳定标识与解码会话复用。
+  const auto clip_str_id = read_string(clip_object, "id");
+  if (!clip_str_id || clip_str_id->empty()) {
+    result.warnings.push_back(label + ": missing or empty id; skipped");
+    return;
+  }
+  if (!seen_clip_ids.insert(*clip_str_id).second) {
+    result.warnings.push_back(label + ": duplicate id '" + *clip_str_id + "'; skipped");
     return;
   }
 
@@ -378,7 +401,7 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   }
 
   Clip clip;
-  clip.id = next_clip_id;
+  clip.id = assigned_clips.at(*clip_str_id);
   clip.track = track;
   clip.source = offline ? SourceId{0} : asset_it->second;
   clip.layer = layer;
@@ -402,7 +425,6 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   if (transform) {
     result.effect_params.set(track, clip.id, *transform);
   }
-  ++next_clip_id;
 }
 
 // ---------- 素材与轨道 ----------
@@ -487,6 +509,41 @@ std::unordered_map<std::string, TrackId> assign_track_ids(
   return assigned;
 }
 
+// 为字符串片段 id 分配稳定 ClipId：先按 id 字典序排序再探测冲突，
+// 使结果只取决于 id 集合，与 tracks[] / clips[] 数组顺序无关。
+std::unordered_map<std::string, ClipId> assign_clip_ids(const std::vector<TrackSpec>& specs) {
+  std::vector<std::string> ids;
+  std::unordered_set<std::string> unique_ids;
+  for (const TrackSpec& spec : specs) {
+    if (spec.clips == nullptr || !spec.clips->is_array()) {
+      continue;
+    }
+    for (const json& clip_object : *spec.clips) {
+      if (!clip_object.is_object()) {
+        continue;
+      }
+      const auto id = read_string(clip_object, "id");
+      if (id && !id->empty() && unique_ids.insert(*id).second) {
+        ids.push_back(*id);
+      }
+    }
+  }
+  std::sort(ids.begin(), ids.end());
+
+  std::unordered_set<ClipId> used;
+  std::unordered_map<std::string, ClipId> assigned;
+  assigned.reserve(ids.size());
+  for (const std::string& id : ids) {
+    ClipId value = hash_clip_id(id);
+    while (value == 0 || used.count(value) != 0) {
+      ++value;
+    }
+    used.insert(value);
+    assigned.emplace(id, value);
+  }
+  return assigned;
+}
+
 void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
   const json* tracks = find_field(root, "tracks");
   if (tracks == nullptr || !tracks->is_array()) {
@@ -543,8 +600,9 @@ void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
   }
 
   const std::unordered_map<std::string, TrackId> assigned = assign_track_ids(specs);
+  const std::unordered_map<std::string, ClipId> assigned_clips = assign_clip_ids(specs);
+  std::unordered_set<std::string> seen_clip_ids;
 
-  ClipId next_clip_id = 1;
   for (const TrackSpec& spec : specs) {
     const TrackId track = assigned.at(spec.id);
     result.track_ids.emplace(spec.id, track);
@@ -561,7 +619,7 @@ void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
     }
     for (std::size_t index = 0; index < spec.clips->size(); ++index) {
       load_clip((*spec.clips)[index], index, track, spec.id, spec.kind, spec.volume, spec.muted,
-                canvas, result.assets, result, next_clip_id);
+                canvas, result.assets, assigned_clips, seen_clip_ids, result);
     }
   }
 }
