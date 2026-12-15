@@ -124,6 +124,7 @@ if(YACUT_FFMPEG_FOUND)
     target_sources(yacut_unit_tests PRIVATE
       unit/videotoolbox_decoder_test.cpp
       unit/metal_renderer_test.cpp
+      unit/audiotoolbox_audio_codec_test.cpp
     )
     target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_apple)
   endif()

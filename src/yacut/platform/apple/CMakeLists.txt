@@ -1,8 +1,10 @@
-# Apple 平台共享后端（macOS / iOS 复用：VideoToolbox 硬解、ImageIO 编解码、Metal GPU 渲染）。
-# 仅本目录允许包含 VideoToolbox / CoreMedia / CoreVideo / Metal 头文件。
+# Apple 平台共享后端（macOS / iOS 复用：VideoToolbox 硬解、AudioToolbox 音频编解码、ImageIO 编解码、Metal GPU 渲染）。
+# 仅本目录允许包含 VideoToolbox / AudioToolbox / CoreAudio / CoreMedia / CoreVideo / Metal 头文件。
 
 add_library(yacut_platform_apple STATIC
   videotoolbox_decoder.cpp
+  audiotoolbox_audio_decoder.cpp
+  audiotoolbox_audio_encoder.cpp
   imageio_image_decoder.cpp
   imageio_image_encoder.cpp
   metal_gpu_context.mm
@@ -33,6 +35,8 @@ target_link_libraries(yacut_platform_apple
   PUBLIC yacut::core yacut::hal
   PRIVATE
     "-framework VideoToolbox"
+    "-framework AudioToolbox"
+    "-framework CoreAudio"
     "-framework CoreMedia"
     "-framework CoreVideo"
     "-framework CoreFoundation"

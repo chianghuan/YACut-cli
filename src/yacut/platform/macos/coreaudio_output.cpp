@@ -5,6 +5,7 @@
 
 #include <AudioToolbox/AudioQueue.h>
 #include <CoreAudio/CoreAudio.h>
+#include <CoreAudio/CoreAudioTypes.h>
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+
+#include "yacut/platform/apple/apple_audio_layout.hpp"
 
 namespace yacut::platform::macos {
 namespace {
@@ -116,6 +119,12 @@ class DesktopAudioOutput::Impl {
         AudioQueueNewOutput(&asbd, &Impl::audio_callback, this, nullptr, nullptr, 0, &queue);
     if (status != noErr || queue == nullptr) {
       return core::ErrorCode::audio_failed;
+    }
+
+    if (config.channel_count > 2 || config.channel_layout.mask != 0) {
+      const AudioChannelLayout acl = apple::to_apple_channel_layout(config.effective_layout());
+      (void)AudioQueueSetProperty(queue, kAudioQueueProperty_ChannelLayout, &acl,
+                                  static_cast<UInt32>(sizeof(acl)));
     }
 
     const std::uint32_t frames =
