@@ -4,6 +4,7 @@
 #include "yacut/ffmpeg/timestamp_unwrapper.hpp"
 
 #include <algorithm>
+#include <limits>
 
 namespace yacut::ffmpeg {
 namespace {
@@ -16,6 +17,26 @@ std::int64_t ticks_for(std::chrono::nanoseconds interval, Rational time_base) no
 std::chrono::nanoseconds nanoseconds_for(std::int64_t ticks, Rational time_base) noexcept {
   const auto converted = to_nanoseconds(ticks, time_base);
   return converted.has_value() ? converted->value : std::chrono::nanoseconds{0};
+}
+
+std::int64_t saturating_sub(std::int64_t lhs, std::int64_t rhs) noexcept {
+  if (rhs > 0 && lhs < std::numeric_limits<std::int64_t>::min() + rhs) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  if (rhs < 0 && lhs > std::numeric_limits<std::int64_t>::max() + rhs) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  return lhs - rhs;
+}
+
+std::int64_t saturating_add(std::int64_t lhs, std::int64_t rhs) noexcept {
+  if (rhs > 0 && lhs > std::numeric_limits<std::int64_t>::max() - rhs) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  if (rhs < 0 && lhs < std::numeric_limits<std::int64_t>::min() - rhs) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  return lhs + rhs;
 }
 
 }  // namespace
@@ -31,6 +52,7 @@ void TimestampUnwrapper::reset() noexcept {
   base_timeline_ = std::chrono::nanoseconds{0};
   origin_offset_ = std::chrono::nanoseconds{0};
   last_output_ = std::chrono::nanoseconds{0};
+  last_bump_ = std::chrono::nanoseconds{0};
 }
 
 void TimestampUnwrapper::rebase(std::int64_t raw_timestamp,
@@ -41,6 +63,7 @@ void TimestampUnwrapper::rebase(std::int64_t raw_timestamp,
   base_timeline_ = timeline;
   origin_offset_ = std::chrono::nanoseconds{0};
   last_output_ = timeline;
+  last_bump_ = std::chrono::nanoseconds{0};
 }
 
 void TimestampUnwrapper::anchor(std::int64_t raw_timestamp,
@@ -51,6 +74,7 @@ void TimestampUnwrapper::anchor(std::int64_t raw_timestamp,
   base_timeline_ = std::chrono::nanoseconds{0};
   origin_offset_ = origin;
   last_output_ = nanoseconds_for(unwrapped_ticks_, config_.time_base) - origin_offset_;
+  last_bump_ = std::chrono::nanoseconds{0};
 }
 
 std::chrono::nanoseconds TimestampUnwrapper::effective_threshold() const noexcept {
@@ -67,6 +91,7 @@ UnwrappedTimestamp TimestampUnwrapper::unwrap(std::int64_t raw_timestamp) noexce
     last_raw_ = raw_timestamp;
     unwrapped_ticks_ = 0;
     last_output_ = std::chrono::nanoseconds{0};
+    last_bump_ = std::chrono::nanoseconds{0};
     return UnwrappedTimestamp{std::chrono::nanoseconds{0}, false};
   }
 
@@ -102,13 +127,49 @@ UnwrappedTimestamp TimestampUnwrapper::unwrap(std::int64_t raw_timestamp) noexce
   unwrapped_ticks_ += ticks_delta;
   last_raw_ = raw_timestamp;
 
-  std::chrono::nanoseconds output =
+  const std::chrono::nanoseconds raw_output =
       base_timeline_ + nanoseconds_for(unwrapped_ticks_, config_.time_base) - origin_offset_;
+  std::chrono::nanoseconds output = raw_output;
   if (output <= last_output_) {
     output = last_output_ + std::chrono::nanoseconds{1};
   }
+  last_bump_ = output - raw_output;
   last_output_ = output;
   return UnwrappedTimestamp{output, discontinuity};
+}
+
+std::optional<std::chrono::nanoseconds> TimestampUnwrapper::unwrap_pts(
+    std::int64_t raw_pts) const noexcept {
+  if (!started_) {
+    const auto converted = to_nanoseconds(raw_pts, config_.time_base);
+    if (!converted.has_value()) {
+      return std::nullopt;
+    }
+    return converted->value - origin_offset_;
+  }
+
+  std::int64_t cts_ticks = 0;
+  if (config_.wrap_bits > 0 && config_.wrap_bits < 63) {
+    const std::int64_t modulus = std::int64_t{1} << config_.wrap_bits;
+    const std::int64_t pts_mod = ((raw_pts % modulus) + modulus) % modulus;
+    const std::int64_t dts_mod = ((last_raw_ % modulus) + modulus) % modulus;
+    std::int64_t diff = pts_mod - dts_mod;
+    if (diff >= modulus / 2) {
+      diff -= modulus;
+    } else if (diff < -(modulus / 2)) {
+      diff += modulus;
+    }
+    cts_ticks = diff;
+  } else {
+    cts_ticks = saturating_sub(raw_pts, last_raw_);
+  }
+
+  const std::int64_t unwrapped_pts_ticks = saturating_add(unwrapped_ticks_, cts_ticks);
+  const auto converted = to_nanoseconds(unwrapped_pts_ticks, config_.time_base);
+  if (!converted.has_value()) {
+    return std::nullopt;
+  }
+  return base_timeline_ + converted->value - origin_offset_ + last_bump_;
 }
 
 }  // namespace yacut::ffmpeg

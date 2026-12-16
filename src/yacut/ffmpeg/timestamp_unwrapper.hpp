@@ -14,6 +14,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 #include "yacut/ffmpeg/time_base.hpp"
 
@@ -53,6 +54,12 @@ class TimestampUnwrapper {
   // 输入原始时间戳（解码顺序），输出展开后的纳秒时间。
   UnwrappedTimestamp unwrap(std::int64_t raw_timestamp) noexcept;
 
+  // 在最近一次 anchor/rebase/unwrap 建立的同一展开坐标系内换算同包 PTS：
+  // 通过带回绕感知的有符号差值 (raw_pts - last_raw_) 叠加到 unwrapped_ticks_，并同步
+  // 叠加重包 +1ns 推高量，避免在重复 DTS、33/32-bit 回绕或不连续重基时人为制造 dts > pts，
+  // 同时如实保留输入源自带的负 composition offset（raw_pts < raw_dts）。
+  std::optional<std::chrono::nanoseconds> unwrap_pts(std::int64_t raw_pts) const noexcept;
+
   bool started() const noexcept { return started_; }
   std::chrono::nanoseconds last_output() const noexcept { return last_output_; }
 
@@ -67,6 +74,7 @@ class TimestampUnwrapper {
   std::chrono::nanoseconds base_timeline_{0};
   std::chrono::nanoseconds origin_offset_{0};
   std::chrono::nanoseconds last_output_{0};
+  std::chrono::nanoseconds last_bump_{0};
 };
 
 }  // namespace yacut::ffmpeg

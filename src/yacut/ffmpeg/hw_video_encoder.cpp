@@ -25,6 +25,7 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 
+#include "yacut/core/color_math.hpp"
 #include "yacut/ffmpeg/encoded_packet.hpp"
 #include "yacut/ffmpeg/parameter_sets.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -42,25 +43,10 @@ inline std::uint8_t clamp_u8(int value) noexcept {
   return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
 }
 
-struct RgbToYuvCoeffs {
-  int yr, yg, yb, y_offset;
-  int ur, ug, ub;
-  int vr, vg, vb;
-};
+using RgbToYuvCoeffs = core::color_math::RgbToYuvFixedQ8;
 
 RgbToYuvCoeffs select_coeffs(const hal::ColorInfo& color) noexcept {
-  const bool full = (color.range == hal::ColorRange::full);
-  const bool bt601 = (color.matrix == hal::MatrixCoefficients::bt601);
-  if (bt601) {
-    if (full) {
-      return {77, 150, 29, 0, -43, -85, 128, 128, -107, -21};
-    }
-    return {66, 129, 25, 16, -38, -74, 112, 112, -94, -18};
-  }
-  if (full) {
-    return {54, 183, 18, 0, -29, -99, 128, 128, -116, -12};
-  }
-  return {47, 157, 16, 16, -26, -87, 112, 112, -102, -10};
+  return core::color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
 }
 
 void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
@@ -292,6 +278,10 @@ std::vector<const char*> candidate_names_for_platform(hal::VideoCodec codec) {
       return {"hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf"};
     case hal::VideoCodec::av1:
       return {"av1_nvenc", "av1_qsv", "av1_amf", "av1_mf"};
+    case hal::VideoCodec::vp9:
+      return {"vp9_qsv"};
+    case hal::VideoCodec::prores:
+      return {};
   }
 #elif defined(__linux__)
   switch (codec) {
@@ -301,6 +291,10 @@ std::vector<const char*> candidate_names_for_platform(hal::VideoCodec codec) {
       return {"hevc_nvenc", "hevc_vaapi", "hevc_v4l2m2m"};
     case hal::VideoCodec::av1:
       return {"av1_nvenc", "av1_vaapi"};
+    case hal::VideoCodec::vp9:
+      return {"vp9_vaapi", "vp9_qsv"};
+    case hal::VideoCodec::prores:
+      return {};
   }
 #elif defined(__APPLE__)
   switch (codec) {
@@ -308,7 +302,10 @@ std::vector<const char*> candidate_names_for_platform(hal::VideoCodec codec) {
       return {"h264_videotoolbox"};
     case hal::VideoCodec::hevc:
       return {"hevc_videotoolbox"};
+    case hal::VideoCodec::prores:
+      return {"prores_videotoolbox"};
     case hal::VideoCodec::av1:
+    case hal::VideoCodec::vp9:
       return {};
   }
 #else
@@ -561,10 +558,11 @@ class FFmpegHwVideoEncoder::Impl {
     out.kind = StreamKind::video;
     out.stream_index = 0;
     out.is_key_frame = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
-    out.bitstream_format = (config_.codec == hal::VideoCodec::av1)
-                               ? BitstreamFormat::raw_packet
-                               : (is_annexb_start(out.data) ? BitstreamFormat::annexb
-                                                            : BitstreamFormat::avcc);
+    const bool is_nalu =
+        (config_.codec == hal::VideoCodec::h264 || config_.codec == hal::VideoCodec::hevc);
+    out.bitstream_format = !is_nalu ? BitstreamFormat::raw_packet
+                                    : (is_annexb_start(out.data) ? BitstreamFormat::annexb
+                                                                 : BitstreamFormat::avcc);
     return out;
   }
 
@@ -601,6 +599,7 @@ class FFmpegHwVideoEncoder::Impl {
       return params;
     }
     params.codec = config_.codec;
+    params.profile = config_.profile;
     params.width = config_.width;
     params.height = config_.height;
     params.frame_duration = std::chrono::nanoseconds{
@@ -613,6 +612,7 @@ class FFmpegHwVideoEncoder::Impl {
     params.parameter_sets = parameter_sets_.sets();
     params.extradata = raw_extradata_;
     params.color = effective_color_;
+    params.hdr_metadata = config_.hdr_metadata;
     return params;
   }
 
@@ -827,8 +827,10 @@ class FFmpegHwVideoEncoder::Impl {
 
     parameter_sets_.clear();
     raw_extradata_.clear();
+    const bool is_nalu =
+        (config.codec == hal::VideoCodec::h264 || config.codec == hal::VideoCodec::hevc);
     if (context_->extradata != nullptr && context_->extradata_size > 0) {
-      if (config.codec == hal::VideoCodec::av1) {
+      if (!is_nalu) {
         raw_extradata_.assign(context_->extradata,
                               context_->extradata + context_->extradata_size);
       } else {

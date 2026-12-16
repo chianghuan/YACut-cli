@@ -64,6 +64,16 @@ enum class WorkingPrecision : std::uint8_t {
   float16,
 };
 
+enum class WorkingColorSpace : std::uint8_t {
+  // 默认：BT.709 SDR 工作空间（HDR 素材经 BT.2390 映射至 SDR 参考白 203 nits = 1.0）。
+  bt709_sdr = 0,
+  // 广色域 Display P3 工作空间（GPU float16 下在线性 Display P3 空间合成）。
+  display_p3,
+  // HDR 直通工作空间：Linear BT.2020（RGBA16F，1.0 = 203 nits），HDR 素材保留 >1.0 线性高光
+  // 不做 BT.2390 压缩，SDR 素材按 203 nits 基准线性映射至 BT.2020；GPU 不支持 float16 时回落 bt709_sdr。
+  bt2020_hdr,
+};
+
 struct EditorConfig {
   // 资源根目录：草稿里的相对路径一律拼接到它下面。
   std::string resource_root;
@@ -85,6 +95,8 @@ struct EditorConfig {
   std::string preferred_renderer{};
   // 渲染工作空间精度：桌面端默认 float16，移动端默认 bit8；可显式覆盖。
   WorkingPrecision working_precision = WorkingPrecision::auto_detect;
+  // 渲染工作色彩空间：默认 bt709_sdr；设为 bt2020_hdr 可启用 HDR 线性直通编辑与 10-bit HDR 导出闭环。
+  WorkingColorSpace working_color_space = WorkingColorSpace::bt709_sdr;
 };
 
 class YACutEditor {

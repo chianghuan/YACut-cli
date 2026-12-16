@@ -9,6 +9,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/platform/linux/alsa_audio_output.hpp"
 
 namespace yacut::platform::linux_platform {
 

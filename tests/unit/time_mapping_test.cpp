@@ -199,3 +199,82 @@ TEST(TimestampUnwrapper, ResetRestartsFromZero) {
   EXPECT_FALSE(unwrapper.started());
   EXPECT_EQ(unwrapper.unwrap(5000).value, 0ns);
 }
+
+TEST(TimestampUnwrapper, UnwrapPtsStaysAlignedAcrossDuplicateDts) {
+  TimestampUnwrapperConfig config;
+  config.time_base = Rational{1, 1000};
+  config.wrap_bits = 64;
+  config.nominal_interval = 33ms;
+  TimestampUnwrapper unwrapper(config);
+
+  unwrapper.anchor(100, 100ms);
+  const auto pts0 = unwrapper.unwrap_pts(100);
+  ASSERT_TRUE(pts0.has_value());
+  EXPECT_EQ(*pts0, unwrapper.last_output());
+
+  // 重复 DTS 触发 +1ns 单调推进时，同包 PTS 同步跟进，不得人为制造 dts > pts。
+  const auto dts1 = unwrapper.unwrap(100);
+  const auto pts1 = unwrapper.unwrap_pts(100);
+  ASSERT_TRUE(pts1.has_value());
+  EXPECT_EQ(*pts1, dts1.value);
+  EXPECT_TRUE(dts1.value <= *pts1);
+}
+
+TEST(TimestampUnwrapper, UnwrapPtsStaysAlignedAcrossThirtyThreeBitWrap) {
+  TimestampUnwrapperConfig config;
+  config.time_base = Rational{1, 90000};
+  config.wrap_bits = 33;
+  config.nominal_interval = 33ms;
+  TimestampUnwrapper unwrapper(config);
+
+  constexpr std::int64_t kModulus = std::int64_t{1} << 33;
+  // B 帧在 33-bit 回绕边界：DTS 仍在回绕前，PTS 已跨过回绕点。
+  unwrapper.anchor(kModulus - 3000, 0ns);
+  const auto pts_straddle = unwrapper.unwrap_pts(3000);
+  ASSERT_TRUE(pts_straddle.has_value());
+  EXPECT_TRUE(*pts_straddle > unwrapper.last_output());
+  const auto delta_straddle = *pts_straddle - unwrapper.last_output();
+  EXPECT_TRUE(delta_straddle >= 66ms && delta_straddle <= 67ms);
+
+  // 回绕之后 DTS 与 PTS 均回到小数：两者必须保持同一高周期时间轴，不得跌回 0。
+  const auto dts_after = unwrapper.unwrap(0);
+  const auto pts_after = unwrapper.unwrap_pts(0);
+  ASSERT_TRUE(pts_after.has_value());
+  EXPECT_FALSE(dts_after.discontinuity);
+  EXPECT_EQ(*pts_after, dts_after.value);
+  EXPECT_TRUE(*pts_after > std::chrono::hours(26));
+}
+
+TEST(TimestampUnwrapper, UnwrapPtsStaysAlignedAcrossBackwardDiscontinuity) {
+  TimestampUnwrapperConfig config;
+  config.time_base = Rational{1, 1000};
+  config.wrap_bits = 64;
+  config.nominal_interval = 33ms;
+  TimestampUnwrapper unwrapper(config);
+
+  unwrapper.anchor(10000, 0ns);
+  EXPECT_EQ(unwrapper.unwrap(10033).value, 10033ms);
+
+  // 时间戳向后回跳到 0：DTS 按名义间隔重基到 10066ms，PTS 也必须同步重基，不得跌回 0。
+  const auto dts_jump = unwrapper.unwrap(0);
+  const auto pts_jump = unwrapper.unwrap_pts(0);
+  ASSERT_TRUE(pts_jump.has_value());
+  EXPECT_TRUE(dts_jump.discontinuity);
+  EXPECT_EQ(dts_jump.value, 10066ms);
+  EXPECT_EQ(*pts_jump, 10066ms);
+}
+
+TEST(TimestampUnwrapper, UnwrapPtsPreservesGenuineNegativeCompositionOffset) {
+  TimestampUnwrapperConfig config;
+  config.time_base = Rational{1, 1000};
+  config.wrap_bits = 64;
+  config.nominal_interval = 33ms;
+  TimestampUnwrapper unwrapper(config);
+
+  unwrapper.anchor(66, 0ns);
+  const auto pts = unwrapper.unwrap_pts(33);
+  ASSERT_TRUE(pts.has_value());
+  EXPECT_EQ(unwrapper.last_output(), 66ms);
+  EXPECT_EQ(*pts, 33ms);
+  EXPECT_TRUE(unwrapper.last_output() > *pts);
+}

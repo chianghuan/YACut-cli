@@ -51,6 +51,10 @@ bool is_nalu_codec(AVCodecID id) noexcept {
   return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC;
 }
 
+bool is_webp_anim_codec(std::string_view name) noexcept {
+  return to_lower_ascii(name) == "webp_anim";
+}
+
 // 通用视频解码器解析：
 // - AV1 优先 libdav1d（BSD-2，高吞吐）；
 // - 带 Alpha 的 VP9 / VP8 优先 libvpx-vp9 / libvpx（FFmpeg 原生 vp9/vp8 不解 WebM BlockAdditional Alpha）；
@@ -129,6 +133,9 @@ const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) no
   }
   if (lower == "gif") {
     return avcodec_find_decoder(AV_CODEC_ID_GIF);
+  }
+  if (lower == "apng") {
+    return avcodec_find_decoder(AV_CODEC_ID_APNG);
   }
   if (lower == "theora") {
     return avcodec_find_decoder(AV_CODEC_ID_THEORA);
@@ -1031,12 +1038,30 @@ class FFmpegSoftVideoDecoder::Impl {
   }
 
   bool supports_codec(std::string_view codec) const noexcept {
-    return find_soft_video_decoder(codec, false) != nullptr;
+    return is_webp_anim_codec(codec) || find_soft_video_decoder(codec, false) != nullptr;
   }
 
   core::Status configure(const hal::DecoderConfig& config) {
     if (config.width == 0 || config.height == 0) {
       return core::ErrorCode::invalid_argument;
+    }
+    if (is_webp_anim_codec(config.selected_capabilities.codec)) {
+      reset_session();
+      const YuvLayout current = make_yuv_layout(YuvFormat::rgba8, config.width, config.height);
+      if (current.width == 0 || current.height == 0 || current.plane_sizes.empty()) {
+        return core::ErrorCode::decode_failed;
+      }
+      is_raw_rgba_anim_ = true;
+      is_nalu_codec_ = false;
+      has_parameter_sets_ = true;
+      output_color_ = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                     hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                     hal::BitDepth::bit8, hal::AlphaMode::straight};
+      layout_ = current;
+      pool_ = std::make_unique<core::FrameBufferPool>(
+          core::byte_buffer_traits(layout_->total_bytes()), 16);
+      configured_ = true;
+      return {};
     }
     const AVCodec* codec =
         find_soft_video_decoder(config.selected_capabilities.codec, config.has_alpha);
@@ -1071,13 +1096,19 @@ class FFmpegSoftVideoDecoder::Impl {
       }
     }
 
-    // 开启 FFmpeg 帧级 + 切片级多线程软解：自动模式下按核心数折半并限制在 [2, 6]。
+    // 开启 FFmpeg 帧级 + 切片级多线程软解：自动模式下按核心数折半并限制在 [2, 6]；
+    // APNG / GIF 动图帧依赖前序画布状态，单线程避免帧缓冲延迟。
     const unsigned hw = std::thread::hardware_concurrency();
     const unsigned auto_threads = hw > 0 ? std::clamp(hw / 2U, 2U, 6U) : 2U;
-    context_->thread_count = options_.thread_count > 0
-                                 ? static_cast<int>(options_.thread_count)
-                                 : static_cast<int>(auto_threads);
-    context_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    if (codec->id == AV_CODEC_ID_APNG || codec->id == AV_CODEC_ID_GIF) {
+      context_->thread_count = 1;
+      context_->thread_type = 0;
+    } else {
+      context_->thread_count = options_.thread_count > 0
+                                   ? static_cast<int>(options_.thread_count)
+                                   : static_cast<int>(auto_threads);
+      context_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
 
     bool extradata_ok = true;
     if (nalu_stream) {
@@ -1132,6 +1163,9 @@ class FFmpegSoftVideoDecoder::Impl {
     if (packet.data.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
       return core::ErrorCode::invalid_argument;
     }
+    if (is_raw_rgba_anim_ && (!layout_.has_value() || packet.data.size() != layout_->total_bytes())) {
+      return core::ErrorCode::invalid_argument;
+    }
 
     PendingPacket pending;
     pending.pts = packet.pts;
@@ -1158,7 +1192,8 @@ class FFmpegSoftVideoDecoder::Impl {
         return core::ErrorCode::invalid_argument;
       }
       pkt->pts = packet.pts.count();
-      pkt->dts = packet.dts.count();
+      // 异常源流出现 dts > pts 时置 AV_NOPTS_VALUE，避免干扰 best_effort_timestamp 推算。
+      pkt->dts = (packet.dts <= packet.pts) ? packet.dts.count() : AV_NOPTS_VALUE;
       if (packet.is_discard) {
         pkt->flags |= AV_PKT_FLAG_DISCARD;
       }
@@ -1192,6 +1227,39 @@ class FFmpegSoftVideoDecoder::Impl {
     }
 
     const auto started = std::chrono::steady_clock::now();
+    if (is_raw_rgba_anim_) {
+      while (!queue_.empty()) {
+        PendingPacket pending = std::move(queue_.front());
+        queue_.pop_front();
+        if (pending.is_discard) {
+          continue;
+        }
+        if (!pool_ || !layout_.has_value() || pending.data.size() != layout_->total_bytes()) {
+          return core::ErrorCode::decode_failed;
+        }
+        core::BufferHandle handle = pool_->acquire();
+        if (!handle.valid()) {
+          return core::ErrorCode::decode_failed;
+        }
+        std::memcpy(handle.data(), pending.data.data(), layout_->total_bytes());
+        hal::DecodedFrame decoded;
+        decoded.frame = core::FrameRef(std::move(handle));
+        decoded.pts = pending.pts;
+        decoded.completion_fence = 0;
+        decoded.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                       hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                       hal::BitDepth::bit8, hal::AlphaMode::straight};
+        decoded.width = layout_->width;
+        decoded.height = layout_->height;
+        decoded.pixel_format = hal::DecodedPixelFormat::rgba8;
+        decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started);
+        latency_ = decoded.decode_latency;
+        return decoded;
+      }
+      return eos_signaled_ ? core::ErrorCode::container_eof : core::ErrorCode::not_ready;
+    }
+
     for (;;) {
       const int received = avcodec_receive_frame(context_, frame_);
       if (received == 0) {
@@ -1241,7 +1309,7 @@ class FFmpegSoftVideoDecoder::Impl {
         }
         std::memcpy(packet_->data, pending.data.data(), pending.data.size());
         packet_->pts = pending.pts.count();
-        packet_->dts = pending.dts.count();
+        packet_->dts = (pending.dts <= pending.pts) ? pending.dts.count() : AV_NOPTS_VALUE;
         if (pending.is_discard) {
           packet_->flags |= AV_PKT_FLAG_DISCARD;
         }
@@ -1273,7 +1341,9 @@ class FFmpegSoftVideoDecoder::Impl {
     if (!configured_) {
       return {};
     }
-    avcodec_flush_buffers(context_);
+    if (!is_raw_rgba_anim_ && context_ != nullptr) {
+      avcodec_flush_buffers(context_);
+    }
     queue_.clear();
     eos_signaled_ = false;
     eos_sent_ = false;
@@ -1322,6 +1392,7 @@ class FFmpegSoftVideoDecoder::Impl {
       avcodec_free_context(&context_);
     }
     configured_ = false;
+    is_raw_rgba_anim_ = false;
     is_nalu_codec_ = true;
     has_parameter_sets_ = false;
     eos_signaled_ = false;
@@ -1429,6 +1500,7 @@ class FFmpegSoftVideoDecoder::Impl {
 
   SoftDecoderOptions options_;
   bool configured_ = false;
+  bool is_raw_rgba_anim_ = false;
   bool is_nalu_codec_ = true;
   bool has_parameter_sets_ = false;
   bool eos_signaled_ = false;

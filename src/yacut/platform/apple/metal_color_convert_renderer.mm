@@ -36,7 +36,7 @@ bool is_10bit_input(hal::PixelFormat fmt) noexcept {
 ColorConvertUniformsCpu make_color_uniforms(
     const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
     const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
-    bool flip_horizontal, bool dst_is_linear) noexcept {
+    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear) noexcept {
   ColorConvertUniformsCpu u;
   const bool is_10bit = is_10bit_input(input_format);
   const bool is_msb = (input_format == hal::PixelFormat::p010);
@@ -52,6 +52,7 @@ ColorConvertUniformsCpu make_color_uniforms(
   u.sample_scale = yuv.sample_scale;
   u.chroma_zero = yuv.chroma_zero;
   u.hdr_peak_nits = core::color_math::effective_hdr_peak_nits(src.transfer, hdr_metadata);
+  u.preserve_hdr_linear = (dst_is_linear && preserve_hdr_linear) ? 1U : 0U;
 
   const int norm_rot = ((rotation_cw % 360) + 360) % 360;
   u.rotation_cw = static_cast<std::uint32_t>(norm_rot);
@@ -201,7 +202,7 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
                                 out_gpu->color.transfer == hal::TransferFunction::linear);
     const ColorConvertUniformsCpu uniforms = make_color_uniforms(
         in_tex->color, out_gpu->color, in_tex->format, request.hdr_metadata, request.rotation_cw,
-        request.flip_horizontal, dst_is_linear);
+        request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear);
     [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
 
     if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {

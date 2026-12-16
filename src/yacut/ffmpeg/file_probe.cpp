@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/file_probe.hpp"
+#include "yacut/ffmpeg/animated_webp.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <numeric>
 #include <string>
 
 extern "C" {
@@ -116,6 +119,40 @@ ProbedAudioStream build_probed_audio(const AVStream* stream, std::chrono::nanose
 core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
   if (path.empty()) {
     return ErrorCode::invalid_argument;
+  }
+
+  // Animated WebP（含 VP8X ANIM + ANMF）由内置 RIFF 合成器承载，避免被 FFmpeg 静态 webp 误判或报错。
+  if (is_animated_webp_file(path)) {
+    auto wp_res = probe_animated_webp(path);
+    if (wp_res.has_value()) {
+      const AnimatedWebPInfo& wp = wp_res.value();
+      ProbedFileInfo info;
+      info.kind = ProbedMediaKind::video;
+      info.container_format = "webp";
+      info.duration = wp.duration;
+      {
+        std::error_code ec;
+        const std::uintmax_t sz = std::filesystem::file_size(std::filesystem::path(path), ec);
+        if (!ec) {
+          info.file_size_bytes = static_cast<std::uint64_t>(sz);
+        }
+      }
+      ProbedVideoStream v;
+      v.stream_index = 0;
+      v.width = wp.width;
+      v.height = wp.height;
+      v.display_width = wp.width;
+      v.display_height = wp.height;
+      v.fps = wp.fps;
+      v.codec_name = "webp_anim";
+      v.pixel_format = "rgba";
+      v.has_alpha = wp.has_alpha;
+      v.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                               hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                               hal::BitDepth::bit8, hal::AlphaMode::straight};
+      info.video = std::move(v);
+      return info;
+    }
   }
 
   FormatGuard guard;
@@ -249,6 +286,42 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
       }
       if (info.duration.count() <= 0) {
         info.duration = rescale_duration(primary_video->duration, primary_video->time_base);
+      }
+      // FFmpeg apng 解复用器通常不回填容器总时长与平均帧率，顺序扫描包头累加精确时长。
+      const bool is_apng =
+          (par->codec_id == AV_CODEC_ID_APNG || info.container_format == "apng");
+      if (is_apng && (info.duration.count() <= 0 || v.fps.num == 0)) {
+        std::uint64_t frame_count = 0;
+        std::int64_t total_ticks = 0;
+        AVPacket* pkt = av_packet_alloc();
+        if (pkt != nullptr) {
+          while (av_read_frame(guard.ctx, pkt) >= 0) {
+            if (pkt->stream_index == primary_video->index) {
+              ++frame_count;
+              if (pkt->duration > 0) {
+                total_ticks += pkt->duration;
+              }
+            }
+            av_packet_unref(pkt);
+          }
+          av_packet_free(&pkt);
+        }
+        if (frame_count > 0) {
+          if (info.duration.count() <= 0 && total_ticks > 0) {
+            info.duration = rescale_duration(total_ticks, primary_video->time_base);
+          }
+          if (info.duration.count() <= 0) {
+            info.duration = std::chrono::milliseconds(frame_count * 100ULL);
+          }
+          if (v.fps.num == 0 && info.duration.count() > 0) {
+            const auto dur_ms = static_cast<std::uint64_t>(
+                std::max<std::int64_t>(1, info.duration.count() / 1'000'000));
+            const std::uint64_t num = frame_count * 1000ULL;
+            const std::uint64_t g = std::gcd(num, dur_ms);
+            v.fps = core::RationalFps{static_cast<std::uint32_t>(num / g),
+                                      static_cast<std::uint32_t>(dur_ms / g)};
+          }
+        }
       }
     }
     info.video = std::move(v);

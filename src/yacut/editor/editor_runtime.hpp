@@ -20,6 +20,7 @@
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
+#include "yacut/hal/media_info.hpp"
 
 namespace yacut::editor {
 
@@ -67,6 +68,9 @@ struct EditorRuntime {
   std::size_t decode_session_soft_limit = 12;
   // 是否优先启用 rgba16f 线性工作空间（桌面端默认 true，移动端默认 false；由 EditorConfig 解析）。
   bool prefer_float16_working_space = true;
+  // 工作空间原色（BT.709 / Display P3 / BT.2020）与是否启用 HDR 线性直通（保留 >1.0 高光）。
+  hal::ColorPrimaries working_primaries = hal::ColorPrimaries::bt709;
+  bool working_hdr_passthrough = false;
 
   // 声明在 pool 之后：析构时先销毁各轨 strand，再销毁底层线程池。
   std::unordered_map<core::TrackId, std::unique_ptr<core::SerialExecutor>>

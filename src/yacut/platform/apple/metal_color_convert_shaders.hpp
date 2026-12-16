@@ -38,7 +38,7 @@ struct ColorConvertUniforms {
   float4 gamut_row1;
   float4 gamut_row2;
   float hdr_peak_nits;
-  float pad0;
+  uint32_t preserve_hdr_linear;
   float pad1;
   float pad2;
 };
@@ -204,17 +204,33 @@ static inline float3 from_linear_rgb(float3 c, uint32_t code) {
 static inline float3 convert_color_space(float3 rgb, constant ColorConvertUniforms& u) {
   rgb = clamp(rgb, 0.0, 1.0);
   const bool is_hdr = (u.src_transfer == 3u) || (u.src_transfer == 4u);
+  const bool hdr_passthrough = (u.preserve_hdr_linear != 0u) && (u.dst_transfer == 0u);
   const bool need_linear = is_hdr || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
   if (!need_linear) {
     return rgb;
   }
-  float3 lin = is_hdr ? hdr_to_sdr_linear_rgb(rgb, u.src_transfer, u.hdr_peak_nits)
-                      : to_linear_rgb(rgb, u.src_transfer);
+  float3 lin;
+  if (is_hdr) {
+    if (hdr_passthrough) {
+      float3 nits = (u.src_transfer == 3u)
+                        ? float3(pq_to_nits(rgb.r), pq_to_nits(rgb.g), pq_to_nits(rgb.b))
+                        : hlg_rgb_to_nits(rgb);
+      lin = max(nits / 203.0, float3(0.0));
+    } else {
+      lin = hdr_to_sdr_linear_rgb(rgb, u.src_transfer, u.hdr_peak_nits);
+    }
+  } else {
+    lin = to_linear_rgb(rgb, u.src_transfer);
+  }
   if (u.apply_gamut != 0u) {
     lin = float3(dot(u.gamut_row0.xyz, lin),
                  dot(u.gamut_row1.xyz, lin),
                  dot(u.gamut_row2.xyz, lin));
-    lin = is_hdr ? gamut_clip_preserve_luma(lin) : max(lin, float3(0.0));
+    if (hdr_passthrough) {
+      lin = max(lin, float3(0.0));
+    } else {
+      lin = is_hdr ? gamut_clip_preserve_luma(lin) : max(lin, float3(0.0));
+    }
   }
   if (u.dst_transfer == 0u) {
     return lin;
@@ -426,9 +442,9 @@ struct ReadbackUniforms {
   uint32_t width;
   uint32_t height;
   uint32_t src_transfer; // 0=linear, 1=bt709, 2=srgb
-  uint32_t dst_transfer; // 1=bt709, 2=srgb
+  uint32_t dst_transfer; // 0=linear, 1=bt709, 2=srgb, 3=pq, 4=hlg
   uint32_t dst_bgra;     // 1=BGRA8, 0=RGBA8 (u8 path)
-  uint32_t pad0;
+  uint32_t apply_gamut;  // 1=应用 gamut_row0..2 线性色域矩阵
   float y_offset;
   float y_scale;
   float uv_offset;
@@ -437,7 +453,22 @@ struct ReadbackUniforms {
   float kg;
   float kb;
   float pad1;
+  float pad2;
+  float pad3;
+  float4 gamut_row0;
+  float4 gamut_row1;
+  float4 gamut_row2;
 };
+
+static inline float rb_srgb_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+static inline float rb_bt709_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
 
 static inline float rb_linear_to_srgb(float v) {
   v = clamp(v, 0.0, 1.0);
@@ -449,24 +480,122 @@ static inline float rb_linear_to_bt709(float v) {
   return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
 }
 
-static inline float rb_dither_tpdf(float2 xy) {
-  float r1 = fract(sin(dot(xy, float2(12.9898, 78.233))) * 43758.5453);
-  float r2 = fract(sin(dot(xy + float2(37.2, 17.1), float2(12.9898, 78.233))) * 43758.5453);
-  return (r1 - r2) / 255.0;
+static inline float rb_nits_to_pq(float nits) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  float y = clamp(nits / 10000.0, 0.0, 1.0);
+  if (y <= 0.0) return 0.0;
+  float ym1 = pow(y, m1);
+  return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
 }
 
-static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUniforms& u) {
-  if (u.src_transfer == 0u) {
-    if (u.dst_transfer == 2u) {
-      rgb = float3(rb_linear_to_srgb(rgb.r), rb_linear_to_srgb(rgb.g), rb_linear_to_srgb(rgb.b));
-    } else {
-      rgb = float3(rb_linear_to_bt709(rgb.r), rb_linear_to_bt709(rgb.g), rb_linear_to_bt709(rgb.b));
-    }
-    rgb = clamp(rgb + float3(rb_dither_tpdf(xy)), 0.0, 1.0);
-  } else {
-    rgb = clamp(rgb, 0.0, 1.0);
+static inline float rb_pq_to_nits(float v) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  v = clamp(v, 0.0, 1.0);
+  if (v <= 0.0) return 0.0;
+  float p = pow(v, 1.0 / m2);
+  float num = max(p - c1, 0.0);
+  float den = max(c2 - c3 * p, 1e-6);
+  return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+static inline float rb_hlg_oetf(float e) {
+  e = clamp(e, 0.0, 1.0);
+  return (e <= (1.0 / 12.0)) ? sqrt(3.0 * e) : (0.17883277 * log(12.0 * e - 0.28466892) + 0.55991073);
+}
+
+static inline float3 rb_nits_to_hlg_rgb(float3 nits) {
+  float3 d = max(nits, float3(0.0)) / 1000.0;
+  float yd = dot(float3(0.2627, 0.6780, 0.0593), d);
+  if (yd <= 1e-7) return float3(0.0);
+  float inv_ootf = pow(yd, -1.0 / 6.0);
+  float3 s = d * inv_ootf;
+  return float3(rb_hlg_oetf(s.r), rb_hlg_oetf(s.g), rb_hlg_oetf(s.b));
+}
+
+static inline float rb_bt2390_tonemap_nits(float nits, float src_peak_nits) {
+  const float kSdrWhite = 203.0;
+  if (nits <= 0.0) return 0.0;
+  float peak = clamp(src_peak_nits, kSdrWhite, 10000.0);
+  if (peak <= kSdrWhite + 1.0) return min(nits, kSdrWhite);
+  float e_src_max = rb_nits_to_pq(peak);
+  float e_dst_max = rb_nits_to_pq(kSdrWhite);
+  float e1 = rb_nits_to_pq(nits);
+  float e2 = min(e1 / max(e_src_max, 1e-6), 1.0);
+  float max_lum = e_dst_max / max(e_src_max, 1e-6);
+  float ks = max(0.0, 1.5 * max_lum - 0.5);
+  float e3 = e2;
+  if (e2 > ks && ks < 1.0) {
+    float span = 1.0 - ks;
+    float t = clamp((e2 - ks) / span, 0.0, 1.0);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    e3 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * span +
+         (-2.0 * t3 + 3.0 * t2) * max_lum;
   }
-  return rgb;
+  float e4 = min(e3 * e_src_max, e_dst_max);
+  return clamp(rb_pq_to_nits(e4), 0.0, kSdrWhite);
+}
+
+static inline float rb_dither_tpdf(float2 xy, float inv_levels) {
+  float r1 = fract(sin(dot(xy, float2(12.9898, 78.233))) * 43758.5453);
+  float r2 = fract(sin(dot(xy + float2(37.2, 17.1), float2(12.9898, 78.233))) * 43758.5453);
+  return (r1 - r2) * inv_levels;
+}
+
+static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUniforms& u,
+                                   float dither_inv_levels) {
+  const bool need_linear =
+      (u.src_transfer == 0u) || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
+  if (!need_linear) {
+    return clamp(rgb, 0.0, 1.0);
+  }
+  float3 lin = max(rgb, float3(0.0));
+  if (u.src_transfer == 2u) {
+    lin = float3(rb_srgb_to_linear(rgb.r), rb_srgb_to_linear(rgb.g), rb_srgb_to_linear(rgb.b));
+  } else if (u.src_transfer != 0u) {
+    lin = float3(rb_bt709_to_linear(rgb.r), rb_bt709_to_linear(rgb.g), rb_bt709_to_linear(rgb.b));
+  }
+  if (u.apply_gamut != 0u) {
+    lin = float3(dot(u.gamut_row0.xyz, lin),
+                 dot(u.gamut_row1.xyz, lin),
+                 dot(u.gamut_row2.xyz, lin));
+    lin = max(lin, float3(0.0));
+  }
+  float3 encoded;
+  if (u.dst_transfer == 3u) {
+    float3 nits = lin * 203.0;
+    encoded = float3(rb_nits_to_pq(nits.r), rb_nits_to_pq(nits.g), rb_nits_to_pq(nits.b));
+  } else if (u.dst_transfer == 4u) {
+    encoded = rb_nits_to_hlg_rgb(lin * 203.0);
+  } else if (u.dst_transfer == 0u) {
+    encoded = clamp(lin, 0.0, 1.0);
+  } else {
+    float peak = max(lin.r, max(lin.g, lin.b));
+    if (peak > 1.0) {
+      float peak_nits = peak * 203.0;
+      float mapped = rb_bt2390_tonemap_nits(peak_nits, max(1000.0, peak_nits));
+      lin = clamp(lin * (mapped / peak_nits), 0.0, 1.0);
+    }
+    if (u.dst_transfer == 2u) {
+      encoded = float3(rb_linear_to_srgb(lin.r), rb_linear_to_srgb(lin.g), rb_linear_to_srgb(lin.b));
+    } else {
+      encoded = float3(rb_linear_to_bt709(lin.r), rb_linear_to_bt709(lin.g), rb_linear_to_bt709(lin.b));
+    }
+  }
+  if (dither_inv_levels > 0.0) {
+    encoded = clamp(encoded + float3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
+  } else {
+    encoded = clamp(encoded, 0.0, 1.0);
+  }
+  return encoded;
 }
 
 kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
@@ -477,7 +606,7 @@ kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
     return;
   }
   float4 c = src.read(gid);
-  float3 rgb = rb_encode_rgb(c.rgb, float2(gid), u);
+  float3 rgb = rb_encode_rgb(c.rgb, float2(gid), u, 1.0 / 255.0);
   float a = clamp(c.a, 0.0, 1.0);
   uchar4 px;
   if (u.dst_bgra != 0u) {
@@ -509,10 +638,10 @@ kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y1 = min(y0 + 1u, u.height - 1u);
 
-  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u);
-  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u);
-  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u);
-  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u);
+  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 255.0);
+  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 255.0);
+  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 255.0);
+  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 255.0);
 
   float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
   float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
@@ -536,6 +665,163 @@ kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]
   float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
   uv_out[gid.y * cw + gid.x] = uchar2(uchar(round(clamp(cb, 0.0, 1.0) * 255.0)),
                                       uchar(round(clamp(cr, 0.0, 1.0) * 255.0)));
+}
+
+kernel void mf_readback_to_p010(texture2d<float, access::read> src [[texture(0)]],
+                                device ushort* y_out [[buffer(0)]],
+                                device ushort2* uv_out [[buffer(1)]],
+                                constant ReadbackUniforms& u [[buffer(2)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+  uint cw = (u.width + 1u) / 2u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gid.x >= cw || gid.y >= ch) {
+    return;
+  }
+  uint x0 = gid.x * 2u;
+  uint y0 = gid.y * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0);
+  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0);
+  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 1023.0);
+  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 1023.0);
+
+  float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
+  float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
+  float y01 = u.y_offset + u.y_scale * (u.kr * c01.r + u.kg * c01.g + u.kb * c01.b);
+  float y11 = u.y_offset + u.y_scale * (u.kr * c11.r + u.kg * c11.g + u.kb * c11.b);
+
+  y_out[y0 * u.width + x0] = ushort(round(clamp(y00, 0.0, 1.0) * 1023.0)) << 6u;
+  if (x0 + 1u < u.width) {
+    y_out[y0 * u.width + (x0 + 1u)] = ushort(round(clamp(y10, 0.0, 1.0) * 1023.0)) << 6u;
+  }
+  if (y0 + 1u < u.height) {
+    y_out[(y0 + 1u) * u.width + x0] = ushort(round(clamp(y01, 0.0, 1.0) * 1023.0)) << 6u;
+    if (x0 + 1u < u.width) {
+      y_out[(y0 + 1u) * u.width + (x0 + 1u)] = ushort(round(clamp(y11, 0.0, 1.0) * 1023.0)) << 6u;
+    }
+  }
+
+  float3 avg = 0.25 * (c00 + c10 + c01 + c11);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  float cb = u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb)));
+  float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
+  uv_out[gid.y * cw + gid.x] = ushort2(ushort(round(clamp(cb, 0.0, 1.0) * 1023.0)) << 6u,
+                                       ushort(round(clamp(cr, 0.0, 1.0) * 1023.0)) << 6u);
+}
+
+kernel void mf_export_to_nv12_tex(texture2d<float, access::read> src [[texture(0)]],
+                                  texture2d<float, access::write> y_tex [[texture(1)]],
+                                  texture2d<float, access::write> uv_tex [[texture(2)]],
+                                  constant ReadbackUniforms& u [[buffer(0)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
+  uint cw = (u.width + 1u) / 2u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gid.x >= cw || gid.y >= ch) {
+    return;
+  }
+  uint x0 = gid.x * 2u;
+  uint y0 = gid.y * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 255.0);
+  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 255.0);
+  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 255.0);
+  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 255.0);
+
+  float y00 = clamp(u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b), 0.0, 1.0);
+  float y10 = clamp(u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b), 0.0, 1.0);
+  float y01 = clamp(u.y_offset + u.y_scale * (u.kr * c01.r + u.kg * c01.g + u.kb * c01.b), 0.0, 1.0);
+  float y11 = clamp(u.y_offset + u.y_scale * (u.kr * c11.r + u.kg * c11.g + u.kb * c11.b), 0.0, 1.0);
+
+  y_tex.write(float4(y00, 0.0, 0.0, 1.0), uint2(x0, y0));
+  if (x0 + 1u < u.width) y_tex.write(float4(y10, 0.0, 0.0, 1.0), uint2(x0 + 1u, y0));
+  if (y0 + 1u < u.height) {
+    y_tex.write(float4(y01, 0.0, 0.0, 1.0), uint2(x0, y0 + 1u));
+    if (x0 + 1u < u.width) y_tex.write(float4(y11, 0.0, 0.0, 1.0), uint2(x0 + 1u, y0 + 1u));
+  }
+
+  float3 avg = 0.25 * (c00 + c10 + c01 + c11);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  float cb = clamp(u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb))), 0.0, 1.0);
+  float cr = clamp(u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr))), 0.0, 1.0);
+  uv_tex.write(float4(cb, cr, 0.0, 1.0), gid);
+}
+
+static inline float rb_pack_p010_unorm(float v) {
+  float q10 = round(clamp(v, 0.0, 1.0) * 1023.0);
+  return (q10 * 64.0) / 65535.0;
+}
+
+kernel void mf_export_to_p010_tex(texture2d<float, access::read> src [[texture(0)]],
+                                  texture2d<float, access::write> y_tex [[texture(1)]],
+                                  texture2d<float, access::write> uv_tex [[texture(2)]],
+                                  constant ReadbackUniforms& u [[buffer(0)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
+  uint cw = (u.width + 1u) / 2u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gid.x >= cw || gid.y >= ch) {
+    return;
+  }
+  uint x0 = gid.x * 2u;
+  uint y0 = gid.y * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0);
+  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0);
+  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 1023.0);
+  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 1023.0);
+
+  float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
+  float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
+  float y01 = u.y_offset + u.y_scale * (u.kr * c01.r + u.kg * c01.g + u.kb * c01.b);
+  float y11 = u.y_offset + u.y_scale * (u.kr * c11.r + u.kg * c11.g + u.kb * c11.b);
+
+  y_tex.write(float4(rb_pack_p010_unorm(y00), 0.0, 0.0, 1.0), uint2(x0, y0));
+  if (x0 + 1u < u.width) y_tex.write(float4(rb_pack_p010_unorm(y10), 0.0, 0.0, 1.0), uint2(x0 + 1u, y0));
+  if (y0 + 1u < u.height) {
+    y_tex.write(float4(rb_pack_p010_unorm(y01), 0.0, 0.0, 1.0), uint2(x0, y0 + 1u));
+    if (x0 + 1u < u.width) {
+      y_tex.write(float4(rb_pack_p010_unorm(y11), 0.0, 0.0, 1.0), uint2(x0 + 1u, y0 + 1u));
+    }
+  }
+
+  float3 avg = 0.25 * (c00 + c10 + c01 + c11);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  float cb = u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb)));
+  float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
+  uv_tex.write(float4(rb_pack_p010_unorm(cb), rb_pack_p010_unorm(cr), 0.0, 1.0), gid);
+}
+
+kernel void mf_export_to_p210_tex(texture2d<float, access::read> src [[texture(0)]],
+                                  texture2d<float, access::write> y_tex [[texture(1)]],
+                                  texture2d<float, access::write> uv_tex [[texture(2)]],
+                                  constant ReadbackUniforms& u [[buffer(0)]],
+                                  uint2 gid [[thread_position_in_grid]]) {
+  uint cw = (u.width + 1u) / 2u;
+  if (gid.x >= cw || gid.y >= u.height) {
+    return;
+  }
+  uint x0 = gid.x * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y0 = gid.y;
+
+  float3 c0 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0);
+  float3 c1 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0);
+
+  float yv0 = u.y_offset + u.y_scale * (u.kr * c0.r + u.kg * c0.g + u.kb * c0.b);
+  float yv1 = u.y_offset + u.y_scale * (u.kr * c1.r + u.kg * c1.g + u.kb * c1.b);
+  y_tex.write(float4(rb_pack_p010_unorm(yv0), 0.0, 0.0, 1.0), uint2(x0, y0));
+  if (x0 + 1u < u.width) y_tex.write(float4(rb_pack_p010_unorm(yv1), 0.0, 0.0, 1.0), uint2(x0 + 1u, y0));
+
+  float3 avg = 0.5 * (c0 + c1);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  float cb = u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb)));
+  float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
+  uv_tex.write(float4(rb_pack_p010_unorm(cb), rb_pack_p010_unorm(cr), 0.0, 1.0), gid);
 }
 )MSL";
 

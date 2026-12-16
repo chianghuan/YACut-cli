@@ -6,9 +6,21 @@
 #include <memory>
 #include <string>
 
+#include "yacut/hal/audio_output.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/hal/video_encoder.hpp"
+#include "yacut/platform/linux/alsa_audio_output.hpp"
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_device, std::string(kLinuxAlsaAudioOutputName), []() -> Result {
+            return Result(std::make_unique<hal::AudioOutputBackend>(
+                std::string(kLinuxAlsaAudioOutputName),
+                std::make_unique<LinuxAlsaAudioOutput>()));
+          });
+      !s.ok()) {
+    return s;
+  }
+
 #if defined(YACUT_HAS_LINUX_HW_CODEC)
 #include "yacut/ffmpeg/hw_video_encoder.hpp"
 #include "yacut/ffmpeg/linux_hw_video_decoder.hpp"
@@ -22,6 +34,16 @@ namespace yacut::platform::linux_platform {
 core::Status register_linux_backends(core::BackendRegistry& registry) {
   using core::BackendKind;
   using Result = core::Expected<std::unique_ptr<core::Backend>>;
+
+  if (const core::Status s = registry.register_backend(
+          BackendKind::audio_device, std::string(kLinuxAlsaAudioOutputName), []() -> Result {
+            return Result(std::make_unique<hal::AudioOutputBackend>(
+                std::string(kLinuxAlsaAudioOutputName),
+                std::make_unique<LinuxAlsaAudioOutput>()));
+          });
+      !s.ok()) {
+    return s;
+  }
 
 #if defined(YACUT_HAS_LINUX_HW_CODEC)
   if (ffmpeg::probe_linux_hw_decoder_capabilities().available) {

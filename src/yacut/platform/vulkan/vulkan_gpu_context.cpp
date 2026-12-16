@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 #include "yacut/platform/vulkan/vulkan_gpu_context.hpp"
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -481,10 +486,12 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       continue;
     }
 
-    // 乐观协商 SwapChain：优先选择支持 VK_KHR_swapchain 的 GPU（支持后续热挂预览窗口），
-    // 无显示服务/无 SwapChain 扩展的环境仍可作为纯离屏 GPU 正常初始化。
+    // 探测设备扩展：SwapChain + 可选外部显存零拷贝（Win32 D3D11 / Linux DMA-BUF）。
     bool swapchain_ok = false;
-    if (opts.enable_swapchain && has_surface_ext) {
+    bool ext_win32_ok = false;
+    bool ext_dmabuf_ok = false;
+    bool ext_drm_mod_ok = false;
+    {
       std::uint32_t dext_count = 0;
       if (vkEnumerateDeviceExtensionProperties(candidate, nullptr, &dext_count, nullptr) ==
               VK_SUCCESS &&
@@ -492,13 +499,30 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
         std::vector<VkExtensionProperties> dexts(dext_count);
         if (vkEnumerateDeviceExtensionProperties(candidate, nullptr, &dext_count, dexts.data()) ==
             VK_SUCCESS) {
-          swapchain_ok = has_extension(dexts, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+          if (opts.enable_swapchain && has_surface_ext) {
+            swapchain_ok = has_extension(dexts, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+          }
+          if (instance_api_version >= VK_API_VERSION_1_1) {
+#if defined(_WIN32)
+            ext_win32_ok = has_extension(dexts, "VK_KHR_external_memory_win32");
+#elif defined(__linux__)
+            ext_dmabuf_ok = has_extension(dexts, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+                            has_extension(dexts, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+            ext_drm_mod_ok =
+                ext_dmabuf_ok && has_extension(dexts, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+#endif
+          }
         }
       }
     }
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(candidate, &props);
+    if (props.apiVersion < VK_API_VERSION_1_1) {
+      ext_win32_ok = false;
+      ext_dmabuf_ok = false;
+      ext_drm_mod_ok = false;
+    }
     const int score = device_type_score(props.deviceType) + (swapchain_ok ? 1000 : 0);
     if (score > best_score) {
       best_score = score;
@@ -506,6 +530,9 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       best_family = gfx_idx;
       best_has_swapchain = swapchain_ok;
       best_has_timeline = timeline_supported(candidate, props, instance_api_version);
+      has_external_memory_win32 = ext_win32_ok;
+      has_external_memory_dmabuf = ext_dmabuf_ok;
+      has_drm_format_modifier = ext_drm_mod_ok;
     }
   }
 
@@ -528,6 +555,16 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   std::vector<const char*> dev_exts;
   if (has_swapchain) {
     dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+  }
+  if (has_external_memory_win32) {
+    dev_exts.push_back("VK_KHR_external_memory_win32");
+  }
+  if (has_external_memory_dmabuf) {
+    dev_exts.push_back(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    dev_exts.push_back(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    if (has_drm_format_modifier) {
+      dev_exts.push_back(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+    }
   }
 
   VkPhysicalDeviceVulkan12Features enabled12{};
@@ -1019,10 +1056,13 @@ void VulkanGpuContext::Impl::clear_pools() noexcept {
   }
   released_uploads.clear();
   std::vector<PoolEntry> old_pools;
+  std::unique_ptr<core::FrameBufferPool> old_ext_pool;
   {
     std::lock_guard<std::mutex> lock(queue_mutex);
     old_pools.swap(pools);
+    old_ext_pool.swap(imported_external_pool);
   }
+  old_ext_pool.reset();
   old_pools.clear();
 }
 
@@ -1050,6 +1090,283 @@ core::FrameBufferPool& VulkanGpuContext::texture_pool(const hal::TextureDescript
   return impl_->texture_pool(descriptor);
 }
 
+bool VulkanGpuContext::supports_platform_buffer_import() const noexcept {
+  return valid() && (impl_->has_external_memory_win32 || impl_->has_external_memory_dmabuf);
+}
+
+core::Expected<hal::ImportedTexture> VulkanGpuContext::Impl::import_external_platform_buffer(
+    const hal::ExternalTexture& external) {
+#if !defined(_WIN32) && !defined(__linux__)
+  (void)external;
+  return core::ErrorCode::unsupported_format;
+#else
+  const auto* box = static_cast<const hal::ExternalPlatformBufferBox*>(external.native_handle);
+  if (box == nullptr || box->magic != hal::kExternalPlatformBufferMagic) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const bool is_nv12 = (external.format == hal::PixelFormat::nv12);
+  const bool is_p010 = (external.format == hal::PixelFormat::p010);
+  if (!is_nv12 && !is_p010) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  const VkFormat multi_fmt =
+      is_p010 ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16
+              : VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+  const VkFormat y_view_fmt = is_p010 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
+  const VkFormat uv_view_fmt = is_p010 ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R8G8_UNORM;
+
+  // 校验驱动支持对该 2-plane 外部纹理创建分平面采样视图。
+  VkFormatProperties fmt_props{};
+  vkGetPhysicalDeviceFormatProperties(physical_device, multi_fmt, &fmt_props);
+  if ((fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0U) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  VkExternalMemoryHandleTypeFlagBits handle_type{};
+#if defined(_WIN32)
+  if (box->kind != hal::ExternalMemoryHandleKind::win32_nt_handle || !has_external_memory_win32 ||
+      box->win32_nt_handle == nullptr) {
+    return core::ErrorCode::unsupported_format;
+  }
+  handle_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+#elif defined(__linux__)
+  if (box->kind != hal::ExternalMemoryHandleKind::linux_dma_buf || !has_external_memory_dmabuf ||
+      box->object_count == 0 || box->object_fds[0] < 0 || box->plane_count < 2) {
+    return core::ErrorCode::unsupported_format;
+  }
+  // 当前单内存对象多平面（标准 VA-API NV12/P010 DRM_PRIME 布局）直通导入；
+  // 极少数多独立 object 分散内存布局自动返回 unsupported_format 走 CPU 回退。
+  if (box->plane_object_index[0] != 0 || box->plane_object_index[1] != 0) {
+    return core::ErrorCode::unsupported_format;
+  }
+  handle_type = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+#endif
+
+  VkExternalMemoryImageCreateInfo ext_img_info{};
+  ext_img_info.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+  ext_img_info.handleTypes = handle_type;
+
+  VkImageCreateInfo img_info{};
+  img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  img_info.pNext = &ext_img_info;
+  img_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+  img_info.imageType = VK_IMAGE_TYPE_2D;
+  img_info.format = multi_fmt;
+  img_info.extent = {external.width, external.height, 1};
+  img_info.mipLevels = 1;
+  img_info.arrayLayers = 1;
+  img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+  img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  img_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+  img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+#if defined(__linux__)
+  VkSubresourceLayout plane_layouts[2]{};
+  VkImageDrmFormatModifierExplicitCreateInfoEXT drm_mod_info{};
+  if (has_drm_format_modifier && box->object_modifiers[0] != 0 &&
+      box->object_modifiers[0] != 0x00FFFFFFFFFFFFFFULL) {
+    plane_layouts[0].offset = box->plane_offset[0];
+    plane_layouts[0].rowPitch = box->plane_pitch[0];
+    plane_layouts[1].offset = box->plane_offset[1];
+    plane_layouts[1].rowPitch = box->plane_pitch[1];
+    drm_mod_info.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
+    drm_mod_info.pNext = ext_img_info.pNext;
+    drm_mod_info.drmFormatModifier = box->object_modifiers[0];
+    drm_mod_info.drmFormatModifierPlaneCount = 2;
+    drm_mod_info.pPlaneLayouts = plane_layouts;
+    ext_img_info.pNext = &drm_mod_info;
+    img_info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+  }
+#endif
+
+  core::FrameBufferPool* ext_pool = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex);
+    if (!imported_external_pool) {
+      core::BufferTraits ext_traits;
+      ext_traits.create = []() -> void* {
+        return hal::to_texture_payload(new VulkanTextureStorage{});
+      };
+      ext_traits.destroy = [](void* payload) {
+        delete hal::texture_storage_cast<VulkanTextureStorage>(payload);
+      };
+      ext_traits.reset = [](void* payload) {
+        auto* s = hal::texture_storage_cast<VulkanTextureStorage>(payload);
+        s->owner.reset();
+        s->destroy_gpu_resources();
+        s->device_holder.reset();
+        s->device = VK_NULL_HANDLE;
+        s->native_texture = nullptr;
+        s->completion_fence = 0;
+      };
+      ext_traits.payload_size = 0;
+      imported_external_pool = std::make_unique<core::FrameBufferPool>(ext_traits, 32);
+    }
+    ext_pool = imported_external_pool.get();
+  }
+
+  core::BufferHandle handle = ext_pool->acquire();
+  if (!handle.valid()) {
+    return core::ErrorCode::render_failed;
+  }
+  auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(handle.data());
+  storage->device_holder = device_holder;
+  storage->device = device;
+  storage->width = external.width;
+  storage->height = external.height;
+  storage->format = external.format;
+  storage->kind = hal::TextureKind::native_texture;
+  storage->color = external.color;
+  storage->owner = external.owner;
+  storage->native_texture = storage;
+
+  if (vkCreateImage(device, &img_info, nullptr, &storage->planes[0].image) != VK_SUCCESS) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  VkMemoryRequirements mem_req{};
+  vkGetImageMemoryRequirements(device, storage->planes[0].image, &mem_req);
+  const std::uint32_t mem_type =
+      find_memory_type(mem_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (mem_type == UINT32_MAX) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  VkMemoryDedicatedAllocateInfo dedicated{};
+  dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+  dedicated.image = storage->planes[0].image;
+
+  VkMemoryAllocateInfo alloc_info{};
+  alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  alloc_info.allocationSize = mem_req.size;
+  alloc_info.memoryTypeIndex = mem_type;
+
+#if defined(_WIN32)
+  // 遵循 Vulkan 1.1+ VK_KHR_external_memory_win32 ABI，避免本目录引入 <windows.h>。
+  struct VkImportMemoryWin32HandleInfoCompat {
+    VkStructureType sType;
+    const void* pNext;
+    VkExternalMemoryHandleTypeFlagBits handleType;
+    void* handle;
+    const wchar_t* name;
+  };
+  constexpr VkStructureType kImportWin32SType = static_cast<VkStructureType>(1000073000);
+  VkImportMemoryWin32HandleInfoCompat import_win32{};
+  import_win32.sType = kImportWin32SType;
+  import_win32.pNext = &dedicated;
+  import_win32.handleType = handle_type;
+  import_win32.handle = box->win32_nt_handle;
+  import_win32.name = nullptr;
+  if (box->allocation_size > alloc_info.allocationSize) {
+    alloc_info.allocationSize = box->allocation_size;
+  }
+  alloc_info.pNext = &import_win32;
+  if (vkAllocateMemory(device, &alloc_info, nullptr, &storage->planes[0].memory) != VK_SUCCESS) {
+    return core::ErrorCode::unsupported_format;
+  }
+#elif defined(__linux__)
+  // Vulkan 规范规定 vkAllocateMemory 成功导入 fd 后接管所有权，因此必须先 dup 副本。
+  const int dup_fd = ::dup(box->object_fds[0]);
+  if (dup_fd < 0) {
+    return core::ErrorCode::unsupported_format;
+  }
+  VkImportMemoryFdInfoKHR import_fd{};
+  import_fd.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR;
+  import_fd.pNext = &dedicated;
+  import_fd.handleType = handle_type;
+  import_fd.fd = dup_fd;
+  if (box->object_sizes[0] > alloc_info.allocationSize) {
+    alloc_info.allocationSize = box->object_sizes[0];
+  }
+  alloc_info.pNext = &import_fd;
+  if (vkAllocateMemory(device, &alloc_info, nullptr, &storage->planes[0].memory) != VK_SUCCESS) {
+    ::close(dup_fd);
+    return core::ErrorCode::unsupported_format;
+  }
+#endif
+
+  if (vkBindImageMemory(device, storage->planes[0].image, storage->planes[0].memory, 0) !=
+      VK_SUCCESS) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  VkImageViewCreateInfo y_view{};
+  y_view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  y_view.image = storage->planes[0].image;
+  y_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  y_view.format = y_view_fmt;
+  y_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
+  y_view.subresourceRange.baseMipLevel = 0;
+  y_view.subresourceRange.levelCount = 1;
+  y_view.subresourceRange.baseArrayLayer = 0;
+  y_view.subresourceRange.layerCount = 1;
+  if (vkCreateImageView(device, &y_view, nullptr, &storage->planes[0].view) != VK_SUCCESS) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  VkImageViewCreateInfo uv_view{};
+  uv_view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  uv_view.image = storage->planes[0].image;
+  uv_view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  uv_view.format = uv_view_fmt;
+  uv_view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
+  uv_view.subresourceRange.baseMipLevel = 0;
+  uv_view.subresourceRange.levelCount = 1;
+  uv_view.subresourceRange.baseArrayLayer = 0;
+  uv_view.subresourceRange.layerCount = 1;
+  if (vkCreateImageView(device, &uv_view, nullptr, &storage->planes[1].view) != VK_SUCCESS) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  storage->planes[0].format = y_view_fmt;
+  storage->planes[0].width = external.width;
+  storage->planes[0].height = external.height;
+  storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  storage->planes[1].format = uv_view_fmt;
+  storage->planes[1].width = (external.width + 1U) / 2U;
+  storage->planes[1].height = (external.height + 1U) / 2U;
+  storage->planes[1].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  storage->plane_count = 2;
+
+  // 在图形队列上做一次 UNDEFINED -> SHADER_READ_ONLY_OPTIMAL 布局转换。
+  std::uint64_t seq = 0;
+  {
+    std::lock_guard<std::mutex> qlock(queue_mutex);
+    UploadSlot* slot = acquire_upload_slot_locked(4096);
+    if (slot == nullptr || vkResetFences(device, 1, &slot->fence) != VK_SUCCESS ||
+        vkResetCommandBuffer(slot->cmd, 0) != VK_SUCCESS) {
+      return core::ErrorCode::render_failed;
+    }
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(slot->cmd, &bi) != VK_SUCCESS) {
+      return core::ErrorCode::render_failed;
+    }
+    vk_cmd_transition_image(slot->cmd, storage->planes[0].image, VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_ACCESS_SHADER_READ_BIT);
+    if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
+      return core::ErrorCode::render_failed;
+    }
+    const std::uint64_t wait_seq = last_timeline_seq_locked();
+    seq = next_timeline_seq_locked();
+    if (!submit_locked(slot->cmd, slot->fence, wait_seq, seq)) {
+      return core::ErrorCode::render_failed;
+    }
+    static_cast<void>(vkWaitForFences(device, 1, &slot->fence, VK_TRUE, 2'000'000'000ULL));
+  }
+
+  storage->completion_fence = seq;
+  core::FrameRef frame(std::move(handle));
+  frame.set_sync(core::FrameSync{seq});
+  return hal::ImportedTexture{std::move(frame), seq};
+#endif
+}
+
 core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
     const hal::ExternalTexture& external) {
   if (!valid()) {
@@ -1057,6 +1374,9 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
   }
   if (external.native_handle == nullptr || external.width == 0 || external.height == 0) {
     return core::ErrorCode::invalid_argument;
+  }
+  if (external.kind == hal::TextureKind::platform_buffer) {
+    return impl_->import_external_platform_buffer(external);
   }
   if (external.kind != hal::TextureKind::cpu_buffer) {
     return core::ErrorCode::unsupported_format;
@@ -1173,19 +1493,22 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
        storage->format == hal::PixelFormat::rgba16f);
   const bool dst_supported =
       (target.format == hal::PixelFormat::bgra8 || target.format == hal::PixelFormat::rgba8 ||
-       target.format == hal::PixelFormat::nv12);
+       target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010);
   if (!src_supported || !dst_supported) {
     return core::ErrorCode::unsupported_format;
   }
-  if (target.format == hal::PixelFormat::nv12 && target.uv_data == nullptr) {
+  if ((target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010) &&
+      target.uv_data == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
 
   const std::size_t src_bpp = (storage->format == hal::PixelFormat::rgba16f) ? 8U : 4U;
   const std::size_t src_row_bytes = static_cast<std::size_t>(target.width) * src_bpp;
-  const std::size_t dst_row_bytes = (target.format == hal::PixelFormat::nv12)
-                                        ? static_cast<std::size_t>(target.width)
-                                        : static_cast<std::size_t>(target.width) * 4U;
+  const std::size_t dst_row_bytes =
+      (target.format == hal::PixelFormat::nv12)
+          ? static_cast<std::size_t>(target.width)
+          : (target.format == hal::PixelFormat::p010 ? static_cast<std::size_t>(target.width) * 2U
+                                                     : static_cast<std::size_t>(target.width) * 4U);
   const std::size_t dst_stride = target.stride == 0 ? dst_row_bytes : target.stride;
   if (dst_stride < dst_row_bytes) {
     return core::ErrorCode::invalid_argument;
@@ -1302,21 +1625,37 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
     return out;
   };
 
-  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12) {
+  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
+      target.format == hal::PixelFormat::p010) {
+    const std::uint32_t src_tf =
+        (storage->format == hal::PixelFormat::rgba16f &&
+         (storage->color.transfer == hal::TransferFunction::linear ||
+          storage->color.transfer == hal::TransferFunction::unspecified))
+            ? core::color_math::kTransferLinear
+            : core::color_math::transfer_code(storage->color.transfer);
     const std::uint32_t dst_tf = core::color_math::transfer_code(
         target.output_color.transfer == hal::TransferFunction::unspecified
             ? hal::TransferFunction::sdr
             : target.output_color.transfer);
+    const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage->color.primaries);
+    const hal::ColorPrimaries dp =
+        core::color_math::effective_primaries(target.output_color.primaries);
+    const bool apply_gamut = (sp != dp);
+    const core::color_math::Mat3 gm =
+        apply_gamut ? core::color_math::gamut_matrix(sp, dp) : core::color_math::Mat3{};
     const bool src_is_f16 = (storage->format == hal::PixelFormat::rgba16f);
     const bool src_is_bgra = (storage->format == hal::PixelFormat::bgra8);
+    const bool need_color =
+        (src_tf == core::color_math::kTransferLinear) || apply_gamut || (src_tf != dst_tf);
+
     const auto fetch_encoded_rgb = [&](std::uint32_t x, std::uint32_t y, float& r, float& g,
                                        float& b, float& a) noexcept {
       if (src_is_f16) {
         const auto* px = reinterpret_cast<const std::uint16_t*>(
             src + (static_cast<std::size_t>(y) * target.width + x) * 8U);
-        r = core::color_math::from_linear(std::clamp(f16_to_f32(px[0]), 0.0F, 1.0F), dst_tf);
-        g = core::color_math::from_linear(std::clamp(f16_to_f32(px[1]), 0.0F, 1.0F), dst_tf);
-        b = core::color_math::from_linear(std::clamp(f16_to_f32(px[2]), 0.0F, 1.0F), dst_tf);
+        r = std::max(f16_to_f32(px[0]), 0.0F);
+        g = std::max(f16_to_f32(px[1]), 0.0F);
+        b = std::max(f16_to_f32(px[2]), 0.0F);
         a = std::clamp(f16_to_f32(px[3]), 0.0F, 1.0F);
       } else {
         const std::uint8_t* px = src + (static_cast<std::size_t>(y) * target.width + x) * 4U;
@@ -1325,26 +1664,51 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
         b = static_cast<float>(src_is_bgra ? px[0] : px[2]) / 255.0F;
         a = static_cast<float>(px[3]) / 255.0F;
       }
+      if (!need_color) {
+        r = std::clamp(r, 0.0F, 1.0F);
+        g = std::clamp(g, 0.0F, 1.0F);
+        b = std::clamp(b, 0.0F, 1.0F);
+        return;
+      }
+      if (src_tf != core::color_math::kTransferLinear) {
+        r = core::color_math::to_linear(r, src_tf);
+        g = core::color_math::to_linear(g, src_tf);
+        b = core::color_math::to_linear(b, src_tf);
+      }
+      if (apply_gamut) {
+        const float nr = gm.m[0][0] * r + gm.m[0][1] * g + gm.m[0][2] * b;
+        const float ng = gm.m[1][0] * r + gm.m[1][1] * g + gm.m[1][2] * b;
+        const float nb = gm.m[2][0] * r + gm.m[2][1] * g + gm.m[2][2] * b;
+        r = std::max(nr, 0.0F);
+        g = std::max(ng, 0.0F);
+        b = std::max(nb, 0.0F);
+      }
+      const auto enc = core::color_math::linear_to_encoded_rgb(r, g, b, dst_tf);
+      r = enc[0];
+      g = enc[1];
+      b = enc[2];
     };
 
-    if (target.format == hal::PixelFormat::nv12) {
+    if (target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010) {
+      const bool is_p010 = (target.format == hal::PixelFormat::p010);
       const std::uint32_t cw = (target.width + 1U) / 2U;
       const std::uint32_t ch = (target.height + 1U) / 2U;
-      const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
+      const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * (is_p010 ? 4U : 2U);
       const std::size_t uv_dst_stride = target.uv_stride == 0 ? uv_row_bytes : target.uv_stride;
       if (uv_dst_stride < uv_row_bytes) {
         return core::ErrorCode::invalid_argument;
       }
       const hal::MatrixCoefficients out_mat =
-          target.output_color.matrix == hal::MatrixCoefficients::identity ||
-                  target.output_color.matrix == hal::MatrixCoefficients::unspecified
-              ? hal::MatrixCoefficients::bt709
+          (target.output_color.matrix == hal::MatrixCoefficients::identity ||
+           target.output_color.matrix == hal::MatrixCoefficients::unspecified)
+              ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
+                                                   : hal::MatrixCoefficients::bt709)
               : target.output_color.matrix;
       const hal::ColorRange out_range = target.output_color.range == hal::ColorRange::unspecified
                                             ? hal::ColorRange::limited
                                             : target.output_color.range;
       const core::color_math::RgbToYuvCoeffs r2y =
-          core::color_math::rgb_to_yuv_coeffs(out_mat, out_range);
+          core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_p010);
       for (std::uint32_t cy = 0; cy < ch; ++cy) {
         const std::uint32_t y0 = cy * 2U;
         const std::uint32_t y1 = std::min(y0 + 1U, target.height - 1U);
@@ -1360,33 +1724,67 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
           fetch_encoded_rgb(x1, y0, r10, g10, b10, a10);
           fetch_encoded_rgb(x0, y1, r01, g01, b01, a01);
           fetch_encoded_rgb(x1, y1, r11, g11, b11, a11);
-          auto to_y = [&](float r, float g, float b) noexcept -> std::uint8_t {
-            const float v = r2y.y_offset + r2y.y_scale * (r2y.kr * r + r2y.kg * g + r2y.kb * b);
-            return static_cast<std::uint8_t>(std::clamp(std::lround(v * 255.0F), 0L, 255L));
-          };
-          target.data[static_cast<std::size_t>(y0) * dst_stride + x0] = to_y(r00, g00, b00);
-          if (x0 + 1U < target.width) {
-            target.data[static_cast<std::size_t>(y0) * dst_stride + (x0 + 1U)] =
-                to_y(r10, g10, b10);
-          }
-          if (y0 + 1U < target.height) {
-            target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + x0] =
-                to_y(r01, g01, b01);
+          if (is_p010) {
+            auto to_y10 = [&](float r, float g, float b) noexcept -> std::uint16_t {
+              const float v = r2y.y_offset + r2y.y_scale * (r2y.kr * r + r2y.kg * g + r2y.kb * b);
+              const auto q10 = static_cast<std::uint16_t>(
+                  std::clamp(std::lround(v * 1023.0F), 0L, 1023L));
+              return static_cast<std::uint16_t>(q10 << 6U);
+            };
+            auto* y0_row = reinterpret_cast<std::uint16_t*>(
+                target.data + static_cast<std::size_t>(y0) * dst_stride);
+            y0_row[x0] = to_y10(r00, g00, b00);
             if (x0 + 1U < target.width) {
-              target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + (x0 + 1U)] =
-                  to_y(r11, g11, b11);
+              y0_row[x0 + 1U] = to_y10(r10, g10, b10);
             }
+            if (y0 + 1U < target.height) {
+              auto* y1_row = reinterpret_cast<std::uint16_t*>(
+                  target.data + static_cast<std::size_t>(y0 + 1U) * dst_stride);
+              y1_row[x0] = to_y10(r01, g01, b01);
+              if (x0 + 1U < target.width) {
+                y1_row[x0 + 1U] = to_y10(r11, g11, b11);
+              }
+            }
+            const float ar = 0.25F * (r00 + r10 + r01 + r11);
+            const float ag = 0.25F * (g00 + g10 + g01 + g11);
+            const float ab = 0.25F * (b00 + b10 + b01 + b11);
+            const float luma = r2y.kr * ar + r2y.kg * ag + r2y.kb * ab;
+            const float cb = r2y.uv_offset + r2y.uv_scale * ((ab - luma) / (2.0F * (1.0F - r2y.kb)));
+            const float cr = r2y.uv_offset + r2y.uv_scale * ((ar - luma) / (2.0F * (1.0F - r2y.kr)));
+            auto* uv16 = reinterpret_cast<std::uint16_t*>(uv_row);
+            uv16[cx * 2U + 0] = static_cast<std::uint16_t>(
+                std::clamp(std::lround(cb * 1023.0F), 0L, 1023L) << 6U);
+            uv16[cx * 2U + 1] = static_cast<std::uint16_t>(
+                std::clamp(std::lround(cr * 1023.0F), 0L, 1023L) << 6U);
+          } else {
+            auto to_y = [&](float r, float g, float b) noexcept -> std::uint8_t {
+              const float v = r2y.y_offset + r2y.y_scale * (r2y.kr * r + r2y.kg * g + r2y.kb * b);
+              return static_cast<std::uint8_t>(std::clamp(std::lround(v * 255.0F), 0L, 255L));
+            };
+            target.data[static_cast<std::size_t>(y0) * dst_stride + x0] = to_y(r00, g00, b00);
+            if (x0 + 1U < target.width) {
+              target.data[static_cast<std::size_t>(y0) * dst_stride + (x0 + 1U)] =
+                  to_y(r10, g10, b10);
+            }
+            if (y0 + 1U < target.height) {
+              target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + x0] =
+                  to_y(r01, g01, b01);
+              if (x0 + 1U < target.width) {
+                target.data[static_cast<std::size_t>(y0 + 1U) * dst_stride + (x0 + 1U)] =
+                    to_y(r11, g11, b11);
+              }
+            }
+            const float ar = 0.25F * (r00 + r10 + r01 + r11);
+            const float ag = 0.25F * (g00 + g10 + g01 + g11);
+            const float ab = 0.25F * (b00 + b10 + b01 + b11);
+            const float luma = r2y.kr * ar + r2y.kg * ag + r2y.kb * ab;
+            const float cb = r2y.uv_offset + r2y.uv_scale * ((ab - luma) / (2.0F * (1.0F - r2y.kb)));
+            const float cr = r2y.uv_offset + r2y.uv_scale * ((ar - luma) / (2.0F * (1.0F - r2y.kr)));
+            uv_row[cx * 2U + 0] =
+                static_cast<std::uint8_t>(std::clamp(std::lround(cb * 255.0F), 0L, 255L));
+            uv_row[cx * 2U + 1] =
+                static_cast<std::uint8_t>(std::clamp(std::lround(cr * 255.0F), 0L, 255L));
           }
-          const float ar = 0.25F * (r00 + r10 + r01 + r11);
-          const float ag = 0.25F * (g00 + g10 + g01 + g11);
-          const float ab = 0.25F * (b00 + b10 + b01 + b11);
-          const float luma = r2y.kr * ar + r2y.kg * ag + r2y.kb * ab;
-          const float cb = r2y.uv_offset + r2y.uv_scale * ((ab - luma) / (2.0F * (1.0F - r2y.kb)));
-          const float cr = r2y.uv_offset + r2y.uv_scale * ((ar - luma) / (2.0F * (1.0F - r2y.kr)));
-          uv_row[cx * 2U + 0] =
-              static_cast<std::uint8_t>(std::clamp(std::lround(cb * 255.0F), 0L, 255L));
-          uv_row[cx * 2U + 1] =
-              static_cast<std::uint8_t>(std::clamp(std::lround(cr * 255.0F), 0L, 255L));
         }
       }
       return {};

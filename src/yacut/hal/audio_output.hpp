@@ -17,9 +17,14 @@
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
 
 #include "yacut/core/audio_layout.hpp"
+#include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
 
 namespace yacut::hal {
@@ -76,6 +81,24 @@ class IAudioOutput {
 
   // 幂等：重复 close 无副作用。
   virtual void close() noexcept = 0;
+};
+
+// 将任意 IAudioOutput 包装为 core::Backend，供 BackendRegistry 注册与装配层解耦获取。
+class AudioOutputBackend final : public core::Backend {
+ public:
+  AudioOutputBackend(std::string name, std::unique_ptr<IAudioOutput> output)
+      : name_(std::move(name)), output_(std::move(output)) {}
+
+  core::BackendKind kind() const noexcept override { return core::BackendKind::audio_device; }
+  std::string_view name() const noexcept override { return name_; }
+
+  IAudioOutput* output() noexcept { return output_.get(); }
+  const IAudioOutput* output() const noexcept { return output_.get(); }
+  std::unique_ptr<IAudioOutput> take_output() noexcept { return std::move(output_); }
+
+ private:
+  std::string name_;
+  std::unique_ptr<IAudioOutput> output_;
 };
 
 }  // namespace yacut::hal

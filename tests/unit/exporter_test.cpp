@@ -1016,5 +1016,96 @@ TEST(YACutExporter, ExportsMp3AudioAndAv1VideoEndToEnd) {
     ASSERT_TRUE(editor.detach_target().ok());
   }
   std::filesystem::remove(av1_out, ec);
+
+  // 3) WebM (VP9 + Opus) 端到端导出。
+  const std::filesystem::path webm_vp9 = temp_output_dir() / "export_vp9_opus.webm";
+  std::filesystem::remove(webm_vp9, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = webm_vp9.string();
+    cfg.container.format = "webm";
+    cfg.video.enabled = true;
+    cfg.video.codec = yacut::hal::VideoCodec::vp9;
+    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(300);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    const Status st = editor.exporter().wait();
+    if (st.ok()) {
+      EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+      const auto probed = yacut::editor::probe_media(webm_vp9.string());
+      ASSERT_TRUE(probed.has_value());
+      ASSERT_TRUE(probed.value().has_video());
+      EXPECT_EQ(probed.value().video->codec_name, std::string("vp9"));
+      ASSERT_TRUE(probed.value().has_audio());
+      EXPECT_EQ(probed.value().audio->codec_name, std::string("opus"));
+    }
+    ASSERT_TRUE(editor.detach_target().ok());
+  }
+  std::filesystem::remove(webm_vp9, ec);
+
+  // 4) WebM (AV1 + Opus) 端到端导出。
+  const std::filesystem::path webm_av1 = temp_output_dir() / "export_av1_opus.webm";
+  std::filesystem::remove(webm_av1, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = webm_av1.string();
+    cfg.container.format = "webm";
+    cfg.video.enabled = true;
+    cfg.video.codec = yacut::hal::VideoCodec::av1;
+    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(250);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    const Status st = editor.exporter().wait();
+    if (st.ok()) {
+      EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+      const auto probed = yacut::editor::probe_media(webm_av1.string());
+      ASSERT_TRUE(probed.has_value());
+      ASSERT_TRUE(probed.value().has_video());
+      EXPECT_EQ(probed.value().video->codec_name, std::string("av1"));
+      ASSERT_TRUE(probed.value().has_audio());
+      EXPECT_EQ(probed.value().audio->codec_name, std::string("opus"));
+    }
+    ASSERT_TRUE(editor.detach_target().ok());
+  }
+  std::filesystem::remove(webm_av1, ec);
+
+  // 5) MOV (ProRes 422 + PCM s16le) 端到端导出。
+  const std::filesystem::path mov_prores = temp_output_dir() / "export_prores_pcm.mov";
+  std::filesystem::remove(mov_prores, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = mov_prores.string();
+    cfg.container.format = "mov";
+    cfg.video.enabled = true;
+    cfg.video.codec = yacut::hal::VideoCodec::prores;
+    cfg.video.profile = yacut::hal::VideoProfile::prores_422;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::pcm_s16le;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(250);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    const auto probed = yacut::editor::probe_media(mov_prores.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_video());
+    EXPECT_EQ(probed.value().video->codec_name, std::string("prores"));
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("pcm_s16le"));
+    ASSERT_TRUE(editor.detach_target().ok());
+  }
+  std::filesystem::remove(mov_prores, ec);
   ASSERT_TRUE(editor.release_resources().ok());
 }

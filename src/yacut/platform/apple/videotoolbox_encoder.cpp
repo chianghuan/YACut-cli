@@ -22,7 +22,9 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/color_math.hpp"
 #include "yacut/hal/renderer.hpp"
+#include "yacut/platform/apple/cv_pixel_buffer_box.hpp"
 
 namespace yacut::platform::apple {
 namespace {
@@ -35,29 +37,29 @@ constexpr std::uint32_t kMaxVtSessions = 8;
 // 兼容较旧 Apple SDK（未定义 kCMVideoCodecType_AV1 常量时）。
 constexpr CMVideoCodecType kAv1CodecType = 'av01';
 
+CMVideoCodecType prores_cm_codec_type(hal::VideoProfile profile) noexcept {
+  switch (profile) {
+    case hal::VideoProfile::prores_proxy:
+      return kCMVideoCodecType_AppleProRes422Proxy;
+    case hal::VideoProfile::prores_lt:
+      return kCMVideoCodecType_AppleProRes422LT;
+    case hal::VideoProfile::prores_422_hq:
+      return kCMVideoCodecType_AppleProRes422HQ;
+    case hal::VideoProfile::prores_422:
+    case hal::VideoProfile::auto_select:
+    default:
+      return kCMVideoCodecType_AppleProRes422;
+  }
+}
+
 inline std::uint8_t clamp_u8(int value) noexcept {
   return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
 }
 
-struct RgbToYuvCoeffs {
-  int yr, yg, yb, y_offset;
-  int ur, ug, ub;
-  int vr, vg, vb;
-};
+using RgbToYuvCoeffs = core::color_math::RgbToYuvFixedQ8;
 
 RgbToYuvCoeffs select_coeffs(const hal::ColorInfo& color) noexcept {
-  const bool full = (color.range == hal::ColorRange::full);
-  const bool bt601 = (color.matrix == hal::MatrixCoefficients::bt601);
-  if (bt601) {
-    if (full) {
-      return {77, 150, 29, 0, -43, -85, 128, 128, -107, -21};
-    }
-    return {66, 129, 25, 16, -38, -74, 112, 112, -94, -18};
-  }
-  if (full) {
-    return {54, 183, 18, 0, -29, -99, 128, 128, -116, -12};
-  }
-  return {47, 157, 16, 16, -26, -87, 112, 112, -102, -10};
+  return core::color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
 }
 
 void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
@@ -154,7 +156,47 @@ void convert_rgb32_to_p010(const std::uint8_t* src, std::uint32_t width, std::ui
   }
 }
 
-CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec) noexcept {
+void convert_rgb32_to_p210(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
+                           bool is_rgba, const hal::ColorInfo& color, std::uint8_t* y_plane,
+                           std::size_t y_stride, std::uint8_t* uv_plane,
+                           std::size_t uv_stride) noexcept {
+  const RgbToYuvCoeffs c = select_coeffs(color);
+  const int r_idx = is_rgba ? 0 : 2;
+  const int g_idx = 1;
+  const int b_idx = is_rgba ? 2 : 0;
+  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
+
+  for (std::uint32_t y = 0; y < height; ++y) {
+    const std::uint8_t* srow = src + static_cast<std::size_t>(y) * src_stride;
+    auto* y_dst = reinterpret_cast<std::uint16_t*>(y_plane + static_cast<std::size_t>(y) * y_stride);
+    auto* uv_dst =
+        reinterpret_cast<std::uint16_t*>(uv_plane + static_cast<std::size_t>(y) * uv_stride);
+
+    for (std::uint32_t x = 0; x < width; x += 2) {
+      const std::uint8_t* p0 = srow + static_cast<std::size_t>(x) * 4U;
+      const std::uint8_t* p1 = p0 + 4U;
+
+      const int r0 = p0[r_idx], g0 = p0[g_idx], b0 = p0[b_idx];
+      const int r1 = p1[r_idx], g1 = p1[g_idx], b1 = p1[b_idx];
+
+      y_dst[x] = static_cast<std::uint16_t>(
+          clamp_u8(((c.yr * r0 + c.yg * g0 + c.yb * b0 + 128) >> 8) + c.y_offset) << 8);
+      y_dst[x + 1] = static_cast<std::uint16_t>(
+          clamp_u8(((c.yr * r1 + c.yg * g1 + c.yb * b1 + 128) >> 8) + c.y_offset) << 8);
+
+      const int r_avg = (r0 + r1 + 1) >> 1;
+      const int g_avg = (g0 + g1 + 1) >> 1;
+      const int b_avg = (b0 + b1 + 1) >> 1;
+
+      uv_dst[x] = static_cast<std::uint16_t>(
+          clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128) << 8);
+      uv_dst[x + 1] = static_cast<std::uint16_t>(
+          clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128) << 8);
+    }
+  }
+}
+
+CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec, hal::VideoProfile profile) noexcept {
   switch (codec) {
     case hal::VideoCodec::h264:
       return kCMVideoCodecType_H264;
@@ -162,6 +204,10 @@ CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec) noexcept {
       return kCMVideoCodecType_HEVC;
     case hal::VideoCodec::av1:
       return kAv1CodecType;
+    case hal::VideoCodec::prores:
+      return prores_cm_codec_type(profile);
+    case hal::VideoCodec::vp9:
+      return 0;
   }
   return kCMVideoCodecType_H264;
 }
@@ -415,6 +461,10 @@ bool extract_format_parameter_sets(CMFormatDescriptionRef fmt, hal::VideoCodec c
     return true;
   }
 
+  if (codec == hal::VideoCodec::prores) {
+    return true;
+  }
+
   return false;
 }
 
@@ -477,11 +527,16 @@ class VideoToolboxVideoEncoder::Impl {
     if (config.width > kMaxVtWidth || config.height > kMaxVtHeight) {
       return core::ErrorCode::unsupported_format;
     }
+    if (config.codec == hal::VideoCodec::vp9) {
+      // Apple VideoToolbox 无 VP9 编码器，交由上层回落 libvpx-vp9。
+      return core::ErrorCode::unsupported_format;
+    }
     if (config.input_color.bit_depth == hal::BitDepth::bit12) {
       return core::ErrorCode::unsupported_format;
     }
-    const bool is_10bit = (config.input_color.bit_depth == hal::BitDepth::bit10 ||
-                           config.profile == hal::VideoProfile::hevc_main10);
+    const bool is_prores = (config.codec == hal::VideoCodec::prores);
+    const bool is_10bit = is_prores || (config.input_color.bit_depth == hal::BitDepth::bit10 ||
+                                        config.profile == hal::VideoProfile::hevc_main10);
     if (is_10bit && config.codec == hal::VideoCodec::h264) {
       return core::ErrorCode::unsupported_format;
     }
@@ -502,12 +557,15 @@ class VideoToolboxVideoEncoder::Impl {
     if (color.range == hal::ColorRange::unspecified) {
       color.range = hal::ColorRange::limited;
     }
-    if (color.bit_depth == hal::BitDepth::unknown) {
+    if (is_prores) {
+      color.bit_depth = hal::BitDepth::bit10;
+    } else if (color.bit_depth == hal::BitDepth::unknown) {
       color.bit_depth = is_10bit ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
     }
 
     config_ = config;
     effective_color_ = color;
+    is_prores_ = is_prores;
     is_10bit_ = is_10bit;
     time_base_ =
         hal::compute_export_video_time_base(config.fps_numerator, config.fps_denominator);
@@ -577,6 +635,11 @@ class VideoToolboxVideoEncoder::Impl {
         break;
       case hal::VideoCodec::av1:
         backend_name_ = "apple-videotoolbox-av1";
+        break;
+      case hal::VideoCodec::prores:
+        backend_name_ = "apple-videotoolbox-prores";
+        break;
+      case hal::VideoCodec::vp9:
         break;
     }
     flushed_ = false;
@@ -660,6 +723,7 @@ class VideoToolboxVideoEncoder::Impl {
       return params;
     }
     params.codec = config_.codec;
+    params.profile = config_.profile;
     params.width = config_.width;
     params.height = config_.height;
     params.frame_duration = std::chrono::nanoseconds{
@@ -670,6 +734,7 @@ class VideoToolboxVideoEncoder::Impl {
     params.time_base_num = 1U;
     params.time_base_den = time_base_.timescale;
     params.color = effective_color_;
+    params.hdr_metadata = config_.hdr_metadata;
 
     std::lock_guard<std::mutex> lock(mutex_);
     params.parameter_sets.reserve(parameter_sets_.size());
@@ -686,6 +751,10 @@ class VideoToolboxVideoEncoder::Impl {
  private:
   OSType pixel_buffer_format() const noexcept {
     const bool full = (effective_color_.range == hal::ColorRange::full);
+    if (is_prores_) {
+      return full ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange
+                  : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
+    }
     if (is_10bit_) {
       return full ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
                   : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
@@ -727,7 +796,8 @@ class VideoToolboxVideoEncoder::Impl {
     VTCompressionSessionRef session = nullptr;
     const OSStatus created = VTCompressionSessionCreate(
         kCFAllocatorDefault, static_cast<std::int32_t>(config_.width),
-        static_cast<std::int32_t>(config_.height), to_cm_codec_type(config_.codec), encoder_spec,
+        static_cast<std::int32_t>(config_.height),
+        to_cm_codec_type(config_.codec, config_.profile), encoder_spec,
         src_attrs, kCFAllocatorDefault, &Impl::output_callback, this, &session);
     CFRelease(encoder_spec);
     CFRelease(src_attrs);
@@ -743,7 +813,7 @@ class VideoToolboxVideoEncoder::Impl {
     (void)set_cf_float(session_, kVTCompressionPropertyKey_ExpectedFrameRate,
                        static_cast<float>(fps));
 
-    const bool all_intra = (config_.keyframe_interval.count() == 0);
+    const bool all_intra = (config_.keyframe_interval.count() == 0) || is_prores_;
     if (all_intra) {
       (void)set_cf_int32(session_, kVTCompressionPropertyKey_MaxKeyFrameInterval, 1);
       allow_reordering_ = false;
@@ -778,13 +848,15 @@ class VideoToolboxVideoEncoder::Impl {
     (void)VTSessionSetProperty(session_, kVTCompressionPropertyKey_YCbCrMatrix,
                                cv_ycbcr_matrix(effective_color_.matrix));
 
-    // 码控模式映射。
+    // 码控模式映射（ProRes 码率由所选 profile 固定决定，不额外覆盖码控属性）。
     const hal::VideoRateControlMode mode =
         (config_.rate_control == hal::VideoRateControlMode::preset_auto && config_.bitrate > 0)
             ? hal::VideoRateControlMode::vbr
             : config_.rate_control;
 
-    if (mode == hal::VideoRateControlMode::preset_auto) {
+    if (is_prores_) {
+      // ProRes 按 FourCC (apco/apcs/apcn/apch) 自动定码率。
+    } else if (mode == hal::VideoRateControlMode::preset_auto) {
       const float q = preset_to_vt_quality(config_.quality_preset);
       if (!set_cf_float(session_, kVTCompressionPropertyKey_Quality, q)) {
         (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
@@ -880,16 +952,75 @@ class VideoToolboxVideoEncoder::Impl {
       return core::ErrorCode::invalid_argument;
     }
     const auto* texture = frame.as<hal::GpuTexture>();
-    if (texture == nullptr || texture->native_texture == nullptr ||
-        texture->kind != hal::TextureKind::cpu_buffer) {
+    if (texture == nullptr || texture->native_texture == nullptr) {
       return core::ErrorCode::invalid_argument;
+    }
+    if (texture->width != config_.width || texture->height != config_.height) {
+      return core::ErrorCode::invalid_argument;
+    }
+
+    // Apple Metal -> IOSurface CVPixelBuffer -> VideoToolbox 零拷贝直通路径：
+    // 直接将 GPU 计算着色器写入的 CVPixelBuffer 送入 VTCompressionSessionEncodeFrame，零 CPU memcpy。
+    if (texture->kind == hal::TextureKind::platform_buffer) {
+      const auto* box = static_cast<const CvPixelBufferBox*>(texture->native_texture);
+      if (box == nullptr || box->pixel_buffer == nullptr) {
+        return core::ErrorCode::invalid_argument;
+      }
+      CVPixelBufferRef ext_pb = box->pixel_buffer;
+      if (CVPixelBufferGetWidth(ext_pb) != config_.width ||
+          CVPixelBufferGetHeight(ext_pb) != config_.height) {
+        return core::ErrorCode::invalid_argument;
+      }
+      const OSType got_fmt = CVPixelBufferGetPixelFormatType(ext_pb);
+      const bool fmt_ok = [&]() noexcept {
+        if (is_prores_) {
+          return got_fmt == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange ||
+                 got_fmt == kCVPixelFormatType_422YpCbCr10BiPlanarFullRange;
+        }
+        if (is_10bit_) {
+          return got_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                 got_fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+        }
+        return got_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+               got_fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+      }();
+      if (!fmt_ok) {
+        return core::ErrorCode::unsupported_format;
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!callback_error_.ok()) {
+          return callback_error_;
+        }
+        submitted_pts_.push_back(pts_ticks);
+      }
+      const CMTime pts = CMTimeMake(pts_ticks, static_cast<CMTimeScale>(time_base_.timescale));
+      const CMTime duration =
+          CMTimeMake(time_base_.ticks_per_frame, static_cast<CMTimeScale>(time_base_.timescale));
+      VTEncodeInfoFlags info_flags = 0;
+      const OSStatus st = VTCompressionSessionEncodeFrame(session_, ext_pb, pts, duration, nullptr,
+                                                          nullptr, &info_flags);
+      if (st != noErr) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!submitted_pts_.empty()) {
+          submitted_pts_.pop_back();
+        }
+        return core::ErrorCode::encode_failed;
+      }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!callback_error_.ok()) {
+        return callback_error_;
+      }
+      return {};
+    }
+
+    if (texture->kind != hal::TextureKind::cpu_buffer) {
+      return core::ErrorCode::unsupported_format;
     }
     if (texture->format != hal::PixelFormat::bgra8 && texture->format != hal::PixelFormat::rgba8 &&
         texture->format != hal::PixelFormat::nv12 && texture->format != hal::PixelFormat::p010) {
       return core::ErrorCode::unsupported_format;
-    }
-    if (texture->width != config_.width || texture->height != config_.height) {
-      return core::ErrorCode::invalid_argument;
     }
 
     CVPixelBufferRef pb = allocate_pixel_buffer();
@@ -911,7 +1042,41 @@ class VideoToolboxVideoEncoder::Impl {
     const std::uint32_t h = config_.height;
     const std::uint32_t ch = (h + 1U) / 2U;
 
-    if (!is_10bit_) {
+    if (is_prores_) {
+      const std::uint32_t cw = (w + 1U) / 2U;
+      if (texture->format == hal::PixelFormat::p010) {
+        const std::size_t y_row_bytes = static_cast<std::size_t>(w) * 2U;
+        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 4U;
+        const std::uint8_t* uv_src = src_bytes + y_row_bytes * h;
+        for (std::uint32_t y = 0; y < h; ++y) {
+          std::memcpy(y_dst + static_cast<std::size_t>(y) * y_stride,
+                      src_bytes + static_cast<std::size_t>(y) * y_row_bytes, y_row_bytes);
+          std::memcpy(uv_dst + static_cast<std::size_t>(y) * uv_stride,
+                      uv_src + static_cast<std::size_t>(y / 2U) * uv_row_bytes, uv_row_bytes);
+        }
+      } else if (texture->format == hal::PixelFormat::nv12) {
+        const std::size_t uv_elems = static_cast<std::size_t>(cw) * 2U;
+        const std::uint8_t* uv_src = src_bytes + static_cast<std::size_t>(w) * h;
+        for (std::uint32_t y = 0; y < h; ++y) {
+          auto* yrow =
+              reinterpret_cast<std::uint16_t*>(y_dst + static_cast<std::size_t>(y) * y_stride);
+          const std::uint8_t* srow = src_bytes + static_cast<std::size_t>(y) * w;
+          for (std::uint32_t x = 0; x < w; ++x) {
+            yrow[x] = static_cast<std::uint16_t>(srow[x]) << 8U;
+          }
+          auto* uvrow =
+              reinterpret_cast<std::uint16_t*>(uv_dst + static_cast<std::size_t>(y) * uv_stride);
+          const std::uint8_t* suv = uv_src + static_cast<std::size_t>(y / 2U) * uv_elems;
+          for (std::size_t x = 0; x < uv_elems; ++x) {
+            uvrow[x] = static_cast<std::uint16_t>(suv[x]) << 8U;
+          }
+        }
+      } else {
+        const bool is_rgba = (texture->format == hal::PixelFormat::rgba8);
+        convert_rgb32_to_p210(src_bytes, w, h, is_rgba, effective_color_, y_dst, y_stride, uv_dst,
+                              uv_stride);
+      }
+    } else if (!is_10bit_) {
       if (texture->format == hal::PixelFormat::nv12) {
         for (std::uint32_t y = 0; y < h; ++y) {
           std::memcpy(y_dst + static_cast<std::size_t>(y) * y_stride,
@@ -1096,7 +1261,9 @@ class VideoToolboxVideoEncoder::Impl {
 
     auto out_buf = std::make_shared<std::vector<std::uint8_t>>();
     hal::BitstreamFormat bs_format = hal::BitstreamFormat::annexb;
-    if (config_.codec == hal::VideoCodec::av1) {
+    const bool is_nalu =
+        (config_.codec == hal::VideoCodec::h264 || config_.codec == hal::VideoCodec::hevc);
+    if (!is_nalu) {
       *out_buf = std::move(raw_bytes);
       bs_format = hal::BitstreamFormat::raw_packet;
     } else {
@@ -1164,7 +1331,7 @@ class VideoToolboxVideoEncoder::Impl {
     pkt.kind = hal::StreamKind::video;
     pkt.stream_index = 0;
     pkt.is_key_frame = is_key;
-    pkt.contains_parameter_sets = is_key && (config_.codec != hal::VideoCodec::av1);
+    pkt.contains_parameter_sets = is_key && is_nalu;
     pkt.bitstream_format = bs_format;
     packets_.push_back(std::move(pkt));
   }
@@ -1192,6 +1359,7 @@ class VideoToolboxVideoEncoder::Impl {
     last_dts_ticks_ = 0;
     using_hardware_ = false;
     allow_reordering_ = false;
+    is_prores_ = false;
     is_10bit_ = false;
     flushed_ = false;
     configured_ = false;
@@ -1205,6 +1373,7 @@ class VideoToolboxVideoEncoder::Impl {
   std::string backend_name_;
   bool using_hardware_ = false;
   bool allow_reordering_ = false;
+  bool is_prores_ = false;
   bool is_10bit_ = false;
   bool flushed_ = false;
   bool configured_ = false;

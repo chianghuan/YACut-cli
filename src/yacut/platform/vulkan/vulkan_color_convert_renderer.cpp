@@ -37,7 +37,7 @@ bool is_10bit_input(hal::PixelFormat fmt) noexcept {
 ColorConvertPushConstants make_color_push_constants(
     const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
     const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
-    bool flip_horizontal, bool dst_is_linear) noexcept {
+    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear) noexcept {
   ColorConvertPushConstants pc{};
   const bool is_10bit = is_10bit_input(input_format);
   const bool is_msb = (input_format == hal::PixelFormat::p010);
@@ -69,7 +69,8 @@ ColorConvertPushConstants make_color_push_constants(
   pc.flags = rot_bits | (flip_horizontal ? 4U : 0U) | ((src_tf & 7U) << 4U) |
              ((dst_tf & 7U) << 7U) |
              ((src.alpha == hal::AlphaMode::premultiplied) ? 1024U : 0U) |
-             ((dst.alpha == hal::AlphaMode::premultiplied) ? 2048U : 0U);
+             ((dst.alpha == hal::AlphaMode::premultiplied) ? 2048U : 0U) |
+             ((dst_is_linear && preserve_hdr_linear) ? 4096U : 0U);
 
   const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
   const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
@@ -267,7 +268,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
                               out_storage->color.transfer == hal::TransferFunction::linear);
   const ColorConvertPushConstants pc = make_color_push_constants(
       in_storage->color, out_storage->color, in_storage->format, request.hdr_metadata,
-      request.rotation_cw, request.flip_horizontal, dst_is_linear);
+      request.rotation_cw, request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear);
   vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(slot->cmd);

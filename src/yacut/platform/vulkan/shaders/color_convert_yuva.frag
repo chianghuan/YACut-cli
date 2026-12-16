@@ -164,16 +164,32 @@ vec3 convert_color_space(vec3 rgb) {
   uint dst_tf = (pc.flags >> 7u) & 7u;
   bool apply_gamut = (pc.flags & 8u) != 0u;
   bool is_hdr = (src_tf == 3u || src_tf == 4u);
+  bool hdr_passthrough = ((pc.flags & 4096u) != 0u) && (dst_tf == 0u);
   if (!is_hdr && !apply_gamut && src_tf == dst_tf) {
     return rgb;
   }
-  vec3 lin = is_hdr ? hdr_to_sdr_linear_rgb(rgb, src_tf, pc.hdr_peak_nits)
-                    : to_linear_rgb(rgb, src_tf);
+  vec3 lin;
+  if (is_hdr) {
+    if (hdr_passthrough) {
+      vec3 nits = (src_tf == 3u)
+                      ? vec3(pq_to_nits(rgb.r), pq_to_nits(rgb.g), pq_to_nits(rgb.b))
+                      : hlg_rgb_to_nits(rgb);
+      lin = max(nits / 203.0, vec3(0.0));
+    } else {
+      lin = hdr_to_sdr_linear_rgb(rgb, src_tf, pc.hdr_peak_nits);
+    }
+  } else {
+    lin = to_linear_rgb(rgb, src_tf);
+  }
   if (apply_gamut) {
     lin = vec3(dot(pc.gamut_row0.xyz, lin),
                dot(pc.gamut_row1.xyz, lin),
                dot(pc.gamut_row2.xyz, lin));
-    lin = is_hdr ? gamut_clip_preserve_luma(lin) : max(lin, vec3(0.0));
+    if (hdr_passthrough) {
+      lin = max(lin, vec3(0.0));
+    } else {
+      lin = is_hdr ? gamut_clip_preserve_luma(lin) : max(lin, vec3(0.0));
+    }
   }
   if (dst_tf == 0u) {
     return lin;

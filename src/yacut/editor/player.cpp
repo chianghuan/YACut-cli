@@ -404,12 +404,13 @@ class YACutPlayer::Impl {
        PlayerContent content, std::shared_ptr<PlayerGraph> shared_graph,
        std::shared_ptr<hal::IAudioOutput> audio_output,
        std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout,
-       bool direct_gpu_passthrough)
+       bool direct_gpu_passthrough, bool allow_silent_audio_fallback)
       : runtime_(std::move(runtime)),
         surface_owner_(std::move(surface)),
         audio_output_owner_(std::move(audio_output)),
         audio_output_(audio_output_owner_.get()),
         direct_gpu_passthrough_(direct_gpu_passthrough),
+        allow_silent_audio_fallback_(allow_silent_audio_fallback),
         drain_timeout_(drain_timeout.count() > 0 ? drain_timeout : kDefaultDrainTimeout),
         refresh_timeout_(refresh_timeout.count() > 0 ? refresh_timeout : kDefaultRefreshTimeout),
         content_(std::move(content)),
@@ -457,10 +458,23 @@ class YACutPlayer::Impl {
       const Status opened =
           audio_output_->open(hal::AudioOutputConfig{fmt.sample_rate, fmt.channel_count});
       if (!opened.ok()) {
-        return opened;
+        if (!allow_silent_audio_fallback_) {
+          return opened;
+        }
+        // 无声卡或音频设备打开失败时自动降级为纯墙钟静音播放：卸载实时音频汇点，不阻断画面预览。
+        session_->graph->audio()->detach_sink();
+        audio_output_ = nullptr;
+        audio_output_owner_.reset();
+        audio_device_open_ = false;
+        audio_channels_ = 0;
+        {
+          std::lock_guard<std::mutex> lock(snapshot_mutex_);
+          silent_audio_fallback_ = true;
+        }
+      } else {
+        audio_device_open_ = true;
+        audio_channels_ = fmt.channel_count;
       }
-      audio_device_open_ = true;
-      audio_channels_ = fmt.channel_count;
     }
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
@@ -627,6 +641,11 @@ class YACutPlayer::Impl {
   std::chrono::nanoseconds duration() const noexcept {
     std::lock_guard<std::mutex> lock(snapshot_mutex_);
     return std::chrono::nanoseconds{duration_ns_};
+  }
+
+  bool silent_audio_fallback() const noexcept {
+    std::lock_guard<std::mutex> lock(snapshot_mutex_);
+    return silent_audio_fallback_;
   }
 
   Status shutdown(bool preserve_shared_graph = false) {
@@ -1032,6 +1051,10 @@ class YACutPlayer::Impl {
         audio_started_ = true;
       } else {
         // 音频设备启动失败时立即切回纯墙钟，不白等启动宽限期。
+        {
+          std::lock_guard<std::mutex> lock(snapshot_mutex_);
+          silent_audio_fallback_ = true;
+        }
         session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
                               /*audio_expected=*/false, fmt.sample_rate);
       }
@@ -1133,6 +1156,10 @@ class YACutPlayer::Impl {
         if (audio_output_->start(&Impl::audio_fill_callback, this).ok()) {
           audio_started_ = true;
         } else {
+          {
+            std::lock_guard<std::mutex> lock(snapshot_mutex_);
+            silent_audio_fallback_ = true;
+          }
           session_->clock.reset(playing_state.playhead, playing_state.speed, playing_state.epoch,
                                 /*running=*/true, now, /*audio_expected=*/false, fmt.sample_rate);
         }
@@ -1682,8 +1709,10 @@ class YACutPlayer::Impl {
   std::shared_ptr<hal::IAudioOutput> audio_output_owner_;
   hal::IAudioOutput* audio_output_ = nullptr;
   bool direct_gpu_passthrough_ = true;
+  bool allow_silent_audio_fallback_ = true;
   bool audio_device_open_ = false;
   bool audio_started_ = false;
+  bool silent_audio_fallback_ = false;
   std::uint32_t audio_channels_ = 0;
   std::atomic<bool> audio_eos_{false};
   std::int64_t audio_next_sample_ = 0;
@@ -1836,6 +1865,10 @@ std::chrono::nanoseconds YACutPlayer::duration() const noexcept {
 
 bool YACutPlayer::active() const noexcept { return impl_ != nullptr; }
 
+bool YACutPlayer::silent_audio_fallback() const noexcept {
+  return impl_ != nullptr && impl_->silent_audio_fallback();
+}
+
 core::Status YACutPlayer::rebuild(PlayerContent content,
                                   core::EffectParamsVersion::Snapshot params) {
   if (!impl_) {
@@ -1863,13 +1896,15 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
                                        std::shared_ptr<hal::IAudioOutput> audio_output,
                                        std::chrono::milliseconds drain_timeout,
                                        std::chrono::milliseconds refresh_timeout,
-                                       bool direct_gpu_passthrough) {
+                                       bool direct_gpu_passthrough,
+                                       bool allow_silent_audio_fallback) {
   if (impl_ || surface == nullptr || shared_graph == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
   auto next = std::make_unique<Impl>(std::move(runtime), std::move(surface), std::move(content),
                                      std::move(shared_graph), std::move(audio_output),
-                                     drain_timeout, refresh_timeout, direct_gpu_passthrough);
+                                     drain_timeout, refresh_timeout, direct_gpu_passthrough,
+                                     allow_silent_audio_fallback);
   static_cast<void>(next->set_volume(saved_volume_));
   static_cast<void>(next->set_mute(saved_muted_));
   if (saved_progress_callback_) {

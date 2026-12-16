@@ -20,6 +20,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -39,6 +40,8 @@ enum class VideoCodec : std::uint8_t {
   h264 = 0,
   hevc,
   av1,
+  vp9,
+  prores,
 };
 
 enum class VideoQualityPreset : std::uint8_t {
@@ -68,6 +71,10 @@ enum class VideoProfile : std::uint8_t {
   h264_high,
   hevc_main,
   hevc_main10,
+  prores_proxy,
+  prores_lt,
+  prores_422,
+  prores_422_hq,
 };
 
 // 编码能力描述（导出图编译期经后端工厂查询）。
@@ -89,6 +96,8 @@ struct VideoEncoderConfig {
   std::uint64_t bitrate = 0;  // bit/s；0 表示由后端按质量预设决定
   // 期望输入色彩描述；与后端能力不匹配时 configure 返回 unsupported_format。
   ColorInfo input_color;
+  // 可选 HDR 静态元数据（MaxCLL / MaxFALL / Mastering Display），由编码器透传至 VideoStreamParams 写入容器。
+  std::optional<HdrStaticMetadata> hdr_metadata;
 
   // 码控与画质扩展参数：
   VideoProfile profile = VideoProfile::auto_select;
@@ -151,6 +160,7 @@ inline ExportVideoTimeBase compute_export_video_time_base(std::uint32_t fps_nume
 // 调用方把内容交给封装器后即可释放原始数据。
 struct VideoStreamParams {
   VideoCodec codec = VideoCodec::h264;
+  VideoProfile profile = VideoProfile::auto_select;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::chrono::nanoseconds frame_duration{0};  // 兼容字段；优先使用下方有理帧率与时间基
@@ -162,6 +172,8 @@ struct VideoStreamParams {
   // 非 AnnexB 编码（如 AV1 的 av1C/OBU 序列头）直接传递原始 extradata。
   std::vector<std::uint8_t> extradata;
   ColorInfo color;
+  // 可选 HDR 静态元数据（封装器写入 mdcv / clli side data）。
+  std::optional<HdrStaticMetadata> hdr_metadata;
 };
 
 // 视频编码接口（平台后端必须实现）。
@@ -221,6 +233,9 @@ class IVideoEncoder {
 
   // 当前后端名称（供导出快照回显与日志诊断）。
   virtual std::string_view backend_name() const noexcept { return "unknown"; }
+
+  // 是否原生支持 TextureKind::platform_buffer 零拷贝硬编输入（如 Apple IOSurface CVPixelBuffer）。
+  virtual bool accepts_platform_buffer() const noexcept { return false; }
 };
 
 // 将任意 IVideoEncoder 包装为 core::Backend，供 BackendRegistry 注册与装配层解耦获取。

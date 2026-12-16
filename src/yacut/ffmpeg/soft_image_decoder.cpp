@@ -2,19 +2,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
+#include "yacut/core/color_math.hpp"
+#include "yacut/core/icc_profile.hpp"
+#include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <optional>
+#include <span>
 #include <string>
+#include <tuple>
 #include <vector>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/frame.h>
+#include <libavutil/mastering_display_metadata.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 }
 
@@ -66,7 +75,237 @@ std::uint8_t clamp_u8(int value) noexcept {
   return static_cast<std::uint8_t>(value);
 }
 
-bool convert_yuv_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) {
+std::uint8_t float01_to_u8(float value) noexcept {
+  const float c = std::clamp(value, 0.0F, 1.0F);
+  return static_cast<std::uint8_t>(std::clamp(std::lround(c * 255.0F), 0L, 255L));
+}
+
+// 为 HEIC / HEIF / AVIF 等多流 ISOBMFF 容器挑选主图像流：
+// 跳过缩略图（attached_pic / timed_thumbnails）与辅助通道（dependent / 单通道 Alpha/Depth），
+// 在同级候选中优先 AV_DISPOSITION_DEFAULT，其次按像素面积最大者。
+int select_primary_image_stream(const AVFormatContext* ctx) noexcept {
+  if (ctx == nullptr) {
+    return -1;
+  }
+  int best_index = -1;
+  using RankKey = std::tuple<bool, bool, bool, bool, std::uint64_t>;
+  RankKey best_key{false, false, false, false, 0ULL};
+
+  for (unsigned i = 0; i < ctx->nb_streams; ++i) {
+    const AVStream* st = ctx->streams[i];
+    if (st == nullptr || st->codecpar == nullptr ||
+        st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) {
+      continue;
+    }
+    const bool is_thumbnail =
+        (st->disposition & (AV_DISPOSITION_ATTACHED_PIC | AV_DISPOSITION_TIMED_THUMBNAILS)) != 0;
+    const bool is_dependent = (st->disposition & AV_DISPOSITION_DEPENDENT) != 0;
+    const AVPixFmtDescriptor* desc =
+        av_pix_fmt_desc_get(static_cast<AVPixelFormat>(st->codecpar->format));
+    const bool is_monochrome = (desc != nullptr && desc->nb_components == 1);
+    const bool is_default = (st->disposition & AV_DISPOSITION_DEFAULT) != 0;
+    const auto w = static_cast<std::uint64_t>(std::max(st->codecpar->width, 0));
+    const auto h = static_cast<std::uint64_t>(std::max(st->codecpar->height, 0));
+    const std::uint64_t area = w * h;
+
+    const RankKey key{!is_thumbnail, !is_dependent, !is_monochrome, is_default, area};
+    if (best_index < 0 || key > best_key) {
+      best_index = static_cast<int>(i);
+      best_key = key;
+    }
+  }
+  return best_index;
+}
+
+std::optional<core::icc::IccRgbProfile> extract_icc_profile(const AVFrame* frame,
+                                                            const AVStream* stream) noexcept {
+  if (frame != nullptr) {
+    const AVFrameSideData* sd = av_frame_get_side_data(frame, AV_FRAME_DATA_ICC_PROFILE);
+    if (sd != nullptr && sd->data != nullptr && sd->size > 0) {
+      auto parsed = core::icc::parse_rgb_icc_profile(
+          std::span<const std::uint8_t>(sd->data, static_cast<std::size_t>(sd->size)));
+      if (parsed.has_value()) {
+        return parsed;
+      }
+    }
+  }
+  if (stream != nullptr && stream->codecpar != nullptr &&
+      stream->codecpar->coded_side_data != nullptr && stream->codecpar->nb_coded_side_data > 0) {
+    for (int i = 0; i < stream->codecpar->nb_coded_side_data; ++i) {
+      const AVPacketSideData& sd = stream->codecpar->coded_side_data[i];
+      if (sd.type == AV_PKT_DATA_ICC_PROFILE && sd.data != nullptr && sd.size > 0) {
+        auto parsed = core::icc::parse_rgb_icc_profile(
+            std::span<const std::uint8_t>(sd.data, static_cast<std::size_t>(sd.size)));
+        if (parsed.has_value()) {
+          return parsed;
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+hal::ColorInfo resolve_frame_color(const AVFrame* frame, const AVStream* stream) noexcept {
+  const auto frame_fmt = static_cast<AVPixelFormat>(frame->format);
+  const hal::ColorInfo frame_ci = extract_av_color_info(
+      frame->color_primaries, frame->color_trc, frame->colorspace, frame->color_range, frame_fmt);
+  if (stream == nullptr || stream->codecpar == nullptr) {
+    return frame_ci;
+  }
+  const AVCodecParameters* par = stream->codecpar;
+  const hal::ColorInfo stream_ci =
+      extract_av_color_info(par->color_primaries, par->color_trc, par->color_space,
+                            par->color_range, static_cast<AVPixelFormat>(par->format));
+  return merge_unspecified_color(frame_ci, stream_ci);
+}
+
+std::optional<hal::HdrStaticMetadata> extract_frame_hdr_metadata(const AVFrame* frame,
+                                                                 const AVStream* stream) noexcept {
+  hal::HdrStaticMetadata hdr{};
+  bool has_hdr = false;
+  if (frame != nullptr) {
+    if (const AVFrameSideData* cll_sd =
+            av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+        cll_sd != nullptr && cll_sd->data != nullptr &&
+        static_cast<std::size_t>(cll_sd->size) >= sizeof(AVContentLightMetadata)) {
+      AVContentLightMetadata cll{};
+      std::memcpy(&cll, cll_sd->data, sizeof(cll));
+      if (cll.MaxCLL > 0) {
+        hdr.max_content_light_level = static_cast<float>(cll.MaxCLL);
+        has_hdr = true;
+      }
+      if (cll.MaxFALL > 0) {
+        hdr.max_frame_average_light_level = static_cast<float>(cll.MaxFALL);
+        has_hdr = true;
+      }
+    }
+    if (const AVFrameSideData* mdm_sd =
+            av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+        mdm_sd != nullptr && mdm_sd->data != nullptr &&
+        static_cast<std::size_t>(mdm_sd->size) >= sizeof(AVMasteringDisplayMetadata)) {
+      AVMasteringDisplayMetadata mdm{};
+      std::memcpy(&mdm, mdm_sd->data, sizeof(mdm));
+      if (mdm.has_luminance != 0) {
+        if (mdm.max_luminance.den > 0) {
+          hdr.mastering_max_luminance = static_cast<float>(av_q2d(mdm.max_luminance));
+          has_hdr = true;
+        }
+        if (mdm.min_luminance.den > 0) {
+          hdr.mastering_min_luminance = static_cast<float>(av_q2d(mdm.min_luminance));
+          has_hdr = true;
+        }
+      }
+    }
+  }
+  if (has_hdr && hdr.valid()) {
+    return hdr;
+  }
+  if (stream != nullptr && stream->codecpar != nullptr) {
+    return extract_coded_side_data(stream->codecpar->coded_side_data,
+                                   stream->codecpar->nb_coded_side_data)
+        .hdr_metadata;
+  }
+  return std::nullopt;
+}
+
+hal::MatrixCoefficients resolve_yuv_matrix(const hal::ColorInfo& color, bool is_10bit) noexcept {
+  if (color.matrix == hal::MatrixCoefficients::bt709 ||
+      color.matrix == hal::MatrixCoefficients::bt601 ||
+      color.matrix == hal::MatrixCoefficients::bt2020_ncl) {
+    return color.matrix;
+  }
+  if (color.primaries == hal::ColorPrimaries::bt2020) {
+    return hal::MatrixCoefficients::bt2020_ncl;
+  }
+  return is_10bit ? hal::MatrixCoefficients::bt709 : hal::MatrixCoefficients::bt601;
+}
+
+struct InlineColorPipeline {
+  bool is_hdr = false;
+  bool apply_gamut = false;
+  std::uint32_t src_tf_code = core::color_math::kTransferSrgb;
+  float peak_nits = 1000.0F;
+  core::color_math::Mat3 gamut_mat{};
+
+  static InlineColorPipeline make(const hal::ColorInfo& color,
+                                  const std::optional<hal::HdrStaticMetadata>& hdr_meta,
+                                  bool has_icc) noexcept {
+    InlineColorPipeline pipe;
+    pipe.is_hdr = color.hdr();
+    const bool wide_gamut = (color.primaries == hal::ColorPrimaries::display_p3 ||
+                             color.primaries == hal::ColorPrimaries::bt2020);
+    if (pipe.is_hdr) {
+      pipe.src_tf_code = core::color_math::transfer_code(color.transfer);
+      pipe.peak_nits = core::color_math::effective_hdr_peak_nits(color.transfer, hdr_meta);
+      pipe.apply_gamut = wide_gamut;
+      if (pipe.apply_gamut) {
+        pipe.gamut_mat =
+            core::color_math::gamut_matrix(color.primaries, hal::ColorPrimaries::bt709);
+      }
+    } else if (!has_icc && wide_gamut) {
+      pipe.apply_gamut = true;
+      pipe.src_tf_code = (color.transfer == hal::TransferFunction::linear)
+                             ? core::color_math::kTransferLinear
+                             : ((color.transfer == hal::TransferFunction::sdr)
+                                    ? core::color_math::kTransferBt709
+                                    : core::color_math::kTransferSrgb);
+      pipe.gamut_mat = core::color_math::gamut_matrix(color.primaries, hal::ColorPrimaries::bt709);
+    }
+    return pipe;
+  }
+
+  bool active() const noexcept { return is_hdr || apply_gamut; }
+
+  void write_bgra8(float r, float g, float b, std::uint8_t a, std::uint8_t* dst) const noexcept {
+    if (!active()) {
+      dst[0] = float01_to_u8(b);
+      dst[1] = float01_to_u8(g);
+      dst[2] = float01_to_u8(r);
+      dst[3] = a;
+      return;
+    }
+    std::array<float, 3> lin{};
+    if (is_hdr) {
+      lin = core::color_math::hdr_to_sdr_linear_rgb(r, g, b, src_tf_code, peak_nits);
+    } else {
+      lin = {core::color_math::to_linear(r, src_tf_code),
+             core::color_math::to_linear(g, src_tf_code),
+             core::color_math::to_linear(b, src_tf_code)};
+    }
+    if (apply_gamut) {
+      const float mr = gamut_mat.m[0][0] * lin[0] + gamut_mat.m[0][1] * lin[1] +
+                       gamut_mat.m[0][2] * lin[2];
+      const float mg = gamut_mat.m[1][0] * lin[0] + gamut_mat.m[1][1] * lin[1] +
+                       gamut_mat.m[1][2] * lin[2];
+      const float mb = gamut_mat.m[2][0] * lin[0] + gamut_mat.m[2][1] * lin[1] +
+                       gamut_mat.m[2][2] * lin[2];
+      lin = core::color_math::gamut_clip_preserve_luma_bt709(mr, mg, mb);
+    }
+    dst[0] = core::color_math::linear_to_u8_fast(lin[2], core::color_math::kTransferSrgb);
+    dst[1] = core::color_math::linear_to_u8_fast(lin[1], core::color_math::kTransferSrgb);
+    dst[2] = core::color_math::linear_to_u8_fast(lin[0], core::color_math::kTransferSrgb);
+    dst[3] = a;
+  }
+};
+
+void apply_cicp_pipeline_to_bgra8(std::vector<std::uint8_t>& bgra,
+                                  const InlineColorPipeline& pipe) noexcept {
+  if (!pipe.active()) {
+    return;
+  }
+  const std::size_t pixel_count = bgra.size() / 4U;
+  for (std::size_t i = 0; i < pixel_count; ++i) {
+    std::uint8_t* px = bgra.data() + i * 4U;
+    const float b = static_cast<float>(px[0]) / 255.0F;
+    const float g = static_cast<float>(px[1]) / 255.0F;
+    const float r = static_cast<float>(px[2]) / 255.0F;
+    pipe.write_bgra8(r, g, b, px[3], px);
+  }
+}
+
+bool convert_yuv8_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
+                          const InlineColorPipeline& pipe, std::vector<std::uint8_t>& bgra,
+                          bool& color_handled) {
   const int w = frame->width;
   const int h = frame->height;
   const AVPixelFormat fmt = static_cast<AVPixelFormat>(frame->format);
@@ -74,7 +313,7 @@ bool convert_yuv_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) 
   int shift_x = 0;
   int shift_y = 0;
   bool has_alpha = false;
-  bool full_range = (frame->color_range == AVCOL_RANGE_JPEG);
+  bool full_range = (color.range == hal::ColorRange::full);
   switch (fmt) {
     case AV_PIX_FMT_YUVJ420P:
       full_range = true;
@@ -95,6 +334,11 @@ bool convert_yuv_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) 
       shift_x = 1;
       shift_y = 0;
       break;
+    case AV_PIX_FMT_YUVA422P:
+      shift_x = 1;
+      shift_y = 0;
+      has_alpha = true;
+      break;
     case AV_PIX_FMT_YUVJ444P:
       full_range = true;
       [[fallthrough]];
@@ -111,7 +355,15 @@ bool convert_yuv_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) 
       return false;
   }
 
-  const bool bt709 = (frame->colorspace == AVCOL_SPC_BT709);
+  if (frame->data[0] == nullptr || frame->data[1] == nullptr || frame->data[2] == nullptr) {
+    return false;
+  }
+
+  const hal::MatrixCoefficients matrix = resolve_yuv_matrix(color, /*is_10bit=*/false);
+  const hal::ColorRange range = full_range ? hal::ColorRange::full : hal::ColorRange::limited;
+  const core::color_math::YuvToRgbCoeffs coeffs =
+      core::color_math::yuv_to_rgb_coeffs(matrix, range, /*is_10bit=*/false);
+
   bgra.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
 
   for (int y = 0; y < h; ++y) {
@@ -124,36 +376,125 @@ bool convert_yuv_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) 
 
     for (int x = 0; x < w; ++x) {
       const int cx = x >> shift_x;
-      const double yv = full_range ? static_cast<double>(y_row[x])
-                                   : (static_cast<double>(y_row[x]) - 16.0) * (255.0 / 219.0);
-      const double uv = full_range ? (static_cast<double>(u_row[cx]) - 128.0)
-                                   : (static_cast<double>(u_row[cx]) - 128.0) * (255.0 / 224.0);
-      const double vv = full_range ? (static_cast<double>(v_row[cx]) - 128.0)
-                                   : (static_cast<double>(v_row[cx]) - 128.0) * (255.0 / 224.0);
+      const float yn = static_cast<float>(y_row[x]) / 255.0F;
+      const float un = static_cast<float>(u_row[cx]) / 255.0F;
+      const float vn = static_cast<float>(v_row[cx]) / 255.0F;
 
-      double r = 0.0;
-      double g = 0.0;
-      double b = 0.0;
-      if (bt709) {
-        r = yv + 1.5748 * vv;
-        g = yv - 0.1873 * uv - 0.4681 * vv;
-        b = yv + 1.8556 * uv;
-      } else {
-        r = yv + 1.402 * vv;
-        g = yv - 0.344136 * uv - 0.714136 * vv;
-        b = yv + 1.772 * uv;
-      }
+      const float yv = (yn - coeffs.y_offset) * coeffs.y_scale;
+      const float uv = (un - coeffs.chroma_zero) * coeffs.chroma_scale;
+      const float vv = (vn - coeffs.chroma_zero) * coeffs.chroma_scale;
 
-      dst[x * 4 + 0] = clamp_u8(static_cast<int>(std::lround(b)));
-      dst[x * 4 + 1] = clamp_u8(static_cast<int>(std::lround(g)));
-      dst[x * 4 + 2] = clamp_u8(static_cast<int>(std::lround(r)));
-      dst[x * 4 + 3] = a_row != nullptr ? a_row[x] : 255U;
+      const float r = std::clamp(yv + coeffs.r_v * vv, 0.0F, 1.0F);
+      const float g = std::clamp(yv + coeffs.g_u * uv + coeffs.g_v * vv, 0.0F, 1.0F);
+      const float b = std::clamp(yv + coeffs.b_u * uv, 0.0F, 1.0F);
+      const std::uint8_t a = a_row != nullptr ? a_row[x] : 255U;
+
+      pipe.write_bgra8(r, g, b, a, dst + static_cast<std::size_t>(x) * 4U);
     }
   }
+  color_handled = pipe.active();
   return true;
 }
 
-bool convert_frame_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra) {
+bool convert_yuv10_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
+                           const InlineColorPipeline& pipe, std::vector<std::uint8_t>& bgra,
+                           bool& color_handled) {
+  const int w = frame->width;
+  const int h = frame->height;
+  const AVPixelFormat fmt = static_cast<AVPixelFormat>(frame->format);
+
+  int shift_x = 0;
+  int shift_y = 0;
+  bool has_alpha = false;
+  switch (fmt) {
+    case AV_PIX_FMT_YUV420P10LE:
+      shift_x = 1;
+      shift_y = 1;
+      break;
+    case AV_PIX_FMT_YUVA420P10LE:
+      shift_x = 1;
+      shift_y = 1;
+      has_alpha = true;
+      break;
+    case AV_PIX_FMT_YUV422P10LE:
+      shift_x = 1;
+      shift_y = 0;
+      break;
+    case AV_PIX_FMT_YUVA422P10LE:
+      shift_x = 1;
+      shift_y = 0;
+      has_alpha = true;
+      break;
+    case AV_PIX_FMT_YUV444P10LE:
+      shift_x = 0;
+      shift_y = 0;
+      break;
+    case AV_PIX_FMT_YUVA444P10LE:
+      shift_x = 0;
+      shift_y = 0;
+      has_alpha = true;
+      break;
+    default:
+      return false;
+  }
+
+  if (frame->data[0] == nullptr || frame->data[1] == nullptr || frame->data[2] == nullptr) {
+    return false;
+  }
+
+  const hal::MatrixCoefficients matrix = resolve_yuv_matrix(color, /*is_10bit=*/true);
+  const hal::ColorRange range =
+      (color.range == hal::ColorRange::full) ? hal::ColorRange::full : hal::ColorRange::limited;
+  const core::color_math::YuvToRgbCoeffs coeffs =
+      core::color_math::yuv_to_rgb_coeffs(matrix, range, /*is_10bit=*/true,
+                                          /*is_msb_aligned=*/false);
+
+  bgra.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
+
+  for (int y = 0; y < h; ++y) {
+    const auto* y_row = reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+    const auto* u_row =
+        reinterpret_cast<const std::uint16_t*>(frame->data[1] + (y >> shift_y) * frame->linesize[1]);
+    const auto* v_row =
+        reinterpret_cast<const std::uint16_t*>(frame->data[2] + (y >> shift_y) * frame->linesize[2]);
+    const auto* a_row =
+        has_alpha && frame->data[3] != nullptr
+            ? reinterpret_cast<const std::uint16_t*>(frame->data[3] + y * frame->linesize[3])
+            : nullptr;
+    std::uint8_t* dst = bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
+
+    for (int x = 0; x < w; ++x) {
+      const int cx = x >> shift_x;
+      const float yn = static_cast<float>(std::min<std::uint16_t>(y_row[x], 1023U)) / 1023.0F;
+      const float un = static_cast<float>(std::min<std::uint16_t>(u_row[cx], 1023U)) / 1023.0F;
+      const float vn = static_cast<float>(std::min<std::uint16_t>(v_row[cx], 1023U)) / 1023.0F;
+
+      const float yv = (yn - coeffs.y_offset) * coeffs.y_scale;
+      const float uv = (un - coeffs.chroma_zero) * coeffs.chroma_scale;
+      const float vv = (vn - coeffs.chroma_zero) * coeffs.chroma_scale;
+
+      const float r = std::clamp(yv + coeffs.r_v * vv, 0.0F, 1.0F);
+      const float g = std::clamp(yv + coeffs.g_u * uv + coeffs.g_v * vv, 0.0F, 1.0F);
+      const float b = std::clamp(yv + coeffs.b_u * uv, 0.0F, 1.0F);
+      const std::uint8_t a =
+          a_row != nullptr
+              ? static_cast<std::uint8_t>(
+                    (static_cast<std::uint32_t>(std::min<std::uint16_t>(a_row[x], 1023U)) * 255U +
+                     511U) /
+                    1023U)
+              : 255U;
+
+      pipe.write_bgra8(r, g, b, a, dst + static_cast<std::size_t>(x) * 4U);
+    }
+  }
+  color_handled = pipe.active();
+  return true;
+}
+
+bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
+                           const InlineColorPipeline& pipe, std::vector<std::uint8_t>& bgra,
+                           bool& color_handled) {
+  color_handled = false;
   if (frame == nullptr || frame->width <= 0 || frame->height <= 0) {
     return false;
   }
@@ -257,6 +598,65 @@ bool convert_frame_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra
         }
       }
       return true;
+    case AV_PIX_FMT_GBRP:
+    case AV_PIX_FMT_GBRAP: {
+      if (frame->data[0] == nullptr || frame->data[1] == nullptr || frame->data[2] == nullptr) {
+        return false;
+      }
+      const bool has_alpha = (fmt == AV_PIX_FMT_GBRAP && frame->data[3] != nullptr);
+      for (int y = 0; y < h; ++y) {
+        const std::uint8_t* g_row = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* b_row = frame->data[1] + y * frame->linesize[1];
+        const std::uint8_t* r_row = frame->data[2] + y * frame->linesize[2];
+        const std::uint8_t* a_row = has_alpha ? (frame->data[3] + y * frame->linesize[3]) : nullptr;
+        std::uint8_t* dst =
+            bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
+        for (int x = 0; x < w; ++x) {
+          dst[x * 4 + 0] = b_row[x];
+          dst[x * 4 + 1] = g_row[x];
+          dst[x * 4 + 2] = r_row[x];
+          dst[x * 4 + 3] = a_row != nullptr ? a_row[x] : 255U;
+        }
+      }
+      return true;
+    }
+    case AV_PIX_FMT_GBRP10LE:
+    case AV_PIX_FMT_GBRAP10LE: {
+      if (frame->data[0] == nullptr || frame->data[1] == nullptr || frame->data[2] == nullptr) {
+        return false;
+      }
+      const bool has_alpha = (fmt == AV_PIX_FMT_GBRAP10LE && frame->data[3] != nullptr);
+      for (int y = 0; y < h; ++y) {
+        const auto* g_row =
+            reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+        const auto* b_row =
+            reinterpret_cast<const std::uint16_t*>(frame->data[1] + y * frame->linesize[1]);
+        const auto* r_row =
+            reinterpret_cast<const std::uint16_t*>(frame->data[2] + y * frame->linesize[2]);
+        const auto* a_row =
+            has_alpha
+                ? reinterpret_cast<const std::uint16_t*>(frame->data[3] + y * frame->linesize[3])
+                : nullptr;
+        std::uint8_t* dst =
+            bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
+        for (int x = 0; x < w; ++x) {
+          const float r = static_cast<float>(std::min<std::uint16_t>(r_row[x], 1023U)) / 1023.0F;
+          const float g = static_cast<float>(std::min<std::uint16_t>(g_row[x], 1023U)) / 1023.0F;
+          const float b = static_cast<float>(std::min<std::uint16_t>(b_row[x], 1023U)) / 1023.0F;
+          const std::uint8_t a =
+              a_row != nullptr
+                  ? static_cast<std::uint8_t>(
+                        (static_cast<std::uint32_t>(std::min<std::uint16_t>(a_row[x], 1023U)) *
+                             255U +
+                         511U) /
+                        1023U)
+                  : 255U;
+          pipe.write_bgra8(r, g, b, a, dst + static_cast<std::size_t>(x) * 4U);
+        }
+      }
+      color_handled = pipe.active();
+      return true;
+    }
     case AV_PIX_FMT_GRAY8:
       for (int y = 0; y < h; ++y) {
         const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
@@ -270,6 +670,19 @@ bool convert_frame_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra
           dst[x * 4 + 3] = 255U;
         }
       }
+      return true;
+    case AV_PIX_FMT_GRAY10LE:
+      for (int y = 0; y < h; ++y) {
+        const auto* src =
+            reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+        std::uint8_t* dst =
+            bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
+        for (int x = 0; x < w; ++x) {
+          const float v = static_cast<float>(std::min<std::uint16_t>(src[x], 1023U)) / 1023.0F;
+          pipe.write_bgra8(v, v, v, 255U, dst + static_cast<std::size_t>(x) * 4U);
+        }
+      }
+      color_handled = pipe.active();
       return true;
     case AV_PIX_FMT_YA8:
       for (int y = 0; y < h; ++y) {
@@ -341,8 +754,15 @@ bool convert_frame_to_bgra(const AVFrame* frame, std::vector<std::uint8_t>& bgra
       }
       return true;
     }
+    case AV_PIX_FMT_YUV420P10LE:
+    case AV_PIX_FMT_YUV422P10LE:
+    case AV_PIX_FMT_YUV444P10LE:
+    case AV_PIX_FMT_YUVA420P10LE:
+    case AV_PIX_FMT_YUVA422P10LE:
+    case AV_PIX_FMT_YUVA444P10LE:
+      return convert_yuv10_to_bgra(frame, color, pipe, bgra, color_handled);
     default:
-      return convert_yuv_to_bgra(frame, bgra);
+      return convert_yuv8_to_bgra(frame, color, pipe, bgra, color_handled);
   }
 }
 
@@ -476,14 +896,7 @@ core::Expected<hal::DecodedImage> FFmpegSoftImageDecoder::decode_file(
     return ErrorCode::container_read_failed;
   }
 
-  int stream_index = -1;
-  for (unsigned i = 0; i < fmt_guard.ctx->nb_streams; ++i) {
-    if (fmt_guard.ctx->streams[i] != nullptr && fmt_guard.ctx->streams[i]->codecpar != nullptr &&
-        fmt_guard.ctx->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) {
-      stream_index = static_cast<int>(i);
-      break;
-    }
-  }
+  const int stream_index = select_primary_image_stream(fmt_guard.ctx);
   if (stream_index < 0) {
     return ErrorCode::unsupported_format;
   }
@@ -539,9 +952,30 @@ core::Expected<hal::DecodedImage> FFmpegSoftImageDecoder::decode_file(
     return ErrorCode::decode_failed;
   }
 
+  const hal::ColorInfo frame_color = resolve_frame_color(frame_guard.frame, stream);
+  const std::optional<hal::HdrStaticMetadata> hdr_meta =
+      extract_frame_hdr_metadata(frame_guard.frame, stream);
+  const std::optional<core::icc::IccRgbProfile> icc_profile =
+      extract_icc_profile(frame_guard.frame, stream);
+  const InlineColorPipeline cicp_pipe =
+      InlineColorPipeline::make(frame_color, hdr_meta, icc_profile.has_value());
+
   std::vector<std::uint8_t> bgra;
-  if (!convert_frame_to_bgra(frame_guard.frame, bgra)) {
+  bool color_handled = false;
+  if (!convert_frame_to_bgra(frame_guard.frame, frame_color, cicp_pipe, bgra, color_handled)) {
     return ErrorCode::unsupported_format;
+  }
+
+  // 若转换阶段尚未内联完成色彩转换，在此统一应用 ICC 或 CICP 转换至 sRGB BGRA8。
+  if (!color_handled) {
+    if (icc_profile.has_value()) {
+      if (!core::icc::is_effectively_srgb(*icc_profile)) {
+        core::icc::apply_icc_to_bgra8(bgra.data(), bgra.size() / 4U, *icc_profile,
+                                      /*preserve_straight_alpha=*/true);
+      }
+    } else if (cicp_pipe.active()) {
+      apply_cicp_pipeline_to_bgra8(bgra, cicp_pipe);
+    }
   }
 
   auto width = static_cast<std::uint32_t>(frame_guard.frame->width);
@@ -564,7 +998,7 @@ core::Expected<hal::DecodedImage> FFmpegSoftImageDecoder::decode_file(
   out.format = hal::PixelFormat::bgra8;
   out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
                              hal::MatrixCoefficients::identity, hal::ColorRange::full,
-                             hal::BitDepth::bit8};
+                             hal::BitDepth::bit8, hal::AlphaMode::straight};
   return out;
 }
 

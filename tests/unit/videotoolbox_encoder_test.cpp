@@ -458,5 +458,128 @@ TEST(VideoToolboxEncoder, ExporterAutoSelectsHardwareAndFallsBackForAv1) {
     ASSERT_TRUE(editor.detach_target().ok());
   }
   std::filesystem::remove(av1_out, ec);
+
+  // 4) ProRes 422 MOV：自动选中 Apple VideoToolbox ProRes 编码器。
+  const std::filesystem::path prores_out = vt_temp_path("exporter_vt_prores.mov");
+  {
+    ExportConfig cfg{};
+    cfg.output_path = prores_out.string();
+    cfg.container.format = "mov";
+    cfg.video.enabled = true;
+    cfg.video.codec = VideoCodec::prores;
+    cfg.video.profile = VideoProfile::prores_422;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::pcm_s16le;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(250);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    EXPECT_EQ(editor.exporter().snapshot().active_video_backend,
+              std::string("apple-videotoolbox-prores"));
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(prores_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_video());
+    EXPECT_EQ(probed.value().video->codec_name, std::string("prores"));
+    EXPECT_EQ(probed.value().video->color.bit_depth, BitDepth::bit10);
+  }
+  std::filesystem::remove(prores_out, ec);
+
+  // 5) WebM (VP9 + Opus)：VideoToolbox 无 VP9 编码器，自动回落 libvpx-vp9 + AudioToolbox/libopus。
+  const std::filesystem::path webm_out = vt_temp_path("exporter_vt_fallback_vp9.webm");
+  {
+    ExportConfig cfg{};
+    cfg.output_path = webm_out.string();
+    cfg.container.format = "webm";
+    cfg.video.enabled = true;
+    cfg.video.codec = VideoCodec::vp9;
+    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(250);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    EXPECT_EQ(editor.exporter().snapshot().active_video_backend,
+              std::string("ffmpeg-libvpx-vp9"));
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(webm_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_video());
+    EXPECT_EQ(probed.value().video->codec_name, std::string("vp9"));
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("opus"));
+  }
+  std::filesystem::remove(webm_out, ec);
   ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(VideoToolboxEncoder, ProRes422AndHqRoundTrip) {
+  for (const VideoProfile prof : {VideoProfile::prores_422, VideoProfile::prores_422_hq}) {
+    VideoToolboxVideoEncoder encoder;
+    VideoEncoderConfig cfg;
+    cfg.codec = VideoCodec::prores;
+    cfg.profile = prof;
+    cfg.width = 320;
+    cfg.height = 180;
+    cfg.fps_numerator = 30;
+    cfg.fps_denominator = 1;
+    cfg.input_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
+                                MatrixCoefficients::bt709, ColorRange::limited, BitDepth::bit10};
+
+    ASSERT_TRUE(encoder.configure(cfg).ok());
+    EXPECT_EQ(encoder.backend_name(), std::string_view("apple-videotoolbox-prores"));
+
+    VtPatternPool pool(cfg.width, cfg.height, PixelFormat::bgra8);
+    const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+    constexpr std::uint32_t kFrames = 6;
+    std::vector<EncodedPacket> packets;
+
+    for (std::uint32_t i = 0; i < kFrames; ++i) {
+      ASSERT_TRUE(encoder.submit_frame(pool.next(i), clock.timestamp(i)).ok());
+    }
+    ASSERT_TRUE(encoder.flush().ok());
+    for (;;) {
+      auto pkt = sync_wait(encoder.retrieve_packet());
+      if (!pkt) {
+        break;
+      }
+      packets.push_back(std::move(pkt).value());
+    }
+    ASSERT_EQ(packets.size(), std::size_t{kFrames});
+
+    const std::filesystem::path mov =
+        vt_temp_path(prof == VideoProfile::prores_422 ? "vt_prores422.mov" : "vt_prores422hq.mov");
+    Muxer mux;
+    StreamParams stream;
+    stream.kind = StreamKind::video;
+    stream.video = encoder.stream_params();
+    ASSERT_TRUE(mux.open(mov.string(), "mov", std::span<const StreamParams>(&stream, 1)).ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (const EncodedPacket& pkt : packets) {
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    std::uint32_t dec_w = 0;
+    std::uint32_t dec_h = 0;
+    bool mono = false;
+    const std::size_t decoded = decode_and_verify_mp4(mov, dec_w, dec_h, mono);
+    EXPECT_EQ(decoded, std::size_t{kFrames});
+    EXPECT_EQ(dec_w, std::uint32_t{320});
+    EXPECT_EQ(dec_h, std::uint32_t{180});
+    EXPECT_TRUE(mono);
+
+    std::error_code ec;
+    std::filesystem::remove(mov, ec);
+  }
 }

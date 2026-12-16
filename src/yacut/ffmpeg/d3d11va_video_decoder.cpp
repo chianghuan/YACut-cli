@@ -15,11 +15,13 @@
 
 #if defined(_WIN32)
 #include <d3d11.h>
+#include <dxgi1_2.h>
 #include <guiddef.h>
 #endif
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -524,6 +526,8 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 
     is_nalu_codec_ = nalu_stream;
     output_color_ = config.output_color;
+    prefer_platform_buffer_ = config.prefer_platform_buffer;
+    platform_zero_copy_failed_ = false;
     has_parameter_sets_ =
         !nalu_stream || !config.parameter_sets.empty() || !config.extradata.empty();
     configured_ = true;
@@ -566,7 +570,8 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         return core::ErrorCode::invalid_argument;
       }
       pkt->pts = packet.pts.count();
-      pkt->dts = packet.dts.count();
+      // 异常源流出现 dts > pts 时置 AV_NOPTS_VALUE，避免干扰 best_effort_timestamp 推算。
+      pkt->dts = (packet.dts <= packet.pts) ? packet.dts.count() : AV_NOPTS_VALUE;
       if (packet.is_discard) {
         pkt->flags |= AV_PKT_FLAG_DISCARD;
       }
@@ -649,7 +654,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         }
         std::memcpy(packet_->data, pending.data.data(), pending.data.size());
         packet_->pts = pending.pts.count();
-        packet_->dts = pending.dts.count();
+        packet_->dts = (pending.dts <= pending.pts) ? pending.dts.count() : AV_NOPTS_VALUE;
         if (pending.is_discard) {
           packet_->flags |= AV_PKT_FLAG_DISCARD;
         }
@@ -699,7 +704,159 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     bool is_discard = false;
   };
 
+  struct SharedD3D11Owner {
+    ID3D11Texture2D* texture = nullptr;
+    HANDLE nt_handle = nullptr;
+    ~SharedD3D11Owner() {
+      if (nt_handle != nullptr) {
+        CloseHandle(nt_handle);
+      }
+      if (texture != nullptr) {
+        texture->Release();
+      }
+    }
+  };
+
+  core::Expected<hal::DecodedFrame> try_emit_d3d11_zero_copy(
+      std::chrono::steady_clock::time_point started) {
+    if (hw_device_ctx_ == nullptr || hw_frame_->data[0] == nullptr) {
+      return core::ErrorCode::unsupported_format;
+    }
+    auto* hw_ctx = reinterpret_cast<AVHWDeviceContext*>(hw_device_ctx_->data);
+    auto* d3d11_ctx =
+        hw_ctx != nullptr ? static_cast<AVD3D11VADeviceContext*>(hw_ctx->hwctx) : nullptr;
+    if (d3d11_ctx == nullptr || d3d11_ctx->device == nullptr ||
+        d3d11_ctx->device_context == nullptr) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+    auto* src_tex = reinterpret_cast<ID3D11Texture2D*>(hw_frame_->data[0]);
+    const UINT src_slice = static_cast<UINT>(reinterpret_cast<std::uintptr_t>(hw_frame_->data[1]));
+    D3D11_TEXTURE2D_DESC src_desc{};
+    src_tex->GetDesc(&src_desc);
+    const bool is_nv12 = (src_desc.Format == DXGI_FORMAT_NV12);
+    const bool is_p010 = (src_desc.Format == DXGI_FORMAT_P010);
+    if ((!is_nv12 && !is_p010) || hw_frame_->width <= 0 || hw_frame_->height <= 0) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+    const auto w = static_cast<std::uint32_t>(hw_frame_->width);
+    const auto h = static_cast<std::uint32_t>(hw_frame_->height);
+
+    // GPU→GPU 拷贝至单切片可共享 D3D11 纹理，通过 IDXGIResource1 导出 NT 句柄供 Vulkan 零拷贝导入。
+    D3D11_TEXTURE2D_DESC shared_desc{};
+    shared_desc.Width = w;
+    shared_desc.Height = h;
+    shared_desc.MipLevels = 1;
+    shared_desc.ArraySize = 1;
+    shared_desc.Format = src_desc.Format;
+    shared_desc.SampleDesc.Count = 1;
+    shared_desc.Usage = D3D11_USAGE_DEFAULT;
+    shared_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    shared_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
+    ID3D11Texture2D* shared_tex = nullptr;
+    if (FAILED(d3d11_ctx->device->CreateTexture2D(&shared_desc, nullptr, &shared_tex)) ||
+        shared_tex == nullptr) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+    IDXGIResource1* dxgi_res = nullptr;
+    if (FAILED(shared_tex->QueryInterface(__uuidof(IDXGIResource1),
+                                          reinterpret_cast<void**>(&dxgi_res))) ||
+        dxgi_res == nullptr) {
+      shared_tex->Release();
+      return core::ErrorCode::unsupported_format;
+    }
+    HANDLE nt_handle = nullptr;
+    const HRESULT hr_handle =
+        dxgi_res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &nt_handle);
+    dxgi_res->Release();
+    if (FAILED(hr_handle) || nt_handle == nullptr) {
+      shared_tex->Release();
+      return core::ErrorCode::unsupported_format;
+    }
+
+    D3D11_BOX src_box{};
+    src_box.left = 0;
+    src_box.top = 0;
+    src_box.front = 0;
+    src_box.right = w;
+    src_box.bottom = h;
+    src_box.back = 1;
+    if (d3d11_ctx->lock != nullptr) {
+      d3d11_ctx->lock(d3d11_ctx->lock_ctx);
+    }
+    d3d11_ctx->device_context->CopySubresourceRegion(shared_tex, 0, 0, 0, 0, src_tex, src_slice,
+                                                     &src_box);
+    d3d11_ctx->device_context->Flush();
+    if (d3d11_ctx->unlock != nullptr) {
+      d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
+    }
+
+    auto owner = std::make_shared<SharedD3D11Owner>();
+    owner->texture = shared_tex;
+    owner->nt_handle = nt_handle;
+
+    if (!platform_pool_) {
+      core::BufferTraits pt;
+      pt.create = []() -> void* { return new hal::ExternalPlatformBufferBox{}; };
+      pt.destroy = [](void* p) { delete static_cast<hal::ExternalPlatformBufferBox*>(p); };
+      pt.reset = [](void* p) {
+        auto* b = static_cast<hal::ExternalPlatformBufferBox*>(p);
+        *b = hal::ExternalPlatformBufferBox{};
+      };
+      pt.payload_size = 0;
+      platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 32);
+    }
+    core::BufferHandle handle = platform_pool_->acquire();
+    if (!handle.valid()) {
+      return core::ErrorCode::decode_failed;
+    }
+    auto* box = static_cast<hal::ExternalPlatformBufferBox*>(handle.data());
+    *box = hal::ExternalPlatformBufferBox{};
+    box->kind = hal::ExternalMemoryHandleKind::win32_nt_handle;
+    box->width = w;
+    box->height = h;
+    box->format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
+    box->win32_nt_handle = nt_handle;
+    box->subresource_index = 0;
+    box->native_owner = std::move(owner);
+
+    hal::DecodedFrame decoded;
+    decoded.frame = core::FrameRef(std::move(handle));
+    const std::int64_t ts = hw_frame_->best_effort_timestamp != AV_NOPTS_VALUE
+                                ? hw_frame_->best_effort_timestamp
+                                : hw_frame_->pts;
+    decoded.pts = (ts != AV_NOPTS_VALUE) ? std::chrono::nanoseconds{ts} : last_submitted_pts_;
+    decoded.completion_fence = 0;
+    const hal::ColorInfo frame_color = extract_av_color_info(
+        hw_frame_->color_primaries, hw_frame_->color_trc, hw_frame_->colorspace,
+        hw_frame_->color_range, is_p010 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
+    hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
+    if (color.bit_depth == hal::BitDepth::unknown) {
+      color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
+    }
+    decoded.color = color;
+    decoded.width = w;
+    decoded.height = h;
+    decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    decoded.texture_kind = hal::TextureKind::platform_buffer;
+    decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - started);
+    latency_ = decoded.decode_latency;
+    return decoded;
+  }
+
   core::Expected<hal::DecodedFrame> emit_frame(std::chrono::steady_clock::time_point started) {
+    if (hw_frame_->format == AV_PIX_FMT_D3D11 && prefer_platform_buffer_ &&
+        !platform_zero_copy_failed_) {
+      auto zc = try_emit_d3d11_zero_copy(started);
+      if (zc) {
+        return zc;
+      }
+      platform_zero_copy_failed_ = true;
+    }
     const AVFrame* src = hw_frame_;
     if (hw_frame_->format == AV_PIX_FMT_D3D11) {
       av_frame_unref(sw_frame_);
@@ -792,9 +949,12 @@ class FFmpegD3D11VAVideoDecoder::Impl {
       av_buffer_unref(&hw_device_ctx_);
     }
     pool_.reset();
+    platform_pool_.reset();
     cached_width_ = 0;
     cached_height_ = 0;
     cached_bps_ = 1;
+    prefer_platform_buffer_ = false;
+    platform_zero_copy_failed_ = false;
 #endif
     configured_ = false;
     is_nalu_codec_ = true;
@@ -821,9 +981,12 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   AVPacket* packet_ = nullptr;
   std::deque<PendingPacket> queue_;
   std::unique_ptr<core::FrameBufferPool> pool_;
+  std::unique_ptr<core::FrameBufferPool> platform_pool_;
   std::uint32_t cached_width_ = 0;
   std::uint32_t cached_height_ = 0;
   std::size_t cached_bps_ = 1;
+  bool prefer_platform_buffer_ = false;
+  bool platform_zero_copy_failed_ = false;
 #endif
 };
 

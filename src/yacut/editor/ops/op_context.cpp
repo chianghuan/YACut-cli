@@ -183,10 +183,12 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
         if (!path.has_value()) {
           return nullptr;
         }
+        const bool prefer_hw_zero_copy =
+            (renderer.color_convert_renderer() != nullptr) &&
+            renderer.context().supports_platform_buffer_import();
         return std::make_unique<RealClipDecodeSession>(
             *path, runtime.backends, clip_io_exec(clip_id), clip_decode_exec(clip_id),
-            runtime.clock.fps_numerator(), renderer.color_convert_renderer() != nullptr,
-            probe_cache_.get());
+            runtime.clock.fps_numerator(), prefer_hw_zero_copy, probe_cache_.get());
       });
 }
 
@@ -245,7 +247,12 @@ hal::PixelFormat OpContext::working_format() const noexcept {
 }
 
 hal::ColorInfo OpContext::working_color() const noexcept {
-  return working_format() == hal::PixelFormat::rgba16f ? kWorkingColorLinearF16 : kWorkingColor;
+  if (working_format() == hal::PixelFormat::rgba16f) {
+    hal::ColorInfo c = kWorkingColorLinearF16;
+    c.primaries = runtime.working_primaries;
+    return c;
+  }
+  return kWorkingColor;
 }
 
 hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,

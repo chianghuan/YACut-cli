@@ -279,6 +279,10 @@ struct MetalGpuContext::Impl {
         CFRelease(cv_cache);
         cv_cache = nullptr;
       }
+      pso_export_p210_tex = nil;
+      pso_export_p010_tex = nil;
+      pso_export_nv12_tex = nil;
+      pso_readback_p010 = nil;
       pso_readback_nv12 = nil;
       pso_readback_u8 = nil;
       readback_library = nil;
@@ -322,6 +326,7 @@ struct MetalGpuContext::Impl {
     std::lock_guard<std::mutex> lock(pools_mutex);
     pools.clear();
     upload_pools.clear();
+    export_cv_pools.clear();
     imported_cv_pool.reset();
     if (cv_cache != nullptr) {
       CVMetalTextureCacheFlush(cv_cache, 0);
@@ -355,7 +360,8 @@ struct MetalGpuContext::Impl {
 
   bool ensure_readback_pipelines() noexcept {
     std::lock_guard<std::mutex> lock(pools_mutex);
-    if (pso_readback_u8 != nil && pso_readback_nv12 != nil) {
+    if (pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
+        pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil) {
       return true;
     }
     if (device == nil) {
@@ -371,14 +377,38 @@ struct MetalGpuContext::Impl {
       }
       id<MTLFunction> fn_u8 = [readback_library newFunctionWithName:@"mf_readback_to_u8"];
       id<MTLFunction> fn_nv12 = [readback_library newFunctionWithName:@"mf_readback_to_nv12"];
-      if (fn_u8 == nil || fn_nv12 == nil) {
+      id<MTLFunction> fn_p010 = [readback_library newFunctionWithName:@"mf_readback_to_p010"];
+      id<MTLFunction> fn_exp_nv12 = [readback_library newFunctionWithName:@"mf_export_to_nv12_tex"];
+      id<MTLFunction> fn_exp_p010 = [readback_library newFunctionWithName:@"mf_export_to_p010_tex"];
+      id<MTLFunction> fn_exp_p210 = [readback_library newFunctionWithName:@"mf_export_to_p210_tex"];
+      if (fn_u8 == nil || fn_nv12 == nil || fn_p010 == nil || fn_exp_nv12 == nil ||
+          fn_exp_p010 == nil || fn_exp_p210 == nil) {
         return false;
       }
       pso_readback_u8 = [device newComputePipelineStateWithFunction:fn_u8 error:&err];
       pso_readback_nv12 = [device newComputePipelineStateWithFunction:fn_nv12 error:&err];
-      return pso_readback_u8 != nil && pso_readback_nv12 != nil;
+      pso_readback_p010 = [device newComputePipelineStateWithFunction:fn_p010 error:&err];
+      pso_export_nv12_tex = [device newComputePipelineStateWithFunction:fn_exp_nv12 error:&err];
+      pso_export_p010_tex = [device newComputePipelineStateWithFunction:fn_exp_p010 error:&err];
+      pso_export_p210_tex = [device newComputePipelineStateWithFunction:fn_exp_p210 error:&err];
+      return pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
+             pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil;
     }
   }
+
+  struct ExportCvKey {
+    hal::PixelFormat format = hal::PixelFormat::nv12;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool full_range = false;
+    friend bool operator==(const ExportCvKey&, const ExportCvKey&) noexcept = default;
+  };
+  struct ExportCvPoolEntry {
+    ExportCvKey key;
+    std::unique_ptr<core::FrameBufferPool> pool;
+  };
+
+  core::FrameBufferPool& export_cv_pool(const ExportCvKey& key);
 
   core::ThreadPoolExecutor gpu_pool;
   core::SerialExecutor strand;
@@ -389,14 +419,19 @@ struct MetalGpuContext::Impl {
   std::atomic<std::uint64_t> timeline_value{0};
   std::shared_ptr<CompletionTracker> completion_tracker = std::make_shared<CompletionTracker>();
   CVMetalTextureCacheRef cv_cache = nullptr;
-  // 保护 pools / upload_pools / imported_cv_pool 与 readback PSO 一次性初始化。
+  // 保护 pools / upload_pools / export_cv_pools / imported_cv_pool 与 readback PSO 一次性初始化。
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
   std::vector<PoolEntry> upload_pools;
+  std::vector<ExportCvPoolEntry> export_cv_pools;
   std::unique_ptr<core::FrameBufferPool> imported_cv_pool;
   id<MTLLibrary> readback_library = nil;
   id<MTLComputePipelineState> pso_readback_u8 = nil;
   id<MTLComputePipelineState> pso_readback_nv12 = nil;
+  id<MTLComputePipelineState> pso_readback_p010 = nil;
+  id<MTLComputePipelineState> pso_export_nv12_tex = nil;
+  id<MTLComputePipelineState> pso_export_p010_tex = nil;
+  id<MTLComputePipelineState> pso_export_p210_tex = nil;
 };
 
 MetalGpuContext::MetalGpuContext() : impl_(std::make_unique<Impl>()) {}
@@ -657,11 +692,12 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
        storage->format == hal::PixelFormat::rgba16f);
   const bool dst_supported =
       (target.format == hal::PixelFormat::bgra8 || target.format == hal::PixelFormat::rgba8 ||
-       target.format == hal::PixelFormat::nv12);
+       target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010);
   if (!src_supported || !dst_supported) {
     return core::ErrorCode::unsupported_format;
   }
-  if (target.format == hal::PixelFormat::nv12 && target.uv_data == nullptr) {
+  if ((target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010) &&
+      target.uv_data == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
   const core::FrameSync sync = frame.sync();
@@ -669,29 +705,34 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
     return core::ErrorCode::render_failed;
   }
 
-  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12。
-  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12) {
-    if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
-      return core::ErrorCode::render_failed;
-    }
-    struct ReadbackUniformsCpu {
-      std::uint32_t width = 0;
-      std::uint32_t height = 0;
-      std::uint32_t src_transfer = 0;
-      std::uint32_t dst_transfer = 1;
-      std::uint32_t dst_bgra = 1;
-      std::uint32_t pad0 = 0;
-      float y_offset = 16.0F / 255.0F;
-      float y_scale = 219.0F / 255.0F;
-      float uv_offset = 128.0F / 255.0F;
-      float uv_scale = 224.0F / 255.0F;
-      float kr = 0.2126F;
-      float kg = 0.7152F;
-      float kb = 0.0722F;
-      float pad1 = 0.0F;
-    } u{};
-    u.width = target.width;
-    u.height = target.height;
+  // 须与 metal_color_convert_shaders.hpp 中的 ReadbackUniforms 字节布局严格一致。
+  struct ReadbackUniformsCpu {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t src_transfer = 0;
+    std::uint32_t dst_transfer = 1;
+    std::uint32_t dst_bgra = 1;
+    std::uint32_t apply_gamut = 0;
+    float y_offset = 16.0F / 255.0F;
+    float y_scale = 219.0F / 255.0F;
+    float uv_offset = 128.0F / 255.0F;
+    float uv_scale = 224.0F / 255.0F;
+    float kr = 0.2126F;
+    float kg = 0.7152F;
+    float kb = 0.0722F;
+    float pad1 = 0.0F;
+    float pad2 = 0.0F;
+    float pad3 = 0.0F;
+    float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
+    float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+    float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+  };
+  static_assert(sizeof(ReadbackUniformsCpu) == 112);
+
+  auto fill_uniforms = [&](hal::PixelFormat dst_fmt, const hal::ColorInfo& out_color) noexcept {
+    ReadbackUniformsCpu u{};
+    u.width = storage->width;
+    u.height = storage->height;
     u.src_transfer =
         (storage->format == hal::PixelFormat::rgba16f &&
          (storage->color.transfer == hal::TransferFunction::linear ||
@@ -699,21 +740,35 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
             ? core::color_math::kTransferLinear
             : core::color_math::transfer_code(storage->color.transfer);
     u.dst_transfer = core::color_math::transfer_code(
-        target.output_color.transfer == hal::TransferFunction::unspecified
-            ? hal::TransferFunction::sdr
-            : target.output_color.transfer);
-    u.dst_bgra = (target.format == hal::PixelFormat::bgra8) ? 1U : 0U;
+        out_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
+                                                                 : out_color.transfer);
+    u.dst_bgra = (dst_fmt == hal::PixelFormat::bgra8) ? 1U : 0U;
+
+    const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage->color.primaries);
+    const hal::ColorPrimaries dp = core::color_math::effective_primaries(out_color.primaries);
+    if (sp != dp) {
+      const core::color_math::Mat3 gm = core::color_math::gamut_matrix(sp, dp);
+      u.apply_gamut = 1U;
+      for (int j = 0; j < 3; ++j) {
+        u.gamut_row0[j] = gm.m[0][j];
+        u.gamut_row1[j] = gm.m[1][j];
+        u.gamut_row2[j] = gm.m[2][j];
+      }
+    }
 
     const hal::MatrixCoefficients out_mat =
-        target.output_color.matrix == hal::MatrixCoefficients::identity ||
-                target.output_color.matrix == hal::MatrixCoefficients::unspecified
-            ? hal::MatrixCoefficients::bt709
-            : target.output_color.matrix;
-    const hal::ColorRange out_range = target.output_color.range == hal::ColorRange::unspecified
+        (out_color.matrix == hal::MatrixCoefficients::identity ||
+         out_color.matrix == hal::MatrixCoefficients::unspecified)
+            ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
+                                                 : hal::MatrixCoefficients::bt709)
+            : out_color.matrix;
+    const hal::ColorRange out_range = out_color.range == hal::ColorRange::unspecified
                                           ? hal::ColorRange::limited
-                                          : target.output_color.range;
+                                          : out_color.range;
+    const bool is_10bit_dst =
+        (dst_fmt == hal::PixelFormat::p010 || dst_fmt == hal::PixelFormat::p210);
     const core::color_math::RgbToYuvCoeffs r2y =
-        core::color_math::rgb_to_yuv_coeffs(out_mat, out_range);
+        core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_10bit_dst);
     u.y_offset = r2y.y_offset;
     u.y_scale = r2y.y_scale;
     u.uv_offset = r2y.uv_offset;
@@ -721,6 +776,16 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
     u.kr = r2y.kr;
     u.kg = r2y.kg;
     u.kb = r2y.kb;
+    return u;
+  };
+
+  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010。
+  if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
+      target.format == hal::PixelFormat::p010) {
+    if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
+      return core::ErrorCode::render_failed;
+    }
+    const ReadbackUniformsCpu u = fill_uniforms(target.format, target.output_color);
 
     @autoreleasepool {
       id<MTLTexture> mtl_tex = storage->planes[0];
@@ -730,12 +795,14 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
         return core::ErrorCode::render_failed;
       }
 
-      if (target.format == hal::PixelFormat::nv12) {
-        const std::size_t y_row_bytes = target.width;
+      if (target.format == hal::PixelFormat::nv12 || target.format == hal::PixelFormat::p010) {
+        const bool is_p010 = (target.format == hal::PixelFormat::p010);
+        const std::size_t sample_bytes = is_p010 ? 2U : 1U;
+        const std::size_t y_row_bytes = static_cast<std::size_t>(target.width) * sample_bytes;
         const std::size_t y_dst_stride = target.stride == 0 ? y_row_bytes : target.stride;
         const std::uint32_t cw = (target.width + 1U) / 2U;
         const std::uint32_t ch = (target.height + 1U) / 2U;
-        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
+        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U * sample_bytes;
         const std::size_t uv_dst_stride = target.uv_stride == 0 ? uv_row_bytes : target.uv_stride;
         if (y_dst_stride < y_row_bytes || uv_dst_stride < uv_row_bytes) {
           [enc endEncoding];
@@ -751,7 +818,7 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
           [enc endEncoding];
           return core::ErrorCode::render_failed;
         }
-        [enc setComputePipelineState:impl_->pso_readback_nv12];
+        [enc setComputePipelineState:is_p010 ? impl_->pso_readback_p010 : impl_->pso_readback_nv12];
         [enc setTexture:mtl_tex atIndex:0];
         [enc setBuffer:y_buf offset:0 atIndex:0];
         [enc setBuffer:uv_buf offset:0 atIndex:1];
@@ -931,6 +998,317 @@ bool MetalGpuContext::readback_to_cpu(const core::FrameRef& frame) noexcept {
                     fromRegion:MTLRegionMake2D(0, 0, w, h)
                    mipmapLevel:0];
   return true;
+}
+
+namespace {
+
+struct ExportCvPixelBufferStorage : hal::GpuTexture {
+  CvPixelBufferBox box{};
+  ~ExportCvPixelBufferStorage() {
+    if (box.pixel_buffer != nullptr) {
+      CVPixelBufferRelease(box.pixel_buffer);
+      box.pixel_buffer = nullptr;
+    }
+  }
+};
+
+OSType cv_export_pixel_format(hal::PixelFormat fmt, bool full_range) noexcept {
+  if (fmt == hal::PixelFormat::p010) {
+    return full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                      : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+  }
+  if (fmt == hal::PixelFormat::p210) {
+    return full_range ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange
+                      : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
+  }
+  return full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                    : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+}
+
+void attach_cv_color_info(CVPixelBufferRef pb, const hal::ColorInfo& color) noexcept {
+  if (pb == nullptr) {
+    return;
+  }
+  CFStringRef pri = kCVImageBufferColorPrimaries_ITU_R_709_2;
+  switch (color.primaries) {
+    case hal::ColorPrimaries::bt601:
+      pri = kCVImageBufferColorPrimaries_SMPTE_C;
+      break;
+    case hal::ColorPrimaries::display_p3:
+      pri = kCVImageBufferColorPrimaries_P3_D65;
+      break;
+    case hal::ColorPrimaries::bt2020:
+      pri = kCVImageBufferColorPrimaries_ITU_R_2020;
+      break;
+    case hal::ColorPrimaries::bt709:
+    case hal::ColorPrimaries::unspecified:
+      break;
+  }
+  CFStringRef trc = kCVImageBufferTransferFunction_ITU_R_709_2;
+  switch (color.transfer) {
+    case hal::TransferFunction::srgb:
+      trc = kCVImageBufferTransferFunction_sRGB;
+      break;
+    case hal::TransferFunction::linear:
+      trc = kCVImageBufferTransferFunction_Linear;
+      break;
+    case hal::TransferFunction::pq:
+      trc = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
+      break;
+    case hal::TransferFunction::hlg:
+      trc = kCVImageBufferTransferFunction_ITU_R_2100_HLG;
+      break;
+    case hal::TransferFunction::sdr:
+    case hal::TransferFunction::unspecified:
+      break;
+  }
+  CFStringRef mat = kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+  switch (color.matrix) {
+    case hal::MatrixCoefficients::bt601:
+      mat = kCVImageBufferYCbCrMatrix_ITU_R_601_4;
+      break;
+    case hal::MatrixCoefficients::bt2020_ncl:
+    case hal::MatrixCoefficients::smpte2085:
+      mat = kCVImageBufferYCbCrMatrix_ITU_R_2020;
+      break;
+    case hal::MatrixCoefficients::bt709:
+    case hal::MatrixCoefficients::identity:
+    case hal::MatrixCoefficients::unspecified:
+      if (color.primaries == hal::ColorPrimaries::bt2020) {
+        mat = kCVImageBufferYCbCrMatrix_ITU_R_2020;
+      }
+      break;
+  }
+  CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, pri, kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, trc,
+                        kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, mat, kCVAttachmentMode_ShouldPropagate);
+}
+
+core::BufferTraits export_cv_traits(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
+                                    bool full_range) {
+  core::BufferTraits traits;
+  traits.create = [fmt, width, height, full_range]() -> void* {
+    @autoreleasepool {
+      auto* storage = new ExportCvPixelBufferStorage{};
+      storage->width = width;
+      storage->height = height;
+      storage->format = fmt;
+      storage->kind = hal::TextureKind::platform_buffer;
+      NSDictionary* attrs = @{
+        (__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey : @{},
+        (__bridge NSString*)kCVPixelBufferMetalCompatibilityKey : @YES,
+      };
+      CVPixelBufferRef pb = nullptr;
+      const CVReturn rc = CVPixelBufferCreate(
+          kCFAllocatorDefault, width, height, cv_export_pixel_format(fmt, full_range),
+          (__bridge CFDictionaryRef)attrs, &pb);
+      if (rc == kCVReturnSuccess && pb != nullptr) {
+        storage->box.pixel_buffer = pb;
+        storage->native_texture = &storage->box;
+      }
+      return hal::to_texture_payload(storage);
+    }
+  };
+  traits.destroy = [](void* payload) {
+    @autoreleasepool {
+      delete hal::texture_storage_cast<ExportCvPixelBufferStorage>(payload);
+    }
+  };
+  traits.payload_size = 0;
+  return traits;
+}
+
+}  // namespace
+
+core::FrameBufferPool& MetalGpuContext::Impl::export_cv_pool(const ExportCvKey& key) {
+  std::lock_guard<std::mutex> lock(pools_mutex);
+  for (ExportCvPoolEntry& entry : export_cv_pools) {
+    if (entry.key == key) {
+      return *entry.pool;
+    }
+  }
+  export_cv_pools.push_back(ExportCvPoolEntry{
+      key, std::make_unique<core::FrameBufferPool>(
+               export_cv_traits(key.format, key.width, key.height, key.full_range), 4)});
+  return *export_cv_pools.back().pool;
+}
+
+core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
+    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color) {
+  if (!frame.valid() || impl_ == nullptr || impl_->device == nil || impl_->command_queue == nil ||
+      impl_->cv_cache == nullptr) {
+    return core::ErrorCode::unsupported_format;
+  }
+  if (format != hal::PixelFormat::nv12 && format != hal::PixelFormat::p010 &&
+      format != hal::PixelFormat::p210) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const auto* tex = frame.as<hal::GpuTexture>();
+  if (tex == nullptr || tex->kind != hal::TextureKind::native_texture) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const auto* storage = hal::texture_storage_cast<MetalTextureStorage>(frame.payload());
+  if (storage == nullptr || storage->plane_count == 0 || storage->planes[0] == nil ||
+      storage->width == 0 || storage->height == 0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (storage->format != hal::PixelFormat::bgra8 && storage->format != hal::PixelFormat::rgba8 &&
+      storage->format != hal::PixelFormat::rgba16f) {
+    return core::ErrorCode::unsupported_format;
+  }
+  if (!impl_->ensure_readback_pipelines()) {
+    return core::ErrorCode::render_failed;
+  }
+
+  const core::FrameSync sync = frame.sync();
+  if (!sync.ready() && !wait_cpu(sync)) {
+    return core::ErrorCode::render_failed;
+  }
+
+  const bool full_range = (output_color.range == hal::ColorRange::full);
+  const Impl::ExportCvKey key{format, storage->width, storage->height, full_range};
+  core::BufferHandle handle = impl_->export_cv_pool(key).acquire();
+  if (!handle.valid()) {
+    return core::ErrorCode::render_failed;
+  }
+  auto* dst = hal::texture_storage_cast<ExportCvPixelBufferStorage>(handle.data());
+  if (dst == nullptr || dst->box.pixel_buffer == nullptr) {
+    return core::ErrorCode::render_failed;
+  }
+  dst->color = output_color;
+  attach_cv_color_info(dst->box.pixel_buffer, output_color);
+
+  struct ReadbackUniformsCpu {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t src_transfer = 0;
+    std::uint32_t dst_transfer = 1;
+    std::uint32_t dst_bgra = 1;
+    std::uint32_t apply_gamut = 0;
+    float y_offset = 16.0F / 255.0F;
+    float y_scale = 219.0F / 255.0F;
+    float uv_offset = 128.0F / 255.0F;
+    float uv_scale = 224.0F / 255.0F;
+    float kr = 0.2126F;
+    float kg = 0.7152F;
+    float kb = 0.0722F;
+    float pad1 = 0.0F;
+    float pad2 = 0.0F;
+    float pad3 = 0.0F;
+    float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
+    float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+    float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+  } u{};
+  static_assert(sizeof(ReadbackUniformsCpu) == 112);
+
+  u.width = storage->width;
+  u.height = storage->height;
+  u.src_transfer =
+      (storage->format == hal::PixelFormat::rgba16f &&
+       (storage->color.transfer == hal::TransferFunction::linear ||
+        storage->color.transfer == hal::TransferFunction::unspecified))
+          ? core::color_math::kTransferLinear
+          : core::color_math::transfer_code(storage->color.transfer);
+  u.dst_transfer = core::color_math::transfer_code(
+      output_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
+                                                                  : output_color.transfer);
+  const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage->color.primaries);
+  const hal::ColorPrimaries dp = core::color_math::effective_primaries(output_color.primaries);
+  if (sp != dp) {
+    const core::color_math::Mat3 gm = core::color_math::gamut_matrix(sp, dp);
+    u.apply_gamut = 1U;
+    for (int j = 0; j < 3; ++j) {
+      u.gamut_row0[j] = gm.m[0][j];
+      u.gamut_row1[j] = gm.m[1][j];
+      u.gamut_row2[j] = gm.m[2][j];
+    }
+  }
+  const hal::MatrixCoefficients out_mat =
+      (output_color.matrix == hal::MatrixCoefficients::identity ||
+       output_color.matrix == hal::MatrixCoefficients::unspecified)
+          ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
+                                               : hal::MatrixCoefficients::bt709)
+          : output_color.matrix;
+  const hal::ColorRange out_range = output_color.range == hal::ColorRange::unspecified
+                                        ? hal::ColorRange::limited
+                                        : output_color.range;
+  const bool is_10bit = (format == hal::PixelFormat::p010 || format == hal::PixelFormat::p210);
+  const core::color_math::RgbToYuvCoeffs r2y =
+      core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_10bit);
+  u.y_offset = r2y.y_offset;
+  u.y_scale = r2y.y_scale;
+  u.uv_offset = r2y.uv_offset;
+  u.uv_scale = r2y.uv_scale;
+  u.kr = r2y.kr;
+  u.kg = r2y.kg;
+  u.kb = r2y.kb;
+
+  @autoreleasepool {
+    NSDictionary* tex_attrs = @{
+      (__bridge NSString*)kCVMetalTextureUsage :
+          @(MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead),
+    };
+    const std::uint32_t cw = (storage->width + 1U) / 2U;
+    const std::uint32_t ch =
+        (format == hal::PixelFormat::p210) ? storage->height : ((storage->height + 1U) / 2U);
+    const MTLPixelFormat y_fmt = is_10bit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
+    const MTLPixelFormat uv_fmt = is_10bit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
+
+    CVMetalTextureRef cv_y = nullptr;
+    CVMetalTextureRef cv_uv = nullptr;
+    const CVReturn rc0 = CVMetalTextureCacheCreateTextureFromImage(
+        kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
+        (__bridge CFDictionaryRef)tex_attrs, y_fmt, storage->width, storage->height, 0, &cv_y);
+    const CVReturn rc1 = CVMetalTextureCacheCreateTextureFromImage(
+        kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
+        (__bridge CFDictionaryRef)tex_attrs, uv_fmt, cw, ch, 1, &cv_uv);
+    if (rc0 != kCVReturnSuccess || rc1 != kCVReturnSuccess || cv_y == nullptr || cv_uv == nullptr) {
+      if (cv_y != nullptr) CFRelease(cv_y);
+      if (cv_uv != nullptr) CFRelease(cv_uv);
+      return core::ErrorCode::unsupported_format;
+    }
+
+    id<MTLTexture> y_tex = CVMetalTextureGetTexture(cv_y);
+    id<MTLTexture> uv_tex = CVMetalTextureGetTexture(cv_uv);
+    if (y_tex == nil || uv_tex == nil) {
+      CFRelease(cv_y);
+      CFRelease(cv_uv);
+      return core::ErrorCode::render_failed;
+    }
+
+    id<MTLCommandBuffer> cmd = [impl_->command_queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    if (cmd == nil || enc == nil) {
+      CFRelease(cv_y);
+      CFRelease(cv_uv);
+      return core::ErrorCode::render_failed;
+    }
+    id<MTLComputePipelineState> pso =
+        (format == hal::PixelFormat::p210)
+            ? impl_->pso_export_p210_tex
+            : (format == hal::PixelFormat::p010 ? impl_->pso_export_p010_tex
+                                                : impl_->pso_export_nv12_tex);
+    [enc setComputePipelineState:pso];
+    [enc setTexture:storage->planes[0] atIndex:0];
+    [enc setTexture:y_tex atIndex:1];
+    [enc setTexture:uv_tex atIndex:2];
+    [enc setBytes:&u length:sizeof(u) atIndex:0];
+    const MTLSize tg = MTLSizeMake(16, 16, 1);
+    const MTLSize grid = MTLSizeMake(cw, ch, 1);
+    [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+    [enc endEncoding];
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    const bool ok = ([cmd status] == MTLCommandBufferStatusCompleted);
+    CFRelease(cv_y);
+    CFRelease(cv_uv);
+    if (!ok) {
+      return core::ErrorCode::render_failed;
+    }
+  }
+
+  return core::FrameRef(std::move(handle));
 }
 
 }  // namespace yacut::platform::apple

@@ -91,6 +91,8 @@ struct ExportVideoOptions {
   hal::ColorInfo color{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
                        hal::MatrixCoefficients::bt709, hal::ColorRange::limited,
                        hal::BitDepth::bit8};
+  // 可选 HDR 静态元数据（MaxCLL / MaxFALL / Mastering Display），非空时随导出流写入容器 mdcv / clli。
+  std::optional<hal::HdrStaticMetadata> hdr_metadata;
 
   std::string preferred_backend;        // 空串：优先 BackendRegistry 硬编
   bool allow_software_fallback = true;  // 硬编不可用时允许回落 FFmpeg 软编
@@ -118,7 +120,7 @@ struct ExportAudioOptions {
 };
 
 struct ExportContainerOptions {
-  std::string format = "mp4";  // "mp4" / "mov" / "mkv" / "m4a" / "mp3" / "wav"（mp3/wav 仅纯音频导出）
+  std::string format = "mp4";  // "mp4" / "mov" / "mkv" / "webm" / "m4a" / "mp3" / "wav"（mp3/wav 仅纯音频导出）
   bool fast_start = true;      // MP4/MOV 将 moov 索引前置支持流式秒开
   std::vector<std::pair<std::string, std::string>> metadata;
 };

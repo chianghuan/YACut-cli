@@ -54,6 +54,7 @@ add_library(yacut_core STATIC
   trace/trace.cpp
   trace/metrics.cpp
   platform/atomic_file.cpp
+  icc_profile.cpp
   present_geometry.cpp
   language.cpp
   version.cpp

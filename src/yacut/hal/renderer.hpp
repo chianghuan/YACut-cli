@@ -148,11 +148,11 @@ struct ReadbackTarget {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   PixelFormat format = PixelFormat::bgra8;
-  // 多平面目标（如 NV12 的 UV 平面）使用；单平面格式置 nullptr。
+  // 多平面目标（如 NV12 / P010 的 UV 平面）使用；单平面格式置 nullptr。
   std::uint8_t* uv_data = nullptr;
-  // NV12 UV 平面每行字节跨度；0 表示紧密排列（((width + 1) / 2) * 2）。
+  // NV12 / P010 UV 平面每行字节跨度；0 表示紧密排列（NV12: ((w+1)/2)*2，P010: ((w+1)/2)*4）。
   std::size_t uv_stride = 0;
-  // 目标色彩描述（GPU 回读转换如 rgba16f → bgra8 / nv12 时决定 OETF、YUV 矩阵与量化范围）。
+  // 目标色彩描述（GPU 回读转换如 rgba16f → bgra8 / nv12 / p010 时决定 OETF、YUV 矩阵与量化范围）。
   ColorInfo output_color{};
 };
 
@@ -178,10 +178,22 @@ class IGpuContext {
   // 导入外部平台纹理；不支持的路径返回错误码，由调用方降级。
   virtual core::Expected<ImportedTexture> import_texture(const ExternalTexture& external) = 0;
 
+  // 当前 GPU 上下文是否支持 TextureKind::platform_buffer 零拷贝外部显存导入
+  // （Apple CVPixelBuffer / Windows D3D11 NT Handle / Linux DMA-BUF）。
+  virtual bool supports_platform_buffer_import() const noexcept { return false; }
+
   // 等待某帧的上游 GPU 工作完成（CPU 侧阻塞），供非直通呈现/回读等必须读到最终像素的路径调用。
   // 异步后端（Vulkan / Metal）实现为等待 timeline 到达 sync.seq；
   // 同步后端（CPU / Mock）载荷天然就绪，默认实现直接返回 true。
   virtual bool wait_cpu(core::FrameSync /*sync*/) { return true; }
+
+  // 可选零拷贝硬件导出路径：将 GPU 渲染纹理在 GPU 侧直接转码写入平台硬件缓冲
+  // （如 Apple IOSurface-backed CVPixelBuffer），返回 kind == TextureKind::platform_buffer 的帧
+  // 供硬件编码器零 CPU 拷贝直吞；不支持时返回 unsupported_format，调用方无感降级到 readback()。
+  virtual core::Expected<core::FrameRef> export_platform_buffer(
+      const core::FrameRef& /*frame*/, PixelFormat /*format*/, const ColorInfo& /*output_color*/) {
+    return core::ErrorCode::unsupported_format;
+  }
 
   // 跨线程安全的等尺寸像素回读原语（支持 BGRA8 / RGBA8，原生兼容 cpu_buffer 透传）。
   // GPU 后端覆写此方法处理 native_texture，并在遇 cpu_buffer 时委托基类实现。
@@ -298,6 +310,9 @@ struct ColorConvertRequest {
   std::optional<HdrStaticMetadata> hdr_metadata;  // HDR10 静态元数据（可选，缺省按 1000 nits 映射）
   int rotation_cw = 0;        // 0 / 90 / 180 / 270
   bool flip_horizontal = false;
+  // 为 true 且输出为 rgba16f 线性工作空间时，HDR（PQ/HLG）源直接解码为线性绝对亮度（nits/203），
+  // 不做 BT.2390 压缩与 [0,1] 截断，供 BT.2020 HDR 线性合成与 10-bit HDR 导出闭环使用。
+  bool preserve_hdr_linear = false;
 };
 
 // 单轨色彩转换渲染器（由支持 GPU 加速的 IRenderer 可选暴露）。

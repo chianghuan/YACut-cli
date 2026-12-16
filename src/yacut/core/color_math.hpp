@@ -179,6 +179,46 @@ inline float bt2390_tonemap_nits(float nits, float src_peak_nits) noexcept {
   return std::clamp(pq_to_nits(e4), 0.0F, kSdrReferenceWhiteNits);
 }
 
+// HLG 场景线性光 [0, 1] → HLG 信号 [0, 1]（ITU-R BT.2100 OETF）。
+inline float hlg_oetf(float e) noexcept {
+  constexpr float kA = 0.17883277F;
+  constexpr float kB = 0.28466892F;
+  constexpr float kC = 0.55991073F;
+  e = std::clamp(e, 0.0F, 1.0F);
+  if (e <= (1.0F / 12.0F)) {
+    return std::sqrt(3.0F * e);
+  }
+  return kA * std::log(12.0F * e - kB) + kC;
+}
+
+// 绝对显示亮度（nits，基准 1000 nits 峰值）→ HLG 信号 RGB [0, 1]（BT.2100 逆 OOTF + OETF）。
+inline std::array<float, 3> nits_to_hlg_rgb(float r_nits, float g_nits, float b_nits) noexcept {
+  const float dr = std::max(r_nits, 0.0F) / 1000.0F;
+  const float dg = std::max(g_nits, 0.0F) / 1000.0F;
+  const float db = std::max(b_nits, 0.0F) / 1000.0F;
+  const float yd = 0.2627F * dr + 0.6780F * dg + 0.0593F * db;
+  if (yd <= 1e-7F) {
+    return {0.0F, 0.0F, 0.0F};
+  }
+  // Forward OOTF: d = ys^(gamma - 1) * s, gamma = 1.2 => yd = ys^1.2 => ys^(-0.2) = yd^(-1/6).
+  const float inv_ootf = std::pow(yd, -1.0F / 6.0F);
+  return {hlg_oetf(dr * inv_ootf), hlg_oetf(dg * inv_ootf), hlg_oetf(db * inv_ootf)};
+}
+
+// HDR（PQ / HLG）→ 线性 HDR 工作空间（以 SDR 参考白 203 nits 为 1.0，保留 >1.0 高光不做 BT.2390 压缩）。
+inline std::array<float, 3> hdr_to_hdr_linear_rgb(float r, float g, float b,
+                                                  std::uint32_t src_tf) noexcept {
+  std::array<float, 3> nits{};
+  if (src_tf == kTransferPq) {
+    nits = {pq_to_nits(r), pq_to_nits(g), pq_to_nits(b)};
+  } else {
+    nits = hlg_rgb_to_nits(r, g, b);
+  }
+  constexpr float kInvWhite = 1.0F / kSdrReferenceWhiteNits;
+  return {std::max(nits[0] * kInvWhite, 0.0F), std::max(nits[1] * kInvWhite, 0.0F),
+          std::max(nits[2] * kInvWhite, 0.0F)};
+}
+
 // HDR（PQ / HLG）→ SDR 线性光 [0, 1]（MaxRGB BT.2390，保色相且避免通道硬截断偏色）。
 inline std::array<float, 3> hdr_to_sdr_linear_rgb(float r, float g, float b, std::uint32_t src_tf,
                                                   float src_peak_nits) noexcept {
@@ -226,6 +266,40 @@ inline float from_linear(float v, std::uint32_t code) noexcept {
   if (code == kTransferLinear) return v;
   if (code == kTransferSrgb) return linear_to_srgb(v);
   return linear_to_bt709(v);
+}
+
+// 线性光（1.0 == 203 nits）→ 目标传递函数信号 RGB [0, 1]：
+// - PQ：乘以 203 nits 后应用 ST.2084 逆 EOTF；
+// - HLG：乘以 203 nits 后应用 BT.2100 逆 OOTF + HLG OETF；
+// - SDR / sRGB：若存在 >1.0 的 HDR 高光则自动经 MaxRGB BT.2390 软滚降，[0,1] SDR 像素无损直通。
+inline std::array<float, 3> linear_to_encoded_rgb(float r, float g, float b,
+                                                  std::uint32_t dst_tf,
+                                                  float hdr_peak_nits = 1000.0F) noexcept {
+  r = std::max(r, 0.0F);
+  g = std::max(g, 0.0F);
+  b = std::max(b, 0.0F);
+  if (dst_tf == kTransferLinear) {
+    return {r, g, b};
+  }
+  if (dst_tf == kTransferPq) {
+    return {nits_to_pq(r * kSdrReferenceWhiteNits), nits_to_pq(g * kSdrReferenceWhiteNits),
+            nits_to_pq(b * kSdrReferenceWhiteNits)};
+  }
+  if (dst_tf == kTransferHlg) {
+    return nits_to_hlg_rgb(r * kSdrReferenceWhiteNits, g * kSdrReferenceWhiteNits,
+                           b * kSdrReferenceWhiteNits);
+  }
+  const float peak = std::max({r, g, b});
+  if (peak > 1.0F) {
+    const float peak_nits = peak * kSdrReferenceWhiteNits;
+    const float eff_peak = std::max(hdr_peak_nits, peak_nits);
+    const float mapped = bt2390_tonemap_nits(peak_nits, eff_peak);
+    const float scale = (mapped / peak_nits);
+    r = std::clamp(r * scale, 0.0F, 1.0F);
+    g = std::clamp(g * scale, 0.0F, 1.0F);
+    b = std::clamp(b * scale, 0.0F, 1.0F);
+  }
+  return {from_linear(r, dst_tf), from_linear(g, dst_tf), from_linear(b, dst_tf)};
 }
 
 // ─── CPU 1D LUT 加速表（懒初始化，线程安全）───
@@ -343,18 +417,57 @@ struct RgbToYuvCoeffs {
 };
 
 inline constexpr RgbToYuvCoeffs rgb_to_yuv_coeffs(hal::MatrixCoefficients matrix,
-                                                  hal::ColorRange range) noexcept {
+                                                  hal::ColorRange range,
+                                                  bool is_10bit = false) noexcept {
   RgbToYuvCoeffs c{};
   const bool full_range = (range == hal::ColorRange::full);
-  c.y_offset = full_range ? 0.0F : (16.0F / 255.0F);
-  c.y_scale = full_range ? 1.0F : (219.0F / 255.0F);
-  c.uv_offset = 128.0F / 255.0F;
-  c.uv_scale = full_range ? 1.0F : (224.0F / 255.0F);
+  if (is_10bit) {
+    c.y_offset = full_range ? 0.0F : (64.0F / 1023.0F);
+    c.y_scale = full_range ? 1.0F : (876.0F / 1023.0F);
+    c.uv_offset = 512.0F / 1023.0F;
+    c.uv_scale = full_range ? 1.0F : (896.0F / 1023.0F);
+  } else {
+    c.y_offset = full_range ? 0.0F : (16.0F / 255.0F);
+    c.y_scale = full_range ? 1.0F : (219.0F / 255.0F);
+    c.uv_offset = 128.0F / 255.0F;
+    c.uv_scale = full_range ? 1.0F : (224.0F / 255.0F);
+  }
   const LumaWeights w = luma_weights_for_matrix(matrix);
   c.kr = w.kr;
   c.kg = w.kg;
   c.kb = w.kb;
   return c;
+}
+
+// 8-bit 整数定点（Q8，×256）RGB→YUV 系数（BT.601 / BT.709 / BT.2020 NCL × Limited / Full），
+// 供软编/硬编 RGB→YUV 兜底路径共用单一事实源。
+struct RgbToYuvFixedQ8 {
+  int yr, yg, yb, y_offset;
+  int ur, ug, ub;
+  int vr, vg, vb;
+};
+
+inline constexpr RgbToYuvFixedQ8 rgb_to_yuv_fixed_q8(hal::MatrixCoefficients matrix,
+                                                     hal::ColorRange range) noexcept {
+  const bool full = (range == hal::ColorRange::full);
+  if (matrix == hal::MatrixCoefficients::bt601) {
+    if (full) {
+      return {77, 150, 29, 0, -43, -85, 128, 128, -107, -21};
+    }
+    return {66, 129, 25, 16, -38, -74, 112, 112, -94, -18};
+  }
+  if (matrix == hal::MatrixCoefficients::bt2020_ncl ||
+      matrix == hal::MatrixCoefficients::smpte2085) {
+    if (full) {
+      return {67, 174, 15, 0, -36, -92, 128, 128, -118, -10};
+    }
+    return {58, 149, 13, 16, -31, -81, 112, 112, -103, -9};
+  }
+  // 默认 BT.709。
+  if (full) {
+    return {54, 183, 18, 0, -29, -99, 128, 128, -116, -12};
+  }
+  return {47, 157, 16, 16, -26, -87, 112, 112, -102, -10};
 }
 
 inline simd::IntMatrixQ13 yuv_to_rgb_q13(hal::MatrixCoefficients matrix,

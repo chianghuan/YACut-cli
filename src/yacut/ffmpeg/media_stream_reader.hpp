@@ -133,6 +133,7 @@ struct ReaderStats {
   std::uint64_t packets_skipped = 0;
   std::uint64_t budget_overruns = 0;
   std::uint64_t discontinuities = 0;
+  std::uint64_t dts_exceeds_pts = 0;
   std::uint64_t seek_count = 0;
 };
 

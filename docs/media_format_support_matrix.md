@@ -1,12 +1,12 @@
 # YACut.CLI 全平台音视频、容器与像素格式支持及许可汇总表（临时双许可口径）
 
 > **说明**：本表基于当前仓库源码实现（含音频编解码底座、通用 8/10-bit 视频解码、Windows D3D11VA / Apple VideoToolbox / Linux NVDEC·VA-API·V4L2 M2M 硬件探测、Apple VideoToolbox 与 Win/Linux/V4L2 M2M 硬件视频编码、许可分流软编 `SVT-AV1`/`OpenH264`、MP3 编码、全量 8/10-bit 像素格式与 12/16-bit 归一化，以及 PQ/HLG + BT.2390 HDR→SDR 色彩管线）汇总分类。
-> - **许可评估口径（临时）**：当前开发阶段按 **AGPLv3 + 商业闭源双许可**（见 [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md) 与 [`src/yacut/ffmpeg/CMakeLists.txt`](../src/yacut/ffmpeg/CMakeLists.txt) 仅动态链接 LGPL、禁止 `libswscale` 与 GPL 传染，商业闭源发行使用 `-DYACUT_ALLOW_GPL_CODECS=OFF`）评估；后续发布策略调整时按需复核。
+> - **许可评估口径（临时）**：当前开发阶段暂采用 **AGPLv3 + 商业闭源双许可**（见 [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md) 与 [`src/yacut/ffmpeg/CMakeLists.txt`](../src/yacut/ffmpeg/CMakeLists.txt)），主要出于**编解码器代码许可证边界（`libx264`/`libx265` GPL v2 隔离、FFmpeg LGPL 动态链接与禁止 `libswscale`）及音视频标准专利池（H.264 / HEVC / AAC / AC-3 等商业专利合规，优先走 OS 硬件/原生编解码并配合免专利软库 `libdav1d`/`SVT-AV1`/`libvpx`/`OpenH264`）**的综合考虑；商业闭源发行须使用 `-DYACUT_ALLOW_GPL_CODECS=OFF`，后续随项目成熟可能调整。
 > - **状态图例**：`✅ 硬` = 平台原生/硬件加速（已实现探测与自动回落）；`✅ 软` = 通用软件实现/兜底；`✅ 原生` = OS 原生库（零第三方依赖）；`🟡 观察/部分` = 观察性支持或受限于条件；`⏳ 待补` = 已预留契约但未落地；`❌ 不支持` = 明确拒绝或不在边界内。
 > - **验证说明**：
->   - **macOS arm64 实机验证**：Apple 全栈（VideoToolbox 8/10-bit 硬解与硬编、ProRes 硬解、AudioToolbox 编解码、Metal 10-bit 零拷贝 + BT.2390、CoreAudio）+ FFmpeg 许可分流软编（SVT-AV1 / OpenH264 / `YACUT_ALLOW_GPL_CODECS` 门禁）+ AV1 MP4/MKV 往返 + MP3 导出已在真实 macOS arm64 宿主通过全量单测（**595/595**）与压测（**35/35**）；
->   - **Windows 验证**：原有后端（D3D11VA 8/10-bit / MF Audio / Vulkan / WIC / WASAPI）已在真实 Windows + RTX 3060 Ti 宿主通过实机单测；本次新增的 D3D11VA MJPEG/MPEG-4 探测、`FFmpegHwVideoEncoder`（NVENC/QSV/AMF/MF）与 MF Opus/ALAC 编码探测待 Windows 宿主实机回归；
->   - **Linux 验证**：已落地 `FFmpegLinuxHwVideoDecoder`（NVDEC/VA-API/V4L2 M2M）、`FFmpegHwVideoEncoder`（NVENC/VA-API/V4L2 M2M）与 `register_linux_backends`，待 Linux 宿主实机回归；iOS / Android / 鸿蒙为架构设计与规划态对照。视频硬编与许可分流详案见 [`video_encoding_plan.md`](video_encoding_plan.md)。
+>   - **macOS arm64 实机验证**：Apple 全栈（VideoToolbox 8/10-bit H.264/HEVC/ProRes 硬解与硬编、**Metal → IOSurface CVPixelBuffer → VideoToolbox 零拷贝导出**、AudioToolbox 编解码、Metal 10-bit 零拷贝 + `WorkingColorSpace::bt2020_hdr` 线性直通与 `P010` 回读、CoreAudio）+ `Muxer` `mdcv`/`clli` 写回 + 无头 ICC v2/v4 / 10-bit 图片 / APNG / Animated WebP + FFmpeg 许可分流软编（SVT-AV1 / OpenH264 / `libvpx-vp9` / `prores_ks`）+ WebM/MOV/MP4/MKV/MP3 导出已在真实 macOS arm64 宿主通过全量单测（**614/614**）与压测（**35/35**）；
+>   - **Windows 验证**：原有后端（D3D11VA 8/10-bit / MF Audio / Vulkan / WIC / WASAPI）已在真实 Windows + RTX 3060 Ti 宿主通过实机单测；本次新增的 D3D11VA→Vulkan 外部显存零拷贝（`VK_KHR_external_memory_win32`）、MJPEG/MPEG-4 探测、`FFmpegHwVideoEncoder`（NVENC/QSV/AMF/MF，含 VP9 QSV）与 MF Opus/ALAC 编码探测待 Windows 宿主实机回归；
+>   - **Linux 验证**：已落地 `FFmpegLinuxHwVideoDecoder`（NVDEC/VA-API 含 DMA-BUF→Vulkan 零拷贝/V4L2 M2M）、`FFmpegHwVideoEncoder`（NVENC/VA-API/V4L2 M2M，含 VP9 VA-API/QSV）、`LinuxAlsaAudioOutput`（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）与无声卡静音自动降级，待 Linux 宿主实机回归；iOS / Android / 鸿蒙为架构设计与规划态对照。视频硬编与许可分流详案见 [`video_encoding_plan.md`](video_encoding_plan.md)。
 
 ---
 
@@ -26,7 +26,7 @@
 | **MPEG-4 Part 2 (`mp4v`/Xvid/DivX)** | ✅ 硬(探测) + 软 | ✅ 硬(探测) + 软 | ✅ 硬(探测) + 软 | ⏳ 软 | ⏳ 软 | ⏳ 软 | Win: D3D11VA(`MPEG4PT2_VLD` 探测) → FFmpeg `mpeg4`<br>Linux: NVDEC → VA-API → V4L2 M2M → FFmpeg（`raw_packet` + `extradata` 直通） | **LGPL v2.1+**，主要专利已过期 |
 | **MPEG-2 / MPEG-1** | ✅ 硬(MPEG-2) + 软 | ✅ 硬(探测) + 软 | ✅ 硬(MPEG-2 探测) + 软 | ⏳ 软 | ⏳ 软 | ⏳ 软 | Win: D3D11VA(MPEG-2) → FFmpeg `mpeg2video`/`mpeg1video`<br>Linux: NVDEC → VA-API → V4L2 M2M → FFmpeg | **LGPL v2.1+**，专利已过期 |
 | **WMV1 / WMV2 / WMV3 / VC-1** | ✅ 硬(WMV3/VC-1) + 软 | ✅ 软（无硬件硅片） | ✅ 硬(WMV3/VC-1 探测) + 软 | ⏳ 软 | ⏳ 软 | ⏳ 软 | Win: D3D11VA(VC-1/WMV3) → FFmpeg<br>Linux: NVDEC → VA-API → V4L2 M2M(VC-1) → FFmpeg `wmv1`/`wmv2`/`wmv3`/`vc1` | **LGPL v2.1+**（专利基本过期） |
-| **动画 GIF（多帧视频流）** | ✅ 软（无硬件硅片） | ✅ 软（无硬件硅片） | ✅ 软（无硬件硅片） | ⏳ 软 | ⏳ 软 | ⏳ 软 | FFmpeg `gif` 解码输出 `BGRA8`/`PAL8→RGBA8`（视频管线多帧播放） | **LGPL v2.1+**，LZW 专利已过期 |
+| **动图 GIF / APNG / Animated WebP（多帧视频流）** | ✅ 软（无硬件硅片） | ✅ 软（无硬件硅片） | ✅ 软（无硬件硅片） | ⏳ 软 | ⏳ 软 | ⏳ 软 | GIF & APNG 走 FFmpeg `gif`/`apng` 多帧解码；Animated WebP 经自研纯 C++ RIFF `ANIM`/`ANMF` 合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp) 驱动 `AV_CODEC_ID_WEBP` 输出 `RGBA8` 并支持精确 Seek | **LGPL v2.1+** + 自有零依赖 RIFF 解析器 |
 | **H.266 / VVC (8/10-bit)** | 🟡 观察性软解 | 🟡 观察性软解 | 🟡 观察性软解 | ⏳ 软 | ⏳ 软 | ⏳ 软 | FFmpeg 7+ 原生 `vvc` 软解（含 10-bit，不投入硬解与编码） | **LGPL v2.1+**；⚠️ 专利池早期复杂，仅作观察性兼容 |
 | **Rawvideo（无压缩 AVI/NUT）** | ✅ 软（纯内存拷贝） | ✅ 软（纯内存拷贝） | ✅ 软（纯内存拷贝） | ⏳ 软 | ⏳ 软 | ⏳ 软 | `MediaStreamReader` 透传 `codec_tag`/`pixel_format` 至 FFmpeg `rawvideo`（含 `P210`/`P410`/`P016` 等） | **LGPL v2.1+**，无专利 |
 | **Dolby Vision Profile 8.4 / 8.1** | ✅ 硬 + 软（基底层） | ✅ 硬 + 软（基底层） | ✅ 硬(10-bit 探测) + 软（基底层） | ⏳ 硬（基底层） | ⏳ 硬（基底层） | ⏳ 硬（基底层） | 无缝解码 10-bit HLG (8.4) / HDR10 PQ (8.1) 兼容基底层并经 BT.2390 映射至 SDR/线性 BT.709 | 兼容基底层遵循标准 HEVC/HLG/PQ，无需 Dolby 私有 SDK |
@@ -41,7 +41,8 @@
 | **H.264 (8-bit)** | ✅ 硬(NVENC/QSV/AMF/MF) + 软 | ✅ 硬(VideoToolbox) + 软 | ✅ 硬(NVENC/VA-API/**V4L2 M2M**) + 软 | ⏳ 硬（VT 共享 / AMediaCodec / AVCodec） | Win/Linux: [`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)<br>Mac: [`videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)<br>软编兜底: [`soft_video_encoder.cpp`](../src/yacut/ffmpeg/soft_video_encoder.cpp)（开源 `libx264`→`libopenh264` / 商业仅 `libopenh264`） | 商业闭源设 `-DYACUT_ALLOW_GPL_CODECS=OFF`，硬编优先、无 GPU 兜底走 **`OpenH264`**（BSD-2），编译期屏蔽 GPL `libx264` |
 | **H.265 / HEVC (8-bit / 10-bit Main10)** | ✅ 硬(8/10: NVENC/QSV/AMF/MF) + 软(仅开源 8-bit) | ✅ 硬(8/10: VideoToolbox) + 软(仅开源 8-bit) | ✅ 硬(8/10: NVENC/VA-API/**V4L2 M2M**) + 软(仅开源 8-bit) | ⏳ 硬（VT 共享 / AMediaCodec / AVCodec） | 同上；商业闭源（`YACUT_ALLOW_GPL_CODECS=OFF`）无硬编时显式返回 `unsupported_format`，严禁回落 GPL `libx265` | 商业闭源严禁链接 `libx265`（GPL v2），无硬编引导切换 AV1 / H.264 |
 | **AV1 (8-bit / 10-bit)** | ✅ 硬(NVENC/QSV/AMF/MF) + 软 `SVT-AV1` | ✅ 硬(M3+ 探测) + 软 `SVT-AV1` | ✅ 硬(NVENC/VA-API) + 软 `SVT-AV1` | ⏳ 硬（A17 Pro+ / Android 14+）→ `SVT-AV1` | 硬编优先 → **`libsvtav1`**（回退 `libaom-av1`），已打通 MP4 (`av01`) / MKV (`V_AV1`) 封装往返 | **`SVT-AV1`（BSD-3 Clear + 免专利费）**，商业闭源无 GPU 主力软编 |
-| **VP9 / ProRes 编码** | ⏳ 待补（VP9 软编 `libvpx`；ProRes 软编） | ⏳ 待补（ProRes 可后续接入 VT 硬编） | ⏳ 待补（VP9 软编 `libvpx` / VA-API） | ⏳ 待补 | 未接入导出 | `libvpx`（**BSD-3 + 免专利**）；ProRes 硬编走 macOS 原生 VT |
+| **VP9 (8-bit / 10-bit)** | ✅ 硬(QSV 探测) + 软 `libvpx-vp9` | ✅ 软 `libvpx-vp9`（无硬件硅片） | ✅ 硬(VA-API/QSV 探测) + 软 `libvpx-vp9` | ⏳ 硬(部分) → `libvpx-vp9` | Win/Linux: [`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)（`vp9_qsv` / `vp9_vaapi`）→ `libvpx-vp9`；已打通 WebM（VP9 + Opus）导出 | **`libvpx-vp9`（BSD-3 + 免专利费）**，开源与商业闭源均可用 |
+| **Apple ProRes（422 / 422 HQ / LT / Proxy，10-bit）** | ✅ 软 `prores_ks`（无硬件硅片） | ✅ 硬(VideoToolbox) + 软 | ✅ 软 `prores_ks`（无硬件硅片） | ⏳ 硬(Pro 机型 VT) + 软 | Mac: [`videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)（`apco`/`apcs`/`apcn`/`apch` P210 10-bit）；Win/Linux: `prores_ks`（`YUV422P10LE`）→ MOV | OS 原生 / 动态链接 **LGPL v2.1+**（非认证软编不打 Apple 商标） |
 | **H.266 / VVC 编码** | ❌ 不支持 | ❌ 不支持 | ❌ 不支持 | ❌ 不支持 | 明确排除 | 编码极慢 + 专利复杂，不在支持边界 |
 
 ---
@@ -74,7 +75,7 @@
 | **PCM (`s16le`/`f32le`) 封装与 WAV** | ✅ 原生 | ✅ 原生 | ✅ 原生 | ⏳ 原生 | MOV/MP4/MKV 内封 PCM + 44B RIFF(1-2ch) / 68B `WAVEFORMATEXTENSIBLE`(>2ch 含 `dwChannelMask`) | **免专利**，自有代码 |
 | **MP3 编码** | ✅ 软 (`libmp3lame`) | ✅ 软 (`libmp3lame`) | ✅ 软 (`libmp3lame`) | ⏳ 软 (`libmp3lame`) | `AudioExportCodec::mp3` → FFmpeg `libmp3lame`（支持 `.mp3` 纯音频与 `.mkv`/`.mp4` 封装） | `libmp3lame` 为 **LGPL v2**（随 LGPL FFmpeg 动态链接，专利已过期，开源/商业均可用） |
 | **声道布局与下混** | ✅ 全链路 | ✅ 全链路 | ✅ 全链路 | ⏳ 共享核心 | `core::ChannelLayout` 全链路透传 + `SampleConverter` 归一化 ITU-R BS.775 下混 + `AudioMixer` C1 Soft Limiter | 自有代码 + 动态链接 **LGPL `libswresample`** |
-| **实时播放输出 (Sink)** | ✅ WASAPI（含多声道掩码） | ✅ CoreAudio AudioQueue（含布局） | ⏳ PipeWire/ALSA | ⏳ AudioUnit / AAudio / OHAudio | 原生低延迟硬件回调 | 系统 API，无第三方许可负担 |
+| **实时播放输出 (Sink)** | ✅ WASAPI（含多声道掩码） | ✅ CoreAudio AudioQueue（含布局） | ✅ ALSA / PipeWire（`libasound` 动态加载） | ⏳ AudioUnit / AAudio / OHAudio | 原生低延迟硬件回调（Linux 通过 [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp) 透明兼容 PipeWire/PulseAudio/嵌入式 ALSA） | 系统 API / 动态加载 **LGPL v2.1+** `libasound` |
 
 ---
 
@@ -82,12 +83,12 @@
 
 | 容器格式 | Demux（解封装） | Probe（探测） | Mux（封装导出） | 关键特性支持 | 许可状态 |
 | --- | --- | --- | --- | --- | --- |
-| **MP4 / MOV / M4A / 3GP** | ✅ 支持 | ✅ 支持 | ✅ 支持（含 `+faststart`） | Edit List `DISCARD`、Display Matrix/SAR、`stss` 关键帧索引、流级 HDR/DV Side Data、多音频编码封装 | 动态链接 **LGPL v2.1+** (`libavformat`) |
+| **MP4 / MOV / M4A / 3GP** | ✅ 支持 | ✅ 支持 | ✅ 支持（含 `+faststart` + `mdcv`/`clli`） | Edit List `DISCARD`、Display Matrix/SAR、`stss` 关键帧索引、流级 HDR/DV Side Data 读写（`mdcv`/`clli`）、多音频编码封装 | 动态链接 **LGPL v2.1+** (`libavformat`) |
 | **MKV (Matroska)** | ✅ 支持 | ✅ 支持 | ✅ 支持（`.mkv`→`matroska`） | 非 NALU 包直通、多音轨选择、字幕流（SRT/ASS/VTT）Demux、流级 HDR Side Data | 动态链接 **LGPL v2.1+** |
-| **WebM** | ✅ 支持 | ✅ 支持 | ⏳ 待补（P2） | VP9 / VP8 / AV1 + Opus / Vorbis + **WebM Alpha (`alpha_mode=1` + `BlockAdditional`)** | 动态链接 **LGPL v2.1+** |
+| **WebM** | ✅ 支持 | ✅ 支持 | ✅ 支持（VP9 / AV1 + Opus） | VP9 / VP8 / AV1 + Opus / Vorbis + **WebM Alpha (`alpha_mode=1` + `BlockAdditional`)** 解码 + VP9/AV1+Opus 导出 | 动态链接 **LGPL v2.1+** |
 | **MPEG-TS / FLV / AVI / ASF(WMV) / NUT** | ✅ 支持 | ✅ 支持 | ❌ 非目标 | 非 NALU 包直通、33-bit 时间戳回绕展开、`rawvideo` 像素格式与 `codec_tag` 透传 | 动态链接 **LGPL v2.1+** |
 | **纯音频容器（WAV / FLAC / OGG / MP3 / AIFF）** | ✅ 支持 | ✅ 支持 | ✅ WAV（44B/68B）+ MP3 + M4A + OGG | 跳过 `attached_pic` 专辑封面、精确声道布局保留（WAV >4GB RF64 待后续补齐） | 动态链接 **LGPL v2.1+** + 自有 WAV 写出 |
-| **动图 GIF** | ✅ 支持（按视频流） | ✅ 支持 | ⏳ 待补（P2） | 多帧动图直接走视频管线解出 `BGRA8`/`RGBA8` | 动态链接 **LGPL v2.1+** |
+| **动图 GIF** | ✅ 支持（按视频流） | ✅ 支持 | ❌ 非目标 | 多帧动图读取直接走视频管线解出 `BGRA8`/`RGBA8`；导出明确排除在边界之外 | 动态链接 **LGPL v2.1+** |
 | **广电专用容器（MXF / HLS / DASH）** | ❌ 不在目标 | ❌ 不在目标 | ❌ 不支持 | 明确排除在核心边界之外 | — |
 
 ---
@@ -109,4 +110,4 @@
 | **边缘 8-bit YUV（无损归一化）** | `NV21`、`YUYV422`、`UYVY422`、`YUV440P`/`YUVJ440P`、`YUV410P`、`YUV411P`/`YUVJ411P` | ✅ 经归一化进 GPU | ✅ 经归一化进 GPU | ✅ 经归一化进 CPU | 在 `soft_video_decoder` 输出边界纯 C++ 拆包/换序为 `nv12`/`yuv422p`/`yuv444p`/`yuv420p`（零 `libswscale`） | 保留原 `ColorRange` 与矩阵信息 |
 | **边缘 8-bit RGB / 灰度 / 调色板（无损归一化）** | `RGB24`/`BGR24`、`RGB0`/`BGR0`、`ARGB`/`ABGR`/`0RGB`/`0BGR`、`GBRP`/`GBRAP`、`GRAY8`/`YA8`、`PAL8` | ✅ 经归一化进 GPU | ✅ 经归一化进 GPU | ✅ 经归一化进 CPU | 在 `soft_video_decoder` 输出边界纯 C++ 归一化为 `rgba8` / `bgra8`（零 `libswscale`） | 自动设置 `MatrixCoefficients::identity`、`ColorRange::full` 及对应 Alpha 标志 |
 | **高位深边缘格式（12/16-bit / 半平面高精度归一化）** | `YUV420P12LE`/`422P12LE`/`444P12LE`、`YUVA422P12LE`/`444P12LE`、`YUV*16LE`/`YUVA*16LE`、`YUV*10BE`、`P210LE`/`P410LE`/`P016LE`、`GRAY10/12/16LE` | ✅ 经归一化进 10-bit GPU | ✅ 经归一化进 10-bit GPU | ✅ 经归一化进 10-bit CPU | 在 `soft_video_decoder` 输出边界纯 C++ 舍入/拆包/字节序转换为 10-bit 核心格式（零 `libswscale`） | 保留 HDR 传递函数与色域元数据，无 8-bit 截断损失 |
-| **内部渲染工作空间** | `RGBA16F`（线性预乘 BT.709） / `BGRA8` / `RGBA8` | ✅ Vulkan 桌面默认 `RGBA16F` | ✅ Metal 桌面默认 `RGBA16F` | ✅ CPU 8-bit `BGRA8` | 桌面端默认线性浮点工作空间 + TPDF 抖动防色带；HDR 输入统一映射至 SDR 合成，HDR 直通输出（`output_color.hdr()`）显式保留为未来演进 | 许可：100% 引擎自有代码 |
+| **内部渲染工作空间与导出回读** | `RGBA16F`（`BT.709` / `Display P3` / **`BT.2020 HDR` 线性直通**） / `BGRA8` | ✅ Vulkan 桌面默认 `RGBA16F` + `NV12`/`P010` 回读 | ✅ Metal 桌面默认 `RGBA16F` + `NV12`/`P010` 回读 + **IOSurface 零拷贝直通 VideoToolbox** | ✅ CPU 8-bit `BGRA8` | `EditorConfig::WorkingColorSpace` 可选 SDR / P3 / BT.2020 HDR 线性直通（保留 `>1.0` 线性高光 + PQ/HLG OETF + BT.2020 NCL + `mdcv`/`clli` 写盘）；默认 `bt709_sdr` 保持全兼容 | 许可：100% 引擎自有代码 |

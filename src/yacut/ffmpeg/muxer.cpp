@@ -20,9 +20,12 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/dict.h>
 #include <libavutil/error.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/pixfmt.h>
 }
+
+#include "yacut/core/color_math.hpp"
 
 namespace yacut::ffmpeg {
 namespace {
@@ -127,8 +130,27 @@ AVCodecID video_codec_id(hal::VideoCodec codec) noexcept {
       return AV_CODEC_ID_HEVC;
     case hal::VideoCodec::av1:
       return AV_CODEC_ID_AV1;
+    case hal::VideoCodec::vp9:
+      return AV_CODEC_ID_VP9;
+    case hal::VideoCodec::prores:
+      return AV_CODEC_ID_PRORES;
   }
   return AV_CODEC_ID_NONE;
+}
+
+std::uint32_t prores_codec_tag(hal::VideoProfile profile) noexcept {
+  switch (profile) {
+    case hal::VideoProfile::prores_proxy:
+      return MKTAG('a', 'p', 'c', 'o');
+    case hal::VideoProfile::prores_lt:
+      return MKTAG('a', 'p', 'c', 's');
+    case hal::VideoProfile::prores_422_hq:
+      return MKTAG('a', 'p', 'c', 'h');
+    case hal::VideoProfile::prores_422:
+    case hal::VideoProfile::auto_select:
+    default:
+      return MKTAG('a', 'p', 'c', 'n');
+  }
 }
 
 AVPixelFormat pixel_format(hal::BitDepth depth) noexcept {
@@ -261,6 +283,81 @@ bool length_prefixed_to_annexb(std::uint8_t* data, std::size_t size) noexcept {
   return position == size;
 }
 
+bool attach_hdr_static_metadata(AVStream* stream, const hal::VideoStreamParams& parameters) {
+  if (!parameters.hdr_metadata.has_value() || !parameters.hdr_metadata->valid()) {
+    return true;
+  }
+  const hal::HdrStaticMetadata& hdr = *parameters.hdr_metadata;
+  AVCodecParameters* codecpar = stream->codecpar;
+
+  if (hdr.mastering_max_luminance > 0.0F || hdr.mastering_min_luminance > 0.0F) {
+    AVMasteringDisplayMetadata mdm{};
+    const core::color_math::PrimaryXy xy =
+        core::color_math::primary_xy(parameters.color.primaries);
+    // SMPTE ST 2086 精度为 0.00002（分母 50000），亮度精度为 0.0001 cd/m^2（分母 10000）。
+    constexpr int kChromaDen = 50000;
+    constexpr int kLumaDen = 10000;
+    mdm.display_primaries[0][0] = AVRational{static_cast<int>(std::llround(xy.rx * kChromaDen)), kChromaDen};
+    mdm.display_primaries[0][1] = AVRational{static_cast<int>(std::llround(xy.ry * kChromaDen)), kChromaDen};
+    mdm.display_primaries[1][0] = AVRational{static_cast<int>(std::llround(xy.gx * kChromaDen)), kChromaDen};
+    mdm.display_primaries[1][1] = AVRational{static_cast<int>(std::llround(xy.gy * kChromaDen)), kChromaDen};
+    mdm.display_primaries[2][0] = AVRational{static_cast<int>(std::llround(xy.bx * kChromaDen)), kChromaDen};
+    mdm.display_primaries[2][1] = AVRational{static_cast<int>(std::llround(xy.by * kChromaDen)), kChromaDen};
+    // D65 白点 (0.3127, 0.3290)
+    mdm.white_point[0] = AVRational{15635, kChromaDen};
+    mdm.white_point[1] = AVRational{16450, kChromaDen};
+    mdm.has_primaries = 1;
+
+    const double max_luma = std::clamp(static_cast<double>(hdr.mastering_max_luminance), 0.0, 10000.0);
+    const double min_luma = std::clamp(static_cast<double>(hdr.mastering_min_luminance), 0.0, max_luma);
+    mdm.max_luminance = AVRational{static_cast<int>(std::llround(max_luma * kLumaDen)), kLumaDen};
+    mdm.min_luminance = AVRational{static_cast<int>(std::llround(min_luma * kLumaDen)), kLumaDen};
+    mdm.has_luminance = 1;
+
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 102)
+    AVPacketSideData* sd = av_packet_side_data_new(
+        &codecpar->coded_side_data, &codecpar->nb_coded_side_data,
+        AV_PKT_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata), 0);
+    if (sd == nullptr || sd->data == nullptr) {
+      return false;
+    }
+    std::memcpy(sd->data, &mdm, sizeof(mdm));
+#else
+    std::uint8_t* dst = av_stream_new_side_data(stream, AV_PKT_DATA_MASTERING_DISPLAY_METADATA,
+                                                sizeof(AVMasteringDisplayMetadata));
+    if (dst == nullptr) {
+      return false;
+    }
+    std::memcpy(dst, &mdm, sizeof(mdm));
+#endif
+  }
+
+  if (hdr.max_content_light_level > 0.0F || hdr.max_frame_average_light_level > 0.0F) {
+    AVContentLightMetadata cll{};
+    cll.MaxCLL = static_cast<unsigned>(
+        std::clamp<long long>(std::llround(hdr.max_content_light_level), 0LL, 10000LL));
+    cll.MaxFALL = static_cast<unsigned>(
+        std::clamp<long long>(std::llround(hdr.max_frame_average_light_level), 0LL, 10000LL));
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(60, 31, 102)
+    AVPacketSideData* sd = av_packet_side_data_new(
+        &codecpar->coded_side_data, &codecpar->nb_coded_side_data,
+        AV_PKT_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata), 0);
+    if (sd == nullptr || sd->data == nullptr) {
+      return false;
+    }
+    std::memcpy(sd->data, &cll, sizeof(cll));
+#else
+    std::uint8_t* dst = av_stream_new_side_data(stream, AV_PKT_DATA_CONTENT_LIGHT_LEVEL,
+                                                sizeof(AVContentLightMetadata));
+    if (dst == nullptr) {
+      return false;
+    }
+    std::memcpy(dst, &cll, sizeof(cll));
+#endif
+  }
+  return true;
+}
+
 }  // namespace
 
 class Muxer::Impl {
@@ -326,19 +423,29 @@ core::Status Muxer::Impl::configure_video(AVStream* stream,
   codecpar->codec_id = video_codec_id(parameters.codec);
   codecpar->width = static_cast<int>(parameters.width);
   codecpar->height = static_cast<int>(parameters.height);
-  codecpar->format = pixel_format(parameters.color.bit_depth);
+  if (parameters.codec == hal::VideoCodec::prores) {
+    codecpar->format = AV_PIX_FMT_YUV422P10LE;
+    codecpar->codec_tag = prores_codec_tag(parameters.profile);
+  } else {
+    codecpar->format = pixel_format(parameters.color.bit_depth);
+  }
   codecpar->color_primaries = color_primaries(parameters.color.primaries);
   codecpar->color_trc = color_transfer(parameters.color.transfer);
   codecpar->color_space = color_space(parameters.color.matrix);
   codecpar->color_range = color_range(parameters.color.range);
 
+  const bool is_nalu = (parameters.codec == hal::VideoCodec::h264 ||
+                        parameters.codec == hal::VideoCodec::hevc);
   std::vector<std::uint8_t> extradata;
-  if (parameters.codec == hal::VideoCodec::av1 || parameters.parameter_sets.empty()) {
+  if (!is_nalu || parameters.parameter_sets.empty()) {
     extradata = parameters.extradata;
   } else {
     extradata = build_annexb_extradata(parameters.parameter_sets);
   }
   if (!attach_extradata(codecpar, extradata)) {
+    return core::ErrorCode::container_write_failed;
+  }
+  if (!attach_hdr_static_metadata(stream, parameters)) {
     return core::ErrorCode::container_write_failed;
   }
 

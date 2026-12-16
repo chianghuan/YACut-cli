@@ -33,6 +33,7 @@ class MetalGpuContext final : public hal::IGpuContext {
   core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor) override;
   core::Expected<hal::ImportedTexture> import_texture(
       const hal::ExternalTexture& external) override;
+  bool supports_platform_buffer_import() const noexcept override { return valid(); }
 
   // 停播排空后调用：释放池中持有的 MTLTexture 与上游 FrameRef owner，避免析构顺序 UAF。
   void clear_pools() noexcept;
@@ -44,10 +45,16 @@ class MetalGpuContext final : public hal::IGpuContext {
   std::uint64_t next_timeline_value() noexcept;
   bool wait_cpu(core::FrameSync sync) override;
 
-  // 跨线程安全像素回读：支持 native_texture（UMA Shared 直接 getBytes，非 Shared 走 blit staging）
+  // 跨线程安全像素回读：支持 native_texture（bgra8 / rgba8 / nv12 / p010，含 HDR PQ/HLG OETF）
   // 与 cpu_buffer 透传。
   core::Status readback(const core::FrameRef& frame,
                         const hal::ReadbackTarget& target) override;
+
+  // Apple 硬件导出零拷贝直通：将 GPU 渲染纹理经 Metal Compute 直接写入 IOSurface-backed
+  // CVPixelBuffer（NV12 / P010 / P210），零 CPU 回读直送 VideoToolboxVideoEncoder。
+  core::Expected<core::FrameRef> export_platform_buffer(
+      const core::FrameRef& frame, hal::PixelFormat format,
+      const hal::ColorInfo& output_color) override;
 
   // 追踪在途 Metal 命令缓冲的 CPU 侧 addCompletedHandler 生命周期：
   // 捕获返回的 RAII token 至 completion handler 末尾释放，确保 clear_pools() 与析构前全部回调归零。

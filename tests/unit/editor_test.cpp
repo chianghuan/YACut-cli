@@ -20,6 +20,7 @@
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/player.hpp"
+#include "yacut/hal/audio_output.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
@@ -1799,3 +1800,62 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   ASSERT_TRUE(editor.release_resources().ok());
 }
 #endif
+
+TEST(EditorPlayer, SilentAudioFallbackWhenAudioDeviceOpenFails) {
+  const std::optional<std::filesystem::path> media = resolve_repo_media();
+  ASSERT_TRUE(media.has_value());
+  const std::u8string root_utf8 = media->parent_path().u8string();
+  const std::u8string file_utf8 = media->filename().u8string();
+
+  class FailingOpenAudioOutput final : public yacut::hal::IAudioOutput {
+   public:
+    yacut::core::Status open(const yacut::hal::AudioOutputConfig&) override {
+      return yacut::core::ErrorCode::audio_failed;
+    }
+    yacut::core::Status start(yacut::hal::AudioFillCallback, void*) override {
+      return yacut::core::ErrorCode::not_ready;
+    }
+    void stop() noexcept override {}
+    std::chrono::nanoseconds device_latency() const noexcept override { return {}; }
+    yacut::hal::AudioOutputConfig format() const noexcept override { return {}; }
+    void close() noexcept override {}
+  };
+
+  auto opener = std::make_shared<FakeOpener>();
+  EditorConfig cfg;
+  cfg.resource_root = std::string(root_utf8.begin(), root_utf8.end());
+  cfg.asset_opener = opener;
+  auto created = YACutEditor::create(cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.load(media_draft(std::string(file_utf8.begin(), file_utf8.end()), 600)).ok());
+
+  // 1) 默认 allow_silent_audio_fallback=true：声卡打开失败自动降级纯墙钟静音播放，不阻断画面。
+  {
+    auto surface = std::make_shared<FakeSurface>();
+    auto failing_audio = std::make_shared<FailingOpenAudioOutput>();
+    yacut::editor::PlayerConfig pcfg;
+    ASSERT_TRUE(editor.attach_surface(surface, failing_audio, pcfg).ok());
+    EXPECT_TRUE(editor.player().silent_audio_fallback());
+
+    ASSERT_TRUE(editor.player().play().ok());
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    EXPECT_TRUE(surface->presented() > 0);
+    ASSERT_TRUE(editor.player().pause().ok());
+    ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(200)).ok());
+    ASSERT_TRUE(editor.player().stop().ok());
+    ASSERT_TRUE(editor.detach_surface().ok());
+  }
+
+  // 2) 显式 allow_silent_audio_fallback=false：声卡打开失败时必须严格报错。
+  {
+    auto surface = std::make_shared<FakeSurface>();
+    auto failing_audio = std::make_shared<FailingOpenAudioOutput>();
+    yacut::editor::PlayerConfig pcfg;
+    pcfg.allow_silent_audio_fallback = false;
+    const Status st = editor.attach_surface(surface, failing_audio, pcfg);
+    EXPECT_EQ(st.error(), ErrorCode::audio_failed);
+  }
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}

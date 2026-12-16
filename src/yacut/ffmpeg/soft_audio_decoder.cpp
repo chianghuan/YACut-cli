@@ -316,7 +316,7 @@ class FFmpegSoftAudioDecoder::Impl {
       }
       std::memcpy(packet_->data, pending.data.data(), pending.data.size());
       packet_->pts = pending.pts.count();
-      packet_->dts = pending.dts.count();
+      packet_->dts = (pending.dts <= pending.pts) ? pending.dts.count() : AV_NOPTS_VALUE;
       if (pending.is_discard) {
         packet_->flags |= AV_PKT_FLAG_DISCARD;
       }

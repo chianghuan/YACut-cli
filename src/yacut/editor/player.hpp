@@ -39,6 +39,9 @@ class PlayerGraph;
 struct PlayerConfig {
   std::optional<core::RationalFps> fps = std::nullopt;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
+  // true（默认）：声卡缺失或音频设备打开/启动失败时自动降级为纯墙钟静音播放，不阻断画面预览；
+  // false：音频设备打开失败时显式返回错误码。
+  bool allow_silent_audio_fallback = true;
 };
 
 // 预览进度快照：由引擎在状态或播头变化时于内部锁外推送；自然播到片尾保证发出 progress == 1.0。
@@ -106,6 +109,8 @@ class YACutPlayer {
   bool loop_enabled() const noexcept;
   std::chrono::nanoseconds duration() const noexcept;
   bool active() const noexcept;
+  // 当前预览会话是否因声卡缺失或设备打开/启动失败而自动降级为静音播放。
+  bool silent_audio_fallback() const noexcept;
 
  private:
   friend class YACutEditor;
@@ -122,7 +127,8 @@ class YACutPlayer {
                         std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                         std::chrono::milliseconds drain_timeout = std::chrono::milliseconds{2000},
                         std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000},
-                        bool direct_gpu_passthrough = true);
+                        bool direct_gpu_passthrough = true,
+                        bool allow_silent_audio_fallback = true);
 
   // 由编辑器在停止态下按新草稿增量重建；新 EffectParams 会在图编译成功后、
   // 触发首帧同步与预热前原子发布，失败时保持旧内容与旧参数不变。

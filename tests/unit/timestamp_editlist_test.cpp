@@ -902,3 +902,72 @@ TEST(MediaTimestamp, AudioPipelinePadsMidStreamGapAndPreventsDrift) {
 
   pipeline.shutdown();
 }
+
+TEST(MediaTimestamp, SoftVideoDecoderIgnoresDtsExceedsPtsAndPreservesPts) {
+  TempFileGuard file("bframe_dts_gt_pts.mp4");
+  SynthMediaSpec spec;
+  spec.video_frames = 30;
+  spec.gop_size = 15;
+  spec.max_b_frames = 2;
+  ASSERT_TRUE(synthesize_media_file(file.utf8(), spec));
+
+  MediaStreamReader reader;
+  auto opened = reader.open(file.utf8());
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(opened.value().video_stream_index.has_value());
+  const auto& vinfo = opened.value().streams[*opened.value().video_stream_index].video;
+
+  yacut::hal::DecoderConfig dcfg;
+  dcfg.selected_capabilities.codec = vinfo.codec_name;
+  dcfg.width = vinfo.width;
+  dcfg.height = vinfo.height;
+  dcfg.parameter_sets = vinfo.parameter_sets;
+
+  FFmpegSoftVideoDecoder dec;
+  ASSERT_TRUE(dec.configure(dcfg).ok());
+
+  std::vector<std::chrono::nanoseconds> expected_pts;
+  std::vector<std::chrono::nanoseconds> decoded_pts;
+
+  for (;;) {
+    auto pkt = yacut::core::sync_wait(reader.next_packet(StreamKind::video));
+    if (!pkt) {
+      ASSERT_EQ(pkt.error(), ErrorCode::container_eof);
+      break;
+    }
+    // 模拟源流所有包都出现 dts > pts（+100ms 偏晚）：
+    // 软解应将异常 pkt->dts 置 AV_NOPTS_VALUE，确保出帧 pts 严格保持原始值且 0 丢帧。
+    EncodedPacket abnormal = pkt.value();
+    abnormal.dts = abnormal.pts + std::chrono::milliseconds(100);
+    if (!abnormal.is_discard) {
+      expected_pts.push_back(abnormal.pts);
+    }
+    ASSERT_TRUE(dec.submit_packet(abnormal).ok());
+    for (;;) {
+      auto fr = yacut::core::sync_wait(dec.retrieve(VideoToken{}));
+      if (!fr) {
+        ASSERT_EQ(fr.error(), ErrorCode::not_ready);
+        break;
+      }
+      decoded_pts.push_back(fr.value().pts);
+    }
+  }
+  EXPECT_EQ(reader.stats().dts_exceeds_pts, std::uint64_t{0});
+
+  ASSERT_TRUE(dec.signal_end_of_stream().ok());
+  for (;;) {
+    auto fr = yacut::core::sync_wait(dec.retrieve(VideoToken{}));
+    if (!fr) {
+      ASSERT_EQ(fr.error(), ErrorCode::container_eof);
+      break;
+    }
+    decoded_pts.push_back(fr.value().pts);
+  }
+
+  std::sort(expected_pts.begin(), expected_pts.end());
+  ASSERT_FALSE(expected_pts.empty());
+  ASSERT_EQ(decoded_pts.size(), expected_pts.size());
+  for (std::size_t i = 0; i < decoded_pts.size(); ++i) {
+    EXPECT_EQ(decoded_pts[i], expected_pts[i]);
+  }
+}

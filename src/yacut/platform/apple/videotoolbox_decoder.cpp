@@ -528,7 +528,11 @@ class VideoToolboxVideoDecoder::Impl {
     CMSampleTimingInfo timing{};
     timing.duration = kCMTimeInvalid;
     timing.presentationTimeStamp = CMTimeMake(packet.pts.count(), kNanosecondsTimescale);
-    timing.decodeTimeStamp = CMTimeMake(packet.dts.count(), kNanosecondsTimescale);
+    // CoreMedia 要求 decodeTimeStamp <= presentationTimeStamp（或为 kCMTimeInvalid）；
+    // 源流包出现异常 dts > pts 时置为 kCMTimeInvalid，保留原始 pts 按提交序正常解码。
+    timing.decodeTimeStamp = (packet.dts <= packet.pts)
+                                 ? CMTimeMake(packet.dts.count(), kNanosecondsTimescale)
+                                 : kCMTimeInvalid;
     const std::size_t sample_size = avcc_view.size();
 
     CMSampleBufferRef sample_buffer = nullptr;
@@ -900,6 +904,7 @@ class VideoToolboxVideoDecoder::Impl {
 
   void update_reorder_depth(std::chrono::nanoseconds pts, std::chrono::nanoseconds dts) {
     if (pts > dts + std::chrono::milliseconds(1) ||
+        dts > pts + std::chrono::milliseconds(1) ||
         (have_submitted_pts_ && pts < max_submitted_pts_)) {
       has_b_frames_ = true;
     }

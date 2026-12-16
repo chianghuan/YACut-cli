@@ -43,6 +43,7 @@ class VulkanGpuContext final : public hal::IGpuContext {
   core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor) override;
   core::Expected<hal::ImportedTexture> import_texture(
       const hal::ExternalTexture& external) override;
+  bool supports_platform_buffer_import() const noexcept override;
 
   // 阻塞等待帧的 GPU 提交完成（呈现 / 回读等必须读到最终像素的路径）。
   bool wait_cpu(core::FrameSync sync) override;

@@ -19,6 +19,7 @@ set(YACUT_FFMPEG_FOUND ON CACHE INTERNAL "FFmpeg 容器层是否可用")
 set(YACUT_FFMPEG_INCLUDE_DIRS "${FFMPEG_INCLUDE_DIRS}" CACHE INTERNAL "FFmpeg 头文件目录")
 
 add_library(yacut_ffmpeg STATIC
+  animated_webp.cpp
   audio_encoder.cpp
   d3d11va_video_decoder.cpp
   display_orientation.cpp

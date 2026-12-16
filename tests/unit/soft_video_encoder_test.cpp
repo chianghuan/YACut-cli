@@ -865,3 +865,105 @@ TEST(FFmpegHwVideoEncoder, ProbeCandidatesAndInvalidConfigRejected) {
   bad.input_color.bit_depth = BitDepth::bit12;
   EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::unsupported_format);
 }
+
+TEST(FFmpegSoftVideoEncoder, Vp9WebmAndProResMovRoundTripCommercialClean) {
+  yacut::ffmpeg::SoftVideoEncoderOptions commercial_opts;
+  commercial_opts.allow_gpl_codecs = false;
+
+  // 1) VP9 (libvpx-vp9, BSD-3 免专利) -> WebM 往返。
+  {
+    FFmpegSoftVideoEncoder encoder(commercial_opts);
+    VideoEncoderConfig cfg;
+    cfg.codec = VideoCodec::vp9;
+    cfg.width = 160;
+    cfg.height = 120;
+    cfg.fps_numerator = 30;
+    cfg.fps_denominator = 1;
+    cfg.speed_preset = EncoderSpeedPreset::fast;
+    cfg.quality_preset = VideoQualityPreset::standard;
+    cfg.input_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
+                                MatrixCoefficients::bt709, ColorRange::limited, BitDepth::bit8};
+
+    const Status st = encoder.configure(cfg);
+    if (st.ok()) {
+      EXPECT_EQ(encoder.backend_name(), std::string_view("ffmpeg-libvpx-vp9"));
+      const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+      constexpr std::uint32_t kFrames = 10;
+      const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
+      ASSERT_EQ(packets.size(), std::size_t{kFrames});
+
+      const std::filesystem::path webm = temp_mp4_path("vp9_roundtrip.webm");
+      Muxer mux;
+      StreamParams stream;
+      stream.kind = StreamKind::video;
+      stream.video = encoder.stream_params();
+      ASSERT_TRUE(mux.open(webm.string(), "webm", std::span<const StreamParams>(&stream, 1)).ok());
+      ASSERT_TRUE(mux.write_header().ok());
+      for (const EncodedPacket& pkt : packets) {
+        ASSERT_TRUE(mux.submit_packet(pkt).ok());
+      }
+      ASSERT_TRUE(mux.write_trailer().ok());
+      mux.close();
+
+      std::uint32_t dec_w = 0;
+      std::uint32_t dec_h = 0;
+      bool mono = false;
+      const std::size_t decoded = decode_mp4_frame_count(webm, dec_w, dec_h, mono);
+      EXPECT_EQ(decoded, std::size_t{kFrames});
+      EXPECT_EQ(dec_w, std::uint32_t{160});
+      EXPECT_EQ(dec_h, std::uint32_t{120});
+      EXPECT_TRUE(mono);
+
+      std::error_code ec;
+      std::filesystem::remove(webm, ec);
+    }
+  }
+
+  // 2) ProRes 422 (prores_ks, LGPL) -> MOV 往返。
+  {
+    FFmpegSoftVideoEncoder encoder(commercial_opts);
+    VideoEncoderConfig cfg;
+    cfg.codec = VideoCodec::prores;
+    cfg.profile = yacut::hal::VideoProfile::prores_422;
+    cfg.width = 160;
+    cfg.height = 120;
+    cfg.fps_numerator = 30;
+    cfg.fps_denominator = 1;
+    cfg.input_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
+                                MatrixCoefficients::bt709, ColorRange::limited, BitDepth::bit10};
+
+    ASSERT_TRUE(encoder.configure(cfg).ok());
+    EXPECT_TRUE(encoder.backend_name() == "ffmpeg-prores_ks" ||
+                encoder.backend_name() == "ffmpeg-prores_aw");
+
+    const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+    constexpr std::uint32_t kFrames = 8;
+    const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
+    ASSERT_EQ(packets.size(), std::size_t{kFrames});
+
+    const std::filesystem::path mov = temp_mp4_path("prores_soft_roundtrip.mov");
+    Muxer mux;
+    StreamParams stream;
+    stream.kind = StreamKind::video;
+    stream.video = encoder.stream_params();
+    ASSERT_TRUE(mux.open(mov.string(), "mov", std::span<const StreamParams>(&stream, 1)).ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (const EncodedPacket& pkt : packets) {
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    std::uint32_t dec_w = 0;
+    std::uint32_t dec_h = 0;
+    bool mono = false;
+    const std::size_t decoded = decode_mp4_frame_count(mov, dec_w, dec_h, mono);
+    EXPECT_EQ(decoded, std::size_t{kFrames});
+    EXPECT_EQ(dec_w, std::uint32_t{160});
+    EXPECT_EQ(dec_h, std::uint32_t{120});
+    EXPECT_TRUE(mono);
+
+    std::error_code ec;
+    std::filesystem::remove(mov, ec);
+  }
+}

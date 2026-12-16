@@ -15,12 +15,16 @@
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
+#if defined(__linux__)
+#include <libavutil/hwcontext_drm.h>
+#endif
 #include <libavutil/pixfmt.h>
 }
 
@@ -510,6 +514,8 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     }
     is_nalu_codec_ = is_nalu;
     fallback_color_ = config.output_color;
+    prefer_platform_buffer_ = config.prefer_platform_buffer;
+    platform_zero_copy_failed_ = false;
     configured_ = true;
     eos_sent_ = false;
     return {};
@@ -576,6 +582,103 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     }
     if (received < 0) {
       return core::ErrorCode::decode_failed;
+    }
+
+    // Linux VA-API -> DRM_PRIME DMA-BUF 零拷贝直通路径：
+    // 导出 DMA-BUF fd 供 Vulkan VK_EXT_external_memory_dma_buf 零拷贝采样；失败无感回落 CPU 拷贝。
+    if (hw_pix_fmt_ == AV_PIX_FMT_VAAPI && hw_frame_->format == AV_PIX_FMT_VAAPI &&
+        prefer_platform_buffer_ && !platform_zero_copy_failed_) {
+      AVFrame* drm_raw = av_frame_alloc();
+      if (drm_raw != nullptr) {
+        drm_raw->format = AV_PIX_FMT_DRM_PRIME;
+        if (av_hwframe_map(drm_raw, hw_frame_, AV_FRAME_MAP_READ) == 0 &&
+            drm_raw->data[0] != nullptr) {
+          std::shared_ptr<AVFrame> drm_owner(drm_raw, [](AVFrame* f) { av_frame_free(&f); });
+          const auto* desc = reinterpret_cast<const AVDRMFrameDescriptor*>(drm_owner->data[0]);
+          AVPixelFormat sw_fmt = AV_PIX_FMT_NV12;
+          if (hw_frame_->hw_frames_ctx != nullptr) {
+            const auto* fctx =
+                reinterpret_cast<const AVHWFramesContext*>(hw_frame_->hw_frames_ctx->data);
+            if (fctx != nullptr) {
+              sw_fmt = fctx->sw_format;
+            }
+          }
+          const bool is_nv12 = (sw_fmt == AV_PIX_FMT_NV12);
+          const bool is_p010 = (sw_fmt == AV_PIX_FMT_P010LE);
+          if (desc != nullptr && desc->nb_objects >= 1 && desc->nb_objects <= 4 &&
+              desc->nb_layers >= 1 && (is_nv12 || is_p010) && hw_frame_->width > 0 &&
+              hw_frame_->height > 0) {
+            if (!platform_pool_) {
+              core::BufferTraits pt;
+              pt.create = []() -> void* { return new hal::ExternalPlatformBufferBox{}; };
+              pt.destroy = [](void* p) {
+                delete static_cast<hal::ExternalPlatformBufferBox*>(p);
+              };
+              pt.reset = [](void* p) {
+                auto* b = static_cast<hal::ExternalPlatformBufferBox*>(p);
+                *b = hal::ExternalPlatformBufferBox{};
+              };
+              pt.payload_size = 0;
+              platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 32);
+            }
+            core::BufferHandle handle = platform_pool_->acquire();
+            if (handle.valid()) {
+              auto* box = static_cast<hal::ExternalPlatformBufferBox*>(handle.data());
+              *box = hal::ExternalPlatformBufferBox{};
+              box->kind = hal::ExternalMemoryHandleKind::linux_dma_buf;
+              box->width = static_cast<std::uint32_t>(hw_frame_->width);
+              box->height = static_cast<std::uint32_t>(hw_frame_->height);
+              box->format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
+              box->object_count = static_cast<std::uint32_t>(desc->nb_objects);
+              for (int oi = 0; oi < desc->nb_objects; ++oi) {
+                box->object_fds[static_cast<std::size_t>(oi)] = desc->objects[oi].fd;
+                box->object_sizes[static_cast<std::size_t>(oi)] = desc->objects[oi].size;
+                box->object_modifiers[static_cast<std::size_t>(oi)] =
+                    desc->objects[oi].format_modifier;
+              }
+              std::uint32_t p_idx = 0;
+              for (int li = 0; li < desc->nb_layers && p_idx < 4U; ++li) {
+                for (int pi = 0; pi < desc->layers[li].nb_planes && p_idx < 4U; ++pi) {
+                  box->plane_object_index[p_idx] =
+                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].object_index);
+                  box->plane_offset[p_idx] =
+                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].offset);
+                  box->plane_pitch[p_idx] =
+                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].pitch);
+                  ++p_idx;
+                }
+              }
+              box->plane_count = p_idx;
+              box->native_owner = std::move(drm_owner);
+
+              if (box->plane_count >= 2U) {
+                hal::DecodedFrame out;
+                out.frame = core::FrameRef(std::move(handle));
+                const std::int64_t best_ts = (hw_frame_->best_effort_timestamp != AV_NOPTS_VALUE)
+                                                 ? hw_frame_->best_effort_timestamp
+                                                 : hw_frame_->pts;
+                out.pts = std::chrono::nanoseconds{best_ts != AV_NOPTS_VALUE ? best_ts : 0};
+                out.width = box->width;
+                out.height = box->height;
+                out.pixel_format =
+                    is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+                out.texture_kind = hal::TextureKind::platform_buffer;
+                const hal::ColorInfo frame_color = extract_av_color_info(
+                    hw_frame_->color_primaries, hw_frame_->color_trc, hw_frame_->colorspace,
+                    hw_frame_->color_range, sw_fmt);
+                out.color = merge_unspecified_color(fallback_color_, frame_color);
+                if (out.color.bit_depth == hal::BitDepth::unknown) {
+                  out.color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
+                }
+                return out;
+              }
+            }
+          }
+        } else {
+          av_frame_free(&drm_raw);
+        }
+      }
+      platform_zero_copy_failed_ = true;
     }
 
     const AVFrame* cpu_frame = hw_frame_;
@@ -680,11 +783,14 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     if (context_ != nullptr) avcodec_free_context(&context_);
     if (hw_device_ctx_ != nullptr) av_buffer_unref(&hw_device_ctx_);
     pool_.reset();
+    platform_pool_.reset();
     cached_width_ = 0;
     cached_height_ = 0;
     cached_bps_ = 0;
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     is_nalu_codec_ = false;
+    prefer_platform_buffer_ = false;
+    platform_zero_copy_failed_ = false;
     configured_ = false;
     eos_sent_ = false;
 #endif
@@ -699,11 +805,14 @@ class FFmpegLinuxHwVideoDecoder::Impl {
   AVPacket* packet_ = nullptr;
   AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
   std::unique_ptr<core::FrameBufferPool> pool_;
+  std::unique_ptr<core::FrameBufferPool> platform_pool_;
   std::uint32_t cached_width_ = 0;
   std::uint32_t cached_height_ = 0;
   std::size_t cached_bps_ = 0;
   hal::ColorInfo fallback_color_;
   bool is_nalu_codec_ = false;
+  bool prefer_platform_buffer_ = false;
+  bool platform_zero_copy_failed_ = false;
   bool configured_ = false;
   bool eos_sent_ = false;
 #endif

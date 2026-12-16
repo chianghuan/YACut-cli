@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/media_stream_reader.hpp"
+#include "yacut/ffmpeg/animated_webp.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 
@@ -90,6 +91,41 @@ class MediaStreamReader::Impl {
   core::Expected<ContainerInfo> open(const std::string& path) {
     close();
 
+    // Animated WebP（VP8X ANIM + ANMF）由内置 RIFF 合成器承载，逐帧产出完整 RGBA8 关键帧包。
+    if (is_animated_webp_file(path)) {
+      auto webp = std::make_unique<AnimatedWebPReader>();
+      auto wp_info = webp->open(path);
+      if (wp_info.has_value()) {
+        const AnimatedWebPInfo& wpi = wp_info.value();
+        webp_reader_ = std::move(webp);
+        opened_path_ = path;
+        info_.duration = wpi.duration;
+
+        StreamInfo s;
+        s.stream_index = 0;
+        s.kind = StreamKind::video;
+        s.video.width = wpi.width;
+        s.video.height = wpi.height;
+        s.video.codec_name = "webp_anim";
+        s.video.pixel_format_name = "rgba";
+        s.video.is_default = true;
+        s.video.has_alpha = wpi.has_alpha;
+        s.video.bitstream_format = BitstreamFormat::raw_packet;
+        s.video.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                       hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                       hal::BitDepth::bit8, hal::AlphaMode::straight};
+        info_.streams.push_back(std::move(s));
+        info_.video_stream_index = 0;
+        video_keyframes_.assign(webp_reader_->keyframes());
+        io_interrupted_.store(false, std::memory_order_relaxed);
+        std::fill(std::begin(has_kind_), std::end(has_kind_), false);
+        if ((options_.subscribed_kinds & (1U << static_cast<unsigned>(StreamKind::video))) != 0) {
+          has_kind_[static_cast<std::size_t>(StreamKind::video)] = true;
+        }
+        return info_;
+      }
+    }
+
     AVFormatContext* format = nullptr;
     int result = avformat_open_input(&format, path.c_str(), nullptr, nullptr);
     if (result < 0) {
@@ -112,6 +148,8 @@ class MediaStreamReader::Impl {
         format_->iformat != nullptr && format_->iformat->name != nullptr
             ? std::string(format_->iformat->name)
             : std::string{};
+    opened_path_ = path;
+    is_apng_ = (format_name == "apng");
     // 容器名只作为兜底：MKV 同样可能存 avcC，真实布局以流级 extradata 为准。
     container_format_ = format_name.find("mp4") != std::string::npos ||
                                 format_name.find("mov") != std::string::npos
@@ -165,7 +203,7 @@ class MediaStreamReader::Impl {
   }
 
   core::Expected<SeekOutcome> seek(std::chrono::nanoseconds timeline_ts, SeekOptions options) {
-    if (format_ == nullptr) {
+    if (format_ == nullptr && webp_reader_ == nullptr) {
       return core::ErrorCode::container_seek_failed;
     }
     // 前向续读：所有已交付位置都必须不晚于目标，否则会漏掉已消费点与目标之间的包。
@@ -202,10 +240,12 @@ class MediaStreamReader::Impl {
   }
 
   core::Status flush() {
-    if (format_ == nullptr) {
+    if (format_ == nullptr && webp_reader_ == nullptr) {
       return {};
     }
-    avformat_flush(format_);
+    if (format_ != nullptr) {
+      avformat_flush(format_);
+    }
     clear_queues();
     eof_ = false;
     io_interrupted_.store(false, std::memory_order_relaxed);
@@ -220,6 +260,48 @@ class MediaStreamReader::Impl {
 
   core::Expected<EncodedPacket> next_packet(StreamKind kind) {
     const auto index = static_cast<std::size_t>(kind);
+    if (webp_reader_ != nullptr) {
+      if (!has_kind_[index]) {
+        return core::ErrorCode::container_eof;
+      }
+      if (!queues_[index].empty()) {
+        return pop(kind);
+      }
+      if (eof_) {
+        return core::ErrorCode::container_eof;
+      }
+      if (abort_.load(std::memory_order_relaxed)) {
+        io_interrupted_.store(true, std::memory_order_relaxed);
+        return core::ErrorCode::cancelled;
+      }
+      auto frame = webp_reader_->next_frame();
+      if (!frame) {
+        if (frame.error() == core::ErrorCode::container_eof) {
+          eof_ = true;
+        }
+        return frame.error();
+      }
+      auto owner = std::make_shared<std::vector<std::uint8_t>>(std::move(frame.value().rgba));
+      EncodedPacket pkt;
+      pkt.data = std::span<const std::uint8_t>(owner->data(), owner->size());
+      pkt.owner = std::move(owner);
+      pkt.pts = frame.value().pts;
+      pkt.dts = frame.value().pts;
+      pkt.raw_pts = frame.value().pts.count();
+      pkt.raw_dts = frame.value().pts.count();
+      pkt.raw_duration = frame.value().duration.count();
+      pkt.time_base_num = 1;
+      pkt.time_base_den = 1'000'000'000;
+      pkt.stream_index = 0;
+      pkt.kind = StreamKind::video;
+      pkt.is_key_frame = true;
+      pkt.is_discard = false;
+      pkt.bitstream_format = BitstreamFormat::raw_packet;
+      ++stats_.packets_read;
+      last_delivered_[index] = pkt.pts;
+      return pkt;
+    }
+
     if (format_ == nullptr) {
       return core::ErrorCode::container_read_failed;
     }
@@ -276,6 +358,9 @@ class MediaStreamReader::Impl {
   }
 
   void close() noexcept {
+    webp_reader_.reset();
+    opened_path_.clear();
+    is_apng_ = false;
     if (format_ != nullptr) {
       avformat_close_input(&format_);
       format_ = nullptr;
@@ -317,6 +402,7 @@ class MediaStreamReader::Impl {
     bool has_video_codec = false;
     BitstreamFormat bitstream_format = BitstreamFormat::annexb;
     bool reanchor_pending = false;
+    bool warned_dts_exceeds_pts = false;
     // 容器给出的流起点（流级 time_base 精确转 ns；可能为负或大于 0）。
     std::optional<std::chrono::nanoseconds> start_time;
     std::unique_ptr<TimestampUnwrapper> unwrapper;
@@ -468,6 +554,11 @@ class MediaStreamReader::Impl {
       config.time_base = state.time_base;
       config.wrap_bits = options_.wrap_bits;
       config.nominal_interval = nominal;
+      // 64 位文件容器（MP4/MKV/MOV 等）可能包含数秒级 VFR 静止帧或音频静音空洞，
+      // 不应按 1s 阈值误判不连续而压扁 PTS/DTS；回退（raw_delta < 0）仍会触发重基。
+      if (config.wrap_bits == 0 || config.wrap_bits >= 64) {
+        config.discontinuity_threshold = std::chrono::hours{24};
+      }
       state.unwrapper = std::make_unique<TimestampUnwrapper>(config);
 
       streams_.push_back(std::move(state));
@@ -681,11 +772,23 @@ class MediaStreamReader::Impl {
     }
 
     if (native->pts != AV_NOPTS_VALUE) {
-      const auto pts = to_nanoseconds(native->pts, state->time_base);
-      // 素材时间 = 容器时间 - 呈现起点；音频流用同一零点，保持音画相对关系。
-      packet.pts = pts.has_value() ? (pts->value - origin_) : packet.dts;
+      // 在与 DTS 相同的展开坐标系内换算 PTS，避免重复 DTS、回绕或不连续重基时人为制造 dts > pts，
+      // 同时如实保留源流自带的负 composition offset（native->pts < native->dts）。
+      const auto pts = state->unwrapper->unwrap_pts(native->pts);
+      packet.pts = pts.has_value() ? *pts : packet.dts;
     } else {
       packet.pts = packet.dts;
+    }
+    if (packet.dts > packet.pts) {
+      ++stats_.dts_exceeds_pts;
+      if (!state->warned_dts_exceeds_pts) {
+        state->warned_dts_exceeds_pts = true;
+        options_.tracer.logf(core::LogLevel::warn, core::TraceContext{},
+                             "stream %d: packet dts (%lld ns) exceeds pts (%lld ns); "
+                             "downstream decoders will ignore invalid dts",
+                             state->index, static_cast<long long>(packet.dts.count()),
+                             static_cast<long long>(packet.pts.count()));
+      }
     }
     // 负 pts 合法：B 帧的解码顺序可早于呈现起点，编辑列表也允许素材在时间轴
     // 零点之前保留预滚样本；截断为 0 会改变帧的真实位置。
@@ -717,8 +820,57 @@ class MediaStreamReader::Impl {
 
   // 真实容器跳转：清空全部缓冲并递增 epoch，下游必须重置解码器。
   core::Status reposition(std::chrono::nanoseconds timeline_ts) {
+    if (webp_reader_ != nullptr) {
+      const core::Status st = webp_reader_->seek(timeline_ts);
+      if (!st.ok()) {
+        return st;
+      }
+      clear_queues();
+      eof_ = false;
+      io_interrupted_.store(false, std::memory_order_relaxed);
+      ++stats_.seek_count;
+      ++epoch_;
+      reset_delivered_positions();
+      return {};
+    }
     if (format_ == nullptr) {
       return core::ErrorCode::container_seek_failed;
+    }
+    // FFmpeg apng 解复用器不支持按时间安全跳转（且后续帧依赖第 0 帧画布状态）：
+    // 通过重新打开文件精确复位到第 0 帧关键帧，保留已绑定的 streams_ 与 extradata 视图。
+    if (is_apng_ && !opened_path_.empty()) {
+      AVFormatContext* reopened = nullptr;
+      int res = avformat_open_input(&reopened, opened_path_.c_str(), nullptr, nullptr);
+      if (res < 0) {
+        log_error("avformat_open_input(apng_seek)", res);
+        return core::ErrorCode::container_seek_failed;
+      }
+      reopened->interrupt_callback.callback = &Impl::interrupt_callback;
+      reopened->interrupt_callback.opaque = &abort_;
+      res = avformat_find_stream_info(reopened, nullptr);
+      if (res < 0) {
+        avformat_close_input(&reopened);
+        log_error("avformat_find_stream_info(apng_seek)", res);
+        return core::ErrorCode::container_seek_failed;
+      }
+      for (const StreamState& state : streams_) {
+        if (!state.active && reopened->streams != nullptr &&
+            static_cast<unsigned>(state.index) < reopened->nb_streams) {
+          reopened->streams[state.index]->discard = AVDISCARD_ALL;
+        }
+      }
+      avformat_close_input(&format_);
+      format_ = reopened;
+      clear_queues();
+      eof_ = false;
+      io_interrupted_.store(false, std::memory_order_relaxed);
+      ++stats_.seek_count;
+      ++epoch_;
+      reset_delivered_positions();
+      for (auto& state : streams_) {
+        state.reanchor_pending = true;
+      }
+      return {};
     }
     // timeline_ts 是素材时间轴时刻（0 = 素材呈现起点），容器定位要叠加起点偏移。
     // 叠加 +1ms 容差抵消 ns ↔ AV_TIME_BASE(1e6) 换算截断（避免精准 seek 到关键帧
@@ -769,6 +921,9 @@ class MediaStreamReader::Impl {
 
   ReaderOptions options_;
   AVFormatContext* format_ = nullptr;
+  std::unique_ptr<AnimatedWebPReader> webp_reader_;
+  std::string opened_path_;
+  bool is_apng_ = false;
   ContainerInfo info_;
   std::vector<StreamState> streams_;
   std::array<std::deque<EncodedPacket>, kKindCount> queues_;

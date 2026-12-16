@@ -66,7 +66,7 @@ struct ColorConvertUniformsCpu {
   float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
   float hdr_peak_nits = 1000.0F;
-  float pad0 = 0.0F;
+  std::uint32_t preserve_hdr_linear = 0;
   float pad1 = 0.0F;
   float pad2 = 0.0F;
 };

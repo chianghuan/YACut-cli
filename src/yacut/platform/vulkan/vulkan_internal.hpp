@@ -144,6 +144,9 @@ struct VulkanGpuContext::Impl {
                             const std::uint8_t* src, hal::PixelFormat fmt, std::uint32_t width,
                             std::uint32_t height, std::uint64_t* out_seq) noexcept;
 
+  core::Expected<hal::ImportedTexture> import_external_platform_buffer(
+      const hal::ExternalTexture& external);
+
   bool wait_timeline(std::uint64_t seq) noexcept;
   bool timeline_available() const noexcept { return timeline_sem != VK_NULL_HANDLE; }
 
@@ -167,6 +170,9 @@ struct VulkanGpuContext::Impl {
   bool has_swapchain = false;
   bool has_swapchain_colorspace = false;
   bool has_timeline = false;
+  bool has_external_memory_win32 = false;
+  bool has_external_memory_dmabuf = false;
+  bool has_drm_format_modifier = false;
 
   // 共享 timeline semaphore：所有渲染/上传提交在此 semaphore 上单调递增取值。
   // 帧只需携带序号即可跨节点表达依赖；驱动不支持 timeline 时保持 VK_NULL_HANDLE，
@@ -185,6 +191,7 @@ struct VulkanGpuContext::Impl {
   std::size_t readback_cursor = 0;
 
   std::vector<PoolEntry> pools;
+  std::unique_ptr<core::FrameBufferPool> imported_external_pool;
 
   // 独立 FIFO Fence 监控线程：零轮询等待 GPU 完成后唤醒协程并回收命令槽与源帧引用。
   std::mutex watcher_mutex;

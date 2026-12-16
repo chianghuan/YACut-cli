@@ -722,3 +722,75 @@ TEST(VideoToolboxDecoder, Draft01LargeContinuousBackwardScrubResumesPromptly) {
 
   ASSERT_TRUE(editor.detach_surface().ok());
 }
+
+TEST(VideoToolboxDecoder, DecodesPacketsWhenDtsExceedsPtsWithoutError) {
+  const std::filesystem::path media = find_test_file("tests/data/media/clip-a.mp4");
+  ASSERT_FALSE(media.empty());
+
+  MediaStreamReader reader;
+  const auto opened = reader.open(media.string());
+  ASSERT_TRUE(opened.has_value());
+  ASSERT_TRUE(opened.value().video_stream_index.has_value());
+
+  const StreamInfo* video = nullptr;
+  for (const StreamInfo& stream : opened.value().streams) {
+    if (stream.stream_index == opened.value().video_stream_index.value()) {
+      video = &stream;
+      break;
+    }
+  }
+  ASSERT_TRUE(video != nullptr);
+
+  DecoderConfig config;
+  config.selected_capabilities.codec = video->video.codec_name;
+  config.width = video->video.width;
+  config.height = video->video.height;
+  config.parameter_sets = video->video.parameter_sets;
+
+  VideoToolboxVideoDecoder decoder;
+  ASSERT_TRUE(decoder.configure(config).ok());
+
+  std::vector<std::chrono::nanoseconds> expected_pts;
+  std::vector<std::chrono::nanoseconds> decoded_pts;
+
+  auto drain_ready = [&](bool expect_eof_ok) {
+    for (;;) {
+      auto frame = yacut::core::sync_wait(decoder.retrieve(VideoToken{}));
+      if (!frame) {
+        if (expect_eof_ok && frame.error() == ErrorCode::container_eof) {
+          return;
+        }
+        ASSERT_EQ(frame.error(), ErrorCode::not_ready);
+        return;
+      }
+      ASSERT_TRUE(frame.value().frame.valid());
+      decoded_pts.push_back(frame.value().pts);
+    }
+  };
+
+  for (std::size_t i = 0; i < 45; ++i) {
+    auto pkt = yacut::core::sync_wait(reader.next_packet(StreamKind::video));
+    if (!pkt) {
+      ASSERT_EQ(pkt.error(), ErrorCode::container_eof);
+      break;
+    }
+    // 模拟非标源流（负 ctts / 偏移异常）产生的 dts > pts：
+    // VideoToolbox 必须正常解码全部帧并保留原始 pts，不得报错或乱序。
+    EncodedPacket abnormal = pkt.value();
+    abnormal.dts = abnormal.pts + std::chrono::milliseconds(100);
+    if (!abnormal.is_discard) {
+      expected_pts.push_back(abnormal.pts);
+    }
+    ASSERT_TRUE(decoder.submit_packet(abnormal).ok());
+    drain_ready(false);
+  }
+  ASSERT_FALSE(expected_pts.empty());
+  ASSERT_TRUE(decoder.signal_end_of_stream().ok());
+  drain_ready(true);
+
+  std::sort(expected_pts.begin(), expected_pts.end());
+  ASSERT_EQ(decoded_pts.size(), expected_pts.size());
+  for (std::size_t i = 0; i < decoded_pts.size(); ++i) {
+    EXPECT_EQ(decoded_pts[i], expected_pts[i]);
+  }
+}

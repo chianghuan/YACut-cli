@@ -47,6 +47,7 @@ class VideoToolboxVideoEncoder final : public hal::IVideoEncoder {
   std::chrono::nanoseconds latency() const noexcept override;
   hal::VideoStreamParams stream_params() const override;
   std::string_view backend_name() const noexcept override;
+  bool accepts_platform_buffer() const noexcept override { return true; }
 
   // 当前会话是否实际运行在硬件加速编码器上（仅 configure 成功后有效）。
   bool using_hardware_encoder() const noexcept;

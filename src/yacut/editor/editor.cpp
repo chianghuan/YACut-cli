@@ -58,18 +58,33 @@ class PathRecordingOpener final : public draft::AssetOpener {
 
 namespace {
 
-bool resolve_prefer_float16(WorkingPrecision precision) noexcept {
+bool resolve_prefer_float16(WorkingPrecision precision, WorkingColorSpace color_space) noexcept {
   if (precision == WorkingPrecision::float16) {
     return true;
   }
   if (precision == WorkingPrecision::bit8) {
     return false;
   }
+  if (color_space == WorkingColorSpace::bt2020_hdr) {
+    return true;
+  }
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
   return false;
 #else
   return true;
 #endif
+}
+
+hal::ColorPrimaries resolve_working_primaries(WorkingColorSpace color_space) noexcept {
+  switch (color_space) {
+    case WorkingColorSpace::display_p3:
+      return hal::ColorPrimaries::display_p3;
+    case WorkingColorSpace::bt2020_hdr:
+      return hal::ColorPrimaries::bt2020;
+    case WorkingColorSpace::bt709_sdr:
+      return hal::ColorPrimaries::bt709;
+  }
+  return hal::ColorPrimaries::bt709;
 }
 
 }  // namespace
@@ -81,7 +96,11 @@ YACutEditor::YACutEditor(EditorConfig config)
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
       grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())) {
   runtime_->decode_session_soft_limit = config_.decode_session_soft_limit;
-  runtime_->prefer_float16_working_space = resolve_prefer_float16(config_.working_precision);
+  runtime_->prefer_float16_working_space =
+      resolve_prefer_float16(config_.working_precision, config_.working_color_space);
+  runtime_->working_primaries = resolve_working_primaries(config_.working_color_space);
+  runtime_->working_hdr_passthrough =
+      (config_.working_color_space == WorkingColorSpace::bt2020_hdr);
 }
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) {
@@ -288,7 +307,8 @@ Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surfac
   const bool direct_gpu = surface->attach_renderer(renderer_);
   const Status activated =
       player_->activate(runtime_, surface, content_, shared_graph_, std::move(audio_output),
-                        config_.drain_timeout, config_.refresh_timeout, direct_gpu);
+                        config_.drain_timeout, config_.refresh_timeout, direct_gpu,
+                        config.allow_silent_audio_fallback);
   if (!activated.ok()) {
     surface->detach_renderer();
     return activated;
