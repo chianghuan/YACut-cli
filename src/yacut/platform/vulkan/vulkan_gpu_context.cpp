@@ -418,6 +418,12 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       }
     }
   }
+  // 启用 SwapChain 时自动按需开启 VK_EXT_swapchain_colorspace，以支持 HDR10 / scRGB 直通上屏。
+  if (opts.enable_swapchain && has_surface_ext && !has_swapchain_colorspace &&
+      has_extension(avail_exts, "VK_EXT_swapchain_colorspace")) {
+    enabled_inst_exts.push_back("VK_EXT_swapchain_colorspace");
+    has_swapchain_colorspace = true;
+  }
 
   VkApplicationInfo app_info{};
   app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -464,6 +470,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   VkPhysicalDevice best_dev = VK_NULL_HANDLE;
   std::uint32_t best_family = UINT32_MAX;
   bool best_has_swapchain = false;
+  bool best_has_hdr_metadata = false;
   bool best_has_timeline = false;
 
   for (VkPhysicalDevice candidate : devices) {
@@ -486,8 +493,9 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       continue;
     }
 
-    // 探测设备扩展：SwapChain + 可选外部显存零拷贝（Win32 D3D11 / Linux DMA-BUF）。
+    // 探测设备扩展：SwapChain + 可选 HDR 元数据 + 可选外部显存零拷贝（Win32 D3D11 / Linux DMA-BUF）。
     bool swapchain_ok = false;
+    bool hdr_meta_ok = false;
     bool ext_win32_ok = false;
     bool ext_dmabuf_ok = false;
     bool ext_drm_mod_ok = false;
@@ -501,6 +509,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
             VK_SUCCESS) {
           if (opts.enable_swapchain && has_surface_ext) {
             swapchain_ok = has_extension(dexts, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            hdr_meta_ok = swapchain_ok && has_extension(dexts, "VK_EXT_hdr_metadata");
           }
           if (instance_api_version >= VK_API_VERSION_1_1) {
 #if defined(_WIN32)
@@ -529,6 +538,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       best_dev = candidate;
       best_family = gfx_idx;
       best_has_swapchain = swapchain_ok;
+      best_has_hdr_metadata = hdr_meta_ok;
       best_has_timeline = timeline_supported(candidate, props, instance_api_version);
       has_external_memory_win32 = ext_win32_ok;
       has_external_memory_dmabuf = ext_dmabuf_ok;
@@ -543,6 +553,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   physical_device = best_dev;
   graphics_queue_family = best_family;
   has_swapchain = best_has_swapchain;
+  has_hdr_metadata = best_has_hdr_metadata;
   has_timeline = best_has_timeline;
 
   const float priority = 1.0F;
@@ -555,6 +566,9 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   std::vector<const char*> dev_exts;
   if (has_swapchain) {
     dev_exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    if (has_hdr_metadata) {
+      dev_exts.push_back("VK_EXT_hdr_metadata");
+    }
   }
   if (has_external_memory_win32) {
     dev_exts.push_back("VK_KHR_external_memory_win32");
@@ -1082,6 +1096,10 @@ bool VulkanGpuContext::swapchain_supported() const noexcept {
 
 bool VulkanGpuContext::swapchain_colorspace_supported() const noexcept {
   return valid() && impl_->has_swapchain_colorspace;
+}
+
+bool VulkanGpuContext::hdr_metadata_supported() const noexcept {
+  return valid() && impl_->has_hdr_metadata;
 }
 
 core::SerialExecutor& VulkanGpuContext::executor() noexcept { return impl_->strand; }

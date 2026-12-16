@@ -11,7 +11,8 @@
 namespace yacut::platform::macos {
 
 DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
-    : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title)}),
+    : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title),
+                                  config.enable_hdr_edr}),
       presenter_(window_),
       fill_mode_(config.fill_mode),
       prefer_metal_(config.prefer_metal) {}
@@ -45,6 +46,12 @@ bool DesktopVideoSurface::is_open() const noexcept { return window_.is_open(); }
 bool DesktopVideoSurface::using_metal() const noexcept {
   std::lock_guard<std::mutex> lock(renderer_mutex_);
   return use_metal_;
+}
+
+bool DesktopVideoSurface::hdr_edr_active() const noexcept { return window_.hdr_edr_active(); }
+
+float DesktopVideoSurface::display_edr_headroom() const noexcept {
+  return window_.display_edr_headroom();
 }
 
 hal::SurfaceInfo DesktopVideoSurface::info() const {
@@ -118,7 +125,7 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
     if (metal_ctx != nullptr) {
       const core::Status submitted = window_.present_metal_texture(
           texture->native_texture, metal_ctx->native_command_queue(), frame, rect.x, rect.y,
-          rect.width, rect.height, metal_ctx->track_command_completion());
+          rect.width, rect.height, metal_ctx->track_command_completion(), texture->color);
       if (submitted.ok()) {
         ++presented_;
       }

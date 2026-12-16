@@ -10,6 +10,7 @@
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/hal/renderer.hpp"
+#include "yacut/platform/apple/metal_renderer.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 #include "yacut/platform/macos/cocoa_surface.hpp"
 #include "yacut/platform/macos/cocoa_window.hpp"
@@ -137,4 +138,51 @@ TEST(MacosDesktopWindow, ProgressProviderAndScrubCallbackRegisterSafely) {
   surface.close();
   EXPECT_EQ(surface.run_message_loop(), 0);
   EXPECT_FALSE(surface.is_open());
+}
+
+TEST(MacosDesktopWindow, MetalHdrEdrPresentShaderAndFallbackPipelineWork) {
+  auto renderer = std::make_shared<yacut::platform::apple::MetalRenderer>();
+  if (!renderer->valid()) {
+    return;
+  }
+
+  DesktopSurfaceConfig cfg{};
+  cfg.width = 160;
+  cfg.height = 90;
+  cfg.title = "YACut Metal EDR Test";
+  cfg.prefer_metal = true;
+  cfg.enable_hdr_edr = true;
+  DesktopVideoSurface surface(cfg);
+  ASSERT_TRUE(surface.create().ok());
+  ASSERT_TRUE(surface.attach_renderer(renderer));
+  EXPECT_TRUE(surface.using_metal());
+  EXPECT_TRUE(surface.display_edr_headroom() >= 1.0F);
+
+  // 创建一张线性 BT.2020 RGBA16F 原生 Metal 纹理并经 CAMetalLayer 提交呈现：
+  // - 在 EDR 屏（headroom > 1.01）自动切换 RGBA16Float + ExtendedLinearITUR_2020；
+  // - 在无 EDR / SDR 屏自动保留 BGRA8Unorm + BT.2020→BT.709 + BT.2390 软滚降。
+  BufferHandle handle =
+      renderer->context()
+          .texture_pool(TextureDescriptor{TextureKind::native_texture, PixelFormat::rgba16f, 64, 36})
+          .acquire();
+  ASSERT_TRUE(handle.valid());
+  auto* tex = handle.as<GpuTexture>();
+  ASSERT_TRUE(tex != nullptr);
+  tex->color = yacut::hal::ColorInfo{yacut::hal::ColorPrimaries::bt2020,
+                                     yacut::hal::TransferFunction::linear,
+                                     yacut::hal::MatrixCoefficients::identity,
+                                     yacut::hal::ColorRange::full, yacut::hal::BitDepth::bit10};
+  FrameRef hdr_frame(std::move(handle));
+
+  const yacut::core::Status st = surface.present(VideoToken{}, hdr_frame);
+  EXPECT_TRUE(st.ok());
+  if (surface.display_edr_headroom() > 1.01F) {
+    EXPECT_TRUE(surface.hdr_edr_active());
+  } else {
+    EXPECT_FALSE(surface.hdr_edr_active());
+  }
+
+  surface.detach_renderer();
+  surface.close();
+  EXPECT_EQ(surface.run_message_loop(), 0);
 }

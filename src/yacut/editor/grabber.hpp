@@ -68,6 +68,8 @@ struct GrabSaveOptions {
   GrabOptions grab{};
   hal::ImageEncodeFormat format = hal::ImageEncodeFormat::png;
   int jpeg_quality = 90;
+  int webp_quality = 85;
+  bool webp_lossless = false;
   hal::ColorInfo color{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
                        hal::MatrixCoefficients::bt709, hal::ColorRange::limited,
                        hal::BitDepth::bit8};
@@ -88,6 +90,8 @@ struct ContactSheetOptions {
   core::FillMode fill_mode = core::FillMode::aspect_fit;
   hal::ImageEncodeFormat format = hal::ImageEncodeFormat::jpeg;
   int jpeg_quality = 88;
+  int webp_quality = 85;
+  bool webp_lossless = false;
 };
 
 struct GrabbedFrame {

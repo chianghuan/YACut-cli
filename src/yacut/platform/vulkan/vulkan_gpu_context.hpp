@@ -38,6 +38,7 @@ class VulkanGpuContext final : public hal::IGpuContext {
   bool valid() const noexcept;
   bool swapchain_supported() const noexcept;
   bool swapchain_colorspace_supported() const noexcept;
+  bool hdr_metadata_supported() const noexcept;
 
   core::SerialExecutor& executor() noexcept override;
   core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor) override;

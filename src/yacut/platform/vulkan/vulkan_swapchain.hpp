@@ -5,17 +5,22 @@
 
 // 平台无关 Vulkan SwapChain 呈现器：
 // - 接收平台窗口壳创建的不透明 VkSurfaceKHR（uint64_t 编码）；
-// - 完成 VK_COLOR_SPACE_SRGB_NONLINEAR_KHR SwapChain 管理、窗口尺寸变化重建、
-//   视口等比缩放（黑边）、可选显示器色域 3×3 修正以及透明 UI 叠层（进度条/读秒）混合；
+// - 支持 HDR10（A2B10G10R10_UNORM + VK_COLOR_SPACE_HDR10_ST2084_EXT + VK_EXT_hdr_metadata）、
+//   scRGB 线性直通（R16G16B16A16_SFLOAT + VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT）与
+//   标准 SDR（VK_COLOR_SPACE_SRGB_NONLINEAR_KHR）自动协商与热切换；
+// - 视口等比缩放（黑边）、可选显示器色域 3×3 / 3D LUT 修正以及透明 UI 叠层（进度条/读秒）混合；
 // - 零 OS SDK 头文件、零 <vulkan/vulkan.h>。
 
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
+#include "yacut/hal/media_info.hpp"
 #include "yacut/platform/vulkan/vulkan_gpu_context.hpp"
 
 namespace yacut::platform::vulkan {
@@ -26,6 +31,8 @@ namespace yacut::platform::vulkan {
 // - 当系统已由 DWM/ACM/HDR 接管色彩管理，或显示器本身为标准 sRGB 时，两者均关闭直通。
 struct DisplayColorTransform {
   bool enabled = false;
+  // Windows Advanced Color / HDR（或 Linux HDR 输出）激活时置 true，用于按需自动协商 HDR10 SwapChain。
+  bool advanced_color_active = false;
   std::array<float, 4> row0{1.0F, 0.0F, 0.0F, 0.0F};
   std::array<float, 4> row1{0.0F, 1.0F, 0.0F, 0.0F};
   std::array<float, 4> row2{0.0F, 0.0F, 1.0F, 0.0F};
@@ -49,15 +56,25 @@ struct OverlayBitmap {
   std::uint64_t generation = 0;
 };
 
+struct VulkanSwapchainOptions {
+  // 为 true 时强制优先协商 HDR10 ST.2084 / scRGB SwapChain（若表面不支持自动回落 SDR）。
+  bool prefer_hdr_output = false;
+};
+
 class VulkanSwapchain {
  public:
-  VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle);
+  VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle,
+                  VulkanSwapchainOptions options = {});
   ~VulkanSwapchain();
 
   VulkanSwapchain(const VulkanSwapchain&) = delete;
   VulkanSwapchain& operator=(const VulkanSwapchain&) = delete;
 
   bool valid() const noexcept;
+  void set_prefer_hdr_output(bool enable) noexcept;
+  void set_hdr_metadata(std::optional<hal::HdrStaticMetadata> metadata) noexcept;
+  bool hdr_passthrough_active() const noexcept;
+  core::HdrDisplayMode active_display_mode() const noexcept;
 
   // 提交一帧工作空间原生纹理上屏；video_frame 允许为空（仅刷新叠层或清黑）。
   core::Status present(const core::FrameRef& video_frame, std::uint32_t viewport_width,

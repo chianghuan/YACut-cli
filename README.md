@@ -4,7 +4,7 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
 >
-> **近期重点**：音视频、图形与色彩底层底座已基本夯实（涵盖全平台硬件编解码与许可分流软编、10-bit HDR 线性直通与 `mdcv`/`clli` 导出闭环、Apple/Win/Linux 外部显存零拷贝直通、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
+> **近期重点**：音视频、图形与色彩底层底座已基本夯实（涵盖全平台硬件编解码与许可分流软编、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、Apple/Win/Linux 外部显存零拷贝直通、WebP 图片编码、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
 
 ---
 
@@ -35,14 +35,14 @@
 - **跨后端色彩数学单一事实源（SSOT）**：Metal / Vulkan / CPU 共享统一的 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）、D65 CIE xy 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020）、精确 sRGB / BT.709 / PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) 曲线与 ITU-R BT.2390 EETF HDR→SDR 色调映射。
 - **线性预乘工作空间与 HDR 直通闭环**：桌面端默认采用 `RGBA16F` 线性预乘 Alpha 工作空间（移动端默认 8-bit，可通过 `WorkingPrecision` 显式指定），支持 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光），支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
 - **多后端 GPU 渲染与外部显存零拷贝**：
-  - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏，以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
-  - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存导入，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步）与显示器 ICC Profile 3D LUT 色彩管理。
+  - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏（支持 **Metal EDR `RGBA16Float + ExtendedLinear*` HDR 直通预览**，SDR 屏自动 BT.2390 软滚降），以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
+  - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存导入，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
   - **Linux（Vulkan / 嵌入式）**：NVDEC / VA-API（含 `VK_EXT_external_memory_dma_buf` 外部显存导入）/ V4L2 M2M 硬解、NVENC / VA-API / V4L2 M2M 硬编与 ALSA / PipeWire 动态加载音频输出。
   - **CPU 兜底**：提供 AVX2 / NEON SIMD 与 Scalar 完整实现，兼容无 GPU / 无头服务器环境。
 
 ### 5. 离线导出、抽帧与素材探测
 - **离线导出（`YACutExporter`）**：硬件编码优先（Apple VideoToolbox / Win NVENC·QSV·AMF·MF / Linux NVENC·VA-API·V4L2 M2M）+ `YACUT_ALLOW_GPL_CODECS` 许可分流软编（`SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 **MP4 / MOV（含 ProRes）/ MKV / WebM（VP9·AV1 + Opus）** 与纯音频 **M4A / MP3 / WAV（44B RIFF & 68B 多声道 `WAVEFORMATEXTENSIBLE`）** 导出；支持 10-bit HDR10/HLG 导出与 `mdcv`/`clli` 元数据写盘、GPU `NV12`/`P010` 回读或 Apple IOSurface 零拷贝直通、运行中取消与 `.part` 临时文件原子重命名落盘。
-- **感知与抽帧（C++ API）**：提供 `probe_media`（对外统一 `[0, duration)` 坐标系，暴露多音轨/字幕流/HDR & DV 元数据）、`YACutGrabber`（草稿多轨单帧/批量流水/异步抽帧与 Contact Sheet 网格拼图）、轻量独立的 `MediaGrabber`（单视频免多轨开销抽帧、支持 `GrabTolerance` 容差短路与关键帧扫描导出）以及 `extract_audio` 音频提取。
+- **感知与抽帧（C++ API）**：提供 `probe_media`（对外统一 `[0, duration)` 坐标系，暴露多音轨/字幕流/HDR & DV 元数据）、`YACutGrabber`（草稿多轨单帧/批量流水/异步抽帧与 Contact Sheet 网格拼图，支持 **PNG / JPEG / WebP（含 Alpha）/ BMP / YUV420P**）、轻量独立的 `MediaGrabber`（单视频免多轨开销抽帧、支持 `GrabTolerance` 容差短路与关键帧扫描导出）以及 `extract_audio` 音频提取。
 - **桌面与 Linux 后端**：已落地 Windows（Vulkan / D3D11VA / MF / WIC / WASAPI）、macOS（Metal / VideoToolbox / AudioToolbox / ImageIO / CoreAudio）与 Linux（Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire）后端及桌面预览程序。
 
 ---
@@ -56,8 +56,8 @@
 - 统一 `--json` / JSON Lines 结构化进度与错误码协议、字段级草稿强校验器（Draft Validator）与版本化 `draft.schema.json`。
 - 面向 Agent 的基础音频感知：`audio analyze`（波形峰值包络、LUFS 响度、静音段检测）。
 
-### 2. 色彩科学与渲染管线优化（HDR 闭环已落地，以下待补齐）
-- **HDR 显示器直通预览与外部 3D LUT**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、`P010` / Apple IOSurface 零拷贝 PQ·HLG 导出与 `mdcv`/`clli` 写盘已落地；后续补齐 HDR 显示器直通上屏（Vulkan HDR10 SwapChain / Metal EDR）及外部 `.cube` 3D LUT / 相机 Log 曲线加载。
+### 2. 色彩科学与渲染管线优化（HDR 闭环与直通预览已落地，以下待补齐）
+- **外部 3D LUT 与相机 Log**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、HDR 显示器直通预览（macOS Metal EDR / Win·Linux Vulkan HDR10·scRGB）、`P010` / Apple IOSurface 零拷贝 PQ·HLG 导出与 `mdcv`/`clli` 写盘已落地；后续补齐外部 `.cube` 3D LUT 与主流相机 Log 曲线加载。
 - **基于输出约束的反向分辨率推导（Demand-Driven Resolution Back-Propagation）**：依据输出画布分辨率与各轨图层变换（如画中画缩放比例），自底向上反推并限制上游轨道输出纹理分辨率，显著降低多轨 4K 场景下的显存占用与内存带宽。
 
 ### 3. 特效、转场与 NLE 表现力（部分完成，以下待补齐）
@@ -79,8 +79,7 @@
 
 ### 7. 跨平台原生落地与高阶工程能力（未开始）
 - **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出（待 Linux 宿主机实机回归）。
-- **广色域 / HDR 直通与 ACES 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘）；后续规划演进：
-  - **HDR 显示器直通预览**：Vulkan HDR10 SwapChain / macOS Metal EDR；
+- **广色域 / HDR 直通与 ACES 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + Metal EDR / Vulkan HDR10·scRGB 监视器直通预览 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘）；后续规划演进：
   - **专业 ACES 流程档**：`IDT`（Log/广色域素材入图）→ **`ACEScg`（AP1 线性，强制 `RGBA16F`、不可静默退回 8-bit 截断）**，调色节点内按需 `ACEScg ↔ ACEScct`（AP1 对数）→ 管线末端统一执行 `RRT + ODT`（Rec.709 / P3 / Rec.2020 PQ·HLG）。
 - **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导。
 
@@ -107,7 +106,7 @@ cmake --build build/preview
 ctest --test-dir build/preview --output-on-failure
 ```
 
-运行桌面预览（默认 30fps，支持 `--fps <n>`、`--size <宽x高>`、`--cpu` 覆盖）：
+运行桌面预览（默认 30fps，支持 `--fps <n>`、`--size <宽x高>`、`--cpu`、`--hdr` 覆盖）：
 
 ```bash
 # Windows

@@ -7,6 +7,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 
 #include <algorithm>
 #include <atomic>
@@ -18,6 +19,8 @@
 #include <optional>
 #include <utility>
 
+#include "yacut/core/color_math.hpp"
+#include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/platform/apple/metal_color_convert_shaders.hpp"
 
@@ -180,9 +183,12 @@ struct DesktopWindowImpl {
   YACutPreviewView* view = nil;
   YACutOverlayView* overlay_view = nil;
   CAMetalLayer* metal_layer = nil;
-  id<MTLRenderPipelineState> metal_present_pso = nil;
+  id<MTLRenderPipelineState> metal_present_pso_sdr = nil;
+  id<MTLRenderPipelineState> metal_present_pso_hdr = nil;
   id<MTLSamplerState> metal_present_sampler = nil;
   bool metal_active = false;
+  bool metal_hdr_edr_active = false;
+  hal::ColorPrimaries metal_layer_primaries = hal::ColorPrimaries::bt709;
   YACutWindowDelegate* window_delegate = nil;
   YACutAppDelegate* app_delegate = nil;
   NSTimer* overlay_timer = nil;
@@ -1007,9 +1013,11 @@ DesktopWindow::~DesktopWindow() {
         impl->view = nil;
         impl->overlay_view = nil;
         impl->metal_layer = nil;
-        impl->metal_present_pso = nil;
+        impl->metal_present_pso_sdr = nil;
+        impl->metal_present_pso_hdr = nil;
         impl->metal_present_sampler = nil;
         impl->metal_active = false;
+        impl->metal_hdr_edr_active = false;
         impl->window_delegate = nil;
         img = impl->cached_image;
         impl->cached_image = nullptr;
@@ -1250,6 +1258,32 @@ std::pair<std::uint32_t, std::uint32_t> DesktopWindow::client_size() const noexc
   return {impl_->client_width, impl_->client_height};
 }
 
+bool DesktopWindow::hdr_edr_active() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->metal_hdr_edr_active;
+}
+
+float DesktopWindow::display_edr_headroom() const noexcept {
+  @autoreleasepool {
+    NSWindow* win = nil;
+    {
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      win = impl_->window;
+    }
+    NSScreen* screen = (win != nil && [win screen] != nil) ? [win screen] : [NSScreen mainScreen];
+    if (screen == nil) {
+      return 1.0F;
+    }
+    CGFloat headroom = 1.0;
+    if (@available(macOS 10.15, *)) {
+      headroom = std::max(headroom, [screen maximumExtendedDynamicRangeColorComponentValue]);
+      headroom =
+          std::max(headroom, [screen maximumPotentialExtendedDynamicRangeColorComponentValue]);
+    }
+    return static_cast<float>(std::max<CGFloat>(1.0, headroom));
+  }
+}
+
 core::Status DesktopPresenter::present(const core::VideoToken& /*token*/,
                                        const core::FrameRef& frame) {
   const auto* texture = frame.as<hal::GpuTexture>();
@@ -1349,18 +1383,23 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
                                                   core::FrameRef frame, std::uint32_t rect_x,
                                                   std::uint32_t rect_y, std::uint32_t rect_w,
                                                   std::uint32_t rect_h,
-                                                  std::shared_ptr<void> completion_guard) {
+                                                  std::shared_ptr<void> completion_guard,
+                                                  const hal::ColorInfo& src_color) {
   if (mtl_texture == nullptr || mtl_command_queue == nullptr || rect_w == 0 || rect_h == 0) {
     return core::ErrorCode::invalid_argument;
   }
 
   @autoreleasepool {
     CAMetalLayer* layer = nil;
-    id<MTLRenderPipelineState> pso = nil;
+    id<MTLRenderPipelineState> pso_sdr = nil;
+    id<MTLRenderPipelineState> pso_hdr = nil;
     id<MTLSamplerState> sampler = nil;
     std::uint32_t vp_w = 0;
     std::uint32_t vp_h = 0;
     bool need_activate = false;
+    bool enable_hdr_edr = true;
+    bool prev_edr_active = false;
+    hal::ColorPrimaries prev_layer_primaries = hal::ColorPrimaries::bt709;
 
     id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)mtl_command_queue;
     id<MTLDevice> device = [queue device];
@@ -1376,22 +1415,37 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
       layer = impl_->metal_layer;
       vp_w = std::max<std::uint32_t>(1, impl_->client_width);
       vp_h = std::max<std::uint32_t>(1, impl_->client_height);
+      enable_hdr_edr = impl_->config.enable_hdr_edr;
+      prev_edr_active = impl_->metal_hdr_edr_active;
+      prev_layer_primaries = impl_->metal_layer_primaries;
       if (!impl_->metal_active) {
         impl_->metal_active = true;
         need_activate = true;
       }
 
-      if (impl_->metal_present_pso == nil) {
+      if (impl_->metal_present_pso_sdr == nil) {
         NSError* err = nil;
         NSString* src =
             [NSString stringWithUTF8String:yacut::platform::apple::kMetalPresentShaderSource];
         id<MTLLibrary> lib = [device newLibraryWithSource:src options:nil error:&err];
         if (lib != nil) {
-          MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-          desc.vertexFunction = [lib newFunctionWithName:@"mf_present_vs"];
-          desc.fragmentFunction = [lib newFunctionWithName:@"mf_present_fs"];
-          desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-          impl_->metal_present_pso = [device newRenderPipelineStateWithDescriptor:desc error:&err];
+          id<MTLFunction> vs_fn = [lib newFunctionWithName:@"mf_present_vs"];
+          id<MTLFunction> fs_fn = [lib newFunctionWithName:@"mf_present_fs"];
+          if (vs_fn != nil && fs_fn != nil) {
+            MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+            desc.vertexFunction = vs_fn;
+            desc.fragmentFunction = fs_fn;
+            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            impl_->metal_present_pso_sdr =
+                [device newRenderPipelineStateWithDescriptor:desc error:&err];
+
+            MTLRenderPipelineDescriptor* hdr_desc = [[MTLRenderPipelineDescriptor alloc] init];
+            hdr_desc.vertexFunction = vs_fn;
+            hdr_desc.fragmentFunction = fs_fn;
+            hdr_desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            impl_->metal_present_pso_hdr =
+                [device newRenderPipelineStateWithDescriptor:hdr_desc error:&err];
+          }
         }
         MTLSamplerDescriptor* sdesc = [[MTLSamplerDescriptor alloc] init];
         sdesc.minFilter = MTLSamplerMinMagFilterLinear;
@@ -1400,17 +1454,59 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
         sdesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
         impl_->metal_present_sampler = [device newSamplerStateWithDescriptor:sdesc];
       }
-      pso = impl_->metal_present_pso;
+      pso_sdr = impl_->metal_present_pso_sdr;
+      pso_hdr = impl_->metal_present_pso_hdr;
       sampler = impl_->metal_present_sampler;
     }
 
-    if (pso == nil || sampler == nil) {
+    if (pso_sdr == nil || sampler == nil) {
       return core::ErrorCode::render_failed;
     }
 
     if (layer.device != device) {
       layer.device = device;
     }
+
+    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)mtl_texture;
+    const bool src_is_fp16 = (src_tex.pixelFormat == MTLPixelFormatRGBA16Float);
+    const hal::PixelFormat src_pf =
+        src_is_fp16 ? hal::PixelFormat::rgba16f : hal::PixelFormat::bgra8;
+    const hal::ColorPrimaries eff_src_prim =
+        core::color_math::effective_primaries(src_color.primaries);
+    const float edr_headroom = enable_hdr_edr ? display_edr_headroom() : 1.0F;
+    const bool want_edr = enable_hdr_edr && pso_hdr != nil && edr_headroom > 1.01F &&
+                          core::frame_prefers_hdr_passthrough(src_pf, src_color);
+    const hal::ColorPrimaries desired_layer_prim =
+        want_edr ? eff_src_prim : hal::ColorPrimaries::bt709;
+
+    if (want_edr != prev_edr_active || (want_edr && desired_layer_prim != prev_layer_primaries)) {
+      CFStringRef cs_name = kCGColorSpaceSRGB;
+      if (want_edr) {
+        if (desired_layer_prim == hal::ColorPrimaries::bt2020) {
+          cs_name = kCGColorSpaceExtendedLinearITUR_2020;
+        } else if (desired_layer_prim == hal::ColorPrimaries::display_p3) {
+          cs_name = kCGColorSpaceExtendedLinearDisplayP3;
+        } else {
+          cs_name = kCGColorSpaceExtendedLinearSRGB;
+        }
+      }
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      layer.pixelFormat = want_edr ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+      if (@available(macOS 10.11, *)) {
+        layer.wantsExtendedDynamicRangeContent = want_edr ? YES : NO;
+      }
+      if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(cs_name)) {
+        layer.colorspace = cs;
+        CGColorSpaceRelease(cs);
+      }
+      [CATransaction commit];
+
+      std::lock_guard<std::mutex> lock(impl_->mutex);
+      impl_->metal_hdr_edr_active = want_edr;
+      impl_->metal_layer_primaries = desired_layer_prim;
+    }
+
     if (need_activate) {
       std::weak_ptr<DesktopWindowImpl> weak = impl_;
       dispatch_async(dispatch_get_main_queue(), ^{
@@ -1442,6 +1538,10 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
       return {};
     }
 
+    const bool drawable_is_fp16 = (drawable.texture.pixelFormat == MTLPixelFormatRGBA16Float);
+    id<MTLRenderPipelineState> active_pso =
+        (drawable_is_fp16 && pso_hdr != nil) ? pso_hdr : pso_sdr;
+
     id<MTLCommandBuffer> cmd = [queue commandBuffer];
     if (cmd == nil) {
       return core::ErrorCode::render_failed;
@@ -1464,16 +1564,43 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     const float y1 = static_cast<float>(rect_y + rect_h) / static_cast<float>(vp_h);
     const float rect_norm[4] = {x0, y0, x1, y1};
 
-    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)mtl_texture;
     struct PresentFragUniforms {
       std::uint32_t src_transfer = 2U;
-      std::uint32_t dst_transfer = 2U;
+      std::uint32_t dst_mode = 0U;
+      std::uint32_t apply_gamut = 0U;
       std::uint32_t pad0 = 0U;
-      std::uint32_t pad1 = 0U;
+      float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
+      float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+      float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
     } frag_u{};
-    frag_u.src_transfer = (src_tex.pixelFormat == MTLPixelFormatRGBA16Float) ? 0U : 2U;
-    frag_u.dst_transfer = 2U;  // CAMetalLayer colorspace = kCGColorSpaceSRGB
-    [enc setRenderPipelineState:pso];
+    static_assert(sizeof(PresentFragUniforms) == 64);
+
+    if (src_is_fp16 || src_color.transfer == hal::TransferFunction::linear) {
+      frag_u.src_transfer = 0U;
+    } else if (src_color.transfer == hal::TransferFunction::sdr) {
+      frag_u.src_transfer = 1U;
+    } else {
+      frag_u.src_transfer = 2U;
+    }
+    frag_u.dst_mode = drawable_is_fp16 ? 2U : 0U;
+
+    const hal::ColorPrimaries dst_prim =
+        drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
+    if (eff_src_prim != dst_prim) {
+      const core::color_math::Mat3 gm = core::color_math::gamut_matrix(eff_src_prim, dst_prim);
+      frag_u.apply_gamut = 1U;
+      frag_u.gamut_row0[0] = gm.m[0][0];
+      frag_u.gamut_row0[1] = gm.m[0][1];
+      frag_u.gamut_row0[2] = gm.m[0][2];
+      frag_u.gamut_row1[0] = gm.m[1][0];
+      frag_u.gamut_row1[1] = gm.m[1][1];
+      frag_u.gamut_row1[2] = gm.m[1][2];
+      frag_u.gamut_row2[0] = gm.m[2][0];
+      frag_u.gamut_row2[1] = gm.m[2][1];
+      frag_u.gamut_row2[2] = gm.m[2][2];
+    }
+
+    [enc setRenderPipelineState:active_pso];
     [enc setVertexBytes:rect_norm length:sizeof(rect_norm) atIndex:0];
     [enc setFragmentTexture:src_tex atIndex:0];
     [enc setFragmentSamplerState:sampler atIndex:0];

@@ -60,6 +60,7 @@ struct PreviewOptions {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   bool prefer_gpu = true;
+  bool enable_hdr = false;
   std::filesystem::path input_path;
 };
 
@@ -113,6 +114,10 @@ inline std::optional<PreviewOptions> parse_options_args(const std::vector<std::s
     }
     if (argument == "--cpu") {
       options.prefer_gpu = false;
+      continue;
+    }
+    if (argument == "--hdr") {
+      options.enable_hdr = true;
       continue;
     }
     if (!argument.empty() && argument.front() != '-' && options.input_path.empty()) {

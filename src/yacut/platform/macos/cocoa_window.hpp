@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "yacut/core/runtime/frame_output.hpp"
+#include "yacut/hal/media_info.hpp"
 
 namespace yacut::platform::macos {
 
@@ -19,6 +20,9 @@ struct DesktopWindowConfig {
   std::uint32_t width = 640;
   std::uint32_t height = 360;
   std::string title;
+  // 为 true 时，当检测到 HDR 广色域/线性 RGBA16F 帧且显示器支持 macOS EDR，
+  // 自动切换 CAMetalLayer 至 MTLPixelFormatRGBA16Float + ExtendedLinear* 色彩空间直通上屏。
+  bool enable_hdr_edr = true;
 };
 
 // 桌面预览支持的键盘播控键位（与平台原生键码隔离，上层无需包含 Cocoa/Carbon 头文件）。
@@ -61,6 +65,9 @@ class DesktopWindow {
   void close() noexcept;
   bool is_open() const noexcept;
   std::pair<std::uint32_t, std::uint32_t> client_size() const noexcept;
+  // 查询当前窗口是否处于 macOS Metal EDR（RGBA16F 线性直通）模式及所在屏幕 EDR 动态范围余量（>= 1.0）。
+  bool hdr_edr_active() const noexcept;
+  float display_edr_headroom() const noexcept;
 
   // 键盘按下回调，在主线程事件循环触发。
   using KeyCallback = std::function<void(DesktopKey key)>;
@@ -79,13 +86,14 @@ class DesktopWindow {
   using ScrubCallback = std::function<void(ScrubPhase phase, double fraction)>;
   void set_scrub_callback(ScrubCallback callback);
 
-  // 直接将 Metal 纹理（id<MTLTexture>）经 CAMetalLayer（sRGB）绘制到窗口，零 CPU 回读。
+  // 直接将 Metal 纹理（id<MTLTexture>）经 CAMetalLayer（SDR sRGB 或 HDR EDR ExtendedLinear）绘制到窗口，零 CPU 回读。
   // 传入 frame 与可选 completion_guard 用于在异步上屏命令完成前保活纹理槽位并纳入上下文排空计数。
   core::Status present_metal_texture(const void* mtl_texture, const void* mtl_command_queue,
                                      core::FrameRef frame, std::uint32_t rect_x,
                                      std::uint32_t rect_y, std::uint32_t rect_w,
                                      std::uint32_t rect_h,
-                                     std::shared_ptr<void> completion_guard = {});
+                                     std::shared_ptr<void> completion_guard = {},
+                                     const hal::ColorInfo& src_color = {});
 
  private:
   std::shared_ptr<DesktopWindowImpl> impl_;

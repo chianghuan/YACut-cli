@@ -376,9 +376,12 @@ struct PresentUniforms {
 
 struct PresentFragmentUniforms {
   uint32_t src_transfer; // 0=linear, 1=bt709, 2=srgb
-  uint32_t dst_transfer; // 1=bt709, 2=srgb
+  uint32_t dst_mode;     // 0=sdr_srgb, 1=sdr_bt709, 2=edr_linear (RGBA16F 无裁剪直通)
+  uint32_t apply_gamut;  // 0=直通, 1=应用 gamut_row0..2 线性色域 3x3 矩阵
   uint32_t pad0;
-  uint32_t pad1;
+  float4 gamut_row0;
+  float4 gamut_row1;
+  float4 gamut_row2;
 };
 
 struct PresentVertexOut {
@@ -401,6 +404,16 @@ vertex PresentVertexOut mf_present_vs(uint vid [[vertex_id]],
   return o;
 }
 
+static inline float mf_srgb_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+static inline float mf_bt709_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
+
 static inline float mf_linear_to_srgb(float v) {
   v = clamp(v, 0.0, 1.0);
   return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
@@ -409,6 +422,56 @@ static inline float mf_linear_to_srgb(float v) {
 static inline float mf_linear_to_bt709(float v) {
   v = clamp(v, 0.0, 1.0);
   return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
+static inline float mf_nits_to_pq(float nits) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  float y = clamp(nits / 10000.0, 0.0, 1.0);
+  if (y <= 0.0) return 0.0;
+  float ym1 = pow(y, m1);
+  return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
+}
+
+static inline float mf_pq_to_nits(float v) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  v = clamp(v, 0.0, 1.0);
+  if (v <= 0.0) return 0.0;
+  float p = pow(v, 1.0 / m2);
+  float num = max(p - c1, 0.0);
+  float den = max(c2 - c3 * p, 1e-6);
+  return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+static inline float mf_bt2390_tonemap_nits(float nits, float src_peak_nits) {
+  const float kSdrWhite = 203.0;
+  if (nits <= 0.0) return 0.0;
+  float peak = clamp(src_peak_nits, kSdrWhite, 10000.0);
+  if (peak <= kSdrWhite + 1.0) return min(nits, kSdrWhite);
+  float e_src_max = mf_nits_to_pq(peak);
+  float e_dst_max = mf_nits_to_pq(kSdrWhite);
+  float e1 = mf_nits_to_pq(nits);
+  float e2 = min(e1 / max(e_src_max, 1e-6), 1.0);
+  float max_lum = e_dst_max / max(e_src_max, 1e-6);
+  float ks = max(0.0, 1.5 * max_lum - 0.5);
+  float e3 = e2;
+  if (e2 > ks && ks < 1.0) {
+    float span = 1.0 - ks;
+    float t = clamp((e2 - ks) / span, 0.0, 1.0);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    e3 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * span +
+         (-2.0 * t3 + 3.0 * t2) * max_lum;
+  }
+  float e4 = min(e3 * e_src_max, e_dst_max);
+  return clamp(mf_pq_to_nits(e4), 0.0, kSdrWhite);
 }
 
 static inline float mf_dither_tpdf(float2 frag_xy) {
@@ -422,11 +485,47 @@ fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                               sampler s [[sampler(0)]],
                               constant PresentFragmentUniforms& u [[buffer(0)]]) {
   float3 rgb = tex.sample(s, in.uv).rgb;
-  if (u.src_transfer == 0u) {
-    if (u.dst_transfer == 1u) {
-      rgb = float3(mf_linear_to_bt709(rgb.r), mf_linear_to_bt709(rgb.g), mf_linear_to_bt709(rgb.b));
+  // EDR 线性直通路径（MTLPixelFormatRGBA16Float + ExtendedLinear*）：不截断 >1.0 高光、不做 8-bit 抖动。
+  if (u.dst_mode == 2u) {
+    float3 lin = max(rgb, float3(0.0));
+    if (u.src_transfer == 2u) {
+      lin = float3(mf_srgb_to_linear(rgb.r), mf_srgb_to_linear(rgb.g), mf_srgb_to_linear(rgb.b));
+    } else if (u.src_transfer == 1u) {
+      lin = float3(mf_bt709_to_linear(rgb.r), mf_bt709_to_linear(rgb.g), mf_bt709_to_linear(rgb.b));
+    }
+    if (u.apply_gamut != 0u) {
+      lin = float3(dot(u.gamut_row0.xyz, lin),
+                   dot(u.gamut_row1.xyz, lin),
+                   dot(u.gamut_row2.xyz, lin));
+      lin = max(lin, float3(0.0));
+    }
+    return float4(lin, 1.0);
+  }
+
+  // SDR 上屏路径（BGRA8Unorm）：需要色域变换或线性输入时在线性域做 BT.2390 软滚降再转 OETF。
+  if (u.src_transfer == 0u || u.apply_gamut != 0u) {
+    float3 lin = max(rgb, float3(0.0));
+    if (u.src_transfer == 2u) {
+      lin = float3(mf_srgb_to_linear(rgb.r), mf_srgb_to_linear(rgb.g), mf_srgb_to_linear(rgb.b));
+    } else if (u.src_transfer == 1u) {
+      lin = float3(mf_bt709_to_linear(rgb.r), mf_bt709_to_linear(rgb.g), mf_bt709_to_linear(rgb.b));
+    }
+    if (u.apply_gamut != 0u) {
+      lin = float3(dot(u.gamut_row0.xyz, lin),
+                   dot(u.gamut_row1.xyz, lin),
+                   dot(u.gamut_row2.xyz, lin));
+      lin = max(lin, float3(0.0));
+    }
+    float peak = max(lin.r, max(lin.g, lin.b));
+    if (peak > 1.0) {
+      float peak_nits = peak * 203.0;
+      float mapped = mf_bt2390_tonemap_nits(peak_nits, max(1000.0, peak_nits));
+      lin = clamp(lin * (mapped / peak_nits), 0.0, 1.0);
+    }
+    if (u.dst_mode == 1u) {
+      rgb = float3(mf_linear_to_bt709(lin.r), mf_linear_to_bt709(lin.g), mf_linear_to_bt709(lin.b));
     } else {
-      rgb = float3(mf_linear_to_srgb(rgb.r), mf_linear_to_srgb(rgb.g), mf_linear_to_srgb(rgb.b));
+      rgb = float3(mf_linear_to_srgb(lin.r), mf_linear_to_srgb(lin.g), mf_linear_to_srgb(lin.b));
     }
   }
   rgb = clamp(rgb + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);

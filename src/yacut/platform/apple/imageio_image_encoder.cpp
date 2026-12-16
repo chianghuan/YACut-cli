@@ -57,6 +57,7 @@ core::Expected<std::vector<std::uint8_t>> ImageIOImageEncoder::encode_to_memory(
       uti = CFSTR("com.microsoft.bmp");
       break;
     case hal::ImageEncodeFormat::yuv420p:
+    case hal::ImageEncodeFormat::webp:
       return ErrorCode::unsupported_format;
   }
 

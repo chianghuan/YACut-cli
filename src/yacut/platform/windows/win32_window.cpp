@@ -73,6 +73,7 @@ std::uint64_t vk_handle_to_u64(HandleT handle) noexcept {
 vulkan::DisplayColorTransform to_vulkan_display_color(const DisplayColorProfile& p) noexcept {
   vulkan::DisplayColorTransform out;
   out.enabled = p.matrix.enabled;
+  out.advanced_color_active = p.matrix.advanced_color_active;
   out.row0 = p.matrix.row0;
   out.row1 = p.matrix.row1;
   out.row2 = p.matrix.row2;

@@ -536,6 +536,8 @@ class MediaGrabber::Impl {
     hal::ImageEncodeOptions enc_opts;
     enc_opts.format = options.format;
     enc_opts.jpeg_quality = options.jpeg_quality;
+    enc_opts.webp_quality = options.webp_quality;
+    enc_opts.webp_lossless = options.webp_lossless;
     enc_opts.color = options.color;
     return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
   }
@@ -558,6 +560,8 @@ class MediaGrabber::Impl {
     hal::ImageEncodeOptions enc_opts;
     enc_opts.format = options.format;
     enc_opts.jpeg_quality = options.jpeg_quality;
+    enc_opts.webp_quality = options.webp_quality;
+    enc_opts.webp_lossless = options.webp_lossless;
     enc_opts.color = options.color;
 
     const std::string ext = detail::image_format_extension(options.format);
@@ -821,6 +825,8 @@ class MediaGrabber::Impl {
     hal::ImageEncodeOptions enc_opts;
     enc_opts.format = options.format;
     enc_opts.jpeg_quality = options.jpeg_quality;
+    enc_opts.webp_quality = options.webp_quality;
+    enc_opts.webp_lossless = options.webp_lossless;
     return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
   }
 
@@ -854,6 +860,8 @@ class MediaGrabber::Impl {
     hal::ImageEncodeOptions enc_opts;
     enc_opts.format = options.format;
     enc_opts.jpeg_quality = options.jpeg_quality;
+    enc_opts.webp_quality = options.webp_quality;
+    enc_opts.webp_lossless = options.webp_lossless;
     enc_opts.color = options.color;
 
     const std::string ext = detail::image_format_extension(options.format);

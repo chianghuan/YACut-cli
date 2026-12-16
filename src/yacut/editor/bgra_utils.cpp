@@ -81,6 +81,8 @@ std::string image_format_extension(hal::ImageEncodeFormat fmt) {
       return ".bmp";
     case hal::ImageEncodeFormat::yuv420p:
       return ".yuv";
+    case hal::ImageEncodeFormat::webp:
+      return ".webp";
   }
   return ".png";
 }

@@ -86,6 +86,7 @@ core::Expected<std::vector<std::uint8_t>> WicImageEncoder::encode_to_memory(
       container_guid = GUID_ContainerFormatBmp;
       break;
     case hal::ImageEncodeFormat::yuv420p:
+    case hal::ImageEncodeFormat::webp:
       return ErrorCode::unsupported_format;
   }
 

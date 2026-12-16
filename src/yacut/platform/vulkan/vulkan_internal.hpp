@@ -169,6 +169,7 @@ struct VulkanGpuContext::Impl {
   std::uint32_t graphics_queue_family = UINT32_MAX;
   bool has_swapchain = false;
   bool has_swapchain_colorspace = false;
+  bool has_hdr_metadata = false;
   bool has_timeline = false;
   bool has_external_memory_win32 = false;
   bool has_external_memory_dmabuf = false;

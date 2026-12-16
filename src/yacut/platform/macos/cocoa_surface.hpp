@@ -31,6 +31,7 @@ struct DesktopSurfaceConfig {
   std::string title;
   bool prefer_metal = true;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
+  bool enable_hdr_edr = true;
 };
 
 class DesktopVideoSurface final : public hal::VideoSurface {
@@ -46,6 +47,8 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   void close() noexcept;
   bool is_open() const noexcept;
   bool using_metal() const noexcept;
+  bool hdr_edr_active() const noexcept;
+  float display_edr_headroom() const noexcept;
   // 键盘按下回调，透传给窗口。
   void set_key_callback(DesktopWindow::KeyCallback callback);
   // 左上角文本叠层，透传给窗口。

@@ -13,11 +13,11 @@
 > - **全平台硬件编解码、许可分流软编（SVT-AV1/OpenH264/VP9/ProRes）、WebM/MP3 导出与 Linux 音频输出已落地**：
 >   - **硬件视频编码 & 许可分流**：`YACutExporter` 已接入 `BackendRegistry(BackendKind::encoder)`；新增 Apple 原生 [`videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)（H.264 / HEVC 8&10-bit / **ProRes 422·HQ·LT·Proxy** / AV1 M3+ 探测）与 Windows/Linux 统一 [`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)（Win: NVENC/QSV 含 VP9/AMF/MF；Linux: NVENC/VA-API 含 VP9/V4L2 M2M）；新增 `YACUT_ALLOW_GPL_CODECS` 许可分流门禁，商业闭源无 GPU 软编走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`。
 >   - **容器与音频补齐**：打通 **WebM（VP9/AV1 + Opus）**、**MOV（ProRes 422/HQ/LT/Proxy）**、**MP4/MKV（AV1）** 与 **MP3（`libmp3lame` LGPL）** 导出；动图 **GIF 导出明确降为非目标**；Windows D3D11VA 补齐 MJPEG/MPEG-4 探测，Windows MF 补齐 Opus/ALAC 编码探测；Linux 落地 [`linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp)（NVDEC/VA-API/V4L2 M2M）与 [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA），并支持无声卡环境静音播放自动降级。
-> - **完整 10-bit HDR 闭环、硬件零拷贝直通与图片/动图长尾兼容已落地**：
->   - **10-bit HDR 编辑与导出闭环**：`EditorConfig` 新增 `WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr`），Metal/Vulkan 在 `bt2020_hdr + RGBA16F` 模式下保留线性 HDR 高光（`nits / 203.0`，不做 BT.2390 压缩）并支持 GPU 10-bit **`P010`** 回读（含 PQ / HLG OETF 与工作→输出色域 3×3 矩阵）；`Muxer` 支持写回容器 `mdcv` / `clli` 静态 HDR 元数据；全部视频编码器复用 `color_math::rgb_to_yuv_fixed_q8` 补齐 **BT.2020 NCL** 矩阵。
+> - **完整 10-bit HDR 闭环（含监视器直通预览）、硬件零拷贝直通、WebP 图片编码与图片/动图长尾兼容已落地**：
+>   - **10-bit HDR 编辑、监视器直通预览与导出闭环**：`EditorConfig` 新增 `WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr`），Metal/Vulkan 在 `bt2020_hdr + RGBA16F` 模式下保留线性 HDR 高光（`nits / 203.0`，不做 BT.2390 压缩）并支持 GPU 10-bit **`P010`** 回读（含 PQ / HLG OETF 与工作→输出色域 3×3 矩阵）；`Muxer` 支持写回容器 `mdcv` / `clli` 静态 HDR 元数据；全部视频编码器复用 `color_math::rgb_to_yuv_fixed_q8` 补齐 **BT.2020 NCL** 矩阵；**HDR 监视器直通预览**已落地——macOS 端 [`cocoa_window.mm`](../src/yacut/platform/macos/cocoa_window.mm) 支持 **Metal EDR**（`CAMetalLayer` `MTLPixelFormatRGBA16Float` + `wantsExtendedDynamicRangeContent` + `ExtendedLinearITUR_2020`/`DisplayP3`/`SRGB`，SDR 屏自动 BT.2390 软滚降），Win/Linux 端 [`vulkan_swapchain.cpp`](../src/yacut/platform/vulkan/vulkan_swapchain.cpp) + [`present.frag`](../src/yacut/platform/vulkan/shaders/present.frag) 支持 **Vulkan HDR10**（`A2B10G10R10_UNORM` + `HDR10_ST2084_EXT` + `VK_EXT_hdr_metadata`）与 **scRGB**（`R16G16B16A16_SFLOAT` + `EXTENDED_SRGB_LINEAR_EXT`）动态协商（预览程序支持 `--hdr`）。
 >   - **硬件零拷贝直通**：落地 Apple **`Metal → IOSurface CVPixelBuffer → VideoToolbox`** 导出零回读直通（NV12 / P010 / P210，macOS arm64 实机验证）、Windows **`D3D11VA ↔ Vulkan`**（`IDXGIResource1` NT 句柄 + `VK_KHR_external_memory_win32`）与 Linux **`VA-API DMA-BUF ↔ Vulkan`**（`AV_PIX_FMT_DRM_PRIME` + `VK_EXT_external_memory_dma_buf`）外部显存零拷贝导入（均支持不可用时自动无缝回落 CPU 拷贝）。
->   - **图片与动图长尾兼容**：新增纯 C++20 零依赖 ICC v2/v4 解析与转换模块 [`icc_profile.cpp`](../src/yacut/core/icc_profile.cpp)（`XYZ`/`curv`/`para` 0–4 + Bradford D50→D65 适配）并接入 `FFmpegSoftImageDecoder`；加固 `soft_image_decoder.cpp` 对 `.heic`/`.avif` 多流主图挑选（跳过缩略图/辅助深度流）与 10-bit `YUV*10LE`/`YUVA*10LE`/`GBRP10LE` + HDR/CICP 解码；补齐 **APNG** 与自研纯 C++ RIFF `ANIM`/`ANMF` 合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp) 驱动的 **Animated WebP** 多帧时间轴播放与精确 Seek。
->   - **实机验证**：macOS arm64 实机全量单测 **614/614** 与引擎烟测/压测 **35/35** 通过（`-Werror` 零告警）。
+>   - **图片编码（含 WebP）与动图长尾兼容**：`hal::ImageEncodeFormat` / `YACutGrabber` / `MediaGrabber` 新增 **WebP 图片编码**（[`soft_image_encoder.cpp`](../src/yacut/ffmpeg/soft_image_encoder.cpp) 优先 FFmpeg `libwebp` 有损+Alpha/无损，无 `libwebp` 时自动回落内置纯 C++ RFC 9649 无损 `VP8L` 编码器，Contact Sheet 与抽帧直接可用 `.webp`）；新增纯 C++20 零依赖 ICC v2/v4 解析与转换模块 [`icc_profile.cpp`](../src/yacut/core/icc_profile.cpp)（`XYZ`/`curv`/`para` 0–4 + Bradford D50→D65 适配）并接入 `FFmpegSoftImageDecoder`；加固 `soft_image_decoder.cpp` 对 `.heic`/`.avif` 多流主图挑选与 10-bit `YUV*10LE`/`YUVA*10LE`/`GBRP10LE` + HDR/CICP 解码；补齐 **APNG** 与自研纯 C++ RIFF `ANIM`/`ANMF` 合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp) 驱动的 **Animated WebP** 多帧时间轴播放与精确 Seek。
+>   - **实机验证**：macOS arm64 实机全量单测 **623/623** 与引擎烟测/压测 **35/35** 通过（`-Werror` 零告警）。
 > - **全平台格式与许可汇总表**：详见独立归档文档 [`media_format_support_matrix.md`](media_format_support_matrix.md) 与 [`video_encoding_plan.md`](video_encoding_plan.md)。
 
 ---
@@ -29,10 +29,10 @@
 > [!CAUTION]
 > **核心硬缺口追踪（4 项已落地，剩余中长期演进）：**
 > 1. ~~**音频解码白名单极窄**~~ — **✅ 已解决（`36c3775`..`0774f65`，并补齐 MP3 编码、Win MF Opus/ALAC 探测与 Linux ALSA/PipeWire 输出）**：已引入 `hal::IAudioDecoder` / `hal::IAudioEncoder` 与 `core::ChannelLayout`；优先走 Windows Media Foundation / Apple AudioToolbox 原生编解码，自动回落通用 [`soft_audio_decoder.cpp`](../src/yacut/ffmpeg/soft_audio_decoder.cpp)（内置 `SwrContext` 转 `FLTP` + BS.775 下混），全面打通 WAV/PCM、Opus、FLAC、ALAC、Vorbis、MP3、AC-3/E-AC-3、DTS、WMA、AMR 读写与多声道布局保留；`AudioMixer` 已升级软限幅（Soft Limiter）。
-> 2. ~~**10-bit 视频与手机 HDR 素材打不开**~~ — **✅ 已完整闭环（解码 + 线性 BT.2020 HDR 合成 + 10-bit P010/IOSurface 零回读导出 + `mdcv`/`clli` 写盘全通）**：`EditorConfig` 支持 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}`；默认 `bt709_sdr` 经 PQ/HLG + BT.2390 映射至 SDR，开启 `bt2020_hdr` 在 `RGBA16F` 保留线性 HDR 高光直通至 Metal/Vulkan 10-bit `P010`（或 Apple IOSurface 零拷贝直通 VideoToolbox）编码并经 `Muxer` 写回 `mdcv`/`clli`；Dolby Vision Profile 8.4/8.1 无缝走基底层，Profile 5 显式拦截。（注：ACES `ACEScg + ODT` 与 HDR 显示器直通上屏 SwapChain/EDR 留待 P2。）
+> 2. ~~**10-bit 视频与手机 HDR 素材打不开**~~ — **✅ 已完整闭环（解码 + 线性 BT.2020 HDR 合成 + Metal EDR / Vulkan HDR10 直通预览 + 10-bit P010/IOSurface 零回读导出 + `mdcv`/`clli` 写盘全通）**：`EditorConfig` 支持 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}`；默认 `bt709_sdr` 经 PQ/HLG + BT.2390 映射至 SDR，开启 `bt2020_hdr` 在 `RGBA16F` 保留线性 HDR 高光，预览侧支持 macOS Metal EDR 与 Win/Linux Vulkan HDR10/scRGB SwapChain 直通上屏（SDR 屏自动 BT.2390 软滚降），导出侧经 Metal/Vulkan 10-bit `P010`（或 Apple IOSurface 零拷贝直通 VideoToolbox）编码并经 `Muxer` 写回 `mdcv`/`clli`；Dolby Vision Profile 8.4/8.1 无缝走基底层，Profile 5 显式拦截。（注：专业 ACES `ACEScg + ODT` 留待 P2。）
 > 3. ~~**视频解码只认 H.264 / HEVC**~~ — **✅ 已解决**：已打通 `BitstreamFormat::raw_packet` 非 NALU 透传、Windows D3D11VA（含 MJPEG/MPEG-4 探测与 Vulkan 外部显存导入）、Apple VideoToolbox 与 Linux NVDEC/VA-API（含 DMA-BUF→Vulkan 零拷贝）/V4L2 M2M 硬解，以及通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)（AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、**ProRes 422/4444 Alpha**、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、**GIF / APNG / Animated WebP**、观察性 H.266/VVC）及全部 8-bit/10-bit 像素格式与 4-plane YUVA Shader。
 > 4. ~~**视频硬编全空与 GPL 编码雷区**~~ — **✅ 已解决（桌面 + 嵌入式 Linux 全面落地，含 Apple 导出零回读直通）**：`YACutExporter` 已接入 `BackendRegistry(BackendKind::encoder)`；Apple 原生 VideoToolbox（H.264/HEVC 8&10-bit/ProRes/AV1 探测 + Metal IOSurface 零拷贝直通）、Windows（NVENC/QSV 含 VP9/AMF/MF）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M）硬件视频编码器已落地；通过 `YACUT_ALLOW_GPL_CODECS` 开关隔离 GPL `libx264`/`libx265`，商业无 GPU 走 `SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`；并完成 WebM（VP9/AV1+Opus）与 MOV（ProRes）导出。
-> 5. **剩余中长期演进**：移动端（iOS/Android/OHOS）原生硬编硬解与音频输出、专业音频 DSP（Time-Stretch / LUFS / 静音与波形分析）、文字/字幕轨渲染与 Effect/Mask/3D LUT、HDR 显示器直通预览（Vulkan HDR SwapChain / Metal EDR）与 ACES（`ACEScg` + `ODT`）。
+> 5. **剩余中长期演进**：移动端（iOS/Android/OHOS）原生硬编硬解与音频输出、专业音频 DSP（Time-Stretch / LUFS / 静音与波形分析）、文字/字幕轨渲染与 Effect/Mask/3D LUT，以及专业 ACES（`ACEScg` + `ODT`）。
 
 ---
 
@@ -142,8 +142,8 @@
 | **PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) EOTF 与 BT.2390 HDR→SDR Tone Mapping** | ✅ 已支持（解码→SDR 合成全通） | [`color_math.hpp`](../src/yacut/core/color_math.hpp)、Vulkan GLSL、Metal MSL 与 CPU 共享同一套数学 SSOT：BT.2408 203 nits 白基准 + 结合 `MaxCLL`/`MasteringMaxLuminance` 的 MaxRGB BT.2390 EETF + BT.2020→BT.709 亮度保持软色域裁剪 | 已有（解码链路） |
 | **10-bit 纹理上传与采样（`P010` / `YUV*10LE` / `YUVA*10LE`）** | ✅ 已支持 | Vulkan（`R16_UNORM`/`R16G16_UNORM`）、Metal（`R16Unorm`/`RG16Unorm` 含 10-bit `CVPixelBuffer` 零拷贝）与 CPU 兜底全面支持，复用同一套 2/3/4-plane Shader（`sample_scale` 区分 MSB/LSB） | 已有 |
 | **HDR 完整编辑与导出（HDR10 / HLG 10-bit 输出 + 元数据透传）** | ✅ 已支持 | `EditorConfig::WorkingColorSpace::bt2020_hdr` 线性直通工作空间 + Metal/Vulkan 10-bit `P010`（PQ/HLG）GPU 回读 + Apple IOSurface 零拷贝直通编码 + `Muxer` 写回 `mdcv`/`clli`（macOS arm64 实机全链路验收） | 已有 |
-| **HDR 监视器直通预览（Windows Vulkan HDR SwapChain / macOS Metal EDR）** | ❌ 未实现 | Vulkan SwapChain 写死 `B8G8R8A8_UNORM + SRGB_NONLINEAR` | **P2** |
-| **外部 3D LUT（`.cube`）与相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）** | ❌ 未实现 | Roadmap M3 规划中 | **P1（`.cube` LUT）/ P2（Log 曲线内置）** |
+| **HDR 监视器直通预览（Win/Linux Vulkan HDR10·scRGB SwapChain / macOS Metal EDR）** | ✅ 已支持 | 共享决策与格式协商 SSOT [`hdr_display_policy.hpp`](../src/yacut/core/hdr_display_policy.hpp)；macOS [`cocoa_window.mm`](../src/yacut/platform/macos/cocoa_window.mm) 支持 `CAMetalLayer` `RGBA16Float` + `wantsExtendedDynamicRangeContent` + `ExtendedLinearITUR_2020`/`DisplayP3`/`SRGB`；Vulkan [`vulkan_swapchain.cpp`](../src/yacut/platform/vulkan/vulkan_swapchain.cpp) + [`present.frag`](../src/yacut/platform/vulkan/shaders/present.frag) 支持 `A2B10G10R10_UNORM + HDR10_ST2084_EXT`（含 `VK_EXT_hdr_metadata`）与 `R16G16B16A16_SFLOAT + EXTENDED_SRGB_LINEAR_EXT`（scRGB），SDR 屏自动 BT.2390 软滚降 | 已有（Vulkan 宿主机待实机回归） |
+| **外部 3D LUT（`.cube`）与相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）** | ⏳ 待补 | Roadmap M3 规划中 | **P1（`.cube` LUT）/ P2（Log 曲线内置）** |
 
 #### 3.2 先进格式专项深度评估（H.265 / AV1 / H.266 / HDR / HLG / Dolby Vision）
 
@@ -169,11 +169,11 @@
 | **静态图解码** | **图片内嵌 ICC Profile（Display P3 / AdobeRGB）** | ✅ 已支持（全平台含无头） | Windows WIC ✅、macOS ImageIO ✅、无头/软解路径经纯 C++20 零依赖 [`icc_profile.cpp`](../src/yacut/core/icc_profile.cpp) 解析 ICC v2/v4 Matrix-Shaper RGB（`XYZ`/`curv`/`para` 0–4 + Bradford D50→D65）精确转 sRGB | 核心 | 已有 |
 | **动图解码** | **GIF / APNG / Animated WebP（多帧动画）** | ✅ 已支持（全多帧时间轴播放） | GIF 与 APNG 经 FFmpeg 视频管线多帧解码与 Seek；Animated WebP 由自研纯 C++ RIFF `ANIM`/`ANMF` 画布合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp) 驱动 `AV_CODEC_ID_WEBP` 无缝接入 `MediaStreamReader` / `SoftVideoDecoder`（含 Alpha 混合/背景清除与 Seek） | 核心 | 已有 |
 | **静态图编码** | PNG / JPEG / BMP / 原始 YUV420P | ✅ 已支持 | [`soft_image_encoder.cpp`](../src/yacut/ffmpeg/soft_image_encoder.cpp) + WIC + ImageIO | 核心 | 已有 |
-| **静态图编码** | **WebP 编码**（抽帧 / Contact Sheet 省 Token 体积） | ❌ 不支持 | Agent 视觉分析用 Contact Sheet 时 WebP 比 PNG 小 5–10× 且支持 Alpha | **应支持** | **P2** |
-| **矢量与排版** | **文字与字幕（SRT / ASS / 样式文本、CJK、描边/阴影/背景框）** | ❌ 不支持 | 当前无文字引擎、无字幕解析 | **必须支持**（口播/短视频剪辑核心刚需，HarfBuzz + FreeType / Skia / 平台文本） | **P1** |
-| **矢量与排版** | **SVG / Lottie 矢量图形** | ❌ 不支持 | Logo/图标常为 SVG，贴纸/动效常为 Lottie | SVG **P2**（`resvg`/`lunasvg` 极轻量）；Lottie **P2/P3** | **P2** |
+| **静态图编码** | **WebP 编码**（抽帧 / Contact Sheet 省 Token 体积） | ✅ 已支持 | `ImageEncodeFormat::webp` 已贯通 [`soft_image_encoder.cpp`](../src/yacut/ffmpeg/soft_image_encoder.cpp)（优先 FFmpeg `libwebp` 有损+Alpha/无损，无 `libwebp` 自动回落内置纯 C++ RFC 9649 无损 `VP8L`）与 `YACutGrabber`/`MediaGrabber`（单帧/批量/Contact Sheet `.webp`） | **应支持** | 已有 |
+| **矢量与排版** | **文字与字幕（SRT / ASS / 样式文本、CJK、描边/阴影/背景框）** | ⏳ 待补 | 当前无文字引擎、无字幕解析 | **必须支持**（口播/短视频剪辑核心刚需，HarfBuzz + FreeType / Skia / 平台文本） | **P1** |
+| **矢量与排版** | **SVG / Lottie 矢量图形** | ⏳ 待补 | Logo/图标常为 SVG，贴纸/动效常为 Lottie | SVG **P2**（`resvg`/`lunasvg` 极轻量）；Lottie **P2/P3** | **P2** |
 | **图形合成** | 4×4 仿射变换、透明度、`source_over`/`add`/`multiply`、`dissolve` | ✅ 已支持 | Metal / Vulkan / CPU 全通 | 已有 | 已有 |
-| **图形合成** | **Crop（裁剪）、片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（Mask）、特效管线（EffectOp）** | ❌ 未接入 | `EffectOp`/`MaskApplyOp` 当前透传占位 | **必须支持**（构图 Crop/Flip P0；Effect/Mask/混合模式 P1） | **P0/P1** |
+| **图形合成** | **Crop（裁剪）、片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（Mask）、特效管线（EffectOp）** | ⏳ 待补 | `EffectOp`/`MaskApplyOp` 当前透传占位 | **必须支持**（构图 Crop/Flip P0；Effect/Mask/混合模式 P1） | **P0/P1** |
 | **专业/HDR 图像** | Ultra HDR JPEG（Gain Map）、OpenEXR（`.exr`）、PSD 分层、相机 RAW（DNG/CR3/ARW） | ❌ 不支持 | Gain Map 仅作普通 SDR JPEG 读取已可用；EXR/RAW/PSD 分层属影视 VFX 与修图软件范畴 | **不必支持**（Gain Map 未来做完整 HDR 时再议） | **不做/P3** |
 
 ---
@@ -191,9 +191,9 @@
 | **声道与采样** | **精确声道布局保留与正确 5.1/7.1 Downmix** | ✅ 已支持 | [`audio_layout.hpp`](../src/yacut/core/audio_layout.hpp)（`core::ChannelLayout` + SMPTE/WAVE 位掩码预设）全链路透传；[`sample_converter.cpp`](../src/yacut/ffmpeg/sample_converter.cpp) 采用 `av_channel_layout_from_mask` + 归一化 ITU-R BS.775 下混；已修复 [`wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp) `dwChannelMask` 与 [`coreaudio_output.cpp`](../src/yacut/platform/macos/coreaudio_output.cpp) `kAudioQueueProperty_ChannelLayout`；`probe_media` 透出 `channel_layout` | 核心 | 已有 |
 | **空间音频** | **Dolby Atmos（E-AC-3 JOC / TrueHD）/ DTS:X / Ambisonics** | ❌ 不支持 | 需专有对象渲染器与 Dolby 授权；作为导入素材已可按 E-AC-3 5.1 基底层正常读取并按 BS.775 下混 | **对象级空间音频不必支持**（E-AC-3 5.1 基底层已可正常读） | **不做** |
 | **音频 DSP** | 多轨混音、音量/静音、线性淡入淡出、倒放、变调变速、**软限幅防爆音（Soft Limiter）** | ✅ 已支持 | [`audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp) 已将裸硬削波升级为 C1 平滑软膝限幅（`|x| <= 0.95` 线性、`> 0.95` 经 `tanh` 平滑饱和至 `[-1.0, 1.0]`） | 核心 | 已有 |
-| **音频 DSP** | **响度测量/归一化（LUFS）+ 波形/静音段分析** | ❌ 不支持 | 软限幅已落地；LUFS 响度与静音/波形分析仍是 Agent 剪辑（找气口/配乐平衡）基础保障 | **必须支持** | **P1** |
-| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ❌ 不支持 | 见 `ISSUE-10`，口播 1.2x–1.5x 加速核心刚需（WSOLA / SoundTouch / Signalsmith Stretch） | **必须支持** | **P1** |
-| **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ❌ 不支持 | 短视频/口播高阶质量项 | **应支持** | **P2** |
+| **音频 DSP** | **响度测量/归一化（LUFS）+ 波形/静音段分析** | ⏳ 待补 | 软限幅已落地；LUFS 响度与静音/波形分析仍是 Agent 剪辑（找气口/配乐平衡）基础保障 | **必须支持** | **P1** |
+| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ⏳ 待补 | 见 `ISSUE-10`，口播 1.2x–1.5x 加速核心刚需（WSOLA / SoundTouch / Signalsmith Stretch） | **必须支持** | **P1** |
+| **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ⏳ 待补 | 短视频/口播高阶质量项 | **应支持** | **P2** |
 | **音频输出后端** | Windows WASAPI / macOS AudioQueue / Linux ALSA·PipeWire | ✅ 已支持 | Windows WASAPI、macOS CoreAudio AudioQueue（含多声道布局）与 Linux [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）已落地；iOS（AudioUnit）、Android（AAudio）、OHOS（OHAudio）随移动端补齐 | 随平台推进补齐 | 桌面/Linux 已有，移动端 **P2** |
 
 #### 5.2 音频硬/软架构、各平台原生编解码集合与许可证合规回落方案
@@ -280,8 +280,8 @@
    - ⏳ **待补齐（文字与特效）**：**文字与字幕轨渲染（SRT/ASS）**、外部 **`.cube` 3D LUT**、**Effect / Mask / 扩展混合模式**落地。
 
 ### 🟢 P2 — 锦上添花（生态扩展与进阶体验）
-- **编码扩展**：带 Alpha 透明视频导出、WebP 图片编码（✅ **已完成**：AV1 / VP9 / ProRes 视频编码、WebM / MOV·ProRes / MKV / MP3 导出、Opus / FLAC / ALAC / PCM 音频编码）。
-- **先进预览与调色**：HDR 显示器直通预览（Vulkan HDR10 SwapChain / Metal EDR）、广色域 / HDR 直通工作空间与 ACES（`ACEScg` + `ODT`）、内置主流相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）转线性曲线、SVG 矢量图层。
+- **编码扩展**：带 Alpha 透明视频导出（✅ **已完成**：**WebP 图片编码**、AV1 / VP9 / ProRes 视频编码、WebM / MOV·ProRes / MKV / MP3 导出、Opus / FLAC / ALAC / PCM 音频编码）。
+- **先进预览与调色**：专业 ACES（`ACEScg` + `ODT`）、内置主流相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）转线性曲线、SVG 矢量图层（✅ **已完成**：**HDR 显示器直通预览（Vulkan HDR10/scRGB SwapChain / macOS Metal EDR）**与 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}` 广色域/HDR 线性直通工作空间）。
 - **VVC / H.266 解码**：随通用 FFmpeg 软解架构自动获得软解能力，不单独优化硬解。
 - **移动端原生后端**：iOS / Android / OHOS 的硬编硬解、原生音频输出与外部纹理直通（Linux 桌面/嵌入式硬编硬解与 ALSA/PipeWire 音频输出已落地）。
 
@@ -314,7 +314,8 @@
    - ✅ 已落地 `ISSUE-22`：`YACutExporter` 接入 `BackendRegistry(BackendKind::encoder)`，完成 Apple VideoToolbox（H.264/HEVC 8&10-bit/ProRes/AV1 + **Metal IOSurface 零拷贝直通**）、Windows（NVENC/QSV 含 VP9/AMF/MF + **D3D11VA↔Vulkan 外部显存导入**）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M + **VA-API DMA-BUF↔Vulkan 外部显存导入**）及 `YACUT_ALLOW_GPL_CODECS` 许可分流软编；
    - ✅ 已落地 **10-bit HDR 完整闭环**：`WorkingColorSpace::bt2020_hdr`/`display_p3` 广色域/HDR 线性直通工作空间、Metal/Vulkan GPU 10-bit `P010` 回读、`Muxer` 写回 `mdcv`/`clli` 与编码器 BT.2020 NCL 矩阵；
    - ✅ 已落地 WebM（VP9/AV1+Opus）、MOV（ProRes）、MP3 导出、Linux ALSA/PipeWire 音频输出与静音自动降级，以及无头 ICC v2/v4、HEIC/AVIF 10-bit 主图挑选与 **GIF / APNG / Animated WebP** 多帧时间轴播放；
-   - ⏳ 后续按需扩展（P2）：ACES（`ACEScg` + `ODT`）、HDR 显示器直通上屏（Vulkan HDR10 SwapChain / Metal EDR）与移动端原生后端。
+   - ✅ 已落地 **HDR 监视器直通预览**（macOS Metal EDR `RGBA16Float + ExtendedLinear*` & Win/Linux Vulkan HDR10 ST.2084 / scRGB SwapChain + `VK_EXT_hdr_metadata`）与 **WebP 图片编码**（FFmpeg `libwebp` 优先 + 内置纯 C++ RFC 9649 无损 `VP8L` 兜底，贯通 `YACutGrabber`/`MediaGrabber`）；
+   - ⏳ 后续按需扩展（P2）：专业 ACES（`ACEScg` + `ODT`）、带 Alpha 透明视频导出与移动端原生后端。
 
 ---
 

@@ -86,6 +86,10 @@ int run_editor(const PreviewOptions& options) {
   editor_config.asset_opener = opener;
   editor_config.fps = yacut::core::RationalFps{options.fps, 1};
   editor_config.prefer_gpu = options.prefer_gpu;
+  if (options.enable_hdr) {
+    editor_config.working_color_space = yacut::editor::WorkingColorSpace::bt2020_hdr;
+    editor_config.working_precision = yacut::editor::WorkingPrecision::float16;
+  }
   Expected<std::unique_ptr<YACutEditor>> created = YACutEditor::create(std::move(editor_config));
   if (!created) {
     std::cerr << "无法创建编辑器。\n";

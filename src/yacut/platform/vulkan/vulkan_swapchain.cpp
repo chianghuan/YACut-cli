@@ -11,6 +11,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "yacut/core/color_math.hpp"
+#include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/platform/vulkan/vulkan_internal.hpp"
 #include "present_frag_spv.hpp"
 #include "present_vert_spv.hpp"
@@ -32,7 +34,7 @@ struct PresentPushConstants {
   std::uint32_t apply_gamut;
   std::uint32_t is_overlay;
   float lut_size;
-  std::uint32_t src_is_linear;
+  std::uint32_t color_flags;  // bit0: src_is_linear; bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB)
   float gamut_row0[4];
   float gamut_row1[4];
   float gamut_row2[4];
@@ -53,8 +55,10 @@ struct VulkanSwapchain::Impl {
     core::FrameRef held_video;
   };
 
-  Impl(VulkanGpuContext& context, std::uint64_t surface_handle)
-      : ctx_impl(context.impl()), surface(handle_from_u64<VkSurfaceKHR>(surface_handle)) {
+  Impl(VulkanGpuContext& context, std::uint64_t surface_handle, VulkanSwapchainOptions options)
+      : ctx_impl(context.impl()),
+        surface(handle_from_u64<VkSurfaceKHR>(surface_handle)),
+        prefer_hdr_output(options.prefer_hdr_output) {
     if (!context.swapchain_supported() || ctx_impl == nullptr || surface == VK_NULL_HANDLE) {
       return;
     }
@@ -438,7 +442,49 @@ struct VulkanSwapchain::Impl {
     }
   }
 
-  bool rebuild_swapchain(std::uint32_t width, std::uint32_t height) noexcept {
+  void apply_hdr_metadata_locked(const std::optional<hal::HdrStaticMetadata>& meta) noexcept {
+#if defined(VK_EXT_hdr_metadata)
+    if (ctx_impl == nullptr || !ctx_impl->has_hdr_metadata || swapchain == VK_NULL_HANDLE ||
+        active_mode != core::HdrDisplayMode::hdr10_pq) {
+      return;
+    }
+    auto set_hdr_metadata = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(
+        vkGetDeviceProcAddr(ctx_impl->device, "vkSetHdrMetadataEXT"));
+    if (set_hdr_metadata == nullptr) {
+      return;
+    }
+    VkHdrMetadataEXT vk_meta{};
+    vk_meta.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT;
+    // 默认 BT.2020 原色 + D65 白点（ITU-R BT.2100），若流级携带静态元数据则优先采用。
+    vk_meta.displayPrimaryRed = {0.708F, 0.292F};
+    vk_meta.displayPrimaryGreen = {0.170F, 0.797F};
+    vk_meta.displayPrimaryBlue = {0.131F, 0.046F};
+    vk_meta.whitePoint = {0.3127F, 0.3290F};
+    vk_meta.maxLuminance = 1000.0F;
+    vk_meta.minLuminance = 0.005F;
+    vk_meta.maxContentLightLevel = 1000.0F;
+    vk_meta.maxFrameAverageLightLevel = 400.0F;
+    if (meta.has_value()) {
+      if (meta->mastering_max_luminance > 0.0F) {
+        vk_meta.maxLuminance = meta->mastering_max_luminance;
+      }
+      if (meta->mastering_min_luminance > 0.0F) {
+        vk_meta.minLuminance = meta->mastering_min_luminance;
+      }
+      if (meta->max_content_light_level > 0.0F) {
+        vk_meta.maxContentLightLevel = meta->max_content_light_level;
+      }
+      if (meta->max_frame_average_light_level > 0.0F) {
+        vk_meta.maxFrameAverageLightLevel = meta->max_frame_average_light_level;
+      }
+    }
+    set_hdr_metadata(ctx_impl->device, 1, &swapchain, &vk_meta);
+#else
+    (void)meta;
+#endif
+  }
+
+  bool rebuild_swapchain(std::uint32_t width, std::uint32_t height, bool want_hdr) noexcept {
     VkDevice dev = ctx_impl->device;
     VkPhysicalDevice phys = ctx_impl->physical_device;
     {
@@ -469,19 +515,22 @@ struct VulkanSwapchain::Impl {
     std::vector<VkSurfaceFormatKHR> formats(fmt_count);
     vkGetPhysicalDeviceSurfaceFormatsKHR(phys, surface, &fmt_count, formats.data());
 
-    VkSurfaceFormatKHR chosen = formats[0];
+    std::vector<core::VulkanSurfaceFormatCandidate> candidates;
+    candidates.reserve(formats.size());
     for (const VkSurfaceFormatKHR& f : formats) {
-      if (f.format == VK_FORMAT_B8G8R8A8_UNORM &&
-          f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-        chosen = f;
-        break;
-      }
-      if (f.format == VK_FORMAT_R8G8B8A8_UNORM &&
-          f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-        chosen = f;
-      }
+      candidates.push_back(core::VulkanSurfaceFormatCandidate{
+          static_cast<std::uint32_t>(f.format), static_cast<std::uint32_t>(f.colorSpace)});
+    }
+    const core::VulkanSwapchainFormatChoice choice = core::select_vulkan_swapchain_format(
+        candidates, want_hdr, ctx_impl->has_swapchain_colorspace);
+    VkSurfaceFormatKHR chosen = formats[0];
+    if (choice.valid) {
+      chosen.format = static_cast<VkFormat>(choice.format);
+      chosen.colorSpace = static_cast<VkColorSpaceKHR>(choice.color_space);
     }
     swapchain_format = chosen.format;
+    active_mode = choice.valid ? choice.mode : core::HdrDisplayMode::sdr;
+    requested_hdr_mode = want_hdr;
 
     std::uint32_t pm_count = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surface, &pm_count, nullptr);
@@ -519,6 +568,9 @@ struct VulkanSwapchain::Impl {
 
     if (vkCreateSwapchainKHR(dev, &sc_info, nullptr, &swapchain) != VK_SUCCESS) {
       return false;
+    }
+    if (active_mode == core::HdrDisplayMode::hdr10_pq) {
+      apply_hdr_metadata_locked(last_hdr_metadata);
     }
 
     std::uint32_t actual_count = 0;
@@ -782,9 +834,17 @@ struct VulkanSwapchain::Impl {
       return {};
     }
 
+    const VulkanTextureStorage* video_storage =
+        video_frame.valid() ? hal::texture_storage_cast<VulkanTextureStorage>(video_frame.payload())
+                            : nullptr;
+    const bool want_hdr =
+        prefer_hdr_output ||
+        (display_color.advanced_color_active && video_storage != nullptr &&
+         core::frame_prefers_hdr_passthrough(video_storage->format, video_storage->color));
+
     if (swapchain == VK_NULL_HANDLE || extent.width != viewport_width ||
-        extent.height != viewport_height) {
-      if (!rebuild_swapchain(viewport_width, viewport_height)) {
+        extent.height != viewport_height || want_hdr != requested_hdr_mode) {
+      if (!rebuild_swapchain(viewport_width, viewport_height, want_hdr)) {
         return {};
       }
     }
@@ -801,7 +861,7 @@ struct VulkanSwapchain::Impl {
     VkResult acq = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, sync.image_available,
                                          VK_NULL_HANDLE, &image_index);
     if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-      if (!rebuild_swapchain(viewport_width, viewport_height)) {
+      if (!rebuild_swapchain(viewport_width, viewport_height, want_hdr)) {
         return {};
       }
       acq = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, sync.image_available, VK_NULL_HANDLE,
@@ -904,19 +964,74 @@ struct VulkanSwapchain::Impl {
           pc.rect_norm[1] = static_cast<float>(rect_y) * inv_h;
           pc.rect_norm[2] = static_cast<float>(rect_x + rect_w) * inv_w;
           pc.rect_norm[3] = static_cast<float>(rect_y + rect_h) * inv_h;
-          pc.src_is_linear = (storage->format == hal::PixelFormat::rgba16f) ? 1U : 0U;
-          if (has_custom_lut && lut_size >= 2U) {
+          const bool src_is_linear =
+              (storage->format == hal::PixelFormat::rgba16f) ||
+              (storage->color.transfer == hal::TransferFunction::linear);
+          pc.color_flags = core::pack_vulkan_present_color_flags(src_is_linear, active_mode);
+          pc.is_overlay = 0U;
+
+          const hal::ColorPrimaries eff_src_prim =
+              core::color_math::effective_primaries(storage->color.primaries);
+          if (active_mode == core::HdrDisplayMode::hdr10_pq) {
+            if (eff_src_prim != hal::ColorPrimaries::bt2020) {
+              const core::color_math::Mat3 gm =
+                  core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt2020);
+              pc.apply_gamut = 1U;
+              pc.gamut_row0[0] = gm.m[0][0];
+              pc.gamut_row0[1] = gm.m[0][1];
+              pc.gamut_row0[2] = gm.m[0][2];
+              pc.gamut_row1[0] = gm.m[1][0];
+              pc.gamut_row1[1] = gm.m[1][1];
+              pc.gamut_row1[2] = gm.m[1][2];
+              pc.gamut_row2[0] = gm.m[2][0];
+              pc.gamut_row2[1] = gm.m[2][1];
+              pc.gamut_row2[2] = gm.m[2][2];
+            } else {
+              pc.apply_gamut = 0U;
+            }
+          } else if (active_mode == core::HdrDisplayMode::extended_linear) {
+            // scRGB 固定为 BT.709/sRGB 原色（允许负值表达 BT.2020 / Display P3 广色域）。
+            if (eff_src_prim != hal::ColorPrimaries::bt709) {
+              const core::color_math::Mat3 gm =
+                  core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709);
+              pc.apply_gamut = 1U;
+              pc.gamut_row0[0] = gm.m[0][0];
+              pc.gamut_row0[1] = gm.m[0][1];
+              pc.gamut_row0[2] = gm.m[0][2];
+              pc.gamut_row1[0] = gm.m[1][0];
+              pc.gamut_row1[1] = gm.m[1][1];
+              pc.gamut_row1[2] = gm.m[1][2];
+              pc.gamut_row2[0] = gm.m[2][0];
+              pc.gamut_row2[1] = gm.m[2][1];
+              pc.gamut_row2[2] = gm.m[2][2];
+            } else {
+              pc.apply_gamut = 0U;
+            }
+          } else if (eff_src_prim != hal::ColorPrimaries::bt709) {
+            // SDR SwapChain 接收广色域工作空间（BT.2020 / Display P3）时先转换至 BT.709。
+            const core::color_math::Mat3 gm =
+                core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709);
+            pc.apply_gamut = 1U;
+            pc.gamut_row0[0] = gm.m[0][0];
+            pc.gamut_row0[1] = gm.m[0][1];
+            pc.gamut_row0[2] = gm.m[0][2];
+            pc.gamut_row1[0] = gm.m[1][0];
+            pc.gamut_row1[1] = gm.m[1][1];
+            pc.gamut_row1[2] = gm.m[1][2];
+            pc.gamut_row2[0] = gm.m[2][0];
+            pc.gamut_row2[1] = gm.m[2][1];
+            pc.gamut_row2[2] = gm.m[2][2];
+          } else if (has_custom_lut && lut_size >= 2U) {
             pc.apply_gamut = 2U;
             pc.lut_size = static_cast<float>(lut_size);
           } else {
             pc.apply_gamut = display_color.enabled ? 1U : 0U;
             pc.lut_size = 0.0F;
-          }
-          pc.is_overlay = 0U;
-          for (int i = 0; i < 4; ++i) {
-            pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
-            pc.gamut_row1[i] = display_color.row1[static_cast<std::size_t>(i)];
-            pc.gamut_row2[i] = display_color.row2[static_cast<std::size_t>(i)];
+            for (int i = 0; i < 4; ++i) {
+              pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
+              pc.gamut_row1[i] = display_color.row1[static_cast<std::size_t>(i)];
+              pc.gamut_row2[i] = display_color.row2[static_cast<std::size_t>(i)];
+            }
           }
           vkCmdPushConstants(sync.cmd, pipe_layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -940,6 +1055,7 @@ struct VulkanSwapchain::Impl {
         pc.rect_norm[3] = 1.0F;
         pc.apply_gamut = 0U;
         pc.is_overlay = 1U;
+        pc.color_flags = core::pack_vulkan_present_color_flags(false, active_mode);
         vkCmdPushConstants(sync.cmd, pipe_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
                            &pc);
@@ -1006,7 +1122,7 @@ struct VulkanSwapchain::Impl {
 
     frame_cursor = (frame_cursor + 1U) % kFramesInFlight;
     if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) {
-      static_cast<void>(rebuild_swapchain(viewport_width, viewport_height));
+      static_cast<void>(rebuild_swapchain(viewport_width, viewport_height, want_hdr));
       return {};
     }
     return pres == VK_SUCCESS ? core::Status{} : core::Status(core::ErrorCode::render_failed);
@@ -1025,6 +1141,10 @@ struct VulkanSwapchain::Impl {
 
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
+  core::HdrDisplayMode active_mode = core::HdrDisplayMode::sdr;
+  bool prefer_hdr_output = false;
+  bool requested_hdr_mode = false;
+  std::optional<hal::HdrStaticMetadata> last_hdr_metadata;
   VkExtent2D extent{0, 0};
   VkRenderPass render_pass = VK_NULL_HANDLE;
   VkPipeline pipe_video = VK_NULL_HANDLE;
@@ -1053,12 +1173,46 @@ struct VulkanSwapchain::Impl {
   std::uint32_t last_rect_h = 0;
 };
 
-VulkanSwapchain::VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle)
-    : impl_(std::make_unique<Impl>(context, vk_surface_handle)) {}
+VulkanSwapchain::VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle,
+                                 VulkanSwapchainOptions options)
+    : impl_(std::make_unique<Impl>(context, vk_surface_handle, options)) {}
 
 VulkanSwapchain::~VulkanSwapchain() = default;
 
 bool VulkanSwapchain::valid() const noexcept { return impl_ != nullptr && impl_->ready; }
+
+void VulkanSwapchain::set_prefer_hdr_output(bool enable) noexcept {
+  if (!impl_) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->present_mutex);
+  impl_->prefer_hdr_output = enable;
+}
+
+void VulkanSwapchain::set_hdr_metadata(std::optional<hal::HdrStaticMetadata> metadata) noexcept {
+  if (!impl_) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->present_mutex);
+  impl_->last_hdr_metadata = metadata;
+  impl_->apply_hdr_metadata_locked(impl_->last_hdr_metadata);
+}
+
+bool VulkanSwapchain::hdr_passthrough_active() const noexcept {
+  if (!impl_) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(impl_->present_mutex);
+  return impl_->active_mode != core::HdrDisplayMode::sdr;
+}
+
+core::HdrDisplayMode VulkanSwapchain::active_display_mode() const noexcept {
+  if (!impl_) {
+    return core::HdrDisplayMode::sdr;
+  }
+  std::lock_guard<std::mutex> lock(impl_->present_mutex);
+  return impl_->active_mode;
+}
 
 core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
                                       std::uint32_t viewport_width, std::uint32_t viewport_height,
