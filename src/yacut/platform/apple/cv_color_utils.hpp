@@ -35,9 +35,9 @@ inline CFStringRef cv_color_primaries(hal::ColorPrimaries p) noexcept {
       return kCVImageBufferColorPrimaries_ITU_R_2020;
     case hal::ColorPrimaries::bt709:
     case hal::ColorPrimaries::unspecified:
+    default:
       return kCVImageBufferColorPrimaries_ITU_R_709_2;
   }
-  return kCVImageBufferColorPrimaries_ITU_R_709_2;
 }
 
 inline CFStringRef cv_color_transfer(hal::TransferFunction tf) noexcept {
@@ -52,9 +52,9 @@ inline CFStringRef cv_color_transfer(hal::TransferFunction tf) noexcept {
       return kCVImageBufferTransferFunction_ITU_R_2100_HLG;
     case hal::TransferFunction::sdr:
     case hal::TransferFunction::unspecified:
+    default:
       return kCVImageBufferTransferFunction_ITU_R_709_2;
   }
-  return kCVImageBufferTransferFunction_ITU_R_709_2;
 }
 
 inline CFStringRef cv_color_matrix(const hal::ColorInfo& color) noexcept {

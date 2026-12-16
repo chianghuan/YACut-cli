@@ -94,6 +94,10 @@ struct ExportVideoOptions {
   // 可选 HDR 静态元数据（MaxCLL / MaxFALL / Mastering Display），非空时随导出流写入容器 mdcv / clli。
   std::optional<hal::HdrStaticMetadata> hdr_metadata;
 
+  // 保留透明 Alpha 通道导出（支持 ProRes 4444/4444 XQ .mov、VP9 Alpha .webm/.mkv、macOS HEVC Alpha .mov）；
+  // 当 profile 为 prores_4444 / prores_4444_xq 时自动启用。
+  bool preserve_alpha = false;
+
   std::string preferred_backend;        // 空串：优先 BackendRegistry 硬编
   bool allow_software_fallback = true;  // 硬编不可用时允许回落 FFmpeg 软编
 };

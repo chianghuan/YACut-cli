@@ -361,6 +361,18 @@ core::Status pack_cpu_texture_to_avframe(const hal::GpuTexture& texture,
       }
       return {};
 
+    case AV_PIX_FMT_YUVA444P10LE:
+      if (texture.format != hal::PixelFormat::bgra8 && texture.format != hal::PixelFormat::rgba8) {
+        return core::ErrorCode::unsupported_format;
+      }
+      core::convert_rgb32_to_yuva444p10le(
+          src_bytes, w, h, is_rgba, texture.color.alpha == hal::AlphaMode::premultiplied, color,
+          dst->data[0], static_cast<std::size_t>(dst->linesize[0]), dst->data[1],
+          static_cast<std::size_t>(dst->linesize[1]), dst->data[2],
+          static_cast<std::size_t>(dst->linesize[2]), dst->data[3],
+          static_cast<std::size_t>(dst->linesize[3]));
+      return {};
+
     default:
       return core::ErrorCode::unsupported_format;
   }
@@ -505,6 +517,8 @@ hal::VideoStreamParams build_video_stream_params(const hal::VideoEncoderConfig& 
   params.extradata = raw_extradata;
   params.color = effective_color;
   params.hdr_metadata = config.hdr_metadata;
+  params.has_alpha = config.preserve_alpha || config.profile == hal::VideoProfile::prores_4444 ||
+                     config.profile == hal::VideoProfile::prores_4444_xq;
   return params;
 }
 

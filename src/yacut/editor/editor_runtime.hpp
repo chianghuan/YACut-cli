@@ -7,11 +7,13 @@
 //
 // 生命周期：编辑器拥有本结构，且必须比播放器存活更久；播放器只持有引用。
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
 
 #include "yacut/core/backend/backend_registry.hpp"
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/executor/inline_executor.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/executor/thread_pool_executor.hpp"
@@ -68,9 +70,13 @@ struct EditorRuntime {
   std::size_t decode_session_soft_limit = 12;
   // 是否优先启用 rgba16f 线性工作空间（桌面端默认 true，移动端默认 false；由 EditorConfig 解析）。
   bool prefer_float16_working_space = true;
-  // 工作空间原色（BT.709 / Display P3 / BT.2020）与是否启用 HDR 线性直通（保留 >1.0 高光）。
+  // 工作空间原色（BT.709 / Display P3 / BT.2020 / ACES AP1）与是否启用 HDR 线性直通（保留 >1.0 高光）。
   hal::ColorPrimaries working_primaries = hal::ColorPrimaries::bt709;
   bool working_hdr_passthrough = false;
+  // 透明视频导出期间由 Exporter 置 true，通知 Compositor 以透明清屏 (0,0,0,0) 而非不透明黑底 (0,0,0,1)。
+  std::atomic<bool> clear_transparent_canvas{false};
+  // 显式色彩管理后端（桌面端 OCIO v2 ACES 2.0 / 外部 .ocio；移动端 BuiltinColorBackend）。
+  std::shared_ptr<const core::IColorManagementBackend> color_backend;
 
   // 声明在 pool 之后：析构时先销毁各轨 strand，再销毁底层线程池。
   std::unordered_map<core::TrackId, std::unique_ptr<core::SerialExecutor>>

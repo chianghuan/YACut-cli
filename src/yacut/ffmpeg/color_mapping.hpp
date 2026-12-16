@@ -107,9 +107,9 @@ inline AVColorPrimaries to_av_color_primaries(hal::ColorPrimaries primaries) noe
     case hal::ColorPrimaries::bt2020:
       return AVCOL_PRI_BT2020;
     case hal::ColorPrimaries::unspecified:
+    default:
       return AVCOL_PRI_UNSPECIFIED;
   }
-  return AVCOL_PRI_UNSPECIFIED;
 }
 
 inline AVColorTransferCharacteristic to_av_color_transfer(hal::TransferFunction transfer) noexcept {
@@ -125,9 +125,9 @@ inline AVColorTransferCharacteristic to_av_color_transfer(hal::TransferFunction 
     case hal::TransferFunction::hlg:
       return AVCOL_TRC_ARIB_STD_B67;
     case hal::TransferFunction::unspecified:
+    default:
       return AVCOL_TRC_UNSPECIFIED;
   }
-  return AVCOL_TRC_UNSPECIFIED;
 }
 
 inline AVColorSpace to_av_color_space(hal::MatrixCoefficients matrix,

@@ -218,8 +218,13 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
     return out;
   };
 
+  const bool unpremultiply_to_straight =
+      target.unpremultiply_alpha && (storage->color.alpha == hal::AlphaMode::premultiplied);
+  const core::BakedColorLut3D* active_lut =
+      (target.color_lut != nullptr && target.color_lut->valid()) ? target.color_lut.get() : nullptr;
   if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
-      target.format == hal::PixelFormat::p010) {
+      target.format == hal::PixelFormat::p010 || unpremultiply_to_straight ||
+      active_lut != nullptr) {
     const std::uint32_t src_tf =
         (storage->format == hal::PixelFormat::rgba16f &&
          (storage->color.transfer == hal::TransferFunction::linear ||
@@ -246,9 +251,14 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
       if (src_is_f16) {
         const auto* px = reinterpret_cast<const std::uint16_t*>(
             src + (static_cast<std::size_t>(y) * target.width + x) * 8U);
-        r = std::max(f16_to_f32(px[0]), 0.0F);
-        g = std::max(f16_to_f32(px[1]), 0.0F);
-        b = std::max(f16_to_f32(px[2]), 0.0F);
+        r = f16_to_f32(px[0]);
+        g = f16_to_f32(px[1]);
+        b = f16_to_f32(px[2]);
+        if (active_lut == nullptr) {
+          r = std::max(r, 0.0F);
+          g = std::max(g, 0.0F);
+          b = std::max(b, 0.0F);
+        }
         a = std::clamp(f16_to_f32(px[3]), 0.0F, 1.0F);
       } else {
         const std::uint8_t* px = src + (static_cast<std::size_t>(y) * target.width + x) * 4U;
@@ -256,6 +266,31 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
         g = static_cast<float>(px[1]) / 255.0F;
         b = static_cast<float>(src_is_bgra ? px[0] : px[2]) / 255.0F;
         a = static_cast<float>(px[3]) / 255.0F;
+      }
+      if (unpremultiply_to_straight) {
+        if (a > 1e-5F) {
+          const float inv_a = 1.0F / a;
+          r *= inv_a;
+          g *= inv_a;
+          b *= inv_a;
+        } else {
+          r = 0.0F;
+          g = 0.0F;
+          b = 0.0F;
+        }
+      }
+      if (active_lut != nullptr) {
+        if (src_tf != core::color_math::kTransferLinear &&
+            active_lut->shaper == core::ColorShaperMode::acescct) {
+          r = core::color_math::to_linear(r, src_tf);
+          g = core::color_math::to_linear(g, src_tf);
+          b = core::color_math::to_linear(b, src_tf);
+        }
+        const auto mapped = active_lut->evaluate(r, g, b);
+        r = std::clamp(mapped[0], 0.0F, 1.0F);
+        g = std::clamp(mapped[1], 0.0F, 1.0F);
+        b = std::clamp(mapped[2], 0.0F, 1.0F);
+        return;
       }
       if (!need_color) {
         r = std::clamp(r, 0.0F, 1.0F);

@@ -43,6 +43,7 @@ class MediaStreamReader;
 namespace yacut::editor {
 
 struct DynamicDecodedPacket;
+class LottieAnimationDecoder;
 
 hal::ColorInfo resolve_source_color(const hal::ColorInfo& container, const hal::ColorInfo& decoded,
                                     std::uint32_t width, std::uint32_t height) noexcept;
@@ -169,6 +170,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::unique_ptr<SessionPacketSource> packets_;
   std::unique_ptr<pipeline::ClipDemuxer> demux_;
   std::unique_ptr<pipeline::ClipDecoder> clip_decoder_;
+  std::shared_ptr<LottieAnimationDecoder> lottie_;
 
   std::vector<std::vector<std::uint8_t>> parameter_sets_;
   std::vector<std::uint8_t> extradata_;

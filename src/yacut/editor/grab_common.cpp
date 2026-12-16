@@ -49,25 +49,31 @@ hal::ImageInput make_image_input(const GrabbedFrame& frame) noexcept {
   return input;
 }
 
-core::Status readback_or_copy_bgra_frame(hal::IGpuContext& gpu_ctx, const core::FrameRef& frame,
-                                         std::uint32_t src_w, std::uint32_t src_h,
-                                         GrabSize target_size, core::FillMode fill_mode,
-                                         GrabbedFrame& out,
-                                         std::vector<std::uint8_t>& readback_scratch) {
+core::Status readback_or_copy_bgra_frame(
+    hal::IGpuContext& gpu_ctx, const core::FrameRef& frame, std::uint32_t src_w,
+    std::uint32_t src_h, GrabSize target_size, core::FillMode fill_mode, GrabbedFrame& out,
+    std::vector<std::uint8_t>& readback_scratch,
+    std::shared_ptr<const core::BakedColorLut3D> color_lut) {
   out.width = target_size.width;
   out.height = target_size.height;
   out.stride = target_size.width * 4U;
   out.format = hal::PixelFormat::bgra8;
   out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
 
+  const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
+
   if (src_w == target_size.width && src_h == target_size.height) {
     const hal::ReadbackTarget rb{out.pixels.data(), out.stride, src_w, src_h,
-                                 hal::PixelFormat::bgra8};
+                                 hal::PixelFormat::bgra8, nullptr, 0, srgb_out,
+                                 std::move(color_lut)};
     return gpu_ctx.readback(frame, rb);
   }
 
   readback_scratch.resize(static_cast<std::size_t>(src_w) * src_h * 4U);
-  const hal::ReadbackTarget rb{readback_scratch.data(), 0, src_w, src_h, hal::PixelFormat::bgra8};
+  const hal::ReadbackTarget rb{readback_scratch.data(), 0, src_w, src_h, hal::PixelFormat::bgra8,
+                               nullptr, 0, srgb_out, std::move(color_lut)};
   if (const core::Status st = gpu_ctx.readback(frame, rb); !st.ok()) {
     return st;
   }

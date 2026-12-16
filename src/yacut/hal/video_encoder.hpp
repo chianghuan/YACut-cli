@@ -75,6 +75,8 @@ enum class VideoProfile : std::uint8_t {
   prores_lt,
   prores_422,
   prores_422_hq,
+  prores_4444,
+  prores_4444_xq,
 };
 
 // 编码能力描述（导出图编译期经后端工厂查询）。
@@ -84,6 +86,7 @@ struct VideoEncoderCapabilities {
   std::uint32_t max_height = 0;
   std::uint32_t max_session_count = 0;  // 并发编码会话上限（预览 + 导出）
   bool supports_hdr = false;            // 是否支持 PQ/HLG 与 10/12bit 输入
+  bool supports_alpha = false;          // 是否支持透明通道编码（ProRes 4444 / VP9 Alpha / HEVC Alpha）
 };
 
 struct VideoEncoderConfig {
@@ -109,6 +112,8 @@ struct VideoEncoderConfig {
   std::chrono::milliseconds keyframe_interval{2000}; // 0 表示 All-Intra 全关键帧
   int max_b_frames = -1;                             // < 0 按后端与 profile 默认；0 禁用 B 帧
   bool closed_gop = true;
+  // 保留 Alpha 透明通道（仅支持 ProRes 4444/XQ、WebM/MKV VP9 Alpha、Apple VideoToolbox HEVC Alpha）。
+  bool preserve_alpha = false;
 };
 
 // 导出视频有理时间基推导结果：时间基固定为 1 / timescale（分子恒为 1，适配 MP4 mdhd.timescale），
@@ -174,6 +179,8 @@ struct VideoStreamParams {
   ColorInfo color;
   // 可选 HDR 静态元数据（封装器写入 mdcv / clli side data）。
   std::optional<HdrStaticMetadata> hdr_metadata;
+  // 流是否携带有效 Alpha 透明通道（决定 ProRes ap4h/ap4x、WebM alpha_mode=1、HEVC Alpha 封装标记）。
+  bool has_alpha = false;
 };
 
 // 视频编码接口（平台后端必须实现）。

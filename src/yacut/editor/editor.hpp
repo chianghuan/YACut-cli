@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "yacut/core/backend/backend_registry.hpp"
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
@@ -72,6 +73,9 @@ enum class WorkingColorSpace : std::uint8_t {
   // HDR 直通工作空间：Linear BT.2020（RGBA16F，1.0 = 203 nits），HDR 素材保留 >1.0 线性高光
   // 不做 BT.2390 压缩，SDR 素材按 203 nits 基准线性映射至 BT.2020；GPU 不支持 float16 时回落 bt709_sdr。
   bt2020_hdr,
+  // 电影工业 ACEScg 场景线性工作空间（ACES AP1 D60 + RGBA16F）：
+  // 桌面端默认接入 OpenColorIO v2（内置 ACES 2.0 配置，支持外部 .ocio）；移动端走内置 Bradford CAT 轻量路径。
+  aces_cg,
 };
 
 struct EditorConfig {
@@ -95,8 +99,10 @@ struct EditorConfig {
   std::string preferred_renderer{};
   // 渲染工作空间精度：桌面端默认 float16，移动端默认 bit8；可显式覆盖。
   WorkingPrecision working_precision = WorkingPrecision::auto_detect;
-  // 渲染工作色彩空间：默认 bt709_sdr；设为 bt2020_hdr 可启用 HDR 线性直通编辑与 10-bit HDR 导出闭环。
+  // 渲染工作色彩空间：默认 bt709_sdr；设为 bt2020_hdr / aces_cg 可启用 HDR 直通或 ACES 2.0 色彩管理。
   WorkingColorSpace working_color_space = WorkingColorSpace::bt709_sdr;
+  // 显式输入/输出色彩管理配置（桌面端 OpenColorIO v2 + ACES 2.0 / 外部 .ocio / .cube LUT）。
+  core::ColorManagementConfig color_management{};
 };
 
 class YACutEditor {
@@ -123,6 +129,8 @@ class YACutEditor {
 
   // 最近一次成功加载的非致命告警。
   const std::vector<std::string>& warnings() const noexcept { return warnings_; }
+  // 当前生效的色彩管理后端（仅当启用 ACEScg / OCIO / 外部 .cube 时非空）。
+  const core::IColorManagementBackend* color_management() const noexcept;
   // 轨道显示顺序（草稿 tracks[] 原顺序）。
   const std::vector<core::TrackId>& track_order() const noexcept { return track_order_; }
 

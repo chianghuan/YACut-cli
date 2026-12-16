@@ -376,4 +376,125 @@ inline void convert_rgb32_to_yuv422p10le(const std::uint8_t* src, std::uint32_t 
   }
 }
 
+inline void unpremultiply_rgb8(int& r, int& g, int& b, int a, bool is_premultiplied) noexcept {
+  if (!is_premultiplied || a >= 255) {
+    return;
+  }
+  if (a <= 0) {
+    r = 0;
+    g = 0;
+    b = 0;
+    return;
+  }
+  const int half = a >> 1;
+  r = std::min(255, (r * 255 + half) / a);
+  g = std::min(255, (g * 255 + half) / a);
+  b = std::min(255, (b * 255 + half) / a);
+}
+
+// BGRA8/RGBA8 -> 10-bit 4:4:4:4 YUVA444P10LE（ProRes 4444 / 4444 XQ 专用，零色度抽样，全范围 10-bit Alpha）。
+inline void convert_rgb32_to_yuva444p10le(const std::uint8_t* src, std::uint32_t width,
+                                          std::uint32_t height, bool is_rgba,
+                                          bool is_premultiplied, const hal::ColorInfo& color,
+                                          std::uint8_t* y_plane, std::size_t y_stride,
+                                          std::uint8_t* u_plane, std::size_t u_stride,
+                                          std::uint8_t* v_plane, std::size_t v_stride,
+                                          std::uint8_t* a_plane, std::size_t a_stride) noexcept {
+  const color_math::RgbToYuvFixedQ8 c = color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
+  const int r_idx = is_rgba ? 0 : 2;
+  const int g_idx = 1;
+  const int b_idx = is_rgba ? 2 : 0;
+  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
+
+  for (std::uint32_t y = 0; y < height; ++y) {
+    const std::uint8_t* srow = src + static_cast<std::size_t>(y) * src_stride;
+    auto* y_dst = reinterpret_cast<std::uint16_t*>(y_plane + static_cast<std::size_t>(y) * y_stride);
+    auto* u_dst = reinterpret_cast<std::uint16_t*>(u_plane + static_cast<std::size_t>(y) * u_stride);
+    auto* v_dst = reinterpret_cast<std::uint16_t*>(v_plane + static_cast<std::size_t>(y) * v_stride);
+    auto* a_dst = reinterpret_cast<std::uint16_t*>(a_plane + static_cast<std::size_t>(y) * a_stride);
+
+    for (std::uint32_t x = 0; x < width; ++x) {
+      const std::uint8_t* p = srow + static_cast<std::size_t>(x) * 4U;
+      int r = p[r_idx];
+      int g = p[g_idx];
+      int b = p[b_idx];
+      const int a = p[3];
+      unpremultiply_rgb8(r, g, b, a, is_premultiplied);
+
+      y_dst[x] = static_cast<std::uint16_t>(
+          clamp_u8(((c.yr * r + c.yg * g + c.yb * b + 128) >> 8) + c.y_offset) << 2);
+      u_dst[x] = static_cast<std::uint16_t>(
+          clamp_u8(((c.ur * r + c.ug * g + c.ub * b + 128) >> 8) + 128) << 2);
+      v_dst[x] = static_cast<std::uint16_t>(
+          clamp_u8(((c.vr * r + c.vg * g + c.vb * b + 128) >> 8) + 128) << 2);
+      // Alpha 平面采用 10-bit 全范围 [0, 1023]，确保 255 精确映射至 1023。
+      a_dst[x] = static_cast<std::uint16_t>((static_cast<std::uint32_t>(a) * 1023U + 127U) / 255U);
+    }
+  }
+}
+
+// BGRA8/RGBA8 -> 主 YUV420P（直通 RGB）+ 辅灰度 YUV420P（Y=直通 Alpha [0..255], U=V=128），供 WebM VP9 Alpha 双流编码。
+inline void convert_rgb32_to_yuv420p_with_alpha(
+    const std::uint8_t* src, std::uint32_t width, std::uint32_t height, bool is_rgba,
+    bool is_premultiplied, const hal::ColorInfo& color, std::uint8_t* y_plane,
+    std::size_t y_stride, std::uint8_t* u_plane, std::size_t u_stride, std::uint8_t* v_plane,
+    std::size_t v_stride, std::uint8_t* ay_plane, std::size_t ay_stride, std::uint8_t* au_plane,
+    std::size_t au_stride, std::uint8_t* av_plane, std::size_t av_stride) noexcept {
+  const color_math::RgbToYuvFixedQ8 c = color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
+  const int r_idx = is_rgba ? 0 : 2;
+  const int g_idx = 1;
+  const int b_idx = is_rgba ? 2 : 0;
+  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
+
+  for (std::uint32_t y = 0; y < height; y += 2) {
+    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
+    const std::uint8_t* src1 = src0 + src_stride;
+    std::uint8_t* y0 = y_plane + static_cast<std::size_t>(y) * y_stride;
+    std::uint8_t* y1 = y0 + y_stride;
+    std::uint8_t* u_row = u_plane + static_cast<std::size_t>(y / 2U) * u_stride;
+    std::uint8_t* v_row = v_plane + static_cast<std::size_t>(y / 2U) * v_stride;
+    std::uint8_t* ay0 = ay_plane + static_cast<std::size_t>(y) * ay_stride;
+    std::uint8_t* ay1 = ay0 + ay_stride;
+    std::uint8_t* au_row = au_plane + static_cast<std::size_t>(y / 2U) * au_stride;
+    std::uint8_t* av_row = av_plane + static_cast<std::size_t>(y / 2U) * av_stride;
+
+    for (std::uint32_t x = 0; x < width; x += 2) {
+      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
+      const std::uint8_t* p01 = p00 + 4U;
+      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
+      const std::uint8_t* p11 = p10 + 4U;
+
+      int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
+      int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
+      int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
+      int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
+      const int a00 = p00[3], a01 = p01[3], a10 = p10[3], a11 = p11[3];
+
+      unpremultiply_rgb8(r00, g00, b00, a00, is_premultiplied);
+      unpremultiply_rgb8(r01, g01, b01, a01, is_premultiplied);
+      unpremultiply_rgb8(r10, g10, b10, a10, is_premultiplied);
+      unpremultiply_rgb8(r11, g11, b11, a11, is_premultiplied);
+
+      y0[x] = clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset);
+      y0[x + 1] = clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset);
+      y1[x] = clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset);
+      y1[x + 1] = clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset);
+
+      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
+      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
+      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+      u_row[x / 2U] = clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128);
+      v_row[x / 2U] = clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128);
+
+      ay0[x] = static_cast<std::uint8_t>(a00);
+      ay0[x + 1] = static_cast<std::uint8_t>(a01);
+      ay1[x] = static_cast<std::uint8_t>(a10);
+      ay1[x + 1] = static_cast<std::uint8_t>(a11);
+      au_row[x / 2U] = 128U;
+      av_row[x / 2U] = 128U;
+    }
+  }
+}
+
 }  // namespace yacut::core

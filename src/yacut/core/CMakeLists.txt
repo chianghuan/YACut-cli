@@ -54,6 +54,8 @@ add_library(yacut_core STATIC
   trace/trace.cpp
   trace/metrics.cpp
   platform/atomic_file.cpp
+  color_management.cpp
+  cube_lut.cpp
   icc_profile.cpp
   present_geometry.cpp
   language.cpp
@@ -93,4 +95,23 @@ add_library(yacut::core ALIAS yacut_core)
 target_include_directories(yacut_core PUBLIC ${PROJECT_SOURCE_DIR}/src)
 # vendored 单头按 SYSTEM 包含，避免第三方告警触发 -Werror / /WX。
 target_include_directories(yacut_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+
+# 桌面端可选接入 BSD-3 OpenColorIO v2（移动端 iOS / Android 强制跳过，保持零重依赖）。
+set(YACUT_OCIO_ENABLED OFF)
+if(YACUT_ENABLE_OCIO AND NOT IOS AND NOT ANDROID)
+  find_package(OpenColorIO CONFIG QUIET)
+  if(TARGET OpenColorIO::OpenColorIO)
+    set(YACUT_OCIO_ENABLED ON)
+    target_sources(yacut_core PRIVATE ocio_color_backend.cpp)
+    target_compile_definitions(yacut_core PUBLIC YACUT_HAS_OCIO=1)
+    target_link_libraries(yacut_core PRIVATE OpenColorIO::OpenColorIO)
+    message(STATUS "YACut: 启用桌面端 OpenColorIO v2 色彩管理后端 (${OpenColorIO_VERSION})")
+  else()
+    message(STATUS "YACut: 未找到 OpenColorIO，回退轻量内置色彩管理后端")
+  endif()
+endif()
+if(NOT YACUT_OCIO_ENABLED)
+  target_compile_definitions(yacut_core PUBLIC YACUT_HAS_OCIO=0)
+endif()
+
 yacut_set_project_options(yacut_core)

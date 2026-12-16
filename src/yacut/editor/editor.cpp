@@ -65,7 +65,7 @@ bool resolve_prefer_float16(WorkingPrecision precision, WorkingColorSpace color_
   if (precision == WorkingPrecision::bit8) {
     return false;
   }
-  if (color_space == WorkingColorSpace::bt2020_hdr) {
+  if (color_space == WorkingColorSpace::bt2020_hdr || color_space == WorkingColorSpace::aces_cg) {
     return true;
   }
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
@@ -81,10 +81,18 @@ hal::ColorPrimaries resolve_working_primaries(WorkingColorSpace color_space) noe
       return hal::ColorPrimaries::display_p3;
     case WorkingColorSpace::bt2020_hdr:
       return hal::ColorPrimaries::bt2020;
+    case WorkingColorSpace::aces_cg:
+      return hal::ColorPrimaries::aces_ap1;
     case WorkingColorSpace::bt709_sdr:
       return hal::ColorPrimaries::bt709;
   }
   return hal::ColorPrimaries::bt709;
+}
+
+bool wants_color_management(const EditorConfig& cfg) noexcept {
+  return cfg.working_color_space == WorkingColorSpace::aces_cg || cfg.color_management.enabled ||
+         !cfg.color_management.ocio_config_path.empty() ||
+         !cfg.color_management.creative_lut_cube_path.empty();
 }
 
 }  // namespace
@@ -100,18 +108,32 @@ YACutEditor::YACutEditor(EditorConfig config)
       resolve_prefer_float16(config_.working_precision, config_.working_color_space);
   runtime_->working_primaries = resolve_working_primaries(config_.working_color_space);
   runtime_->working_hdr_passthrough =
-      (config_.working_color_space == WorkingColorSpace::bt2020_hdr);
+      (config_.working_color_space == WorkingColorSpace::bt2020_hdr ||
+       config_.working_color_space == WorkingColorSpace::aces_cg);
 }
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) {
   if (config.asset_opener == nullptr || !config.fps.valid()) {
     return ErrorCode::invalid_argument;
   }
+  std::shared_ptr<const core::IColorManagementBackend> color_backend;
+  if (wants_color_management(config)) {
+    auto created = core::create_color_management_backend(config.color_management);
+    if (!created) {
+      return created.error();
+    }
+    color_backend = std::shared_ptr<const core::IColorManagementBackend>(std::move(created.value()));
+  }
   auto editor = std::unique_ptr<YACutEditor>(new YACutEditor(std::move(config)));
+  editor->runtime_->color_backend = std::move(color_backend);
   return editor;
 }
 
 YACutEditor::~YACutEditor() { static_cast<void>(release_resources()); }
+
+const core::IColorManagementBackend* YACutEditor::color_management() const noexcept {
+  return runtime_ ? runtime_->color_backend.get() : nullptr;
+}
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   auto copy = std::unique_ptr<YACutEditor>(new YACutEditor(config_));
@@ -122,6 +144,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->runtime_->metrics_owner = runtime_->metrics_owner;
   copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
+  copy->runtime_->color_backend = runtime_->color_backend;
   runtime_->backends.copy_to(copy->runtime_->backends);
   if (core::EffectParamsVersion::Snapshot snap = runtime_->params.acquire()) {
     auto cloned_params = std::make_shared<core::EffectParams>(*snap);

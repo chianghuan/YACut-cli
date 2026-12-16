@@ -173,6 +173,11 @@ class FFmpegHwVideoEncoder::Impl {
     if (config.input_color.bit_depth == hal::BitDepth::bit12) {
       return core::ErrorCode::unsupported_format;
     }
+    if (config.preserve_alpha || config.profile == hal::VideoProfile::prores_4444 ||
+        config.profile == hal::VideoProfile::prores_4444_xq) {
+      // NVENC / QSV / AMF / VAAPI / MediaFoundation 均不支持带 Alpha 通道编码，交由软编或 Apple VideoToolbox。
+      return core::ErrorCode::unsupported_format;
+    }
     const bool is_10bit = (config.input_color.bit_depth == hal::BitDepth::bit10 ||
                            config.profile == hal::VideoProfile::hevc_main10);
     if (is_10bit && config.codec == hal::VideoCodec::h264) {

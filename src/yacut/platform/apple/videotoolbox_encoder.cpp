@@ -36,10 +36,20 @@ constexpr std::uint32_t kMaxVtWidth = 8192;
 constexpr std::uint32_t kMaxVtHeight = 4320;
 constexpr std::uint32_t kMaxVtSessions = 8;
 
-// 兼容较旧 Apple SDK（未定义 kCMVideoCodecType_AV1 常量时）。
-constexpr CMVideoCodecType kAv1CodecType = 'av01';
+constexpr CMVideoCodecType make_fourcc(char a, char b, char c, char d) noexcept {
+  return (static_cast<CMVideoCodecType>(static_cast<std::uint8_t>(a)) << 24U) |
+         (static_cast<CMVideoCodecType>(static_cast<std::uint8_t>(b)) << 16U) |
+         (static_cast<CMVideoCodecType>(static_cast<std::uint8_t>(c)) << 8U) |
+         static_cast<CMVideoCodecType>(static_cast<std::uint8_t>(d));
+}
 
-CMVideoCodecType prores_cm_codec_type(hal::VideoProfile profile) noexcept {
+// 兼容较旧 Apple SDK（未定义部分 FourCC 常量时），同时避免 -Wmultichar 告警。
+constexpr CMVideoCodecType kAv1CodecType = make_fourcc('a', 'v', '0', '1');
+constexpr CMVideoCodecType kHevcWithAlphaCodecType = make_fourcc('m', 'u', 'x', 'a');
+constexpr CMVideoCodecType kProRes4444CodecType = make_fourcc('a', 'p', '4', 'h');
+constexpr CMVideoCodecType kProRes4444XqCodecType = make_fourcc('a', 'p', '4', 'x');
+
+CMVideoCodecType prores_cm_codec_type(hal::VideoProfile profile, bool preserve_alpha) noexcept {
   switch (profile) {
     case hal::VideoProfile::prores_proxy:
       return kCMVideoCodecType_AppleProRes422Proxy;
@@ -47,10 +57,14 @@ CMVideoCodecType prores_cm_codec_type(hal::VideoProfile profile) noexcept {
       return kCMVideoCodecType_AppleProRes422LT;
     case hal::VideoProfile::prores_422_hq:
       return kCMVideoCodecType_AppleProRes422HQ;
+    case hal::VideoProfile::prores_4444:
+      return kProRes4444CodecType;
+    case hal::VideoProfile::prores_4444_xq:
+      return kProRes4444XqCodecType;
     case hal::VideoProfile::prores_422:
     case hal::VideoProfile::auto_select:
     default:
-      return kCMVideoCodecType_AppleProRes422;
+      return preserve_alpha ? kProRes4444CodecType : kCMVideoCodecType_AppleProRes422;
   }
 }
 
@@ -58,16 +72,17 @@ using core::convert_rgb32_to_nv12;
 using core::convert_rgb32_to_p010;
 using core::convert_rgb32_to_p210;
 
-CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec, hal::VideoProfile profile) noexcept {
+CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec, hal::VideoProfile profile,
+                                  bool preserve_alpha) noexcept {
   switch (codec) {
     case hal::VideoCodec::h264:
       return kCMVideoCodecType_H264;
     case hal::VideoCodec::hevc:
-      return kCMVideoCodecType_HEVC;
+      return preserve_alpha ? kHevcWithAlphaCodecType : kCMVideoCodecType_HEVC;
     case hal::VideoCodec::av1:
       return kAv1CodecType;
     case hal::VideoCodec::prores:
-      return prores_cm_codec_type(profile);
+      return prores_cm_codec_type(profile, preserve_alpha);
     case hal::VideoCodec::vp9:
       return 0;
   }
@@ -300,6 +315,7 @@ class VideoToolboxVideoEncoder::Impl {
         .max_height = kMaxVtHeight,
         .max_session_count = kMaxVtSessions,
         .supports_hdr = true,
+        .supports_alpha = true,
     };
   }
 
@@ -316,6 +332,13 @@ class VideoToolboxVideoEncoder::Impl {
       return core::ErrorCode::unsupported_format;
     }
     if (config.input_color.bit_depth == hal::BitDepth::bit12) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const bool wants_alpha = config.preserve_alpha ||
+                             config.profile == hal::VideoProfile::prores_4444 ||
+                             config.profile == hal::VideoProfile::prores_4444_xq;
+    if (wants_alpha && config.codec != hal::VideoCodec::hevc &&
+        config.codec != hal::VideoCodec::prores) {
       return core::ErrorCode::unsupported_format;
     }
     const bool is_prores = (config.codec == hal::VideoCodec::prores);
@@ -346,11 +369,19 @@ class VideoToolboxVideoEncoder::Impl {
     } else if (color.bit_depth == hal::BitDepth::unknown) {
       color.bit_depth = is_10bit ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
     }
+    if (wants_alpha) {
+      color.alpha = hal::AlphaMode::straight;
+    }
 
     config_ = config;
+    config_.preserve_alpha = wants_alpha;
+    if (is_prores && wants_alpha && config_.profile != hal::VideoProfile::prores_4444_xq) {
+      config_.profile = hal::VideoProfile::prores_4444;
+    }
     effective_color_ = color;
     is_prores_ = is_prores;
     is_10bit_ = is_10bit;
+    preserve_alpha_ = wants_alpha;
     time_base_ =
         hal::compute_export_video_time_base(config.fps_numerator, config.fps_denominator);
 
@@ -415,13 +446,15 @@ class VideoToolboxVideoEncoder::Impl {
         backend_name_ = "apple-videotoolbox-h264";
         break;
       case hal::VideoCodec::hevc:
-        backend_name_ = "apple-videotoolbox-hevc";
+        backend_name_ =
+            preserve_alpha_ ? "apple-videotoolbox-hevc-alpha" : "apple-videotoolbox-hevc";
         break;
       case hal::VideoCodec::av1:
         backend_name_ = "apple-videotoolbox-av1";
         break;
       case hal::VideoCodec::prores:
-        backend_name_ = "apple-videotoolbox-prores";
+        backend_name_ =
+            preserve_alpha_ ? "apple-videotoolbox-prores4444" : "apple-videotoolbox-prores";
         break;
       case hal::VideoCodec::vp9:
         break;
@@ -519,6 +552,7 @@ class VideoToolboxVideoEncoder::Impl {
     params.time_base_den = time_base_.timescale;
     params.color = effective_color_;
     params.hdr_metadata = config_.hdr_metadata;
+    params.has_alpha = preserve_alpha_;
 
     std::lock_guard<std::mutex> lock(mutex_);
     params.parameter_sets.reserve(parameter_sets_.size());
@@ -534,6 +568,9 @@ class VideoToolboxVideoEncoder::Impl {
 
  private:
   OSType pixel_buffer_format() const noexcept {
+    if (preserve_alpha_) {
+      return kCVPixelFormatType_32BGRA;
+    }
     const bool full = (effective_color_.range == hal::ColorRange::full);
     if (is_prores_) {
       return full ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange
@@ -581,7 +618,7 @@ class VideoToolboxVideoEncoder::Impl {
     const OSStatus created = VTCompressionSessionCreate(
         kCFAllocatorDefault, static_cast<std::int32_t>(config_.width),
         static_cast<std::int32_t>(config_.height),
-        to_cm_codec_type(config_.codec, config_.profile), encoder_spec,
+        to_cm_codec_type(config_.codec, config_.profile, preserve_alpha_), encoder_spec,
         src_attrs, kCFAllocatorDefault, &Impl::output_callback, this, &session);
     CFRelease(encoder_spec);
     CFRelease(src_attrs);
@@ -620,8 +657,12 @@ class VideoToolboxVideoEncoder::Impl {
     }
 
     if (CFStringRef prof = vt_profile_level(config_.codec, config_.profile, is_10bit_);
-        prof != nullptr) {
+        prof != nullptr && !preserve_alpha_) {
       (void)VTSessionSetProperty(session_, kVTCompressionPropertyKey_ProfileLevel, prof);
+    }
+    if (preserve_alpha_ && config_.codec == hal::VideoCodec::hevc) {
+      // HEVC with Alpha 独立 Alpha 层质量控制（等价于 kVTCompressionPropertyKey_TargetQualityForAlpha）。
+      (void)set_cf_float(session_, CFSTR("TargetQualityForAlpha"), 0.85F);
     }
 
     // 色彩元数据写入码流 VUI 与容器 colr。
@@ -714,12 +755,20 @@ class VideoToolboxVideoEncoder::Impl {
       return;
     }
     const std::size_t planes = CVPixelBufferGetPlaneCount(pb);
-    for (std::size_t p = 0; p < planes; ++p) {
-      auto* base = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, p));
-      const std::size_t bytes =
-          CVPixelBufferGetBytesPerRowOfPlane(pb, p) * CVPixelBufferGetHeightOfPlane(pb, p);
+    if (planes == 0) {
+      auto* base = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddress(pb));
+      const std::size_t bytes = CVPixelBufferGetBytesPerRow(pb) * CVPixelBufferGetHeight(pb);
       if (base != nullptr && bytes > 0) {
-        std::memset(base, p == 0 ? 0x10 : 0x80, bytes);
+        std::memset(base, 0, bytes);
+      }
+    } else {
+      for (std::size_t p = 0; p < planes; ++p) {
+        auto* base = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, p));
+        const std::size_t bytes =
+            CVPixelBufferGetBytesPerRowOfPlane(pb, p) * CVPixelBufferGetHeightOfPlane(pb, p);
+        if (base != nullptr && bytes > 0) {
+          std::memset(base, p == 0 ? 0x10 : 0x80, bytes);
+        }
       }
     }
     CVPixelBufferUnlockBaseAddress(pb, 0);
@@ -757,6 +806,9 @@ class VideoToolboxVideoEncoder::Impl {
       }
       const OSType got_fmt = CVPixelBufferGetPixelFormatType(ext_pb);
       const bool fmt_ok = [&]() noexcept {
+        if (preserve_alpha_) {
+          return got_fmt == kCVPixelFormatType_32BGRA;
+        }
         if (is_prores_) {
           return got_fmt == kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange ||
                  got_fmt == kCVPixelFormatType_422YpCbCr10BiPlanarFullRange;
@@ -817,16 +869,49 @@ class VideoToolboxVideoEncoder::Impl {
       return core::ErrorCode::encode_failed;
     }
 
-    auto* y_dst = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 0));
-    auto* uv_dst = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 1));
-    const std::size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
-    const std::size_t uv_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
     const auto* src_bytes = static_cast<const std::uint8_t*>(texture->native_texture);
     const std::uint32_t w = config_.width;
     const std::uint32_t h = config_.height;
-    const std::uint32_t ch = (h + 1U) / 2U;
 
-    if (is_prores_) {
+    if (preserve_alpha_) {
+      if (texture->format != hal::PixelFormat::bgra8 &&
+          texture->format != hal::PixelFormat::rgba8) {
+        CVPixelBufferUnlockBaseAddress(pb, 0);
+        CVPixelBufferRelease(pb);
+        return core::ErrorCode::unsupported_format;
+      }
+      auto* dst_base = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddress(pb));
+      const std::size_t dst_stride = CVPixelBufferGetBytesPerRow(pb);
+      const std::size_t src_stride = static_cast<std::size_t>(w) * 4U;
+      const bool is_rgba = (texture->format == hal::PixelFormat::rgba8);
+      const bool is_premult = (texture->color.alpha == hal::AlphaMode::premultiplied);
+      for (std::uint32_t y = 0; y < h; ++y) {
+        const std::uint8_t* srow = src_bytes + static_cast<std::size_t>(y) * src_stride;
+        std::uint8_t* drow = dst_base + static_cast<std::size_t>(y) * dst_stride;
+        if (!is_rgba && !is_premult) {
+          std::memcpy(drow, srow, src_stride);
+        } else {
+          for (std::uint32_t x = 0; x < w; ++x) {
+            int r = srow[x * 4U + (is_rgba ? 0U : 2U)];
+            int g = srow[x * 4U + 1U];
+            int b = srow[x * 4U + (is_rgba ? 2U : 0U)];
+            const int a = srow[x * 4U + 3U];
+            core::unpremultiply_rgb8(r, g, b, a, is_premult);
+            drow[x * 4U + 0U] = static_cast<std::uint8_t>(b);
+            drow[x * 4U + 1U] = static_cast<std::uint8_t>(g);
+            drow[x * 4U + 2U] = static_cast<std::uint8_t>(r);
+            drow[x * 4U + 3U] = static_cast<std::uint8_t>(a);
+          }
+        }
+      }
+    } else {
+      auto* y_dst = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 0));
+      auto* uv_dst = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pb, 1));
+      const std::size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+      const std::size_t uv_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+      const std::uint32_t ch = (h + 1U) / 2U;
+
+      if (is_prores_) {
       const std::uint32_t cw = (w + 1U) / 2U;
       if (texture->format == hal::PixelFormat::p010) {
         const std::size_t y_row_bytes = static_cast<std::size_t>(w) * 2U;
@@ -931,6 +1016,7 @@ class VideoToolboxVideoEncoder::Impl {
         convert_rgb32_to_p010(src_bytes, w, h, is_rgba, effective_color_, y_dst, y_stride, uv_dst,
                               uv_stride);
       }
+    }
     }
 
     CVPixelBufferUnlockBaseAddress(pb, 0);
@@ -1145,6 +1231,7 @@ class VideoToolboxVideoEncoder::Impl {
     allow_reordering_ = false;
     is_prores_ = false;
     is_10bit_ = false;
+    preserve_alpha_ = false;
     flushed_ = false;
     configured_ = false;
   }
@@ -1159,6 +1246,7 @@ class VideoToolboxVideoEncoder::Impl {
   bool allow_reordering_ = false;
   bool is_prores_ = false;
   bool is_10bit_ = false;
+  bool preserve_alpha_ = false;
   bool flushed_ = false;
   bool configured_ = false;
 

@@ -13,7 +13,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <vector>
 
 #include "yacut/platform/apple/metal_color_convert_shaders.hpp"
 
@@ -59,14 +61,35 @@ id<MTLRenderPipelineState> build_pso(id<MTLDevice> device, id<MTLLibrary> lib, N
   return [device newRenderPipelineStateWithDescriptor:desc error:&err];
 }
 
+std::uint16_t metal_f32_to_f16(float value) noexcept {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  const std::uint32_t sign = (bits >> 16U) & 0x8000U;
+  const std::int32_t exp = static_cast<std::int32_t>((bits >> 23U) & 0xFFU) - 127 + 15;
+  const std::uint32_t mant = bits & 0x007FFFFFU;
+  if (exp <= 0) {
+    if (exp < -10) {
+      return static_cast<std::uint16_t>(sign);
+    }
+    const std::uint32_t m = (mant | 0x00800000U) >> static_cast<std::uint32_t>(1 - exp);
+    return static_cast<std::uint16_t>(sign | ((m + 0x00001000U) >> 13U));
+  }
+  if (exp >= 31) {
+    return static_cast<std::uint16_t>(sign | 0x7BFFU);
+  }
+  return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10U) |
+                                    ((mant + 0x00001000U) >> 13U));
+}
+
 }  // namespace
 
 MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
   @autoreleasepool {
-    id<MTLDevice> device = (__bridge id<MTLDevice>)ctx.native_device();
-    if (device == nil) {
+    id<MTLDevice> dev = (__bridge id<MTLDevice>)ctx.native_device();
+    if (dev == nil) {
       return;
     }
+    device = dev;
     NSError* err = nil;
     MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
     NSString* src = [NSString stringWithUTF8String:kMetalColorConvertAndComposeShaderSource];
@@ -80,7 +103,27 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
     sdesc.magFilter = MTLSamplerMinMagFilterLinear;
     sdesc.sAddressMode = MTLSamplerAddressModeClampToEdge;
     sdesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    sdesc.rAddressMode = MTLSamplerAddressModeClampToEdge;
     linear_sampler = [device newSamplerStateWithDescriptor:sdesc];
+
+    MTLTextureDescriptor* ddesc = [[MTLTextureDescriptor alloc] init];
+    ddesc.textureType = MTLTextureType3D;
+    ddesc.pixelFormat = MTLPixelFormatRGBA16Float;
+    ddesc.width = 1;
+    ddesc.height = 1;
+    ddesc.depth = 1;
+    ddesc.usage = MTLTextureUsageShaderRead;
+    ddesc.storageMode = MTLStorageModeShared;
+    dummy_lut_3d = [device newTextureWithDescriptor:ddesc];
+    if (dummy_lut_3d != nil) {
+      const std::uint16_t zero_px[4] = {0, 0, 0, metal_f32_to_f16(1.0F)};
+      [dummy_lut_3d replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
+                      mipmapLevel:0
+                            slice:0
+                        withBytes:zero_px
+                      bytesPerRow:sizeof(zero_px)
+                    bytesPerImage:sizeof(zero_px)];
+    }
 
     // 预编译 BGRA8 (0)、RGBA8 (1)、RGBA16F (2) 三套目标格式的全部 PSO。
     const std::array<MTLPixelFormat, kFormatCount> fmts{
@@ -121,8 +164,55 @@ MetalRenderer::Impl::~Impl() {
         pso_compose[f][b] = nil;
       }
     }
+    lut3d_cache.clear();
+    dummy_lut_3d = nil;
     linear_sampler = nil;
     library = nil;
+    device = nil;
+  }
+}
+
+id<MTLTexture> MetalRenderer::Impl::ensure_color_lut_texture(
+    const core::BakedColorLut3D* lut) noexcept {
+  if (lut == nullptr || !lut->valid() || device == nil) {
+    return dummy_lut_3d;
+  }
+  std::lock_guard<std::mutex> lock(lut_mutex);
+  for (const MetalLut3DEntry& entry : lut3d_cache) {
+    if (entry.hash == lut->hash && entry.edge_size == lut->edge_size && entry.texture != nil) {
+      return entry.texture;
+    }
+  }
+  @autoreleasepool {
+    MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType3D;
+    desc.pixelFormat = MTLPixelFormatRGBA16Float;
+    desc.width = lut->edge_size;
+    desc.height = lut->edge_size;
+    desc.depth = lut->edge_size;
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (tex == nil) {
+      return dummy_lut_3d;
+    }
+    std::vector<std::uint16_t> half_data(lut->rgba.size());
+    for (std::size_t i = 0; i < lut->rgba.size(); ++i) {
+      half_data[i] = metal_f32_to_f16(lut->rgba[i]);
+    }
+    const std::size_t row_bytes = static_cast<std::size_t>(lut->edge_size) * 8U;
+    const std::size_t img_bytes = row_bytes * lut->edge_size;
+    [tex replaceRegion:MTLRegionMake3D(0, 0, 0, lut->edge_size, lut->edge_size, lut->edge_size)
+           mipmapLevel:0
+                 slice:0
+             withBytes:half_data.data()
+           bytesPerRow:row_bytes
+         bytesPerImage:img_bytes];
+    if (lut3d_cache.size() >= 8U) {
+      lut3d_cache.erase(lut3d_cache.begin());
+    }
+    lut3d_cache.push_back(MetalLut3DEntry{lut->hash, lut->edge_size, tex});
+    return tex;
   }
 }
 

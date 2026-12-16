@@ -45,9 +45,9 @@ inline constexpr std::uint32_t transfer_code(hal::TransferFunction tf) noexcept 
       return kTransferHlg;
     case hal::TransferFunction::sdr:
     case hal::TransferFunction::unspecified:
+    default:
       return kTransferBt709;
   }
-  return kTransferBt709;
 }
 
 // ITU-R BT.2408 SDR 漫反射白基准亮度（nits）。
@@ -485,7 +485,28 @@ inline simd::IntMatrixQ13 yuv_to_rgb_q13(hal::MatrixCoefficients matrix,
   return m;
 }
 
-// ─── D65 CIE xy 原色 3×3 线性色域矩阵 ───
+// ─── ACEScct（ACES S-2016-001）对数整形曲线（跨 CPU / Vulkan / Metal 3D LUT 共享 Log Shaper）───
+// 将场景线性光 [-0.00692, 222.86]（覆盖 ~18 档动态范围）平滑映射至 [0, 1] 供 65³ 3D LUT 高精度采样。
+inline constexpr float kAcesCctLinCut = 0.0078125F;          // 2^-7
+inline constexpr float kAcesCctA = 10.5402377416545F;
+inline constexpr float kAcesCctB = 0.0729055341958355F;
+inline constexpr float kAcesCctLogCut = 0.155251141552511F;  // kA * kLinCut + kB
+
+inline float acescct_encode(float lin) noexcept {
+  if (lin <= kAcesCctLinCut) {
+    return kAcesCctA * lin + kAcesCctB;
+  }
+  return (std::log2(lin) + 9.72F) / 17.52F;
+}
+
+inline float acescct_decode(float log_v) noexcept {
+  if (log_v <= kAcesCctLogCut) {
+    return (log_v - kAcesCctB) / kAcesCctA;
+  }
+  return std::exp2(log_v * 17.52F - 9.72F);
+}
+
+// ─── CIE xy 原色 + Bradford CAT（D65 ↔ D60）3×3 线性色域矩阵 ───
 
 struct Mat3 {
   float m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -493,21 +514,41 @@ struct Mat3 {
 
 struct PrimaryXy {
   double rx, ry, gx, gy, bx, by;
+  double wx = 0.3127;  // 默认 D65 白点；ACES AP0/AP1 使用 D60 (0.32168, 0.33767)
+  double wy = 0.3290;
 };
 
 inline constexpr PrimaryXy primary_xy(hal::ColorPrimaries p) noexcept {
+  constexpr double kD65x = 0.3127;
+  constexpr double kD65y = 0.3290;
+  constexpr double kD60x = 0.32168;
+  constexpr double kD60y = 0.33767;
   switch (p) {
     case hal::ColorPrimaries::bt601:
-      return {0.630, 0.340, 0.310, 0.595, 0.155, 0.070};
+      return {0.630, 0.340, 0.310, 0.595, 0.155, 0.070, kD65x, kD65y};
     case hal::ColorPrimaries::display_p3:
-      return {0.680, 0.320, 0.265, 0.690, 0.150, 0.060};
+      return {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, kD65x, kD65y};
     case hal::ColorPrimaries::bt2020:
-      return {0.708, 0.292, 0.170, 0.797, 0.131, 0.046};
+      return {0.708, 0.292, 0.170, 0.797, 0.131, 0.046, kD65x, kD65y};
+    case hal::ColorPrimaries::aces_ap0:
+      return {0.7347, 0.2653, 0.0000, 1.0000, 0.0001, -0.0770, kD60x, kD60y};
+    case hal::ColorPrimaries::aces_ap1:
+      return {0.713, 0.293, 0.165, 0.830, 0.128, 0.044, kD60x, kD60y};
+    case hal::ColorPrimaries::s_gamut3_cine:
+      return {0.766, 0.275, 0.225, 0.800, 0.089, -0.087, kD65x, kD65y};
+    case hal::ColorPrimaries::arri_wide_gamut3:
+      return {0.6840, 0.3130, 0.2210, 0.8480, 0.0861, -0.1020, kD65x, kD65y};
+    case hal::ColorPrimaries::arri_wide_gamut4:
+      return {0.7347, 0.2653, 0.1424, 0.8576, 0.0991, -0.0308, kD65x, kD65y};
+    case hal::ColorPrimaries::red_wide_gamut_rgb:
+      return {0.780308, 0.304253, 0.121595, 1.493994, 0.095612, -0.084589, kD65x, kD65y};
+    case hal::ColorPrimaries::dji_d_gamut:
+      return {0.71, 0.31, 0.21, 0.88, 0.09, -0.08, kD65x, kD65y};
     case hal::ColorPrimaries::bt709:
     case hal::ColorPrimaries::unspecified:
-      return {0.640, 0.330, 0.300, 0.600, 0.150, 0.060};
+    default:
+      return {0.640, 0.330, 0.300, 0.600, 0.150, 0.060, kD65x, kD65y};
   }
-  return {0.640, 0.330, 0.300, 0.600, 0.150, 0.060};
 }
 
 inline void invert_3x3(const double a[3][3], double inv[3][3]) noexcept {
@@ -533,10 +574,16 @@ inline void invert_3x3(const double a[3][3], double inv[3][3]) noexcept {
   inv[2][2] = c22 * id;
 }
 
-inline void rgb_to_xyz_d65(const PrimaryXy& p, double out[3][3]) noexcept {
-  constexpr double kWx = 0.3127;
-  constexpr double kWy = 0.3290;
-  const double white[3] = {kWx / kWy, 1.0, (1.0 - kWx - kWy) / kWy};
+inline void mul_3x3(const double a[3][3], const double b[3][3], double out[3][3]) noexcept {
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+    }
+  }
+}
+
+inline void rgb_to_xyz_native(const PrimaryXy& p, double out[3][3]) noexcept {
+  const double white[3] = {p.wx / p.wy, 1.0, (1.0 - p.wx - p.wy) / p.wy};
   const double base[3][3] = {
       {p.rx / p.ry, p.gx / p.gy, p.bx / p.by},
       {1.0, 1.0, 1.0},
@@ -555,6 +602,45 @@ inline void rgb_to_xyz_d65(const PrimaryXy& p, double out[3][3]) noexcept {
   }
 }
 
+inline void rgb_to_xyz_d65(const PrimaryXy& p, double out[3][3]) noexcept {
+  rgb_to_xyz_native(p, out);
+}
+
+// Bradford 色度适应矩阵（XYZ_src -> XYZ_dst）；源/目标白点相同时返回精确单位阵。
+inline void bradford_cat_matrix(double src_wx, double src_wy, double dst_wx, double dst_wy,
+                                double out[3][3]) noexcept {
+  if (std::abs(src_wx - dst_wx) < 1e-7 && std::abs(src_wy - dst_wy) < 1e-7) {
+    out[0][0] = 1.0; out[0][1] = 0.0; out[0][2] = 0.0;
+    out[1][0] = 0.0; out[1][1] = 1.0; out[1][2] = 0.0;
+    out[2][0] = 0.0; out[2][1] = 0.0; out[2][2] = 1.0;
+    return;
+  }
+  static constexpr double kBradford[3][3] = {
+      {0.8951, 0.2664, -0.1614},
+      {-0.7502, 1.7135, 0.0367},
+      {0.0389, -0.0685, 1.0296},
+  };
+  double inv_bradford[3][3]{};
+  invert_3x3(kBradford, inv_bradford);
+
+  const double ws[3] = {src_wx / src_wy, 1.0, (1.0 - src_wx - src_wy) / src_wy};
+  const double wd[3] = {dst_wx / dst_wy, 1.0, (1.0 - dst_wx - dst_wy) / dst_wy};
+  double cs[3]{};
+  double cd[3]{};
+  for (int i = 0; i < 3; ++i) {
+    cs[i] = kBradford[i][0] * ws[0] + kBradford[i][1] * ws[1] + kBradford[i][2] * ws[2];
+    cd[i] = kBradford[i][0] * wd[0] + kBradford[i][1] * wd[1] + kBradford[i][2] * wd[2];
+  }
+  double scale_m[3][3]{};
+  for (int r = 0; r < 3; ++r) {
+    const double ratio = (std::abs(cs[r]) > 1e-12) ? (cd[r] / cs[r]) : 1.0;
+    for (int c = 0; c < 3; ++c) {
+      scale_m[r][c] = ratio * kBradford[r][c];
+    }
+  }
+  mul_3x3(inv_bradford, scale_m, out);
+}
+
 inline hal::ColorPrimaries effective_primaries(hal::ColorPrimaries p) noexcept {
   return (p == hal::ColorPrimaries::unspecified) ? hal::ColorPrimaries::bt709 : p;
 }
@@ -565,17 +651,24 @@ inline Mat3 gamut_matrix(hal::ColorPrimaries src, hal::ColorPrimaries dst) noexc
   if (sp == dp) {
     return {};
   }
+  const PrimaryXy sxy = primary_xy(sp);
+  const PrimaryXy dxy = primary_xy(dp);
   double s2x[3][3]{};
+  double cat[3][3]{};
+  double adapted[3][3]{};
   double d2x[3][3]{};
   double x2d[3][3]{};
-  rgb_to_xyz_d65(primary_xy(sp), s2x);
-  rgb_to_xyz_d65(primary_xy(dp), d2x);
+  double final_m[3][3]{};
+  rgb_to_xyz_native(sxy, s2x);
+  bradford_cat_matrix(sxy.wx, sxy.wy, dxy.wx, dxy.wy, cat);
+  mul_3x3(cat, s2x, adapted);
+  rgb_to_xyz_native(dxy, d2x);
   invert_3x3(d2x, x2d);
+  mul_3x3(x2d, adapted, final_m);
   Mat3 res{};
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) {
-      res.m[r][c] = static_cast<float>(x2d[r][0] * s2x[0][c] + x2d[r][1] * s2x[1][c] +
-                                       x2d[r][2] * s2x[2][c]);
+      res.m[r][c] = static_cast<float>(final_m[r][c]);
     }
   }
   return res;

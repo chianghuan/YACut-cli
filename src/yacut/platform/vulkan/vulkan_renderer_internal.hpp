@@ -60,7 +60,7 @@ struct ColorConvertPushConstants {
   float sample_scale = 1.0F;
   float chroma_zero = 128.0F / 255.0F;
   float hdr_peak_nits = 1000.0F;
-  float pad0 = 0.0F;
+  float lut_size = 0.0F;
 };
 static_assert(sizeof(ColorConvertPushConstants) == 96);
 
@@ -93,6 +93,14 @@ struct CommandSlot {
 // 输出纹理单平面 framebuffer：首次使用时按 RenderPass 创建并缓存。
 VkFramebuffer ensure_framebuffer(VulkanTextureStorage& storage, VkRenderPass rp) noexcept;
 
+struct Lut3DEntry {
+  std::uint64_t hash = 0;
+  std::uint32_t edge_size = 0;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+};
+
 struct VulkanRenderer::Impl {
   explicit Impl(VulkanGpuContext& ctx);
   ~Impl();
@@ -100,6 +108,8 @@ struct VulkanRenderer::Impl {
   // 空闲表为空时新建一个槽位（不阻塞等待 GPU，异步路径需要无限槽位）。
   CommandSlot* acquire_slot();
   void release_slot(CommandSlot* slot) noexcept;
+  // 按 hash 获取或上传 3D LUT 纹理视图；入参为空或非法时返回 1×1×1 dummy_lut 视图。
+  VkImageView ensure_color_lut_view(const core::BakedColorLut3D* lut) noexcept;
 
   VulkanGpuContext::Impl* ctx_impl = nullptr;
   bool ready = false;
@@ -107,9 +117,10 @@ struct VulkanRenderer::Impl {
 
   VkSampler linear_sampler = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_1 = VK_NULL_HANDLE;
-  VkDescriptorSetLayout set_layout_2 = VK_NULL_HANDLE;
-  VkDescriptorSetLayout set_layout_3 = VK_NULL_HANDLE;
-  VkDescriptorSetLayout set_layout_4 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_cc_1 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_cc_2 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_cc_3 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_cc_4 = VK_NULL_HANDLE;
 
   VkPipelineLayout layout_nv12 = VK_NULL_HANDLE;
   VkPipelineLayout layout_yuv420p = VK_NULL_HANDLE;
@@ -125,6 +136,10 @@ struct VulkanRenderer::Impl {
   std::array<VkPipeline, kFormatCount> pso_yuva{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_rgb{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<std::array<VkPipeline, 3>, kFormatCount> pso_compose{};
+
+  std::mutex lut_mutex;
+  Lut3DEntry dummy_lut{};
+  std::vector<Lut3DEntry> lut3d_cache;
 
   std::mutex slot_mutex;
   std::vector<std::unique_ptr<CommandSlot>> all_slots;

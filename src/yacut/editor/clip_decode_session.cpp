@@ -12,6 +12,7 @@
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
+#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/editor/ops/ops.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
@@ -332,7 +333,42 @@ core::Status RealClipDecodeSession::probe_first_frame(ffmpeg::MediaStreamReader&
 }
 
 core::Status RealClipDecodeSession::open_container() {
-  if (reader_ != nullptr) {
+  if (reader_ != nullptr || lottie_ != nullptr) {
+    return {};
+  }
+  // 优先识别 Lottie 矢量动画 JSON（微秒级非 JSON/非 Lottie 短路，不影响普通视频打开）。
+  if (probe_lottie_file(path_).has_value()) {
+    auto lottie = std::make_shared<LottieAnimationDecoder>();
+    if (const core::Status st = lottie->open(path_); !st.ok()) {
+      return st;
+    }
+    duration_ = lottie->duration();
+    width_ = lottie->width();
+    height_ = lottie->height();
+    decoded_width_ = lottie->width();
+    decoded_height_ = lottie->height();
+    rotation_cw_ = 0;
+    flip_horizontal_ = false;
+    sar_num_ = 1;
+    sar_den_ = 1;
+    codec_name_ = "lottie";
+    pixel_format_name_ = "bgra";
+    codec_tag_ = 0;
+    has_alpha_ = true;
+    layout_ = pipeline::PixelLayout::bgra8;
+    texture_kind_ = hal::TextureKind::cpu_buffer;
+    source_color_ = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                   hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                   hal::BitDepth::bit8, hal::AlphaMode::straight};
+    hdr_metadata_.reset();
+    decoder_backend_ = std::string(kLottieClipBackendName);
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        return core::ErrorCode::cancelled;
+      }
+      lottie_ = std::move(lottie);
+    }
     return {};
   }
   ffmpeg::ReaderOptions opts;
@@ -421,7 +457,7 @@ core::Status RealClipDecodeSession::configure_decoder() {
     if (closing_) {
       return core::ErrorCode::cancelled;
     }
-    if (clip_decoder_ != nullptr) {
+    if (clip_decoder_ != nullptr || lottie_ != nullptr) {
       return {};
     }
     if (reader_ == nullptr || packets_ == nullptr) {
@@ -510,6 +546,7 @@ void RealClipDecodeSession::close() noexcept {
   std::unique_ptr<pipeline::ClipDemuxer> demux;
   std::unique_ptr<SessionPacketSource> packets;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader;
+  std::shared_ptr<LottieAnimationDecoder> lottie;
   {
     std::unique_lock<std::mutex> lock(lifecycle_mutex_);
     lifecycle_cv_.wait(lock, [this] { return active_epoch_ops_ == 0; });
@@ -517,16 +554,37 @@ void RealClipDecodeSession::close() noexcept {
     demux = std::move(demux_);
     packets = std::move(packets_);
     reader = std::move(reader_);
+    lottie = std::move(lottie_);
   }
   dec.reset();
   demux.reset();
   packets.reset();
   reader.reset();
+  lottie.reset();
 }
 
 core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDecodeOp& op,
                                                             const core::VideoToken& parent_token,
                                                             const core::Metrics* metrics) {
+  std::shared_ptr<LottieAnimationDecoder> lottie;
+  {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    lottie = lottie_;
+  }
+  if (lottie != nullptr) {
+    if (parent_token.cancelled() || parent_token.stale()) {
+      co_return core::VideoResult::cancelled();
+    }
+    co_await yield_executor(decode_exec_);
+    if (parent_token.cancelled() || parent_token.stale()) {
+      co_return core::VideoResult::cancelled();
+    }
+    core::Expected<core::FrameRef> rendered = lottie->render_at(op.source_ts);
+    if (!rendered) {
+      co_return core::VideoResult::failed(core::ExecError::execution_failed);
+    }
+    co_return core::VideoResult::success(std::move(rendered.value()), op.source_ts);
+  }
   if (clip_decoder_ == nullptr) {
     co_return core::VideoResult::failed(core::ExecError::execution_failed);
   }

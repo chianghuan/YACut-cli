@@ -147,6 +147,10 @@ std::uint32_t prores_codec_tag(hal::VideoProfile profile) noexcept {
       return MKTAG('a', 'p', 'c', 's');
     case hal::VideoProfile::prores_422_hq:
       return MKTAG('a', 'p', 'c', 'h');
+    case hal::VideoProfile::prores_4444:
+      return MKTAG('a', 'p', '4', 'h');
+    case hal::VideoProfile::prores_4444_xq:
+      return MKTAG('a', 'p', '4', 'x');
     case hal::VideoProfile::prores_422:
     case hal::VideoProfile::auto_select:
     default:
@@ -360,10 +364,23 @@ core::Status Muxer::Impl::configure_video(AVStream* stream,
   codecpar->width = static_cast<int>(parameters.width);
   codecpar->height = static_cast<int>(parameters.height);
   if (parameters.codec == hal::VideoCodec::prores) {
-    codecpar->format = AV_PIX_FMT_YUV422P10LE;
-    codecpar->codec_tag = prores_codec_tag(parameters.profile);
+    const bool prores_alpha = parameters.has_alpha ||
+                              parameters.profile == hal::VideoProfile::prores_4444 ||
+                              parameters.profile == hal::VideoProfile::prores_4444_xq;
+    codecpar->format = prores_alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE;
+    const hal::VideoProfile eff_prof =
+        (prores_alpha && parameters.profile != hal::VideoProfile::prores_4444_xq)
+            ? hal::VideoProfile::prores_4444
+            : parameters.profile;
+    codecpar->codec_tag = prores_codec_tag(eff_prof);
   } else {
     codecpar->format = pixel_format(parameters.color.bit_depth);
+    if (parameters.has_alpha && parameters.codec == hal::VideoCodec::vp9) {
+      // WebM / Matroska Alpha 规范：TrackEntry 写入 AlphaMode=1，配合每包 BlockAdditional(id=1)。
+      av_dict_set(&stream->metadata, "alpha_mode", "1", 0);
+    } else if (parameters.has_alpha && parameters.codec == hal::VideoCodec::hevc) {
+      codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
+    }
   }
   codecpar->color_primaries = to_av_color_primaries(parameters.color.primaries);
   codecpar->color_trc = to_av_color_transfer(parameters.color.transfer);
@@ -773,6 +790,18 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
   }
   native->stream_index = static_cast<int>(stream_index);
   native->flags = packet.is_key_frame ? AV_PKT_FLAG_KEY : 0;
+
+  for (const hal::SideDataEntry& sd : packet.side_data) {
+    if (sd.type == hal::SideDataType::matroska_block_additional && !sd.data.empty()) {
+      std::uint8_t* dst = av_packet_new_side_data(
+          native, AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL, sd.data.size());
+      if (dst == nullptr) {
+        av_packet_free(&native);
+        return fail("av_packet_new_side_data", AVERROR(ENOMEM));
+      }
+      std::memcpy(dst, sd.data.data(), sd.data.size());
+    }
+  }
 
   const int result = interleave_ ? av_interleaved_write_frame(format_, native)
                                  : av_write_frame(format_, native);

@@ -39,8 +39,8 @@ struct ColorConvertUniforms {
   float4 gamut_row2;
   float hdr_peak_nits;
   uint32_t preserve_hdr_linear;
-  float pad1;
-  float pad2;
+  float lut_size;
+  uint32_t lut_shaper;
 };
 
 struct ColorVertexOut {
@@ -201,7 +201,28 @@ static inline float3 from_linear_rgb(float3 c, uint32_t code) {
   return float3(linear_to_bt709_ch(c.r), linear_to_bt709_ch(c.g), linear_to_bt709_ch(c.b));
 }
 
-static inline float3 convert_color_space(float3 rgb, constant ColorConvertUniforms& u) {
+static inline float acescct_encode_ch(float lin) {
+  if (lin <= 0.0078125) {
+    return 10.5402377416545 * lin + 0.0729055341958355;
+  }
+  return (log2(lin) + 9.72) / 17.52;
+}
+
+static inline float3 acescct_encode_vec3(float3 c) {
+  return float3(acescct_encode_ch(c.r), acescct_encode_ch(c.g), acescct_encode_ch(c.b));
+}
+
+static inline float3 convert_color_space(float3 rgb, constant ColorConvertUniforms& u,
+                                         texture3d<float> color_lut, sampler linear_sampler) {
+  if (u.lut_size > 1.0) {
+    float3 inp = (u.lut_shaper != 0u) ? acescct_encode_vec3(rgb) : clamp(rgb, 0.0, 1.0);
+    float3 uvw = (clamp(inp, 0.0, 1.0) * (u.lut_size - 1.0) + 0.5) / u.lut_size;
+    float3 mapped = color_lut.sample(linear_sampler, uvw).rgb;
+    if (u.dst_transfer == 0u) {
+      return mapped;
+    }
+    return from_linear_rgb(clamp(mapped, 0.0, 1.0), u.dst_transfer);
+  }
   rgb = clamp(rgb, 0.0, 1.0);
   const bool is_hdr = (u.src_transfer == 3u) || (u.src_transfer == 4u);
   const bool hdr_passthrough = (u.preserve_hdr_linear != 0u) && (u.dst_transfer == 0u);
@@ -239,38 +260,41 @@ static inline float3 convert_color_space(float3 rgb, constant ColorConvertUnifor
 }
 
 static inline float3 yuv_to_rgb(float y_raw, float u_raw, float v_raw,
-                                constant ColorConvertUniforms& u) {
+                                constant ColorConvertUniforms& u,
+                                texture3d<float> color_lut, sampler linear_sampler) {
   float y = (y_raw * u.sample_scale - u.y_offset) * u.y_scale;
   float cb = (u_raw * u.sample_scale - u.chroma_zero) * u.chroma_scale;
   float cr = (v_raw * u.sample_scale - u.chroma_zero) * u.chroma_scale;
   float r = y + u.r_v * cr;
   float g = y + u.g_u * cb + u.g_v * cr;
   float b = y + u.b_u * cb;
-  return convert_color_space(float3(r, g, b), u);
+  return convert_color_space(float3(r, g, b), u, color_lut, linear_sampler);
 }
 
 fragment float4 mf_convert_nv12(ColorVertexOut in [[stage_in]],
                                 texture2d<float> tex_y [[texture(0)]],
                                 texture2d<float> tex_uv [[texture(1)]],
+                                texture3d<float> color_lut [[texture(4)]],
                                 sampler linear_sampler [[sampler(0)]],
                                 constant ColorConvertUniforms& u [[buffer(0)]]) {
   float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
   float y = tex_y.sample(linear_sampler, uv).r;
   float2 c = tex_uv.sample(linear_sampler, uv).rg;
-  return float4(yuv_to_rgb(y, c.x, c.y, u), 1.0);
+  return float4(yuv_to_rgb(y, c.x, c.y, u, color_lut, linear_sampler), 1.0);
 }
 
 fragment float4 mf_convert_yuv420p(ColorVertexOut in [[stage_in]],
                                    texture2d<float> tex_y [[texture(0)]],
                                    texture2d<float> tex_u [[texture(1)]],
                                    texture2d<float> tex_v [[texture(2)]],
+                                   texture3d<float> color_lut [[texture(4)]],
                                    sampler linear_sampler [[sampler(0)]],
                                    constant ColorConvertUniforms& u [[buffer(0)]]) {
   float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
   float y = tex_y.sample(linear_sampler, uv).r;
   float cb = tex_u.sample(linear_sampler, uv).r;
   float cr = tex_v.sample(linear_sampler, uv).r;
-  return float4(yuv_to_rgb(y, cb, cr, u), 1.0);
+  return float4(yuv_to_rgb(y, cb, cr, u, color_lut, linear_sampler), 1.0);
 }
 
 fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
@@ -278,6 +302,7 @@ fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
                                 texture2d<float> tex_u [[texture(1)]],
                                 texture2d<float> tex_v [[texture(2)]],
                                 texture2d<float> tex_a [[texture(3)]],
+                                texture3d<float> color_lut [[texture(4)]],
                                 sampler linear_sampler [[sampler(0)]],
                                 constant ColorConvertUniforms& u [[buffer(0)]]) {
   float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
@@ -285,7 +310,7 @@ fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
   float cb = tex_u.sample(linear_sampler, uv).r;
   float cr = tex_v.sample(linear_sampler, uv).r;
   float a = clamp(tex_a.sample(linear_sampler, uv).r * u.sample_scale, 0.0, 1.0);
-  float3 rgb = yuv_to_rgb(y, cb, cr, u);
+  float3 rgb = yuv_to_rgb(y, cb, cr, u, color_lut, linear_sampler);
   if (u.dst_premultiplied != 0u) {
     rgb *= a;
   }
@@ -294,6 +319,7 @@ fragment float4 mf_convert_yuva(ColorVertexOut in [[stage_in]],
 
 fragment float4 mf_convert_rgb(ColorVertexOut in [[stage_in]],
                                texture2d<float> tex_rgb [[texture(0)]],
+                               texture3d<float> color_lut [[texture(4)]],
                                sampler linear_sampler [[sampler(0)]],
                                constant ColorConvertUniforms& u [[buffer(0)]]) {
   float2 uv = apply_orientation_uv(in.uv, u.rotation_cw, u.flip_horizontal);
@@ -303,7 +329,7 @@ fragment float4 mf_convert_rgb(ColorVertexOut in [[stage_in]],
   if (u.src_premultiplied != 0u) {
     rgb = (a > 1e-5) ? (rgb / a) : float3(0.0);
   }
-  rgb = convert_color_space(rgb, u);
+  rgb = convert_color_space(rgb, u, color_lut, linear_sampler);
   if (u.dst_premultiplied != 0u) {
     rgb *= a;
   }
@@ -551,7 +577,7 @@ struct ReadbackUniforms {
   float kr;
   float kg;
   float kb;
-  float pad1;
+  uint32_t unpremultiply;
   float pad2;
   float pad3;
   float4 gamut_row0;
@@ -705,8 +731,12 @@ kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
     return;
   }
   float4 c = src.read(gid);
-  float3 rgb = rb_encode_rgb(c.rgb, float2(gid), u, 1.0 / 255.0);
   float a = clamp(c.a, 0.0, 1.0);
+  float3 raw_rgb = c.rgb;
+  if (u.unpremultiply != 0u) {
+    raw_rgb = (a > 1e-5) ? (raw_rgb / a) : float3(0.0);
+  }
+  float3 rgb = rb_encode_rgb(raw_rgb, float2(gid), u, 1.0 / 255.0);
   uchar4 px;
   if (u.dst_bgra != 0u) {
     px = uchar4(uchar(round(rgb.b * 255.0)),

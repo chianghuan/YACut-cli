@@ -24,7 +24,10 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
+#include "yacut/core/cube_lut.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
 
 namespace yacut::platform::apple {
@@ -67,8 +70,8 @@ struct ColorConvertUniformsCpu {
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
   float hdr_peak_nits = 1000.0F;
   std::uint32_t preserve_hdr_linear = 0;
-  float pad1 = 0.0F;
-  float pad2 = 0.0F;
+  float lut_size = 0.0F;
+  std::uint32_t lut_shaper = 0;  // 0=none, 1=acescct
 };
 static_assert(sizeof(ColorConvertUniformsCpu) == 128);
 
@@ -86,15 +89,27 @@ struct ComposeUniformsCpu {
   std::uint32_t pad1;
 };
 
+struct MetalLut3DEntry {
+  std::uint64_t hash = 0;
+  std::uint32_t edge_size = 0;
+  id<MTLTexture> texture = nil;
+};
+
 struct MetalRenderer::Impl {
   explicit Impl(MetalGpuContext& ctx);
   ~Impl();
 
+  id<MTLTexture> ensure_color_lut_texture(const core::BakedColorLut3D* lut) noexcept;
+
+  id<MTLDevice> device = nil;
   bool ready = false;
   std::atomic<std::int64_t> latency_ns{0};
 
   id<MTLLibrary> library = nil;
   id<MTLSamplerState> linear_sampler = nil;
+  id<MTLTexture> dummy_lut_3d = nil;
+  std::mutex lut_mutex;
+  std::vector<MetalLut3DEntry> lut3d_cache;
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_nv12{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuv420p{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuva{nil, nil, nil};

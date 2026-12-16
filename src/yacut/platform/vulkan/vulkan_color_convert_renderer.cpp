@@ -37,7 +37,8 @@ bool is_10bit_input(hal::PixelFormat fmt) noexcept {
 ColorConvertPushConstants make_color_push_constants(
     const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
     const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
-    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear) noexcept {
+    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear,
+    const core::BakedColorLut3D* color_lut) noexcept {
   ColorConvertPushConstants pc{};
   const bool is_10bit = is_10bit_input(input_format);
   const bool is_msb = (input_format == hal::PixelFormat::p010);
@@ -82,6 +83,13 @@ ColorConvertPushConstants make_color_push_constants(
       pc.gamut_row1[j] = m.m[1][j];
       pc.gamut_row2[j] = m.m[2][j];
     }
+  }
+  if (color_lut != nullptr && color_lut->valid()) {
+    pc.flags |= 8192U;
+    if (color_lut->shaper == core::ColorShaperMode::acescct) {
+      pc.flags |= 16384U;
+    }
+    pc.lut_size = static_cast<float>(color_lut->edge_size);
   }
   return pc;
 }
@@ -164,13 +172,13 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   vkResetCommandBuffer(slot->cmd, 0);
   vkResetDescriptorPool(dev, slot->desc_pool, 0);
 
-  VkDescriptorSetLayout set_layout = impl_->set_layout_1;
+  VkDescriptorSetLayout set_layout = impl_->set_layout_cc_1;
   VkPipelineLayout pipe_layout = impl_->layout_rgb;
   VkPipeline pipeline = impl_->pso_rgb[fmt_idx];
   std::size_t expected_planes = 1;
   if (in_storage->format == hal::PixelFormat::nv12 ||
       in_storage->format == hal::PixelFormat::p010) {
-    set_layout = impl_->set_layout_2;
+    set_layout = impl_->set_layout_cc_2;
     pipe_layout = impl_->layout_nv12;
     pipeline = impl_->pso_nv12[fmt_idx];
     expected_planes = 2;
@@ -180,7 +188,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
              in_storage->format == hal::PixelFormat::yuv420p10le ||
              in_storage->format == hal::PixelFormat::yuv422p10le ||
              in_storage->format == hal::PixelFormat::yuv444p10le) {
-    set_layout = impl_->set_layout_3;
+    set_layout = impl_->set_layout_cc_3;
     pipe_layout = impl_->layout_yuv420p;
     pipeline = impl_->pso_yuv420p[fmt_idx];
     expected_planes = 3;
@@ -190,7 +198,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
              in_storage->format == hal::PixelFormat::yuva420p10le ||
              in_storage->format == hal::PixelFormat::yuva422p10le ||
              in_storage->format == hal::PixelFormat::yuva444p10le) {
-    set_layout = impl_->set_layout_4;
+    set_layout = impl_->set_layout_cc_4;
     pipe_layout = impl_->layout_yuva;
     pipeline = impl_->pso_yuva[fmt_idx];
     expected_planes = 4;
@@ -212,8 +220,14 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     co_return core::ErrorCode::render_failed;
   }
 
-  std::array<VkDescriptorImageInfo, 4> img_infos{};
-  std::array<VkWriteDescriptorSet, 4> writes{};
+  const core::BakedColorLut3D* active_lut =
+      (request.color_lut != nullptr && request.color_lut->valid()) ? request.color_lut.get()
+                                                                   : nullptr;
+  VkImageView lut_view = impl_->ensure_color_lut_view(active_lut);
+  const bool lut_bound = (active_lut != nullptr && lut_view != impl_->dummy_lut.view);
+
+  std::array<VkDescriptorImageInfo, 5> img_infos{};
+  std::array<VkWriteDescriptorSet, 5> writes{};
   for (std::size_t i = 0; i < expected_planes; ++i) {
     img_infos[i].sampler = impl_->linear_sampler;
     img_infos[i].imageView = in_storage->planes[i].view;
@@ -226,7 +240,16 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[i].pImageInfo = &img_infos[i];
   }
-  vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(expected_planes), writes.data(), 0,
+  img_infos[expected_planes].sampler = impl_->linear_sampler;
+  img_infos[expected_planes].imageView = lut_view;
+  img_infos[expected_planes].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  writes[expected_planes].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[expected_planes].dstSet = desc_set;
+  writes[expected_planes].dstBinding = 4U;
+  writes[expected_planes].descriptorCount = 1;
+  writes[expected_planes].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[expected_planes].pImageInfo = &img_infos[expected_planes];
+  vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(expected_planes + 1U), writes.data(), 0,
                          nullptr);
 
   VkCommandBufferBeginInfo begin_info{};
@@ -268,7 +291,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
                               out_storage->color.transfer == hal::TransferFunction::linear);
   const ColorConvertPushConstants pc = make_color_push_constants(
       in_storage->color, out_storage->color, in_storage->format, request.hdr_metadata,
-      request.rotation_cw, request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear);
+      request.rotation_cw, request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear,
+      lut_bound ? active_lut : nullptr);
   vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(slot->cmd);

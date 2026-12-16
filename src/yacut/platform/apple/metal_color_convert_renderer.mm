@@ -36,7 +36,8 @@ bool is_10bit_input(hal::PixelFormat fmt) noexcept {
 ColorConvertUniformsCpu make_color_uniforms(
     const hal::ColorInfo& src, const hal::ColorInfo& dst, hal::PixelFormat input_format,
     const std::optional<hal::HdrStaticMetadata>& hdr_metadata, int rotation_cw,
-    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear) noexcept {
+    bool flip_horizontal, bool dst_is_linear, bool preserve_hdr_linear,
+    const core::BakedColorLut3D* color_lut) noexcept {
   ColorConvertUniformsCpu u;
   const bool is_10bit = is_10bit_input(input_format);
   const bool is_msb = (input_format == hal::PixelFormat::p010);
@@ -74,6 +75,10 @@ ColorConvertUniformsCpu make_color_uniforms(
       u.gamut_row1[j] = m.m[1][j];
       u.gamut_row2[j] = m.m[2][j];
     }
+  }
+  if (color_lut != nullptr && color_lut->valid()) {
+    u.lut_size = static_cast<float>(color_lut->edge_size);
+    u.lut_shaper = (color_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
   }
   return u;
 }
@@ -198,11 +203,21 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     [enc setRenderPipelineState:pso];
     [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
 
+    const core::BakedColorLut3D* active_lut =
+        (request.color_lut != nullptr && request.color_lut->valid()) ? request.color_lut.get()
+                                                                     : nullptr;
+    id<MTLTexture> lut_tex = impl_->ensure_color_lut_texture(active_lut);
+    const bool lut_bound = (active_lut != nullptr && lut_tex != nil && lut_tex != impl_->dummy_lut_3d);
+    if (lut_tex != nil) {
+      [enc setFragmentTexture:lut_tex atIndex:4];
+    }
+
     const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
                                 out_gpu->color.transfer == hal::TransferFunction::linear);
     const ColorConvertUniformsCpu uniforms = make_color_uniforms(
         in_tex->color, out_gpu->color, in_tex->format, request.hdr_metadata, request.rotation_cw,
-        request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear);
+        request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear,
+        lut_bound ? active_lut : nullptr);
     [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
 
     if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {

@@ -17,6 +17,7 @@ add_library(yacut_editor STATIC
   exporter.cpp
   grab_common.cpp
   grabber.cpp
+  lottie_decoder.cpp
   media_extract.cpp
   media_grabber.cpp
   media_grabber_planner.cpp
@@ -42,5 +43,5 @@ target_include_directories(yacut_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline
-  PRIVATE yacut::ffmpeg yacut::platform_common yacut_lunasvg)
+  PRIVATE yacut::ffmpeg yacut::platform_common yacut_lunasvg yacut_thorvg)
 yacut_set_project_options(yacut_editor)

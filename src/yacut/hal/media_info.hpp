@@ -27,9 +27,16 @@ enum class ColorPrimaries : std::uint8_t {
   bt601,
   display_p3,
   bt2020,
+  aces_ap0,           // ACES 2065-1（SMPTE ST 2065-1，D60 白点）
+  aces_ap1,           // ACEScg / ACEScc / ACEScct（S-2014-004，D60 白点）
+  s_gamut3_cine,      // Sony S-Gamut3.Cine（D65）
+  arri_wide_gamut3,   // ARRI LogC3 Wide Gamut 3（D65）
+  arri_wide_gamut4,   // ARRI LogC4 Wide Gamut 4（D65）
+  red_wide_gamut_rgb, // REDWideGamutRGB（D65）
+  dji_d_gamut,        // DJI D-Gamut（D65）
 };
 
-// 光电传输函数。pq / hlg 为 HDR 传递函数。
+// 光电传输函数。pq / hlg 为 HDR 传递函数；其余 Log 曲线用于电影机/ACES 管线。
 enum class TransferFunction : std::uint8_t {
   unspecified = 0,
   sdr,      // 传统 SDR（BT.1886）
@@ -37,6 +44,15 @@ enum class TransferFunction : std::uint8_t {
   linear,
   pq,       // SMPTE ST 2084（HDR10 / Dolby Vision 基础层）
   hlg,      // ARIB STD-B67
+  aces_cc,
+  aces_cct,
+  apple_log,
+  s_log3,
+  arri_logc3,
+  arri_logc4,
+  canon_log2,
+  v_log,
+  d_log,
 };
 
 // YUV 与 RGB 之间的矩阵系数。

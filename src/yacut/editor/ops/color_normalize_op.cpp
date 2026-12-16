@@ -523,6 +523,10 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
       req.flip_horizontal = pkt->flip_horizontal;
       req.preserve_hdr_linear =
           ctx.runtime.working_hdr_passthrough && (req.output_format == hal::PixelFormat::rgba16f);
+      if (ctx.runtime.color_backend != nullptr && req.output_format == hal::PixelFormat::rgba16f) {
+        req.color_lut = ctx.runtime.color_backend->bake_input_lut(pkt->color,
+                                                                  req.output_color.primaries);
+      }
       auto converted = co_await color_renderer->render(req, token);
       if (!converted) {
         co_return core::NodeOutputs::failed(core::ExecError::execution_failed);

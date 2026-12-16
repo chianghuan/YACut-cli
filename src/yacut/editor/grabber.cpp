@@ -356,10 +356,17 @@ class YACutGrabber::Impl {
     GrabbedFrame out;
     out.expect_pts = pts;
     out.actual_pts = pts;
+    std::shared_ptr<const core::BakedColorLut3D> output_lut;
+    if (runtime_ != nullptr && runtime_->color_backend != nullptr) {
+      const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                    hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                    hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
+      output_lut = runtime_->color_backend->bake_output_lut(runtime_->working_primaries, srgb_out);
+    }
     std::vector<std::uint8_t> readback_scratch;
     const Status rb_st = detail::readback_or_copy_bgra_frame(
         graph_->renderer().context(), committer_.captured, gpu_tex->width, gpu_tex->height,
-        target_size, options.fill_mode, out, readback_scratch);
+        target_size, options.fill_mode, out, readback_scratch, std::move(output_lut));
     committer_.captured.reset();
     if (!rb_st.ok()) {
       return rb_st.error();
@@ -476,9 +483,16 @@ class YACutGrabber::Impl {
       GrabbedFrame out;
       out.expect_pts = groups[gidx].effective_pts;
       out.actual_pts = groups[gidx].effective_pts;
+      std::shared_ptr<const core::BakedColorLut3D> batch_lut;
+      if (runtime != nullptr && runtime->color_backend != nullptr) {
+        const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                      hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                      hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
+        batch_lut = runtime->color_backend->bake_output_lut(runtime->working_primaries, srgb_out);
+      }
       Status st = detail::readback_or_copy_bgra_frame(
           gpu_ctx, frame, gpu_tex->width, gpu_tex->height, target_size, options.fill_mode, out,
-          readback_scratch);
+          readback_scratch, std::move(batch_lut));
       if (st.ok()) {
         st = on_group_frame(groups[gidx], std::move(out));
       }

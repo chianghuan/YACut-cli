@@ -46,11 +46,11 @@ hal::ImageEncodeOptions make_image_encode_options(
 hal::ImageInput make_image_input(const GrabbedFrame& frame) noexcept;
 
 // 从 GPU 纹理（或 CPU 纹理）回读为紧密 BGRA8，并在尺寸不同时一步重采样至 target_size。
-core::Status readback_or_copy_bgra_frame(hal::IGpuContext& gpu_ctx, const core::FrameRef& frame,
-                                         std::uint32_t src_w, std::uint32_t src_h,
-                                         GrabSize target_size, core::FillMode fill_mode,
-                                         GrabbedFrame& out,
-                                         std::vector<std::uint8_t>& readback_scratch);
+core::Status readback_or_copy_bgra_frame(
+    hal::IGpuContext& gpu_ctx, const core::FrameRef& frame, std::uint32_t src_w,
+    std::uint32_t src_h, GrabSize target_size, core::FillMode fill_mode, GrabbedFrame& out,
+    std::vector<std::uint8_t>& readback_scratch,
+    std::shared_ptr<const core::BakedColorLut3D> color_lut = nullptr);
 
 // 将同一去重时间戳组的解码结果分发给该组全部原始请求下标（最后一个槽位移动避免多余拷贝）。
 core::Status dispatch_batch_group_items(const std::vector<GrabRequestSlot>& requests,

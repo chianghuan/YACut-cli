@@ -47,6 +47,7 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
       .output_color = ctx.working_color(),
       .pts = token.timeline_ts,
       .epoch = token.context.epoch,
+      .clear_transparent = ctx.runtime.clear_transparent_canvas.load(std::memory_order_acquire),
   };
   auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
   if (!rendered || !rendered.value().frame.valid()) {

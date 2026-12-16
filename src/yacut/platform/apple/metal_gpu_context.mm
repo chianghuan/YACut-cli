@@ -102,7 +102,7 @@ struct ReadbackUniformsCpu {
   float kr = 0.2126F;
   float kg = 0.7152F;
   float kb = 0.0722F;
-  float pad1 = 0.0F;
+  std::uint32_t unpremultiply = 0;
   float pad2 = 0.0F;
   float pad3 = 0.0F;
   float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
@@ -113,7 +113,8 @@ static_assert(sizeof(ReadbackUniformsCpu) == 112);
 
 ReadbackUniformsCpu build_readback_uniforms(const MetalTextureStorage& storage,
                                             hal::PixelFormat dst_fmt,
-                                            const hal::ColorInfo& out_color) noexcept {
+                                            const hal::ColorInfo& out_color,
+                                            bool unpremultiply_alpha = false) noexcept {
   ReadbackUniformsCpu u{};
   u.width = storage.width;
   u.height = storage.height;
@@ -127,6 +128,8 @@ ReadbackUniformsCpu build_readback_uniforms(const MetalTextureStorage& storage,
       out_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
                                                                : out_color.transfer);
   u.dst_bgra = (dst_fmt == hal::PixelFormat::bgra8) ? 1U : 0U;
+  u.unpremultiply =
+      (unpremultiply_alpha && storage.color.alpha == hal::AlphaMode::premultiplied) ? 1U : 0U;
 
   const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage.color.primaries);
   const hal::ColorPrimaries dp = core::color_math::effective_primaries(out_color.primaries);
@@ -747,14 +750,16 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
     return core::ErrorCode::render_failed;
   }
 
-  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010。
+  const bool unpremultiply_to_straight =
+      target.unpremultiply_alpha && (storage->color.alpha == hal::AlphaMode::premultiplied);
+  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010，或预乘反解。
   if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
-      target.format == hal::PixelFormat::p010) {
+      target.format == hal::PixelFormat::p010 || unpremultiply_to_straight) {
     if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
       return core::ErrorCode::render_failed;
     }
-    const ReadbackUniformsCpu u =
-        build_readback_uniforms(*storage, target.format, target.output_color);
+    const ReadbackUniformsCpu u = build_readback_uniforms(
+        *storage, target.format, target.output_color, target.unpremultiply_alpha);
 
     @autoreleasepool {
       id<MTLTexture> mtl_tex = storage->planes[0];

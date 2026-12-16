@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <deque>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -145,12 +148,22 @@ const char* prores_ks_profile_name(hal::VideoProfile profile) noexcept {
       return "lt";
     case hal::VideoProfile::prores_422_hq:
       return "hq";
+    case hal::VideoProfile::prores_4444:
+      return "4444";
+    case hal::VideoProfile::prores_4444_xq:
+      return "4444xq";
     case hal::VideoProfile::prores_422:
     case hal::VideoProfile::auto_select:
     default:
       return "standard";
   }
 }
+
+struct Vp9AlphaPacketOwner {
+  std::shared_ptr<const void> main_owner;
+  std::vector<std::uint8_t> block_additional;
+  hal::SideDataEntry side_data_entry{};
+};
 
 const char* speed_preset_name(hal::EncoderSpeedPreset preset) noexcept {
   switch (preset) {
@@ -206,6 +219,7 @@ class FFmpegSoftVideoEncoder::Impl {
         .max_height = kMaxSoftHeight,
         .max_session_count = kMaxSoftSessions,
         .supports_hdr = false,
+        .supports_alpha = true,
     };
   }
 
@@ -220,6 +234,13 @@ class FFmpegSoftVideoEncoder::Impl {
     if (config.input_color.bit_depth == hal::BitDepth::bit12) {
       return core::ErrorCode::unsupported_format;
     }
+    const bool wants_alpha = config.preserve_alpha ||
+                             config.profile == hal::VideoProfile::prores_4444 ||
+                             config.profile == hal::VideoProfile::prores_4444_xq;
+    if (wants_alpha && config.codec != hal::VideoCodec::prores &&
+        config.codec != hal::VideoCodec::vp9) {
+      return core::ErrorCode::unsupported_format;
+    }
     const bool allows_10bit = (config.codec == hal::VideoCodec::prores ||
                                config.codec == hal::VideoCodec::vp9 ||
                                config.codec == hal::VideoCodec::av1);
@@ -227,7 +248,10 @@ class FFmpegSoftVideoEncoder::Impl {
       return core::ErrorCode::unsupported_format;
     }
 
-    const AVCodec* codec = find_soft_encoder(config.codec, options_.allow_gpl_codecs);
+    const AVCodec* codec =
+        (config.codec == hal::VideoCodec::prores && wants_alpha)
+            ? avcodec_find_encoder_by_name("prores_ks")
+            : find_soft_encoder(config.codec, options_.allow_gpl_codecs);
     if (codec == nullptr) {
       return core::ErrorCode::unsupported_format;
     }
@@ -242,10 +266,17 @@ class FFmpegSoftVideoEncoder::Impl {
     const hal::ExportVideoTimeBase tb =
         hal::compute_export_video_time_base(config.fps_numerator, config.fps_denominator);
 
+    hal::VideoEncoderConfig effective_cfg = config;
+    effective_cfg.preserve_alpha = wants_alpha;
+    if (config.codec == hal::VideoCodec::prores && wants_alpha &&
+        effective_cfg.profile != hal::VideoProfile::prores_4444_xq) {
+      effective_cfg.profile = hal::VideoProfile::prores_4444;
+    }
+
     AVPixelFormat target_pix_fmt = AV_PIX_FMT_YUV420P;
     if (config.codec == hal::VideoCodec::prores) {
-      target_pix_fmt = AV_PIX_FMT_YUV422P10LE;
-    } else if (config.input_color.bit_depth == hal::BitDepth::bit10) {
+      target_pix_fmt = wants_alpha ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE;
+    } else if (config.input_color.bit_depth == hal::BitDepth::bit10 && !wants_alpha) {
       target_pix_fmt = AV_PIX_FMT_YUV420P10LE;
     }
 
@@ -265,6 +296,9 @@ class FFmpegSoftVideoEncoder::Impl {
     if (config.codec == hal::VideoCodec::prores) {
       color.bit_depth = hal::BitDepth::bit10;
     }
+    if (wants_alpha) {
+      color.alpha = hal::AlphaMode::straight;
+    }
     effective_color_ = color;
 
     context_->color_primaries = to_av_color_primaries(color.primaries);
@@ -280,41 +314,52 @@ class FFmpegSoftVideoEncoder::Impl {
     const bool is_prores = (codec_name == "prores_ks" || codec_name == "prores_aw");
     const bool is_openh264 = (codec_name == "libopenh264");
     const bool supports_crf = is_x264_or_x265 || is_svtav1 || is_aom_av1 || is_vp9;
+    const bool vp9_alpha = is_vp9 && wants_alpha;
 
-    // GOP 与 B 帧结构（OpenH264 不支持 B 帧，ProRes 为全帧内）。
-    apply_gop_and_bframes(context_, config,
+    // GOP 与 B 帧结构（OpenH264 与 VP9 Alpha 双流不支持 B 帧，ProRes 为全帧内）。
+    apply_gop_and_bframes(context_, effective_cfg,
                           /*force_all_intra=*/config.codec == hal::VideoCodec::prores,
-                          /*force_no_bframes=*/is_openh264);
+                          /*force_no_bframes=*/is_openh264 || vp9_alpha);
 
     if (is_openh264) {
-      if (const char* prof = profile_option_name(config.profile, config.codec); prof != nullptr) {
+      if (const char* prof = profile_option_name(effective_cfg.profile, effective_cfg.codec);
+          prof != nullptr) {
         av_opt_set(context_->priv_data, "profile", prof, 0);
       }
     } else if (is_x264_or_x265) {
-      av_opt_set(context_->priv_data, "preset", speed_preset_name(config.speed_preset), 0);
+      av_opt_set(context_->priv_data, "preset", speed_preset_name(effective_cfg.speed_preset), 0);
       if (codec_name == "libx265") {
         av_opt_set(context_->priv_data, "log-level", "error", 0);
       }
-      if (const char* prof = profile_option_name(config.profile, config.codec); prof != nullptr) {
+      if (const char* prof = profile_option_name(effective_cfg.profile, effective_cfg.codec);
+          prof != nullptr) {
         av_opt_set(context_->priv_data, "profile", prof, 0);
       }
     } else if (is_svtav1) {
-      av_opt_set(context_->priv_data, "preset", svtav1_preset_name(config.speed_preset), 0);
+      av_opt_set(context_->priv_data, "preset", svtav1_preset_name(effective_cfg.speed_preset), 0);
     } else if (is_aom_av1) {
-      const char* cpu_used = config.speed_preset == hal::EncoderSpeedPreset::fast     ? "8"
-                             : config.speed_preset == hal::EncoderSpeedPreset::quality ? "4"
-                                                                                       : "6";
+      const char* cpu_used = effective_cfg.speed_preset == hal::EncoderSpeedPreset::fast     ? "8"
+                             : effective_cfg.speed_preset == hal::EncoderSpeedPreset::quality ? "4"
+                                                                                              : "6";
       av_opt_set(context_->priv_data, "cpu-used", cpu_used, 0);
     } else if (is_vp9) {
-      const char* cpu_used = config.speed_preset == hal::EncoderSpeedPreset::fast     ? "6"
-                             : config.speed_preset == hal::EncoderSpeedPreset::quality ? "2"
-                                                                                       : "4";
+      const char* cpu_used = effective_cfg.speed_preset == hal::EncoderSpeedPreset::fast     ? "6"
+                             : effective_cfg.speed_preset == hal::EncoderSpeedPreset::quality ? "2"
+                                                                                              : "4";
       av_opt_set(context_->priv_data, "cpu-used", cpu_used, 0);
       av_opt_set(context_->priv_data, "deadline", "good", 0);
       av_opt_set(context_->priv_data, "row-mt", "1", 0);
+      if (vp9_alpha) {
+        // 关闭 alt-ref 与前瞻，保证主 RGB 流与辅 Alpha 流严格 1:1 帧序与关键帧对齐。
+        av_opt_set(context_->priv_data, "auto-alt-ref", "0", 0);
+        av_opt_set(context_->priv_data, "lag-in-frames", "0", 0);
+      }
     } else if (is_prores) {
-      av_opt_set(context_->priv_data, "profile", prores_ks_profile_name(config.profile), 0);
+      av_opt_set(context_->priv_data, "profile", prores_ks_profile_name(effective_cfg.profile), 0);
       av_opt_set(context_->priv_data, "vendor", "apl0", 0);
+      if (wants_alpha) {
+        av_opt_set(context_->priv_data, "alpha_bits", "16", 0);
+      }
     }
 
     // 码控模式映射：preset_auto / constant_quality / vbr / cbr（ProRes 为固定 profile 量化，不设目标码率）。
@@ -378,6 +423,50 @@ class FFmpegSoftVideoEncoder::Impl {
       return core::ErrorCode::backend_creation_failed;
     }
 
+    if (vp9_alpha) {
+      alpha_context_ = avcodec_alloc_context3(codec);
+      if (alpha_context_ == nullptr) {
+        close();
+        return core::ErrorCode::backend_creation_failed;
+      }
+      alpha_context_->width = static_cast<int>(config.width);
+      alpha_context_->height = static_cast<int>(config.height);
+      alpha_context_->pix_fmt = AV_PIX_FMT_YUV420P;
+      alpha_context_->time_base = context_->time_base;
+      alpha_context_->framerate = context_->framerate;
+      alpha_context_->gop_size = context_->gop_size;
+      alpha_context_->max_b_frames = 0;
+      alpha_context_->color_range = AVCOL_RANGE_JPEG;  // Alpha 平面采用全范围 [0..255]
+      alpha_context_->bit_rate = 0;
+      alpha_context_->thread_count = 0;
+      const char* cpu_used = effective_cfg.speed_preset == hal::EncoderSpeedPreset::fast     ? "6"
+                             : effective_cfg.speed_preset == hal::EncoderSpeedPreset::quality ? "2"
+                                                                                              : "4";
+      av_opt_set(alpha_context_->priv_data, "cpu-used", cpu_used, 0);
+      av_opt_set(alpha_context_->priv_data, "deadline", "good", 0);
+      av_opt_set(alpha_context_->priv_data, "row-mt", "1", 0);
+      av_opt_set(alpha_context_->priv_data, "auto-alt-ref", "0", 0);
+      av_opt_set(alpha_context_->priv_data, "lag-in-frames", "0", 0);
+      av_opt_set(alpha_context_->priv_data, "crf", "14", 0);
+      if (avcodec_open2(alpha_context_, codec, nullptr) < 0) {
+        close();
+        return core::ErrorCode::backend_creation_failed;
+      }
+      alpha_frame_ = av_frame_alloc();
+      alpha_packet_ = av_packet_alloc();
+      if (alpha_frame_ == nullptr || alpha_packet_ == nullptr) {
+        close();
+        return core::ErrorCode::backend_creation_failed;
+      }
+      alpha_frame_->format = AV_PIX_FMT_YUV420P;
+      alpha_frame_->width = static_cast<int>(config.width);
+      alpha_frame_->height = static_cast<int>(config.height);
+      if (av_frame_get_buffer(alpha_frame_, 32) < 0) {
+        close();
+        return core::ErrorCode::backend_creation_failed;
+      }
+    }
+
     frame_ = av_frame_alloc();
     packet_ = av_packet_alloc();
     if (frame_ == nullptr || packet_ == nullptr) {
@@ -398,9 +487,12 @@ class FFmpegSoftVideoEncoder::Impl {
       return core::ErrorCode::backend_creation_failed;
     }
 
-    config_ = config;
+    config_ = effective_cfg;
     time_base_ = tb;
-    backend_name_ = "ffmpeg-" + codec_name;
+    backend_name_ = vp9_alpha ? "ffmpeg-libvpx-vp9-alpha" : ("ffmpeg-" + codec_name);
+    vp9_alpha_ = vp9_alpha;
+    main_eof_ = false;
+    alpha_eof_ = false;
     flushed_ = false;
     configured_ = true;
     return {};
@@ -445,6 +537,31 @@ class FFmpegSoftVideoEncoder::Impl {
     if (!validated) {
       return validated.error();
     }
+    if (vp9_alpha_) {
+      const hal::GpuTexture& tex = *validated.value();
+      if (tex.format != hal::PixelFormat::bgra8 && tex.format != hal::PixelFormat::rgba8) {
+        return core::ErrorCode::unsupported_format;
+      }
+      if (av_frame_make_writable(frame_) < 0 || av_frame_make_writable(alpha_frame_) < 0) {
+        return core::ErrorCode::encode_failed;
+      }
+      core::convert_rgb32_to_yuv420p_with_alpha(
+          static_cast<const std::uint8_t*>(tex.native_texture), tex.width, tex.height,
+          tex.format == hal::PixelFormat::rgba8, tex.color.alpha == hal::AlphaMode::premultiplied,
+          effective_color_, frame_->data[0], static_cast<std::size_t>(frame_->linesize[0]),
+          frame_->data[1], static_cast<std::size_t>(frame_->linesize[1]), frame_->data[2],
+          static_cast<std::size_t>(frame_->linesize[2]), alpha_frame_->data[0],
+          static_cast<std::size_t>(alpha_frame_->linesize[0]), alpha_frame_->data[1],
+          static_cast<std::size_t>(alpha_frame_->linesize[1]), alpha_frame_->data[2],
+          static_cast<std::size_t>(alpha_frame_->linesize[2]));
+      if (const core::Status st =
+              stamp_and_send_frame(context_, frame_, pts_ticks, time_base_.ticks_per_frame);
+          !st.ok()) {
+        return st;
+      }
+      return stamp_and_send_frame(alpha_context_, alpha_frame_, pts_ticks,
+                                  time_base_.ticks_per_frame);
+    }
     if (const core::Status packed =
             pack_cpu_texture_to_avframe(*validated.value(), effective_color_, frame_);
         !packed.ok()) {
@@ -457,7 +574,68 @@ class FFmpegSoftVideoEncoder::Impl {
     if (!configured_ || context_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
-    return receive_encoded_packet(context_, packet_, config_.codec, time_base_);
+    if (!vp9_alpha_) {
+      return receive_encoded_packet(context_, packet_, config_.codec, time_base_);
+    }
+
+    // VP9 Alpha 双流同步取包：各自尽可能拉出已就绪包，再按顺序配对并封装 BlockAdditional(id=1)。
+    while (!main_eof_) {
+      auto mp = receive_encoded_packet(context_, packet_, config_.codec, time_base_);
+      if (mp) {
+        pending_main_packets_.push_back(std::move(mp.value()));
+      } else if (mp.error() == core::ErrorCode::not_ready) {
+        break;
+      } else if (mp.error() == core::ErrorCode::container_eof) {
+        main_eof_ = true;
+        break;
+      } else {
+        return mp.error();
+      }
+    }
+    while (!alpha_eof_) {
+      av_packet_unref(alpha_packet_);
+      const int rec = avcodec_receive_packet(alpha_context_, alpha_packet_);
+      if (rec == AVERROR(EAGAIN)) {
+        break;
+      }
+      if (rec == AVERROR_EOF) {
+        alpha_eof_ = true;
+        break;
+      }
+      if (rec < 0) {
+        return core::ErrorCode::encode_failed;
+      }
+      std::vector<std::uint8_t> block_add;
+      block_add.resize(8U + static_cast<std::size_t>(alpha_packet_->size), 0U);
+      // Matroska BlockAddID = 1（8 字节大端），符合 AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL 布局。
+      block_add[7] = 1U;
+      if (alpha_packet_->size > 0 && alpha_packet_->data != nullptr) {
+        std::memcpy(block_add.data() + 8U, alpha_packet_->data,
+                    static_cast<std::size_t>(alpha_packet_->size));
+      }
+      pending_alpha_blocks_.push_back(std::move(block_add));
+    }
+
+    if (!pending_main_packets_.empty() && !pending_alpha_blocks_.empty()) {
+      hal::EncodedPacket out = std::move(pending_main_packets_.front());
+      pending_main_packets_.pop_front();
+      auto owner = std::make_shared<Vp9AlphaPacketOwner>();
+      owner->main_owner = std::move(out.owner);
+      owner->block_additional = std::move(pending_alpha_blocks_.front());
+      pending_alpha_blocks_.pop_front();
+      owner->side_data_entry.type = hal::SideDataType::matroska_block_additional;
+      owner->side_data_entry.data =
+          std::span<const std::uint8_t>(owner->block_additional.data(),
+                                        owner->block_additional.size());
+      out.side_data = std::span<const hal::SideDataEntry>(&owner->side_data_entry, 1U);
+      out.owner = std::move(owner);
+      return out;
+    }
+
+    if (main_eof_ && alpha_eof_) {
+      return core::ErrorCode::container_eof;
+    }
+    return core::ErrorCode::not_ready;
   }
 
   core::Status flush() {
@@ -470,6 +648,12 @@ class FFmpegSoftVideoEncoder::Impl {
     const int sent = avcodec_send_frame(context_, nullptr);
     if (sent < 0 && sent != AVERROR_EOF) {
       return core::ErrorCode::encode_failed;
+    }
+    if (alpha_context_ != nullptr) {
+      const int asent = avcodec_send_frame(alpha_context_, nullptr);
+      if (asent < 0 && asent != AVERROR_EOF) {
+        return core::ErrorCode::encode_failed;
+      }
     }
     flushed_ = true;
     return {};
@@ -499,6 +683,15 @@ class FFmpegSoftVideoEncoder::Impl {
 
  private:
   void close() noexcept {
+    if (alpha_packet_ != nullptr) {
+      av_packet_free(&alpha_packet_);
+    }
+    if (alpha_frame_ != nullptr) {
+      av_frame_free(&alpha_frame_);
+    }
+    if (alpha_context_ != nullptr) {
+      avcodec_free_context(&alpha_context_);
+    }
     if (packet_ != nullptr) {
       av_packet_free(&packet_);
     }
@@ -508,9 +701,14 @@ class FFmpegSoftVideoEncoder::Impl {
     if (context_ != nullptr) {
       avcodec_free_context(&context_);
     }
+    pending_main_packets_.clear();
+    pending_alpha_blocks_.clear();
     parameter_sets_.clear();
     raw_extradata_.clear();
     backend_name_.clear();
+    vp9_alpha_ = false;
+    main_eof_ = false;
+    alpha_eof_ = false;
     flushed_ = false;
     configured_ = false;
   }
@@ -519,6 +717,14 @@ class FFmpegSoftVideoEncoder::Impl {
   AVCodecContext* context_ = nullptr;
   AVFrame* frame_ = nullptr;
   AVPacket* packet_ = nullptr;
+  AVCodecContext* alpha_context_ = nullptr;
+  AVFrame* alpha_frame_ = nullptr;
+  AVPacket* alpha_packet_ = nullptr;
+  std::deque<hal::EncodedPacket> pending_main_packets_;
+  std::deque<std::vector<std::uint8_t>> pending_alpha_blocks_;
+  bool vp9_alpha_ = false;
+  bool main_eof_ = false;
+  bool alpha_eof_ = false;
   ParameterSetStore parameter_sets_;
   std::vector<std::uint8_t> raw_extradata_;
   hal::VideoEncoderConfig config_;

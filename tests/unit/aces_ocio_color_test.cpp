@@ -1,0 +1,427 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "support/test_framework.hpp"
+#include "yacut/core/color_management.hpp"
+#include "yacut/core/color_math.hpp"
+#include "yacut/core/coroutine/sync_wait.hpp"
+#include "yacut/core/cube_lut.hpp"
+#include "yacut/draft/draft_asset.hpp"
+#include "yacut/editor/editor.hpp"
+#include "yacut/editor/grabber.hpp"
+
+#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
+#include "yacut/platform/vulkan/vulkan_renderer.hpp"
+#endif
+
+namespace {
+
+struct TempColorDir {
+  std::filesystem::path path;
+  explicit TempColorDir(std::string_view tag) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path = std::filesystem::temp_directory_path() /
+           ("yacut_aces_" + std::string(tag) + "_" + std::to_string(stamp));
+    std::filesystem::create_directories(path);
+  }
+  ~TempColorDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+std::filesystem::path write_text(const std::filesystem::path& file, std::string_view text) {
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  return file;
+}
+
+class LocalAssetOpener final : public yacut::draft::AssetOpener {
+ public:
+  yacut::core::Expected<yacut::core::SourceId> open(std::string_view,
+                                                    std::string_view path) override {
+    std::error_code ec;
+    const std::u8string u8(path.begin(), path.end());
+    if (!std::filesystem::is_regular_file(std::filesystem::path(u8), ec) || ec) {
+      return yacut::core::ErrorCode::container_open_failed;
+    }
+    return yacut::core::SourceId{++next_};
+  }
+
+ private:
+  std::uint64_t next_ = 0;
+};
+
+}  // namespace
+
+TEST(AcesOcioColor, BradfordCatPreservesNeutralWhiteAcrossD65AndD60) {
+  using namespace yacut::core::color_math;
+  const Mat3 to_ap1 = gamut_matrix(yacut::hal::ColorPrimaries::bt709,
+                                   yacut::hal::ColorPrimaries::aces_ap1);
+  const Mat3 from_ap1 = gamut_matrix(yacut::hal::ColorPrimaries::aces_ap1,
+                                     yacut::hal::ColorPrimaries::bt709);
+
+  // D65 白点 (1,1,1) 经 Bradford CAT 映射至 ACEScg (D60) 必须仍为严格中性白 (1,1,1)。
+  for (int r = 0; r < 3; ++r) {
+    const float row_sum = to_ap1.m[r][0] + to_ap1.m[r][1] + to_ap1.m[r][2];
+    EXPECT_TRUE(std::abs(row_sum - 1.0F) < 1e-4F);
+  }
+  // 标准 Rec.709/sRGB -> ACEScg (Bradford) 首行系数参考值：(0.6131, 0.3395, 0.0474)。
+  EXPECT_TRUE(std::abs(to_ap1.m[0][0] - 0.6131F) < 2e-3F);
+  EXPECT_TRUE(std::abs(to_ap1.m[0][1] - 0.3395F) < 2e-3F);
+  EXPECT_TRUE(std::abs(to_ap1.m[0][2] - 0.0474F) < 2e-3F);
+
+  // 正逆矩阵乘积必须为单位阵。
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      const float v = from_ap1.m[r][0] * to_ap1.m[0][c] +
+                      from_ap1.m[r][1] * to_ap1.m[1][c] +
+                      from_ap1.m[r][2] * to_ap1.m[2][c];
+      const float expected = (r == c) ? 1.0F : 0.0F;
+      EXPECT_TRUE(std::abs(v - expected) < 1e-4F);
+    }
+  }
+}
+
+TEST(AcesOcioColor, AcesCctShaperRoundTripsNegativeToeAndHdrRange) {
+  using namespace yacut::core::color_math;
+  const std::array<float, 8> samples{-0.005F, 0.0F, 0.004F, 0.0078125F, 0.18F, 1.0F, 16.0F, 100.0F};
+  for (float x : samples) {
+    const float encoded = acescct_encode(x);
+    EXPECT_TRUE(encoded >= 0.0F && encoded <= 1.0F);
+    const float decoded = acescct_decode(encoded);
+    const float tol = std::max(1e-5F, std::abs(x) * 1e-5F);
+    EXPECT_TRUE(std::abs(decoded - x) < tol);
+  }
+}
+
+TEST(AcesOcioColor, CubeLutParsesAndEvaluatesTrilinearly) {
+  // 2x2x2 .cube：通道循环映射 (r, g, b) -> (g, b, r)
+  constexpr std::string_view kCube = R"(
+# synthetic swap LUT
+TITLE "ChannelCycle"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+0.0 0.0 0.0
+0.0 0.0 1.0
+1.0 0.0 0.0
+1.0 0.0 1.0
+0.0 1.0 0.0
+0.0 1.0 1.0
+1.0 1.0 0.0
+1.0 1.0 1.0
+)";
+  auto parsed = yacut::core::parse_cube_lut_text(kCube);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(parsed.value().edge_size, 2U);
+  EXPECT_EQ(parsed.value().description, "ChannelCycle");
+  EXPECT_TRUE(parsed.value().hash != 0ULL);
+
+  const auto out = parsed.value().evaluate(0.25F, 0.50F, 0.75F);
+  EXPECT_TRUE(std::abs(out[0] - 0.50F) < 1e-5F);
+  EXPECT_TRUE(std::abs(out[1] - 0.75F) < 1e-5F);
+  EXPECT_TRUE(std::abs(out[2] - 0.25F) < 1e-5F);
+}
+
+#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+TEST(AcesOcioColor, OcioV2BuiltinAces2AndBakedLutMatchCpuProcessor) {
+  ASSERT_TRUE(yacut::core::ocio_backend_available());
+
+  yacut::core::ColorManagementConfig cfg;
+  cfg.enabled = true;
+  cfg.lut_edge_size = 65U;
+  auto created = yacut::core::create_color_management_backend(cfg);
+  ASSERT_TRUE(created.has_value());
+  const auto& backend = *created.value();
+  EXPECT_TRUE(backend.is_ocio());
+  EXPECT_EQ(backend.backend_name(), "opencolorio-v2");
+  EXPECT_TRUE(backend.active_config_name().find("aces-v2") != std::string_view::npos);
+  EXPECT_FALSE(backend.color_spaces().empty());
+  EXPECT_FALSE(backend.displays().empty());
+
+  const yacut::hal::ColorInfo srgb_src{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8};
+  const yacut::hal::ColorInfo rec709_dst{yacut::hal::ColorPrimaries::bt709,
+                                         yacut::hal::TransferFunction::sdr,
+                                         yacut::hal::MatrixCoefficients::bt709,
+                                         yacut::hal::ColorRange::limited,
+                                         yacut::hal::BitDepth::bit8};
+
+  // 1. IDT (sRGB -> ACEScg): 烘焙 65³ 3D LUT 与 OCIO CPUProcessor 直算严格对账。
+  auto idt_lut = backend.bake_input_lut(srgb_src, yacut::hal::ColorPrimaries::aces_ap1);
+  ASSERT_TRUE(idt_lut != nullptr);
+  ASSERT_TRUE(idt_lut->valid());
+  EXPECT_EQ(idt_lut->edge_size, 65U);
+
+  std::vector<float> idt_samples = {
+      0.18F, 0.18F, 0.18F,
+      0.50F, 0.50F, 0.50F,
+      0.85F, 0.25F, 0.15F,
+      0.15F, 0.75F, 0.40F,
+  };
+  std::vector<float> idt_cpu = idt_samples;
+  ASSERT_TRUE(backend.apply_input_cpu(idt_cpu, srgb_src, yacut::hal::ColorPrimaries::aces_ap1).ok());
+  for (std::size_t i = 0; i < idt_samples.size(); i += 3U) {
+    const auto lut_val = idt_lut->evaluate(idt_samples[i], idt_samples[i + 1U], idt_samples[i + 2U]);
+    for (int ch = 0; ch < 3; ++ch) {
+      EXPECT_TRUE(std::abs(lut_val[static_cast<std::size_t>(ch)] - idt_cpu[i + ch]) < 0.015F);
+    }
+  }
+
+  // 2. ODT (ACEScg -> Rec.709 SDR via ACES 2.0 Output Transform): ACEScct Shaper + 65³ LUT 精度对账。
+  auto odt_lut = backend.bake_output_lut(yacut::hal::ColorPrimaries::aces_ap1, rec709_dst);
+  ASSERT_TRUE(odt_lut != nullptr);
+  ASSERT_TRUE(odt_lut->valid());
+  EXPECT_EQ(odt_lut->shaper, yacut::core::ColorShaperMode::acescct);
+
+  std::vector<float> odt_samples = {
+      0.02F, 0.02F, 0.02F,
+      0.18F, 0.18F, 0.18F,
+      1.00F, 0.50F, 0.20F,
+      8.00F, 6.00F, 4.00F,  // +5.5 档高光，验证 ACEScct Shaper 对 HDR 高光的平滑滚降
+  };
+  std::vector<float> odt_cpu = odt_samples;
+  ASSERT_TRUE(backend.apply_output_cpu(odt_cpu, yacut::hal::ColorPrimaries::aces_ap1, rec709_dst).ok());
+  for (std::size_t i = 0; i < odt_samples.size(); i += 3U) {
+    const auto lut_val = odt_lut->evaluate(odt_samples[i], odt_samples[i + 1U], odt_samples[i + 2U]);
+    for (int ch = 0; ch < 3; ++ch) {
+      EXPECT_TRUE(std::abs(lut_val[static_cast<std::size_t>(ch)] - odt_cpu[i + ch]) < 0.015F);
+    }
+  }
+}
+
+TEST(AcesOcioColor, OcioV2LoadsExternalOcioConfigFile) {
+  TempColorDir dir("ext_ocio");
+  const auto ocio_path = write_text(
+      dir.path / "custom.ocio",
+      R"yaml(ocio_profile_version: 2
+
+environment: {}
+search_path: ""
+strictparsing: true
+luma: [0.2126, 0.7152, 0.0722]
+
+roles:
+  default: ACEScg
+  scene_linear: ACEScg
+
+file_rules:
+  - !<Rule> {name: Default, colorspace: ACEScg}
+
+displays:
+  Rec.1886 Rec.709 - Display:
+    - !<View> {name: CustomHalfGain, colorspace: HalfGainOut}
+
+active_displays: [Rec.1886 Rec.709 - Display]
+active_views: [CustomHalfGain]
+
+colorspaces:
+  - !<ColorSpace>
+    name: ACEScg
+    family: ACES
+    isdata: false
+    allocation: lg2
+    allocationvars: [-8, 5, 0.00390625]
+
+  - !<ColorSpace>
+    name: sRGB - Texture
+    family: Utility
+    isdata: false
+    to_scene_reference: !<MatrixTransform> {matrix: [0.5, 0, 0, 0,  0, 0.5, 0, 0,  0, 0, 0.5, 0,  0, 0, 0, 1]}
+
+  - !<ColorSpace>
+    name: HalfGainOut
+    family: Output
+    isdata: false
+    from_scene_reference: !<MatrixTransform> {matrix: [0.5, 0, 0, 0,  0, 0.5, 0, 0,  0, 0, 0.5, 0,  0, 0, 0, 1]}
+)yaml");
+
+  yacut::core::ColorManagementConfig cfg;
+  cfg.enabled = true;
+  cfg.ocio_config_path = ocio_path.string();
+  cfg.lut_edge_size = 33U;
+  auto created = yacut::core::create_color_management_backend(cfg);
+  ASSERT_TRUE(created.has_value());
+  EXPECT_TRUE(created.value()->is_ocio());
+
+  const yacut::hal::ColorInfo srgb_src{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb};
+  std::vector<float> px = {0.8F, 0.4F, 0.2F};
+  ASSERT_TRUE(
+      created.value()->apply_input_cpu(px, srgb_src, yacut::hal::ColorPrimaries::aces_ap1).ok());
+  EXPECT_TRUE(std::abs(px[0] - 0.4F) < 1e-4F);
+  EXPECT_TRUE(std::abs(px[1] - 0.2F) < 1e-4F);
+  EXPECT_TRUE(std::abs(px[2] - 0.1F) < 1e-4F);
+
+  // 非法外部路径必须显式报错，绝不静默吞错。
+  cfg.ocio_config_path = (dir.path / "does_not_exist.ocio").string();
+  auto bad = yacut::core::create_color_management_backend(cfg);
+  EXPECT_FALSE(bad.has_value());
+}
+#endif
+
+TEST(AcesOcioColor, EditorAcesCgWorkingSpaceEndToEnd) {
+  TempColorDir dir("editor_aces");
+  write_text(
+      dir.path / "patch.svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+  <rect width="64" height="64" fill="#CC8844"/>
+</svg>)svg");
+
+  yacut::editor::EditorConfig cfg;
+  cfg.resource_root = dir.path.string();
+  cfg.asset_opener = std::make_shared<LocalAssetOpener>();
+  cfg.working_color_space = yacut::editor::WorkingColorSpace::aces_cg;
+  cfg.prefer_gpu = false;
+  auto ed_res = yacut::editor::YACutEditor::create(std::move(cfg));
+  ASSERT_TRUE(ed_res.has_value());
+  auto& ed = *ed_res.value();
+  ASSERT_TRUE(ed.color_management() != nullptr);
+#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+  EXPECT_TRUE(ed.color_management()->is_ocio());
+#endif
+
+  const std::string draft = R"json({
+    "version": 1,
+    "canvas": {"width": 64, "height": 64},
+    "assets": [{"id": "img1", "path": "patch.svg"}],
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "image",
+            "asset": "img1",
+            "layer": 0,
+            "timeline": {"start": 0, "end": 500}
+          }
+        ]
+      }
+    ]
+  })json";
+  ASSERT_TRUE(ed.load(draft).ok());
+  ASSERT_TRUE(ed.attach_grabber().ok());
+  auto grabbed = ed.grabber().grab(std::chrono::milliseconds(0));
+  ASSERT_TRUE(grabbed.has_value());
+  EXPECT_EQ(grabbed.value().width, 64U);
+  EXPECT_EQ(grabbed.value().height, 64U);
+  // 中心像素在经过 ACES 2.0 ODT 后应仍保持暖橙色 (R > G > B) 且非黑。
+  const std::uint8_t* p = grabbed.value().pixels.data() + (32U * 64U + 32U) * 4U;
+  EXPECT_TRUE(p[2] > p[1] && p[1] > p[0]);
+  EXPECT_TRUE(p[2] > 80U);
+}
+
+#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+TEST(AcesOcioColor, VulkanGpuColorConvert3dLutIdtAndReadbackOdtRoundTrip) {
+  yacut::platform::vulkan::VulkanRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  yacut::core::ColorManagementConfig cm_cfg;
+  cm_cfg.enabled = true;
+  cm_cfg.lut_edge_size = 65U;
+  auto cm_res = yacut::core::create_color_management_backend(cm_cfg);
+  ASSERT_TRUE(cm_res.has_value());
+  const auto& cm = *cm_res.value();
+
+  const yacut::hal::ColorInfo srgb_src{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+  const yacut::hal::ColorInfo acescg_work{yacut::hal::ColorPrimaries::aces_ap1,
+                                          yacut::hal::TransferFunction::linear,
+                                          yacut::hal::MatrixCoefficients::identity,
+                                          yacut::hal::ColorRange::full,
+                                          yacut::hal::BitDepth::float16,
+                                          yacut::hal::AlphaMode::premultiplied};
+  const yacut::hal::ColorInfo srgb_dst{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+
+  auto idt_lut = cm.bake_input_lut(srgb_src, yacut::hal::ColorPrimaries::aces_ap1);
+  auto odt_lut = cm.bake_output_lut(yacut::hal::ColorPrimaries::aces_ap1, srgb_dst);
+  ASSERT_TRUE(idt_lut != nullptr && idt_lut->valid());
+  ASSERT_TRUE(odt_lut != nullptr && odt_lut->valid());
+
+  // 构造 4x4 暖橙色半透明直通 BGRA8 贴图 (B=60, G=140, R=210, A=128)
+  std::vector<std::uint8_t> src_bgra(4U * 4U * 4U);
+  for (std::size_t i = 0; i < 16U; ++i) {
+    src_bgra[i * 4U + 0U] = 60U;
+    src_bgra[i * 4U + 1U] = 140U;
+    src_bgra[i * 4U + 2U] = 210U;
+    src_bgra[i * 4U + 3U] = 128U;
+  }
+
+  yacut::hal::ExternalTexture ext;
+  ext.native_handle = src_bgra.data();
+  ext.kind = yacut::hal::TextureKind::cpu_buffer;
+  ext.format = yacut::hal::PixelFormat::bgra8;
+  ext.width = 4U;
+  ext.height = 4U;
+  ext.color = srgb_src;
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  // 1) GPU 硬件 3D 纹理采样执行 ACES 2.0 IDT -> RGBA16F Linear Premultiplied ACEScg
+  yacut::hal::ColorConvertRequest cc_req;
+  cc_req.input = imported.value().frame;
+  cc_req.output_width = 4U;
+  cc_req.output_height = 4U;
+  cc_req.output_format = yacut::hal::PixelFormat::rgba16f;
+  cc_req.output_color = acescg_work;
+  cc_req.preserve_hdr_linear = true;
+  cc_req.color_lut = idt_lut;
+  auto converted = yacut::core::sync_wait(
+      renderer.color_convert_renderer()->render(cc_req, yacut::core::VideoToken{}));
+  ASSERT_TRUE(converted.has_value());
+  ASSERT_TRUE(converted.value().frame.valid());
+
+  // 2) 回读时自动线性反解预乘 Alpha + 执行 ACES 2.0 ODT 3D LUT -> Straight BGRA8
+  std::vector<std::uint8_t> out_bgra(4U * 4U * 4U, 0U);
+  yacut::hal::ReadbackTarget rb;
+  rb.data = out_bgra.data();
+  rb.width = 4U;
+  rb.height = 4U;
+  rb.format = yacut::hal::PixelFormat::bgra8;
+  rb.output_color = srgb_dst;
+  rb.color_lut = odt_lut;
+  rb.unpremultiply_alpha = true;
+  ASSERT_TRUE(renderer.context().readback(converted.value().frame, rb).ok());
+
+  // 对比 CPU 端完整 OCIO IDT -> ODT 参考结果：验证 GPU 硬件 3D LUT 与反预乘双正确！
+  std::vector<float> ref = {210.0F / 255.0F, 140.0F / 255.0F, 60.0F / 255.0F};
+  ASSERT_TRUE(cm.apply_input_cpu(ref, srgb_src, yacut::hal::ColorPrimaries::aces_ap1).ok());
+  ASSERT_TRUE(cm.apply_output_cpu(ref, yacut::hal::ColorPrimaries::aces_ap1, srgb_dst).ok());
+  const int ref_r = static_cast<int>(std::lround(std::clamp(ref[0], 0.0F, 1.0F) * 255.0F));
+  const int ref_g = static_cast<int>(std::lround(std::clamp(ref[1], 0.0F, 1.0F) * 255.0F));
+  const int ref_b = static_cast<int>(std::lround(std::clamp(ref[2], 0.0F, 1.0F) * 255.0F));
+
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[2]) - ref_r) <= 4);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[1]) - ref_g) <= 4);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[0]) - ref_b) <= 4);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[3]) - 128) <= 2);
+}
+#endif

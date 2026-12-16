@@ -401,6 +401,8 @@ struct VideoCommitterConfig {
   hal::PixelFormat yuv_readback_fmt = hal::PixelFormat::nv12;
   hal::PixelFormat platform_export_fmt = hal::PixelFormat::nv12;
   hal::ColorInfo export_color{};
+  std::shared_ptr<const core::BakedColorLut3D> output_color_lut;
+  bool preserve_alpha = false;
   std::uint32_t target_w = 0;
   std::uint32_t target_h = 0;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
@@ -417,7 +419,10 @@ struct VideoCommitterConfig {
 class VideoCommitter final : public core::IFrameCommitter {
  public:
   explicit VideoCommitter(VideoCommitterConfig cfg)
-      : cfg_(std::move(cfg)), prefer_platform_export_(cfg_.encoder.accepts_platform_buffer()) {}
+      : cfg_(std::move(cfg)),
+        prefer_platform_export_(!cfg_.preserve_alpha && cfg_.output_color_lut == nullptr &&
+                                cfg_.encoder.accepts_platform_buffer()),
+        prefer_yuv_readback_(!cfg_.preserve_alpha) {}
 
   core::Status commit(const core::VideoToken& token, const core::FrameRef& frame) override {
     if (cfg_.cancel_requested.load(std::memory_order_acquire)) {
@@ -518,7 +523,8 @@ class VideoCommitter final : public core::IFrameCommitter {
       std::uint8_t* uv_ptr = y_ptr + y_stride * cfg_.target_h;
       const hal::ReadbackTarget rb{y_ptr,      y_stride,  cfg_.target_w,
                                    cfg_.target_h, cfg_.yuv_readback_fmt,
-                                   uv_ptr,     uv_stride, cfg_.export_color};
+                                   uv_ptr,     uv_stride, cfg_.export_color,
+                                   cfg_.output_color_lut};
       const core::Status st = cfg_.gpu_ctx.readback(frame, rb);
       if (st.ok()) {
         to_encode = core::FrameRef(std::move(yuv_handle));
@@ -535,8 +541,10 @@ class VideoCommitter final : public core::IFrameCommitter {
     }
     auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
     dst_tex->format = hal::PixelFormat::bgra8;
+    dst_tex->color = cfg_.export_color;
     const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, cfg_.target_w, cfg_.target_h,
-                                 hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color};
+                                 hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
+                                 cfg_.output_color_lut, cfg_.preserve_alpha};
     if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
       return st;
     }
@@ -554,15 +562,18 @@ class VideoCommitter final : public core::IFrameCommitter {
     if (need_readback) {
       readback_scratch_.resize(static_cast<std::size_t>(src_tex.width) * src_tex.height * 4U);
       const hal::ReadbackTarget rb{readback_scratch_.data(), 0, src_tex.width, src_tex.height,
-                                   hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color};
+                                   hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
+                                   cfg_.output_color_lut, cfg_.preserve_alpha};
       if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
         return st;
       }
       dst_tex->format = hal::PixelFormat::bgra8;
+      dst_tex->color = cfg_.export_color;
       resample_bgra_frame(readback_scratch_.data(), src_tex.width, src_tex.height,
                           dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h, cfg_.fill_mode);
     } else {
       dst_tex->format = src_tex.format;
+      dst_tex->color = src_tex.color;
       resample_bgra_frame(static_cast<const std::uint8_t*>(src_tex.native_texture), src_tex.width,
                           src_tex.height, dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h,
                           cfg_.fill_mode);
@@ -920,6 +931,9 @@ class YACutExporter::Impl {
     enc_cfg.keyframe_interval = run.config.video.keyframe_interval;
     enc_cfg.max_b_frames = run.config.video.max_b_frames;
     enc_cfg.closed_gop = run.config.video.closed_gop;
+    enc_cfg.preserve_alpha = run.config.video.preserve_alpha ||
+                             run.config.video.profile == hal::VideoProfile::prores_4444 ||
+                             run.config.video.profile == hal::VideoProfile::prores_4444_xq;
 
     core::Status enc_status;
     out_encoder = create_configured_video_encoder(run.runtime->backends, run.config.video, enc_cfg,
@@ -1014,7 +1028,30 @@ class YACutExporter::Impl {
       core::RationalFps export_fps, std::uint64_t total_frames,
       std::uint64_t& committed_video_frames,
       const std::function<core::Status(std::chrono::nanoseconds)>& pump_audio_interleaved) {
-    // 编码前重采样缓冲池、GPU YUV（NV12 / 10-bit P010）直出回读缓冲池与 CFR 黑底帧池。
+    // 编码前重采样缓冲池、GPU YUV（NV12 / 10-bit P010）直出回读缓冲池与 CFR 空隙帧池。
+    const bool preserve_alpha = run.config.video.preserve_alpha ||
+                                run.config.video.profile == hal::VideoProfile::prores_4444 ||
+                                run.config.video.profile == hal::VideoProfile::prores_4444_xq;
+    struct TransparentCanvasGuard {
+      EditorRuntime* rt = nullptr;
+      ~TransparentCanvasGuard() {
+        if (rt != nullptr) {
+          rt->clear_transparent_canvas.store(false, std::memory_order_release);
+        }
+      }
+    } transparent_guard{run.runtime.get()};
+    run.runtime->clear_transparent_canvas.store(preserve_alpha, std::memory_order_release);
+
+    hal::ColorInfo export_color = run.config.video.color;
+    if (preserve_alpha) {
+      export_color.alpha = hal::AlphaMode::straight;
+    }
+    std::shared_ptr<const core::BakedColorLut3D> output_color_lut;
+    if (run.runtime->color_backend != nullptr) {
+      output_color_lut = run.runtime->color_backend->bake_output_lut(
+          run.runtime->working_primaries, export_color);
+    }
+
     const bool prefer_10bit_yuv =
         (run.config.video.color.bit_depth == hal::BitDepth::bit10 ||
          run.config.video.codec == hal::VideoCodec::prores ||
@@ -1031,7 +1068,7 @@ class YACutExporter::Impl {
         cpu_texture_traits(target_w, target_h, yuv_readback_fmt, false), 2);
     core::FrameBufferPool black_pool(
         cpu_texture_traits(run.content.canvas_width, run.content.canvas_height,
-                           hal::PixelFormat::bgra8, true),
+                           hal::PixelFormat::bgra8, /*fill_black=*/!preserve_alpha),
         2);
 
     const hal::ExportVideoTimeBase video_tb =
@@ -1046,7 +1083,9 @@ class YACutExporter::Impl {
         yuv_pool,
         yuv_readback_fmt,
         platform_export_fmt,
-        run.config.video.color,
+        export_color,
+        output_color_lut,
+        preserve_alpha,
         target_w,
         target_h,
         run.config.video.fill_mode,

@@ -32,6 +32,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/coroutine/task.hpp"
+#include "yacut/core/cube_lut.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
@@ -154,6 +155,11 @@ struct ReadbackTarget {
   std::size_t uv_stride = 0;
   // 目标色彩描述（GPU 回读转换如 rgba16f → bgra8 / nv12 / p010 时决定 OETF、YUV 矩阵与量化范围）。
   ColorInfo output_color{};
+  // 可选输出色彩管理 3D LUT（ACES 2.0 ODT / Display View / 外部 .cube）；非空时取代默认 OETF/色域映射。
+  std::shared_ptr<const core::BakedColorLut3D> color_lut = nullptr;
+  // 为 true 且源纹理为 Premultiplied Alpha 时，在回读（线性光或 8-bit）阶段显式反解为 Straight Alpha
+  // （用于 ProRes 4444 / VP9 Alpha / HEVC Alpha 透明视频导出，默认 false 保持工作空间语义）。
+  bool unpremultiply_alpha = false;
 };
 
 // GPU 上下文：渲染执行器、纹理池与外部纹理导入的归属者。
@@ -224,20 +230,37 @@ class IGpuContext {
     }
     const auto* src = static_cast<const std::uint8_t*>(tex->native_texture);
     const bool swap_rb = (tex->format != target.format);
-    if (!swap_rb && dst_stride == row_bytes) {
+    const bool apply_lut = (target.color_lut != nullptr && target.color_lut->valid());
+    if (!apply_lut && !swap_rb && dst_stride == row_bytes) {
       std::memcpy(target.data, src, row_bytes * target.height);
       return {};
     }
+    const bool src_is_rgba = (tex->format == PixelFormat::rgba8);
+    const bool dst_is_bgra = (target.format == PixelFormat::bgra8);
     for (std::uint32_t y = 0; y < target.height; ++y) {
       const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
       std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
-      if (!swap_rb) {
+      if (!apply_lut && !swap_rb) {
         std::memcpy(dst_row, src_row, row_bytes);
-      } else {
+      } else if (!apply_lut) {
         for (std::uint32_t x = 0; x < target.width; ++x) {
           dst_row[x * 4U + 0] = src_row[x * 4U + 2];
           dst_row[x * 4U + 1] = src_row[x * 4U + 1];
           dst_row[x * 4U + 2] = src_row[x * 4U + 0];
+          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
+        }
+      } else {
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+          const float r = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 0U : 2U)]) / 255.0F;
+          const float g = static_cast<float>(src_row[x * 4U + 1U]) / 255.0F;
+          const float b = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 2U : 0U)]) / 255.0F;
+          const auto mapped = target.color_lut->evaluate(r, g, b);
+          const auto ru = static_cast<std::uint8_t>(std::clamp(mapped[0], 0.0F, 1.0F) * 255.0F + 0.5F);
+          const auto gu = static_cast<std::uint8_t>(std::clamp(mapped[1], 0.0F, 1.0F) * 255.0F + 0.5F);
+          const auto bu = static_cast<std::uint8_t>(std::clamp(mapped[2], 0.0F, 1.0F) * 255.0F + 0.5F);
+          dst_row[x * 4U + 0] = dst_is_bgra ? bu : ru;
+          dst_row[x * 4U + 1] = gu;
+          dst_row[x * 4U + 2] = dst_is_bgra ? ru : bu;
           dst_row[x * 4U + 3] = src_row[x * 4U + 3];
         }
       }
@@ -313,6 +336,8 @@ struct ColorConvertRequest {
   // 为 true 且输出为 rgba16f 线性工作空间时，HDR（PQ/HLG）源直接解码为线性绝对亮度（nits/203），
   // 不做 BT.2390 压缩与 [0,1] 截断，供 BT.2020 HDR 线性合成与 10-bit HDR 导出闭环使用。
   bool preserve_hdr_linear = false;
+  // 可选输入色彩管理 3D LUT（如 OCIO v2 烘焙的 ACES 2.0 IDT）；非空时由 GPU 3D 纹理硬件三线性查表执行。
+  std::shared_ptr<const core::BakedColorLut3D> color_lut = nullptr;
 };
 
 // 单轨色彩转换渲染器（由支持 GPU 加速的 IRenderer 可选暴露）。

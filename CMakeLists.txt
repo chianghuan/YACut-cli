@@ -20,6 +20,7 @@ option(YACUT_BUILD_TESTS "构建单元测试" ON)
 option(YACUT_WARNINGS_AS_ERRORS "把编译警告视为错误" ON)
 option(YACUT_BUILD_DESKTOP_PREVIEW "构建桌面预览程序（仅开发用，支持 Windows / macOS）" OFF)
 option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
+option(YACUT_ENABLE_OCIO "桌面端启用 OpenColorIO v2（BSD-3，ACES 2.0 内置配置与外部 .ocio 加载；移动端自动关闭）" ON)
 
 if(APPLE)
   enable_language(OBJCXX)
@@ -29,6 +30,7 @@ include(ProjectOptions)
 include(StaticAnalysis)
 
 add_subdirectory(third_party/lunasvg)
+add_subdirectory(third_party/thorvg)
 add_subdirectory(src/yacut)
 
 if(YACUT_BUILD_DESKTOP_PREVIEW)

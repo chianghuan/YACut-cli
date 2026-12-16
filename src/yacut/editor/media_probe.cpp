@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/editor/svg_image_decoder.hpp"
 
@@ -28,6 +29,32 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     v.display_width = svg->width;
     v.display_height = svg->height;
     v.codec_name = "svg";
+    v.pixel_format = "bgra";
+    v.has_alpha = true;
+    v.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                             hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                             hal::BitDepth::bit8, hal::AlphaMode::straight};
+    out.video = std::move(v);
+    return out;
+  }
+
+  if (const std::optional<LottieProbeInfo> lottie = probe_lottie_file(path); lottie.has_value()) {
+    MediaProbe out;
+    out.kind = MediaKind::video;
+    out.container_format = "lottie";
+    out.file_size_bytes = lottie->file_size_bytes;
+    out.duration = lottie->duration;
+    out.width = lottie->width;
+    out.height = lottie->height;
+
+    VideoStreamProbe v;
+    v.stream_index = 0;
+    v.width = lottie->width;
+    v.height = lottie->height;
+    v.display_width = lottie->width;
+    v.display_height = lottie->height;
+    v.fps = lottie->fps;
+    v.codec_name = "lottie";
     v.pixel_format = "bgra";
     v.has_alpha = true;
     v.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,

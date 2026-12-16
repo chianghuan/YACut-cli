@@ -7,6 +7,7 @@ layout(set = 0, binding = 0) uniform sampler2D tex_y;
 layout(set = 0, binding = 1) uniform sampler2D tex_u;
 layout(set = 0, binding = 2) uniform sampler2D tex_v;
 layout(set = 0, binding = 3) uniform sampler2D tex_a;
+layout(set = 0, binding = 4) uniform sampler3D color_lut;
 
 layout(push_constant) uniform ColorConvertPC {
   float y_offset;
@@ -23,7 +24,7 @@ layout(push_constant) uniform ColorConvertPC {
   float sample_scale;
   float chroma_zero;
   float hdr_peak_nits;
-  float pad0;
+  float lut_size;
 } pc;
 
 vec2 apply_orientation_uv(vec2 uv) {
@@ -158,7 +159,28 @@ vec3 from_linear_rgb(vec3 c, uint code) {
   return vec3(linear_to_bt709_ch(c.r), linear_to_bt709_ch(c.g), linear_to_bt709_ch(c.b));
 }
 
+float acescct_encode_ch(float lin) {
+  if (lin <= 0.0078125) {
+    return 10.5402377416545 * lin + 0.0729055341958355;
+  }
+  return (log2(lin) + 9.72) / 17.52;
+}
+
+vec3 acescct_encode_vec3(vec3 c) {
+  return vec3(acescct_encode_ch(c.r), acescct_encode_ch(c.g), acescct_encode_ch(c.b));
+}
+
 vec3 convert_color_space(vec3 rgb) {
+  if ((pc.flags & 8192u) != 0u && pc.lut_size > 1.0) {
+    vec3 u = ((pc.flags & 16384u) != 0u) ? acescct_encode_vec3(rgb) : clamp(rgb, 0.0, 1.0);
+    vec3 uvw = (clamp(u, 0.0, 1.0) * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
+    vec3 mapped = texture(color_lut, uvw).rgb;
+    uint dst_tf_lut = (pc.flags >> 7u) & 7u;
+    if (dst_tf_lut == 0u) {
+      return mapped;
+    }
+    return from_linear_rgb(clamp(mapped, 0.0, 1.0), dst_tf_lut);
+  }
   rgb = clamp(rgb, 0.0, 1.0);
   uint src_tf = (pc.flags >> 4u) & 7u;
   uint dst_tf = (pc.flags >> 7u) & 7u;

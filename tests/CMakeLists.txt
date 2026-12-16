@@ -117,6 +117,9 @@ if(YACUT_FFMPEG_FOUND)
     unit/soft_image_decoder_test.cpp
     unit/image_anim_icc_test.cpp
     unit/svg_image_decoder_test.cpp
+    unit/lottie_decoder_test.cpp
+    unit/alpha_video_export_test.cpp
+    unit/aces_ocio_color_test.cpp
     unit/video_codec_and_pixel_format_test.cpp
     unit/hdr_prores_color_test.cpp
     unit/hdr_zerocopy_export_test.cpp
