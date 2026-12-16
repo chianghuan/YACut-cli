@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 
 extern "C" {
 #include <libavutil/error.h>
@@ -157,35 +158,73 @@ bool attach_decoder_extradata(AVCodecContext& context, const hal::DecoderConfig&
   return true;
 }
 
-bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept {
+std::uint8_t resolve_avcc_nal_length_size(std::string_view canonical_codec,
+                                          std::span<const std::uint8_t> extradata) noexcept {
+  if (canonical_codec == "h264" && extradata.size() >= 7U && extradata[0] == 1U) {
+    return static_cast<std::uint8_t>((extradata[4] & 0x03U) + 1U);
+  }
+  if (canonical_codec == "hevc" && extradata.size() >= 23U && extradata[0] == 1U) {
+    return static_cast<std::uint8_t>((extradata[21] & 0x03U) + 1U);
+  }
+  return 4U;
+}
+
+namespace {
+
+std::size_t read_nal_length_be(std::span<const std::uint8_t> input, std::size_t position,
+                               std::uint8_t nal_length_size) noexcept {
+  std::size_t length = 0;
+  for (std::uint8_t i = 0; i < nal_length_size; ++i) {
+    length = (length << 8U) | static_cast<std::size_t>(input[position + i]);
+  }
+  return length;
+}
+
+}  // namespace
+
+std::size_t avcc_to_annexb_size(std::span<const std::uint8_t> input,
+                                std::uint8_t nal_length_size) noexcept {
+  if (input.empty() || nal_length_size < 1U || nal_length_size > 4U) {
+    return 0;
+  }
   std::size_t position = 0;
+  std::size_t out_size = 0;
   while (position < input.size()) {
-    if (input.size() - position < 4U) {
-      return false;
+    if (input.size() - position < nal_length_size) {
+      return 0;
     }
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24U) |
-                               (static_cast<std::size_t>(input[position + 1U]) << 16U) |
-                               (static_cast<std::size_t>(input[position + 2U]) << 8U) |
-                               static_cast<std::size_t>(input[position + 3U]);
-    position += 4U;
+    const std::size_t length = read_nal_length_be(input, position, nal_length_size);
+    position += nal_length_size;
     if (length == 0 || length > input.size() - position) {
-      return false;
+      return 0;
     }
+    if (out_size > std::numeric_limits<std::size_t>::max() - 4U - length) {
+      return 0;
+    }
+    out_size += 4U + length;
     position += length;
   }
+  return out_size;
+}
 
-  position = 0;
+bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out,
+                         std::uint8_t nal_length_size) noexcept {
+  if (out == nullptr || avcc_to_annexb_size(input, nal_length_size) == 0) {
+    return false;
+  }
+
+  std::size_t position = 0;
+  std::size_t out_pos = 0;
   while (position < input.size()) {
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24U) |
-                               (static_cast<std::size_t>(input[position + 1U]) << 16U) |
-                               (static_cast<std::size_t>(input[position + 2U]) << 8U) |
-                               static_cast<std::size_t>(input[position + 3U]);
-    out[position] = 0;
-    out[position + 1U] = 0;
-    out[position + 2U] = 0;
-    out[position + 3U] = 1;
-    position += 4U;
-    std::memcpy(out + position, input.data() + position, length);
+    const std::size_t length = read_nal_length_be(input, position, nal_length_size);
+    out[out_pos] = 0;
+    out[out_pos + 1U] = 0;
+    out[out_pos + 2U] = 0;
+    out[out_pos + 3U] = 1;
+    out_pos += 4U;
+    position += nal_length_size;
+    std::memcpy(out + out_pos, input.data() + position, length);
+    out_pos += length;
     position += length;
   }
   return true;

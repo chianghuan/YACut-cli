@@ -34,6 +34,7 @@ extern "C" {
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
+#include "yacut/ffmpeg/video_decoder_common.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -1161,3 +1162,42 @@ TEST(VulkanColorConvert, Supports422P444PAnd4PlaneYuvaPremultipliedAlpha) {
   EXPECT_NEAR(static_cast<double>(bgra[mid + 3]), 128.0, 2.0);
 }
 #endif
+
+TEST(VideoCodecs, AvccToAnnexbSupportsOneTwoThreeAndFourByteNalLengths) {
+  // avcC: byte[4] 低两位为 lengthSizeMinusOne (0xfd -> 2 字节, 0xff -> 4 字节)。
+  const std::uint8_t avcc_2b[7] = {0x01, 0x64, 0x00, 0x1F, 0xFD, 0xE1, 0x00};
+  const std::uint8_t avcc_4b[7] = {0x01, 0x64, 0x00, 0x1F, 0xFF, 0xE1, 0x00};
+  EXPECT_EQ(yacut::ffmpeg::resolve_avcc_nal_length_size("h264", avcc_2b), 2U);
+  EXPECT_EQ(yacut::ffmpeg::resolve_avcc_nal_length_size("h264", avcc_4b), 4U);
+
+  // hvcC: byte[21] 低两位为 lengthSizeMinusOne (0xfd -> 2 字节)。
+  std::uint8_t hvcc_2b[23] = {};
+  hvcc_2b[0] = 0x01;
+  hvcc_2b[21] = 0xFD;
+  EXPECT_EQ(yacut::ffmpeg::resolve_avcc_nal_length_size("hevc", hvcc_2b), 2U);
+
+  // 2 字节长度前缀：两个 NALU ([len=3: 0x65,0x88,0x84], [len=2: 0x06,0xAA])
+  const std::uint8_t pkt_2b[] = {0x00, 0x03, 0x65, 0x88, 0x84, 0x00, 0x02, 0x06, 0xAA};
+  const std::size_t out_size = yacut::ffmpeg::avcc_to_annexb_size(pkt_2b, 2U);
+  ASSERT_EQ(out_size, std::size_t{4 + 3 + 4 + 2});
+  std::vector<std::uint8_t> annexb(out_size, 0xEE);
+  ASSERT_TRUE(yacut::ffmpeg::avcc_to_annexb_into(pkt_2b, annexb.data(), 2U));
+
+  const std::vector<std::uint8_t> expected = {
+      0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,
+      0x00, 0x00, 0x00, 0x01, 0x06, 0xAA,
+  };
+  EXPECT_EQ(annexb, expected);
+
+  // 1 字节长度前缀：[len=2: 0x41, 0x9A]
+  const std::uint8_t pkt_1b[] = {0x02, 0x41, 0x9A};
+  ASSERT_EQ(yacut::ffmpeg::avcc_to_annexb_size(pkt_1b, 1U), std::size_t{6});
+  std::vector<std::uint8_t> out_1b(6, 0);
+  ASSERT_TRUE(yacut::ffmpeg::avcc_to_annexb_into(pkt_1b, out_1b.data(), 1U));
+  EXPECT_EQ(out_1b[3], std::uint8_t{1});
+  EXPECT_EQ(out_1b[4], std::uint8_t{0x41});
+  EXPECT_EQ(out_1b[5], std::uint8_t{0x9A});
+
+  // 非法 4 字节解析 2 字节包必须拒绝。
+  EXPECT_EQ(yacut::ffmpeg::avcc_to_annexb_size(pkt_2b, 4U), std::size_t{0});
+}

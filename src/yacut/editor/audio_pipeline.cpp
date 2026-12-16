@@ -201,24 +201,26 @@ core::ChannelLayout resolve_channel_layout(core::ChannelLayout layout,
 
 std::unique_ptr<hal::IAudioDecoder> create_configured_audio_decoder(
     const core::BackendRegistry& backends, const hal::AudioDecoderConfig& config,
-    Status& out_status) {
-  for (const core::BackendInfo& info : backends.available(core::BackendKind::audio_decoder)) {
-    Expected<std::unique_ptr<core::Backend>> created =
-        backends.create(core::BackendKind::audio_decoder, info.name);
-    if (!created || !created.value()) {
-      continue;
-    }
-    auto* backend = dynamic_cast<hal::AudioDecoderBackend*>(created.value().get());
-    if (backend == nullptr) {
-      continue;
-    }
-    std::unique_ptr<hal::IAudioDecoder> candidate = backend->take_decoder();
-    if (!candidate) {
-      continue;
-    }
-    if (candidate->configure(config).ok()) {
-      out_status = {};
-      return candidate;
+    Status& out_status, bool force_software = false) {
+  if (!force_software) {
+    for (const core::BackendInfo& info : backends.available(core::BackendKind::audio_decoder)) {
+      Expected<std::unique_ptr<core::Backend>> created =
+          backends.create(core::BackendKind::audio_decoder, info.name);
+      if (!created || !created.value()) {
+        continue;
+      }
+      auto* backend = dynamic_cast<hal::AudioDecoderBackend*>(created.value().get());
+      if (backend == nullptr) {
+        continue;
+      }
+      std::unique_ptr<hal::IAudioDecoder> candidate = backend->take_decoder();
+      if (!candidate) {
+        continue;
+      }
+      if (candidate->configure(config).ok()) {
+        out_status = {};
+        return candidate;
+      }
     }
   }
 
@@ -327,6 +329,7 @@ class AudioTrackDecoder final {
       return AudioResult::success(std::move(output), request.range);
     }
 
+    const bool is_playback = request.context.output_kind == core::OutputKind::playback;
     for (const AudioClipRequest& clip : request.clips) {
       if (request.cancelled()) {
         return AudioResult::cancelled();
@@ -336,6 +339,11 @@ class AudioTrackDecoder final {
       }
       if (const Status prepared = ensure_source_open(clip.source, request.output_format);
           !prepared.ok()) {
+        if (is_playback) {
+          // 实时预览容错：单条坏音频素材降级静音，不中断其它音轨与视频播放。
+          mark_source_silenced(clip.source, request.output_format);
+          continue;
+        }
         return AudioResult::failed(ExecError::execution_failed);
       }
       // 纯视频无音轨素材（如无声录屏/测试视频）：合法输出等长静音，不报错中断。
@@ -343,12 +351,25 @@ class AudioTrackDecoder final {
         continue;
       }
 
-      const Status rendered =
+      Status rendered =
           clip.reversed ? render_reverse_slice(request, clip, output)
                         : render_forward_slice(request, clip, output);
+      if (!rendered.ok() && rendered.error() != ErrorCode::cancelled && !using_software_fallback_) {
+        // 平台硬/系统音频解码器（如 Windows MF MFT）可能 configure 成功但首包解码失败：
+        // 自动切回 FFmpeg 软解并重试一次当前音频块。
+        if (ensure_source_open(clip.source, request.output_format, /*force_software=*/true).ok() &&
+            !source_has_no_audio_) {
+          rendered = clip.reversed ? render_reverse_slice(request, clip, output)
+                                   : render_forward_slice(request, clip, output);
+        }
+      }
       if (!rendered.ok()) {
         if (rendered.error() == ErrorCode::cancelled) {
           return AudioResult::cancelled();
+        }
+        if (is_playback) {
+          mark_source_silenced(clip.source, request.output_format);
+          continue;
         }
         return AudioResult::failed(ExecError::execution_failed);
       }
@@ -369,8 +390,26 @@ class AudioTrackDecoder final {
     }
   }
 
-  Status ensure_source_open(core::SourceId source, AudioFormat target_format) {
-    if (active_source_ == source && target_format_ == target_format &&
+  void mark_source_silenced(core::SourceId source, AudioFormat target_format) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      reader_.reset();
+      active_decoder_name_.clear();
+    }
+    decoder_.reset();
+    decoder_configured_ = false;
+    using_software_fallback_ = false;
+    active_source_ = source;
+    target_format_ = target_format;
+    source_has_no_audio_ = true;
+    forward_window_.clear();
+    reverse_window_.clear();
+    eof_ = false;
+  }
+
+  Status ensure_source_open(core::SourceId source, AudioFormat target_format,
+                            bool force_software = false) {
+    if (!force_software && active_source_ == source && target_format_ == target_format &&
         (reader_ != nullptr || source_has_no_audio_)) {
       return {};
     }
@@ -439,7 +478,7 @@ class AudioTrackDecoder final {
 
     Status dec_ok{};
     std::unique_ptr<hal::IAudioDecoder> next_decoder =
-        create_configured_audio_decoder(backends_, dec_cfg, dec_ok);
+        create_configured_audio_decoder(backends_, dec_cfg, dec_ok, force_software);
     if (!next_decoder || !dec_ok.ok()) {
       return dec_ok.ok() ? Status(ErrorCode::decode_failed) : dec_ok;
     }
@@ -461,6 +500,8 @@ class AudioTrackDecoder final {
     }
     decoder_ = std::move(next_decoder);
     decoder_configured_ = true;
+    using_software_fallback_ =
+        force_software || (backend_name == "ffmpeg_soft_audio_decoder");
     active_source_ = source;
     source_sample_rate_ = audio->audio.sample_rate;
     source_channels_ = audio->audio.channel_count;
@@ -728,6 +769,7 @@ class AudioTrackDecoder final {
   std::unique_ptr<hal::IAudioDecoder> decoder_;
   ffmpeg::SampleConverter converter_;
   bool decoder_configured_ = false;
+  bool using_software_fallback_ = false;
   bool converter_configured_ = false;
   std::vector<float> convert_scratch_;
 

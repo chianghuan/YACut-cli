@@ -86,7 +86,8 @@ std::optional<GUID> mf_subtype_from_codec(std::string_view codec) noexcept {
   if (codec == "aac") return MFAudioFormat_AAC;
   if (codec == "mp3" || codec == "mp3float") return MFAudioFormat_MP3;
   if (codec == "flac") return MFAudioFormat_FLAC;
-  if (codec == "alac") return MFAudioFormat_ALAC;
+  // Windows 内置 MSAlacDecoder MFT 对 24-bit/MP4 封装 ALAC 会在 ProcessOutput 返回
+  // MF_E_INVALID_FORMAT (0xC00D36C9)，统一交由 FFmpeg 软解后端处理。
   if (codec == "opus") return MFAudioFormat_Opus;
   if (codec == "ac3") return MFAudioFormat_Dolby_AC3;
   if (codec == "eac3") return MFAudioFormat_Dolby_DDPlus;

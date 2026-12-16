@@ -59,8 +59,18 @@ bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t>
 bool attach_decoder_extradata(AVCodecContext& context, const hal::DecoderConfig& config,
                               bool is_nalu);
 
-// 4 字节长度前缀（AVCC/HVCC）→ AnnexB 起始码，直接写入目标缓冲。
-bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept;
+// 从 AVCC/HVCC extradata 提取 NALU 长度前缀字节数（1 / 2 / 3 / 4）；未提供或无法识别时默认 4。
+std::uint8_t resolve_avcc_nal_length_size(std::string_view canonical_codec,
+                                          std::span<const std::uint8_t> extradata) noexcept;
+
+// 计算长度前缀（AVCC/HVCC，1..4 字节）转 AnnexB 4 字节起始码后的输出字节数；格式非法返回 0。
+std::size_t avcc_to_annexb_size(std::span<const std::uint8_t> input,
+                                std::uint8_t nal_length_size = 4U) noexcept;
+
+// 长度前缀（AVCC/HVCC，1..4 字节）→ AnnexB 4 字节起始码，直接写入目标缓冲。
+// 目标缓冲容量须至少为 avcc_to_annexb_size(input, nal_length_size)。
+bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out,
+                         std::uint8_t nal_length_size = 4U) noexcept;
 
 // 解析 AVFrame 的呈现时间戳（优先 best_effort_timestamp，次选 pts，均无效时回退 fallback）。
 std::chrono::nanoseconds resolve_frame_pts(

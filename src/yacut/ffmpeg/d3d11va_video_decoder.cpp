@@ -343,6 +343,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     }
 
     is_nalu_codec_ = nalu_stream;
+    nal_length_size_ = nalu_stream ? resolve_avcc_nal_length_size(canonical, config.extradata) : 4U;
     output_color_ = config.output_color;
     prefer_platform_buffer_ = config.prefer_platform_buffer;
     platform_zero_copy_failed_ = false;
@@ -380,11 +381,16 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     pending.is_discard = packet.is_discard;
 
     if (is_nalu_codec_ && packet.bitstream_format == hal::BitstreamFormat::avcc) {
+      const std::size_t annexb_size = avcc_to_annexb_size(packet.data, nal_length_size_);
+      if (annexb_size == 0 ||
+          annexb_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return core::ErrorCode::invalid_argument;
+      }
       AvPacketPtr pkt(av_packet_alloc());
-      if (!pkt || av_new_packet(pkt.get(), static_cast<int>(packet.data.size())) < 0) {
+      if (!pkt || av_new_packet(pkt.get(), static_cast<int>(annexb_size)) < 0) {
         return core::ErrorCode::decode_failed;
       }
-      if (!avcc_to_annexb_into(packet.data, pkt->data)) {
+      if (!avcc_to_annexb_into(packet.data, pkt->data, nal_length_size_)) {
         return core::ErrorCode::invalid_argument;
       }
       pkt->pts = packet.pts.count();
@@ -840,6 +846,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 #endif
     configured_ = false;
     is_nalu_codec_ = true;
+    nal_length_size_ = 4U;
     has_parameter_sets_ = false;
     eos_signaled_ = false;
     eos_sent_ = false;
@@ -849,6 +856,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   D3D11VADecoderOptions options_;
   bool configured_ = false;
   bool is_nalu_codec_ = true;
+  std::uint8_t nal_length_size_ = 4U;
   bool has_parameter_sets_ = false;
   bool eos_signaled_ = false;
   bool eos_sent_ = false;

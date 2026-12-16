@@ -1266,3 +1266,44 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
   }
 }
 #endif
+
+TEST(AudioPipeline, CorruptAudioClipDegradesToSilenceInPlaybackAndFailsInExport) {
+  EditorRuntime runtime;
+
+  PlayerContent content;
+  content.sources.emplace(1, yacut::editor::SourceEntry{"/nonexistent/corrupt_audio_clip.mp4"});
+  content.track_kinds.emplace(1, TrackKind::audio);
+  content.duration = std::chrono::milliseconds(500);
+
+  yacut::core::Clip clip;
+  clip.id = 1;
+  clip.track = 1;
+  clip.source = 1;
+  clip.timeline_start = std::chrono::milliseconds(0);
+  clip.source_in = std::chrono::milliseconds(0);
+  clip.source_out = std::chrono::milliseconds(500);
+  ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+  // 1) 实时预览模式：坏音频素材应降级输出静音而不返回 failed 中断播放。
+  {
+    AudioPipeline playback_pipeline(runtime);
+    ASSERT_TRUE(playback_pipeline.compile(content).ok());
+    AudioRequest req =
+        playback_pipeline.make_request(SampleRange{0, 960}, 0, {}, 1.0, 1.0F, false);
+    const AudioResult res = yacut::core::sync_wait(playback_pipeline.execute(req));
+    EXPECT_TRUE(res.ok());
+    playback_pipeline.shutdown();
+  }
+
+  // 2) 离线导出模式：坏音频素材仍应报错，避免静默导出无声成品。
+  {
+    RecordingAudioCommitter committer;
+    AudioPipeline export_pipeline(runtime, committer);
+    ASSERT_TRUE(export_pipeline.compile(content).ok());
+    AudioRequest req =
+        export_pipeline.make_request(SampleRange{0, 960}, 0, {}, 1.0, 1.0F, false);
+    const AudioResult res = yacut::core::sync_wait(export_pipeline.execute(req));
+    EXPECT_EQ(res.status, ExecStatus::failed);
+    export_pipeline.shutdown();
+  }
+}

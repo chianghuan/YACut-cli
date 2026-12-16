@@ -266,6 +266,11 @@ class FFmpegSoftVideoDecoder::Impl {
     }
 
     is_nalu_codec_ = nalu_stream;
+    nal_length_size_ =
+        nalu_stream ? resolve_avcc_nal_length_size(
+                          canonical_codec_name(config.selected_capabilities.codec),
+                          config.extradata)
+                    : 4U;
     output_color_ = config.output_color;
     has_parameter_sets_ = !nalu_stream || !config.parameter_sets.empty() || !config.extradata.empty();
     configured_ = true;
@@ -310,11 +315,16 @@ class FFmpegSoftVideoDecoder::Impl {
 
     if (is_nalu_codec_ && packet.bitstream_format == hal::BitstreamFormat::avcc) {
       // AVCC/HVCC 直接转码写入 AVPacket，省去中间 vector 分配与 retrieve 时的二次拷贝。
+      const std::size_t annexb_size = avcc_to_annexb_size(packet.data, nal_length_size_);
+      if (annexb_size == 0 ||
+          annexb_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return core::ErrorCode::invalid_argument;
+      }
       AvPacketPtr pkt(av_packet_alloc());
-      if (!pkt || av_new_packet(pkt.get(), static_cast<int>(packet.data.size())) < 0) {
+      if (!pkt || av_new_packet(pkt.get(), static_cast<int>(annexb_size)) < 0) {
         return core::ErrorCode::decode_failed;
       }
-      if (!avcc_to_annexb_into(packet.data, pkt->data)) {
+      if (!avcc_to_annexb_into(packet.data, pkt->data, nal_length_size_)) {
         return core::ErrorCode::invalid_argument;
       }
       pkt->pts = packet.pts.count();
@@ -520,6 +530,7 @@ class FFmpegSoftVideoDecoder::Impl {
     configured_ = false;
     is_raw_rgba_anim_ = false;
     is_nalu_codec_ = true;
+    nal_length_size_ = 4U;
     has_parameter_sets_ = false;
     eos_signaled_ = false;
     eos_sent_ = false;
@@ -615,6 +626,7 @@ class FFmpegSoftVideoDecoder::Impl {
   bool configured_ = false;
   bool is_raw_rgba_anim_ = false;
   bool is_nalu_codec_ = true;
+  std::uint8_t nal_length_size_ = 4U;
   bool has_parameter_sets_ = false;
   bool eos_signaled_ = false;
   bool eos_sent_ = false;

@@ -388,6 +388,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
       return core::ErrorCode::backend_creation_failed;
     }
     is_nalu_codec_ = is_nalu;
+    nal_length_size_ = is_nalu ? resolve_avcc_nal_length_size(canonical, config.extradata) : 4U;
     fallback_color_ = config.output_color;
     prefer_platform_buffer_ = config.prefer_platform_buffer;
     platform_zero_copy_failed_ = false;
@@ -409,15 +410,23 @@ class FFmpegLinuxHwVideoDecoder::Impl {
       return core::ErrorCode::invalid_argument;
     }
     av_packet_unref(packet_);
-    if (av_new_packet(packet_, static_cast<int>(packet.data.size())) < 0) {
-      return core::ErrorCode::decode_failed;
-    }
     if (is_nalu_codec_ && packet.bitstream_format == hal::BitstreamFormat::avcc) {
-      if (!avcc_to_annexb_into(packet.data, packet_->data)) {
+      const std::size_t annexb_size = avcc_to_annexb_size(packet.data, nal_length_size_);
+      if (annexb_size == 0 ||
+          annexb_size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return core::ErrorCode::invalid_argument;
+      }
+      if (av_new_packet(packet_, static_cast<int>(annexb_size)) < 0) {
+        return core::ErrorCode::decode_failed;
+      }
+      if (!avcc_to_annexb_into(packet.data, packet_->data, nal_length_size_)) {
         av_packet_unref(packet_);
         return core::ErrorCode::invalid_argument;
       }
     } else {
+      if (av_new_packet(packet_, static_cast<int>(packet.data.size())) < 0) {
+        return core::ErrorCode::decode_failed;
+      }
       std::memcpy(packet_->data, packet.data.data(), packet.data.size());
     }
     packet_->pts = packet.pts.count();
@@ -654,6 +663,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     cached_bps_ = 0;
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     is_nalu_codec_ = false;
+    nal_length_size_ = 4U;
     prefer_platform_buffer_ = false;
     platform_zero_copy_failed_ = false;
     configured_ = false;
@@ -676,6 +686,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
   std::size_t cached_bps_ = 0;
   hal::ColorInfo fallback_color_;
   bool is_nalu_codec_ = false;
+  std::uint8_t nal_length_size_ = 4U;
   bool prefer_platform_buffer_ = false;
   bool platform_zero_copy_failed_ = false;
   bool configured_ = false;

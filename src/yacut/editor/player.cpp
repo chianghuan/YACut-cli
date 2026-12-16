@@ -380,11 +380,8 @@ core::Task<void> run_refresh(std::shared_ptr<PlayerSession> session, InFlightGua
 
 core::Task<void> run_audio_block(std::shared_ptr<PlayerSession> session, InFlightGuard guard,
                                  core::AudioRequest request) {
-  core::AudioResult result = co_await session->graph->audio()->execute(request);
-  if (result.status == ExecStatus::failed) {
-    std::lock_guard<std::mutex> lock(session->in_flight_mutex);
-    session->failed = true;
-  }
+  // 实时预览中音频块异常不终止整体播放（由 AudioTrackStage 降级静音或由 PlaybackClock 平滑切回墙钟）。
+  const core::AudioResult result = co_await session->graph->audio()->execute(request);
   std::shared_ptr<ControlChannel> ctrl = session->control.lock();
   session.reset();
   guard.release();
@@ -1497,7 +1494,9 @@ class YACutPlayer::Impl {
 
     playing_ = false;
     core::sync_wait(transport_.pause());
-    core::sync_wait(transport_.seek(content_.duration, admission_));
+    if (!from_failure) {
+      core::sync_wait(transport_.seek(content_.duration, admission_));
+    }
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
     notify_sink_clock_changed();
