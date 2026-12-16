@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/editor/media_probe.hpp"
+#include "yacut/editor/svg_image_decoder.hpp"
 
 #include <utility>
 
@@ -12,6 +13,30 @@ namespace yacut::editor {
 using core::Expected;
 
 Expected<MediaProbe> probe_media(std::string_view path) {
+  if (const std::optional<SvgProbeInfo> svg = probe_svg_file(path); svg.has_value()) {
+    MediaProbe out;
+    out.kind = MediaKind::image;
+    out.container_format = "svg";
+    out.file_size_bytes = svg->file_size_bytes;
+    out.width = svg->width;
+    out.height = svg->height;
+
+    VideoStreamProbe v;
+    v.stream_index = 0;
+    v.width = svg->width;
+    v.height = svg->height;
+    v.display_width = svg->width;
+    v.display_height = svg->height;
+    v.codec_name = "svg";
+    v.pixel_format = "bgra";
+    v.has_alpha = true;
+    v.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                             hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                             hal::BitDepth::bit8, hal::AlphaMode::straight};
+    out.video = std::move(v);
+    return out;
+  }
+
   Expected<ffmpeg::ProbedFileInfo> probed = ffmpeg::probe_file(path);
   if (!probed) {
     return probed.error();

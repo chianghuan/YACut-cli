@@ -100,7 +100,7 @@ void FrameReorderBuffer::prune_forward(std::chrono::nanoseconds target) noexcept
 
 std::optional<hal::DecodedFrame> FrameReorderBuffer::take_for(
     std::chrono::nanoseconds target, std::chrono::nanoseconds tolerance, Direction direction,
-    bool hold, bool allow_held) {
+    bool hold, bool allow_held, bool prune_on_take) {
   // 安全点：流结束，或已解出的最大 pts 已达 target（解码器按呈现顺序输出），
   // 或保留帧本身已越过 target。容差只影响候选帧的选取，不降低安全点。
   const bool safe = end_of_stream_ || (!frames_.empty() && frames_.back().pts >= target) ||
@@ -142,30 +142,33 @@ std::optional<hal::DecodedFrame> FrameReorderBuffer::take_for(
   }
 
   // 按最终选中帧的 pts 清理 frames_，不管它来自 frames_ 还是 held_。
-  if (direction == Direction::forward) {
-    // 正放：清掉 pts <= best.pts 的帧（选中帧之前，未来不会再用到）。
-    auto erase_end = std::upper_bound(
-        frames_.begin(), frames_.end(), best.pts,
-        [](std::chrono::nanoseconds value, const hal::DecodedFrame& frame) {
-          return value < frame.pts;
-        });
-    for (auto it = frames_.begin(); it != erase_end; ++it) {
-      const std::size_t bytes = it->frame.size();
-      cached_bytes_ = cached_bytes_ >= bytes ? (cached_bytes_ - bytes) : 0;
+  // scrub 拖动时（prune_on_take=false）保留预算内双向窗口，支持同 GOP 内往复拖动直接查表命中。
+  if (prune_on_take) {
+    if (direction == Direction::forward) {
+      // 正放：清掉 pts <= best.pts 的帧（选中帧之前，未来不会再用到）。
+      auto erase_end = std::upper_bound(
+          frames_.begin(), frames_.end(), best.pts,
+          [](std::chrono::nanoseconds value, const hal::DecodedFrame& frame) {
+            return value < frame.pts;
+          });
+      for (auto it = frames_.begin(); it != erase_end; ++it) {
+        const std::size_t bytes = it->frame.size();
+        cached_bytes_ = cached_bytes_ >= bytes ? (cached_bytes_ - bytes) : 0;
+      }
+      frames_.erase(frames_.begin(), erase_end);
+    } else {
+      // 倒放：清掉 pts >= best.pts 的帧（选中帧之后，未来不会再用到）。
+      auto erase_begin = std::lower_bound(
+          frames_.begin(), frames_.end(), best.pts,
+          [](const hal::DecodedFrame& frame, std::chrono::nanoseconds value) {
+            return frame.pts < value;
+          });
+      for (auto it = erase_begin; it != frames_.end(); ++it) {
+        const std::size_t bytes = it->frame.size();
+        cached_bytes_ = cached_bytes_ >= bytes ? (cached_bytes_ - bytes) : 0;
+      }
+      frames_.erase(erase_begin, frames_.end());
     }
-    frames_.erase(frames_.begin(), erase_end);
-  } else {
-    // 倒放：清掉 pts >= best.pts 的帧（选中帧之后，未来不会再用到）。
-    auto erase_begin = std::lower_bound(
-        frames_.begin(), frames_.end(), best.pts,
-        [](const hal::DecodedFrame& frame, std::chrono::nanoseconds value) {
-          return frame.pts < value;
-        });
-    for (auto it = erase_begin; it != frames_.end(); ++it) {
-      const std::size_t bytes = it->frame.size();
-      cached_bytes_ = cached_bytes_ >= bytes ? (cached_bytes_ - bytes) : 0;
-    }
-    frames_.erase(erase_begin, frames_.end());
   }
   if (hold) {
     held_ = best;

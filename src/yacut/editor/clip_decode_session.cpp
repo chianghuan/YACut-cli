@@ -436,6 +436,10 @@ core::Status RealClipDecodeSession::configure_decoder() {
   if (existing_demux == nullptr) {
     pipeline::ClipDemuxer::Config cfg;
     cfg.consumer = 1;
+    // 片段裁剪由 ClipDecoder::outside_clip 统一控制；解复用层不设下界，避免截断
+    // Edit List / B 帧预滚产生的负 PTS 关键帧（如 pts = -466ms, AV_PKT_FLAG_DISCARD）导致片头黑屏。
+    cfg.range.start = std::chrono::nanoseconds::min();
+    cfg.range.end = std::chrono::nanoseconds::min();
     new_demux = std::make_unique<pipeline::ClipDemuxer>(*packets_ptr, io_exec_, decode_exec_, cfg);
   }
   pipeline::ClipDemuxer& demux_ref = new_demux != nullptr ? *new_demux : *existing_demux;

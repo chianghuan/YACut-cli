@@ -1414,3 +1414,206 @@ TEST(ClipDecoder, ForwardSeekOvershootingGopTailFallsBackToPreviousKeyframe) {
   EXPECT_EQ(source.seek_targets[1], ms(0));
   EXPECT_EQ(stage.flush_count(), std::uint64_t{1});
 }
+
+TEST(ClipDecoder, SkipsHevcNonReferenceSlicesWhenBehindInPlayback) {
+  // 构造带 HEVC NAL 头的压缩包（HVCC 4 字节长度前缀与 Annex-B 起始码），验证：
+  // 1) 落后追帧时 SLNR 偶数非参考类型（TRAIL_N=0, TSA_N=2, STSA_N=4, RADL_N=6, RASL_N=8）被安全跳过；
+  // 2) 参考帧（IDR=19, TRAIL_R=1, TSA_R=3, CRA=21）及非参考+参考混装包绝不误丢。
+  auto make_hevc_nal = [](std::uint8_t nal_type, std::uint8_t tid_plus1 = 1) {
+    return std::vector<std::uint8_t>{static_cast<std::uint8_t>((nal_type & 0x3FU) << 1),
+                                     static_cast<std::uint8_t>(tid_plus1 & 0x07U), 0xAA, 0xBB};
+  };
+  auto make_hvcc_packet = [&](std::int64_t pts_ms, std::initializer_list<std::uint8_t> nal_types,
+                              bool key_frame) {
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>();
+    for (const std::uint8_t t : nal_types) {
+      const auto nal = make_hevc_nal(t);
+      const std::uint32_t len = static_cast<std::uint32_t>(nal.size());
+      bytes->push_back(static_cast<std::uint8_t>((len >> 24) & 0xFFU));
+      bytes->push_back(static_cast<std::uint8_t>((len >> 16) & 0xFFU));
+      bytes->push_back(static_cast<std::uint8_t>((len >> 8) & 0xFFU));
+      bytes->push_back(static_cast<std::uint8_t>(len & 0xFFU));
+      bytes->insert(bytes->end(), nal.begin(), nal.end());
+    }
+    SourcePacket sp;
+    sp.packet.kind = StreamKind::video;
+    sp.packet.pts = ms(pts_ms);
+    sp.packet.dts = ms(pts_ms);
+    sp.packet.is_key_frame = key_frame;
+    sp.packet.bitstream_format = hal::BitstreamFormat::avcc;
+    sp.packet.data = std::span<const std::uint8_t>(bytes->data(), bytes->size());
+    sp.packet.owner = std::move(bytes);
+    return sp;
+  };
+  auto make_annexb_packet = [&](std::int64_t pts_ms, std::initializer_list<std::uint8_t> nal_types,
+                                bool key_frame) {
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>();
+    for (const std::uint8_t t : nal_types) {
+      const auto nal = make_hevc_nal(t);
+      bytes->push_back(0x00);
+      bytes->push_back(0x00);
+      bytes->push_back(0x00);
+      bytes->push_back(0x01);
+      bytes->insert(bytes->end(), nal.begin(), nal.end());
+    }
+    SourcePacket sp;
+    sp.packet.kind = StreamKind::video;
+    sp.packet.pts = ms(pts_ms);
+    sp.packet.dts = ms(pts_ms);
+    sp.packet.is_key_frame = key_frame;
+    sp.packet.bitstream_format = hal::BitstreamFormat::annexb;
+    sp.packet.data = std::span<const std::uint8_t>(bytes->data(), bytes->size());
+    sp.packet.owner = std::move(bytes);
+    return sp;
+  };
+
+  class RecordingDecoder final : public hal::IVideoDecoder {
+   public:
+    hal::DecoderCapabilities query_capabilities() const noexcept override { return {}; }
+    core::Status configure(const hal::DecoderConfig&) override { return {}; }
+    core::Status submit_packet(const EncodedPacket& packet) override {
+      submitted_pts_ms.push_back(
+          std::chrono::duration_cast<std::chrono::milliseconds>(packet.pts).count());
+      pending_.push_back(packet);
+      return {};
+    }
+    core::Task<core::Expected<hal::DecodedFrame>> retrieve(const core::VideoToken&) override {
+      if (pending_.empty()) {
+        co_return ErrorCode::not_ready;
+      }
+      const EncodedPacket pkt = pending_.front();
+      pending_.pop_front();
+      auto handle = pool_.acquire();
+      if (!handle) {
+        co_return ErrorCode::decode_failed;
+      }
+      *static_cast<std::int64_t*>(handle.data()) = pkt.pts.count();
+      hal::DecodedFrame out;
+      out.frame = core::FrameRef(std::move(handle));
+      out.pts = pkt.pts;
+      co_return out;
+    }
+    core::Status flush() override {
+      pending_.clear();
+      return {};
+    }
+    std::chrono::nanoseconds latency() const noexcept override { return ms(1); }
+
+    std::vector<std::int64_t> submitted_pts_ms;
+
+   private:
+    std::deque<EncodedPacket> pending_;
+    core::FrameBufferPool pool_{core::byte_buffer_traits(sizeof(std::int64_t))};
+  };
+
+  FakeSource source;
+  source.seek_to_start = true;
+  // 0ms: IDR(19) 必提交
+  source.packets.push_back(make_hvcc_packet(0, {32, 33, 34, 19}, true));
+  // 40ms: AUD(35) + TRAIL_N(0) 非参考 -> 落后时应跳过
+  source.packets.push_back(make_hvcc_packet(40, {35, 0}, false));
+  // 80ms: TRAIL_R(1) 参考 -> 必提交
+  source.packets.push_back(make_hvcc_packet(80, {1}, false));
+  // 120ms: TSA_N(2) 非参考 (Annex-B) -> 落后时应跳过
+  source.packets.push_back(make_annexb_packet(120, {39, 2}, false));
+  // 160ms: RASL_N(8) + TRAIL_R(1) 混装 -> 含参考 slice，必提交
+  source.packets.push_back(make_hvcc_packet(160, {8, 1}, false));
+  // 200ms: RADL_N(6) 非参考 -> 落后时应跳过
+  source.packets.push_back(make_hvcc_packet(200, {6}, false));
+  // 240ms: STSA_N(4) 非参考 -> 落后时应跳过
+  source.packets.push_back(make_annexb_packet(240, {4}, false));
+  // 280ms: 目标前 2 帧内（处于 1.7Δ 保护边距或目标附近）：TRAIL_N(0) 不跳过
+  source.packets.push_back(make_hvcc_packet(280, {0}, false));
+  // 320ms: TRAIL_N(0) 目标帧，必提交
+  source.packets.push_back(make_hvcc_packet(320, {0}, false));
+  // 360ms: 安全点帧
+  source.packets.push_back(make_hvcc_packet(360, {1}, false));
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                   ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 16});
+  auto owned = std::make_unique<RecordingDecoder>();
+  RecordingDecoder* rec = owned.get();
+
+  core::InlineExecutor executor;
+  ClipDecoderConfig config;
+  config.decoder.fps_numerator = 25;  // 1 帧 = 40ms, forward_margin = 68ms
+  config.decoder.fps_denominator = 1;
+  config.decoder.selected_capabilities.codec = "hevc";
+  config.skip_non_reference_when_behind = true;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, config);
+
+  const core::VideoResult res = core::sync_wait(stage.decode(make_token(1, 320, 1)));
+  ASSERT_EQ(res.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(res), ms(320).count());
+
+  // 40 / 120 / 200 / 240ms 均为安全边距（320 - 68 = 252ms）之前的纯 SLNR 非参考包，应全部被拦截跳过；
+  // 0(IDR)、80(TRAIL_R)、160(混装)、280(保护边距内)、320(目标精确命中即返回) 应全部提交。
+  const std::vector<std::int64_t> expected = {0, 80, 160, 280, 320};
+  ASSERT_EQ(rec->submitted_pts_ms.size(), expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(rec->submitted_pts_ms[i], expected[i]);
+  }
+}
+
+TEST(ClipDecoder, ForwardThenBackwardScrubRetainsWindowWithoutFlushOrSeek) {
+  // scrub 期间不执行 prune_forward 与 take_for 方向裁剪（仍受 reorder_budget 约束）：
+  // 正向拖动解出一组帧后立刻反向回拖，应全部由第 0 层缓存 O(1) 命中，零 flush、零额外 seek。
+  FakeSource source;
+  source.seek_to_start = true;
+  for (int i = 0; i < 20; ++i) {
+    source.packets.push_back(make_packet(i * 40));
+  }
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                   ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 32});
+  auto owned = std::make_unique<FakeDecoder>();
+  FakeDecoder* decoder = owned.get();
+
+  core::InlineExecutor executor;
+  ClipDecoderConfig config;
+  config.reorder_budget.max_frames = 30;
+  config.reorder_budget.max_bytes = 0;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, config);
+
+  auto scrub_at = [&](std::uint64_t epoch, std::int64_t ts_ms, std::int64_t dir,
+                      core::TokenId id) {
+    core::VideoToken tok = make_token(epoch, ts_ms, id);
+    tok.scrub.active = true;
+    tok.scrub.accuracy = core::SeekAccuracy::exact;
+    tok.scrub.timeline_direction = dir;
+    core::ClipRequest req;
+    req.clip_id = 1;
+    req.source = 1;
+    req.source_ts = ms(ts_ms);
+    req.source_in = ms(0);
+    req.source_out = ms(800);
+    req.reversed = false;
+    return core::sync_wait(stage.decode(tok, req));
+  };
+
+  // 正向 scrub 推进到 400ms
+  ASSERT_EQ(scrub_at(1, 0, +1, 1).status, core::ExecStatus::ok);
+  ASSERT_EQ(scrub_at(1, 200, +1, 2).status, core::ExecStatus::ok);
+  const core::VideoResult fwd = scrub_at(1, 400, +1, 3);
+  ASSERT_EQ(fwd.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(fwd), ms(400).count());
+
+  const int seeks_after_fwd = source.seek_calls;
+  const int submits_after_fwd = decoder->submit_calls;
+  const int flushes_after_fwd = decoder->flush_calls;
+
+  // 在已解窗口 [0ms, 400ms] 内来回反向/正向微调（新代次），应全部零 flush、零 seek、零提交。
+  for (const auto [ep, ts, dir, id] : std::initializer_list<std::tuple<std::uint64_t, std::int64_t, std::int64_t, core::TokenId>>{
+           {2, 320, -1, 4}, {3, 160, -1, 5}, {4, 80, -1, 6}, {5, 240, +1, 7}, {6, 400, +1, 8}}) {
+    const core::VideoResult res = scrub_at(ep, ts, dir, id);
+    ASSERT_EQ(res.status, core::ExecStatus::ok);
+    EXPECT_EQ(stamp_of(res), ms(ts).count());
+  }
+  EXPECT_EQ(source.seek_calls, seeks_after_fwd);
+  EXPECT_EQ(decoder->submit_calls, submits_after_fwd);
+  EXPECT_EQ(decoder->flush_calls, flushes_after_fwd);
+}

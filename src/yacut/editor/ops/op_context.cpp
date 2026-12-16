@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "yacut/editor/clip_decode_session.hpp"
+#include "yacut/editor/svg_image_decoder.hpp"
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
 #include "yacut/hal/video_decoder.hpp"
 
@@ -25,6 +26,8 @@ std::vector<std::unique_ptr<hal::IImageDecoder>> create_image_decoders(
       }
     }
   }
+  // 内置跨平台 SVG 矢量解码器（非 SVG 扩展名/文件头微秒级短路，不影响位图解码路径）。
+  decoders.push_back(std::make_unique<SvgImageDecoder>());
   decoders.push_back(std::make_unique<ffmpeg::FFmpegSoftImageDecoder>());
   return decoders;
 }

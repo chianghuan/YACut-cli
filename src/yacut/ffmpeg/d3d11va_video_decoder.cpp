@@ -4,6 +4,8 @@
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
 
 #include <algorithm>
+#include <mutex>
+#include <vector>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -520,16 +522,110 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     bool is_discard = false;
   };
 
-  struct SharedD3D11Owner {
+  struct SharedD3D11Slot {
     ID3D11Texture2D* texture = nullptr;
     HANDLE nt_handle = nullptr;
-    ~SharedD3D11Owner() {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+
+    ~SharedD3D11Slot() {
       if (nt_handle != nullptr) {
         CloseHandle(nt_handle);
       }
       if (texture != nullptr) {
         texture->Release();
       }
+    }
+  };
+
+  struct SharedD3D11TexturePool : std::enable_shared_from_this<SharedD3D11TexturePool> {
+    static constexpr std::size_t kMaxIdleSlots = 16;
+
+    std::mutex mutex;
+    std::vector<std::unique_ptr<SharedD3D11Slot>> idle;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool closed = false;
+
+    void close() noexcept {
+      std::vector<std::unique_ptr<SharedD3D11Slot>> to_destroy;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        closed = true;
+        to_destroy.swap(idle);
+      }
+    }
+
+    std::shared_ptr<SharedD3D11Slot> acquire(ID3D11Device* device, std::uint32_t w,
+                                             std::uint32_t h, DXGI_FORMAT fmt) {
+      std::unique_ptr<SharedD3D11Slot> slot;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!closed && width == w && height == h && format == fmt && !idle.empty()) {
+          slot = std::move(idle.back());
+          idle.pop_back();
+        }
+      }
+      if (!slot) {
+        D3D11_TEXTURE2D_DESC shared_desc{};
+        shared_desc.Width = w;
+        shared_desc.Height = h;
+        shared_desc.MipLevels = 1;
+        shared_desc.ArraySize = 1;
+        shared_desc.Format = fmt;
+        shared_desc.SampleDesc.Count = 1;
+        shared_desc.Usage = D3D11_USAGE_DEFAULT;
+        shared_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        shared_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
+        ID3D11Texture2D* shared_tex = nullptr;
+        if (FAILED(device->CreateTexture2D(&shared_desc, nullptr, &shared_tex)) ||
+            shared_tex == nullptr) {
+          return nullptr;
+        }
+
+        IDXGIResource1* dxgi_res = nullptr;
+        if (FAILED(shared_tex->QueryInterface(__uuidof(IDXGIResource1),
+                                              reinterpret_cast<void**>(&dxgi_res))) ||
+            dxgi_res == nullptr) {
+          shared_tex->Release();
+          return nullptr;
+        }
+        HANDLE nt_handle = nullptr;
+        const HRESULT hr_handle =
+            dxgi_res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &nt_handle);
+        dxgi_res->Release();
+        if (FAILED(hr_handle) || nt_handle == nullptr) {
+          shared_tex->Release();
+          return nullptr;
+        }
+
+        slot = std::make_unique<SharedD3D11Slot>();
+        slot->texture = shared_tex;
+        slot->nt_handle = nt_handle;
+        slot->width = w;
+        slot->height = h;
+        slot->format = fmt;
+      }
+
+      std::weak_ptr<SharedD3D11TexturePool> weak_pool = weak_from_this();
+      SharedD3D11Slot* raw = slot.release();
+      return std::shared_ptr<SharedD3D11Slot>(raw, [weak_pool](SharedD3D11Slot* s) noexcept {
+        if (s == nullptr) {
+          return;
+        }
+        if (auto pool = weak_pool.lock()) {
+          std::lock_guard<std::mutex> lock(pool->mutex);
+          if (!pool->closed && pool->width == s->width && pool->height == s->height &&
+              pool->format == s->format && pool->idle.size() < kMaxIdleSlots) {
+            pool->idle.emplace_back(s);
+            return;
+          }
+        }
+        delete s;
+      });
     }
   };
 
@@ -559,37 +655,21 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     const auto w = static_cast<std::uint32_t>(hw_frame_->width);
     const auto h = static_cast<std::uint32_t>(hw_frame_->height);
 
-    // GPU→GPU 拷贝至单切片可共享 D3D11 纹理，通过 IDXGIResource1 导出 NT 句柄供 Vulkan 零拷贝导入。
-    D3D11_TEXTURE2D_DESC shared_desc{};
-    shared_desc.Width = w;
-    shared_desc.Height = h;
-    shared_desc.MipLevels = 1;
-    shared_desc.ArraySize = 1;
-    shared_desc.Format = src_desc.Format;
-    shared_desc.SampleDesc.Count = 1;
-    shared_desc.Usage = D3D11_USAGE_DEFAULT;
-    shared_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    shared_desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
-
-    ID3D11Texture2D* shared_tex = nullptr;
-    if (FAILED(d3d11_ctx->device->CreateTexture2D(&shared_desc, nullptr, &shared_tex)) ||
-        shared_tex == nullptr) {
-      return core::ErrorCode::unsupported_format;
+    // 按 (width, height, DXGI_FORMAT) 复用共享 D3D11 纹理与 NT 句柄池，避免逐帧建/毁驱动对象。
+    if (!shared_tex_pool_ || shared_tex_pool_->width != w || shared_tex_pool_->height != h ||
+        shared_tex_pool_->format != src_desc.Format) {
+      if (shared_tex_pool_) {
+        shared_tex_pool_->close();
+      }
+      shared_tex_pool_ = std::make_shared<SharedD3D11TexturePool>();
+      shared_tex_pool_->width = w;
+      shared_tex_pool_->height = h;
+      shared_tex_pool_->format = src_desc.Format;
     }
 
-    IDXGIResource1* dxgi_res = nullptr;
-    if (FAILED(shared_tex->QueryInterface(__uuidof(IDXGIResource1),
-                                          reinterpret_cast<void**>(&dxgi_res))) ||
-        dxgi_res == nullptr) {
-      shared_tex->Release();
-      return core::ErrorCode::unsupported_format;
-    }
-    HANDLE nt_handle = nullptr;
-    const HRESULT hr_handle =
-        dxgi_res->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &nt_handle);
-    dxgi_res->Release();
-    if (FAILED(hr_handle) || nt_handle == nullptr) {
-      shared_tex->Release();
+    std::shared_ptr<SharedD3D11Slot> owner =
+        shared_tex_pool_->acquire(d3d11_ctx->device, w, h, src_desc.Format);
+    if (!owner) {
       return core::ErrorCode::unsupported_format;
     }
 
@@ -603,16 +683,14 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     if (d3d11_ctx->lock != nullptr) {
       d3d11_ctx->lock(d3d11_ctx->lock_ctx);
     }
-    d3d11_ctx->device_context->CopySubresourceRegion(shared_tex, 0, 0, 0, 0, src_tex, src_slice,
+    d3d11_ctx->device_context->CopySubresourceRegion(owner->texture, 0, 0, 0, 0, src_tex, src_slice,
                                                      &src_box);
     d3d11_ctx->device_context->Flush();
     if (d3d11_ctx->unlock != nullptr) {
       d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
     }
 
-    auto owner = std::make_shared<SharedD3D11Owner>();
-    owner->texture = shared_tex;
-    owner->nt_handle = nt_handle;
+    HANDLE nt_handle = owner->nt_handle;
 
     if (!platform_pool_) {
       core::BufferTraits pt;
@@ -750,6 +828,10 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     }
     pool_.reset();
     platform_pool_.reset();
+    if (shared_tex_pool_) {
+      shared_tex_pool_->close();
+      shared_tex_pool_.reset();
+    }
     cached_width_ = 0;
     cached_height_ = 0;
     cached_bps_ = 1;
@@ -782,6 +864,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   std::deque<PendingPacket> queue_;
   std::unique_ptr<core::FrameBufferPool> pool_;
   std::unique_ptr<core::FrameBufferPool> platform_pool_;
+  std::shared_ptr<SharedD3D11TexturePool> shared_tex_pool_;
   std::uint32_t cached_width_ = 0;
   std::uint32_t cached_height_ = 0;
   std::size_t cached_bps_ = 1;

@@ -34,6 +34,7 @@ extern "C" {
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/video_frame.hpp"
@@ -1019,6 +1020,78 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
     ASSERT_TRUE(tiny_session.open_container().ok());
     EXPECT_TRUE(tiny_session.layout() == PixelLayout::yuv420p ||
                 tiny_session.layout() == PixelLayout::nv12);
+  }
+}
+
+TEST(WindowsD3D11VA, ZeroCopySharedTexturePoolReusesNtHandlesAcrossFrames) {
+  const auto report = yacut::ffmpeg::probe_d3d11va_capabilities();
+  if (!report.available || !report.supports("h264") ||
+      avcodec_find_encoder_by_name("libx264") == nullptr) {
+    return;
+  }
+
+  TempDirGuard dir{make_temp_dir("d3d11_pool")};
+  const std::filesystem::path file = dir.path / "pool_h264.mp4";
+  ASSERT_TRUE(encode_video_fixture(file, "mp4", "libx264", AV_PIX_FMT_YUV420P, 256, 256, 8));
+
+  MediaStreamReader reader;
+  auto info = reader.open(file.string());
+  ASSERT_TRUE(info.has_value());
+  ASSERT_TRUE(info.value().video_stream_index.has_value());
+  const auto& vs = info.value().streams[*info.value().video_stream_index];
+
+  DecoderConfig cfg;
+  cfg.selected_capabilities.codec = vs.video.codec_name;
+  cfg.width = vs.video.width;
+  cfg.height = vs.video.height;
+  cfg.selected_capabilities.max_width = 8192;
+  cfg.selected_capabilities.max_height = 8192;
+  cfg.bitstream_format = vs.video.bitstream_format;
+  cfg.extradata = vs.video.extradata;
+  cfg.output_color = vs.video.color;
+  cfg.prefer_platform_buffer = true;
+  for (const auto& ps : vs.video.parameter_sets) {
+    cfg.parameter_sets.emplace_back(ps.data(), ps.size());
+  }
+
+  FFmpegD3D11VAVideoDecoder dec;
+  ASSERT_TRUE(dec.configure(cfg).ok());
+
+  std::vector<void*> seen_handles;
+  int decoded_count = 0;
+  VideoToken tok;
+  for (int step = 0; step < 32 && decoded_count < 6; ++step) {
+    auto pkt = sync_wait(reader.next_packet(StreamKind::video));
+    if (pkt.has_value()) {
+      ASSERT_TRUE(dec.submit_packet(pkt.value()).ok());
+    } else if (pkt.error() == ErrorCode::container_eof) {
+      static_cast<void>(dec.signal_end_of_stream());
+    }
+    for (;;) {
+      auto fr = sync_wait(dec.retrieve(tok));
+      if (!fr.has_value()) {
+        break;
+      }
+      ++decoded_count;
+      if (fr.value().texture_kind == TextureKind::platform_buffer) {
+        const auto* box = fr.value().frame.as<yacut::hal::ExternalPlatformBufferBox>();
+        ASSERT_TRUE(box != nullptr);
+        EXPECT_EQ(box->magic, yacut::hal::kExternalPlatformBufferMagic);
+        EXPECT_TRUE(box->win32_nt_handle != nullptr);
+        seen_handles.push_back(box->win32_nt_handle);
+      }
+      // fr 离开作用域后 FrameRef 释放，共享纹理归还池中，下一帧应复用同一 NT 句柄。
+    }
+  }
+
+  ASSERT_TRUE(decoded_count >= 4);
+  if (seen_handles.size() >= 4) {
+    std::vector<void*> unique_handles = seen_handles;
+    std::sort(unique_handles.begin(), unique_handles.end());
+    unique_handles.erase(std::unique(unique_handles.begin(), unique_handles.end()),
+                         unique_handles.end());
+    // 串行逐帧释放下，池复用应使去重后的句柄数严格小于总产出帧数（通常仅 1 个）。
+    EXPECT_TRUE(unique_handles.size() < seen_handles.size());
   }
 }
 #endif

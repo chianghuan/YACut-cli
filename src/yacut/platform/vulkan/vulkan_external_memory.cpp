@@ -114,8 +114,10 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::Impl::import_external_pla
       };
       ext_traits.reset = [](void* payload) {
         auto* s = hal::texture_storage_cast<VulkanTextureStorage>(payload);
-        s->owner.reset();
+        // 先销毁 Vulkan 侧 VkImageView/VkImage/VkDeviceMemory，再释放外部平台缓冲 owner，
+        // 确保底层 D3D11 共享纹理 / DMA-BUF 归还池中或关闭句柄前 Vulkan 已完全解绑。
         s->destroy_gpu_resources();
+        s->owner.reset();
         s->device_holder.reset();
         s->device = VK_NULL_HANDLE;
         s->native_texture = nullptr;

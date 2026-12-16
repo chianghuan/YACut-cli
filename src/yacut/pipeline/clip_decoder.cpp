@@ -33,9 +33,14 @@ struct SliceScan {
   bool malformed = false;
 };
 
+enum class NalCodec : std::uint8_t {
+  h264 = 0,
+  hevc,
+};
+
 // H.264 NAL 头：forbidden_zero_bit(1) | nal_ref_idc(2) | nal_unit_type(5)。
 // type 1 为非 IDR slice、5 为 IDR；2/3/4 为数据分区。其余（SEI/SPS/PPS/AUD）与参考性无关。
-void inspect_nal(std::span<const std::uint8_t> nal, SliceScan& scan) noexcept {
+void inspect_nal_h264(std::span<const std::uint8_t> nal, SliceScan& scan) noexcept {
   if (nal.empty()) {
     return;
   }
@@ -51,7 +56,42 @@ void inspect_nal(std::span<const std::uint8_t> nal, SliceScan& scan) noexcept {
   }
 }
 
-void scan_avcc(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
+// HEVC (H.265) 2 字节 NAL 头：forbidden_zero_bit(1) | nal_unit_type(6) | nuh_layer_id(6) |
+// nuh_temporal_id_plus1(3)。
+// VCL 类型范围 [0, 31]，其中精确定义的子层非参考（SLNR）类型为偶数 {0:TRAIL_N, 2:TSA_N,
+// 4:STSA_N, 6:RADL_N, 8:RASL_N}；其余 VCL（含参考帧、IRAP 与保留类型）保守一律视为参考帧。
+// 非 VCL（>= 32，如 VPS/SPS/PPS/AUD/SEI）与参考性无关。
+void inspect_nal_hevc(std::span<const std::uint8_t> nal, SliceScan& scan) noexcept {
+  if (nal.size() < 2) {
+    scan.malformed = true;
+    return;
+  }
+  const std::uint8_t b0 = nal[0];
+  const std::uint8_t b1 = nal[1];
+  if ((b0 & 0x80U) != 0 || (b1 & 0x07U) == 0) {
+    scan.malformed = true;
+    return;
+  }
+  const std::uint8_t type = static_cast<std::uint8_t>((b0 >> 1) & 0x3FU);
+  if (type >= 32) {
+    return;
+  }
+  scan.saw_slice = true;
+  const bool is_slnr = (type == 0 || type == 2 || type == 4 || type == 6 || type == 8);
+  if (!is_slnr) {
+    scan.saw_reference = true;
+  }
+}
+
+void inspect_nal(std::span<const std::uint8_t> nal, NalCodec codec, SliceScan& scan) noexcept {
+  if (codec == NalCodec::hevc) {
+    inspect_nal_hevc(nal, scan);
+  } else {
+    inspect_nal_h264(nal, scan);
+  }
+}
+
+void scan_avcc(std::span<const std::uint8_t> data, NalCodec codec, SliceScan& scan) noexcept {
   std::size_t position = 0;
   while (position < data.size()) {
     if (data.size() - position < 4) {
@@ -67,15 +107,15 @@ void scan_avcc(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
       scan.malformed = true;
       return;
     }
-    inspect_nal(data.subspan(position, length), scan);
-    if (scan.saw_reference) {
+    inspect_nal(data.subspan(position, length), codec, scan);
+    if (scan.saw_reference || scan.malformed) {
       return;
     }
     position += length;
   }
 }
 
-void scan_annexb(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
+void scan_annexb(std::span<const std::uint8_t> data, NalCodec codec, SliceScan& scan) noexcept {
   const auto find_start_code = [&data](std::size_t from) noexcept -> std::size_t {
     for (std::size_t i = from; i + 3 <= data.size(); ++i) {
       if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1) {
@@ -93,24 +133,33 @@ void scan_annexb(std::span<const std::uint8_t> data, SliceScan& scan) noexcept {
   while (start < data.size()) {
     const std::size_t nal_begin = start + 3;
     const std::size_t next = find_start_code(nal_begin);
-    inspect_nal(data.subspan(nal_begin, next - nal_begin), scan);
-    if (scan.saw_reference) {
+    inspect_nal(data.subspan(nal_begin, next - nal_begin), codec, scan);
+    if (scan.saw_reference || scan.malformed) {
       return;
     }
     start = next;
   }
 }
 
-// 判定该压缩包是否可确认为「非参考帧」，仅覆盖 H.264（nal_ref_idc == 0）。
+// 判定该压缩包是否可确认为「非参考帧」，覆盖 H.264（nal_ref_idc == 0）与 HEVC（SLNR 偶数 VCL 类型）。
 bool is_non_reference_slice(const hal::EncodedPacket& packet, std::string_view codec) noexcept {
-  if (packet.is_key_frame || codec != "h264" || packet.data.empty()) {
+  if (packet.is_key_frame || packet.data.empty() ||
+      packet.bitstream_format == hal::BitstreamFormat::raw_packet) {
+    return false;
+  }
+  NalCodec nal_codec = NalCodec::h264;
+  if (codec == "h264" || codec == "avc" || codec == "avc1") {
+    nal_codec = NalCodec::h264;
+  } else if (codec == "hevc" || codec == "h265" || codec == "hvc1" || codec == "hev1") {
+    nal_codec = NalCodec::hevc;
+  } else {
     return false;
   }
   SliceScan scan;
   if (packet.bitstream_format == hal::BitstreamFormat::annexb) {
-    scan_annexb(packet.data, scan);
+    scan_annexb(packet.data, nal_codec, scan);
   } else {
-    scan_avcc(packet.data, scan);
+    scan_avcc(packet.data, nal_codec, scan);
   }
   return scan.saw_slice && !scan.saw_reference && !scan.malformed;
 }
@@ -334,7 +383,8 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       }
       // target 已不晚于最后解出帧，更优候选不会再来，允许直接退回保留帧。
       if (std::optional<hal::DecodedFrame> hit = reorder_.take_for(
-              source_ts, kSelectionTolerance, direction, hold, /*allow_held=*/true)) {
+              source_ts, kSelectionTolerance, direction, hold, /*allow_held=*/true,
+              /*prune_on_take=*/!token.scrub.active)) {
         // 若流已断连或预读曾丢包，仅返回当前缓存帧而不刷新 epoch_，
         // 确保后续离开缓存窗口需要继续读包时必然触发 flush + seek 重建 H.264 参考链。
         if (!stream_continuity_broken_ && !demux_.stream_dropped()) {
@@ -375,10 +425,10 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         !stream_broken && !keyframe_mode && !jump_to_keyframe &&
         demux_.continued_for(token.context.epoch);
     if (can_continue_same_gop) {
-      // 只在正放时早丢：反向目标需要保留低处帧，prune 会把刚解出的窗口削掉。
+      // 只在正放（非 scrub）时早丢：scrub 与反向目标需要保留低处帧，prune 会把刚解出的窗口削掉。
       const bool moving_forward =
           !last_decoded_pts_.has_value() || source_ts + kSelectionTolerance >= *last_decoded_pts_;
-      if (moving_forward) {
+      if (moving_forward && !token.scrub.active) {
         reorder_.prune_forward(source_ts + kSelectionTolerance);
       }
       epoch_ = token.context.epoch;
@@ -577,7 +627,8 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
 
     if (std::optional<hal::DecodedFrame> frame =
             reorder_.take_for(source_ts, kSelectionTolerance, direction, hold,
-                              demux_exhausted_ || probes >= kReorderProbeLimit)) {
+                              demux_exhausted_ || probes >= kReorderProbeLimit,
+                              /*prune_on_take=*/!token.scrub.active)) {
       gop_seek_armed_ = true;
       if (trace_scrub_enabled() && token.scrub.active) {
         std::fprintf(stderr,
@@ -754,9 +805,9 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
             last_decoded_pts_ = decoded_pts;
           }
           reorder_.push(std::move(decoded.value()));
-          // 正放追帧早丢；反向（倒放或反向 scrub）必须保留低处帧，
-          // 否则下一步往回挪只能重新定位并重解整个 GOP。
-          if (source_forward) {
+          // 正放追帧早丢；scrub 与反向（倒放或反向 scrub）保留低处帧，
+          // 避免往复/回拖时重新定位并重解整个 GOP。
+          if (source_forward && !token.scrub.active) {
             reorder_.prune_forward(source_ts + kSelectionTolerance);
           }
           if (token.cancelled()) {
@@ -794,8 +845,13 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
 
     // flush 后的解码器没有任何参考帧：必须从关键帧起解，否则会把中途包喂进去，
     // h264 报 Missing reference picture / mmco: unref short failure（画面靠隐藏凑，颜色发花）。
+    // 例外：若目标时刻早于流内首个关键帧（首包非关键帧的脏 MP4，如 recovery-point / 非 IDR I-slice 起头），
+    // 不应盲目丢弃片头所有包直到下一关键帧，直接放行给解码器尽最大努力解码。
     if (config_.require_keyframe_after_flush && needs_keyframe_) {
-      if (packet.value().packet.is_key_frame) {
+      const bool before_first_keyframe =
+          config_.keyframes != nullptr && !config_.keyframes->empty() &&
+          !config_.keyframes->at_or_before(source_ts + kSelectionTolerance).has_value();
+      if (packet.value().packet.is_key_frame || before_first_keyframe) {
         needs_keyframe_ = false;
         keyframe_scan_ = 0;
       } else if (keyframe_scan_ < kKeyframeScanLimit) {
@@ -870,7 +926,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       }
       ++decoded_in_token;
             reorder_.push(std::move(decoded.value()));
-      if (source_forward) {
+      if (source_forward && !token.scrub.active) {
         reorder_.prune_forward(source_ts + kSelectionTolerance);
       }
       if (token.cancelled()) {

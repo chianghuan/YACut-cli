@@ -122,11 +122,33 @@ std::pair<std::uint32_t, std::uint32_t> resolve_stream_sar(AVFormatContext* form
     return {1U, 1U};
   }
   AVRational sar = av_guess_sample_aspect_ratio(format_ctx, stream, nullptr);
-  if (sar.num <= 0 || sar.den <= 0) {
+  double num_d = (sar.num > 0 && sar.den > 0) ? static_cast<double>(sar.num) : 1.0;
+  double den_d = (sar.num > 0 && sar.den > 0) ? static_cast<double>(sar.den) : 1.0;
+
+  // 若容器 Display Matrix 同时携带非均匀缩放（如 anamorphic MOV 矩阵行范数 != 1），
+  // 将矩阵的 X/Y 行范数比并入有效 SAR，避免仅应用 SAR 而忽略矩阵缩放导致画面拉伸。
+  if (stream->codecpar != nullptr) {
+    const AVPacketSideData* psd = av_packet_side_data_get(
+        stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data,
+        AV_PKT_DATA_DISPLAYMATRIX);
+    if (psd != nullptr && psd->size >= static_cast<std::size_t>(9 * sizeof(std::int32_t))) {
+      const auto* m = reinterpret_cast<const std::int32_t*>(psd->data);
+      const double scale_x = std::hypot(static_cast<double>(m[0]), static_cast<double>(m[1])) / 65536.0;
+      const double scale_y = std::hypot(static_cast<double>(m[3]), static_cast<double>(m[4])) / 65536.0;
+      if (std::isfinite(scale_x) && std::isfinite(scale_y) && scale_x > 1e-4 && scale_y > 1e-4 &&
+          std::abs(scale_x - scale_y) / std::max(scale_x, scale_y) > 1e-3) {
+        num_d *= scale_x;
+        den_d *= scale_y;
+      }
+    }
+  }
+
+  const auto ratio = av_d2q(num_d / den_d, 10000);
+  if (ratio.num <= 0 || ratio.den <= 0) {
     return {1U, 1U};
   }
-  const auto num = static_cast<std::uint32_t>(sar.num);
-  const auto den = static_cast<std::uint32_t>(sar.den);
+  const auto num = static_cast<std::uint32_t>(ratio.num);
+  const auto den = static_cast<std::uint32_t>(ratio.den);
   const std::uint32_t g = std::gcd(num, den);
   return {num / g, den / g};
 }

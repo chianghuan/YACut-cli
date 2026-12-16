@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(YACut VERSION 0.1.0 LANGUAGES CXX)
+project(YACut VERSION 0.1.0 LANGUAGES C CXX)
 
 # 单配置生成器（Ninja / Unix Makefiles）未显式传 CMAKE_BUILD_TYPE 时默认启用 RelWithDebInfo（-O2 -g），
 # 避免误用 -O0 无优化编译导致 CPU 像素处理与实时播放严重卡顿。
@@ -28,6 +28,7 @@ endif()
 include(ProjectOptions)
 include(StaticAnalysis)
 
+add_subdirectory(third_party/lunasvg)
 add_subdirectory(src/yacut)
 
 if(YACUT_BUILD_DESKTOP_PREVIEW)

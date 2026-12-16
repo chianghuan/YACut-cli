@@ -32,6 +32,7 @@ add_library(yacut_editor STATIC
   player_graph.cpp
   epoch_barrier.cpp
   render_graph_evaluator.cpp
+  svg_image_decoder.cpp
   video_pipeline.cpp
 )
 
@@ -41,5 +42,5 @@ target_include_directories(yacut_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline
-  PRIVATE yacut::ffmpeg yacut::platform_common)
+  PRIVATE yacut::ffmpeg yacut::platform_common yacut_lunasvg)
 yacut_set_project_options(yacut_editor)

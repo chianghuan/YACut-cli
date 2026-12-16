@@ -77,7 +77,8 @@ class FrameReorderBuffer {
   std::optional<hal::DecodedFrame> take_for(std::chrono::nanoseconds target,
                                             std::chrono::nanoseconds tolerance = {},
                                             Direction direction = Direction::forward,
-                                            bool hold = false, bool allow_held = false);
+                                            bool hold = false, bool allow_held = false,
+                                            bool prune_on_take = true);
 
   // seek / 不连续 / 代次切换：整体清空，不残留跨段状态。
   void clear() noexcept {

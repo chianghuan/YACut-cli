@@ -881,7 +881,23 @@ class MediaStreamReader::Impl {
     const std::int64_t target = av_rescale_q(container_ts.count(),
                                              AVRational{1, 1'000'000'000},
                                              AV_TIME_BASE_Q);
-    const int result = av_seek_frame(format_, -1, target, AVSEEK_FLAG_BACKWARD);
+    int result = -1;
+    // 定位到素材起点（timeline_ts <= 0 且容器起点为 0）时，优先用 avformat_seek_file 落回流首包：
+    // 1) 含负 PTS Edit List 预滚关键帧（AV_PKT_FLAG_DISCARD）的 MP4，常规 av_seek_frame(0) 会跳过
+    //    DISCARD 索引项直接跳到下一关键帧导致片头黑屏；
+    // 2) 首包非关键帧的脏 MP4（stss 在片头无索引），av_seek_frame(0) 会报找不到索引失败。
+    if (timeline_ts <= std::chrono::nanoseconds::zero() &&
+        origin_ == std::chrono::nanoseconds::zero()) {
+      result = avformat_seek_file(format_, -1, std::numeric_limits<std::int64_t>::min(),
+                                  std::numeric_limits<std::int64_t>::min(), target,
+                                  AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
+    }
+    if (result < 0) {
+      result = av_seek_frame(format_, -1, target, AVSEEK_FLAG_BACKWARD);
+    }
+    if (result < 0 && timeline_ts <= std::chrono::nanoseconds::zero()) {
+      result = av_seek_frame(format_, -1, target, AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
+    }
     if (result < 0) {
       if (result == AVERROR_EXIT) {
         return core::ErrorCode::cancelled;
