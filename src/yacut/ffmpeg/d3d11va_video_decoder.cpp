@@ -4,7 +4,6 @@
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -20,7 +19,7 @@
 #endif
 
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/ffmpeg/video_decoder_common.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
 
 extern "C" {
@@ -36,50 +35,6 @@ extern "C" {
 
 namespace yacut::ffmpeg {
 namespace {
-
-std::string to_lower_ascii(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const char ch : text) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-  }
-  return out;
-}
-
-std::string canonical_codec_name(std::string_view name) {
-  const std::string lower = to_lower_ascii(name);
-  if (lower == "h264" || lower == "avc" || lower == "avc1") {
-    return "h264";
-  }
-  if (lower == "hevc" || lower == "h265" || lower == "hvc1" || lower == "hev1") {
-    return "hevc";
-  }
-  if (lower == "av1" || lower == "av01") {
-    return "av1";
-  }
-  if (lower == "vp9" || lower == "vp09") {
-    return "vp9";
-  }
-  if (lower == "vp8" || lower == "vp08") {
-    return "vp8";
-  }
-  if (lower == "mpeg2video" || lower == "mpeg2" || lower == "mpg2") {
-    return "mpeg2video";
-  }
-  if (lower == "vc1" || lower == "wvc1") {
-    return "vc1";
-  }
-  if (lower == "wmv3") {
-    return "wmv3";
-  }
-  if (lower == "mjpeg" || lower == "mjpg") {
-    return "mjpeg";
-  }
-  if (lower == "mpeg4" || lower == "mp4v" || lower == "xvid" || lower == "divx") {
-    return "mpeg4";
-  }
-  return lower;
-}
 
 #if defined(_WIN32)
 
@@ -118,46 +73,6 @@ constexpr GUID kGuidMjpegVld420 = {
 
 bool guid_equal(const GUID& a, const GUID& b) noexcept {
   return std::memcmp(&a, &b, sizeof(GUID)) == 0;
-}
-
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
-
-AVCodecID codec_id_for_canonical(std::string_view canonical) noexcept {
-  if (canonical == "h264") {
-    return AV_CODEC_ID_H264;
-  }
-  if (canonical == "hevc") {
-    return AV_CODEC_ID_HEVC;
-  }
-  if (canonical == "av1") {
-    return AV_CODEC_ID_AV1;
-  }
-  if (canonical == "vp9") {
-    return AV_CODEC_ID_VP9;
-  }
-  if (canonical == "vp8") {
-    return AV_CODEC_ID_VP8;
-  }
-  if (canonical == "mpeg2video") {
-    return AV_CODEC_ID_MPEG2VIDEO;
-  }
-  if (canonical == "vc1") {
-    return AV_CODEC_ID_VC1;
-  }
-  if (canonical == "wmv3") {
-    return AV_CODEC_ID_WMV3;
-  }
-  if (canonical == "mjpeg") {
-    return AV_CODEC_ID_MJPEG;
-  }
-  if (canonical == "mpeg4") {
-    return AV_CODEC_ID_MPEG4;
-  }
-  return AV_CODEC_ID_NONE;
 }
 
 // 查找支持 AV_HWDEVICE_TYPE_D3D11VA 的 FFmpeg 解码器（例如 AV1 需挑原生 "av1" 而非 libdav1d）。
@@ -263,95 +178,6 @@ AVPixelFormat select_d3d11_hw_format(AVCodecContext* /*ctx*/, const AVPixelForma
   }
   return AV_PIX_FMT_NONE;
 }
-
-bool attach_annexb_extradata(AVCodecContext& context,
-                             const std::vector<std::span<const std::uint8_t>>& sets) {
-  std::size_t total = 0;
-  for (const auto& set : sets) {
-    total += 4 + set.size();
-  }
-  if (total == 0) {
-    return true;
-  }
-  auto* buffer = static_cast<std::uint8_t*>(av_mallocz(total + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::size_t offset = 0;
-  for (const auto& set : sets) {
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 1;
-    if (!set.empty()) {
-      std::memcpy(buffer + offset, set.data(), set.size());
-      offset += set.size();
-    }
-  }
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(total);
-  return true;
-}
-
-bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t> bytes) {
-  if (bytes.empty()) {
-    return true;
-  }
-  auto* buffer =
-      static_cast<std::uint8_t*>(av_mallocz(bytes.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::memcpy(buffer, bytes.data(), bytes.size());
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(bytes.size());
-  return true;
-}
-
-bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept {
-  std::size_t position = 0;
-  while (position < input.size()) {
-    if (input.size() - position < 4) {
-      return false;
-    }
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24) |
-                               (static_cast<std::size_t>(input[position + 1]) << 16) |
-                               (static_cast<std::size_t>(input[position + 2]) << 8) |
-                               static_cast<std::size_t>(input[position + 3]);
-    position += 4;
-    if (length == 0 || length > input.size() - position) {
-      return false;
-    }
-    position += length;
-  }
-
-  position = 0;
-  while (position < input.size()) {
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24) |
-                               (static_cast<std::size_t>(input[position + 1]) << 16) |
-                               (static_cast<std::size_t>(input[position + 2]) << 8) |
-                               static_cast<std::size_t>(input[position + 3]);
-    out[position] = 0;
-    out[position + 1] = 0;
-    out[position + 2] = 0;
-    out[position + 3] = 1;
-    position += 4;
-    std::memcpy(out + position, input.data() + position, length);
-    position += length;
-  }
-  return true;
-}
-
-struct AvPacketDeleter {
-  void operator()(AVPacket* pkt) const noexcept {
-    if (pkt != nullptr) {
-      av_packet_free(&pkt);
-    }
-  }
-};
-using AvPacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 
 std::size_t semi_planar_compact_bytes(std::uint32_t width, std::uint32_t height,
                                       std::size_t bytes_per_sample) noexcept {
@@ -494,17 +320,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     context_->thread_count = 1;  // D3D11VA 硬件解码避免多线程争用 DXGI 设备锁
 
     const bool nalu_stream = (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC);
-    bool extradata_ok = true;
-    if (nalu_stream) {
-      if (!config.parameter_sets.empty()) {
-        extradata_ok = attach_annexb_extradata(*context_, config.parameter_sets);
-      } else if (!config.extradata.empty()) {
-        extradata_ok = attach_raw_extradata(*context_, config.extradata);
-      }
-    } else if (!config.extradata.empty()) {
-      extradata_ok = attach_raw_extradata(*context_, config.extradata);
-    }
-    if (!extradata_ok) {
+    if (!attach_decoder_extradata(*context_, config, nalu_stream)) {
       reset_session();
       return core::ErrorCode::decode_failed;
     }
@@ -825,19 +641,11 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 
     hal::DecodedFrame decoded;
     decoded.frame = core::FrameRef(std::move(handle));
-    const std::int64_t ts = hw_frame_->best_effort_timestamp != AV_NOPTS_VALUE
-                                ? hw_frame_->best_effort_timestamp
-                                : hw_frame_->pts;
-    decoded.pts = (ts != AV_NOPTS_VALUE) ? std::chrono::nanoseconds{ts} : last_submitted_pts_;
+    decoded.pts = resolve_frame_pts(hw_frame_, last_submitted_pts_);
     decoded.completion_fence = 0;
-    const hal::ColorInfo frame_color = extract_av_color_info(
-        hw_frame_->color_primaries, hw_frame_->color_trc, hw_frame_->colorspace,
-        hw_frame_->color_range, is_p010 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12);
-    hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
-    if (color.bit_depth == hal::BitDepth::unknown) {
-      color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
-    }
-    decoded.color = color;
+    decoded.color = populate_decoded_frame_color(
+        hw_frame_, is_p010 ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12, output_color_,
+        is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
     decoded.width = w;
     decoded.height = h;
     decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
@@ -901,19 +709,11 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 
     hal::DecodedFrame decoded;
     decoded.frame = core::FrameRef(std::move(handle));
-    const std::int64_t ts =
-        src->best_effort_timestamp != AV_NOPTS_VALUE ? src->best_effort_timestamp : src->pts;
-    decoded.pts = (ts != AV_NOPTS_VALUE) ? std::chrono::nanoseconds{ts} : last_submitted_pts_;
+    decoded.pts = resolve_frame_pts(src, last_submitted_pts_);
     decoded.completion_fence = 0;
-
-    const hal::ColorInfo frame_color = extract_av_color_info(
-        src->color_primaries, src->color_trc, src->colorspace, src->color_range,
-        static_cast<AVPixelFormat>(src->format));
-    hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
-    if (color.bit_depth == hal::BitDepth::unknown) {
-      color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
-    }
-    decoded.color = color;
+    decoded.color = populate_decoded_frame_color(
+        src, static_cast<AVPixelFormat>(src->format), output_color_,
+        is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
     decoded.width = w;
     decoded.height = h;
     decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;

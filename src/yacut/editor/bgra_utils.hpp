@@ -20,6 +20,12 @@
 
 namespace yacut::editor::detail {
 
+// 向下对齐到 >= 2 的偶数（视频编码 / YUV420P 尺寸约束）。
+std::uint32_t align_even_min2(std::uint32_t value) noexcept;
+
+// 四舍五入到 >= 2 的偶数。
+std::uint32_t round_to_even_min2(double value) noexcept;
+
 // 统一 BGRA8 双线性重采样（支持 FillMode::aspect_fit / aspect_fill / stretch，留边填不透明黑）。
 void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
                          std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h,

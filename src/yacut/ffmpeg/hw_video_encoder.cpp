@@ -7,8 +7,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,10 +23,10 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 
-#include "yacut/core/color_math.hpp"
-#include "yacut/ffmpeg/encoded_packet.hpp"
+#include "yacut/core/pixel_pack_utils.hpp"
+#include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/parameter_sets.hpp"
-#include "yacut/hal/renderer.hpp"
+#include "yacut/ffmpeg/video_encoder_common.hpp"
 
 namespace yacut::ffmpeg {
 namespace {
@@ -38,236 +36,6 @@ constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxHwWidth = 8192;
 constexpr std::uint32_t kMaxHwHeight = 4320;
 constexpr std::uint32_t kMaxHwSessions = 8;
-
-inline std::uint8_t clamp_u8(int value) noexcept {
-  return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
-}
-
-using RgbToYuvCoeffs = core::color_math::RgbToYuvFixedQ8;
-
-RgbToYuvCoeffs select_coeffs(const hal::ColorInfo& color) noexcept {
-  return core::color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
-}
-
-void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                           bool is_rgba, const hal::ColorInfo& color, AVFrame* dst) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  std::uint8_t* y_plane = dst->data[0];
-  std::uint8_t* uv_plane = dst->data[1];
-  const int y_stride = dst->linesize[0];
-  const int uv_stride = dst->linesize[1];
-
-  for (std::uint32_t y = 0; y < height; y += 2) {
-    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
-    const std::uint8_t* src1 = src0 + src_stride;
-    std::uint8_t* y0 = y_plane + static_cast<std::size_t>(y) * static_cast<std::size_t>(y_stride);
-    std::uint8_t* y1 = y0 + y_stride;
-    std::uint8_t* uv_row =
-        uv_plane + static_cast<std::size_t>(y / 2U) * static_cast<std::size_t>(uv_stride);
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p01 = p00 + 4U;
-      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p11 = p10 + 4U;
-
-      const int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
-      const int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
-      const int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
-      const int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
-
-      y0[x] = clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset);
-      y0[x + 1] = clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset);
-      y1[x] = clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset);
-      y1[x + 1] = clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset);
-
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
-
-      uv_row[x] = clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128);
-      uv_row[x + 1] = clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128);
-    }
-  }
-}
-
-void convert_rgb32_to_yuv420p(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                              bool is_rgba, const hal::ColorInfo& color, AVFrame* dst) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  std::uint8_t* y_plane = dst->data[0];
-  std::uint8_t* u_plane = dst->data[1];
-  std::uint8_t* v_plane = dst->data[2];
-  const int y_stride = dst->linesize[0];
-  const int u_stride = dst->linesize[1];
-  const int v_stride = dst->linesize[2];
-
-  for (std::uint32_t y = 0; y < height; y += 2) {
-    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
-    const std::uint8_t* src1 = src0 + src_stride;
-    std::uint8_t* y0 = y_plane + static_cast<std::size_t>(y) * static_cast<std::size_t>(y_stride);
-    std::uint8_t* y1 = y0 + y_stride;
-    std::uint8_t* u_row =
-        u_plane + static_cast<std::size_t>(y / 2U) * static_cast<std::size_t>(u_stride);
-    std::uint8_t* v_row =
-        v_plane + static_cast<std::size_t>(y / 2U) * static_cast<std::size_t>(v_stride);
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p01 = p00 + 4U;
-      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p11 = p10 + 4U;
-
-      const int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
-      const int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
-      const int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
-      const int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
-
-      y0[x] = clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset);
-      y0[x + 1] = clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset);
-      y1[x] = clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset);
-      y1[x + 1] = clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset);
-
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
-
-      u_row[x / 2U] = clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128);
-      v_row[x / 2U] = clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128);
-    }
-  }
-}
-
-void convert_rgb32_to_p010(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                           bool is_rgba, const hal::ColorInfo& color, AVFrame* dst) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  std::uint8_t* y_plane = dst->data[0];
-  std::uint8_t* uv_plane = dst->data[1];
-  const int y_stride = dst->linesize[0];
-  const int uv_stride = dst->linesize[1];
-
-  for (std::uint32_t y = 0; y < height; y += 2) {
-    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
-    const std::uint8_t* src1 = src0 + src_stride;
-    auto* y0 = reinterpret_cast<std::uint16_t*>(y_plane +
-                                                static_cast<std::size_t>(y) *
-                                                    static_cast<std::size_t>(y_stride));
-    auto* y1 = reinterpret_cast<std::uint16_t*>(y_plane +
-                                                static_cast<std::size_t>(y + 1U) *
-                                                    static_cast<std::size_t>(y_stride));
-    auto* uv_row = reinterpret_cast<std::uint16_t*>(uv_plane +
-                                                    static_cast<std::size_t>(y / 2U) *
-                                                        static_cast<std::size_t>(uv_stride));
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p01 = p00 + 4U;
-      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p11 = p10 + 4U;
-
-      const int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
-      const int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
-      const int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
-      const int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
-
-      y0[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset) << 8);
-      y0[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset) << 8);
-      y1[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset) << 8);
-      y1[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset) << 8);
-
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
-
-      uv_row[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128) << 8);
-      uv_row[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128) << 8);
-    }
-  }
-}
-
-AVColorPrimaries to_av_primaries(hal::ColorPrimaries p) noexcept {
-  switch (p) {
-    case hal::ColorPrimaries::bt709:
-      return AVCOL_PRI_BT709;
-    case hal::ColorPrimaries::bt601:
-      return AVCOL_PRI_SMPTE170M;
-    case hal::ColorPrimaries::display_p3:
-      return AVCOL_PRI_SMPTE432;
-    case hal::ColorPrimaries::bt2020:
-      return AVCOL_PRI_BT2020;
-    case hal::ColorPrimaries::unspecified:
-      return AVCOL_PRI_UNSPECIFIED;
-  }
-  return AVCOL_PRI_UNSPECIFIED;
-}
-
-AVColorTransferCharacteristic to_av_transfer(hal::TransferFunction t) noexcept {
-  switch (t) {
-    case hal::TransferFunction::sdr:
-      return AVCOL_TRC_BT709;
-    case hal::TransferFunction::srgb:
-      return AVCOL_TRC_IEC61966_2_1;
-    case hal::TransferFunction::linear:
-      return AVCOL_TRC_LINEAR;
-    case hal::TransferFunction::pq:
-      return AVCOL_TRC_SMPTE2084;
-    case hal::TransferFunction::hlg:
-      return AVCOL_TRC_ARIB_STD_B67;
-    case hal::TransferFunction::unspecified:
-      return AVCOL_TRC_UNSPECIFIED;
-  }
-  return AVCOL_TRC_UNSPECIFIED;
-}
-
-AVColorSpace to_av_colorspace(hal::MatrixCoefficients m) noexcept {
-  switch (m) {
-    case hal::MatrixCoefficients::bt709:
-      return AVCOL_SPC_BT709;
-    case hal::MatrixCoefficients::bt601:
-      return AVCOL_SPC_SMPTE170M;
-    case hal::MatrixCoefficients::bt2020_ncl:
-      return AVCOL_SPC_BT2020_NCL;
-    case hal::MatrixCoefficients::smpte2085:
-      return AVCOL_SPC_SMPTE2085;
-    case hal::MatrixCoefficients::identity:
-      return AVCOL_SPC_RGB;
-    case hal::MatrixCoefficients::unspecified:
-      return AVCOL_SPC_UNSPECIFIED;
-  }
-  return AVCOL_SPC_UNSPECIFIED;
-}
-
-AVColorRange to_av_range(hal::ColorRange r) noexcept {
-  switch (r) {
-    case hal::ColorRange::limited:
-      return AVCOL_RANGE_MPEG;
-    case hal::ColorRange::full:
-      return AVCOL_RANGE_JPEG;
-    case hal::ColorRange::unspecified:
-      return AVCOL_RANGE_UNSPECIFIED;
-  }
-  return AVCOL_RANGE_UNSPECIFIED;
-}
 
 std::vector<const char*> candidate_names_for_platform(hal::VideoCodec codec) {
 #if defined(_WIN32)
@@ -345,34 +113,6 @@ bool codec_supports_pix_fmt(const AVCodec* codec, AVPixelFormat target) noexcept
   return true;
 }
 
-std::uint64_t estimate_auto_bitrate(const hal::VideoEncoderConfig& config) noexcept {
-  double bpp = 0.16;
-  switch (config.quality_preset) {
-    case hal::VideoQualityPreset::low:
-      bpp = 0.05;
-      break;
-    case hal::VideoQualityPreset::standard:
-      bpp = 0.10;
-      break;
-    case hal::VideoQualityPreset::high:
-      bpp = 0.18;
-      break;
-    case hal::VideoQualityPreset::ultra:
-      bpp = 0.32;
-      break;
-  }
-  if (config.codec == hal::VideoCodec::hevc) {
-    bpp *= 0.65;
-  } else if (config.codec == hal::VideoCodec::av1) {
-    bpp *= 0.55;
-  }
-  const double fps =
-      static_cast<double>(config.fps_numerator) / static_cast<double>(config.fps_denominator);
-  const double pixels_per_sec =
-      static_cast<double>(config.width) * static_cast<double>(config.height) * fps;
-  return std::max<std::uint64_t>(200'000ULL, static_cast<std::uint64_t>(pixels_per_sec * bpp));
-}
-
 int quality_to_qp(const hal::VideoEncoderConfig& config) noexcept {
   if (config.rate_control == hal::VideoRateControlMode::constant_quality) {
     const float q = std::clamp(config.quality, 0.0F, 1.0F);
@@ -389,17 +129,6 @@ int quality_to_qp(const hal::VideoEncoderConfig& config) noexcept {
       return 16;
   }
   return 20;
-}
-
-bool is_annexb_start(std::span<const std::uint8_t> bytes) noexcept {
-  if (bytes.size() >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x00 &&
-      bytes[3] == 0x01) {
-    return true;
-  }
-  if (bytes.size() >= 3 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0x01) {
-    return true;
-  }
-  return false;
 }
 
 bool ends_with(std::string_view text, std::string_view suffix) noexcept {
@@ -452,23 +181,8 @@ class FFmpegHwVideoEncoder::Impl {
 
     close();
 
-    hal::ColorInfo color = config.input_color;
-    if (color.primaries == hal::ColorPrimaries::unspecified) {
-      color.primaries = hal::ColorPrimaries::bt709;
-    }
-    if (color.transfer == hal::TransferFunction::unspecified) {
-      color.transfer = hal::TransferFunction::sdr;
-    }
-    if (color.matrix == hal::MatrixCoefficients::identity ||
-        color.matrix == hal::MatrixCoefficients::unspecified) {
-      color.matrix = hal::MatrixCoefficients::bt709;
-    }
-    if (color.range == hal::ColorRange::unspecified) {
-      color.range = hal::ColorRange::limited;
-    }
-    if (color.bit_depth == hal::BitDepth::unknown) {
-      color.bit_depth = is_10bit ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
-    }
+    const hal::ColorInfo color = normalize_encoder_color(
+        config.input_color, is_10bit ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
 
     const hal::ExportVideoTimeBase tb =
         hal::compute_export_video_time_base(config.fps_numerator, config.fps_denominator);
@@ -482,7 +196,6 @@ class FFmpegHwVideoEncoder::Impl {
         config_ = config;
         effective_color_ = color;
         time_base_ = tb;
-        is_10bit_ = is_10bit;
         backend_name_ = std::string("ffmpeg-") + name;
         flushed_ = false;
         configured_ = true;
@@ -525,45 +238,7 @@ class FFmpegHwVideoEncoder::Impl {
     if (!configured_ || context_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
-    av_packet_unref(packet_);
-    const int received = avcodec_receive_packet(context_, packet_);
-    if (received == AVERROR(EAGAIN)) {
-      return core::ErrorCode::not_ready;
-    }
-    if (received == AVERROR_EOF) {
-      return core::ErrorCode::container_eof;
-    }
-    if (received < 0) {
-      return core::ErrorCode::encode_failed;
-    }
-
-    core::Expected<EncodedPacket> adopted = adopt_native_packet(packet_);
-    if (!adopted) {
-      return adopted.error();
-    }
-    EncodedPacket out = std::move(adopted).value();
-    const std::int64_t pts_ticks =
-        (packet_->pts != AV_NOPTS_VALUE) ? packet_->pts : packet_->dts;
-    const std::int64_t dts_ticks =
-        (packet_->dts != AV_NOPTS_VALUE) ? packet_->dts : pts_ticks;
-    out.pts = std::chrono::nanoseconds{
-        av_rescale_q(pts_ticks, context_->time_base, kNanosecondsTimeBase)};
-    out.dts = std::chrono::nanoseconds{
-        av_rescale_q(dts_ticks, context_->time_base, kNanosecondsTimeBase)};
-    out.raw_pts = pts_ticks;
-    out.raw_dts = dts_ticks;
-    out.raw_duration = packet_->duration > 0 ? packet_->duration : time_base_.ticks_per_frame;
-    out.time_base_num = static_cast<std::uint32_t>(context_->time_base.num);
-    out.time_base_den = static_cast<std::uint32_t>(context_->time_base.den);
-    out.kind = StreamKind::video;
-    out.stream_index = 0;
-    out.is_key_frame = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
-    const bool is_nalu =
-        (config_.codec == hal::VideoCodec::h264 || config_.codec == hal::VideoCodec::hevc);
-    out.bitstream_format = !is_nalu ? BitstreamFormat::raw_packet
-                                    : (is_annexb_start(out.data) ? BitstreamFormat::annexb
-                                                                 : BitstreamFormat::avcc);
-    return out;
+    return receive_encoded_packet(context_, packet_, config_.codec, time_base_);
   }
 
   core::Status flush() {
@@ -594,26 +269,11 @@ class FFmpegHwVideoEncoder::Impl {
   }
 
   hal::VideoStreamParams stream_params() const {
-    hal::VideoStreamParams params;
     if (!configured_) {
-      return params;
+      return hal::VideoStreamParams{};
     }
-    params.codec = config_.codec;
-    params.profile = config_.profile;
-    params.width = config_.width;
-    params.height = config_.height;
-    params.frame_duration = std::chrono::nanoseconds{
-        kNanosecondsPerSecond * static_cast<std::int64_t>(time_base_.fps_den) /
-        static_cast<std::int64_t>(time_base_.fps_num)};
-    params.fps_numerator = time_base_.fps_num;
-    params.fps_denominator = time_base_.fps_den;
-    params.time_base_num = 1U;
-    params.time_base_den = time_base_.timescale;
-    params.parameter_sets = parameter_sets_.sets();
-    params.extradata = raw_extradata_;
-    params.color = effective_color_;
-    params.hdr_metadata = config_.hdr_metadata;
-    return params;
+    return build_video_stream_params(config_, time_base_, effective_color_, parameter_sets_,
+                                     raw_extradata_);
   }
 
   std::string_view backend_name() const noexcept { return backend_name_; }
@@ -659,10 +319,10 @@ class FFmpegHwVideoEncoder::Impl {
     if (config.closed_gop) {
       context_->flags |= AV_CODEC_FLAG_CLOSED_GOP;
     }
-    context_->color_primaries = to_av_primaries(color.primaries);
-    context_->color_trc = to_av_transfer(color.transfer);
-    context_->colorspace = to_av_colorspace(color.matrix);
-    context_->color_range = to_av_range(color.range);
+    context_->color_primaries = to_av_color_primaries(color.primaries);
+    context_->color_trc = to_av_color_transfer(color.transfer);
+    context_->colorspace = to_av_color_space(color.matrix);
+    context_->color_range = to_av_color_range(color.range);
 
     if (is_vaapi) {
       if (av_hwdevice_ctx_create(&hw_device_ctx_, AV_HWDEVICE_TYPE_VAAPI, nullptr, nullptr, 0) <
@@ -691,24 +351,8 @@ class FFmpegHwVideoEncoder::Impl {
       use_vaapi_upload_ = false;
     }
 
-    const bool all_intra = (config.keyframe_interval.count() == 0);
-    if (all_intra) {
-      context_->gop_size = 1;
-      context_->max_b_frames = 0;
-    } else {
-      const double fps = static_cast<double>(config.fps_numerator) /
-                         static_cast<double>(config.fps_denominator);
-      const long long gop = std::llround(
-          static_cast<double>(config.keyframe_interval.count()) * fps / 1000.0);
-      context_->gop_size = static_cast<int>(std::max<long long>(1, gop));
-      if (is_v4l2 || config.profile == hal::VideoProfile::h264_baseline) {
-        context_->max_b_frames = 0;
-      } else if (config.max_b_frames >= 0) {
-        context_->max_b_frames = config.max_b_frames;
-      } else {
-        context_->max_b_frames = 2;
-      }
-    }
+    apply_gop_and_bframes(context_, config, /*force_all_intra=*/false,
+                          /*force_no_bframes=*/is_v4l2);
 
     // 按各厂商硬件编码器映射速度档位与码控参数。
     const hal::VideoRateControlMode mode =
@@ -717,7 +361,7 @@ class FFmpegHwVideoEncoder::Impl {
             : config.rate_control;
     const int qp = quality_to_qp(config);
     const std::uint64_t target_br =
-        config.bitrate > 0 ? config.bitrate : estimate_auto_bitrate(config);
+        config.bitrate > 0 ? config.bitrate : core::estimate_auto_video_bitrate(config);
     const std::uint64_t max_br =
         config.max_bitrate > 0 ? std::max(config.max_bitrate, target_br) : (target_br * 3U / 2U);
 
@@ -823,27 +467,8 @@ class FFmpegHwVideoEncoder::Impl {
         return false;
       }
     }
-    sw_pix_fmt_ = sw_fmt;
 
-    parameter_sets_.clear();
-    raw_extradata_.clear();
-    const bool is_nalu =
-        (config.codec == hal::VideoCodec::h264 || config.codec == hal::VideoCodec::hevc);
-    if (context_->extradata != nullptr && context_->extradata_size > 0) {
-      if (!is_nalu) {
-        raw_extradata_.assign(context_->extradata,
-                              context_->extradata + context_->extradata_size);
-      } else {
-        const VideoCodec ps_codec =
-            config.codec == hal::VideoCodec::hevc ? VideoCodec::hevc : VideoCodec::h264;
-        const std::span<const std::uint8_t> extradata(
-            context_->extradata, static_cast<std::size_t>(context_->extradata_size));
-        if (!parameter_sets_.parse_extradata(extradata, ps_codec).ok()) {
-          return false;
-        }
-      }
-    }
-    return true;
+    return extract_encoder_extradata(context_, config.codec, parameter_sets_, raw_extradata_);
   }
 
   core::Status submit_frame_internal(const core::FrameRef& frame, std::int64_t pts_ticks) {
@@ -853,128 +478,15 @@ class FFmpegHwVideoEncoder::Impl {
     if (flushed_) {
       return core::ErrorCode::invalid_argument;
     }
-    if (!frame.valid()) {
-      return core::ErrorCode::invalid_argument;
+    const core::Expected<const hal::GpuTexture*> validated =
+        validate_cpu_video_frame(frame, config_.width, config_.height);
+    if (!validated) {
+      return validated.error();
     }
-    const auto* texture = frame.as<hal::GpuTexture>();
-    if (texture == nullptr || texture->native_texture == nullptr ||
-        texture->kind != hal::TextureKind::cpu_buffer) {
-      return core::ErrorCode::invalid_argument;
-    }
-    if (texture->format != hal::PixelFormat::bgra8 && texture->format != hal::PixelFormat::rgba8 &&
-        texture->format != hal::PixelFormat::nv12 && texture->format != hal::PixelFormat::p010) {
-      return core::ErrorCode::unsupported_format;
-    }
-    if (texture->width != config_.width || texture->height != config_.height) {
-      return core::ErrorCode::invalid_argument;
-    }
-
-    if (av_frame_make_writable(sw_frame_) < 0) {
-      return core::ErrorCode::encode_failed;
-    }
-
-    const auto* src_bytes = static_cast<const std::uint8_t*>(texture->native_texture);
-    const std::uint32_t w = config_.width;
-    const std::uint32_t h = config_.height;
-    const std::uint32_t cw = (w + 1U) / 2U;
-    const std::uint32_t ch = (h + 1U) / 2U;
-
-    if (sw_pix_fmt_ == AV_PIX_FMT_NV12) {
-      if (texture->format == hal::PixelFormat::nv12) {
-        for (std::uint32_t y = 0; y < h; ++y) {
-          std::memcpy(sw_frame_->data[0] + static_cast<std::size_t>(y) * sw_frame_->linesize[0],
-                      src_bytes + static_cast<std::size_t>(y) * w, w);
-        }
-        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
-        const std::uint8_t* uv_src = src_bytes + static_cast<std::size_t>(w) * h;
-        for (std::uint32_t cy = 0; cy < ch; ++cy) {
-          std::memcpy(sw_frame_->data[1] + static_cast<std::size_t>(cy) * sw_frame_->linesize[1],
-                      uv_src + static_cast<std::size_t>(cy) * uv_row_bytes, uv_row_bytes);
-        }
-      } else if (texture->format == hal::PixelFormat::p010) {
-        const auto* y16 = reinterpret_cast<const std::uint16_t*>(src_bytes);
-        for (std::uint32_t y = 0; y < h; ++y) {
-          std::uint8_t* row =
-              sw_frame_->data[0] + static_cast<std::size_t>(y) * sw_frame_->linesize[0];
-          const std::uint16_t* srow = y16 + static_cast<std::size_t>(y) * w;
-          for (std::uint32_t x = 0; x < w; ++x) {
-            row[x] = static_cast<std::uint8_t>(srow[x] >> 8U);
-          }
-        }
-        const std::size_t uv_elems = static_cast<std::size_t>(cw) * 2U;
-        const auto* uv16 = y16 + static_cast<std::size_t>(w) * h;
-        for (std::uint32_t cy = 0; cy < ch; ++cy) {
-          std::uint8_t* row =
-              sw_frame_->data[1] + static_cast<std::size_t>(cy) * sw_frame_->linesize[1];
-          const std::uint16_t* srow = uv16 + static_cast<std::size_t>(cy) * uv_elems;
-          for (std::size_t x = 0; x < uv_elems; ++x) {
-            row[x] = static_cast<std::uint8_t>(srow[x] >> 8U);
-          }
-        }
-      } else {
-        convert_rgb32_to_nv12(src_bytes, w, h, texture->format == hal::PixelFormat::rgba8,
-                              effective_color_, sw_frame_);
-      }
-    } else if (sw_pix_fmt_ == AV_PIX_FMT_YUV420P) {
-      if (texture->format == hal::PixelFormat::nv12) {
-        for (std::uint32_t y = 0; y < h; ++y) {
-          std::memcpy(sw_frame_->data[0] + static_cast<std::size_t>(y) * sw_frame_->linesize[0],
-                      src_bytes + static_cast<std::size_t>(y) * w, w);
-        }
-        const std::uint8_t* uv_src = src_bytes + static_cast<std::size_t>(w) * h;
-        for (std::uint32_t cy = 0; cy < ch; ++cy) {
-          const std::uint8_t* uv_row = uv_src + static_cast<std::size_t>(cy) * cw * 2U;
-          std::uint8_t* u_dst =
-              sw_frame_->data[1] + static_cast<std::size_t>(cy) * sw_frame_->linesize[1];
-          std::uint8_t* v_dst =
-              sw_frame_->data[2] + static_cast<std::size_t>(cy) * sw_frame_->linesize[2];
-          for (std::uint32_t cx = 0; cx < cw; ++cx) {
-            u_dst[cx] = uv_row[cx * 2U + 0];
-            v_dst[cx] = uv_row[cx * 2U + 1];
-          }
-        }
-      } else if (texture->format == hal::PixelFormat::p010) {
-        return core::ErrorCode::unsupported_format;
-      } else {
-        convert_rgb32_to_yuv420p(src_bytes, w, h, texture->format == hal::PixelFormat::rgba8,
-                                 effective_color_, sw_frame_);
-      }
-    } else if (sw_pix_fmt_ == AV_PIX_FMT_P010LE) {
-      if (texture->format == hal::PixelFormat::p010) {
-        const std::size_t y_row_bytes = static_cast<std::size_t>(w) * 2U;
-        for (std::uint32_t y = 0; y < h; ++y) {
-          std::memcpy(sw_frame_->data[0] + static_cast<std::size_t>(y) * sw_frame_->linesize[0],
-                      src_bytes + static_cast<std::size_t>(y) * y_row_bytes, y_row_bytes);
-        }
-        const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 4U;
-        const std::uint8_t* uv_src = src_bytes + y_row_bytes * h;
-        for (std::uint32_t cy = 0; cy < ch; ++cy) {
-          std::memcpy(sw_frame_->data[1] + static_cast<std::size_t>(cy) * sw_frame_->linesize[1],
-                      uv_src + static_cast<std::size_t>(cy) * uv_row_bytes, uv_row_bytes);
-        }
-      } else if (texture->format == hal::PixelFormat::nv12) {
-        for (std::uint32_t y = 0; y < h; ++y) {
-          auto* row = reinterpret_cast<std::uint16_t*>(
-              sw_frame_->data[0] + static_cast<std::size_t>(y) * sw_frame_->linesize[0]);
-          const std::uint8_t* srow = src_bytes + static_cast<std::size_t>(y) * w;
-          for (std::uint32_t x = 0; x < w; ++x) {
-            row[x] = static_cast<std::uint16_t>(srow[x]) << 8U;
-          }
-        }
-        const std::size_t uv_elems = static_cast<std::size_t>(cw) * 2U;
-        const std::uint8_t* uv_src = src_bytes + static_cast<std::size_t>(w) * h;
-        for (std::uint32_t cy = 0; cy < ch; ++cy) {
-          auto* row = reinterpret_cast<std::uint16_t*>(
-              sw_frame_->data[1] + static_cast<std::size_t>(cy) * sw_frame_->linesize[1]);
-          const std::uint8_t* srow = uv_src + static_cast<std::size_t>(cy) * uv_elems;
-          for (std::size_t x = 0; x < uv_elems; ++x) {
-            row[x] = static_cast<std::uint16_t>(srow[x]) << 8U;
-          }
-        }
-      } else {
-        convert_rgb32_to_p010(src_bytes, w, h, texture->format == hal::PixelFormat::rgba8,
-                              effective_color_, sw_frame_);
-      }
+    if (const core::Status packed =
+            pack_cpu_texture_to_avframe(*validated.value(), effective_color_, sw_frame_);
+        !packed.ok()) {
+      return packed;
     }
 
     AVFrame* frame_to_send = sw_frame_;
@@ -989,23 +501,7 @@ class FFmpegHwVideoEncoder::Impl {
       frame_to_send = hw_frame_;
     }
 
-    frame_to_send->pts = pts_ticks;
-#if LIBAVUTIL_VERSION_MAJOR >= 58
-    frame_to_send->duration = time_base_.ticks_per_frame;
-#endif
-    frame_to_send->color_primaries = context_->color_primaries;
-    frame_to_send->color_trc = context_->color_trc;
-    frame_to_send->colorspace = context_->colorspace;
-    frame_to_send->color_range = context_->color_range;
-
-    const int sent = avcodec_send_frame(context_, frame_to_send);
-    if (sent == AVERROR(EAGAIN)) {
-      return core::ErrorCode::not_ready;
-    }
-    if (sent < 0) {
-      return core::ErrorCode::encode_failed;
-    }
-    return {};
+    return stamp_and_send_frame(context_, frame_to_send, pts_ticks, time_base_.ticks_per_frame);
   }
 
   void close() noexcept {
@@ -1030,9 +526,7 @@ class FFmpegHwVideoEncoder::Impl {
     parameter_sets_.clear();
     raw_extradata_.clear();
     backend_name_.clear();
-    sw_pix_fmt_ = AV_PIX_FMT_NONE;
     use_vaapi_upload_ = false;
-    is_10bit_ = false;
     flushed_ = false;
     configured_ = false;
   }
@@ -1043,7 +537,6 @@ class FFmpegHwVideoEncoder::Impl {
   AVFrame* sw_frame_ = nullptr;
   AVFrame* hw_frame_ = nullptr;
   AVPacket* packet_ = nullptr;
-  AVPixelFormat sw_pix_fmt_ = AV_PIX_FMT_NONE;
   ParameterSetStore parameter_sets_;
   std::vector<std::uint8_t> raw_extradata_;
   hal::VideoEncoderConfig config_;
@@ -1051,7 +544,6 @@ class FFmpegHwVideoEncoder::Impl {
   hal::ColorInfo effective_color_;
   std::string backend_name_;
   bool use_vaapi_upload_ = false;
-  bool is_10bit_ = false;
   bool flushed_ = false;
   bool configured_ = false;
 };

@@ -4,17 +4,16 @@
 #include "yacut/ffmpeg/linux_hw_video_decoder.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
-#include <deque>
-#include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/ffmpeg/video_decoder_common.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
 
 extern "C" {
@@ -31,48 +30,10 @@ extern "C" {
 namespace yacut::ffmpeg {
 namespace {
 
-std::string to_lower_ascii(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const char ch : text) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-  }
-  return out;
-}
-
-std::string canonical_codec_name(std::string_view name) {
-  const std::string lower = to_lower_ascii(name);
-  if (lower == "h264" || lower == "avc" || lower == "avc1") return "h264";
-  if (lower == "hevc" || lower == "h265" || lower == "hvc1" || lower == "hev1") return "hevc";
-  if (lower == "av1" || lower == "av01") return "av1";
-  if (lower == "vp9" || lower == "vp09") return "vp9";
-  if (lower == "vp8" || lower == "vp08") return "vp8";
-  if (lower == "mjpeg" || lower == "mjpg") return "mjpeg";
-  if (lower == "mpeg4" || lower == "mp4v" || lower == "xvid" || lower == "divx") return "mpeg4";
-  if (lower == "mpeg2video" || lower == "mpeg2" || lower == "mpg2") return "mpeg2video";
-  if (lower == "vc1" || lower == "wvc1") return "vc1";
-  if (lower == "wmv3") return "wmv3";
-  return lower;
-}
-
 #if defined(__linux__)
 
 constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxDimension = 8192;
-
-AVCodecID codec_id_for_canonical(std::string_view canonical) noexcept {
-  if (canonical == "h264") return AV_CODEC_ID_H264;
-  if (canonical == "hevc") return AV_CODEC_ID_HEVC;
-  if (canonical == "av1") return AV_CODEC_ID_AV1;
-  if (canonical == "vp9") return AV_CODEC_ID_VP9;
-  if (canonical == "vp8") return AV_CODEC_ID_VP8;
-  if (canonical == "mjpeg") return AV_CODEC_ID_MJPEG;
-  if (canonical == "mpeg4") return AV_CODEC_ID_MPEG4;
-  if (canonical == "mpeg2video") return AV_CODEC_ID_MPEG2VIDEO;
-  if (canonical == "vc1") return AV_CODEC_ID_VC1;
-  if (canonical == "wmv3") return AV_CODEC_ID_WMV3;
-  return AV_CODEC_ID_NONE;
-}
 
 const char* v4l2_decoder_name(std::string_view canonical) noexcept {
   if (canonical == "h264") return "h264_v4l2m2m";
@@ -182,81 +143,6 @@ LinuxHwDecoderCapabilityReport probe_linux_hw_once() {
   return report;
 }
 
-bool attach_annexb_extradata(AVCodecContext& context,
-                             const std::vector<std::span<const std::uint8_t>>& sets) {
-  std::size_t total = 0;
-  for (const auto& set : sets) {
-    total += 4 + set.size();
-  }
-  if (total == 0) {
-    return true;
-  }
-  auto* buffer = static_cast<std::uint8_t*>(av_mallocz(total + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::size_t offset = 0;
-  for (const auto& set : sets) {
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 1;
-    if (!set.empty()) {
-      std::memcpy(buffer + offset, set.data(), set.size());
-      offset += set.size();
-    }
-  }
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(total);
-  return true;
-}
-
-bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t> bytes) {
-  if (bytes.empty()) {
-    return true;
-  }
-  auto* buffer =
-      static_cast<std::uint8_t*>(av_mallocz(bytes.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::memcpy(buffer, bytes.data(), bytes.size());
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(bytes.size());
-  return true;
-}
-
-bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept {
-  std::size_t pos = 0;
-  while (pos < input.size()) {
-    if (input.size() - pos < 4) return false;
-    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24) |
-                            (static_cast<std::size_t>(input[pos + 1]) << 16) |
-                            (static_cast<std::size_t>(input[pos + 2]) << 8) |
-                            static_cast<std::size_t>(input[pos + 3]);
-    pos += 4;
-    if (len == 0 || len > input.size() - pos) return false;
-    pos += len;
-  }
-  pos = 0;
-  while (pos < input.size()) {
-    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24) |
-                            (static_cast<std::size_t>(input[pos + 1]) << 16) |
-                            (static_cast<std::size_t>(input[pos + 2]) << 8) |
-                            static_cast<std::size_t>(input[pos + 3]);
-    out[pos] = 0;
-    out[pos + 1] = 0;
-    out[pos + 2] = 0;
-    out[pos + 3] = 1;
-    pos += 4;
-    std::memcpy(out + pos, input.data() + pos, len);
-    pos += len;
-  }
-  return true;
-}
-
 AVPixelFormat select_hw_pix_fmt(AVCodecContext* ctx, const AVPixelFormat* pix_fmts) {
   const auto target = static_cast<AVPixelFormat>(reinterpret_cast<std::intptr_t>(ctx->opaque));
   for (const AVPixelFormat* p = pix_fmts; *p != AV_PIX_FMT_NONE; ++p) {
@@ -267,80 +153,77 @@ AVPixelFormat select_hw_pix_fmt(AVCodecContext* ctx, const AVPixelFormat* pix_fm
   return AV_PIX_FMT_NONE;
 }
 
-    std::size_t semi_planar_bytes(std::uint32_t w, std::uint32_t h, std::size_t bps) noexcept {
-      const std::size_t y_bytes = static_cast<std::size_t>(w) * h * bps;
-      const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
-      const std::size_t ch = (static_cast<std::size_t>(h) + 1U) / 2U;
-      return y_bytes + cw * 2U * ch * bps;
-    }
+std::size_t semi_planar_bytes(std::uint32_t w, std::uint32_t h, std::size_t bps) noexcept {
+  const std::size_t y_bytes = static_cast<std::size_t>(w) * h * bps;
+  const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
+  const std::size_t ch = (static_cast<std::size_t>(h) + 1U) / 2U;
+  return y_bytes + cw * 2U * ch * bps;
+}
 
-    bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
-                                  hal::DecodedPixelFormat& out_fmt) noexcept {
-      if (sw_frame == nullptr || sw_frame->width <= 0 || sw_frame->height <= 0 || dst == nullptr) {
-        return false;
-      }
-      const auto w = static_cast<std::size_t>(sw_frame->width);
-      const auto h = static_cast<std::size_t>(sw_frame->height);
-      const auto cw = (w + 1U) / 2U;
-      const auto ch = (h + 1U) / 2U;
+bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
+                              hal::DecodedPixelFormat& out_fmt) noexcept {
+  if (sw_frame == nullptr || sw_frame->width <= 0 || sw_frame->height <= 0 || dst == nullptr) {
+    return false;
+  }
+  const auto w = static_cast<std::size_t>(sw_frame->width);
+  const auto h = static_cast<std::size_t>(sw_frame->height);
+  const auto cw = (w + 1U) / 2U;
+  const auto ch = (h + 1U) / 2U;
 
-      if (sw_frame->format == AV_PIX_FMT_NV12) {
-        out_fmt = hal::DecodedPixelFormat::nv12;
-        const std::size_t y_bytes = w * h;
-        const std::size_t uv_row = cw * 2U;
-        for (std::size_t y = 0; y < h; ++y) {
-          std::memcpy(dst + y * w,
-                      sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]), w);
-        }
-        std::uint8_t* uv_dst = dst + y_bytes;
-        for (std::size_t cy = 0; cy < ch; ++cy) {
-          std::memcpy(uv_dst + cy * uv_row,
-                      sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]),
-                      uv_row);
-        }
-        return true;
-      }
-      if (sw_frame->format == AV_PIX_FMT_P010LE) {
-        out_fmt = hal::DecodedPixelFormat::p010;
-        const std::size_t y_row = w * 2U;
-        const std::size_t uv_row = cw * 4U;
-        for (std::size_t y = 0; y < h; ++y) {
-          std::memcpy(dst + y * y_row,
-                      sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]),
-                      y_row);
-        }
-        std::uint8_t* uv_dst = dst + y_row * h;
-        for (std::size_t cy = 0; cy < ch; ++cy) {
-          std::memcpy(uv_dst + cy * uv_row,
-                      sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]),
-                      uv_row);
-        }
-        return true;
-      }
-      if (sw_frame->format == AV_PIX_FMT_YUV420P) {
-        out_fmt = hal::DecodedPixelFormat::nv12;
-        const std::size_t y_bytes = w * h;
-        const std::size_t uv_row = cw * 2U;
-        for (std::size_t y = 0; y < h; ++y) {
-          std::memcpy(dst + y * w,
-                      sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]), w);
-        }
-        std::uint8_t* uv_dst = dst + y_bytes;
-        for (std::size_t cy = 0; cy < ch; ++cy) {
-          const std::uint8_t* u_src =
-              sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]);
-          const std::uint8_t* v_src =
-              sw_frame->data[2] + cy * static_cast<std::size_t>(sw_frame->linesize[2]);
-          std::uint8_t* dst_row = uv_dst + cy * uv_row;
-          for (std::size_t cx = 0; cx < cw; ++cx) {
-            dst_row[cx * 2U + 0] = u_src[cx];
-            dst_row[cx * 2U + 1] = v_src[cx];
-          }
-        }
-        return true;
-      }
-      return false;
+  if (sw_frame->format == AV_PIX_FMT_NV12) {
+    out_fmt = hal::DecodedPixelFormat::nv12;
+    const std::size_t y_bytes = w * h;
+    const std::size_t uv_row = cw * 2U;
+    for (std::size_t y = 0; y < h; ++y) {
+      std::memcpy(dst + y * w,
+                  sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]), w);
     }
+    std::uint8_t* uv_dst = dst + y_bytes;
+    for (std::size_t cy = 0; cy < ch; ++cy) {
+      std::memcpy(uv_dst + cy * uv_row,
+                  sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]), uv_row);
+    }
+    return true;
+  }
+  if (sw_frame->format == AV_PIX_FMT_P010LE) {
+    out_fmt = hal::DecodedPixelFormat::p010;
+    const std::size_t y_row = w * 2U;
+    const std::size_t uv_row = cw * 4U;
+    for (std::size_t y = 0; y < h; ++y) {
+      std::memcpy(dst + y * y_row,
+                  sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]), y_row);
+    }
+    std::uint8_t* uv_dst = dst + y_row * h;
+    for (std::size_t cy = 0; cy < ch; ++cy) {
+      std::memcpy(uv_dst + cy * uv_row,
+                  sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]), uv_row);
+    }
+    return true;
+  }
+  if (sw_frame->format == AV_PIX_FMT_YUV420P) {
+    out_fmt = hal::DecodedPixelFormat::nv12;
+    const std::size_t y_bytes = w * h;
+    const std::size_t uv_row = cw * 2U;
+    for (std::size_t y = 0; y < h; ++y) {
+      std::memcpy(dst + y * w,
+                  sw_frame->data[0] + y * static_cast<std::size_t>(sw_frame->linesize[0]), w);
+    }
+    std::uint8_t* uv_dst = dst + y_bytes;
+    for (std::size_t cy = 0; cy < ch; ++cy) {
+      const std::uint8_t* u_src =
+          sw_frame->data[1] + cy * static_cast<std::size_t>(sw_frame->linesize[1]);
+      const std::uint8_t* v_src =
+          sw_frame->data[2] + cy * static_cast<std::size_t>(sw_frame->linesize[2]);
+      std::uint8_t* dst_row = uv_dst + cy * uv_row;
+      for (std::size_t cx = 0; cx < cw; ++cx) {
+        dst_row[cx * 2U + 0] = u_src[cx];
+        dst_row[cx * 2U + 1] = v_src[cx];
+      }
+    }
+    return true;
+  }
+  return false;
+}
 
 #endif  // defined(__linux__)
 
@@ -428,16 +311,6 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     const AVCodecID codec_id = codec_id_for_canonical(canonical);
     const bool is_nalu = (canonical == "h264" || canonical == "hevc");
 
-    auto attach_extradata_for = [&](AVCodecContext& ctx) -> bool {
-      if (is_nalu) {
-        if (!config.parameter_sets.empty()) {
-          return attach_annexb_extradata(ctx, config.parameter_sets);
-        }
-        return attach_raw_extradata(ctx, config.extradata);
-      }
-      return attach_raw_extradata(ctx, config.extradata);
-    };
-
     auto try_open_device = [&](AVHWDeviceType dev_type) -> bool {
       AVPixelFormat hw_fmt = AV_PIX_FMT_NONE;
       const AVCodec* codec = find_hw_device_codec(codec_id, dev_type, hw_fmt);
@@ -458,7 +331,8 @@ class FFmpegLinuxHwVideoDecoder::Impl {
       context_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
       context_->opaque = reinterpret_cast<void*>(static_cast<std::intptr_t>(hw_fmt));
       context_->get_format = &select_hw_pix_fmt;
-      if (!attach_extradata_for(*context_) || avcodec_open2(context_, codec, nullptr) < 0) {
+      if (!attach_decoder_extradata(*context_, config, is_nalu) ||
+          avcodec_open2(context_, codec, nullptr) < 0) {
         return false;
       }
       hw_pix_fmt_ = hw_fmt;
@@ -484,7 +358,8 @@ class FFmpegLinuxHwVideoDecoder::Impl {
       context_->width = static_cast<int>(config.width);
       context_->height = static_cast<int>(config.height);
       context_->pkt_timebase = kNanosecondsTimeBase;
-      if (!attach_extradata_for(*context_) || avcodec_open2(context_, codec, nullptr) < 0) {
+      if (!attach_decoder_extradata(*context_, config, is_nalu) ||
+          avcodec_open2(context_, codec, nullptr) < 0) {
         return false;
       }
       hw_pix_fmt_ = AV_PIX_FMT_NONE;
@@ -588,95 +463,8 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     // 导出 DMA-BUF fd 供 Vulkan VK_EXT_external_memory_dma_buf 零拷贝采样；失败无感回落 CPU 拷贝。
     if (hw_pix_fmt_ == AV_PIX_FMT_VAAPI && hw_frame_->format == AV_PIX_FMT_VAAPI &&
         prefer_platform_buffer_ && !platform_zero_copy_failed_) {
-      AVFrame* drm_raw = av_frame_alloc();
-      if (drm_raw != nullptr) {
-        drm_raw->format = AV_PIX_FMT_DRM_PRIME;
-        if (av_hwframe_map(drm_raw, hw_frame_, AV_FRAME_MAP_READ) == 0 &&
-            drm_raw->data[0] != nullptr) {
-          std::shared_ptr<AVFrame> drm_owner(drm_raw, [](AVFrame* f) { av_frame_free(&f); });
-          const auto* desc = reinterpret_cast<const AVDRMFrameDescriptor*>(drm_owner->data[0]);
-          AVPixelFormat sw_fmt = AV_PIX_FMT_NV12;
-          if (hw_frame_->hw_frames_ctx != nullptr) {
-            const auto* fctx =
-                reinterpret_cast<const AVHWFramesContext*>(hw_frame_->hw_frames_ctx->data);
-            if (fctx != nullptr) {
-              sw_fmt = fctx->sw_format;
-            }
-          }
-          const bool is_nv12 = (sw_fmt == AV_PIX_FMT_NV12);
-          const bool is_p010 = (sw_fmt == AV_PIX_FMT_P010LE);
-          if (desc != nullptr && desc->nb_objects >= 1 && desc->nb_objects <= 4 &&
-              desc->nb_layers >= 1 && (is_nv12 || is_p010) && hw_frame_->width > 0 &&
-              hw_frame_->height > 0) {
-            if (!platform_pool_) {
-              core::BufferTraits pt;
-              pt.create = []() -> void* { return new hal::ExternalPlatformBufferBox{}; };
-              pt.destroy = [](void* p) {
-                delete static_cast<hal::ExternalPlatformBufferBox*>(p);
-              };
-              pt.reset = [](void* p) {
-                auto* b = static_cast<hal::ExternalPlatformBufferBox*>(p);
-                *b = hal::ExternalPlatformBufferBox{};
-              };
-              pt.payload_size = 0;
-              platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 32);
-            }
-            core::BufferHandle handle = platform_pool_->acquire();
-            if (handle.valid()) {
-              auto* box = static_cast<hal::ExternalPlatformBufferBox*>(handle.data());
-              *box = hal::ExternalPlatformBufferBox{};
-              box->kind = hal::ExternalMemoryHandleKind::linux_dma_buf;
-              box->width = static_cast<std::uint32_t>(hw_frame_->width);
-              box->height = static_cast<std::uint32_t>(hw_frame_->height);
-              box->format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
-              box->object_count = static_cast<std::uint32_t>(desc->nb_objects);
-              for (int oi = 0; oi < desc->nb_objects; ++oi) {
-                box->object_fds[static_cast<std::size_t>(oi)] = desc->objects[oi].fd;
-                box->object_sizes[static_cast<std::size_t>(oi)] = desc->objects[oi].size;
-                box->object_modifiers[static_cast<std::size_t>(oi)] =
-                    desc->objects[oi].format_modifier;
-              }
-              std::uint32_t p_idx = 0;
-              for (int li = 0; li < desc->nb_layers && p_idx < 4U; ++li) {
-                for (int pi = 0; pi < desc->layers[li].nb_planes && p_idx < 4U; ++pi) {
-                  box->plane_object_index[p_idx] =
-                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].object_index);
-                  box->plane_offset[p_idx] =
-                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].offset);
-                  box->plane_pitch[p_idx] =
-                      static_cast<std::uint32_t>(desc->layers[li].planes[pi].pitch);
-                  ++p_idx;
-                }
-              }
-              box->plane_count = p_idx;
-              box->native_owner = std::move(drm_owner);
-
-              if (box->plane_count >= 2U) {
-                hal::DecodedFrame out;
-                out.frame = core::FrameRef(std::move(handle));
-                const std::int64_t best_ts = (hw_frame_->best_effort_timestamp != AV_NOPTS_VALUE)
-                                                 ? hw_frame_->best_effort_timestamp
-                                                 : hw_frame_->pts;
-                out.pts = std::chrono::nanoseconds{best_ts != AV_NOPTS_VALUE ? best_ts : 0};
-                out.width = box->width;
-                out.height = box->height;
-                out.pixel_format =
-                    is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
-                out.texture_kind = hal::TextureKind::platform_buffer;
-                const hal::ColorInfo frame_color = extract_av_color_info(
-                    hw_frame_->color_primaries, hw_frame_->color_trc, hw_frame_->colorspace,
-                    hw_frame_->color_range, sw_fmt);
-                out.color = merge_unspecified_color(fallback_color_, frame_color);
-                if (out.color.bit_depth == hal::BitDepth::unknown) {
-                  out.color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
-                }
-                return out;
-              }
-            }
-          }
-        } else {
-          av_frame_free(&drm_raw);
-        }
+      if (std::optional<hal::DecodedFrame> zc = try_emit_vaapi_zero_copy(); zc.has_value()) {
+        return std::move(*zc);
       }
       platform_zero_copy_failed_ = true;
     }
@@ -720,21 +508,14 @@ class FFmpegLinuxHwVideoDecoder::Impl {
 
     hal::DecodedFrame out;
     out.frame = core::FrameRef(std::move(handle));
-    const std::int64_t best_ts = (cpu_frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                                     ? cpu_frame->best_effort_timestamp
-                                     : cpu_frame->pts;
-    out.pts = std::chrono::nanoseconds{best_ts != AV_NOPTS_VALUE ? best_ts : 0};
+    out.pts = resolve_frame_pts(cpu_frame);
     out.width = w;
     out.height = h;
     out.pixel_format = pix_fmt;
     out.texture_kind = hal::TextureKind::cpu_buffer;
-    const hal::ColorInfo frame_color = extract_av_color_info(
-        cpu_frame->color_primaries, cpu_frame->color_trc, cpu_frame->colorspace,
-        cpu_frame->color_range, static_cast<AVPixelFormat>(cpu_frame->format));
-    out.color = merge_unspecified_color(fallback_color_, frame_color);
-    if (out.color.bit_depth == hal::BitDepth::unknown) {
-      out.color.bit_depth = is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
-    }
+    out.color = populate_decoded_frame_color(
+        cpu_frame, static_cast<AVPixelFormat>(cpu_frame->format), fallback_color_,
+        is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
     return out;
 #endif
   }
@@ -775,6 +556,90 @@ class FFmpegLinuxHwVideoDecoder::Impl {
   }
 
  private:
+#if defined(__linux__)
+  std::optional<hal::DecodedFrame> try_emit_vaapi_zero_copy() {
+    AVFrame* drm_raw = av_frame_alloc();
+    if (drm_raw == nullptr) {
+      return std::nullopt;
+    }
+    drm_raw->format = AV_PIX_FMT_DRM_PRIME;
+    if (av_hwframe_map(drm_raw, hw_frame_, AV_FRAME_MAP_READ) != 0 || drm_raw->data[0] == nullptr) {
+      av_frame_free(&drm_raw);
+      return std::nullopt;
+    }
+    std::shared_ptr<AVFrame> drm_owner(drm_raw, [](AVFrame* f) { av_frame_free(&f); });
+    const auto* desc = reinterpret_cast<const AVDRMFrameDescriptor*>(drm_owner->data[0]);
+    AVPixelFormat sw_fmt = AV_PIX_FMT_NV12;
+    if (hw_frame_->hw_frames_ctx != nullptr) {
+      const auto* fctx =
+          reinterpret_cast<const AVHWFramesContext*>(hw_frame_->hw_frames_ctx->data);
+      if (fctx != nullptr) {
+        sw_fmt = fctx->sw_format;
+      }
+    }
+    const bool is_nv12 = (sw_fmt == AV_PIX_FMT_NV12);
+    const bool is_p010 = (sw_fmt == AV_PIX_FMT_P010LE);
+    if (desc == nullptr || desc->nb_objects < 1 || desc->nb_objects > 4 || desc->nb_layers < 1 ||
+        (!is_nv12 && !is_p010) || hw_frame_->width <= 0 || hw_frame_->height <= 0) {
+      return std::nullopt;
+    }
+    if (!platform_pool_) {
+      core::BufferTraits pt;
+      pt.create = []() -> void* { return new hal::ExternalPlatformBufferBox{}; };
+      pt.destroy = [](void* p) { delete static_cast<hal::ExternalPlatformBufferBox*>(p); };
+      pt.reset = [](void* p) {
+        auto* b = static_cast<hal::ExternalPlatformBufferBox*>(p);
+        *b = hal::ExternalPlatformBufferBox{};
+      };
+      pt.payload_size = 0;
+      platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 32);
+    }
+    core::BufferHandle handle = platform_pool_->acquire();
+    if (!handle.valid()) {
+      return std::nullopt;
+    }
+    auto* box = static_cast<hal::ExternalPlatformBufferBox*>(handle.data());
+    *box = hal::ExternalPlatformBufferBox{};
+    box->kind = hal::ExternalMemoryHandleKind::linux_dma_buf;
+    box->width = static_cast<std::uint32_t>(hw_frame_->width);
+    box->height = static_cast<std::uint32_t>(hw_frame_->height);
+    box->format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
+    box->object_count = static_cast<std::uint32_t>(desc->nb_objects);
+    for (int oi = 0; oi < desc->nb_objects; ++oi) {
+      box->object_fds[static_cast<std::size_t>(oi)] = desc->objects[oi].fd;
+      box->object_sizes[static_cast<std::size_t>(oi)] = desc->objects[oi].size;
+      box->object_modifiers[static_cast<std::size_t>(oi)] = desc->objects[oi].format_modifier;
+    }
+    std::uint32_t p_idx = 0;
+    for (int li = 0; li < desc->nb_layers && p_idx < 4U; ++li) {
+      for (int pi = 0; pi < desc->layers[li].nb_planes && p_idx < 4U; ++pi) {
+        box->plane_object_index[p_idx] =
+            static_cast<std::uint32_t>(desc->layers[li].planes[pi].object_index);
+        box->plane_offset[p_idx] = static_cast<std::uint32_t>(desc->layers[li].planes[pi].offset);
+        box->plane_pitch[p_idx] = static_cast<std::uint32_t>(desc->layers[li].planes[pi].pitch);
+        ++p_idx;
+      }
+    }
+    box->plane_count = p_idx;
+    box->native_owner = std::move(drm_owner);
+    if (box->plane_count < 2U) {
+      return std::nullopt;
+    }
+
+    hal::DecodedFrame out;
+    out.frame = core::FrameRef(std::move(handle));
+    out.pts = resolve_frame_pts(hw_frame_);
+    out.width = box->width;
+    out.height = box->height;
+    out.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    out.texture_kind = hal::TextureKind::platform_buffer;
+    out.color = populate_decoded_frame_color(
+        hw_frame_, sw_fmt, fallback_color_,
+        is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
+    return out;
+  }
+#endif
+
   void close() noexcept {
 #if defined(__linux__)
     if (packet_ != nullptr) av_packet_free(&packet_);

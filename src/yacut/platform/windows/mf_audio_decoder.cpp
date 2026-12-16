@@ -39,128 +39,13 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/platform/windows/win32_com.hpp"
 
 namespace yacut::platform::windows {
 namespace {
 
 using core::ChannelLayout;
 using core::ErrorCode;
-
-// 轻量 COM 智能指针，避免在 MinGW 与 MSVC 之间引入 WRL/ATL 依赖差异。
-template <typename T>
-struct ComPtr {
-  T* ptr = nullptr;
-
-  ComPtr() noexcept = default;
-  ~ComPtr() { reset(); }
-  ComPtr(const ComPtr&) = delete;
-  ComPtr& operator=(const ComPtr&) = delete;
-
-  ComPtr(ComPtr&& other) noexcept : ptr(other.ptr) { other.ptr = nullptr; }
-  ComPtr& operator=(ComPtr&& other) noexcept {
-    if (this != &other) {
-      reset();
-      ptr = other.ptr;
-      other.ptr = nullptr;
-    }
-    return *this;
-  }
-
-  void reset(T* next = nullptr) noexcept {
-    if (ptr != nullptr) {
-      ptr->Release();
-    }
-    ptr = next;
-  }
-
-  T** put() noexcept {
-    reset();
-    return &ptr;
-  }
-
-  T* get() const noexcept { return ptr; }
-  T* operator->() const noexcept { return ptr; }
-  explicit operator bool() const noexcept { return ptr != nullptr; }
-};
-
-// 线程级 COM 作用域：复用已初始化 STA/MTA，仅在当前作用域成功初始化时成对 CoUninitialize。
-struct ComScope {
-  bool should_uninit = false;
-  HRESULT hr = E_FAIL;
-
-  ComScope() noexcept {
-    hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (hr == S_OK || hr == S_FALSE) {
-      should_uninit = true;
-    } else if (hr == RPC_E_CHANGED_MODE) {
-      hr = S_OK;
-    }
-  }
-
-  ~ComScope() {
-    if (should_uninit) {
-      CoUninitialize();
-    }
-  }
-
-  ComScope(const ComScope&) = delete;
-  ComScope& operator=(const ComScope&) = delete;
-
-  bool ok() const noexcept { return SUCCEEDED(hr); }
-};
-
-// 进程级 Media Foundation 引用计数作用域：跨线程、多实例安全管理 MFStartup / MFShutdown。
-class MfRuntimeScope {
- public:
-  MfRuntimeScope() noexcept = default;
-  ~MfRuntimeScope() { release(); }
-
-  MfRuntimeScope(const MfRuntimeScope&) = delete;
-  MfRuntimeScope& operator=(const MfRuntimeScope&) = delete;
-
-  bool acquire() noexcept {
-    if (active_) {
-      return true;
-    }
-    std::lock_guard<std::mutex> lock(state_mutex());
-    if (ref_count() == 0) {
-      const HRESULT hr = MFStartup(MF_VERSION, MFSTARTUP_LITE);
-      if (FAILED(hr)) {
-        return false;
-      }
-    }
-    ++ref_count();
-    active_ = true;
-    return true;
-  }
-
-  void release() noexcept {
-    if (!active_) {
-      return;
-    }
-    std::lock_guard<std::mutex> lock(state_mutex());
-    if (ref_count() > 0) {
-      --ref_count();
-      if (ref_count() == 0) {
-        (void)MFShutdown();
-      }
-    }
-    active_ = false;
-  }
-
- private:
-  static std::mutex& state_mutex() noexcept {
-    static std::mutex m;
-    return m;
-  }
-
-  static std::size_t& ref_count() noexcept {
-    static std::size_t count = 0;
-    return count;
-  }
-
-  bool active_ = false;
-};
 
 enum class PcmCodec : std::uint8_t {
   none = 0,

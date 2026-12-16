@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "yacut/core/executor/thread_pool_executor.hpp"
+#include "yacut/core/pixel_pack_utils.hpp"
+#include "yacut/platform/apple/cv_color_utils.hpp"
 #include "yacut/platform/apple/cv_pixel_buffer_box.hpp"
 
 namespace yacut::platform::apple {
@@ -78,47 +80,87 @@ id<MTLTexture> make_2d_texture(id<MTLDevice> device, MTLPixelFormat fmt, std::ui
   return [device newTextureWithDescriptor:desc];
 }
 
-bool is_10bit_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::p010 || fmt == hal::PixelFormat::yuv420p10le ||
-         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le ||
-         fmt == hal::PixelFormat::yuva420p10le || fmt == hal::PixelFormat::yuva422p10le ||
-         fmt == hal::PixelFormat::yuva444p10le;
-}
+using core::chroma_dimensions;
+using core::is_10bit_yuv;
+using core::is_2plane_yuv;
+using core::is_3plane_yuv;
+using core::is_4plane_yuva;
+using core::is_planar_yuv_format;
 
-bool is_2plane_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::p010;
-}
+// 须与 metal_color_convert_shaders.hpp 中的 ReadbackUniforms 字节布局严格一致（readback 与零拷贝导出共用）。
+struct ReadbackUniformsCpu {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t src_transfer = 0;
+  std::uint32_t dst_transfer = 1;
+  std::uint32_t dst_bgra = 1;
+  std::uint32_t apply_gamut = 0;
+  float y_offset = 16.0F / 255.0F;
+  float y_scale = 219.0F / 255.0F;
+  float uv_offset = 128.0F / 255.0F;
+  float uv_scale = 224.0F / 255.0F;
+  float kr = 0.2126F;
+  float kg = 0.7152F;
+  float kb = 0.0722F;
+  float pad1 = 0.0F;
+  float pad2 = 0.0F;
+  float pad3 = 0.0F;
+  float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
+  float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+  float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+};
+static_assert(sizeof(ReadbackUniformsCpu) == 112);
 
-bool is_3plane_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::yuv420p || fmt == hal::PixelFormat::yuv422p ||
-         fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuv420p10le ||
-         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le;
-}
+ReadbackUniformsCpu build_readback_uniforms(const MetalTextureStorage& storage,
+                                            hal::PixelFormat dst_fmt,
+                                            const hal::ColorInfo& out_color) noexcept {
+  ReadbackUniformsCpu u{};
+  u.width = storage.width;
+  u.height = storage.height;
+  u.src_transfer =
+      (storage.format == hal::PixelFormat::rgba16f &&
+       (storage.color.transfer == hal::TransferFunction::linear ||
+        storage.color.transfer == hal::TransferFunction::unspecified))
+          ? core::color_math::kTransferLinear
+          : core::color_math::transfer_code(storage.color.transfer);
+  u.dst_transfer = core::color_math::transfer_code(
+      out_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
+                                                               : out_color.transfer);
+  u.dst_bgra = (dst_fmt == hal::PixelFormat::bgra8) ? 1U : 0U;
 
-bool is_4plane_yuva(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
-         fmt == hal::PixelFormat::yuva444p || fmt == hal::PixelFormat::yuva420p10le ||
-         fmt == hal::PixelFormat::yuva422p10le || fmt == hal::PixelFormat::yuva444p10le;
-}
-
-bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
-  return is_2plane_yuv(fmt) || is_3plane_yuv(fmt) || is_4plane_yuva(fmt);
-}
-
-void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
-                       std::uint32_t& cw, std::uint32_t& ch) noexcept {
-  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p ||
-      fmt == hal::PixelFormat::yuv444p10le || fmt == hal::PixelFormat::yuva444p10le) {
-    cw = width;
-    ch = height;
-  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p ||
-             fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuva422p10le) {
-    cw = (width + 1U) / 2U;
-    ch = height;
-  } else {
-    cw = (width + 1U) / 2U;
-    ch = (height + 1U) / 2U;
+  const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage.color.primaries);
+  const hal::ColorPrimaries dp = core::color_math::effective_primaries(out_color.primaries);
+  if (sp != dp) {
+    const core::color_math::Mat3 gm = core::color_math::gamut_matrix(sp, dp);
+    u.apply_gamut = 1U;
+    for (int j = 0; j < 3; ++j) {
+      u.gamut_row0[j] = gm.m[0][j];
+      u.gamut_row1[j] = gm.m[1][j];
+      u.gamut_row2[j] = gm.m[2][j];
+    }
   }
+
+  const hal::MatrixCoefficients out_mat =
+      (out_color.matrix == hal::MatrixCoefficients::identity ||
+       out_color.matrix == hal::MatrixCoefficients::unspecified)
+          ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
+                                               : hal::MatrixCoefficients::bt709)
+          : out_color.matrix;
+  const hal::ColorRange out_range = out_color.range == hal::ColorRange::unspecified
+                                        ? hal::ColorRange::limited
+                                        : out_color.range;
+  const bool is_10bit_dst =
+      (dst_fmt == hal::PixelFormat::p010 || dst_fmt == hal::PixelFormat::p210);
+  const core::color_math::RgbToYuvCoeffs r2y =
+      core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_10bit_dst);
+  u.y_offset = r2y.y_offset;
+  u.y_scale = r2y.y_scale;
+  u.uv_offset = r2y.uv_offset;
+  u.uv_scale = r2y.uv_scale;
+  u.kr = r2y.kr;
+  u.kg = r2y.kg;
+  u.kb = r2y.kb;
+  return u;
 }
 
 core::BufferTraits pool_texture_traits(id<MTLDevice> device,
@@ -705,87 +747,14 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
     return core::ErrorCode::render_failed;
   }
 
-  // 须与 metal_color_convert_shaders.hpp 中的 ReadbackUniforms 字节布局严格一致。
-  struct ReadbackUniformsCpu {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::uint32_t src_transfer = 0;
-    std::uint32_t dst_transfer = 1;
-    std::uint32_t dst_bgra = 1;
-    std::uint32_t apply_gamut = 0;
-    float y_offset = 16.0F / 255.0F;
-    float y_scale = 219.0F / 255.0F;
-    float uv_offset = 128.0F / 255.0F;
-    float uv_scale = 224.0F / 255.0F;
-    float kr = 0.2126F;
-    float kg = 0.7152F;
-    float kb = 0.0722F;
-    float pad1 = 0.0F;
-    float pad2 = 0.0F;
-    float pad3 = 0.0F;
-    float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
-    float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
-    float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
-  };
-  static_assert(sizeof(ReadbackUniformsCpu) == 112);
-
-  auto fill_uniforms = [&](hal::PixelFormat dst_fmt, const hal::ColorInfo& out_color) noexcept {
-    ReadbackUniformsCpu u{};
-    u.width = storage->width;
-    u.height = storage->height;
-    u.src_transfer =
-        (storage->format == hal::PixelFormat::rgba16f &&
-         (storage->color.transfer == hal::TransferFunction::linear ||
-          storage->color.transfer == hal::TransferFunction::unspecified))
-            ? core::color_math::kTransferLinear
-            : core::color_math::transfer_code(storage->color.transfer);
-    u.dst_transfer = core::color_math::transfer_code(
-        out_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
-                                                                 : out_color.transfer);
-    u.dst_bgra = (dst_fmt == hal::PixelFormat::bgra8) ? 1U : 0U;
-
-    const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage->color.primaries);
-    const hal::ColorPrimaries dp = core::color_math::effective_primaries(out_color.primaries);
-    if (sp != dp) {
-      const core::color_math::Mat3 gm = core::color_math::gamut_matrix(sp, dp);
-      u.apply_gamut = 1U;
-      for (int j = 0; j < 3; ++j) {
-        u.gamut_row0[j] = gm.m[0][j];
-        u.gamut_row1[j] = gm.m[1][j];
-        u.gamut_row2[j] = gm.m[2][j];
-      }
-    }
-
-    const hal::MatrixCoefficients out_mat =
-        (out_color.matrix == hal::MatrixCoefficients::identity ||
-         out_color.matrix == hal::MatrixCoefficients::unspecified)
-            ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
-                                                 : hal::MatrixCoefficients::bt709)
-            : out_color.matrix;
-    const hal::ColorRange out_range = out_color.range == hal::ColorRange::unspecified
-                                          ? hal::ColorRange::limited
-                                          : out_color.range;
-    const bool is_10bit_dst =
-        (dst_fmt == hal::PixelFormat::p010 || dst_fmt == hal::PixelFormat::p210);
-    const core::color_math::RgbToYuvCoeffs r2y =
-        core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_10bit_dst);
-    u.y_offset = r2y.y_offset;
-    u.y_scale = r2y.y_scale;
-    u.uv_offset = r2y.uv_offset;
-    u.uv_scale = r2y.uv_scale;
-    u.kr = r2y.kr;
-    u.kg = r2y.kg;
-    u.kb = r2y.kb;
-    return u;
-  };
-
   // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010。
   if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
       target.format == hal::PixelFormat::p010) {
     if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
       return core::ErrorCode::render_failed;
     }
-    const ReadbackUniformsCpu u = fill_uniforms(target.format, target.output_color);
+    const ReadbackUniformsCpu u =
+        build_readback_uniforms(*storage, target.format, target.output_color);
 
     @autoreleasepool {
       id<MTLTexture> mtl_tex = storage->planes[0];
@@ -1012,79 +981,6 @@ struct ExportCvPixelBufferStorage : hal::GpuTexture {
   }
 };
 
-OSType cv_export_pixel_format(hal::PixelFormat fmt, bool full_range) noexcept {
-  if (fmt == hal::PixelFormat::p010) {
-    return full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
-                      : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
-  }
-  if (fmt == hal::PixelFormat::p210) {
-    return full_range ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange
-                      : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange;
-  }
-  return full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-                    : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-}
-
-void attach_cv_color_info(CVPixelBufferRef pb, const hal::ColorInfo& color) noexcept {
-  if (pb == nullptr) {
-    return;
-  }
-  CFStringRef pri = kCVImageBufferColorPrimaries_ITU_R_709_2;
-  switch (color.primaries) {
-    case hal::ColorPrimaries::bt601:
-      pri = kCVImageBufferColorPrimaries_SMPTE_C;
-      break;
-    case hal::ColorPrimaries::display_p3:
-      pri = kCVImageBufferColorPrimaries_P3_D65;
-      break;
-    case hal::ColorPrimaries::bt2020:
-      pri = kCVImageBufferColorPrimaries_ITU_R_2020;
-      break;
-    case hal::ColorPrimaries::bt709:
-    case hal::ColorPrimaries::unspecified:
-      break;
-  }
-  CFStringRef trc = kCVImageBufferTransferFunction_ITU_R_709_2;
-  switch (color.transfer) {
-    case hal::TransferFunction::srgb:
-      trc = kCVImageBufferTransferFunction_sRGB;
-      break;
-    case hal::TransferFunction::linear:
-      trc = kCVImageBufferTransferFunction_Linear;
-      break;
-    case hal::TransferFunction::pq:
-      trc = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
-      break;
-    case hal::TransferFunction::hlg:
-      trc = kCVImageBufferTransferFunction_ITU_R_2100_HLG;
-      break;
-    case hal::TransferFunction::sdr:
-    case hal::TransferFunction::unspecified:
-      break;
-  }
-  CFStringRef mat = kCVImageBufferYCbCrMatrix_ITU_R_709_2;
-  switch (color.matrix) {
-    case hal::MatrixCoefficients::bt601:
-      mat = kCVImageBufferYCbCrMatrix_ITU_R_601_4;
-      break;
-    case hal::MatrixCoefficients::bt2020_ncl:
-    case hal::MatrixCoefficients::smpte2085:
-      mat = kCVImageBufferYCbCrMatrix_ITU_R_2020;
-      break;
-    case hal::MatrixCoefficients::bt709:
-    case hal::MatrixCoefficients::identity:
-    case hal::MatrixCoefficients::unspecified:
-      if (color.primaries == hal::ColorPrimaries::bt2020) {
-        mat = kCVImageBufferYCbCrMatrix_ITU_R_2020;
-      }
-      break;
-  }
-  CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, pri, kCVAttachmentMode_ShouldPropagate);
-  CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, trc,
-                        kCVAttachmentMode_ShouldPropagate);
-  CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, mat, kCVAttachmentMode_ShouldPropagate);
-}
-
 core::BufferTraits export_cv_traits(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
                                     bool full_range) {
   core::BufferTraits traits;
@@ -1101,7 +997,7 @@ core::BufferTraits export_cv_traits(hal::PixelFormat fmt, std::uint32_t width, s
       };
       CVPixelBufferRef pb = nullptr;
       const CVReturn rc = CVPixelBufferCreate(
-          kCFAllocatorDefault, width, height, cv_export_pixel_format(fmt, full_range),
+          kCFAllocatorDefault, width, height, cv_biplanar_pixel_format(fmt, full_range),
           (__bridge CFDictionaryRef)attrs, &pb);
       if (rc == kCVReturnSuccess && pb != nullptr) {
         storage->box.pixel_buffer = pb;
@@ -1179,70 +1075,8 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
   dst->color = output_color;
   attach_cv_color_info(dst->box.pixel_buffer, output_color);
 
-  struct ReadbackUniformsCpu {
-    std::uint32_t width = 0;
-    std::uint32_t height = 0;
-    std::uint32_t src_transfer = 0;
-    std::uint32_t dst_transfer = 1;
-    std::uint32_t dst_bgra = 1;
-    std::uint32_t apply_gamut = 0;
-    float y_offset = 16.0F / 255.0F;
-    float y_scale = 219.0F / 255.0F;
-    float uv_offset = 128.0F / 255.0F;
-    float uv_scale = 224.0F / 255.0F;
-    float kr = 0.2126F;
-    float kg = 0.7152F;
-    float kb = 0.0722F;
-    float pad1 = 0.0F;
-    float pad2 = 0.0F;
-    float pad3 = 0.0F;
-    float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
-    float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
-    float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
-  } u{};
-  static_assert(sizeof(ReadbackUniformsCpu) == 112);
-
-  u.width = storage->width;
-  u.height = storage->height;
-  u.src_transfer =
-      (storage->format == hal::PixelFormat::rgba16f &&
-       (storage->color.transfer == hal::TransferFunction::linear ||
-        storage->color.transfer == hal::TransferFunction::unspecified))
-          ? core::color_math::kTransferLinear
-          : core::color_math::transfer_code(storage->color.transfer);
-  u.dst_transfer = core::color_math::transfer_code(
-      output_color.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
-                                                                  : output_color.transfer);
-  const hal::ColorPrimaries sp = core::color_math::effective_primaries(storage->color.primaries);
-  const hal::ColorPrimaries dp = core::color_math::effective_primaries(output_color.primaries);
-  if (sp != dp) {
-    const core::color_math::Mat3 gm = core::color_math::gamut_matrix(sp, dp);
-    u.apply_gamut = 1U;
-    for (int j = 0; j < 3; ++j) {
-      u.gamut_row0[j] = gm.m[0][j];
-      u.gamut_row1[j] = gm.m[1][j];
-      u.gamut_row2[j] = gm.m[2][j];
-    }
-  }
-  const hal::MatrixCoefficients out_mat =
-      (output_color.matrix == hal::MatrixCoefficients::identity ||
-       output_color.matrix == hal::MatrixCoefficients::unspecified)
-          ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
-                                               : hal::MatrixCoefficients::bt709)
-          : output_color.matrix;
-  const hal::ColorRange out_range = output_color.range == hal::ColorRange::unspecified
-                                        ? hal::ColorRange::limited
-                                        : output_color.range;
+  const ReadbackUniformsCpu u = build_readback_uniforms(*storage, format, output_color);
   const bool is_10bit = (format == hal::PixelFormat::p010 || format == hal::PixelFormat::p210);
-  const core::color_math::RgbToYuvCoeffs r2y =
-      core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, is_10bit);
-  u.y_offset = r2y.y_offset;
-  u.y_scale = r2y.y_scale;
-  u.uv_offset = r2y.uv_offset;
-  u.uv_scale = r2y.uv_scale;
-  u.kr = r2y.kr;
-  u.kg = r2y.kg;
-  u.kb = r2y.kb;
 
   @autoreleasepool {
     NSDictionary* tex_attrs = @{

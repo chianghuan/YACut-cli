@@ -8,11 +8,14 @@
 extern "C" {
 #include <libavcodec/packet.h>
 #include <libavutil/dovi_meta.h>
+#include <libavutil/frame.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 }
 
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <optional>
 #include <vector>
@@ -91,6 +94,95 @@ inline hal::ColorRange map_av_color_range(AVColorRange range, AVPixelFormat pix_
     return hal::ColorRange::limited;
   }
   return hal::ColorRange::unspecified;
+}
+
+inline AVColorPrimaries to_av_color_primaries(hal::ColorPrimaries primaries) noexcept {
+  switch (primaries) {
+    case hal::ColorPrimaries::bt709:
+      return AVCOL_PRI_BT709;
+    case hal::ColorPrimaries::bt601:
+      return AVCOL_PRI_SMPTE170M;
+    case hal::ColorPrimaries::display_p3:
+      return AVCOL_PRI_SMPTE432;
+    case hal::ColorPrimaries::bt2020:
+      return AVCOL_PRI_BT2020;
+    case hal::ColorPrimaries::unspecified:
+      return AVCOL_PRI_UNSPECIFIED;
+  }
+  return AVCOL_PRI_UNSPECIFIED;
+}
+
+inline AVColorTransferCharacteristic to_av_color_transfer(hal::TransferFunction transfer) noexcept {
+  switch (transfer) {
+    case hal::TransferFunction::sdr:
+      return AVCOL_TRC_BT709;
+    case hal::TransferFunction::srgb:
+      return AVCOL_TRC_IEC61966_2_1;
+    case hal::TransferFunction::linear:
+      return AVCOL_TRC_LINEAR;
+    case hal::TransferFunction::pq:
+      return AVCOL_TRC_SMPTE2084;
+    case hal::TransferFunction::hlg:
+      return AVCOL_TRC_ARIB_STD_B67;
+    case hal::TransferFunction::unspecified:
+      return AVCOL_TRC_UNSPECIFIED;
+  }
+  return AVCOL_TRC_UNSPECIFIED;
+}
+
+inline AVColorSpace to_av_color_space(hal::MatrixCoefficients matrix,
+                                      bool identity_as_unspecified = false) noexcept {
+  switch (matrix) {
+    case hal::MatrixCoefficients::bt709:
+      return AVCOL_SPC_BT709;
+    case hal::MatrixCoefficients::bt601:
+      return AVCOL_SPC_SMPTE170M;
+    case hal::MatrixCoefficients::bt2020_ncl:
+      return AVCOL_SPC_BT2020_NCL;
+    case hal::MatrixCoefficients::smpte2085:
+      return AVCOL_SPC_SMPTE2085;
+    case hal::MatrixCoefficients::identity:
+      return identity_as_unspecified ? AVCOL_SPC_UNSPECIFIED : AVCOL_SPC_RGB;
+    case hal::MatrixCoefficients::unspecified:
+      return AVCOL_SPC_UNSPECIFIED;
+  }
+  return AVCOL_SPC_UNSPECIFIED;
+}
+
+inline AVColorRange to_av_color_range(hal::ColorRange range) noexcept {
+  switch (range) {
+    case hal::ColorRange::limited:
+      return AVCOL_RANGE_MPEG;
+    case hal::ColorRange::full:
+      return AVCOL_RANGE_JPEG;
+    case hal::ColorRange::unspecified:
+      return AVCOL_RANGE_UNSPECIFIED;
+  }
+  return AVCOL_RANGE_UNSPECIFIED;
+}
+
+// 为视频编码器补全未指定的色彩描述字段（默认 BT.709 SDR Limited）。
+inline hal::ColorInfo normalize_encoder_color(
+    const hal::ColorInfo& input_color,
+    hal::BitDepth default_bit_depth = hal::BitDepth::bit8) noexcept {
+  hal::ColorInfo color = input_color;
+  if (color.primaries == hal::ColorPrimaries::unspecified) {
+    color.primaries = hal::ColorPrimaries::bt709;
+  }
+  if (color.transfer == hal::TransferFunction::unspecified) {
+    color.transfer = hal::TransferFunction::sdr;
+  }
+  if (color.matrix == hal::MatrixCoefficients::identity ||
+      color.matrix == hal::MatrixCoefficients::unspecified) {
+    color.matrix = hal::MatrixCoefficients::bt709;
+  }
+  if (color.range == hal::ColorRange::unspecified) {
+    color.range = hal::ColorRange::limited;
+  }
+  if (color.bit_depth == hal::BitDepth::unknown) {
+    color.bit_depth = default_bit_depth;
+  }
+  return color;
 }
 
 inline hal::BitDepth map_av_bit_depth(AVPixelFormat pix_fmt) noexcept {
@@ -172,6 +264,72 @@ struct ExtractedStreamSideData {
   std::vector<hal::OwnedSideData> raw_entries;
 };
 
+namespace detail {
+
+inline void parse_content_light_level(const std::uint8_t* data, std::size_t size,
+                                      hal::HdrStaticMetadata& hdr, bool& has_hdr) noexcept {
+  if (data == nullptr || size < sizeof(AVContentLightMetadata)) {
+    return;
+  }
+  AVContentLightMetadata cll{};
+  std::memcpy(&cll, data, sizeof(cll));
+  if (cll.MaxCLL > 0) {
+    hdr.max_content_light_level = static_cast<float>(cll.MaxCLL);
+    has_hdr = true;
+  }
+  if (cll.MaxFALL > 0) {
+    hdr.max_frame_average_light_level = static_cast<float>(cll.MaxFALL);
+    has_hdr = true;
+  }
+}
+
+inline void parse_mastering_display_metadata(const std::uint8_t* data, std::size_t size,
+                                             hal::HdrStaticMetadata& hdr, bool& has_hdr) noexcept {
+  if (data == nullptr || size < sizeof(AVMasteringDisplayMetadata)) {
+    return;
+  }
+  AVMasteringDisplayMetadata mdm{};
+  std::memcpy(&mdm, data, sizeof(mdm));
+  if (mdm.has_luminance != 0) {
+    if (mdm.max_luminance.den > 0) {
+      hdr.mastering_max_luminance = static_cast<float>(av_q2d(mdm.max_luminance));
+      has_hdr = true;
+    }
+    if (mdm.min_luminance.den > 0) {
+      hdr.mastering_min_luminance = static_cast<float>(av_q2d(mdm.min_luminance));
+      has_hdr = true;
+    }
+  }
+}
+
+}  // namespace detail
+
+// 从 AVFrame 级 side data 提取 HDR 静态元数据（clli / mdcv）。
+inline std::optional<hal::HdrStaticMetadata> extract_frame_hdr_metadata(
+    const AVFrame* frame) noexcept {
+  if (frame == nullptr) {
+    return std::nullopt;
+  }
+  hal::HdrStaticMetadata hdr{};
+  bool has_hdr = false;
+  if (const AVFrameSideData* cll_sd =
+          av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+      cll_sd != nullptr) {
+    detail::parse_content_light_level(cll_sd->data, static_cast<std::size_t>(cll_sd->size), hdr,
+                                      has_hdr);
+  }
+  if (const AVFrameSideData* mdm_sd =
+          av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+      mdm_sd != nullptr) {
+    detail::parse_mastering_display_metadata(mdm_sd->data, static_cast<std::size_t>(mdm_sd->size),
+                                             hdr, has_hdr);
+  }
+  if (has_hdr && hdr.valid()) {
+    return hdr;
+  }
+  return std::nullopt;
+}
+
 // 从 AVCodecParameters::coded_side_data 提取流级 HDR 静态元数据（mdcv / clli）与 Dolby Vision 配置。
 inline ExtractedStreamSideData extract_coded_side_data(const AVPacketSideData* entries,
                                                        int count) {
@@ -192,34 +350,10 @@ inline ExtractedStreamSideData extract_coded_side_data(const AVPacketSideData* e
           std::vector<std::uint8_t>(sd.data, sd.data + sd.size),
       });
     }
-    if (sd.type == AV_PKT_DATA_CONTENT_LIGHT_LEVEL &&
-        sd.size >= sizeof(AVContentLightMetadata)) {
-      AVContentLightMetadata cll{};
-      std::memcpy(&cll, sd.data, sizeof(cll));
-      if (cll.MaxCLL > 0) {
-        hdr.max_content_light_level = static_cast<float>(cll.MaxCLL);
-        has_hdr = true;
-      }
-      if (cll.MaxFALL > 0) {
-        hdr.max_frame_average_light_level = static_cast<float>(cll.MaxFALL);
-        has_hdr = true;
-      }
-    } else if (sd.type == AV_PKT_DATA_MASTERING_DISPLAY_METADATA &&
-               sd.size >= sizeof(AVMasteringDisplayMetadata)) {
-      AVMasteringDisplayMetadata mdm{};
-      std::memcpy(&mdm, sd.data, sizeof(mdm));
-      if (mdm.has_luminance != 0) {
-        if (mdm.max_luminance.den > 0) {
-          hdr.mastering_max_luminance =
-              static_cast<float>(av_q2d(mdm.max_luminance));
-          has_hdr = true;
-        }
-        if (mdm.min_luminance.den > 0) {
-          hdr.mastering_min_luminance =
-              static_cast<float>(av_q2d(mdm.min_luminance));
-          has_hdr = true;
-        }
-      }
+    if (sd.type == AV_PKT_DATA_CONTENT_LIGHT_LEVEL) {
+      detail::parse_content_light_level(sd.data, sd.size, hdr, has_hdr);
+    } else if (sd.type == AV_PKT_DATA_MASTERING_DISPLAY_METADATA) {
+      detail::parse_mastering_display_metadata(sd.data, sd.size, hdr, has_hdr);
     }
 #ifdef AV_PKT_DATA_DOVI_CONF
     else if (sd.type == AV_PKT_DATA_DOVI_CONF &&

@@ -61,7 +61,6 @@ struct PlayerCommand {
     stop,
     set_loop,
     rebuild,
-    shutdown,
   };
 
   Kind kind = Kind::play;
@@ -886,13 +885,6 @@ class YACutPlayer::Impl {
       case PlayerCommand::Kind::rebuild:
         command.status = do_rebuild(std::move(command.content), std::move(command.params));
         break;
-      case PlayerCommand::Kind::shutdown: {
-        std::lock_guard<std::mutex> lock(control_->mutex);
-        control_->quit = true;
-      }
-        control_->signal.notify_all();
-        command.status = {};
-        break;
     }
 
     publish();
@@ -921,10 +913,7 @@ class YACutPlayer::Impl {
     const Clock::time_point now = Clock::now();
     core::TransportSnapshot state = core::sync_wait(transport_.position(now));
     // 播放态统一以自适应主时钟（Audio Master / Wall）为准，消除控制面与视频汇点双时钟分裂。
-    const core::MediaClockSnapshot master = session_->clock.snapshot();
-    if (master.running && master.epoch == state.epoch) {
-      state.playhead = std::min(master.playhead, content_.duration);
-    }
+    state.playhead = effective_playhead(state);
     if (state.playhead >= content_.duration) {
       finish_session(loop_enabled(), /*from_failure=*/false);
       publish();
@@ -1008,6 +997,40 @@ class YACutPlayer::Impl {
     return true;
   }
 
+  core::AudioRequest build_audio_request(AudioPipeline& audio, std::int64_t start_sample,
+                                         std::int64_t frames,
+                                         const core::TransportSnapshot& state) const {
+    float vol = 1.0F;
+    bool muted = false;
+    {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      vol = master_volume_;
+      muted = master_muted_;
+    }
+    return audio.make_request(core::SampleRange{start_sample, frames}, state.epoch,
+                              transport_.cancel_view(), state.speed, vol, muted);
+  }
+
+  void start_audio_output_or_fallback(const core::TransportSnapshot& state,
+                                      Clock::time_point start_at, std::uint32_t sample_rate) {
+    session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
+                          /*audio_expected=*/true, sample_rate);
+    if (audio_started_) {
+      return;
+    }
+    if (audio_output_->start(&Impl::audio_fill_callback, this).ok()) {
+      audio_started_ = true;
+      return;
+    }
+    // 音频设备启动失败时立即切回纯墙钟，不白等启动宽限期。
+    {
+      std::lock_guard<std::mutex> lock(snapshot_mutex_);
+      silent_audio_fallback_ = true;
+    }
+    session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
+                          /*audio_expected=*/false, sample_rate);
+  }
+
   void preroll_and_start_audio(const core::TransportSnapshot& state) {
     if (!audio_enabled()) {
       return;
@@ -1025,16 +1048,7 @@ class YACutPlayer::Impl {
         break;
       }
       const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_next_sample_);
-      float vol = 1.0F;
-      bool muted = false;
-      {
-        std::lock_guard<std::mutex> lock(snapshot_mutex_);
-        vol = master_volume_;
-        muted = master_muted_;
-      }
-      core::AudioRequest req =
-          audio.make_request(core::SampleRange{audio_next_sample_, frames}, state.epoch,
-                             transport_.cancel_view(), state.speed, vol, muted);
+      core::AudioRequest req = build_audio_request(audio, audio_next_sample_, frames, state);
       const core::AudioResult res = core::sync_wait(audio.execute(req));
       if (!res.ok()) {
         break;
@@ -1043,22 +1057,7 @@ class YACutPlayer::Impl {
     }
     audio_eos_.store(audio_next_sample_ >= total_samples, std::memory_order_release);
 
-    const Clock::time_point start_at = Clock::now();
-    session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
-                          /*audio_expected=*/true, fmt.sample_rate);
-    if (!audio_started_) {
-      if (audio_output_->start(&Impl::audio_fill_callback, this).ok()) {
-        audio_started_ = true;
-      } else {
-        // 音频设备启动失败时立即切回纯墙钟，不白等启动宽限期。
-        {
-          std::lock_guard<std::mutex> lock(snapshot_mutex_);
-          silent_audio_fallback_ = true;
-        }
-        session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
-                              /*audio_expected=*/false, fmt.sample_rate);
-      }
-    }
+    start_audio_output_or_fallback(state, Clock::now(), fmt.sample_rate);
   }
 
   void pump_audio_async(const core::TransportSnapshot& state) {
@@ -1084,16 +1083,7 @@ class YACutPlayer::Impl {
     }
 
     const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_next_sample_);
-    float vol = 1.0F;
-    bool muted = false;
-    {
-      std::lock_guard<std::mutex> lock(snapshot_mutex_);
-      vol = master_volume_;
-      muted = master_muted_;
-    }
-    core::AudioRequest req =
-        audio.make_request(core::SampleRange{audio_next_sample_, frames}, state.epoch,
-                           transport_.cancel_view(), state.speed, vol, muted);
+    core::AudioRequest req = build_audio_request(audio, audio_next_sample_, frames, state);
     audio_next_sample_ += frames;
     if (audio_next_sample_ >= total_samples) {
       audio_eos_.store(true, std::memory_order_release);
@@ -1108,7 +1098,6 @@ class YACutPlayer::Impl {
 
   void clear_scrub_state() noexcept {
     scrubbing_ = false;
-    scrub_in_keyframe_mode_ = false;
     std::lock_guard<std::mutex> lock(control_->mutex);
     control_->scrub_pending = false;
     control_->scrub_history.clear();
@@ -1132,12 +1121,7 @@ class YACutPlayer::Impl {
         return rewound.error();
       }
       state = rewound.value();
-      sync_clock(state);
-      notify_sink_clock_changed();
-      if (!abort_and_drain(/*permanent=*/false)) {
-        return core::ErrorCode::timeout;
-      }
-      if (const Status synced = sync_epoch(state.epoch, state.playhead); !synced.ok()) {
+      if (const Status synced = drain_and_sync_epoch(state, state.playhead); !synced.ok()) {
         return synced;
       }
     }
@@ -1151,18 +1135,7 @@ class YACutPlayer::Impl {
         const core::AudioFormat fmt = session_->graph->audio()->format();
         const std::int64_t total_samples = core::time_to_sample(content_.duration, fmt.sample_rate);
         audio_eos_.store(audio_next_sample_ >= total_samples, std::memory_order_release);
-        session_->clock.reset(playing_state.playhead, playing_state.speed, playing_state.epoch,
-                              /*running=*/true, now, /*audio_expected=*/true, fmt.sample_rate);
-        if (audio_output_->start(&Impl::audio_fill_callback, this).ok()) {
-          audio_started_ = true;
-        } else {
-          {
-            std::lock_guard<std::mutex> lock(snapshot_mutex_);
-            silent_audio_fallback_ = true;
-          }
-          session_->clock.reset(playing_state.playhead, playing_state.speed, playing_state.epoch,
-                                /*running=*/true, now, /*audio_expected=*/false, fmt.sample_rate);
-        }
+        start_audio_output_or_fallback(playing_state, now, fmt.sample_rate);
       } else {
         sync_clock(playing_state, now, /*audio_expected=*/audio_started_);
       }
@@ -1222,15 +1195,9 @@ class YACutPlayer::Impl {
       return seeked.error();
     }
     const core::TransportSnapshot state = seeked.value();
-    sync_clock(state, now);
-    notify_sink_clock_changed();
-    if (!abort_and_drain(/*permanent=*/false)) {
-      return core::ErrorCode::timeout;
-    }
-
     const std::chrono::nanoseconds landing =
         was_playing ? runtime_->clock.timestamp(frame_index(target)) : target;
-    if (const Status synced = sync_epoch(state.epoch, landing); !synced.ok()) {
+    if (const Status synced = drain_and_sync_epoch(state, landing, now); !synced.ok()) {
       return synced;
     }
 
@@ -1276,15 +1243,11 @@ class YACutPlayer::Impl {
           return settled.error();
         }
         state = settled.value();
-        sync_clock(state, now);
-        notify_sink_clock_changed();
-        if (!abort_and_drain(/*permanent=*/false)) {
-          return core::ErrorCode::timeout;
+        if (const Status drained = sync_clock_and_drain(state, now); !drained.ok()) {
+          return drained;
         }
       }
       last_scrub_target_ = clamped;
-      scrub_in_keyframe_mode_ = false;
-      scrub_keyframe_entered_at_ = now;
       scrubbing_ = true;
     }
     return {};
@@ -1302,23 +1265,12 @@ class YACutPlayer::Impl {
     // 时间线轴（playhead）方向：与片段是否倒放无关，源轴方向由解码侧换算。
     const std::int64_t timeline_direction = (target >= last_scrub_target_) ? 1 : -1;
 
-    core::SeekAccuracy accuracy = core::SeekAccuracy::exact;
-    if (options.accuracy == ScrubAccuracy::keyframe) {
-      accuracy = core::SeekAccuracy::keyframe;
-      if (!scrub_in_keyframe_mode_) {
-        scrub_in_keyframe_mode_ = true;
-        scrub_keyframe_entered_at_ = now;
-      }
-    } else if (options.accuracy == ScrubAccuracy::exact) {
-      accuracy = core::SeekAccuracy::exact;
-      scrub_in_keyframe_mode_ = false;
-    } else {
-      // auto_velocity：不再按速度降级到关键帧精度。长 GOP 素材下每步注入的是 GOP 关键帧，
-      // 实测造成 ±一个 GOP（4.17s）的画面跳变（草稿 10 拖动测试：155 步偏差 2.9~3.7s），
-      // 代价远大于收益，因此自动模式始终用 exact；需要关键帧精度时由调用方显式指定。
-      accuracy = core::SeekAccuracy::exact;
-      scrub_in_keyframe_mode_ = false;
-    }
+    // auto_velocity：不再按速度降级到关键帧精度。长 GOP 素材下每步注入的是 GOP 关键帧，
+    // 实测造成 ±一个 GOP（4.17s）的画面跳变（草稿 10 拖动测试：155 步偏差 2.9~3.7s），
+    // 代价远大于收益，因此自动模式始终用 exact；需要关键帧精度时由调用方显式指定。
+    const core::SeekAccuracy accuracy =
+        (options.accuracy == ScrubAccuracy::keyframe) ? core::SeekAccuracy::keyframe
+                                                      : core::SeekAccuracy::exact;
 
     if (trace_scrub_enabled()) {
       std::fprintf(stderr,
@@ -1342,10 +1294,8 @@ class YACutPlayer::Impl {
       return advanced.error();
     }
     const core::TransportSnapshot state = advanced.value();
-    sync_clock(state, now);
-    notify_sink_clock_changed();
-    if (!abort_and_drain(/*permanent=*/false)) {
-      return core::ErrorCode::timeout;
+    if (const Status drained = sync_clock_and_drain(state, now); !drained.ok()) {
+      return drained;
     }
 
     session_->graph->video().set_scrub_hint(hint);
@@ -1384,7 +1334,6 @@ class YACutPlayer::Impl {
     }
     const bool was_scrubbing = scrubbing_;
     scrubbing_ = false;
-    scrub_in_keyframe_mode_ = false;
     has_suspended_session_ = false;
 
     if (!was_scrubbing && !has_final_position && !had_pending) {
@@ -1408,12 +1357,7 @@ class YACutPlayer::Impl {
       return seeked.error();
     }
     const core::TransportSnapshot state = seeked.value();
-    sync_clock(state, now);
-    notify_sink_clock_changed();
-    if (!abort_and_drain(/*permanent=*/false)) {
-      return core::ErrorCode::timeout;
-    }
-    if (const Status synced = sync_epoch(state.epoch, target); !synced.ok()) {
+    if (const Status synced = drain_and_sync_epoch(state, target, now); !synced.ok()) {
       return synced;
     }
     return refresh_frame(state, target);
@@ -1427,10 +1371,8 @@ class YACutPlayer::Impl {
     has_suspended_session_ = false;
     const Clock::time_point now = Clock::now();
     const core::TransportSnapshot stopped = core::sync_wait(transport_.stop(admission_, now));
-    sync_clock(stopped, now);
-    notify_sink_clock_changed();
-    if (!abort_and_drain(/*permanent=*/false)) {
-      return core::ErrorCode::timeout;
+    if (const Status drained = sync_clock_and_drain(stopped, now); !drained.ok()) {
+      return drained;
     }
     core::sync_wait(transport_.seek(std::chrono::nanoseconds::zero(), admission_));
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
@@ -1451,10 +1393,8 @@ class YACutPlayer::Impl {
     stop_audio_output();
     has_suspended_session_ = false;
     const core::TransportSnapshot stopped = core::sync_wait(transport_.stop(admission_));
-    sync_clock(stopped);
-    notify_sink_clock_changed();
-    if (!abort_and_drain(/*permanent=*/false)) {
-      return core::ErrorCode::timeout;
+    if (const Status drained = sync_clock_and_drain(stopped); !drained.ok()) {
+      return drained;
     }
 
     const VideoCompileResult result = session_->graph->compile(content);
@@ -1632,6 +1572,35 @@ class YACutPlayer::Impl {
     return session_->graph->barrier().run(epoch, target);
   }
 
+  Status sync_clock_and_drain(const core::TransportSnapshot& state,
+                              Clock::time_point at = Clock::now()) {
+    sync_clock(state, at);
+    notify_sink_clock_changed();
+    if (!abort_and_drain(/*permanent=*/false)) {
+      return core::ErrorCode::timeout;
+    }
+    return {};
+  }
+
+  Status drain_and_sync_epoch(const core::TransportSnapshot& state,
+                              std::chrono::nanoseconds landing,
+                              Clock::time_point at = Clock::now()) {
+    if (const Status drained = sync_clock_and_drain(state, at); !drained.ok()) {
+      return drained;
+    }
+    return sync_epoch(state.epoch, landing);
+  }
+
+  std::chrono::nanoseconds effective_playhead(const core::TransportSnapshot& state) const noexcept {
+    if (session_) {
+      const core::MediaClockSnapshot master = session_->clock.snapshot();
+      if (master.running && master.epoch == state.epoch) {
+        return std::min(master.playhead, content_.duration);
+      }
+    }
+    return state.playhead;
+  }
+
   std::uint64_t frame_index(std::chrono::nanoseconds timeline_ts) const {
     const std::chrono::nanoseconds interval = runtime_->clock.frame_interval();
     return static_cast<std::uint64_t>(timeline_ts.count() / interval.count());
@@ -1661,12 +1630,7 @@ class YACutPlayer::Impl {
 
   void publish() {
     core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
-    if (session_) {
-      const core::MediaClockSnapshot master = session_->clock.snapshot();
-      if (master.running && master.epoch == state.epoch) {
-        state.playhead = std::min(master.playhead, content_.duration);
-      }
-    }
+    state.playhead = effective_playhead(state);
     const std::chrono::nanoseconds clamped_playhead =
         std::clamp(state.playhead, std::chrono::nanoseconds::zero(), content_.duration);
     PlayerProgress progress;
@@ -1732,9 +1696,7 @@ class YACutPlayer::Impl {
   std::thread driver_;
   bool playing_ = false;
   bool scrubbing_ = false;
-  bool scrub_in_keyframe_mode_ = false;
   std::chrono::nanoseconds last_scrub_target_{0};
-  Clock::time_point scrub_keyframe_entered_at_{};
   bool has_suspended_session_ = false;
   Clock::time_point next_tick_{};
   std::chrono::nanoseconds normal_drop_threshold_{0};

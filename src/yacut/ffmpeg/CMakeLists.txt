@@ -32,12 +32,15 @@ add_library(yacut_ffmpeg STATIC
   parameter_sets.cpp
   sample_converter.cpp
   soft_audio_decoder.cpp
+  soft_frame_normalizer.cpp
   soft_image_decoder.cpp
   soft_image_encoder.cpp
   soft_video_decoder.cpp
   soft_video_encoder.cpp
   time_base.cpp
   timestamp_unwrapper.cpp
+  video_decoder_common.cpp
+  video_encoder_common.cpp
 )
 add_library(yacut::ffmpeg ALIAS yacut_ffmpeg)
 

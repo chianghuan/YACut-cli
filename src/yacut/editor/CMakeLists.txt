@@ -13,10 +13,13 @@ add_library(yacut_editor STATIC
   bgra_utils.cpp
   clip_decode_session.cpp
   editor.cpp
+  export_wav.cpp
   exporter.cpp
+  grab_common.cpp
   grabber.cpp
   media_extract.cpp
   media_grabber.cpp
+  media_grabber_planner.cpp
   media_probe.cpp
   ops/clip_decode_op.cpp
   ops/color_normalize_op.cpp

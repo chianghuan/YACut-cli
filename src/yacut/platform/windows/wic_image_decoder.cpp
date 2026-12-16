@@ -14,54 +14,13 @@
 #include <cstdint>
 #include <string>
 
+#include "yacut/platform/windows/win32_com.hpp"
+
 namespace yacut::platform::windows {
 
 namespace {
 
 using core::ErrorCode;
-
-template <typename T>
-struct ComPtr {
-  T* ptr = nullptr;
-  ComPtr() = default;
-  ~ComPtr() { reset(); }
-  ComPtr(const ComPtr&) = delete;
-  ComPtr& operator=(const ComPtr&) = delete;
-
-  void reset() noexcept {
-    if (ptr != nullptr) {
-      ptr->Release();
-      ptr = nullptr;
-    }
-  }
-  T** put() noexcept {
-    reset();
-    return &ptr;
-  }
-  T* operator->() const noexcept { return ptr; }
-  explicit operator bool() const noexcept { return ptr != nullptr; }
-};
-
-struct ComScope {
-  bool should_uninit = false;
-  HRESULT hr = E_FAIL;
-
-  ComScope() {
-    hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (hr == S_OK || hr == S_FALSE) {
-      should_uninit = true;
-    } else if (hr == RPC_E_CHANGED_MODE) {
-      // 调用线程已以 STA 初始化 COM（如 Win32 UI 线程），直接复用且不调用 CoUninitialize。
-      hr = S_OK;
-    }
-  }
-  ~ComScope() {
-    if (should_uninit) {
-      CoUninitialize();
-    }
-  }
-  bool ok() const noexcept { return SUCCEEDED(hr); }
-};
 
 std::wstring utf8_to_wide(std::string_view text) {
   if (text.empty()) {

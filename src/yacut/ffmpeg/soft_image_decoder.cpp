@@ -22,7 +22,6 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/frame.h>
-#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/pixfmt.h>
 }
@@ -159,46 +158,10 @@ hal::ColorInfo resolve_frame_color(const AVFrame* frame, const AVStream* stream)
   return merge_unspecified_color(frame_ci, stream_ci);
 }
 
-std::optional<hal::HdrStaticMetadata> extract_frame_hdr_metadata(const AVFrame* frame,
-                                                                 const AVStream* stream) noexcept {
-  hal::HdrStaticMetadata hdr{};
-  bool has_hdr = false;
-  if (frame != nullptr) {
-    if (const AVFrameSideData* cll_sd =
-            av_frame_get_side_data(frame, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
-        cll_sd != nullptr && cll_sd->data != nullptr &&
-        static_cast<std::size_t>(cll_sd->size) >= sizeof(AVContentLightMetadata)) {
-      AVContentLightMetadata cll{};
-      std::memcpy(&cll, cll_sd->data, sizeof(cll));
-      if (cll.MaxCLL > 0) {
-        hdr.max_content_light_level = static_cast<float>(cll.MaxCLL);
-        has_hdr = true;
-      }
-      if (cll.MaxFALL > 0) {
-        hdr.max_frame_average_light_level = static_cast<float>(cll.MaxFALL);
-        has_hdr = true;
-      }
-    }
-    if (const AVFrameSideData* mdm_sd =
-            av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
-        mdm_sd != nullptr && mdm_sd->data != nullptr &&
-        static_cast<std::size_t>(mdm_sd->size) >= sizeof(AVMasteringDisplayMetadata)) {
-      AVMasteringDisplayMetadata mdm{};
-      std::memcpy(&mdm, mdm_sd->data, sizeof(mdm));
-      if (mdm.has_luminance != 0) {
-        if (mdm.max_luminance.den > 0) {
-          hdr.mastering_max_luminance = static_cast<float>(av_q2d(mdm.max_luminance));
-          has_hdr = true;
-        }
-        if (mdm.min_luminance.den > 0) {
-          hdr.mastering_min_luminance = static_cast<float>(av_q2d(mdm.min_luminance));
-          has_hdr = true;
-        }
-      }
-    }
-  }
-  if (has_hdr && hdr.valid()) {
-    return hdr;
+std::optional<hal::HdrStaticMetadata> resolve_frame_hdr_metadata(
+    const AVFrame* frame, const AVStream* stream) noexcept {
+  if (auto from_frame = extract_frame_hdr_metadata(frame); from_frame.has_value()) {
+    return from_frame;
   }
   if (stream != nullptr && stream->codecpar != nullptr) {
     return extract_coded_side_data(stream->codecpar->coded_side_data,
@@ -954,7 +917,7 @@ core::Expected<hal::DecodedImage> FFmpegSoftImageDecoder::decode_file(
 
   const hal::ColorInfo frame_color = resolve_frame_color(frame_guard.frame, stream);
   const std::optional<hal::HdrStaticMetadata> hdr_meta =
-      extract_frame_hdr_metadata(frame_guard.frame, stream);
+      resolve_frame_hdr_metadata(frame_guard.frame, stream);
   const std::optional<core::icc::IccRgbProfile> icc_profile =
       extract_icc_profile(frame_guard.frame, stream);
   const InlineColorPipeline cicp_pipe =

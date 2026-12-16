@@ -41,6 +41,19 @@ struct PresentPushConstants {
 };
 static_assert(sizeof(PresentPushConstants) == 80);
 
+void set_gamut_matrix(PresentPushConstants& pc, const core::color_math::Mat3& gm) noexcept {
+  pc.apply_gamut = 1U;
+  pc.gamut_row0[0] = gm.m[0][0];
+  pc.gamut_row0[1] = gm.m[0][1];
+  pc.gamut_row0[2] = gm.m[0][2];
+  pc.gamut_row1[0] = gm.m[1][0];
+  pc.gamut_row1[1] = gm.m[1][1];
+  pc.gamut_row1[2] = gm.m[1][2];
+  pc.gamut_row2[0] = gm.m[2][0];
+  pc.gamut_row2[1] = gm.m[2][1];
+  pc.gamut_row2[2] = gm.m[2][2];
+}
+
 constexpr std::size_t kFramesInFlight = 2;
 
 }  // namespace
@@ -974,53 +987,23 @@ struct VulkanSwapchain::Impl {
               core::color_math::effective_primaries(storage->color.primaries);
           if (active_mode == core::HdrDisplayMode::hdr10_pq) {
             if (eff_src_prim != hal::ColorPrimaries::bt2020) {
-              const core::color_math::Mat3 gm =
-                  core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt2020);
-              pc.apply_gamut = 1U;
-              pc.gamut_row0[0] = gm.m[0][0];
-              pc.gamut_row0[1] = gm.m[0][1];
-              pc.gamut_row0[2] = gm.m[0][2];
-              pc.gamut_row1[0] = gm.m[1][0];
-              pc.gamut_row1[1] = gm.m[1][1];
-              pc.gamut_row1[2] = gm.m[1][2];
-              pc.gamut_row2[0] = gm.m[2][0];
-              pc.gamut_row2[1] = gm.m[2][1];
-              pc.gamut_row2[2] = gm.m[2][2];
+              set_gamut_matrix(
+                  pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt2020));
             } else {
               pc.apply_gamut = 0U;
             }
           } else if (active_mode == core::HdrDisplayMode::extended_linear) {
             // scRGB 固定为 BT.709/sRGB 原色（允许负值表达 BT.2020 / Display P3 广色域）。
             if (eff_src_prim != hal::ColorPrimaries::bt709) {
-              const core::color_math::Mat3 gm =
-                  core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709);
-              pc.apply_gamut = 1U;
-              pc.gamut_row0[0] = gm.m[0][0];
-              pc.gamut_row0[1] = gm.m[0][1];
-              pc.gamut_row0[2] = gm.m[0][2];
-              pc.gamut_row1[0] = gm.m[1][0];
-              pc.gamut_row1[1] = gm.m[1][1];
-              pc.gamut_row1[2] = gm.m[1][2];
-              pc.gamut_row2[0] = gm.m[2][0];
-              pc.gamut_row2[1] = gm.m[2][1];
-              pc.gamut_row2[2] = gm.m[2][2];
+              set_gamut_matrix(
+                  pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709));
             } else {
               pc.apply_gamut = 0U;
             }
           } else if (eff_src_prim != hal::ColorPrimaries::bt709) {
             // SDR SwapChain 接收广色域工作空间（BT.2020 / Display P3）时先转换至 BT.709。
-            const core::color_math::Mat3 gm =
-                core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709);
-            pc.apply_gamut = 1U;
-            pc.gamut_row0[0] = gm.m[0][0];
-            pc.gamut_row0[1] = gm.m[0][1];
-            pc.gamut_row0[2] = gm.m[0][2];
-            pc.gamut_row1[0] = gm.m[1][0];
-            pc.gamut_row1[1] = gm.m[1][1];
-            pc.gamut_row1[2] = gm.m[1][2];
-            pc.gamut_row2[0] = gm.m[2][0];
-            pc.gamut_row2[1] = gm.m[2][1];
-            pc.gamut_row2[2] = gm.m[2][2];
+            set_gamut_matrix(
+                pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709));
           } else if (has_custom_lut && lut_size >= 2U) {
             pc.apply_gamut = 2U;
             pc.lut_size = static_cast<float>(lut_size);

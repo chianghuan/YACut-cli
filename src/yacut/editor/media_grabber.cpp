@@ -5,13 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <condition_variable>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <functional>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +26,8 @@
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/clip_decode_session.hpp"
+#include "yacut/editor/grab_common.hpp"
+#include "yacut/editor/media_grabber_planner.hpp"
 #include "yacut/editor/ops/ops.hpp"
 #include "yacut/hal/renderer.hpp"
 
@@ -40,257 +37,15 @@ namespace {
 using core::ErrorCode;
 using core::Expected;
 using core::Status;
+using detail::GrabBatchSignal;
 using detail::GrabRequestSlot;
+using detail::MediaBatchGroup;
+using detail::ResolvedGrabTarget;
 
 constexpr std::size_t kMediaGrabBatchAdmissionCapacity = 4;
 constexpr core::TrackId kSingleTrackId = 1;
 constexpr core::ClipId kSingleClipId = 1;
 constexpr core::SourceId kSingleSourceId = 1;
-
-struct MediaGrabBatchSignal {
-  std::mutex mutex;
-  std::condition_variable cv;
-  std::size_t in_flight = 0;
-  bool failed = false;
-  bool cancel_requested = false;
-  Status failure_status{};
-};
-
-std::chrono::nanoseconds sat_sub_ns(std::chrono::nanoseconds a,
-                                    std::chrono::nanoseconds b) noexcept {
-  if (b <= std::chrono::nanoseconds::zero()) {
-    return a;
-  }
-  const std::int64_t min_v = std::chrono::nanoseconds::min().count();
-  if (a.count() <= min_v + b.count()) {
-    return std::chrono::nanoseconds::min();
-  }
-  return a - b;
-}
-
-std::chrono::nanoseconds sat_add_ns(std::chrono::nanoseconds a,
-                                    std::chrono::nanoseconds b) noexcept {
-  if (b <= std::chrono::nanoseconds::zero()) {
-    return a;
-  }
-  const std::int64_t max_v = std::chrono::nanoseconds::max().count();
-  if (a.count() >= max_v - b.count()) {
-    return std::chrono::nanoseconds::max();
-  }
-  return a + b;
-}
-
-std::uint64_t abs_dist_ns(std::chrono::nanoseconds a, std::chrono::nanoseconds b) noexcept {
-  const std::int64_t diff = a.count() - b.count();
-  return static_cast<std::uint64_t>(diff < 0 ? -(diff + 1) + 1ULL : diff);
-}
-
-GrabTolerance sanitize_tolerance(GrabTolerance tol) noexcept {
-  if (tol.before < std::chrono::nanoseconds::zero()) {
-    tol.before = std::chrono::nanoseconds::zero();
-  }
-  if (tol.after < std::chrono::nanoseconds::zero()) {
-    tol.after = std::chrono::nanoseconds::zero();
-  }
-  return tol;
-}
-
-// 计算 MP4/MOV 等 B 帧容器索引 DTS→PTS 的近似平移量：
-// FFmpeg mov 的 AVIndexEntry::timestamp 存的是 DTS（首关键帧常为负 priming 偏移，如 -33.3ms，对应 PTS=0），
-// 而 av_seek_frame(..., AVSEEK_FLAG_BACKWARD) 按呈现时间比较，直接拿原始 DTS 定位会错退回上一 GOP。
-std::chrono::nanoseconds estimate_keyframe_dts_to_pts_shift(
-    const core::KeyframeIndex* keyframes) noexcept {
-  if (keyframes == nullptr || keyframes->empty()) {
-    return std::chrono::nanoseconds::zero();
-  }
-  const std::chrono::nanoseconds first = keyframes->entries().front().pts;
-  return first < std::chrono::nanoseconds::zero() ? -first : std::chrono::nanoseconds::zero();
-}
-
-// 计算单关键帧 BACKWARD seek 的安全落点：在估计的关键帧 PTS 上叠加有界缓冲（上限 200ms 且不超过到
-// 下一关键帧半距），吸收无 priming 偏移流中多帧 B 帧 ctts 与微秒舍入误差，防止退回上一 GOP，
-// 同时绝不越过下一关键帧或素材时长。
-std::chrono::nanoseconds safe_keyframe_seek_pts(const std::vector<core::Keyframe>& entries,
-                                                std::size_t idx, std::chrono::nanoseconds shift,
-                                                std::chrono::nanoseconds duration) noexcept {
-  const std::chrono::nanoseconds est_pts =
-      std::max(std::chrono::nanoseconds::zero(), entries[idx].pts + shift);
-  std::chrono::nanoseconds cushion = std::chrono::milliseconds(200);
-  if (idx + 1U < entries.size()) {
-    const std::chrono::nanoseconds next_est =
-        std::max(est_pts, entries[idx + 1U].pts + shift);
-    const std::chrono::nanoseconds half_gap = (next_est - est_pts) / 2;
-    cushion = std::min(cushion, half_gap);
-  }
-  std::chrono::nanoseconds seek_pts = sat_add_ns(est_pts, cushion);
-  if (duration > std::chrono::nanoseconds::zero() && seek_pts >= duration) {
-    seek_pts = duration - std::chrono::nanoseconds{1};
-  }
-  return std::max(std::chrono::nanoseconds::zero(), seek_pts);
-}
-
-struct ResolvedGrabTarget {
-  std::chrono::nanoseconds decode_pts{0};
-  bool keyframe_only = false;
-  std::chrono::nanoseconds tolerance_before{0};
-  std::chrono::nanoseconds tolerance_after{0};
-};
-
-// 第 1 层（关键帧索引前后短路）与第 2 层（容差提前停解）的目标解析：
-// - 精确模式：按 effective_pts 常规解码；
-// - 有容差且索引内存在关键帧落入 [effective_pts - before, effective_pts + after] 闭区间：
-//   吸附到距 effective_pts 最近的关键帧（等距取前），以单帧 keyframe_only 解码；
-// - 若明确要求 keyframe_before / nearest_keyframe（before == max）但索引为空或窗口内无匹配项
-//   （如容器首关键帧晚于 target）：统一走 ClipDecoder::keyframe_mode（不退化为全段解码）；
-// - 有限容差窗口内无关键帧：保留 tolerance_before / tolerance_after，交由 ClipDecoder 做
-//   第 0 层缓存命中与第 2 层首达早停。
-ResolvedGrabTarget resolve_grab_target(std::chrono::nanoseconds effective_pts, GrabTolerance tol,
-                                       const core::KeyframeIndex* keyframes,
-                                       std::chrono::nanoseconds duration) noexcept {
-  ResolvedGrabTarget out;
-  out.decode_pts = effective_pts;
-  if (tol.is_exact()) {
-    return out;
-  }
-
-  std::chrono::nanoseconds lo = sat_sub_ns(effective_pts, tol.before);
-  std::chrono::nanoseconds hi = sat_add_ns(effective_pts, tol.after);
-  if (lo < std::chrono::nanoseconds::zero()) {
-    lo = std::chrono::nanoseconds::zero();
-  }
-  if (duration > std::chrono::nanoseconds::zero() && hi >= duration) {
-    hi = duration - std::chrono::nanoseconds{1};
-  }
-
-  if (keyframes != nullptr && !keyframes->empty()) {
-    const auto& entries = keyframes->entries();
-    const std::chrono::nanoseconds shift = estimate_keyframe_dts_to_pts_shift(keyframes);
-    const std::chrono::nanoseconds query_raw = effective_pts - shift;
-
-    const auto it = std::upper_bound(
-        entries.begin(), entries.end(), query_raw,
-        [](std::chrono::nanoseconds q, const core::Keyframe& kf) noexcept { return q < kf.pts; });
-
-    std::optional<std::size_t> before_idx;
-    if (it != entries.begin()) {
-      const std::size_t idx = static_cast<std::size_t>(std::distance(entries.begin(), it) - 1);
-      const std::chrono::nanoseconds est =
-          std::max(std::chrono::nanoseconds::zero(), entries[idx].pts + shift);
-      if (est >= lo && est <= hi) {
-        before_idx = idx;
-      }
-    }
-    std::optional<std::size_t> after_idx;
-    if (it != entries.end()) {
-      const std::size_t idx = static_cast<std::size_t>(std::distance(entries.begin(), it));
-      const std::chrono::nanoseconds est =
-          std::max(std::chrono::nanoseconds::zero(), entries[idx].pts + shift);
-      if (est >= lo && est <= hi) {
-        after_idx = idx;
-      }
-    }
-
-    std::optional<std::size_t> chosen_idx;
-    if (before_idx.has_value() && after_idx.has_value()) {
-      const std::chrono::nanoseconds est_b =
-          std::max(std::chrono::nanoseconds::zero(), entries[*before_idx].pts + shift);
-      const std::chrono::nanoseconds est_a =
-          std::max(std::chrono::nanoseconds::zero(), entries[*after_idx].pts + shift);
-      const std::uint64_t d_before = abs_dist_ns(effective_pts, est_b);
-      const std::uint64_t d_after = abs_dist_ns(est_a, effective_pts);
-      chosen_idx = (d_after < d_before) ? after_idx : before_idx;
-    } else if (before_idx.has_value()) {
-      chosen_idx = before_idx;
-    } else if (after_idx.has_value()) {
-      chosen_idx = after_idx;
-    }
-
-    if (chosen_idx.has_value()) {
-      out.decode_pts = safe_keyframe_seek_pts(entries, *chosen_idx, shift, duration);
-      out.keyframe_only = true;
-      return out;
-    }
-  }
-
-  if (tol.before == std::chrono::nanoseconds::max()) {
-    out.keyframe_only = true;
-    return out;
-  }
-
-  out.tolerance_before = tol.before;
-  out.tolerance_after = tol.after;
-  return out;
-}
-
-struct MediaBatchGroup {
-  std::chrono::nanoseconds effective_pts{0};
-  ResolvedGrabTarget target{};
-  std::vector<GrabRequestSlot> requests;
-};
-
-// 第 3 层（批量容差归并去重）：
-// - 先做越界容错钳位 [0, duration - 1ns]；
-// - 再做关键帧索引吸附；吸附到同一关键帧或钳位到同一时刻的请求归并为 1 次解码、多份分发；
-// - 最终按 decode_pts 升序排列，最大化顺序解码与同 GOP 缓存命中。
-std::vector<MediaBatchGroup> build_media_batch_groups(
-    const std::vector<std::chrono::nanoseconds>& timestamps, std::chrono::nanoseconds duration,
-    GrabTolerance tol, const core::KeyframeIndex* keyframes) {
-  struct Entry {
-    std::chrono::nanoseconds clamped{0};
-    ResolvedGrabTarget resolved{};
-    std::size_t index = 0;
-  };
-  std::vector<Entry> entries;
-  entries.reserve(timestamps.size());
-
-  const bool has_duration = duration > std::chrono::nanoseconds::zero();
-  const std::chrono::nanoseconds max_valid =
-      has_duration ? (duration - std::chrono::nanoseconds{1}) : std::chrono::nanoseconds::zero();
-
-  for (std::size_t i = 0; i < timestamps.size(); ++i) {
-    std::chrono::nanoseconds clamped =
-        timestamps[i] < std::chrono::nanoseconds::zero() ? std::chrono::nanoseconds::zero()
-                                                         : timestamps[i];
-    if (has_duration && clamped >= duration) {
-      clamped = max_valid;
-    }
-    entries.push_back(Entry{clamped, resolve_grab_target(clamped, tol, keyframes, duration), i});
-  }
-
-  std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-    if (a.resolved.decode_pts != b.resolved.decode_pts) {
-      return a.resolved.decode_pts < b.resolved.decode_pts;
-    }
-    if (a.resolved.keyframe_only != b.resolved.keyframe_only) {
-      return a.resolved.keyframe_only && !b.resolved.keyframe_only;
-    }
-    if (a.clamped != b.clamped) {
-      return a.clamped < b.clamped;
-    }
-    return a.index < b.index;
-  });
-
-  std::vector<MediaBatchGroup> groups;
-  groups.reserve(entries.size());
-  for (const Entry& e : entries) {
-    const bool can_merge =
-        !groups.empty() &&
-        ((e.resolved.keyframe_only && groups.back().target.keyframe_only &&
-          e.resolved.decode_pts == groups.back().target.decode_pts) ||
-         (!e.resolved.keyframe_only && !groups.back().target.keyframe_only &&
-          e.clamped == groups.back().effective_pts));
-    if (can_merge) {
-      groups.back().requests.push_back(GrabRequestSlot{e.index, timestamps[e.index]});
-    } else {
-      MediaBatchGroup g;
-      g.effective_pts = e.clamped;
-      g.target = e.resolved;
-      g.requests.push_back(GrabRequestSlot{e.index, timestamps[e.index]});
-      groups.push_back(std::move(g));
-    }
-  }
-  return groups;
-}
 
 std::shared_ptr<hal::IRenderer> try_create_gpu_color_renderer(
     const core::BackendRegistry& backends, const MediaGrabberConfig& config) {
@@ -367,6 +122,21 @@ core::ClipDecodeOp make_decode_op(std::chrono::nanoseconds source_ts,
   return op;
 }
 
+detail::ContactSheetSpec to_contact_sheet_spec(const MediaContactSheetOptions& options) noexcept {
+  detail::ContactSheetSpec spec;
+  spec.columns = options.columns;
+  spec.rows = options.rows;
+  spec.cell_width = options.cell_width;
+  spec.cell_height = options.cell_height;
+  spec.padding = options.padding;
+  spec.draw_timecode = options.draw_timecode;
+  spec.format = options.format;
+  spec.jpeg_quality = options.jpeg_quality;
+  spec.webp_quality = options.webp_quality;
+  spec.webp_lossless = options.webp_lossless;
+  return spec;
+}
+
 }  // namespace
 
 class MediaGrabber::Impl {
@@ -374,7 +144,7 @@ class MediaGrabber::Impl {
   Impl(std::string_view media_path, MediaGrabberConfig config) {
     open_status_ = open_internal(media_path, std::move(config));
     if (!open_status_.ok()) {
-      teardown_resources();
+      take_resources_locked().release();
     }
   }
 
@@ -421,11 +191,14 @@ class MediaGrabber::Impl {
   std::vector<std::chrono::nanoseconds> keyframe_timestamps(
       const KeyframeFilterOptions& filter) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return collect_keyframe_timestamps_locked(filter);
+    if (closed_ || !open_status_.ok() || !session_) {
+      return {};
+    }
+    return detail::filter_keyframe_timestamps(session_->video_keyframes(), filter);
   }
 
   Status cancel_batch() noexcept {
-    std::shared_ptr<MediaGrabBatchSignal> sig;
+    std::shared_ptr<GrabBatchSignal> sig;
     std::shared_ptr<RealClipDecodeSession> session;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -464,13 +237,7 @@ class MediaGrabber::Impl {
   void close() noexcept {
     static_cast<void>(cancel_batch());
     static_cast<void>(wait_batch());
-    std::shared_ptr<RealClipDecodeSession> session;
-    std::shared_ptr<hal::IRenderer> gpu_renderer;
-    std::vector<std::unique_ptr<hal::IImageEncoder>> encoders;
-    std::unique_ptr<core::SerialExecutor> sink_exec;
-    std::unique_ptr<core::SerialExecutor> decode_exec;
-    std::unique_ptr<core::SerialExecutor> io_exec;
-    std::unique_ptr<core::ThreadPoolExecutor> pool;
+    OwnedResources resources;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (closed_) {
@@ -480,28 +247,9 @@ class MediaGrabber::Impl {
       active_batch_signal_.reset();
       batch_running_ = false;
       has_grabbed_ = false;
-      session = std::move(session_);
-      gpu_renderer = std::move(gpu_renderer_);
-      encoders = std::move(encoders_);
-      sink_exec = std::move(sink_exec_);
-      decode_exec = std::move(decode_exec_);
-      io_exec = std::move(io_exec_);
-      pool = std::move(pool_);
+      resources = take_resources_locked();
     }
-    // 严格按依赖逆序释放：先关闭解码会话（需借助 io_exec_ 排空），再销毁渲染器与执行器。
-    if (session) {
-      session->close();
-      session.reset();
-    }
-    if (gpu_renderer) {
-      gpu_renderer->reset_pools();
-      gpu_renderer.reset();
-    }
-    encoders.clear();
-    sink_exec.reset();
-    decode_exec.reset();
-    io_exec.reset();
-    pool.reset();
+    resources.release();
   }
 
   Expected<GrabbedFrame> grab(std::chrono::nanoseconds pts, const MediaGrabOptions& options) {
@@ -526,20 +274,11 @@ class MediaGrabber::Impl {
     if (!frame) {
       return frame.error();
     }
-    hal::ImageInput input;
-    input.data = frame.value().pixels.data();
-    input.width = frame.value().width;
-    input.height = frame.value().height;
-    input.stride = frame.value().stride;
-    input.format = frame.value().format;
-
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    enc_opts.color = options.color;
-    return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
+    const hal::ImageEncodeOptions enc_opts = detail::make_image_encode_options(
+        options.format, options.jpeg_quality, options.webp_quality, options.webp_lossless,
+        options.color);
+    return detail::encode_image_to_file(encoders_, detail::make_image_input(frame.value()),
+                                        output_path, enc_opts);
   }
 
   Expected<std::vector<std::string>> save_batch(
@@ -557,37 +296,19 @@ class MediaGrabber::Impl {
     if (options.format == hal::ImageEncodeFormat::yuv420p) {
       grab_opts.align_even = true;
     }
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    enc_opts.color = options.color;
-
+    const hal::ImageEncodeOptions enc_opts = detail::make_image_encode_options(
+        options.format, options.jpeg_quality, options.webp_quality, options.webp_lossless,
+        options.color);
     const std::string ext = detail::image_format_extension(options.format);
     std::vector<std::string> paths(timestamps.size());
 
     const Status batch_st = run_batch_pipeline_locked(
         timestamps, grab_opts,
         [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
-          hal::ImageInput input;
-          input.data = frame.pixels.data();
-          input.width = frame.width;
-          input.height = frame.height;
-          input.stride = frame.stride;
-          input.format = frame.format;
-
+          const hal::ImageInput input = detail::make_image_input(frame);
           for (const GrabRequestSlot& slot : group.requests) {
-            char num_buf[32];
-            std::snprintf(num_buf, sizeof(num_buf), "%04zu", slot.request_index);
-            std::string file_path(output_dir);
-            if (!file_path.empty() && file_path.back() != '/' && file_path.back() != '\\') {
-              file_path.push_back('/');
-            }
-            file_path += prefix;
-            file_path += num_buf;
-            file_path += ext;
-
+            std::string file_path =
+                detail::format_batch_image_path(output_dir, prefix, slot.request_index, ext);
             if (const Status st =
                     detail::encode_image_to_file(encoders_, input, file_path, enc_opts);
                 !st.ok()) {
@@ -609,7 +330,7 @@ class MediaGrabber::Impl {
     std::thread prev_thread;
     std::shared_ptr<RealClipDecodeSession> session;
     std::shared_ptr<hal::IRenderer> gpu_renderer;
-    std::shared_ptr<MediaGrabBatchSignal> signal;
+    std::shared_ptr<GrabBatchSignal> signal;
     std::vector<MediaBatchGroup> groups;
     GrabSize target_size{};
     bool force_reposition = true;
@@ -631,9 +352,9 @@ class MediaGrabber::Impl {
         return ErrorCode::invalid_argument;
       }
 
-      const GrabTolerance eff_tol = sanitize_tolerance(options.tolerance);
-      groups = build_media_batch_groups(timestamps, duration_, eff_tol,
-                                        session_->video_keyframes());
+      const GrabTolerance eff_tol = detail::sanitize_tolerance(options.tolerance);
+      groups = detail::build_media_batch_groups(timestamps, duration_, eff_tol,
+                                                session_->video_keyframes());
       current_epoch_ = epochs_.advance();
       batch_epoch = current_epoch_;
       force_reposition = !has_grabbed_ || groups.front().target.keyframe_only;
@@ -642,7 +363,7 @@ class MediaGrabber::Impl {
 
       session = session_;
       gpu_renderer = gpu_renderer_;
-      signal = std::make_shared<MediaGrabBatchSignal>();
+      signal = std::make_shared<GrabBatchSignal>();
       active_batch_signal_ = signal;
       batch_running_ = true;
       prev_thread = std::move(batch_thread_);
@@ -665,32 +386,8 @@ class MediaGrabber::Impl {
           session, gpu_renderer, groups, target_size, options, force_reposition, batch_epoch,
           first_token_id, signal, committed_groups,
           [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
-            const std::size_t count = group.requests.size();
-            for (std::size_t i = 0; i < count; ++i) {
-              {
-                std::lock_guard<std::mutex> lock(signal->mutex);
-                if (signal->cancel_requested) {
-                  return ErrorCode::cancelled;
-                }
-              }
-              const GrabRequestSlot& slot = group.requests[i];
-              GrabBatchItem item;
-              item.request_index = slot.request_index;
-              item.requested_pts = slot.requested_pts;
-              if (i + 1U == count) {
-                frame.expect_pts = slot.requested_pts;
-                item.frame = std::move(frame);
-              } else {
-                GrabbedFrame copy = frame;
-                copy.expect_pts = slot.requested_pts;
-                item.frame = std::move(copy);
-              }
-              ++completed_items;
-              if (on_item) {
-                on_item(std::move(item));
-              }
-            }
-            return {};
+            return detail::dispatch_batch_group_items(group.requests, std::move(frame), *signal,
+                                                      on_item, completed_items);
           });
 
       GrabBatchSummary summary;
@@ -728,106 +425,39 @@ class MediaGrabber::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    std::vector<std::chrono::nanoseconds> sample_ts = options.timestamps;
-    if (sample_ts.empty()) {
-      const std::chrono::nanoseconds range_start =
-          std::max(std::chrono::nanoseconds::zero(), options.start);
-      const std::chrono::nanoseconds range_end =
-          options.end > std::chrono::nanoseconds::zero() ? std::min(options.end, duration_)
-                                                         : duration_;
-      if (range_end <= range_start) {
-        return ErrorCode::invalid_argument;
-      }
-      const std::size_t total_cells =
-          static_cast<std::size_t>(options.columns) * static_cast<std::size_t>(options.rows);
-      const std::chrono::nanoseconds last_valid =
-          range_end - range_start > std::chrono::milliseconds(1)
-              ? (range_end - std::chrono::milliseconds(1))
-              : range_start;
-      sample_ts.reserve(total_cells);
-      for (std::size_t i = 0; i < total_cells; ++i) {
-        const double frac =
-            total_cells > 1 ? static_cast<double>(i) / static_cast<double>(total_cells - 1) : 0.0;
-        const auto offset_ns = static_cast<std::int64_t>(
-            std::llround(static_cast<double>((last_valid - range_start).count()) * frac));
-        sample_ts.push_back(range_start + std::chrono::nanoseconds(offset_ns));
-      }
+    Expected<std::vector<std::chrono::nanoseconds>> sample_ts =
+        detail::resolve_contact_sheet_timestamps(options.timestamps, options.start, options.end,
+                                                 duration_, options.columns, options.rows);
+    if (!sample_ts) {
+      return sample_ts.error();
     }
 
-    const GrabSize cell_size = resolve_grab_size(options.cell_width, options.cell_height,
-                                                 display_width_, display_height_,
-                                                 /*align_even=*/false);
-    if (cell_size.width == 0 || cell_size.height == 0) {
-      return ErrorCode::invalid_argument;
+    const detail::ContactSheetSpec spec = to_contact_sheet_spec(options);
+    Expected<detail::ContactSheetCanvas> canvas = detail::ContactSheetCanvas::create(
+        spec, display_width_, display_height_, sample_ts.value().size());
+    if (!canvas) {
+      return canvas.error();
     }
 
-    const std::uint32_t cols = options.columns;
-    const std::uint32_t rows = std::max<std::uint32_t>(
-        options.rows, static_cast<std::uint32_t>((sample_ts.size() + cols - 1U) / cols));
-    const std::uint32_t pad = options.padding;
-    std::uint32_t sheet_w = cols * cell_size.width + (cols + 1U) * pad;
-    std::uint32_t sheet_h = rows * cell_size.height + (rows + 1U) * pad;
-    if (options.format == hal::ImageEncodeFormat::yuv420p) {
-      sheet_w = (sheet_w + 1U) & ~1U;
-      sheet_h = (sheet_h + 1U) & ~1U;
-    }
-
-    std::vector<std::uint8_t> canvas(static_cast<std::size_t>(sheet_w) * sheet_h * 4U, 0);
-    auto* words = reinterpret_cast<std::uint32_t*>(canvas.data());
-    std::fill_n(words, static_cast<std::size_t>(sheet_w) * sheet_h, 0xFF181818U);
-
-    const GrabTolerance eff_tol = sanitize_tolerance(options.tolerance);
+    const GrabTolerance eff_tol = detail::sanitize_tolerance(options.tolerance);
     MediaGrabOptions cell_grab;
-    cell_grab.width = cell_size.width;
-    cell_grab.height = cell_size.height;
+    cell_grab.width = canvas.value().cell_size().width;
+    cell_grab.height = canvas.value().cell_size().height;
     cell_grab.fill_mode = options.fill_mode;
     cell_grab.tolerance = eff_tol;
 
     const Status batch_st = run_batch_pipeline_locked(
-        sample_ts, cell_grab,
+        sample_ts.value(), cell_grab,
         [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
           const std::chrono::nanoseconds badge_pts =
               eff_tol.is_exact() ? group.effective_pts : frame.actual_pts;
-          for (const GrabRequestSlot& slot : group.requests) {
-            const std::size_t idx = slot.request_index;
-            const auto col = static_cast<std::uint32_t>(idx % cols);
-            const auto row = static_cast<std::uint32_t>(idx / cols);
-            const std::uint32_t dst_x = pad + col * (cell_size.width + pad);
-            const std::uint32_t dst_y = pad + row * (cell_size.height + pad);
-
-            for (std::uint32_t y = 0; y < cell_size.height; ++y) {
-              std::memcpy(
-                  canvas.data() + (static_cast<std::size_t>(dst_y + y) * sheet_w + dst_x) * 4U,
-                  frame.pixels.data() + static_cast<std::size_t>(y) * frame.stride,
-                  static_cast<std::size_t>(cell_size.width) * 4U);
-            }
-            if (options.draw_timecode) {
-              detail::draw_timecode_badge(
-                  canvas.data(), sheet_w, sheet_h, dst_x + 4U, dst_y + 4U,
-                  cell_size.width > 8U ? cell_size.width - 8U : cell_size.width,
-                  cell_size.height > 8U ? cell_size.height - 8U : cell_size.height,
-                  detail::format_short_timecode(badge_pts));
-            }
-          }
+          canvas.value().blit_cells(group.requests, frame, badge_pts, options.draw_timecode);
           return {};
         });
     if (!batch_st.ok()) {
       return batch_st;
     }
-
-    hal::ImageInput input;
-    input.data = canvas.data();
-    input.width = sheet_w;
-    input.height = sheet_h;
-    input.stride = sheet_w * 4U;
-    input.format = hal::PixelFormat::bgra8;
-
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
+    return canvas.value().save(encoders_, output_path, spec);
   }
 
   Expected<std::vector<MediaKeyframeInfo>> save_keyframes(std::string_view output_dir,
@@ -846,7 +476,8 @@ class MediaGrabber::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    const std::vector<std::chrono::nanoseconds> kf_pts = collect_keyframe_timestamps_locked(filter);
+    const std::vector<std::chrono::nanoseconds> kf_pts =
+        detail::filter_keyframe_timestamps(session_->video_keyframes(), filter);
     if (kf_pts.empty()) {
       return std::vector<MediaKeyframeInfo>{};
     }
@@ -857,37 +488,19 @@ class MediaGrabber::Impl {
       grab_opts.align_even = true;
     }
 
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    enc_opts.color = options.color;
-
+    const hal::ImageEncodeOptions enc_opts = detail::make_image_encode_options(
+        options.format, options.jpeg_quality, options.webp_quality, options.webp_lossless,
+        options.color);
     const std::string ext = detail::image_format_extension(options.format);
     std::vector<MediaKeyframeInfo> results(kf_pts.size());
 
     const Status batch_st = run_batch_pipeline_locked(
         kf_pts, grab_opts,
         [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
-          hal::ImageInput input;
-          input.data = frame.pixels.data();
-          input.width = frame.width;
-          input.height = frame.height;
-          input.stride = frame.stride;
-          input.format = frame.format;
-
+          const hal::ImageInput input = detail::make_image_input(frame);
           for (const GrabRequestSlot& slot : group.requests) {
-            char num_buf[32];
-            std::snprintf(num_buf, sizeof(num_buf), "%04zu", slot.request_index);
-            std::string file_path(output_dir);
-            if (!file_path.empty() && file_path.back() != '/' && file_path.back() != '\\') {
-              file_path.push_back('/');
-            }
-            file_path += prefix;
-            file_path += num_buf;
-            file_path += ext;
-
+            std::string file_path =
+                detail::format_batch_image_path(output_dir, prefix, slot.request_index, ext);
             if (const Status st =
                     detail::encode_image_to_file(encoders_, input, file_path, enc_opts);
                 !st.ok()) {
@@ -906,44 +519,43 @@ class MediaGrabber::Impl {
   }
 
  private:
-  std::vector<std::chrono::nanoseconds> collect_keyframe_timestamps_locked(
-      const KeyframeFilterOptions& filter) const {
-    std::vector<std::chrono::nanoseconds> out;
-    if (closed_ || !open_status_.ok() || !session_) {
-      return out;
-    }
-    if (filter.start < std::chrono::nanoseconds::zero() ||
-        filter.min_interval < std::chrono::nanoseconds::zero()) {
-      return out;
-    }
-    if (filter.end > std::chrono::nanoseconds::zero() && filter.end <= filter.start) {
-      return out;
-    }
-    const core::KeyframeIndex* index = session_->video_keyframes();
-    if (index == nullptr || index->empty()) {
-      return out;
-    }
-    const std::chrono::nanoseconds shift = estimate_keyframe_dts_to_pts_shift(index);
-    std::optional<std::chrono::nanoseconds> last_emitted;
-    for (const core::Keyframe& kf : index->entries()) {
-      if (filter.max_frames > 0 && out.size() >= filter.max_frames) {
-        break;
+  struct OwnedResources {
+    std::shared_ptr<RealClipDecodeSession> session;
+    std::shared_ptr<hal::IRenderer> gpu_renderer;
+    std::vector<std::unique_ptr<hal::IImageEncoder>> encoders;
+    std::unique_ptr<core::SerialExecutor> sink_exec;
+    std::unique_ptr<core::SerialExecutor> decode_exec;
+    std::unique_ptr<core::SerialExecutor> io_exec;
+    std::unique_ptr<core::ThreadPoolExecutor> pool;
+
+    void release() noexcept {
+      // 严格按依赖逆序释放：先关闭解码会话（需借助 io_exec 排空），再销毁渲染器与执行器。
+      if (session) {
+        session->close();
+        session.reset();
       }
-      const std::chrono::nanoseconds kf_pts =
-          std::max(std::chrono::nanoseconds::zero(), kf.pts + shift);
-      if (kf_pts < filter.start) {
-        continue;
+      if (gpu_renderer) {
+        gpu_renderer->reset_pools();
+        gpu_renderer.reset();
       }
-      if (filter.end > std::chrono::nanoseconds::zero() && kf_pts >= filter.end) {
-        break;
-      }
-      if (last_emitted.has_value() && (kf_pts - *last_emitted) < filter.min_interval) {
-        continue;
-      }
-      out.push_back(kf_pts);
-      last_emitted = kf_pts;
+      encoders.clear();
+      sink_exec.reset();
+      decode_exec.reset();
+      io_exec.reset();
+      pool.reset();
     }
-    return out;
+  };
+
+  OwnedResources take_resources_locked() noexcept {
+    OwnedResources res;
+    res.session = std::move(session_);
+    res.gpu_renderer = std::move(gpu_renderer_);
+    res.encoders = std::move(encoders_);
+    res.sink_exec = std::move(sink_exec_);
+    res.decode_exec = std::move(decode_exec_);
+    res.io_exec = std::move(io_exec_);
+    res.pool = std::move(pool_);
+    return res;
   }
 
   Status open_internal(std::string_view media_path, MediaGrabberConfig config) {
@@ -988,22 +600,6 @@ class MediaGrabber::Impl {
     display_height_ = dims.height;
     duration_ = session_->duration();
     return {};
-  }
-
-  void teardown_resources() noexcept {
-    if (session_) {
-      session_->close();
-      session_.reset();
-    }
-    if (gpu_renderer_) {
-      gpu_renderer_->reset_pools();
-      gpu_renderer_.reset();
-    }
-    encoders_.clear();
-    sink_exec_.reset();
-    decode_exec_.reset();
-    io_exec_.reset();
-    pool_.reset();
   }
 
   // 把单帧解码产物归一化为目标尺寸 BGRA8（默认纯 CPU SIMD；启用 GPU 时走 IColorConvertRenderer + readback）。
@@ -1070,34 +666,15 @@ class MediaGrabber::Impl {
     }
 
     GrabbedFrame out;
-    out.width = target_size.width;
-    out.height = target_size.height;
-    out.stride = target_size.width * 4U;
-    out.format = hal::PixelFormat::bgra8;
     out.expect_pts = expect_pts;
     out.actual_pts = actual_pts;
 
     if (gpu_converted.valid()) {
-      out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
-      hal::IGpuContext& gpu_ctx = gpu_renderer->context();
-      if (dims.width == target_size.width && dims.height == target_size.height) {
-        const hal::ReadbackTarget rb{out.pixels.data(), out.stride, dims.width, dims.height,
-                                     hal::PixelFormat::bgra8};
-        const Status st = gpu_ctx.readback(gpu_converted, rb);
-        if (!st.ok()) {
-          co_return st.error();
-        }
-      } else {
-        readback_scratch.resize(static_cast<std::size_t>(dims.width) * dims.height * 4U);
-        const hal::ReadbackTarget rb{readback_scratch.data(), 0, dims.width, dims.height,
-                                     hal::PixelFormat::bgra8};
-        const Status st = gpu_ctx.readback(gpu_converted, rb);
-        if (!st.ok()) {
-          co_return st.error();
-        }
-        detail::resample_bgra_frame(readback_scratch.data(), dims.width, dims.height,
-                                    out.pixels.data(), target_size.width, target_size.height,
-                                    options.fill_mode);
+      const Status rb_st = detail::readback_or_copy_bgra_frame(
+          gpu_renderer->context(), gpu_converted, dims.width, dims.height, target_size,
+          options.fill_mode, out, readback_scratch);
+      if (!rb_st.ok()) {
+        co_return rb_st.error();
       }
       co_return out;
     }
@@ -1106,6 +683,11 @@ class MediaGrabber::Impl {
     if (pkt.kind != hal::TextureKind::cpu_buffer) {
       co_return ErrorCode::decode_failed;
     }
+
+    out.width = target_size.width;
+    out.height = target_size.height;
+    out.stride = target_size.width * 4U;
+    out.format = hal::PixelFormat::bgra8;
 
     if (dims.width == target_size.width && dims.height == target_size.height) {
       std::uint32_t out_w = 0;
@@ -1162,12 +744,12 @@ class MediaGrabber::Impl {
 
   core::Task<void> run_batch_token_task(std::shared_ptr<RealClipDecodeSession> session,
                                         std::shared_ptr<hal::IRenderer> gpu_renderer,
-                                        std::shared_ptr<MediaGrabBatchSignal> signal,
+                                        std::shared_ptr<GrabBatchSignal> signal,
                                         const BatchTokenContext* ctx, std::size_t gidx,
                                         core::VideoToken token,
                                         core::TokenAdmission::Slot slot) {
     struct CompletionGuard {
-      std::shared_ptr<MediaGrabBatchSignal> sig;
+      std::shared_ptr<GrabBatchSignal> sig;
       core::TokenAdmission::Slot admission_slot;
       ~CompletionGuard() {
         admission_slot.release();
@@ -1181,23 +763,23 @@ class MediaGrabber::Impl {
       }
     } guard{signal, std::move(slot)};
 
+    auto record_failure = [&](Status err) {
+      std::lock_guard<std::mutex> lock(signal->mutex);
+      if (!signal->failed) {
+        signal->failed = true;
+        signal->failure_status = err;
+      }
+    };
+
     const MediaBatchGroup& group = (*ctx->groups)[gidx];
     const core::ClipDecodeOp op = make_decode_op(group.target.decode_pts, ctx->duration);
     const core::VideoResult decoded = co_await session->decode(op, token, /*metrics=*/nullptr);
     if (decoded.status == core::ExecStatus::cancelled) {
-      std::lock_guard<std::mutex> lock(signal->mutex);
-      if (!signal->failed) {
-        signal->failed = true;
-        signal->failure_status = ErrorCode::cancelled;
-      }
+      record_failure(ErrorCode::cancelled);
       co_return;
     }
     if (decoded.status != core::ExecStatus::ok || !decoded.frame.valid()) {
-      std::lock_guard<std::mutex> lock(signal->mutex);
-      if (!signal->failed) {
-        signal->failed = true;
-        signal->failure_status = ErrorCode::decode_failed;
-      }
+      record_failure(ErrorCode::decode_failed);
       co_return;
     }
 
@@ -1213,21 +795,13 @@ class MediaGrabber::Impl {
       }
     }
     if (!frame) {
-      std::lock_guard<std::mutex> lock(signal->mutex);
-      if (!signal->failed) {
-        signal->failed = true;
-        signal->failure_status = frame.error();
-      }
+      record_failure(frame.error());
       co_return;
     }
 
     const Status cb_st = (*ctx->on_group_frame)(group, std::move(frame.value()));
     if (!cb_st.ok()) {
-      std::lock_guard<std::mutex> lock(signal->mutex);
-      if (!signal->failed) {
-        signal->failed = true;
-        signal->failure_status = cb_st;
-      }
+      record_failure(cb_st);
       co_return;
     }
     ++(*ctx->out_committed_groups);
@@ -1239,10 +813,7 @@ class MediaGrabber::Impl {
     if (closed_ || !open_status_.ok() || !session_) {
       return open_status_.ok() ? ErrorCode::not_ready : open_status_.error();
     }
-    if (batch_running_) {
-      return ErrorCode::invalid_argument;
-    }
-    if (pts < std::chrono::nanoseconds::zero()) {
+    if (batch_running_ || pts < std::chrono::nanoseconds::zero()) {
       return ErrorCode::invalid_argument;
     }
 
@@ -1257,7 +828,7 @@ class MediaGrabber::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    const GrabTolerance eff_tol = sanitize_tolerance(options.tolerance);
+    const GrabTolerance eff_tol = detail::sanitize_tolerance(options.tolerance);
 
     // 第 0 层（已解缓存直接命中）：仅对有限容差窗口启用（keyframe_before / nearest_keyframe
     // 明确要求落到关键帧，不复用先前缓存的任意非关键帧）。若重排窗口边界帧已落在容差闭区间内，
@@ -1268,8 +839,8 @@ class MediaGrabber::Impl {
     bool cache_window_hit = false;
     ResolvedGrabTarget resolved{};
     if (finite_tolerance && has_grabbed_) {
-      const std::chrono::nanoseconds lo = sat_sub_ns(effective_pts, eff_tol.before);
-      const std::chrono::nanoseconds hi = sat_add_ns(effective_pts, eff_tol.after);
+      const std::chrono::nanoseconds lo = detail::sat_sub_ns(effective_pts, eff_tol.before);
+      const std::chrono::nanoseconds hi = detail::sat_add_ns(effective_pts, eff_tol.after);
       const pipeline::DecodeCursorSnapshot cur = session_->cursor_snapshot();
       auto in_window = [lo, hi](std::chrono::nanoseconds v) noexcept { return v >= lo && v <= hi; };
       if (cur.active && cur.has_clip && !cur.reversed &&
@@ -1284,8 +855,8 @@ class MediaGrabber::Impl {
     }
 
     if (!cache_window_hit) {
-      resolved = resolve_grab_target(effective_pts, eff_tol, session_->video_keyframes(),
-                                     duration_);
+      resolved = detail::resolve_grab_target(effective_pts, eff_tol, session_->video_keyframes(),
+                                             duration_);
       current_epoch_ = epochs_.advance();
       const bool force_reposition = !has_grabbed_ || resolved.keyframe_only;
       const core::ClipRequest req = make_clip_request(resolved.decode_pts, duration_);
@@ -1334,7 +905,7 @@ class MediaGrabber::Impl {
       const std::shared_ptr<hal::IRenderer>& gpu_renderer,
       const std::vector<MediaBatchGroup>& groups, const GrabSize& target_size,
       const MediaGrabOptions& options, bool initial_force_reposition, std::uint64_t batch_epoch,
-      core::TokenId first_token_id, const std::shared_ptr<MediaGrabBatchSignal>& signal,
+      core::TokenId first_token_id, const std::shared_ptr<GrabBatchSignal>& signal,
       std::size_t& out_committed_groups,
       const std::function<Status(const MediaBatchGroup&, GrabbedFrame)>& on_group_frame) {
     out_committed_groups = 0;
@@ -1459,15 +1030,15 @@ class MediaGrabber::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    const GrabTolerance eff_tol = sanitize_tolerance(options.tolerance);
-    const std::vector<MediaBatchGroup> groups =
-        build_media_batch_groups(timestamps, duration_, eff_tol, session_->video_keyframes());
+    const GrabTolerance eff_tol = detail::sanitize_tolerance(options.tolerance);
+    const std::vector<MediaBatchGroup> groups = detail::build_media_batch_groups(
+        timestamps, duration_, eff_tol, session_->video_keyframes());
     current_epoch_ = epochs_.advance();
     const bool force_reposition = !has_grabbed_ || groups.front().target.keyframe_only;
     const core::TokenId first_token_id = next_token_id_;
     next_token_id_ += groups.size();
 
-    auto signal = std::make_shared<MediaGrabBatchSignal>();
+    auto signal = std::make_shared<GrabBatchSignal>();
     std::size_t committed_groups = 0;
     const Status st = execute_batch_pipeline(session_, gpu_renderer_, groups, target_size, options,
                                              force_reposition, current_epoch_, first_token_id,
@@ -1497,7 +1068,7 @@ class MediaGrabber::Impl {
   bool has_grabbed_ = false;
   bool closed_ = false;
   bool batch_running_ = false;
-  std::shared_ptr<MediaGrabBatchSignal> active_batch_signal_;
+  std::shared_ptr<GrabBatchSignal> active_batch_signal_;
   std::thread batch_thread_;
 };
 

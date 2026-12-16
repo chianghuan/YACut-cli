@@ -4,17 +4,12 @@
 #include "yacut/editor/grabber.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
-#include <numeric>
 #include <string>
 #include <thread>
 #include <utility>
@@ -29,6 +24,7 @@
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/grab_common.hpp"
 #include "yacut/editor/player_graph.hpp"
 #include "yacut/hal/renderer.hpp"
 
@@ -39,17 +35,9 @@ namespace {
 using core::ErrorCode;
 using core::Expected;
 using core::Status;
+using detail::GrabBatchSignal;
 
 constexpr std::size_t kGrabBatchAdmissionCapacity = 4;
-
-struct GrabBatchSignal {
-  std::mutex mutex;
-  std::condition_variable cv;
-  std::size_t in_flight = 0;
-  bool failed = false;
-  bool cancel_requested = false;
-  Status failure_status{};
-};
 
 core::Task<void> run_grab_video_token(std::shared_ptr<PlayerGraph> graph,
                                       std::shared_ptr<GrabBatchSignal> signal,
@@ -78,21 +66,6 @@ core::Task<void> run_grab_video_token(std::shared_ptr<PlayerGraph> graph,
   co_return;
 }
 
-std::uint32_t align_even_min2(std::uint32_t value) noexcept {
-  if (value <= 2U) {
-    return 2U;
-  }
-  return value & ~1U;
-}
-
-std::uint32_t round_to_even_min2(double value) noexcept {
-  if (!(value >= 2.0)) {
-    return 2U;
-  }
-  const auto rounded = static_cast<std::uint64_t>(std::llround(value / 2.0)) * 2ULL;
-  return static_cast<std::uint32_t>(std::max<std::uint64_t>(2ULL, rounded));
-}
-
 struct GrabCpuTexture : hal::GpuTexture {
   std::vector<std::uint8_t> pixels;
 };
@@ -115,6 +88,21 @@ core::BufferTraits black_texture_traits(std::uint32_t width, std::uint32_t heigh
   return traits;
 }
 
+detail::ContactSheetSpec to_contact_sheet_spec(const ContactSheetOptions& options) noexcept {
+  detail::ContactSheetSpec spec;
+  spec.columns = options.columns;
+  spec.rows = options.rows;
+  spec.cell_width = options.cell_width;
+  spec.cell_height = options.cell_height;
+  spec.padding = options.padding;
+  spec.draw_timecode = options.draw_timecode;
+  spec.format = options.format;
+  spec.jpeg_quality = options.jpeg_quality;
+  spec.webp_quality = options.webp_quality;
+  spec.webp_lossless = options.webp_lossless;
+  return spec;
+}
+
 }  // namespace
 
 GrabSize resolve_grab_size(std::uint32_t req_width, std::uint32_t req_height,
@@ -132,21 +120,21 @@ GrabSize resolve_grab_size(std::uint32_t req_width, std::uint32_t req_height,
     w = req_width;
     const double scaled = static_cast<double>(req_width) * static_cast<double>(canvas_height) /
                           static_cast<double>(canvas_width);
-    h = align_even ? round_to_even_min2(scaled)
+    h = align_even ? detail::round_to_even_min2(scaled)
                    : static_cast<std::uint32_t>(std::max<std::int64_t>(1, std::llround(scaled)));
   } else if (req_width == 0 && req_height > 0) {
     h = req_height;
     const double scaled = static_cast<double>(req_height) * static_cast<double>(canvas_width) /
                           static_cast<double>(canvas_height);
-    w = align_even ? round_to_even_min2(scaled)
+    w = align_even ? detail::round_to_even_min2(scaled)
                    : static_cast<std::uint32_t>(std::max<std::int64_t>(1, std::llround(scaled)));
   } else {
     w = req_width;
     h = req_height;
   }
   if (align_even) {
-    w = align_even_min2(w);
-    h = align_even_min2(h);
+    w = detail::align_even_min2(w);
+    h = detail::align_even_min2(h);
   }
   return GrabSize{w, h};
 }
@@ -354,10 +342,7 @@ class YACutGrabber::Impl {
     if (result.status == core::ExecStatus::cancelled) {
       return ErrorCode::cancelled;
     }
-    if (result.status == core::ExecStatus::failed) {
-      return ErrorCode::decode_failed;
-    }
-    if (!committer_.captured.valid()) {
+    if (result.status == core::ExecStatus::failed || !committer_.captured.valid()) {
       return ErrorCode::decode_failed;
     }
 
@@ -368,37 +353,16 @@ class YACutGrabber::Impl {
       return ErrorCode::decode_failed;
     }
 
-    const std::uint32_t src_w = gpu_tex->width;
-    const std::uint32_t src_h = gpu_tex->height;
-
     GrabbedFrame out;
-    out.width = target_size.width;
-    out.height = target_size.height;
-    out.stride = target_size.width * 4U;
-    out.format = hal::PixelFormat::bgra8;
     out.expect_pts = pts;
     out.actual_pts = pts;
-    out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
-
-    hal::IGpuContext& gpu_ctx = graph_->renderer().context();
-    if (src_w == target_size.width && src_h == target_size.height) {
-      const hal::ReadbackTarget rb{out.pixels.data(), out.stride, src_w, src_h,
-                                   hal::PixelFormat::bgra8};
-      const Status rb_st = gpu_ctx.readback(committer_.captured, rb);
-      committer_.captured.reset();
-      if (!rb_st.ok()) {
-        return rb_st.error();
-      }
-    } else {
-      std::vector<std::uint8_t> src_bgra(static_cast<std::size_t>(src_w) * src_h * 4U);
-      const hal::ReadbackTarget rb{src_bgra.data(), 0, src_w, src_h, hal::PixelFormat::bgra8};
-      const Status rb_st = gpu_ctx.readback(committer_.captured, rb);
-      committer_.captured.reset();
-      if (!rb_st.ok()) {
-        return rb_st.error();
-      }
-      detail::resample_bgra_frame(src_bgra.data(), src_w, src_h, out.pixels.data(),
-                                  target_size.width, target_size.height, options.fill_mode);
+    std::vector<std::uint8_t> readback_scratch;
+    const Status rb_st = detail::readback_or_copy_bgra_frame(
+        graph_->renderer().context(), committer_.captured, gpu_tex->width, gpu_tex->height,
+        target_size, options.fill_mode, out, readback_scratch);
+    committer_.captured.reset();
+    if (!rb_st.ok()) {
+      return rb_st.error();
     }
 
     has_grabbed_ = !options.keyframe_only;
@@ -426,20 +390,11 @@ class YACutGrabber::Impl {
     if (!frame) {
       return frame.error();
     }
-    hal::ImageInput input;
-    input.data = frame.value().pixels.data();
-    input.width = frame.value().width;
-    input.height = frame.value().height;
-    input.stride = frame.value().stride;
-    input.format = frame.value().format;
-
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    enc_opts.color = options.color;
-    return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
+    const hal::ImageEncodeOptions enc_opts = detail::make_image_encode_options(
+        options.format, options.jpeg_quality, options.webp_quality, options.webp_lossless,
+        options.color);
+    return detail::encode_image_to_file(encoders_, detail::make_image_input(frame.value()),
+                                        output_path, enc_opts);
   }
 
   Status save(std::chrono::nanoseconds pts, std::string_view output_path,
@@ -493,6 +448,14 @@ class YACutGrabber::Impl {
     committer_.captured.reset();
     committer_.on_commit = [&](const core::VideoToken& token,
                                const core::FrameRef& frame) -> Status {
+      auto record_failure = [&](Status err) -> Status {
+        std::lock_guard<std::mutex> lock(signal->mutex);
+        if (!signal->failed) {
+          signal->failed = true;
+          signal->failure_status = err;
+        }
+        return err;
+      };
       {
         std::lock_guard<std::mutex> lock(signal->mutex);
         if (signal->cancel_requested) {
@@ -501,62 +464,26 @@ class YACutGrabber::Impl {
       }
       if (token.context.id < first_token_id ||
           token.context.id >= first_token_id + groups.size()) {
-        std::lock_guard<std::mutex> lock(signal->mutex);
-        if (!signal->failed) {
-          signal->failed = true;
-          signal->failure_status = ErrorCode::decode_failed;
-        }
-        return ErrorCode::decode_failed;
+        return record_failure(ErrorCode::decode_failed);
       }
       const std::size_t gidx = static_cast<std::size_t>(token.context.id - first_token_id);
       const auto* gpu_tex = frame.as<hal::GpuTexture>();
       if (gpu_tex == nullptr || gpu_tex->native_texture == nullptr || gpu_tex->width == 0 ||
           gpu_tex->height == 0) {
-        std::lock_guard<std::mutex> lock(signal->mutex);
-        if (!signal->failed) {
-          signal->failed = true;
-          signal->failure_status = ErrorCode::decode_failed;
-        }
-        return ErrorCode::decode_failed;
+        return record_failure(ErrorCode::decode_failed);
       }
-
-      const std::uint32_t src_w = gpu_tex->width;
-      const std::uint32_t src_h = gpu_tex->height;
 
       GrabbedFrame out;
-      out.width = target_size.width;
-      out.height = target_size.height;
-      out.stride = target_size.width * 4U;
-      out.format = hal::PixelFormat::bgra8;
       out.expect_pts = groups[gidx].effective_pts;
       out.actual_pts = groups[gidx].effective_pts;
-      out.pixels.resize(static_cast<std::size_t>(out.stride) * out.height);
-
-      Status st{};
-      if (src_w == target_size.width && src_h == target_size.height) {
-        const hal::ReadbackTarget rb{out.pixels.data(), out.stride, src_w, src_h,
-                                     hal::PixelFormat::bgra8};
-        st = gpu_ctx.readback(frame, rb);
-      } else {
-        readback_scratch.resize(static_cast<std::size_t>(src_w) * src_h * 4U);
-        const hal::ReadbackTarget rb{readback_scratch.data(), 0, src_w, src_h,
-                                     hal::PixelFormat::bgra8};
-        st = gpu_ctx.readback(frame, rb);
-        if (st.ok()) {
-          detail::resample_bgra_frame(readback_scratch.data(), src_w, src_h, out.pixels.data(),
-                                      target_size.width, target_size.height, options.fill_mode);
-        }
-      }
+      Status st = detail::readback_or_copy_bgra_frame(
+          gpu_ctx, frame, gpu_tex->width, gpu_tex->height, target_size, options.fill_mode, out,
+          readback_scratch);
       if (st.ok()) {
         st = on_group_frame(groups[gidx], std::move(out));
       }
       if (!st.ok()) {
-        std::lock_guard<std::mutex> lock(signal->mutex);
-        if (!signal->failed) {
-          signal->failed = true;
-          signal->failure_status = st;
-        }
-        return st;
+        return record_failure(st);
       }
       ++out_committed_groups;
       return {};
@@ -649,10 +576,7 @@ class YACutGrabber::Impl {
     if (!active_ || !graph_ || !runtime_) {
       return ErrorCode::not_ready;
     }
-    if (batch_running_) {
-      return ErrorCode::invalid_argument;
-    }
-    if (timestamps.empty()) {
+    if (batch_running_ || timestamps.empty()) {
       return ErrorCode::invalid_argument;
     }
 
@@ -698,10 +622,7 @@ class YACutGrabber::Impl {
       if (!active_ || !graph_ || !runtime_) {
         return ErrorCode::not_ready;
       }
-      if (batch_running_) {
-        return ErrorCode::invalid_argument;
-      }
-      if (timestamps.empty()) {
+      if (batch_running_ || timestamps.empty()) {
         return ErrorCode::invalid_argument;
       }
       target_size = resolve_grab_size(options.width, options.height, content_.canvas_width,
@@ -740,32 +661,8 @@ class YACutGrabber::Impl {
           runtime, graph, groups, target_size, options, force_reposition, batch_epoch,
           first_token_id, signal, committed_groups,
           [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
-            const std::size_t count = group.requests.size();
-            for (std::size_t i = 0; i < count; ++i) {
-              {
-                std::lock_guard<std::mutex> lock(signal->mutex);
-                if (signal->cancel_requested) {
-                  return ErrorCode::cancelled;
-                }
-              }
-              const RequestSlot& slot = group.requests[i];
-              GrabBatchItem item;
-              item.request_index = slot.request_index;
-              item.requested_pts = slot.requested_pts;
-              if (i + 1U == count) {
-                frame.expect_pts = slot.requested_pts;
-                item.frame = std::move(frame);
-              } else {
-                GrabbedFrame copy = frame;
-                copy.expect_pts = slot.requested_pts;
-                item.frame = std::move(copy);
-              }
-              ++completed_items;
-              if (on_item) {
-                on_item(std::move(item));
-              }
-            }
-            return {};
+            return detail::dispatch_batch_group_items(group.requests, std::move(frame), *signal,
+                                                      on_item, completed_items);
           });
 
       GrabBatchSummary summary;
@@ -808,39 +705,21 @@ class YACutGrabber::Impl {
     if (options.format == hal::ImageEncodeFormat::yuv420p) {
       grab_opts.align_even = true;
     }
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    enc_opts.color = options.color;
-
+    const hal::ImageEncodeOptions enc_opts = detail::make_image_encode_options(
+        options.format, options.jpeg_quality, options.webp_quality, options.webp_lossless,
+        options.color);
     const std::string ext = detail::image_format_extension(options.format);
     std::vector<std::string> paths(timestamps.size());
 
     const Status batch_st = run_batch_pipeline_locked(
         timestamps, grab_opts,
         [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
-          hal::ImageInput input;
-          input.data = frame.pixels.data();
-          input.width = frame.width;
-          input.height = frame.height;
-          input.stride = frame.stride;
-          input.format = frame.format;
-
+          const hal::ImageInput input = detail::make_image_input(frame);
           for (const RequestSlot& slot : group.requests) {
-            char num_buf[32];
-            std::snprintf(num_buf, sizeof(num_buf), "%04zu", slot.request_index);
-            std::string file_path(output_dir);
-            if (!file_path.empty() && file_path.back() != '/' && file_path.back() != '\\') {
-              file_path.push_back('/');
-            }
-            file_path += prefix;
-            file_path += num_buf;
-            file_path += ext;
-
-            if (const Status st = detail::encode_image_to_file(encoders_, input, file_path,
-                                                               enc_opts);
+            std::string file_path =
+                detail::format_batch_image_path(output_dir, prefix, slot.request_index, ext);
+            if (const Status st =
+                    detail::encode_image_to_file(encoders_, input, file_path, enc_opts);
                 !st.ok()) {
               return st;
             }
@@ -863,106 +742,37 @@ class YACutGrabber::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    std::vector<std::chrono::nanoseconds> sample_ts = options.timestamps;
-    if (sample_ts.empty()) {
-      const std::chrono::nanoseconds range_start =
-          std::max(std::chrono::nanoseconds::zero(), options.start);
-      const std::chrono::nanoseconds range_end =
-          options.end > std::chrono::nanoseconds::zero()
-              ? std::min(options.end, content_.duration)
-              : content_.duration;
-      if (range_end <= range_start) {
-        return ErrorCode::invalid_argument;
-      }
-      const std::size_t total_cells =
-          static_cast<std::size_t>(options.columns) * static_cast<std::size_t>(options.rows);
-      // 末格回退 1ms，避免落在半开区间 [start, end) 之外取到黑帧。
-      const std::chrono::nanoseconds last_valid =
-          range_end - range_start > std::chrono::milliseconds(1)
-              ? (range_end - std::chrono::milliseconds(1))
-              : range_start;
-      sample_ts.reserve(total_cells);
-      for (std::size_t i = 0; i < total_cells; ++i) {
-        const double frac =
-            total_cells > 1 ? static_cast<double>(i) / static_cast<double>(total_cells - 1) : 0.0;
-        const auto offset_ns = static_cast<std::int64_t>(
-            std::llround(static_cast<double>((last_valid - range_start).count()) * frac));
-        sample_ts.push_back(range_start + std::chrono::nanoseconds(offset_ns));
-      }
+    Expected<std::vector<std::chrono::nanoseconds>> sample_ts =
+        detail::resolve_contact_sheet_timestamps(options.timestamps, options.start, options.end,
+                                                 content_.duration, options.columns, options.rows);
+    if (!sample_ts) {
+      return sample_ts.error();
     }
 
-    const GrabSize cell_size =
-        resolve_grab_size(options.cell_width, options.cell_height, content_.canvas_width,
-                          content_.canvas_height, /*align_even=*/false);
-    if (cell_size.width == 0 || cell_size.height == 0) {
-      return ErrorCode::invalid_argument;
+    const detail::ContactSheetSpec spec = to_contact_sheet_spec(options);
+    Expected<detail::ContactSheetCanvas> canvas = detail::ContactSheetCanvas::create(
+        spec, content_.canvas_width, content_.canvas_height, sample_ts.value().size());
+    if (!canvas) {
+      return canvas.error();
     }
-
-    const std::uint32_t cols = options.columns;
-    const std::uint32_t rows = std::max<std::uint32_t>(
-        options.rows, static_cast<std::uint32_t>((sample_ts.size() + cols - 1U) / cols));
-    const std::uint32_t pad = options.padding;
-    std::uint32_t sheet_w = cols * cell_size.width + (cols + 1U) * pad;
-    std::uint32_t sheet_h = rows * cell_size.height + (rows + 1U) * pad;
-    if (options.format == hal::ImageEncodeFormat::yuv420p) {
-      sheet_w = (sheet_w + 1U) & ~1U;
-      sheet_h = (sheet_h + 1U) & ~1U;
-    }
-
-    std::vector<std::uint8_t> canvas(static_cast<std::size_t>(sheet_w) * sheet_h * 4U, 0);
-    // 深灰底色区分每格边框（BGRA: 24, 24, 24, 255）
-    auto* words = reinterpret_cast<std::uint32_t*>(canvas.data());
-    std::fill_n(words, static_cast<std::size_t>(sheet_w) * sheet_h, 0xFF181818U);
 
     GrabOptions cell_grab;
-    cell_grab.width = cell_size.width;
-    cell_grab.height = cell_size.height;
+    cell_grab.width = canvas.value().cell_size().width;
+    cell_grab.height = canvas.value().cell_size().height;
     cell_grab.fill_mode = options.fill_mode;
     cell_grab.keyframe_only = options.keyframe_only;
 
     const Status batch_st = run_batch_pipeline_locked(
-        sample_ts, cell_grab,
+        sample_ts.value(), cell_grab,
         [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
-          for (const RequestSlot& slot : group.requests) {
-            const std::size_t idx = slot.request_index;
-            const auto col = static_cast<std::uint32_t>(idx % cols);
-            const auto row = static_cast<std::uint32_t>(idx / cols);
-            const std::uint32_t dst_x = pad + col * (cell_size.width + pad);
-            const std::uint32_t dst_y = pad + row * (cell_size.height + pad);
-
-            for (std::uint32_t y = 0; y < cell_size.height; ++y) {
-              std::memcpy(
-                  canvas.data() + (static_cast<std::size_t>(dst_y + y) * sheet_w + dst_x) * 4U,
-                  frame.pixels.data() + static_cast<std::size_t>(y) * frame.stride,
-                  static_cast<std::size_t>(cell_size.width) * 4U);
-            }
-            if (options.draw_timecode) {
-              detail::draw_timecode_badge(
-                  canvas.data(), sheet_w, sheet_h, dst_x + 4U, dst_y + 4U,
-                  cell_size.width > 8U ? cell_size.width - 8U : cell_size.width,
-                  cell_size.height > 8U ? cell_size.height - 8U : cell_size.height,
-                  detail::format_short_timecode(group.effective_pts));
-            }
-          }
+          canvas.value().blit_cells(group.requests, frame, group.effective_pts,
+                                    options.draw_timecode);
           return {};
         });
     if (!batch_st.ok()) {
       return batch_st;
     }
-
-    hal::ImageInput input;
-    input.data = canvas.data();
-    input.width = sheet_w;
-    input.height = sheet_h;
-    input.stride = sheet_w * 4U;
-    input.format = hal::PixelFormat::bgra8;
-
-    hal::ImageEncodeOptions enc_opts;
-    enc_opts.format = options.format;
-    enc_opts.jpeg_quality = options.jpeg_quality;
-    enc_opts.webp_quality = options.webp_quality;
-    enc_opts.webp_lossless = options.webp_lossless;
-    return detail::encode_image_to_file(encoders_, input, output_path, enc_opts);
+    return canvas.value().save(encoders_, output_path, spec);
   }
 
  private:
@@ -991,12 +801,12 @@ bool YACutGrabber::active() const noexcept { return impl_->active(); }
 bool YACutGrabber::batch_running() const noexcept { return impl_->batch_running(); }
 
 Expected<GrabbedFrame> YACutGrabber::grab(std::chrono::nanoseconds pts,
-                                              const GrabOptions& options) {
+                                          const GrabOptions& options) {
   return impl_->grab(pts, options);
 }
 
 Status YACutGrabber::save(std::chrono::nanoseconds pts, std::string_view output_path,
-                              const GrabSaveOptions& options) {
+                          const GrabSaveOptions& options) {
   return impl_->save(pts, output_path, options);
 }
 
@@ -1007,9 +817,9 @@ Expected<std::vector<std::string>> YACutGrabber::save_batch(
 }
 
 Status YACutGrabber::grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
-                                          GrabBatchItemCallback on_item,
-                                          GrabBatchFinishCallback on_finish,
-                                          const GrabOptions& options) {
+                                      GrabBatchItemCallback on_item,
+                                      GrabBatchFinishCallback on_finish,
+                                      const GrabOptions& options) {
   return impl_->grab_batch_async(std::move(timestamps), std::move(on_item), std::move(on_finish),
                                  options);
 }
@@ -1019,13 +829,13 @@ Status YACutGrabber::cancel_batch() noexcept { return impl_->cancel_batch(); }
 Status YACutGrabber::wait_batch() { return impl_->wait_batch(); }
 
 Status YACutGrabber::save_contact_sheet(std::string_view output_path,
-                                            const ContactSheetOptions& options) {
+                                        const ContactSheetOptions& options) {
   return impl_->save_contact_sheet(output_path, options);
 }
 
 Status YACutGrabber::activate(std::shared_ptr<EditorRuntime> runtime,
-                                  std::shared_ptr<PlayerGraph> graph, PlayerContent content,
-                                  GrabberConfig config, std::uint64_t epoch) {
+                              std::shared_ptr<PlayerGraph> graph, PlayerContent content,
+                              GrabberConfig config, std::uint64_t epoch) {
   return impl_->activate(std::move(runtime), std::move(graph), std::move(content),
                          std::move(config), epoch);
 }

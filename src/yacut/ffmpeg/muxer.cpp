@@ -26,6 +26,7 @@ extern "C" {
 }
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/ffmpeg/color_mapping.hpp"
 
 namespace yacut::ffmpeg {
 namespace {
@@ -175,71 +176,6 @@ AVCodecID audio_codec_id(hal::AudioCodec codec) noexcept {
       return AV_CODEC_ID_PCM_F32LE;
   }
   return AV_CODEC_ID_NONE;
-}
-
-AVColorPrimaries color_primaries(hal::ColorPrimaries primaries) noexcept {
-  switch (primaries) {
-    case hal::ColorPrimaries::bt709:
-      return AVCOL_PRI_BT709;
-    case hal::ColorPrimaries::bt601:
-      return AVCOL_PRI_SMPTE170M;
-    case hal::ColorPrimaries::display_p3:
-      return AVCOL_PRI_SMPTE432;
-    case hal::ColorPrimaries::bt2020:
-      return AVCOL_PRI_BT2020;
-    case hal::ColorPrimaries::unspecified:
-      return AVCOL_PRI_UNSPECIFIED;
-  }
-  return AVCOL_PRI_UNSPECIFIED;
-}
-
-AVColorTransferCharacteristic color_transfer(hal::TransferFunction transfer) noexcept {
-  switch (transfer) {
-    case hal::TransferFunction::sdr:
-      return AVCOL_TRC_BT709;
-    case hal::TransferFunction::srgb:
-      return AVCOL_TRC_IEC61966_2_1;
-    case hal::TransferFunction::linear:
-      return AVCOL_TRC_LINEAR;
-    case hal::TransferFunction::pq:
-      return AVCOL_TRC_SMPTE2084;
-    case hal::TransferFunction::hlg:
-      return AVCOL_TRC_ARIB_STD_B67;
-    case hal::TransferFunction::unspecified:
-      return AVCOL_TRC_UNSPECIFIED;
-  }
-  return AVCOL_TRC_UNSPECIFIED;
-}
-
-AVColorSpace color_space(hal::MatrixCoefficients matrix) noexcept {
-  switch (matrix) {
-    case hal::MatrixCoefficients::bt709:
-      return AVCOL_SPC_BT709;
-    case hal::MatrixCoefficients::bt601:
-      return AVCOL_SPC_SMPTE170M;
-    case hal::MatrixCoefficients::bt2020_ncl:
-      return AVCOL_SPC_BT2020_NCL;
-    case hal::MatrixCoefficients::smpte2085:
-      return AVCOL_SPC_SMPTE2085;
-    case hal::MatrixCoefficients::identity:
-    case hal::MatrixCoefficients::unspecified:
-      // identity 表示 RGB 直通，但默认构造也是 identity；未显式声明色彩时
-      // 标成 UNSPECIFIED，避免把普通 YUV 误标为 RGB。
-      return AVCOL_SPC_UNSPECIFIED;
-  }
-  return AVCOL_SPC_UNSPECIFIED;
-}
-
-AVColorRange color_range(hal::ColorRange range) noexcept {
-  switch (range) {
-    case hal::ColorRange::limited:
-      return AVCOL_RANGE_MPEG;
-    case hal::ColorRange::full:
-      return AVCOL_RANGE_JPEG;
-    case hal::ColorRange::unspecified:
-      return AVCOL_RANGE_UNSPECIFIED;
-  }
-  return AVCOL_RANGE_UNSPECIFIED;
 }
 
 // 视频时间基取 1/fps，由帧时长反推；无效帧时长退化为 1/30。
@@ -429,10 +365,13 @@ core::Status Muxer::Impl::configure_video(AVStream* stream,
   } else {
     codecpar->format = pixel_format(parameters.color.bit_depth);
   }
-  codecpar->color_primaries = color_primaries(parameters.color.primaries);
-  codecpar->color_trc = color_transfer(parameters.color.transfer);
-  codecpar->color_space = color_space(parameters.color.matrix);
-  codecpar->color_range = color_range(parameters.color.range);
+  codecpar->color_primaries = to_av_color_primaries(parameters.color.primaries);
+  codecpar->color_trc = to_av_color_transfer(parameters.color.transfer);
+  // identity 表示 RGB 直通，但默认构造也是 identity；未显式声明色彩时标成 UNSPECIFIED，
+  // 避免把普通 YUV 误标为 RGB。
+  codecpar->color_space =
+      to_av_color_space(parameters.color.matrix, /*identity_as_unspecified=*/true);
+  codecpar->color_range = to_av_color_range(parameters.color.range);
 
   const bool is_nalu = (parameters.codec == hal::VideoCodec::h264 ||
                         parameters.codec == hal::VideoCodec::hevc);

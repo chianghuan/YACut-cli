@@ -4,6 +4,7 @@
 add_library(yacut_platform_macos STATIC
   coreaudio_output.cpp
   cocoa_window.mm
+  cocoa_metal_presenter.mm
   cocoa_surface.cpp
 )
 
@@ -15,7 +16,7 @@ set_target_properties(yacut_platform_macos PROPERTIES
   OBJCXX_EXTENSIONS OFF
 )
 
-set_source_files_properties(cocoa_window.mm PROPERTIES
+set_source_files_properties(cocoa_window.mm cocoa_metal_presenter.mm PROPERTIES
   COMPILE_OPTIONS "-fobjc-arc"
 )
 

@@ -14,6 +14,21 @@
 
 namespace yacut::editor::detail {
 
+std::uint32_t align_even_min2(std::uint32_t value) noexcept {
+  if (value <= 2U) {
+    return 2U;
+  }
+  return value & ~1U;
+}
+
+std::uint32_t round_to_even_min2(double value) noexcept {
+  if (!(value >= 2.0)) {
+    return 2U;
+  }
+  const auto rounded = static_cast<std::uint64_t>(std::llround(value / 2.0)) * 2ULL;
+  return static_cast<std::uint32_t>(std::max<std::uint64_t>(2ULL, rounded));
+}
+
 void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
                          std::uint8_t* dst, std::uint32_t dst_w, std::uint32_t dst_h,
                          core::FillMode fill_mode) noexcept {

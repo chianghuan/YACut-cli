@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
-#include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/ffmpeg/soft_frame_normalizer.hpp"
+#include "yacut/ffmpeg/video_decoder_common.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -32,21 +32,6 @@ namespace {
 constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxDimension = 8192;
 
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
-
-std::string to_lower_ascii(std::string_view text) {
-  std::string out;
-  out.reserve(text.size());
-  for (const char ch : text) {
-    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-  }
-  return out;
-}
-
 bool is_nalu_codec(AVCodecID id) noexcept {
   return id == AV_CODEC_ID_H264 || id == AV_CODEC_ID_HEVC;
 }
@@ -64,21 +49,15 @@ const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) no
   if (name.empty()) {
     return nullptr;
   }
-  const std::string lower = to_lower_ascii(name);
+  const std::string canonical = canonical_codec_name(name);
 
-  if (lower == "h264" || lower == "avc" || lower == "avc1") {
-    return avcodec_find_decoder(AV_CODEC_ID_H264);
-  }
-  if (lower == "hevc" || lower == "h265" || lower == "hvc1" || lower == "hev1") {
-    return avcodec_find_decoder(AV_CODEC_ID_HEVC);
-  }
-  if (lower == "av1" || lower == "av01") {
+  if (canonical == "av1") {
     if (const AVCodec* dav1d = avcodec_find_decoder_by_name("libdav1d"); dav1d != nullptr) {
       return dav1d;
     }
     return avcodec_find_decoder(AV_CODEC_ID_AV1);
   }
-  if (lower == "vp9" || lower == "vp09") {
+  if (canonical == "vp9") {
     if (has_alpha) {
       if (const AVCodec* vpx9 = avcodec_find_decoder_by_name("libvpx-vp9"); vpx9 != nullptr) {
         return vpx9;
@@ -89,7 +68,7 @@ const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) no
     }
     return avcodec_find_decoder_by_name("libvpx-vp9");
   }
-  if (lower == "vp8" || lower == "vp08") {
+  if (canonical == "vp8") {
     if (has_alpha) {
       if (const AVCodec* vpx8 = avcodec_find_decoder_by_name("libvpx"); vpx8 != nullptr) {
         return vpx8;
@@ -100,390 +79,61 @@ const AVCodec* find_soft_video_decoder(std::string_view name, bool has_alpha) no
     }
     return avcodec_find_decoder_by_name("libvpx");
   }
-  if (lower == "mjpeg" || lower == "mjpg" || lower == "jpeg") {
+  if (const AVCodecID known_id = codec_id_for_canonical(canonical);
+      known_id != AV_CODEC_ID_NONE) {
+    return avcodec_find_decoder(known_id);
+  }
+  if (canonical == "jpeg") {
     return avcodec_find_decoder(AV_CODEC_ID_MJPEG);
   }
-  if (lower == "mpeg4" || lower == "mp4v" || lower == "divx" || lower == "xvid") {
-    return avcodec_find_decoder(AV_CODEC_ID_MPEG4);
-  }
-  if (lower == "mpeg2video" || lower == "mpeg2" || lower == "mpg2") {
-    return avcodec_find_decoder(AV_CODEC_ID_MPEG2VIDEO);
-  }
-  if (lower == "mpeg1video" || lower == "mpeg1") {
+  if (canonical == "mpeg1video" || canonical == "mpeg1") {
     return avcodec_find_decoder(AV_CODEC_ID_MPEG1VIDEO);
   }
-  if (lower == "wmv3") {
-    return avcodec_find_decoder(AV_CODEC_ID_WMV3);
-  }
-  if (lower == "wmv2") {
+  if (canonical == "wmv2") {
     return avcodec_find_decoder(AV_CODEC_ID_WMV2);
   }
-  if (lower == "wmv1") {
+  if (canonical == "wmv1") {
     return avcodec_find_decoder(AV_CODEC_ID_WMV1);
   }
-  if (lower == "vc1" || lower == "wvc1") {
-    return avcodec_find_decoder(AV_CODEC_ID_VC1);
-  }
-  if (lower == "vvc" || lower == "h266" || lower == "vvc1" || lower == "vvi1") {
+  if (canonical == "vvc" || canonical == "h266" || canonical == "vvc1" || canonical == "vvi1") {
     return avcodec_find_decoder_by_name("vvc");
   }
-  if (lower == "prores" || lower == "prores_ks" || lower == "apch" || lower == "apcn" ||
-      lower == "apcs" || lower == "apco" || lower == "ap4h" || lower == "ap4x") {
+  if (canonical == "prores" || canonical == "prores_ks" || canonical == "apch" ||
+      canonical == "apcn" || canonical == "apcs" || canonical == "apco" || canonical == "ap4h" ||
+      canonical == "ap4x") {
     return avcodec_find_decoder(AV_CODEC_ID_PRORES);
   }
-  if (lower == "gif") {
+  if (canonical == "gif") {
     return avcodec_find_decoder(AV_CODEC_ID_GIF);
   }
-  if (lower == "apng") {
+  if (canonical == "apng") {
     return avcodec_find_decoder(AV_CODEC_ID_APNG);
   }
-  if (lower == "theora") {
+  if (canonical == "theora") {
     return avcodec_find_decoder(AV_CODEC_ID_THEORA);
   }
-  if (lower == "flv1" || lower == "flv") {
+  if (canonical == "flv1" || canonical == "flv") {
     return avcodec_find_decoder(AV_CODEC_ID_FLV1);
   }
-  if (lower == "h263") {
+  if (canonical == "h263") {
     return avcodec_find_decoder(AV_CODEC_ID_H263);
   }
-  if (lower == "msmpeg4v3" || lower == "msmpeg4") {
+  if (canonical == "msmpeg4v3" || canonical == "msmpeg4") {
     return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V3);
   }
-  if (lower == "msmpeg4v2") {
+  if (canonical == "msmpeg4v2") {
     return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V2);
   }
-  if (lower == "msmpeg4v1") {
+  if (canonical == "msmpeg4v1") {
     return avcodec_find_decoder(AV_CODEC_ID_MSMPEG4V1);
   }
 
-  if (const AVCodec* by_name = avcodec_find_decoder_by_name(lower.c_str());
+  if (const AVCodec* by_name = avcodec_find_decoder_by_name(canonical.c_str());
       by_name != nullptr && by_name->type == AVMEDIA_TYPE_VIDEO) {
     return by_name;
   }
   return nullptr;
 }
-
-// 是否可直接拷贝平面（零转换）；YUVJ* 与对应 YUV* 字节布局一致，范围由 ColorInfo::range=full 携带。
-bool map_direct_av_format(int format, YuvFormat& out) noexcept {
-  switch (format) {
-    case AV_PIX_FMT_YUV420P:
-    case AV_PIX_FMT_YUVJ420P:
-      out = YuvFormat::yuv420p;
-      return true;
-    case AV_PIX_FMT_YUV420P10LE:
-      out = YuvFormat::yuv420p10le;
-      return true;
-    case AV_PIX_FMT_YUV422P:
-    case AV_PIX_FMT_YUVJ422P:
-      out = YuvFormat::yuv422p;
-      return true;
-    case AV_PIX_FMT_YUV422P10LE:
-      out = YuvFormat::yuv422p10le;
-      return true;
-    case AV_PIX_FMT_YUV444P:
-    case AV_PIX_FMT_YUVJ444P:
-      out = YuvFormat::yuv444p;
-      return true;
-    case AV_PIX_FMT_YUV444P10LE:
-      out = YuvFormat::yuv444p10le;
-      return true;
-    case AV_PIX_FMT_NV12:
-      out = YuvFormat::nv12;
-      return true;
-    case AV_PIX_FMT_P010LE:
-    case AV_PIX_FMT_P016LE:
-      out = YuvFormat::p010;
-      return true;
-    case AV_PIX_FMT_YUVA420P:
-      out = YuvFormat::yuva420p;
-      return true;
-    case AV_PIX_FMT_YUVA420P10LE:
-      out = YuvFormat::yuva420p10le;
-      return true;
-    case AV_PIX_FMT_YUVA422P:
-      out = YuvFormat::yuva422p;
-      return true;
-    case AV_PIX_FMT_YUVA422P10LE:
-      out = YuvFormat::yuva422p10le;
-      return true;
-    case AV_PIX_FMT_YUVA444P:
-      out = YuvFormat::yuva444p;
-      return true;
-    case AV_PIX_FMT_YUVA444P10LE:
-      out = YuvFormat::yuva444p10le;
-      return true;
-    case AV_PIX_FMT_RGBA:
-      out = YuvFormat::rgba8;
-      return true;
-    case AV_PIX_FMT_BGRA:
-      out = YuvFormat::bgra8;
-      return true;
-    default:
-      return false;
-  }
-}
-
-// 将非直通 8-bit 及 10/12/16-bit 边缘格式高精度归一化到核心原生格式（零 libswscale 依赖）。
-bool map_normalized_av_format(int format, YuvFormat& out) noexcept {
-  if (map_direct_av_format(format, out)) {
-    return true;
-  }
-  switch (format) {
-    case AV_PIX_FMT_NV21:
-      out = YuvFormat::nv12;
-      return true;
-    case AV_PIX_FMT_YUYV422:
-    case AV_PIX_FMT_UYVY422:
-    case AV_PIX_FMT_YUV411P:
-    case AV_PIX_FMT_YUVJ411P:
-      out = YuvFormat::yuv422p;
-      return true;
-    case AV_PIX_FMT_YUV440P:
-    case AV_PIX_FMT_YUVJ440P:
-      out = YuvFormat::yuv444p;
-      return true;
-    case AV_PIX_FMT_YUV410P:
-      out = YuvFormat::yuv420p;
-      return true;
-    case AV_PIX_FMT_YUV420P12LE:
-    case AV_PIX_FMT_YUV420P16LE:
-    case AV_PIX_FMT_YUV420P10BE:
-    case AV_PIX_FMT_GRAY10LE:
-    case AV_PIX_FMT_GRAY12LE:
-    case AV_PIX_FMT_GRAY16LE:
-      out = YuvFormat::yuv420p10le;
-      return true;
-    case AV_PIX_FMT_YUV422P12LE:
-    case AV_PIX_FMT_YUV422P16LE:
-    case AV_PIX_FMT_YUV422P10BE:
-    case AV_PIX_FMT_P210LE:
-      out = YuvFormat::yuv422p10le;
-      return true;
-    case AV_PIX_FMT_YUV444P12LE:
-    case AV_PIX_FMT_YUV444P16LE:
-    case AV_PIX_FMT_YUV444P10BE:
-    case AV_PIX_FMT_P410LE:
-      out = YuvFormat::yuv444p10le;
-      return true;
-    case AV_PIX_FMT_YUVA420P16LE:
-      out = YuvFormat::yuva420p10le;
-      return true;
-    case AV_PIX_FMT_YUVA422P12LE:
-    case AV_PIX_FMT_YUVA422P16LE:
-      out = YuvFormat::yuva422p10le;
-      return true;
-    case AV_PIX_FMT_YUVA444P12LE:
-    case AV_PIX_FMT_YUVA444P16LE:
-      out = YuvFormat::yuva444p10le;
-      return true;
-    case AV_PIX_FMT_RGB0:
-    case AV_PIX_FMT_RGB24:
-    case AV_PIX_FMT_ARGB:
-    case AV_PIX_FMT_0RGB:
-    case AV_PIX_FMT_GBRP:
-    case AV_PIX_FMT_GBRAP:
-    case AV_PIX_FMT_GRAY8:
-    case AV_PIX_FMT_YA8:
-    case AV_PIX_FMT_PAL8:
-      out = YuvFormat::rgba8;
-      return true;
-    case AV_PIX_FMT_BGR0:
-    case AV_PIX_FMT_BGR24:
-    case AV_PIX_FMT_ABGR:
-    case AV_PIX_FMT_0BGR:
-      out = YuvFormat::bgra8;
-      return true;
-    default:
-      return false;
-  }
-}
-
-bool is_rgb_output_format(YuvFormat format) noexcept {
-  return format == YuvFormat::rgba8 || format == YuvFormat::bgra8;
-}
-
-bool is_10bit_output_format(YuvFormat format) noexcept {
-  return format == YuvFormat::p010 || format == YuvFormat::yuv420p10le ||
-         format == YuvFormat::yuv422p10le || format == YuvFormat::yuv444p10le ||
-         format == YuvFormat::yuva420p10le || format == YuvFormat::yuva422p10le ||
-         format == YuvFormat::yuva444p10le;
-}
-
-bool is_alpha_av_format(int format) noexcept {
-  switch (format) {
-    case AV_PIX_FMT_YUVA420P:
-    case AV_PIX_FMT_YUVA422P:
-    case AV_PIX_FMT_YUVA444P:
-    case AV_PIX_FMT_YUVA420P10LE:
-    case AV_PIX_FMT_YUVA422P10LE:
-    case AV_PIX_FMT_YUVA444P10LE:
-    case AV_PIX_FMT_YUVA422P12LE:
-    case AV_PIX_FMT_YUVA444P12LE:
-    case AV_PIX_FMT_YUVA420P16LE:
-    case AV_PIX_FMT_YUVA422P16LE:
-    case AV_PIX_FMT_YUVA444P16LE:
-    case AV_PIX_FMT_RGBA:
-    case AV_PIX_FMT_BGRA:
-    case AV_PIX_FMT_ARGB:
-    case AV_PIX_FMT_ABGR:
-    case AV_PIX_FMT_GBRAP:
-    case AV_PIX_FMT_YA8:
-    case AV_PIX_FMT_PAL8:
-      return true;
-    default:
-      return false;
-  }
-}
-
-AVPixelFormat av_format_of(YuvFormat format) noexcept {
-  switch (format) {
-    case YuvFormat::yuv420p:
-      return AV_PIX_FMT_YUV420P;
-    case YuvFormat::yuv420p10le:
-      return AV_PIX_FMT_YUV420P10LE;
-    case YuvFormat::yuv422p:
-      return AV_PIX_FMT_YUV422P;
-    case YuvFormat::yuv422p10le:
-      return AV_PIX_FMT_YUV422P10LE;
-    case YuvFormat::yuv444p:
-      return AV_PIX_FMT_YUV444P;
-    case YuvFormat::yuv444p10le:
-      return AV_PIX_FMT_YUV444P10LE;
-    case YuvFormat::nv12:
-      return AV_PIX_FMT_NV12;
-    case YuvFormat::p010:
-      return AV_PIX_FMT_P010LE;
-    case YuvFormat::yuva420p:
-      return AV_PIX_FMT_YUVA420P;
-    case YuvFormat::yuva420p10le:
-      return AV_PIX_FMT_YUVA420P10LE;
-    case YuvFormat::yuva422p:
-      return AV_PIX_FMT_YUVA422P;
-    case YuvFormat::yuva422p10le:
-      return AV_PIX_FMT_YUVA422P10LE;
-    case YuvFormat::yuva444p:
-      return AV_PIX_FMT_YUVA444P;
-    case YuvFormat::yuva444p10le:
-      return AV_PIX_FMT_YUVA444P10LE;
-    case YuvFormat::rgba8:
-      return AV_PIX_FMT_RGBA;
-    case YuvFormat::bgra8:
-      return AV_PIX_FMT_BGRA;
-  }
-  return AV_PIX_FMT_NONE;
-}
-
-// get_format 回调：优先挑选零转换软解格式（原生保留 10-bit 精度不降级），
-// 其次挑选支持纯 C++ 高精度归一化的格式；跳过所有 HWACCEL 表面。
-AVPixelFormat select_supported_pixel_format(AVCodecContext* /*context*/,
-                                            const AVPixelFormat* formats) {
-  AVPixelFormat normalized_candidate = AV_PIX_FMT_NONE;
-  for (const AVPixelFormat* candidate = formats; *candidate != AV_PIX_FMT_NONE; ++candidate) {
-    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(*candidate);
-    if (desc != nullptr && (desc->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0) {
-      continue;
-    }
-    YuvFormat mapped = YuvFormat::yuv420p;
-    if (map_direct_av_format(*candidate, mapped)) {
-      return *candidate;
-    }
-    if (normalized_candidate == AV_PIX_FMT_NONE && map_normalized_av_format(*candidate, mapped)) {
-      normalized_candidate = *candidate;
-    }
-  }
-  return normalized_candidate;
-}
-
-// 把参数集按 AnnexB 起始码拼成 extradata；调用方在 configure 返回后可释放原始字节。
-bool attach_annexb_extradata(AVCodecContext& context,
-                             const std::vector<std::span<const std::uint8_t>>& sets) {
-  std::size_t total = 0;
-  for (const auto& set : sets) {
-    total += 4 + set.size();
-  }
-  if (total == 0) {
-    return true;
-  }
-  auto* buffer = static_cast<std::uint8_t*>(av_mallocz(total + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::size_t offset = 0;
-  for (const auto& set : sets) {
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 0;
-    buffer[offset++] = 1;
-    if (!set.empty()) {
-      std::memcpy(buffer + offset, set.data(), set.size());
-      offset += set.size();
-    }
-  }
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(total);
-  return true;
-}
-
-bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t> bytes) {
-  if (bytes.empty()) {
-    return true;
-  }
-  auto* buffer =
-      static_cast<std::uint8_t*>(av_mallocz(bytes.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-  if (buffer == nullptr) {
-    return false;
-  }
-  std::memcpy(buffer, bytes.data(), bytes.size());
-  av_freep(&context.extradata);
-  context.extradata = buffer;
-  context.extradata_size = static_cast<int>(bytes.size());
-  return true;
-}
-
-// 长度前缀（AVCC/HVCC）→ 起始码，直接写入目标缓冲。
-bool avcc_to_annexb_into(std::span<const std::uint8_t> input, std::uint8_t* out) noexcept {
-  std::size_t position = 0;
-  while (position < input.size()) {
-    if (input.size() - position < 4) {
-      return false;
-    }
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24) |
-                               (static_cast<std::size_t>(input[position + 1]) << 16) |
-                               (static_cast<std::size_t>(input[position + 2]) << 8) |
-                               static_cast<std::size_t>(input[position + 3]);
-    position += 4;
-    if (length == 0 || length > input.size() - position) {
-      return false;
-    }
-    position += length;
-  }
-
-  position = 0;
-  while (position < input.size()) {
-    const std::size_t length = (static_cast<std::size_t>(input[position]) << 24) |
-                               (static_cast<std::size_t>(input[position + 1]) << 16) |
-                               (static_cast<std::size_t>(input[position + 2]) << 8) |
-                               static_cast<std::size_t>(input[position + 3]);
-    out[position] = 0;
-    out[position + 1] = 0;
-    out[position + 2] = 0;
-    out[position + 3] = 1;
-    position += 4;
-    std::memcpy(out + position, input.data() + position, length);
-    position += length;
-  }
-  return true;
-}
-
-struct AvPacketDeleter {
-  void operator()(AVPacket* pkt) const noexcept {
-    if (pkt != nullptr) {
-      av_packet_free(&pkt);
-    }
-  }
-};
-using AvPacketPtr = std::unique_ptr<AVPacket, AvPacketDeleter>;
 
 bool attach_packet_side_data(AVPacket* dst, const std::vector<hal::OwnedSideData>& entries) {
   for (const hal::OwnedSideData& entry : entries) {
@@ -505,521 +155,7 @@ bool attach_packet_side_data(AVPacket* dst, const std::vector<hal::OwnedSideData
   return true;
 }
 
-// 拷贝直通平面并去掉 AVFrame::linesize 行对齐填充；无填充时按整平面一次 memcpy。
-void copy_planes(const AVFrame& frame, const YuvLayout& layout, const int (&linesizes)[4],
-                 std::uint8_t* destination) noexcept {
-  std::size_t offset = 0;
-  for (std::size_t plane = 0; plane < layout.plane_sizes.size(); ++plane) {
-    const int row_bytes = linesizes[plane];
-    if (row_bytes <= 0 || frame.data[plane] == nullptr) {
-      return;
-    }
-    if (frame.linesize[plane] == row_bytes) {
-      std::memcpy(destination + offset, frame.data[plane], layout.plane_sizes[plane]);
-    } else {
-      const std::size_t rows =
-          layout.plane_sizes[plane] / static_cast<std::size_t>(row_bytes);
-      for (std::size_t row = 0; row < rows; ++row) {
-        std::memcpy(destination + offset + row * static_cast<std::size_t>(row_bytes),
-                    frame.data[plane] + static_cast<std::ptrdiff_t>(row) * frame.linesize[plane],
-                    static_cast<std::size_t>(row_bytes));
-      }
-    }
-    offset += layout.plane_sizes[plane];
-  }
-}
-
-void copy_luma_plane(const AVFrame& frame, std::uint32_t width, std::uint32_t height,
-                     std::uint8_t* dst_y) noexcept {
-  for (std::uint32_t y = 0; y < height; ++y) {
-    std::memcpy(dst_y + static_cast<std::size_t>(y) * width,
-                frame.data[0] + static_cast<std::ptrdiff_t>(y) * frame.linesize[0], width);
-  }
-}
-
-// 将非直通 8-bit 像素格式无损转换为目标核心格式（零 libswscale）。
-bool normalize_frame_to_layout(const AVFrame& frame, const YuvLayout& layout,
-                               std::uint8_t* dst) noexcept {
-  const std::uint32_t w = layout.width;
-  const std::uint32_t h = layout.height;
-  if (w == 0 || h == 0 || dst == nullptr) {
-    return false;
-  }
-
-  switch (frame.format) {
-    case AV_PIX_FMT_NV21: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
-        return false;
-      }
-      copy_luma_plane(frame, w, h, dst);
-      const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
-      const std::size_t ch = (static_cast<std::size_t>(h) + 1U) / 2U;
-      std::uint8_t* uv_dst = dst + layout.plane_sizes[0];
-      for (std::size_t r = 0; r < ch; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
-        std::uint8_t* dst_row = uv_dst + r * cw * 2U;
-        for (std::size_t x = 0; x < cw; ++x) {
-          dst_row[x * 2U + 0] = src_row[x * 2U + 1];  // U
-          dst_row[x * 2U + 1] = src_row[x * 2U + 0];  // V
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YUYV422:
-    case AV_PIX_FMT_UYVY422: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      const bool uyvy = (frame.format == AV_PIX_FMT_UYVY422);
-      const std::size_t cw = (static_cast<std::size_t>(w) + 1U) / 2U;
-      std::uint8_t* y_dst = dst;
-      std::uint8_t* u_dst = y_dst + layout.plane_sizes[0];
-      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* yr = y_dst + static_cast<std::size_t>(r) * w;
-        std::uint8_t* ur = u_dst + static_cast<std::size_t>(r) * cw;
-        std::uint8_t* vr = v_dst + static_cast<std::size_t>(r) * cw;
-        for (std::size_t cx = 0; cx < cw; ++cx) {
-          const std::uint8_t* mp = src_row + cx * 4U;
-          const std::uint32_t x0 = static_cast<std::uint32_t>(cx * 2U);
-          if (uyvy) {
-            ur[cx] = mp[0];
-            yr[x0] = mp[1];
-            vr[cx] = mp[2];
-            if (x0 + 1U < w) {
-              yr[x0 + 1U] = mp[3];
-            }
-          } else {
-            yr[x0] = mp[0];
-            ur[cx] = mp[1];
-            if (x0 + 1U < w) {
-              yr[x0 + 1U] = mp[2];
-            }
-            vr[cx] = mp[3];
-          }
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YUV440P:
-    case AV_PIX_FMT_YUVJ440P: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
-        return false;
-      }
-      copy_luma_plane(frame, w, h, dst);
-      const std::uint32_t src_ch = (h + 1U) / 2U;
-      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
-      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint32_t sr = std::min(r / 2U, src_ch - 1U);
-        std::memcpy(u_dst + static_cast<std::size_t>(r) * w,
-                    frame.data[1] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[1], w);
-        std::memcpy(v_dst + static_cast<std::size_t>(r) * w,
-                    frame.data[2] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[2], w);
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YUV410P: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
-        return false;
-      }
-      copy_luma_plane(frame, w, h, dst);
-      const std::uint32_t dst_cw = (w + 1U) / 2U;
-      const std::uint32_t dst_ch = (h + 1U) / 2U;
-      const std::uint32_t src_cw = (w + 3U) / 4U;
-      const std::uint32_t src_ch = (h + 3U) / 4U;
-      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
-      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
-      for (std::uint32_t r = 0; r < dst_ch; ++r) {
-        const std::uint32_t sr = std::min(r / 2U, src_ch - 1U);
-        const std::uint8_t* su =
-            frame.data[1] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[1];
-        const std::uint8_t* sv =
-            frame.data[2] + static_cast<std::ptrdiff_t>(sr) * frame.linesize[2];
-        std::uint8_t* du = u_dst + static_cast<std::size_t>(r) * dst_cw;
-        std::uint8_t* dv = v_dst + static_cast<std::size_t>(r) * dst_cw;
-        for (std::uint32_t x = 0; x < dst_cw; ++x) {
-          const std::uint32_t sx = std::min(x / 2U, src_cw - 1U);
-          du[x] = su[sx];
-          dv[x] = sv[sx];
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YUV411P:
-    case AV_PIX_FMT_YUVJ411P: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
-        return false;
-      }
-      copy_luma_plane(frame, w, h, dst);
-      const std::uint32_t dst_cw = (w + 1U) / 2U;
-      const std::uint32_t src_cw = (w + 3U) / 4U;
-      std::uint8_t* u_dst = dst + layout.plane_sizes[0];
-      std::uint8_t* v_dst = u_dst + layout.plane_sizes[1];
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* su =
-            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
-        const std::uint8_t* sv =
-            frame.data[2] + static_cast<std::ptrdiff_t>(r) * frame.linesize[2];
-        std::uint8_t* du = u_dst + static_cast<std::size_t>(r) * dst_cw;
-        std::uint8_t* dv = v_dst + static_cast<std::size_t>(r) * dst_cw;
-        for (std::uint32_t x = 0; x < dst_cw; ++x) {
-          const std::uint32_t sx = std::min(x / 2U, src_cw - 1U);
-          du[x] = su[sx];
-          dv[x] = sv[sx];
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_RGB0:
-    case AV_PIX_FMT_BGR0: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dst_row[x * 4U + 0] = src_row[x * 4U + 0];
-          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
-          dst_row[x * 4U + 2] = src_row[x * 4U + 2];
-          dst_row[x * 4U + 3] = 255U;
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_RGB24:
-    case AV_PIX_FMT_BGR24: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dst_row[x * 4U + 0] = src_row[x * 3U + 0];
-          dst_row[x * 4U + 1] = src_row[x * 3U + 1];
-          dst_row[x * 4U + 2] = src_row[x * 3U + 2];
-          dst_row[x * 4U + 3] = 255U;
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_ARGB:
-    case AV_PIX_FMT_0RGB:
-    case AV_PIX_FMT_ABGR:
-    case AV_PIX_FMT_0BGR: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      const bool opaque = (frame.format == AV_PIX_FMT_0RGB || frame.format == AV_PIX_FMT_0BGR);
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dst_row[x * 4U + 0] = src_row[x * 4U + 1];
-          dst_row[x * 4U + 1] = src_row[x * 4U + 2];
-          dst_row[x * 4U + 2] = src_row[x * 4U + 3];
-          dst_row[x * 4U + 3] = opaque ? 255U : src_row[x * 4U + 0];
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_GBRP:
-    case AV_PIX_FMT_GBRAP: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr || frame.data[2] == nullptr) {
-        return false;
-      }
-      const bool has_a = (frame.format == AV_PIX_FMT_GBRAP && frame.data[3] != nullptr);
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* g_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        const std::uint8_t* b_row =
-            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1];
-        const std::uint8_t* r_row =
-            frame.data[2] + static_cast<std::ptrdiff_t>(r) * frame.linesize[2];
-        const std::uint8_t* a_row =
-            has_a ? (frame.data[3] + static_cast<std::ptrdiff_t>(r) * frame.linesize[3]) : nullptr;
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dst_row[x * 4U + 0] = r_row[x];
-          dst_row[x * 4U + 1] = g_row[x];
-          dst_row[x * 4U + 2] = b_row[x];
-          dst_row[x * 4U + 3] = a_row != nullptr ? a_row[x] : 255U;
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_GRAY8: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          const std::uint8_t y = src_row[x];
-          dst_row[x * 4U + 0] = y;
-          dst_row[x * 4U + 1] = y;
-          dst_row[x * 4U + 2] = y;
-          dst_row[x * 4U + 3] = 255U;
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YA8: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          const std::uint8_t y = src_row[x * 2U + 0];
-          const std::uint8_t a = src_row[x * 2U + 1];
-          dst_row[x * 4U + 0] = y;
-          dst_row[x * 4U + 1] = y;
-          dst_row[x * 4U + 2] = y;
-          dst_row[x * 4U + 3] = a;
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_PAL8: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
-        return false;
-      }
-      std::uint32_t palette[256] = {};
-      std::memcpy(palette, frame.data[1], sizeof(palette));
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const std::uint8_t* src_row =
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0];
-        std::uint8_t* dst_row = dst + static_cast<std::size_t>(r) * w * 4U;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          const std::uint32_t entry = palette[src_row[x]];
-          dst_row[x * 4U + 0] = static_cast<std::uint8_t>((entry >> 16U) & 0xFFU);  // R
-          dst_row[x * 4U + 1] = static_cast<std::uint8_t>((entry >> 8U) & 0xFFU);   // G
-          dst_row[x * 4U + 2] = static_cast<std::uint8_t>(entry & 0xFFU);           // B
-          dst_row[x * 4U + 3] = static_cast<std::uint8_t>((entry >> 24U) & 0xFFU);  // A
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_YUV420P12LE:
-    case AV_PIX_FMT_YUV422P12LE:
-    case AV_PIX_FMT_YUV444P12LE:
-    case AV_PIX_FMT_YUVA422P12LE:
-    case AV_PIX_FMT_YUVA444P12LE:
-    case AV_PIX_FMT_YUV420P16LE:
-    case AV_PIX_FMT_YUV422P16LE:
-    case AV_PIX_FMT_YUV444P16LE:
-    case AV_PIX_FMT_YUVA420P16LE:
-    case AV_PIX_FMT_YUVA422P16LE:
-    case AV_PIX_FMT_YUVA444P16LE:
-    case AV_PIX_FMT_YUV420P10BE:
-    case AV_PIX_FMT_YUV422P10BE:
-    case AV_PIX_FMT_YUV444P10BE: {
-      const bool is_be = (frame.format == AV_PIX_FMT_YUV420P10BE ||
-                          frame.format == AV_PIX_FMT_YUV422P10BE ||
-                          frame.format == AV_PIX_FMT_YUV444P10BE);
-      const bool is_12 = (frame.format == AV_PIX_FMT_YUV420P12LE ||
-                          frame.format == AV_PIX_FMT_YUV422P12LE ||
-                          frame.format == AV_PIX_FMT_YUV444P12LE ||
-                          frame.format == AV_PIX_FMT_YUVA422P12LE ||
-                          frame.format == AV_PIX_FMT_YUVA444P12LE);
-      const std::uint32_t shift = is_be ? 0U : (is_12 ? 2U : 6U);
-      const std::uint32_t round_bias = shift > 0U ? (1U << (shift - 1U)) : 0U;
-      const bool has_a = (layout.plane_sizes.size() == 4U);
-      const bool full_x = (layout.format == YuvFormat::yuv444p10le ||
-                           layout.format == YuvFormat::yuva444p10le);
-      const bool half_y = (layout.format == YuvFormat::yuv420p10le ||
-                           layout.format == YuvFormat::yuva420p10le);
-      const std::uint32_t cw = full_x ? w : (w + 1U) / 2U;
-      const std::uint32_t ch = half_y ? (h + 1U) / 2U : h;
-      const std::size_t planes = has_a ? 4U : 3U;
-      std::size_t offset = 0;
-      for (std::size_t p = 0; p < planes; ++p) {
-        if (frame.data[p] == nullptr) {
-          return false;
-        }
-        const std::uint32_t pw = (p == 0 || p == 3) ? w : cw;
-        const std::uint32_t ph = (p == 0 || p == 3) ? h : ch;
-        auto* plane_dst = reinterpret_cast<std::uint16_t*>(dst + offset);
-        for (std::uint32_t r = 0; r < ph; ++r) {
-          const std::uint8_t* src_row =
-              frame.data[p] + static_cast<std::ptrdiff_t>(r) * frame.linesize[p];
-          std::uint16_t* dst_row = plane_dst + static_cast<std::size_t>(r) * pw;
-          if (is_be) {
-            for (std::uint32_t x = 0; x < pw; ++x) {
-              const std::uint16_t v =
-                  static_cast<std::uint16_t>((static_cast<std::uint16_t>(src_row[x * 2U]) << 8U) |
-                                             src_row[x * 2U + 1U]);
-              dst_row[x] = std::min<std::uint16_t>(v, 1023U);
-            }
-          } else {
-            const auto* src16 = reinterpret_cast<const std::uint16_t*>(src_row);
-            for (std::uint32_t x = 0; x < pw; ++x) {
-              const std::uint32_t v = (static_cast<std::uint32_t>(src16[x]) + round_bias) >> shift;
-              dst_row[x] = static_cast<std::uint16_t>(std::min<std::uint32_t>(v, 1023U));
-            }
-          }
-        }
-        offset += layout.plane_sizes[p];
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_P210LE:
-    case AV_PIX_FMT_P410LE: {
-      if (frame.data[0] == nullptr || frame.data[1] == nullptr) {
-        return false;
-      }
-      const bool full_x = (frame.format == AV_PIX_FMT_P410LE);
-      const std::uint32_t cw = full_x ? w : (w + 1U) / 2U;
-      auto* y_dst = reinterpret_cast<std::uint16_t*>(dst);
-      auto* u_dst = reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0]);
-      auto* v_dst =
-          reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0] + layout.plane_sizes[1]);
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const auto* sy = reinterpret_cast<const std::uint16_t*>(
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0]);
-        std::uint16_t* dy = y_dst + static_cast<std::size_t>(r) * w;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dy[x] = static_cast<std::uint16_t>(sy[x] >> 6U);
-        }
-        const auto* suv = reinterpret_cast<const std::uint16_t*>(
-            frame.data[1] + static_cast<std::ptrdiff_t>(r) * frame.linesize[1]);
-        std::uint16_t* du = u_dst + static_cast<std::size_t>(r) * cw;
-        std::uint16_t* dv = v_dst + static_cast<std::size_t>(r) * cw;
-        for (std::uint32_t x = 0; x < cw; ++x) {
-          du[x] = static_cast<std::uint16_t>(suv[x * 2U + 0U] >> 6U);
-          dv[x] = static_cast<std::uint16_t>(suv[x * 2U + 1U] >> 6U);
-        }
-      }
-      return true;
-    }
-
-    case AV_PIX_FMT_GRAY10LE:
-    case AV_PIX_FMT_GRAY12LE:
-    case AV_PIX_FMT_GRAY16LE: {
-      if (frame.data[0] == nullptr) {
-        return false;
-      }
-      const std::uint32_t shift = (frame.format == AV_PIX_FMT_GRAY10LE)
-                                      ? 0U
-                                      : ((frame.format == AV_PIX_FMT_GRAY12LE) ? 2U : 6U);
-      auto* y_dst = reinterpret_cast<std::uint16_t*>(dst);
-      for (std::uint32_t r = 0; r < h; ++r) {
-        const auto* sy = reinterpret_cast<const std::uint16_t*>(
-            frame.data[0] + static_cast<std::ptrdiff_t>(r) * frame.linesize[0]);
-        std::uint16_t* dy = y_dst + static_cast<std::size_t>(r) * w;
-        for (std::uint32_t x = 0; x < w; ++x) {
-          dy[x] = static_cast<std::uint16_t>(std::min<std::uint32_t>(sy[x] >> shift, 1023U));
-        }
-      }
-      const std::size_t c_samples = (layout.plane_sizes[1] + layout.plane_sizes[2]) / 2U;
-      auto* c_dst = reinterpret_cast<std::uint16_t*>(dst + layout.plane_sizes[0]);
-      std::fill(c_dst, c_dst + c_samples, static_cast<std::uint16_t>(512U));
-      return true;
-    }
-
-    default:
-      return false;
-  }
-}
-
-hal::DecodedPixelFormat decoded_pixel_format_of(YuvFormat format) noexcept {
-  switch (format) {
-    case YuvFormat::yuv420p:
-      return hal::DecodedPixelFormat::yuv420p;
-    case YuvFormat::yuv422p:
-      return hal::DecodedPixelFormat::yuv422p;
-    case YuvFormat::yuv444p:
-      return hal::DecodedPixelFormat::yuv444p;
-    case YuvFormat::nv12:
-      return hal::DecodedPixelFormat::nv12;
-    case YuvFormat::p010:
-      return hal::DecodedPixelFormat::p010;
-    case YuvFormat::yuv420p10le:
-      return hal::DecodedPixelFormat::yuv420p10le;
-    case YuvFormat::yuv422p10le:
-      return hal::DecodedPixelFormat::yuv422p10le;
-    case YuvFormat::yuv444p10le:
-      return hal::DecodedPixelFormat::yuv444p10le;
-    case YuvFormat::yuva420p:
-      return hal::DecodedPixelFormat::yuva420p;
-    case YuvFormat::yuva422p:
-      return hal::DecodedPixelFormat::yuva422p;
-    case YuvFormat::yuva444p:
-      return hal::DecodedPixelFormat::yuva444p;
-    case YuvFormat::yuva420p10le:
-      return hal::DecodedPixelFormat::yuva420p10le;
-    case YuvFormat::yuva422p10le:
-      return hal::DecodedPixelFormat::yuva422p10le;
-    case YuvFormat::yuva444p10le:
-      return hal::DecodedPixelFormat::yuva444p10le;
-    case YuvFormat::rgba8:
-      return hal::DecodedPixelFormat::rgba8;
-    case YuvFormat::bgra8:
-      return hal::DecodedPixelFormat::bgra8;
-  }
-  return hal::DecodedPixelFormat::unknown;
-}
-
 }  // namespace
-
-YuvLayout make_yuv_layout(YuvFormat format, std::uint32_t width, std::uint32_t height) {
-  YuvLayout layout;
-  layout.width = width;
-  layout.height = height;
-  layout.format = format;
-  layout.bytes_per_sample = is_10bit_output_format(format) ? 2 : 1;
-  if (width == 0 || height == 0) {
-    return layout;
-  }
-
-  const AVPixelFormat av_format = av_format_of(format);
-  if (av_format == AV_PIX_FMT_NONE) {
-    return layout;
-  }
-  int linesizes[4] = {};
-  if (av_image_fill_linesizes(linesizes, av_format, static_cast<int>(width)) < 0) {
-    return layout;
-  }
-  // 用紧凑行宽算平面大小，即去掉行对齐填充后的排布。
-  const std::ptrdiff_t strides[4] = {linesizes[0], linesizes[1], linesizes[2], linesizes[3]};
-  std::size_t sizes[4] = {};
-  if (av_image_fill_plane_sizes(sizes, av_format, static_cast<int>(height), strides) < 0) {
-    return layout;
-  }
-  for (int plane = 0; plane < 4; ++plane) {
-    if (sizes[plane] == 0) {
-      break;
-    }
-    layout.plane_sizes.push_back(sizes[plane]);
-  }
-  return layout;
-}
 
 class FFmpegSoftVideoDecoder::Impl {
  public:
@@ -1110,17 +246,7 @@ class FFmpegSoftVideoDecoder::Impl {
       context_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     }
 
-    bool extradata_ok = true;
-    if (nalu_stream) {
-      if (!config.parameter_sets.empty()) {
-        extradata_ok = attach_annexb_extradata(*context_, config.parameter_sets);
-      } else if (!config.extradata.empty()) {
-        extradata_ok = attach_raw_extradata(*context_, config.extradata);
-      }
-    } else if (!config.extradata.empty()) {
-      extradata_ok = attach_raw_extradata(*context_, config.extradata);
-    }
-    if (!extradata_ok) {
+    if (!attach_decoder_extradata(*context_, config, nalu_stream)) {
       reset_session();
       return core::ErrorCode::decode_failed;
     }
@@ -1450,14 +576,13 @@ class FFmpegSoftVideoDecoder::Impl {
 
     hal::DecodedFrame decoded;
     decoded.frame = core::FrameRef(std::move(handle));
-    decoded.pts = frame_pts();
+    decoded.pts = resolve_frame_pts(frame_, last_submitted_pts_);
     decoded.completion_fence = 0;
 
-    const auto src_pix = static_cast<AVPixelFormat>(frame_->format);
-    const hal::ColorInfo frame_color = extract_av_color_info(
-        frame_->color_primaries, frame_->color_trc, frame_->colorspace, frame_->color_range,
-        src_pix);
-    hal::ColorInfo color = merge_unspecified_color(output_color_, frame_color);
+    const hal::BitDepth default_depth =
+        is_10bit_output_format(layout_->format) ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
+    hal::ColorInfo color = populate_decoded_frame_color(
+        frame_, static_cast<AVPixelFormat>(frame_->format), output_color_, default_depth);
     if (is_rgb_output_format(layout_->format)) {
       color.matrix = hal::MatrixCoefficients::identity;
       color.range = hal::ColorRange::full;
@@ -1468,10 +593,8 @@ class FFmpegSoftVideoDecoder::Impl {
     if (is_alpha_av_format(frame_->format)) {
       color.alpha = hal::AlphaMode::straight;
     }
-    if (color.bit_depth == hal::BitDepth::unknown ||
-        (color.bit_depth == hal::BitDepth::bit12 && is_10bit_output_format(layout_->format))) {
-      color.bit_depth =
-          is_10bit_output_format(layout_->format) ? hal::BitDepth::bit10 : hal::BitDepth::bit8;
+    if (color.bit_depth == hal::BitDepth::bit12 && is_10bit_output_format(layout_->format)) {
+      color.bit_depth = hal::BitDepth::bit10;
     }
     decoded.color = color;
     decoded.width = layout_->width;
@@ -1481,16 +604,6 @@ class FFmpegSoftVideoDecoder::Impl {
         std::chrono::steady_clock::now() - started);
     latency_ = decoded.decode_latency;
     return decoded;
-  }
-
-  std::chrono::nanoseconds frame_pts() const noexcept {
-    const std::int64_t timestamp = frame_->best_effort_timestamp != AV_NOPTS_VALUE
-                                       ? frame_->best_effort_timestamp
-                                       : frame_->pts;
-    if (timestamp == AV_NOPTS_VALUE) {
-      return last_submitted_pts_;
-    }
-    return std::chrono::nanoseconds{timestamp};
   }
 
   void log_error(const char* operation, int error) const {

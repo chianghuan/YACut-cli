@@ -45,6 +45,8 @@ yacut_compile_vulkan_shader(present.frag                kSpvPresentFrag         
 
 add_library(yacut_platform_vulkan STATIC
   vulkan_gpu_context.cpp
+  vulkan_external_memory.cpp
+  vulkan_readback.cpp
   vulkan_renderer.cpp
   vulkan_color_convert_renderer.cpp
   vulkan_compositor_renderer.cpp

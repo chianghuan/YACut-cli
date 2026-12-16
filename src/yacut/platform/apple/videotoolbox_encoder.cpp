@@ -23,7 +23,9 @@
 #include <vector>
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/core/pixel_pack_utils.hpp"
 #include "yacut/hal/renderer.hpp"
+#include "yacut/platform/apple/cv_color_utils.hpp"
 #include "yacut/platform/apple/cv_pixel_buffer_box.hpp"
 
 namespace yacut::platform::apple {
@@ -52,149 +54,9 @@ CMVideoCodecType prores_cm_codec_type(hal::VideoProfile profile) noexcept {
   }
 }
 
-inline std::uint8_t clamp_u8(int value) noexcept {
-  return static_cast<std::uint8_t>(std::clamp(value, 0, 255));
-}
-
-using RgbToYuvCoeffs = core::color_math::RgbToYuvFixedQ8;
-
-RgbToYuvCoeffs select_coeffs(const hal::ColorInfo& color) noexcept {
-  return core::color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
-}
-
-void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                           bool is_rgba, const hal::ColorInfo& color, std::uint8_t* y_plane,
-                           std::size_t y_stride, std::uint8_t* uv_plane,
-                           std::size_t uv_stride) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  for (std::uint32_t y = 0; y < height; y += 2) {
-    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
-    const std::uint8_t* src1 = src0 + src_stride;
-    std::uint8_t* y0 = y_plane + static_cast<std::size_t>(y) * y_stride;
-    std::uint8_t* y1 = y0 + y_stride;
-    std::uint8_t* uv_row = uv_plane + static_cast<std::size_t>(y / 2U) * uv_stride;
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p01 = p00 + 4U;
-      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p11 = p10 + 4U;
-
-      const int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
-      const int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
-      const int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
-      const int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
-
-      y0[x] = clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset);
-      y0[x + 1] = clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset);
-      y1[x] = clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset);
-      y1[x + 1] = clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset);
-
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
-
-      uv_row[x] = clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128);
-      uv_row[x + 1] = clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128);
-    }
-  }
-}
-
-void convert_rgb32_to_p010(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                           bool is_rgba, const hal::ColorInfo& color, std::uint8_t* y_plane,
-                           std::size_t y_stride, std::uint8_t* uv_plane,
-                           std::size_t uv_stride) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  for (std::uint32_t y = 0; y < height; y += 2) {
-    const std::uint8_t* src0 = src + static_cast<std::size_t>(y) * src_stride;
-    const std::uint8_t* src1 = src0 + src_stride;
-    auto* y0 = reinterpret_cast<std::uint16_t*>(y_plane + static_cast<std::size_t>(y) * y_stride);
-    auto* y1 = reinterpret_cast<std::uint16_t*>(y_plane +
-                                                static_cast<std::size_t>(y + 1U) * y_stride);
-    auto* uv_row =
-        reinterpret_cast<std::uint16_t*>(uv_plane + static_cast<std::size_t>(y / 2U) * uv_stride);
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p00 = src0 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p01 = p00 + 4U;
-      const std::uint8_t* p10 = src1 + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p11 = p10 + 4U;
-
-      const int r00 = p00[r_idx], g00 = p00[g_idx], b00 = p00[b_idx];
-      const int r01 = p01[r_idx], g01 = p01[g_idx], b01 = p01[b_idx];
-      const int r10 = p10[r_idx], g10 = p10[g_idx], b10 = p10[b_idx];
-      const int r11 = p11[r_idx], g11 = p11[g_idx], b11 = p11[b_idx];
-
-      y0[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r00 + c.yg * g00 + c.yb * b00 + 128) >> 8) + c.y_offset) << 8);
-      y0[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r01 + c.yg * g01 + c.yb * b01 + 128) >> 8) + c.y_offset) << 8);
-      y1[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r10 + c.yg * g10 + c.yb * b10 + 128) >> 8) + c.y_offset) << 8);
-      y1[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r11 + c.yg * g11 + c.yb * b11 + 128) >> 8) + c.y_offset) << 8);
-
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
-
-      uv_row[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128) << 8);
-      uv_row[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128) << 8);
-    }
-  }
-}
-
-void convert_rgb32_to_p210(const std::uint8_t* src, std::uint32_t width, std::uint32_t height,
-                           bool is_rgba, const hal::ColorInfo& color, std::uint8_t* y_plane,
-                           std::size_t y_stride, std::uint8_t* uv_plane,
-                           std::size_t uv_stride) noexcept {
-  const RgbToYuvCoeffs c = select_coeffs(color);
-  const int r_idx = is_rgba ? 0 : 2;
-  const int g_idx = 1;
-  const int b_idx = is_rgba ? 2 : 0;
-  const std::size_t src_stride = static_cast<std::size_t>(width) * 4U;
-
-  for (std::uint32_t y = 0; y < height; ++y) {
-    const std::uint8_t* srow = src + static_cast<std::size_t>(y) * src_stride;
-    auto* y_dst = reinterpret_cast<std::uint16_t*>(y_plane + static_cast<std::size_t>(y) * y_stride);
-    auto* uv_dst =
-        reinterpret_cast<std::uint16_t*>(uv_plane + static_cast<std::size_t>(y) * uv_stride);
-
-    for (std::uint32_t x = 0; x < width; x += 2) {
-      const std::uint8_t* p0 = srow + static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t* p1 = p0 + 4U;
-
-      const int r0 = p0[r_idx], g0 = p0[g_idx], b0 = p0[b_idx];
-      const int r1 = p1[r_idx], g1 = p1[g_idx], b1 = p1[b_idx];
-
-      y_dst[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r0 + c.yg * g0 + c.yb * b0 + 128) >> 8) + c.y_offset) << 8);
-      y_dst[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.yr * r1 + c.yg * g1 + c.yb * b1 + 128) >> 8) + c.y_offset) << 8);
-
-      const int r_avg = (r0 + r1 + 1) >> 1;
-      const int g_avg = (g0 + g1 + 1) >> 1;
-      const int b_avg = (b0 + b1 + 1) >> 1;
-
-      uv_dst[x] = static_cast<std::uint16_t>(
-          clamp_u8(((c.ur * r_avg + c.ug * g_avg + c.ub * b_avg + 128) >> 8) + 128) << 8);
-      uv_dst[x + 1] = static_cast<std::uint16_t>(
-          clamp_u8(((c.vr * r_avg + c.vg * g_avg + c.vb * b_avg + 128) >> 8) + 128) << 8);
-    }
-  }
-}
+using core::convert_rgb32_to_nv12;
+using core::convert_rgb32_to_p010;
+using core::convert_rgb32_to_p210;
 
 CMVideoCodecType to_cm_codec_type(hal::VideoCodec codec, hal::VideoProfile profile) noexcept {
   switch (codec) {
@@ -226,34 +88,6 @@ float preset_to_vt_quality(hal::VideoQualityPreset preset) noexcept {
   return 0.72F;
 }
 
-std::uint64_t estimate_auto_bitrate(const hal::VideoEncoderConfig& config) noexcept {
-  double bpp = 0.16;
-  switch (config.quality_preset) {
-    case hal::VideoQualityPreset::low:
-      bpp = 0.05;
-      break;
-    case hal::VideoQualityPreset::standard:
-      bpp = 0.10;
-      break;
-    case hal::VideoQualityPreset::high:
-      bpp = 0.18;
-      break;
-    case hal::VideoQualityPreset::ultra:
-      bpp = 0.32;
-      break;
-  }
-  if (config.codec == hal::VideoCodec::hevc) {
-    bpp *= 0.65;
-  } else if (config.codec == hal::VideoCodec::av1) {
-    bpp *= 0.55;
-  }
-  const double fps =
-      static_cast<double>(config.fps_numerator) / static_cast<double>(config.fps_denominator);
-  const double pixels_per_sec =
-      static_cast<double>(config.width) * static_cast<double>(config.height) * fps;
-  return std::max<std::uint64_t>(200'000ULL, static_cast<std::uint64_t>(pixels_per_sec * bpp));
-}
-
 CFStringRef vt_profile_level(hal::VideoCodec codec, hal::VideoProfile profile,
                              bool is_10bit) noexcept {
   if (codec == hal::VideoCodec::h264) {
@@ -276,56 +110,6 @@ CFStringRef vt_profile_level(hal::VideoCodec codec, hal::VideoProfile profile,
     return kVTProfileLevel_HEVC_Main_AutoLevel;
   }
   return nullptr;
-}
-
-CFStringRef cv_color_primaries(hal::ColorPrimaries primaries) noexcept {
-  switch (primaries) {
-    case hal::ColorPrimaries::bt709:
-      return kCVImageBufferColorPrimaries_ITU_R_709_2;
-    case hal::ColorPrimaries::bt601:
-      return kCVImageBufferColorPrimaries_SMPTE_C;
-    case hal::ColorPrimaries::display_p3:
-      return kCVImageBufferColorPrimaries_P3_D65;
-    case hal::ColorPrimaries::bt2020:
-      return kCVImageBufferColorPrimaries_ITU_R_2020;
-    case hal::ColorPrimaries::unspecified:
-      return kCVImageBufferColorPrimaries_ITU_R_709_2;
-  }
-  return kCVImageBufferColorPrimaries_ITU_R_709_2;
-}
-
-CFStringRef cv_transfer_function(hal::TransferFunction transfer) noexcept {
-  switch (transfer) {
-    case hal::TransferFunction::sdr:
-      return kCVImageBufferTransferFunction_ITU_R_709_2;
-    case hal::TransferFunction::srgb:
-      return kCVImageBufferTransferFunction_sRGB;
-    case hal::TransferFunction::linear:
-      return kCVImageBufferTransferFunction_Linear;
-    case hal::TransferFunction::pq:
-      return kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ;
-    case hal::TransferFunction::hlg:
-      return kCVImageBufferTransferFunction_ITU_R_2100_HLG;
-    case hal::TransferFunction::unspecified:
-      return kCVImageBufferTransferFunction_ITU_R_709_2;
-  }
-  return kCVImageBufferTransferFunction_ITU_R_709_2;
-}
-
-CFStringRef cv_ycbcr_matrix(hal::MatrixCoefficients matrix) noexcept {
-  switch (matrix) {
-    case hal::MatrixCoefficients::bt709:
-      return kCVImageBufferYCbCrMatrix_ITU_R_709_2;
-    case hal::MatrixCoefficients::bt601:
-      return kCVImageBufferYCbCrMatrix_ITU_R_601_4;
-    case hal::MatrixCoefficients::bt2020_ncl:
-    case hal::MatrixCoefficients::smpte2085:
-      return kCVImageBufferYCbCrMatrix_ITU_R_2020;
-    case hal::MatrixCoefficients::identity:
-    case hal::MatrixCoefficients::unspecified:
-      return kCVImageBufferYCbCrMatrix_ITU_R_709_2;
-  }
-  return kCVImageBufferYCbCrMatrix_ITU_R_709_2;
 }
 
 bool set_cf_int32(VTCompressionSessionRef session, CFStringRef key, std::int32_t value) {
@@ -844,9 +628,9 @@ class VideoToolboxVideoEncoder::Impl {
     (void)VTSessionSetProperty(session_, kVTCompressionPropertyKey_ColorPrimaries,
                                cv_color_primaries(effective_color_.primaries));
     (void)VTSessionSetProperty(session_, kVTCompressionPropertyKey_TransferFunction,
-                               cv_transfer_function(effective_color_.transfer));
+                               cv_color_transfer(effective_color_.transfer));
     (void)VTSessionSetProperty(session_, kVTCompressionPropertyKey_YCbCrMatrix,
-                               cv_ycbcr_matrix(effective_color_.matrix));
+                               cv_color_matrix(effective_color_));
 
     // 码控模式映射（ProRes 码率由所选 profile 固定决定，不额外覆盖码控属性）。
     const hal::VideoRateControlMode mode =
@@ -860,17 +644,17 @@ class VideoToolboxVideoEncoder::Impl {
       const float q = preset_to_vt_quality(config_.quality_preset);
       if (!set_cf_float(session_, kVTCompressionPropertyKey_Quality, q)) {
         (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
-                           static_cast<std::int64_t>(estimate_auto_bitrate(config_)));
+                           static_cast<std::int64_t>(core::estimate_auto_video_bitrate(config_)));
       }
     } else if (mode == hal::VideoRateControlMode::constant_quality) {
       const float q = std::clamp(config_.quality, 0.0F, 1.0F);
       if (!set_cf_float(session_, kVTCompressionPropertyKey_Quality, q)) {
         (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
-                           static_cast<std::int64_t>(estimate_auto_bitrate(config_)));
+                           static_cast<std::int64_t>(core::estimate_auto_video_bitrate(config_)));
       }
     } else if (mode == hal::VideoRateControlMode::vbr) {
       const std::uint64_t target =
-          config_.bitrate > 0 ? config_.bitrate : estimate_auto_bitrate(config_);
+          config_.bitrate > 0 ? config_.bitrate : core::estimate_auto_video_bitrate(config_);
       const std::uint64_t max_br =
           config_.max_bitrate > 0 ? std::max(config_.max_bitrate, target) : (target * 3U / 2U);
       (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
@@ -878,7 +662,7 @@ class VideoToolboxVideoEncoder::Impl {
       set_cf_double_rate_limits(session_, max_br);
     } else if (mode == hal::VideoRateControlMode::cbr) {
       const std::uint64_t target =
-          config_.bitrate > 0 ? config_.bitrate : estimate_auto_bitrate(config_);
+          config_.bitrate > 0 ? config_.bitrate : core::estimate_auto_video_bitrate(config_);
       (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
                          static_cast<std::int64_t>(target));
       set_cf_double_rate_limits(session_, target);
