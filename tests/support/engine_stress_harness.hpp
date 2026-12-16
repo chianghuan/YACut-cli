@@ -691,7 +691,7 @@ inline DraftBundle make_rich_multiclip_draft() {
         {"id": "v1-b", "type": "video", "asset": "b", "layer": 0, "volume": 0.5,
          "timeline": {"start": 1400, "end": 3200}, "source": {"in": 0, "out": 1800}},
         {"id": "v1-c", "type": "video", "asset": "c", "layer": 0, "volume": 0.5,
-         "reverse": true, "speed": 1.25,
+         "reversed": true, "speed": 1.25,
          "timeline": {"start": 3200, "end": 5000}, "source": {"in": 200, "out": 2450}}
       ]},
       {"id": "v2", "kind": "video", "clips": [

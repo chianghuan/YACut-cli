@@ -301,12 +301,12 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   }
 
   bool reversed = false;
-  if (!is_image && find_field(clip_object, "reverse") != nullptr) {
-    const auto value = read_bool(clip_object, "reverse");
+  if (!is_image && find_field(clip_object, "reversed") != nullptr) {
+    const auto value = read_bool(clip_object, "reversed");
     if (value) {
       reversed = *value;
     } else {
-      result.warnings.push_back(label + ": reverse must be boolean; using false");
+      result.warnings.push_back(label + ": reversed must be boolean; using false");
     }
   }
 

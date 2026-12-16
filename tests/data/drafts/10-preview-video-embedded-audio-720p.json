@@ -25,7 +25,7 @@
           "asset": "bbb_av",
           "layer": 0,
           "speed": 1.0,
-          "reverse": false,
+          "reversed": false,
           "fade_in": 150,
           "timeline": {
             "start": 0,
@@ -42,7 +42,7 @@
           "asset": "bbb_av",
           "layer": 0,
           "speed": 1.5,
-          "reverse": false,
+          "reversed": false,
           "timeline": {
             "start": 4000,
             "end": 7000
@@ -58,7 +58,7 @@
           "asset": "bbb_av",
           "layer": 0,
           "speed": 1.0,
-          "reverse": true,
+          "reversed": true,
           "fade_out": 300,
           "timeline": {
             "start": 7000,
@@ -81,7 +81,7 @@
           "asset": "sintel",
           "layer": 1,
           "volume": 0,
-          "reverse": false,
+          "reversed": false,
           "timeline": {
             "start": 1000,
             "end": 9000

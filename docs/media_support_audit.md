@@ -171,7 +171,8 @@
 | **静态图编码** | PNG / JPEG / BMP / 原始 YUV420P | ✅ 已支持 | [`soft_image_encoder.cpp`](../src/yacut/ffmpeg/soft_image_encoder.cpp) + WIC + ImageIO | 核心 | 已有 |
 | **静态图编码** | **WebP 编码**（抽帧 / Contact Sheet 省 Token 体积） | ✅ 已支持 | `ImageEncodeFormat::webp` 已贯通 [`soft_image_encoder.cpp`](../src/yacut/ffmpeg/soft_image_encoder.cpp)（优先 FFmpeg `libwebp` 有损+Alpha/无损，无 `libwebp` 自动回落内置纯 C++ RFC 9649 无损 `VP8L`）与 `YACutGrabber`/`MediaGrabber`（单帧/批量/Contact Sheet `.webp`） | **应支持** | 已有 |
 | **矢量与排版** | **文字与字幕（SRT / ASS / 样式文本、CJK、描边/阴影/背景框）** | ⏳ 待补 | 当前无文字引擎、无字幕解析 | **必须支持**（口播/短视频剪辑核心刚需，HarfBuzz + FreeType / Skia / 平台文本） | **P1** |
-| **矢量与排版** | **SVG / Lottie 矢量图形** | ⏳ 待补 | Logo/图标常为 SVG，贴纸/动效常为 Lottie | SVG **P2**（`resvg`/`lunasvg` 极轻量）；Lottie **P2/P3** | **P2** |
+| **矢量与排版** | **SVG 矢量图形** | ✅ 已支持 | 已通过 MIT 源码引入 **LunaSVG v3.5.0 + PlutoVG**（`third_party/{lunasvg,plutovg}`），落地 [`svg_image_decoder.cpp`](../src/yacut/editor/svg_image_decoder.cpp)（`hal::IImageDecoder`，按目标画布自适应光栅化 + sRGB Straight BGRA8，支持 `probe_media` / 预览 / 抽帧 / 导出） | **P2** | 已有 |
+| **矢量与排版** | **Lottie 动效矢量** | ⏳ 待补 | 贴纸/动效常为 Lottie | Lottie **P2/P3** | **P2/P3** |
 | **图形合成** | 4×4 仿射变换、透明度、`source_over`/`add`/`multiply`、`dissolve` | ✅ 已支持 | Metal / Vulkan / CPU 全通 | 已有 | 已有 |
 | **图形合成** | **Crop（裁剪）、片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（Mask）、特效管线（EffectOp）** | ⏳ 待补 | `EffectOp`/`MaskApplyOp` 当前透传占位 | **必须支持**（构图 Crop/Flip P0；Effect/Mask/混合模式 P1） | **P0/P1** |
 | **专业/HDR 图像** | Ultra HDR JPEG（Gain Map）、OpenEXR（`.exr`）、PSD 分层、相机 RAW（DNG/CR3/ARW） | ❌ 不支持 | Gain Map 仅作普通 SDR JPEG 读取已可用；EXR/RAW/PSD 分层属影视 VFX 与修图软件范畴 | **不必支持**（Gain Map 未来做完整 HDR 时再议） | **不做/P3** |
@@ -281,7 +282,7 @@
 
 ### 🟢 P2 — 锦上添花（生态扩展与进阶体验）
 - **编码扩展**：带 Alpha 透明视频导出（✅ **已完成**：**WebP 图片编码**、AV1 / VP9 / ProRes 视频编码、WebM / MOV·ProRes / MKV / MP3 导出、Opus / FLAC / ALAC / PCM 音频编码）。
-- **先进预览与调色**：专业 ACES（`ACEScg` + `ODT`）、内置主流相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）转线性曲线、SVG 矢量图层（✅ **已完成**：**HDR 显示器直通预览（Vulkan HDR10/scRGB SwapChain / macOS Metal EDR）**与 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}` 广色域/HDR 线性直通工作空间）。
+- **先进预览与调色**：专业 ACES（`ACEScg` + `ODT`）、内置主流相机 Log（Apple Log / S-Log3 / C-Log / V-Log / D-Log）转线性曲线（✅ **已完成**：**SVG 矢量图层（LunaSVG + PlutoVG）**、**HDR 显示器直通预览（Vulkan HDR10/scRGB SwapChain / macOS Metal EDR）**与 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}` 广色域/HDR 线性直通工作空间）。
 - **VVC / H.266 解码**：随通用 FFmpeg 软解架构自动获得软解能力，不单独优化硬解。
 - **移动端原生后端**：iOS / Android / OHOS 的硬编硬解、原生音频输出与外部纹理直通（Linux 桌面/嵌入式硬编硬解与 ALSA/PipeWire 音频输出已落地）。
 

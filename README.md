@@ -4,7 +4,7 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
 >
-> **近期重点**：音视频、图形与色彩底层底座已基本夯实（涵盖全平台硬件编解码与许可分流软编、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、Apple/Win/Linux 外部显存零拷贝直通、WebP 图片编码、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
+> **近期重点**：音视频、图形与色彩底层底座已基本夯实（涵盖全平台硬件编解码与许可分流软编、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 SVG 矢量图解码（LunaSVG + PlutoVG）、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放、多轮脏素材兼容加固与音视频容错，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
 
 ---
 
@@ -21,14 +21,14 @@
 
 ### 2. 解封装与编解码正确性
 - **统一时间轴与 DTS/PTS 同原点**：容器读取器按流级 `time_base` 精确计算非负呈现起点 `origin_`（消除微秒量化偏差，并防止音频负 priming 拉偏视频零点），统一将 `packet.dts` 与 `packet.pts` 锚定到同一原点，消除人为 `dts > pts` 与先 Seek 后首读错位；自动过滤音频内嵌封面图（`AV_DISPOSITION_ATTACHED_PIC`）。
-- **Edit List 与编码延迟透传**：全链路透传 `AV_PKT_FLAG_DISCARD`（非关键帧 `elst` 预滚参考帧照常送入解码器维持 DPB/MDCT 状态，输出帧丢弃）、音频 `AV_PKT_DATA_SKIP_SAMPLES` 及流级 `initial_padding` / `trailing_padding` / `seek_preroll`，准确裁剪 AAC priming 样本。
-- **全格式视频解码与复杂码流治理**：支持 H.264 / HEVC（8/10-bit Main10）/ AV1（8/10-bit）/ VP9（8/10-bit 含 WebM Alpha）/ VP8 / Apple ProRes（422/HQ/LT/Proxy/4444 Alpha）/ MJPEG / MPEG-4 / MPEG-2 / WMV / VC-1 / 动图（GIF / APNG / Animated WebP）与观察性 H.266/VVC；基于 `KeyframeIndex` 实现同 GOP 正向免 Seek/Flush 续解；倒放支持有界帧/字节滑窗并在超长 GOP 下自动分段子窗口回退（防 OOM），兼容分层 B 帧、Open-GOP、Dolby Vision 8.x 基底层（Profile 5 显式拦截）与片尾 EOF 排空。
-- **全格式音频编解码与声道布局**：优先 Windows Media Foundation / Apple AudioToolbox 原生编解码，自动回落通用 FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）；全链路保留 `core::ChannelLayout` 并按 ITU-R BS.775 下混，`AudioMixer` 内置 C1 软限幅防爆音（Soft Limiter）。
-- **展示方向自动纠偏**：全链路解析容器 Display Matrix（90°/180°/270°、镜像翻转与 `rotate` 标签）及 SAR，确保手机竖拍素材在预览、抽帧与导出中方向一致。
+- **Edit List 与编码延迟透传**：全链路透传 `AV_PKT_FLAG_DISCARD`（负 PTS Edit List 预滚关键帧照常送入解码器维持 DPB/MDCT 状态，输出帧丢弃）、音频 `AV_PKT_DATA_SKIP_SAMPLES` 及流级 `initial_padding` / `trailing_padding` / `seek_preroll`，准确裁剪 AAC priming 样本；兼容首包非关键帧脏 MP4 与非零起点 MPEG-TS 无索引流自动回退寻址前序 IDR。
+- **全格式视频解码与复杂码流治理**：支持 H.264 / HEVC（8/10-bit Main10，支持 1~4 字节 AVCC/HVCC NAL 长度前缀与 H.264/HEVC 非参考帧追帧跳过）/ AV1（8/10-bit）/ VP9（8/10-bit 含 WebM Alpha）/ VP8 / Apple ProRes（422/HQ/LT/Proxy/4444 Alpha）/ MJPEG / MPEG-4 / MPEG-2 / WMV / VC-1 / H.263 / 动图（GIF / APNG / Animated WebP）与观察性 H.266/VVC；基于 `KeyframeIndex` 实现同 GOP 正向免 Seek/Flush 续解；倒放支持有界帧/字节滑窗并在超长 GOP 下自动分段子窗口回退（防 OOM），兼容分层 B 帧、Open-GOP、Dolby Vision 8.x 基底层（Profile 5 显式拦截）与片尾 EOF 排空。
+- **全格式音频编解码、声道布局与容错**：优先 Windows Media Foundation / Apple AudioToolbox 原生编解码，自动回落通用 FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）；支持平台音频解码器运行期自动回落 FFmpeg 软解，坏/不可解音频片段在预览与导出中统一平滑降级静音，不中断其它音轨、视频播放或整体导出；全链路保留 `core::ChannelLayout` 并按 ITU-R BS.775 下混，`AudioMixer` 内置 C1 软限幅防爆音（Soft Limiter）。
+- **展示方向自动纠偏**：全链路解析容器 Display Matrix（90°/180°/270°、镜像翻转、非均匀矩阵缩放行范数并入有效 SAR 与 `rotate` 标签）及 SAR，确保手机竖拍与变形像素素材在预览、抽帧与导出中方向与比例一致。
 
 ### 3. 多轨编排、播控与音画同步
-- **声明式草稿与多轨时间线**：支持 JSON 草稿加载与增量热重建，覆盖多视频轨、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg，含 10-bit HEIC/AVIF 主图挑选与纯 C++ 零依赖无头 ICC v2/v4 色彩管理）、动图多帧时间轴（GIF / APNG / Animated WebP）、片段变速、倒放、画中画（变换/透明叠加）、同轨交叠叠化转场（`dissolve`）、音频淡入淡出、离线占位片段与 `EffectParamsVersion` 参数热更新。
-- **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`PlayerProgress` 进度推送以及速度自适应的连续拖动（`ScrubPlanner` 在慢拖精确帧与快拖关键帧间自动切换）。
+- **声明式草稿与多轨时间线**：支持 JSON 草稿加载与增量热重建，覆盖多视频轨、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT 源码引入的 **LunaSVG + PlutoVG 跨平台 SVG 矢量图解码**，含 10-bit HEIC/AVIF 主图挑选与纯 C++ 零依赖无头 ICC v2/v4 色彩管理）、动图多帧时间轴（GIF / APNG / Animated WebP）、片段变速、倒放（`"reversed": true`）、画中画（变换/透明叠加）、同轨交叠叠化转场（`dissolve`）、音频淡入淡出、离线占位片段与 `EffectParamsVersion` 参数热更新。
+- **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`PlayerProgress` 进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
 - **硬件主时钟 AV Sync 与无声卡降级**：`PlaybackClock` 在实时播放期由音频硬件回调接管主时钟（自动扣除声卡/蓝牙延迟、静音期保持晶振锁定、断流平滑回落墙钟、片尾排空硬件缓冲），无声卡环境下自动静音播放降级；音频解码窗对 ±2ms 外的正向空洞自动补静音、负向重叠自动截断，防止静默漂移。
 
 ### 4. 色彩科学与 GPU 渲染管线
@@ -36,7 +36,7 @@
 - **线性预乘工作空间与 HDR 直通闭环**：桌面端默认采用 `RGBA16F` 线性预乘 Alpha 工作空间（移动端默认 8-bit，可通过 `WorkingPrecision` 显式指定），支持 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光），支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
 - **多后端 GPU 渲染与外部显存零拷贝**：
   - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏（支持 **Metal EDR `RGBA16Float + ExtendedLinear*` HDR 直通预览**，SDR 屏自动 BT.2390 软滚降），以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
-  - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存导入，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
+  - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存零拷贝导入与 `SharedD3D11TexturePool` 共享纹理池化复用 NT 句柄，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
   - **Linux（Vulkan / 嵌入式）**：NVDEC / VA-API（含 `VK_EXT_external_memory_dma_buf` 外部显存导入）/ V4L2 M2M 硬解、NVENC / VA-API / V4L2 M2M 硬编与 ALSA / PipeWire 动态加载音频输出。
   - **CPU 兜底**：提供 AVX2 / NEON SIMD 与 Scalar 完整实现，兼容无 GPU / 无头服务器环境。
 

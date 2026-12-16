@@ -28,7 +28,7 @@
           "type": "video",
           "asset": "bbb",
           "layer": 0,
-          "reverse": false,
+          "reversed": false,
           "timeline": {
             "start": 0,
             "end": 5000
@@ -43,7 +43,7 @@
           "type": "video",
           "asset": "bbb",
           "layer": 0,
-          "reverse": true,
+          "reversed": true,
           "timeline": {
             "start": 5000,
             "end": 10000
@@ -64,7 +64,7 @@
           "type": "video",
           "asset": "sintel",
           "layer": 1,
-          "reverse": true,
+          "reversed": true,
           "timeline": {
             "start": 500,
             "end": 6500
@@ -98,7 +98,7 @@
           "type": "video",
           "asset": "bbb",
           "layer": 2,
-          "reverse": false,
+          "reversed": false,
           "timeline": {
             "start": 4500,
             "end": 10500
@@ -132,7 +132,7 @@
           "id": "a-bgm-c1",
           "type": "audio",
           "asset": "bgm",
-          "reverse": false,
+          "reversed": false,
           "fade_in": 200,
           "timeline": {
             "start": 0,
@@ -147,7 +147,7 @@
           "id": "a-bgm-c2",
           "type": "audio",
           "asset": "bgm",
-          "reverse": true,
+          "reversed": true,
           "fade_out": 300,
           "timeline": {
             "start": 5000,

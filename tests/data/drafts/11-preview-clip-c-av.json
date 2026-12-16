@@ -22,7 +22,7 @@
           "layer": 0,
           "volume": 0.9,
           "speed": 1.0,
-          "reverse": false,
+          "reversed": false,
           "fade_in": 100,
           "timeline": {
             "start": 0,
@@ -40,7 +40,7 @@
           "layer": 0,
           "volume": 0.9,
           "speed": 1.5,
-          "reverse": false,
+          "reversed": false,
           "timeline": {
             "start": 3000,
             "end": 5000
@@ -57,7 +57,7 @@
           "layer": 0,
           "volume": 0.85,
           "speed": 0.75,
-          "reverse": true,
+          "reversed": true,
           "timeline": {
             "start": 5000,
             "end": 8000
@@ -74,7 +74,7 @@
           "layer": 0,
           "volume": 0.9,
           "speed": 1.5,
-          "reverse": true,
+          "reversed": true,
           "fade_out": 250,
           "timeline": {
             "start": 8000,

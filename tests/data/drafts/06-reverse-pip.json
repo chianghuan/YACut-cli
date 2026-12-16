@@ -57,7 +57,7 @@
           "type": "video",
           "asset": "b",
           "layer": 1,
-          "reverse": true,
+          "reversed": true,
           "timeline": {
             "start": 2000,
             "end": 8000

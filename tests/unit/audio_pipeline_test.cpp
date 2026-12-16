@@ -408,7 +408,7 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
       file +
       R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
-      R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reverse":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
+      R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reversed":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
       R"json(]}]})json";
 
   auto opener = std::make_shared<SimpleOpener>();

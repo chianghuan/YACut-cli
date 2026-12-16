@@ -1617,3 +1617,44 @@ TEST(ClipDecoder, ForwardThenBackwardScrubRetainsWindowWithoutFlushOrSeek) {
   EXPECT_EQ(decoder->submit_calls, submits_after_fwd);
   EXPECT_EQ(decoder->flush_calls, flushes_after_fwd);
 }
+
+// 无容器关键帧索引的流（如 MPEG-TS）：seek(target>0) 若靠字节二分落到 GOP 中途非关键帧，
+// ClipDecoder 应自动向前回退重定位以命中前序关键帧，避免一路丢包至 EOF 黑屏。
+TEST(ClipDecoder, IndexlessSeekLandingOnNonKeyframeRollsBackToPrecedingKeyframe) {
+  FakeSource source;
+  source.seek_to_start = false;  // 模拟无索引字节二分：seek(500ms) 直接落在 500ms（非关键帧）
+  for (std::int64_t t = 0; t <= 600; t += 100) {
+    auto pkt = make_packet(t);
+    pkt.packet.is_key_frame = (t == 0);
+    source.packets.push_back(std::move(pkt));
+  }
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                    ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4, 32});
+  auto owned = std::make_unique<FakeDecoder>();
+  FakeDecoder* decoder = owned.get();
+
+  core::InlineExecutor executor;
+  ClipDecoderConfig config;
+  config.decoder.selected_capabilities.codec = "hevc";
+  config.require_keyframe_after_flush = true;
+  config.keyframes = nullptr;  // 无关键帧索引（模拟 MPEG-TS）
+  ClipDecoder stage("decode", executor, std::move(owned), demux, config);
+
+  core::VideoToken tok = make_token(1, 500, 1);
+  core::ClipRequest req;
+  req.clip_id = 1;
+  req.source = 1;
+  req.source_ts = ms(500);
+  req.source_in = ms(0);
+  req.source_out = ms(700);
+  req.reversed = false;
+
+  const core::VideoResult res = core::sync_wait(stage.decode(tok, req));
+  ASSERT_EQ(res.status, core::ExecStatus::ok);
+  EXPECT_EQ(stamp_of(res), ms(500).count());
+  EXPECT_TRUE(source.seek_calls >= 2);
+  EXPECT_TRUE(decoder->submit_calls >= 6);
+}

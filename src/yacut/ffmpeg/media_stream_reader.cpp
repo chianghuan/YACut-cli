@@ -882,14 +882,19 @@ class MediaStreamReader::Impl {
                                              AVRational{1, 1'000'000'000},
                                              AV_TIME_BASE_Q);
     int result = -1;
-    // 定位到素材起点（timeline_ts <= 0 且容器起点为 0）时，优先用 avformat_seek_file 落回流首包：
+    // 定位到素材起点（timeline_ts <= 0）时，优先用 avformat_seek_file 落回流首包：
     // 1) 含负 PTS Edit List 预滚关键帧（AV_PKT_FLAG_DISCARD）的 MP4，常规 av_seek_frame(0) 会跳过
     //    DISCARD 索引项直接跳到下一关键帧导致片头黑屏；
-    // 2) 首包非关键帧的脏 MP4（stss 在片头无索引），av_seek_frame(0) 会报找不到索引失败。
-    if (timeline_ts <= std::chrono::nanoseconds::zero() &&
-        origin_ == std::chrono::nanoseconds::zero()) {
+    // 2) 首包非关键帧的脏 MP4（stss 在片头无索引），av_seek_frame(0) 会报找不到索引失败；
+    // 3) 非零起点 MPEG-TS（如 h265.ts，首包 DTS < PTS == origin_），av_seek_frame(origin_+1ms)
+    //    的二分搜索可能越过首个 IDR 落到后续非关键帧导致全片黑屏。
+    if (timeline_ts <= std::chrono::nanoseconds::zero()) {
+      // 注意：不可传入 INT64_MIN 作为 target ts（INT64_MIN == AV_NOPTS_VALUE，会导致 mpegts 等
+      // 无 read_seek2 的 demuxer 拒绝 seek）。用早于 0 的有限值（如 -10s）配合 min_ts=INT64_MIN
+      // 可确保 MP4 负 PTS Edit List 预滚帧与非零起点 MPEG-TS 首包 IDR 均准确落回流首包。
+      const std::int64_t start_ts = std::min<std::int64_t>(0, target) - 10LL * AV_TIME_BASE;
       result = avformat_seek_file(format_, -1, std::numeric_limits<std::int64_t>::min(),
-                                  std::numeric_limits<std::int64_t>::min(), target,
+                                  start_ts, target,
                                   AVSEEK_FLAG_BACKWARD | AVSEEK_FLAG_ANY);
     }
     if (result < 0) {

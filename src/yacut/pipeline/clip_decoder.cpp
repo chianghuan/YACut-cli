@@ -550,6 +550,8 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
   std::size_t probes = 0;
   std::size_t inline_packets = 0;
   std::size_t decoded_in_token = 0;
+  std::chrono::nanoseconds non_kf_rollback_cursor = source_ts;
+  int non_kf_rollbacks = 0;
 
   for (;;) {
     if (token.cancelled()) {
@@ -854,6 +856,27 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       if (packet.value().packet.is_key_frame || before_first_keyframe) {
         needs_keyframe_ = false;
         keyframe_scan_ = 0;
+      } else if (keyframe_scan_ == 0 &&
+                 (config_.keyframes == nullptr || config_.keyframes->empty()) &&
+                 non_kf_rollback_cursor > std::chrono::nanoseconds::zero() &&
+                 non_kf_rollbacks < 3) {
+        // 无容器关键帧索引的流（如 MPEG-TS、缺 Cues 的 MKV、缺 stss 的 MP4）：
+        // av_seek_frame(BACKWARD) 可能靠字节二分落入 GOP 中途的非关键帧；
+        // 向前回退重定位（每次回退 2s，最多 3 次兜底到 0）以命中前序 IDR，避免一路丢包至 EOF 黑屏。
+        non_kf_rollback_cursor =
+            (non_kf_rollbacks == 2 || non_kf_rollback_cursor <= std::chrono::seconds(2))
+                ? std::chrono::nanoseconds::zero()
+                : (non_kf_rollback_cursor - std::chrono::seconds(2));
+        ++non_kf_rollbacks;
+        const core::Status sought =
+            co_await core::await_on(executor_, demux_.seek(non_kf_rollback_cursor));
+        if (!sought.ok()) {
+          if (sought.error() == ErrorCode::cancelled || token.cancelled()) {
+            co_return VideoResult::cancelled();
+          }
+          co_return VideoResult::failed(ExecError::execution_failed);
+        }
+        continue;
       } else if (keyframe_scan_ < kKeyframeScanLimit) {
         ++keyframe_scan_;
         continue;

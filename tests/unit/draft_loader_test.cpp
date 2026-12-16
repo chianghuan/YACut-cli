@@ -237,7 +237,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"id": "c1", "type": "video", "asset": "a1", "speed": 2, "reverse": true,
+        {"id": "c1", "type": "video", "asset": "a1", "speed": 2, "reversed": true,
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 3000}}
       ]}
@@ -264,7 +264,7 @@ TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
-        {"id": "c1", "type": "video", "asset": "a1", "reverse": true,
+        {"id": "c1", "type": "video", "asset": "a1", "reversed": true,
          "timeline": {"start": 1234, "end": 4234},
          "source": {"in": 0, "out": 3000}}
       ]}
@@ -507,7 +507,7 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
     ],
     "tracks": [
       {"id": "v-overlay", "kind": "video", "clips": [
-        {"id": "clip-overlay", "type": "video", "asset": "a2", "layer": 1, "reverse": true,
+        {"id": "clip-overlay", "type": "video", "asset": "a2", "layer": 1, "reversed": true,
          "timeline": {"start": 0, "end": 3000},
          "source": {"in": 0, "out": 3000},
          "attachments": [{"type": "transform",

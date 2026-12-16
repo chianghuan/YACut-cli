@@ -61,7 +61,7 @@
           "type": "video",
           "asset": "a",
           "layer": 1,
-          "reverse": true,
+          "reversed": true,
           "speed": 0.5,
           "timeline": {
             "start": 1000,
