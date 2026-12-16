@@ -158,6 +158,10 @@ FlacStreamInfo parse_flac_stream_info(std::span<const std::uint8_t> cookie) noex
   std::span<const std::uint8_t> si;
   if (cookie.size() == 34) {
     si = cookie;
+  } else if (cookie.size() >= 50 && cookie[4] == 'd' && cookie[5] == 'f' && cookie[6] == 'L' &&
+             cookie[7] == 'a') {
+    // ISO BMFF / AudioToolbox dfLa FullBox: 8B box header + 4B version/flags + 4B block header + 34B STREAMINFO.
+    si = cookie.subspan(16, 34);
   } else if (cookie.size() >= 42 &&
              ((cookie[0] == 'f' && cookie[1] == 'L' && cookie[2] == 'a' && cookie[3] == 'C') ||
               (cookie[0] == 0 && cookie[1] == 0 && cookie[2] == 0 && cookie[3] == 0))) {
