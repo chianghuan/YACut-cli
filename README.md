@@ -4,7 +4,7 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
 >
-> **近期重点**：音视频、图形与色彩底层底座已基本夯实（涵盖全平台硬件编解码与许可分流软编、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 SVG 矢量图解码（LunaSVG + PlutoVG）、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放、多轮脏素材兼容加固与音视频容错，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
+> **近期重点**：音视频、图形与色彩底层底座已全面夯实（涵盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出** `ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、**ACES 2.0 (`WorkingColorSpace::aces_cg`) + Bradford CAT + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放、多轮脏素材兼容加固与音视频容错，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
 
 ---
 
@@ -27,13 +27,13 @@
 - **展示方向自动纠偏**：全链路解析容器 Display Matrix（90°/180°/270°、镜像翻转、非均匀矩阵缩放行范数并入有效 SAR 与 `rotate` 标签）及 SAR，确保手机竖拍与变形像素素材在预览、抽帧与导出中方向与比例一致。
 
 ### 3. 多轨编排、播控与音画同步
-- **声明式草稿与多轨时间线**：支持 JSON 草稿加载与增量热重建，覆盖多视频轨、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT 源码引入的 **LunaSVG + PlutoVG 跨平台 SVG 矢量图解码**，含 10-bit HEIC/AVIF 主图挑选与纯 C++ 零依赖无头 ICC v2/v4 色彩管理）、动图多帧时间轴（GIF / APNG / Animated WebP）、片段变速、倒放（`"reversed": true`）、画中画（变换/透明叠加）、同轨交叠叠化转场（`dissolve`）、音频淡入淡出、离线占位片段与 `EffectParamsVersion` 参数热更新。
+- **声明式草稿与多轨时间线**：支持 JSON 草稿加载与增量热重建，覆盖多视频轨、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT 源码引入的 **LunaSVG + PlutoVG 跨平台 SVG 矢量图解码**，含 10-bit HEIC/AVIF 主图挑选与纯 C++ 零依赖无头 ICC v2/v4 色彩管理）、动图与矢量动效多帧时间轴（GIF / APNG / Animated WebP + 内置 MIT **ThorVG v1.0.0 Lottie 矢量动画解码**，支持精确 Seek/变速/倒放/透明叠加）、片段变速、倒放（`"reversed": true`）、画中画（变换/透明叠加）、同轨交叠叠化转场（`dissolve`）、音频淡入淡出、离线占位片段与 `EffectParamsVersion` 参数热更新。
 - **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`PlayerProgress` 进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
 - **硬件主时钟 AV Sync 与无声卡降级**：`PlaybackClock` 在实时播放期由音频硬件回调接管主时钟（自动扣除声卡/蓝牙延迟、静音期保持晶振锁定、断流平滑回落墙钟、片尾排空硬件缓冲），无声卡环境下自动静音播放降级；音频解码窗对 ±2ms 外的正向空洞自动补静音、负向重叠自动截断，防止静默漂移。
 
 ### 4. 色彩科学与 GPU 渲染管线
-- **跨后端色彩数学单一事实源（SSOT）**：Metal / Vulkan / CPU 共享统一的 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）、D65 CIE xy 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020）、精确 sRGB / BT.709 / PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) 曲线与 ITU-R BT.2390 EETF HDR→SDR 色调映射。
-- **线性预乘工作空间与 HDR 直通闭环**：桌面端默认采用 `RGBA16F` 线性预乘 Alpha 工作空间（移动端默认 8-bit，可通过 `WorkingPrecision` 显式指定），支持 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光），支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
+- **跨后端色彩数学单一事实源（SSOT）**：Metal / Vulkan / CPU 共享统一的 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）、含 **Bradford CAT（D65↔D60）** 的 CIE xy 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020 / ACES AP0·AP1 / 相机广色域）、精确 sRGB / BT.709 / PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) / ACEScct 曲线与 ITU-R BT.2390 EETF HDR→SDR 色调映射。
+- **线性预乘工作空间、HDR 直通闭环与 ACES 2.0 / OCIO v2**：桌面端默认采用 `RGBA16F` 线性预乘 Alpha 工作空间（移动端默认 8-bit，可通过 `WorkingPrecision` 显式指定），支持 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光 / **`aces_cg` 强制 `RGBA16F` 线性 AP1 管线**），并支持显式输入/输出色彩管理契约（`ColorManagementConfig`）：桌面端可选接入 **OpenColorIO v2（BSD-3）**，内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置与 `.cube` 3D LUT，经 **ACEScct Log Shaper + 65³ float 3D LUT** 直通 Vulkan / Metal / CPU 管线（移动端自动跳过 OCIO 保持零重依赖，走轻量内置 Bradford CAT + `.cube` 后端）；支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
 - **多后端 GPU 渲染与外部显存零拷贝**：
   - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏（支持 **Metal EDR `RGBA16Float + ExtendedLinear*` HDR 直通预览**，SDR 屏自动 BT.2390 软滚降），以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
   - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存零拷贝导入与 `SharedD3D11TexturePool` 共享纹理池化复用 NT 句柄，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
@@ -41,7 +41,7 @@
   - **CPU 兜底**：提供 AVX2 / NEON SIMD 与 Scalar 完整实现，兼容无 GPU / 无头服务器环境。
 
 ### 5. 离线导出、抽帧与素材探测
-- **离线导出（`YACutExporter`）**：硬件编码优先（Apple VideoToolbox / Win NVENC·QSV·AMF·MF / Linux NVENC·VA-API·V4L2 M2M）+ `YACUT_ALLOW_GPL_CODECS` 许可分流软编（`SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 **MP4 / MOV（含 ProRes）/ MKV / WebM（VP9·AV1 + Opus）** 与纯音频 **M4A / MP3 / WAV（44B RIFF & 68B 多声道 `WAVEFORMATEXTENSIBLE`）** 导出；支持 10-bit HDR10/HLG 导出与 `mdcv`/`clli` 元数据写盘、GPU `NV12`/`P010` 回读或 Apple IOSurface 零拷贝直通、运行中取消与 `.part` 临时文件原子重命名落盘。
+- **离线导出（`YACutExporter`）**：硬件编码优先（Apple VideoToolbox / Win NVENC·QSV·AMF·MF / Linux NVENC·VA-API·V4L2 M2M）+ `YACUT_ALLOW_GPL_CODECS` 许可分流软编（`SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 **MP4 / MOV（含 ProRes）/ MKV / WebM（VP9·AV1 + Opus）**、**带 Alpha 透明视频导出**（`preserve_alpha=true`：ProRes 4444 / 4444 XQ `.mov`、WebM/MKV VP9 Alpha `alpha_mode=1` + `BlockAdditional`、macOS VideoToolbox HEVC Alpha `'muxa'` / ProRes 4444，显式 Straight Alpha 反预乘）与纯音频 **M4A / MP3 / WAV（44B RIFF & 68B 多声道 `WAVEFORMATEXTENSIBLE`）** 导出；支持 10-bit HDR10/HLG 导出与 `mdcv`/`clli` 元数据写盘、GPU `NV12`/`P010` 回读或 Apple IOSurface 零拷贝直通、运行中取消与 `.part` 临时文件原子重命名落盘。
 - **感知与抽帧（C++ API）**：提供 `probe_media`（对外统一 `[0, duration)` 坐标系，暴露多音轨/字幕流/HDR & DV 元数据）、`YACutGrabber`（草稿多轨单帧/批量流水/异步抽帧与 Contact Sheet 网格拼图，支持 **PNG / JPEG / WebP（含 Alpha）/ BMP / YUV420P**）、轻量独立的 `MediaGrabber`（单视频免多轨开销抽帧、支持 `GrabTolerance` 容差短路与关键帧扫描导出）以及 `extract_audio` 音频提取。
 - **桌面与 Linux 后端**：已落地 Windows（Vulkan / D3D11VA / MF / WIC / WASAPI）、macOS（Metal / VideoToolbox / AudioToolbox / ImageIO / CoreAudio）与 Linux（Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire）后端及桌面预览程序。
 
@@ -56,8 +56,8 @@
 - 统一 `--json` / JSON Lines 结构化进度与错误码协议、字段级草稿强校验器（Draft Validator）与版本化 `draft.schema.json`。
 - 面向 Agent 的基础音频感知：`audio analyze`（波形峰值包络、LUFS 响度、静音段检测）。
 
-### 2. 色彩科学与渲染管线优化（HDR 闭环与直通预览已落地，以下待补齐）
-- **外部 3D LUT 与相机 Log**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、HDR 显示器直通预览（macOS Metal EDR / Win·Linux Vulkan HDR10·scRGB）、`P010` / Apple IOSurface 零拷贝 PQ·HLG 导出与 `mdcv`/`clli` 写盘已落地；后续补齐外部 `.cube` 3D LUT 与主流相机 Log 曲线加载。
+### 2. 色彩科学与渲染管线优化（HDR 闭环、直通预览与桌面端 ACES 2.0 / OCIO v2 已落地，以下待补齐）
+- **移动端精简相机 Log / ACES 后端**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、HDR 显示器直通预览（macOS Metal EDR / Win·Linux Vulkan HDR10·scRGB）、`P010` / Apple IOSurface 零拷贝 PQ·HLG 导出与 `mdcv`/`clli` 写盘，以及 **`WorkingColorSpace::aces_cg` + Bradford CAT + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + 相机 Log IDT/ODT）**已落地；移动端当前采用轻量内置 Bradford CAT + `.cube` 后端（自动跳过 OCIO），后续按需内建无 OCIO 依赖的精简相机 Log 曲线与内置 RRT/ODT。
 - **基于输出约束的反向分辨率推导（Demand-Driven Resolution Back-Propagation）**：依据输出画布分辨率与各轨图层变换（如画中画缩放比例），自底向上反推并限制上游轨道输出纹理分辨率，显著降低多轨 4K 场景下的显存占用与内存带宽。
 
 ### 3. 特效、转场与 NLE 表现力（部分完成，以下待补齐）
@@ -79,8 +79,7 @@
 
 ### 7. 跨平台原生落地与高阶工程能力（未开始）
 - **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出（待 Linux 宿主机实机回归）。
-- **广色域 / HDR 直通与 ACES 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + Metal EDR / Vulkan HDR10·scRGB 监视器直通预览 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘）；后续规划演进：
-  - **专业 ACES 流程档**：`IDT`（Log/广色域素材入图）→ **`ACEScg`（AP1 线性，强制 `RGBA16F`、不可静默退回 8-bit 截断）**，调色节点内按需 `ACEScg ↔ ACEScct`（AP1 对数）→ 管线末端统一执行 `RRT + ODT`（Rec.709 / P3 / Rec.2020 PQ·HLG）。
+- **广色域 / HDR 直通与 ACES 2.0 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + **`aces_cg` 强制 `RGBA16F` AP1 线性管线**）+ 桌面端 OpenColorIO v2（内置 ACES 2.0 Studio/CG 配置、外部 `.ocio`、Look 与 `.cube` 3D LUT 串联，ACEScct Log Shaper + 65³ 3D LUT GPU/CPU 管线）+ Metal EDR / Vulkan HDR10·scRGB 监视器直通预览 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘；后续按需扩展调色节点级 `ACEScg ↔ ACEScct` 实时调色原语与移动端精简内置 Log/ODT。
 - **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导。
 
 ---
@@ -92,6 +91,7 @@
 - 支持 **C++20** 的编译器（GCC 13+ / Clang 16+ / MSVC 19.36+）
 - **CMake >= 3.25**、**Ninja**
 - **FFmpeg** 开发库
+- **OpenColorIO v2**（可选，BSD-3；桌面端 `YACUT_ENABLE_OCIO=ON` 自动探测启用 ACES 2.0 与外部 `.ocio` 支持，未安装或 iOS/Android 移动端自动回落轻量内置色彩后端）
 
 ### 构建与运行
 
