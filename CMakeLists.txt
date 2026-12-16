@@ -19,6 +19,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(YACUT_BUILD_TESTS "构建单元测试" ON)
 option(YACUT_WARNINGS_AS_ERRORS "把编译警告视为错误" ON)
 option(YACUT_BUILD_DESKTOP_PREVIEW "构建桌面预览程序（仅开发用，支持 Windows / macOS）" OFF)
+option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
 
 if(APPLE)
   enable_language(OBJCXX)

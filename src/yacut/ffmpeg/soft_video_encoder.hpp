@@ -14,14 +14,28 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "yacut/hal/video_encoder.hpp"
 
+#ifndef YACUT_ALLOW_GPL_CODECS
+#define YACUT_ALLOW_GPL_CODECS 1
+#endif
+
 namespace yacut::ffmpeg {
+
+struct SoftVideoEncoderOptions {
+  // 是否允许选用 GPL 软编（libx264 / libx265）。
+  // 默认由构建开关 YACUT_ALLOW_GPL_CODECS 决定：
+  // - 商业闭源发版（-DYACUT_ALLOW_GPL_CODECS=OFF）在编译期与运行期均禁用 libx264/libx265，
+  //   仅允许 BSD/免专利软编（libsvtav1 / libopenh264）；
+  // - 测试或运行期策略也可显式设 false 验证闭源分流行径。
+  bool allow_gpl_codecs = (YACUT_ALLOW_GPL_CODECS != 0);
+};
 
 class FFmpegSoftVideoEncoder final : public hal::IVideoEncoder {
  public:
-  FFmpegSoftVideoEncoder();
+  explicit FFmpegSoftVideoEncoder(SoftVideoEncoderOptions options = {});
   ~FFmpegSoftVideoEncoder() override;
 
   FFmpegSoftVideoEncoder(const FFmpegSoftVideoEncoder&) = delete;
@@ -39,8 +53,9 @@ class FFmpegSoftVideoEncoder final : public hal::IVideoEncoder {
   std::chrono::nanoseconds latency() const noexcept override;
   hal::VideoStreamParams stream_params() const override;
 
-  // 当前已配置底层编码器名称（如 "ffmpeg-libx264" / "ffmpeg-libx265"），供诊断与快照回显。
-  std::string backend_name() const;
+  // 当前已配置底层编码器名称（如 "ffmpeg-libx264" / "ffmpeg-libx265" / "ffmpeg-libsvtav1" /
+  // "ffmpeg-libopenh264"），供诊断与快照回显。
+  std::string_view backend_name() const noexcept override;
 
  private:
   class Impl;

@@ -3,6 +3,7 @@
 
 add_library(yacut_platform_apple STATIC
   videotoolbox_decoder.cpp
+  videotoolbox_encoder.cpp
   audiotoolbox_audio_decoder.cpp
   audiotoolbox_audio_encoder.cpp
   imageio_image_decoder.cpp

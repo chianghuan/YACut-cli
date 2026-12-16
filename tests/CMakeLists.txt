@@ -125,6 +125,7 @@ if(YACUT_FFMPEG_FOUND)
   if(APPLE)
     target_sources(yacut_unit_tests PRIVATE
       unit/videotoolbox_decoder_test.cpp
+      unit/videotoolbox_encoder_test.cpp
       unit/metal_renderer_test.cpp
       unit/audiotoolbox_audio_codec_test.cpp
     )

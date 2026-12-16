@@ -17,6 +17,7 @@
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/clock_source.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
+#include "yacut/ffmpeg/hw_video_encoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
@@ -215,6 +216,7 @@ std::size_t decode_mp4_frame_count(const std::filesystem::path& path,
   dec_cfg.width = video->video.width;
   dec_cfg.height = video->video.height;
   dec_cfg.parameter_sets = video->video.parameter_sets;
+  dec_cfg.extradata = video->video.extradata;
   if (!decoder.configure(dec_cfg).ok()) {
     return 0;
   }
@@ -280,11 +282,11 @@ TEST(FFmpegSoftVideoEncoder, RejectsInvalidAndOddDimensions) {
   EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::invalid_argument);
 
   bad.fps_numerator = 30;
-  bad.codec = VideoCodec::av1;
-  EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::unsupported_format);
-
   bad.codec = VideoCodec::h264;
   bad.input_color.bit_depth = BitDepth::bit10;
+  EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::unsupported_format);
+
+  bad.input_color.bit_depth = BitDepth::bit12;
   EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::unsupported_format);
 }
 
@@ -749,4 +751,117 @@ TEST(FFmpegSoftVideoEncoder, Audio44100AacMuxHasExactSampleRateTicks) {
 
   std::error_code ec;
   std::filesystem::remove(m4a, ec);
+}
+
+TEST(FFmpegSoftVideoEncoder, CommercialLicenseSplitBlocksGplEncoders) {
+  yacut::ffmpeg::SoftVideoEncoderOptions commercial_opts;
+  commercial_opts.allow_gpl_codecs = false;
+  FFmpegSoftVideoEncoder encoder(commercial_opts);
+
+  VideoEncoderConfig cfg;
+  cfg.width = 160;
+  cfg.height = 120;
+  cfg.fps_numerator = 30;
+  cfg.fps_denominator = 1;
+  cfg.speed_preset = EncoderSpeedPreset::fast;
+
+  // 商业闭源策略下，HEVC 软编不得选中 GPL libx265。
+  cfg.codec = VideoCodec::hevc;
+  EXPECT_EQ(encoder.configure(cfg).error(), ErrorCode::unsupported_format);
+
+  // H.264 商业闭源策略仅允许 libopenh264；若当前 FFmpeg 未编译 libopenh264 则必须拒绝，绝不落到 libx264。
+  cfg.codec = VideoCodec::h264;
+  const Status h264_st = encoder.configure(cfg);
+  if (h264_st.ok()) {
+    EXPECT_EQ(encoder.backend_name(), std::string_view("ffmpeg-libopenh264"));
+  } else {
+    EXPECT_EQ(h264_st.error(), ErrorCode::unsupported_format);
+  }
+
+  // AV1（SVT-AV1，BSD-3 免专利）在商业闭源策略下可用。
+  cfg.codec = VideoCodec::av1;
+  const Status av1_st = encoder.configure(cfg);
+  if (av1_st.ok()) {
+    EXPECT_TRUE(encoder.backend_name() == "ffmpeg-libsvtav1" ||
+                encoder.backend_name() == "ffmpeg-libaom-av1");
+  }
+}
+
+TEST(FFmpegSoftVideoEncoder, Av1SvtAv1RoundTripMp4AndMkv) {
+  yacut::ffmpeg::SoftVideoEncoderOptions commercial_opts;
+  commercial_opts.allow_gpl_codecs = false;
+  FFmpegSoftVideoEncoder encoder(commercial_opts);
+
+  VideoEncoderConfig config;
+  config.codec = VideoCodec::av1;
+  config.width = 160;
+  config.height = 120;
+  config.fps_numerator = 30;
+  config.fps_denominator = 1;
+  config.speed_preset = EncoderSpeedPreset::fast;
+  config.rate_control = VideoRateControlMode::preset_auto;
+  config.quality_preset = VideoQualityPreset::standard;
+  config.input_color = ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr,
+                                 MatrixCoefficients::bt709, ColorRange::limited, BitDepth::bit8};
+
+  const Status cfg_status = encoder.configure(config);
+  if (cfg_status.error() == ErrorCode::unsupported_format) {
+    return;  // 环境未编译 libsvtav1/libaom-av1 时跳过
+  }
+  ASSERT_TRUE(cfg_status.ok());
+  EXPECT_TRUE(encoder.backend_name() == "ffmpeg-libsvtav1" ||
+              encoder.backend_name() == "ffmpeg-libaom-av1");
+
+  const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+  constexpr std::uint32_t kFrames = 12;
+  const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
+  ASSERT_EQ(packets.size(), std::size_t{kFrames});
+
+  for (const char* ext : {"mp4", "mkv"}) {
+    const std::filesystem::path out_path = temp_mp4_path(std::string("av1_roundtrip.") + ext);
+    Muxer mux;
+    StreamParams stream;
+    stream.kind = StreamKind::video;
+    stream.video = encoder.stream_params();
+    MuxOptions opts;
+    opts.fast_start = (std::string_view(ext) == "mp4");
+    ASSERT_TRUE(
+        mux.open(out_path.string(), ext, std::span<const StreamParams>(&stream, 1), opts).ok());
+    ASSERT_TRUE(mux.write_header().ok());
+    for (const EncodedPacket& pkt : packets) {
+      ASSERT_TRUE(mux.submit_packet(pkt).ok());
+    }
+    ASSERT_TRUE(mux.write_trailer().ok());
+    mux.close();
+
+    std::uint32_t dec_w = 0;
+    std::uint32_t dec_h = 0;
+    bool mono = false;
+    const std::size_t decoded = decode_mp4_frame_count(out_path, dec_w, dec_h, mono);
+    EXPECT_EQ(decoded, std::size_t{kFrames});
+    EXPECT_EQ(dec_w, std::uint32_t{160});
+    EXPECT_EQ(dec_h, std::uint32_t{120});
+    EXPECT_TRUE(mono);
+
+    std::error_code ec;
+    std::filesystem::remove(out_path, ec);
+  }
+}
+
+TEST(FFmpegHwVideoEncoder, ProbeCandidatesAndInvalidConfigRejected) {
+  const auto h264_cands = yacut::ffmpeg::probe_hw_video_encoder_candidates(VideoCodec::h264);
+  (void)h264_cands;
+
+  yacut::ffmpeg::FFmpegHwVideoEncoder encoder;
+  EXPECT_EQ(encoder.flush().error(), ErrorCode::not_ready);
+
+  VideoEncoderConfig bad;
+  bad.width = 0;
+  bad.height = 180;
+  EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::invalid_argument);
+
+  bad.width = 320;
+  bad.height = 180;
+  bad.input_color.bit_depth = BitDepth::bit12;
+  EXPECT_EQ(encoder.configure(bad).error(), ErrorCode::unsupported_format);
 }

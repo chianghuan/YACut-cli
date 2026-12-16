@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#pragma once
+
+// Linux 平台后端注册入口（桌面与嵌入式 Linux 共用）：
+// 将硬件视频解码（NVDEC / VA-API / V4L2 M2M）、硬件视频编码（NVENC / VA-API / V4L2 M2M）
+// 及 Vulkan 渲染后端注册到 core::BackendRegistry。
+
+#include "yacut/core/backend/backend_registry.hpp"
+#include "yacut/core/error.hpp"
+
+namespace yacut::platform::linux_platform {
+
+core::Status register_linux_backends(core::BackendRegistry& registry);
+
+}  // namespace yacut::platform::linux_platform

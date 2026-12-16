@@ -177,6 +177,8 @@ hal::AudioCodec to_hal_audio_codec(AudioExportCodec codec) noexcept {
   switch (codec) {
     case AudioExportCodec::aac_lc:
       return hal::AudioCodec::aac;
+    case AudioExportCodec::mp3:
+      return hal::AudioCodec::mp3;
     case AudioExportCodec::pcm_s16le:
       return hal::AudioCodec::pcm_s16le;
     case AudioExportCodec::pcm_f32le:
@@ -272,6 +274,70 @@ WavHeaderBuffer build_wav_header(std::uint32_t sample_rate, std::uint32_t channe
     std::memcpy(hdr.bytes + 64, &data_u32, 4);
   }
   return hdr;
+}
+
+std::unique_ptr<hal::IVideoEncoder> try_create_registered_video_encoder(
+    const core::BackendRegistry& backends, std::string_view name,
+    const hal::VideoEncoderConfig& base_cfg, core::Status& last_status) {
+  core::Expected<std::unique_ptr<core::Backend>> created =
+      backends.create(core::BackendKind::encoder, name);
+  if (!created || !created.value()) {
+    last_status = created ? core::ErrorCode::backend_creation_failed : created.error();
+    return nullptr;
+  }
+  auto* backend = dynamic_cast<hal::VideoEncoderBackend*>(created.value().get());
+  if (backend == nullptr) {
+    last_status = core::ErrorCode::backend_creation_failed;
+    return nullptr;
+  }
+  std::unique_ptr<hal::IVideoEncoder> enc = backend->take_encoder();
+  if (!enc) {
+    last_status = core::ErrorCode::backend_creation_failed;
+    return nullptr;
+  }
+  hal::VideoEncoderConfig cfg = base_cfg;
+  cfg.selected_capabilities = enc->query_capabilities();
+  last_status = enc->configure(cfg);
+  if (!last_status.ok()) {
+    return nullptr;
+  }
+  return enc;
+}
+
+std::unique_ptr<hal::IVideoEncoder> create_configured_video_encoder(
+    const core::BackendRegistry& backends, const ExportVideoOptions& opts,
+    const hal::VideoEncoderConfig& base_cfg, core::Status& out_status) {
+  std::unique_ptr<hal::IVideoEncoder> encoder;
+  core::Status last_hw_status{};
+  if (!opts.preferred_backend.empty()) {
+    encoder = try_create_registered_video_encoder(backends, opts.preferred_backend, base_cfg,
+                                                  last_hw_status);
+  } else {
+    for (const core::BackendInfo& info : backends.available(core::BackendKind::encoder)) {
+      encoder =
+          try_create_registered_video_encoder(backends, info.name, base_cfg, last_hw_status);
+      if (encoder) {
+        break;
+      }
+    }
+  }
+  if (encoder) {
+    out_status = {};
+    return encoder;
+  }
+  if (!opts.allow_software_fallback) {
+    out_status =
+        last_hw_status.ok() ? core::Status(core::ErrorCode::unsupported_format) : last_hw_status;
+    return nullptr;
+  }
+  auto fallback = std::make_unique<ffmpeg::FFmpegSoftVideoEncoder>();
+  hal::VideoEncoderConfig cfg = base_cfg;
+  cfg.selected_capabilities = fallback->query_capabilities();
+  out_status = fallback->configure(cfg);
+  if (!out_status.ok()) {
+    return nullptr;
+  }
+  return fallback;
 }
 
 std::unique_ptr<hal::IAudioEncoder> try_create_registered_audio_encoder(
@@ -611,11 +677,12 @@ class YACutExporter::Impl {
       epochs_.advance();
     }
 
-    // 1. 解析目标输出尺寸并配置视频编码器（如启用视频）。
+    // 1. 解析目标输出尺寸并配置视频编码器（如启用视频）：优先走 BackendRegistry 平台硬编，
+    // 不可用且 allow_software_fallback=true 时无感回落 FFmpeg 许可分流软编。
     const bool has_video = config.video.enabled;
     std::uint32_t target_w = 0;
     std::uint32_t target_h = 0;
-    std::unique_ptr<ffmpeg::FFmpegSoftVideoEncoder> video_encoder;
+    std::unique_ptr<hal::IVideoEncoder> video_encoder;
     std::string active_video_backend;
 
     if (has_video) {
@@ -624,9 +691,7 @@ class YACutExporter::Impl {
         finish_with(ExportState::failed, core::ErrorCode::invalid_argument);
         return;
       }
-      video_encoder = std::make_unique<ffmpeg::FFmpegSoftVideoEncoder>();
       hal::VideoEncoderConfig enc_cfg;
-      enc_cfg.selected_capabilities = video_encoder->query_capabilities();
       enc_cfg.codec = config.video.codec;
       enc_cfg.width = target_w;
       enc_cfg.height = target_h;
@@ -645,12 +710,16 @@ class YACutExporter::Impl {
       enc_cfg.max_b_frames = config.video.max_b_frames;
       enc_cfg.closed_gop = config.video.closed_gop;
 
-      const core::Status enc_status = video_encoder->configure(enc_cfg);
-      if (!enc_status.ok()) {
-        finish_with(ExportState::failed, enc_status);
+      core::Status enc_status;
+      video_encoder = create_configured_video_encoder(runtime->backends, config.video, enc_cfg,
+                                                      enc_status);
+      if (!video_encoder || !enc_status.ok()) {
+        finish_with(ExportState::failed,
+                    enc_status.ok() ? core::Status(core::ErrorCode::unsupported_format)
+                                    : enc_status);
         return;
       }
-      active_video_backend = video_encoder->backend_name();
+      active_video_backend = std::string(video_encoder->backend_name());
     }
 
     // 2. 配置音频编码器（当启用音频且草稿存在有效音轨时）。
@@ -1128,7 +1197,7 @@ class YACutExporter::Impl {
       struct VideoCommitter final : public core::IFrameCommitter {
         Impl& owner;
         hal::IGpuContext& gpu_ctx;
-        ffmpeg::FFmpegSoftVideoEncoder& encoder;
+        hal::IVideoEncoder& encoder;
         ffmpeg::Muxer& mux;
         std::mutex& mux_mtx;
         core::FrameBufferPool& resample_pool;
@@ -1146,7 +1215,7 @@ class YACutExporter::Impl {
         std::vector<std::uint8_t> readback_scratch;
         bool prefer_nv12_readback = true;
 
-        VideoCommitter(Impl& o, hal::IGpuContext& ctx, ffmpeg::FFmpegSoftVideoEncoder& enc,
+        VideoCommitter(Impl& o, hal::IGpuContext& ctx, hal::IVideoEncoder& enc,
                        ffmpeg::Muxer& m, std::mutex& mtx, core::FrameBufferPool& rp,
                        core::FrameBufferPool& np, hal::ColorInfo ec, std::uint32_t tw,
                        std::uint32_t th, core::FillMode fm, std::uint8_t idx,

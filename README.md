@@ -67,9 +67,9 @@
 - **色度抠像与智能抠图（Chroma Key & Video Matting）**：支持绿幕/蓝幕色度抠像（含溢色抑制 Spill Suppression 与边缘羽化）以及基于视觉模型的人像/主体智能抠图（Alpha Matting）。
 - **运动跟踪（Motion Tracking / Point & Planar Tracking）**：支持点跟踪与平面跟踪，实现贴纸、字幕、马赛克或局部特效随画面主体运动自动绑定。
 
-### 5. 编解码与硬件加速（部分完成，以下待补齐）
-- **硬件视频编码器**：`YACutExporter` 当前走 FFmpeg 软编，尚未经 `BackendRegistry` 接入 VideoToolbox / NVENC / MediaFoundation / MediaCodec / VA-API / OHOS AVCodec。
-- **跨平台硬解与外部纹理直通**：目前仅 macOS VideoToolbox + `CVPixelBuffer` 落地；Windows（D3D11/Vulkan Video）、Android（MediaCodec + `AHardwareBuffer`）、HarmonyOS（`OH_NativeBuffer`）、Linux（VA-API）硬解与外部纹理零拷贝导入待补齐。
+### 5. 编解码与硬件加速（桌面与嵌入式 Linux 已落地，以下待补齐）
+- **移动端与鸿蒙硬件编解码**：桌面端已完成 Apple VideoToolbox（H.264/HEVC 8&10-bit/AV1 探测）、Windows（D3D11VA + NVENC/QSV/AMF/MF）、Linux（NVDEC/NVENC/VA-API/V4L2 M2M）及 `YACUT_ALLOW_GPL_CODECS` 许可分流软编（SVT-AV1/OpenH264）；Android（MediaCodec）、HarmonyOS（AVCodec Kit）与 iOS 实机验证待补齐。
+- **跨平台外部纹理零拷贝直通**：目前仅 macOS VideoToolbox + `CVPixelBuffer` 落地；Windows（D3D11-Vulkan 共享纹理）、Android（`AHardwareBuffer`）、HarmonyOS（`OH_NativeBuffer`）、Linux（DMA-BUF）硬解/硬编零回读直通待补齐。
 - **极端脏素材回归**：真实手机录屏 VFR（变帧率）、损坏帧恢复、超长多段 Edit List 等持续压测加固。
 
 ### 6. 专业音频处理与语音智能（部分完成，以下待补齐）
@@ -77,7 +77,10 @@
 - **专业音频 DSP**：**变速不变调（Time-Stretch / Pitch Preservation）**（当前变速会变调）、响度归一化（LUFS Normalize）、软限幅防爆音（Limiter）、背景音乐自动闪避（Audio Ducking）、SIMD / `vDSP` 混音优化与独立音频处理 CLI。
 
 ### 7. 跨平台原生落地与高阶工程能力（未开始）
-- **移动端与更多平台后端**：`platform/{ios,android,linux,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现。
+- **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 原生音频输出（PipeWire/ALSA）与宿主机回归待补齐。
+- **广色域 / HDR 直通与 ACES 色彩管理工作空间**：当前工作空间精度已支持 `RGBA16F` 线性浮点与 `BGRA8` 可选及自动回退，色域固定为 `BT.709`（HDR 入口经 BT.2390 映射）；后续规划在 `EditorConfig` 开放工程级工作色域：
+  - **广色域 / HDR 直通档**：`Linear Display P3` / `Linear Rec.2020`（`RGBA16F`），支持原生 HDR 直通预览与 10-bit PQ/HLG 导出；
+  - **专业 ACES 流程档**：`IDT`（Log/广色域素材入图）→ **`ACEScg`（AP1 线性，强制 `RGBA16F`、不可静默退回 8-bit 截断）**，调色节点内按需 `ACEScg ↔ ACEScct`（AP1 对数）→ 管线末端统一执行 `RRT + ODT`（Rec.709 / P3 / Rec.2020 PQ·HLG）。
 - **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导。
 
 ---

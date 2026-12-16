@@ -252,6 +252,17 @@ class MfAudioEncoder::Impl {
       out_subtype = MFAudioFormat_AAC;
     } else if (config.codec == hal::AudioCodec::flac) {
       out_subtype = MFAudioFormat_FLAC;
+    } else if (config.codec == hal::AudioCodec::opus) {
+      // 探测 Win10+ Web Media Extensions / 系统 Opus 编码 MFT；缺失时自动回落 FFmpeg libopus。
+      if (config.sample_rate != 8000U && config.sample_rate != 12000U &&
+          config.sample_rate != 16000U && config.sample_rate != 24000U &&
+          config.sample_rate != 48000U) {
+        return ErrorCode::audio_encode_config_unsupported;
+      }
+      out_subtype = MFAudioFormat_Opus;
+    } else if (config.codec == hal::AudioCodec::alac) {
+      // 探测 Win10+ 系统 ALAC 编码 MFT；缺失时自动回落 FFmpeg 原生 alac 编码器。
+      out_subtype = MFAudioFormat_ALAC;
     } else {
       return ErrorCode::audio_encode_config_unsupported;
     }
@@ -321,7 +332,9 @@ class MfAudioEncoder::Impl {
           continue;
         }
       } else {
-        if (!configure_flac_mft(candidate.get(), in_id, out_id, config, layout)) {
+        const bool is_lossy = (config.codec == hal::AudioCodec::opus);
+        if (!configure_generic_audio_mft(candidate.get(), in_id, out_id, config, layout,
+                                         out_subtype, is_lossy)) {
           continue;
         }
       }
@@ -346,7 +359,13 @@ class MfAudioEncoder::Impl {
 
     config_ = config;
     effective_layout_ = layout;
-    frame_samples_ = (config.codec == hal::AudioCodec::aac) ? 1024U : 4096U;
+    if (config.codec == hal::AudioCodec::aac) {
+      frame_samples_ = 1024U;
+    } else if (config.codec == hal::AudioCodec::opus) {
+      frame_samples_ = std::max<std::uint32_t>(1U, config.sample_rate / 50U);  // 20ms
+    } else {
+      frame_samples_ = 4096U;
+    }
     configured_ = true;
     flushed_ = false;
     submitted_samples_ = 0;
@@ -589,9 +608,10 @@ class MfAudioEncoder::Impl {
     return !extradata_.empty();
   }
 
-  bool configure_flac_mft(IMFTransform* mft, DWORD in_id, DWORD out_id,
-                          const hal::AudioEncoderConfig& config,
-                          const ChannelLayout& layout) {
+  bool configure_generic_audio_mft(IMFTransform* mft, DWORD in_id, DWORD out_id,
+                                   const hal::AudioEncoderConfig& config,
+                                   const ChannelLayout& layout, const GUID& out_subtype,
+                                   bool is_lossy) {
     auto make_pcm_input = [&](bool with_mask) -> ComPtr<IMFMediaType> {
       ComPtr<IMFMediaType> in_type;
       if (FAILED(MFCreateMediaType(in_type.put())) || !in_type) {
@@ -613,16 +633,19 @@ class MfAudioEncoder::Impl {
       return in_type;
     };
 
-    auto make_flac_output = [&](bool with_mask) -> ComPtr<IMFMediaType> {
+    auto make_target_output = [&](bool with_mask) -> ComPtr<IMFMediaType> {
       ComPtr<IMFMediaType> out_type;
       if (FAILED(MFCreateMediaType(out_type.put())) || !out_type) {
         return {};
       }
       (void)out_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-      (void)out_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_FLAC);
+      (void)out_type->SetGUID(MF_MT_SUBTYPE, out_subtype);
       (void)out_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16U);
       (void)out_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, config.sample_rate);
       (void)out_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, config.channel_count);
+      if (is_lossy && config.bitrate > 0) {
+        (void)out_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, config.bitrate / 8U);
+      }
       if (with_mask && layout.effective_mask() != 0) {
         (void)out_type->SetUINT32(MF_MT_AUDIO_CHANNEL_MASK,
                                   static_cast<UINT32>(layout.effective_mask()));
@@ -631,11 +654,11 @@ class MfAudioEncoder::Impl {
     };
 
     bool ok = false;
-    // 先尝试「先输入后输出」（多数 FLAC MFT 偏好），失败再试「先输出后输入」。
+    // 先尝试「先输入后输出」（多数 FLAC/ALAC/Opus MFT 偏好），失败再试「先输出后输入」。
     for (int order = 0; order < 2 && !ok; ++order) {
       for (int with_mask = 1; with_mask >= 0 && !ok; --with_mask) {
         ComPtr<IMFMediaType> in_type = make_pcm_input(with_mask != 0);
-        ComPtr<IMFMediaType> out_type = make_flac_output(with_mask != 0);
+        ComPtr<IMFMediaType> out_type = make_target_output(with_mask != 0);
         if (!in_type || !out_type) {
           continue;
         }

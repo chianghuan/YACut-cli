@@ -10,8 +10,10 @@
 #include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
+#include "yacut/hal/video_encoder.hpp"
 #if defined(YACUT_HAS_D3D11VA_DECODER)
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
+#include "yacut/ffmpeg/hw_video_encoder.hpp"
 #endif
 #if defined(YACUT_HAS_VULKAN)
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
@@ -67,6 +69,15 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
         !s.ok()) {
       return s;
     }
+  }
+  if (const core::Status s = registry.register_backend(
+          BackendKind::encoder, std::string(ffmpeg::kFFmpegHwVideoEncoderName), []() -> Result {
+            return Result(std::make_unique<hal::VideoEncoderBackend>(
+                std::string(ffmpeg::kFFmpegHwVideoEncoderName),
+                std::make_unique<ffmpeg::FFmpegHwVideoEncoder>()));
+          });
+      !s.ok()) {
+    return s;
   }
 #endif
 

@@ -115,7 +115,10 @@ flowchart LR
 - [ ] **高阶 NLE 工程能力**：
   - 增量编辑命令 API 与 Undo/Redo（面向重度交互式 UI 宿主）；
   - 4K/长 GOP 自动代理剪辑（Proxy Media）与缓存管理；
-  - 复合片段（Compound Clip）、完整 10-bit HDR 工作空间与导出断点续导。
+  - 复合片段（Compound Clip）、导出断点续导；
+  - **广色域 / HDR 直通与 ACES 色彩管理工作空间**：在当前默认 `Linear BT.709`（`RGBA16F`，可退 `BGRA8`）基础上，按工程级配置扩展：
+    - 广色域 / HDR 直通档：`Linear Display P3` / `Linear Rec.2020`（`RGBA16F`），打通端到端 10-bit PQ / HLG 直通输出；
+    - 专业 ACES 流程档：`IDT`（含主流 Log 摄影机与广色域素材）→ **`ACEScg`（AP1 线性，强绑定 `RGBA16F` 浮点、不可静默退回 8-bit 截断高光）**，调色节点内部按需局部切换 `ACEScct`（AP1 对数）→ 管线末端统一执行 `RRT + ODT`（Rec.709 SDR / Display P3 / Rec.2020 PQ·HLG）。
 - [ ] **资产与模板飞轮**：
   - 持续通过 AI + CLI 生产、校验并沉淀高质量转场库、滤镜/LUT 库、动态字幕样式库与音频处理预设，形成开箱即用的 Agent-Native 创意资产库。
 
@@ -140,4 +143,4 @@ flowchart LR
 | 编辑表现力 | 字幕与文字轨（SRT/ASS、排版/描边/背景框） | Milestone 4 |
 | 编辑表现力 | 通用关键帧与贝塞尔缓动动画系统 | Milestone 4 |
 | 性能与全平台 | 全平台硬件编码器 + 硬解外部纹理导入 + iOS/Android/OHOS 原生落地 | Milestone 5 |
-| 高阶工程 | 增量编辑/Undo-Redo、代理剪辑、复合片段、断点续导、完整 HDR | Milestone 5 |
+| 高阶工程 | 增量编辑/Undo-Redo、代理剪辑、复合片段、断点续导、广色域 HDR 直通与 ACES（`ACEScg`/`ACEScct` + `ODT`） | Milestone 5 |

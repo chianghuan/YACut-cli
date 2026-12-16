@@ -283,6 +283,7 @@ class Muxer::Impl {
  private:
   struct StreamState {
     hal::StreamKind kind = hal::StreamKind::video;
+    bool needs_annexb = false;
     std::chrono::nanoseconds frame_duration{0};
     AVRational frame_duration_rational{0, 1};
     bool has_last_dts = false;
@@ -331,7 +332,12 @@ core::Status Muxer::Impl::configure_video(AVStream* stream,
   codecpar->color_space = color_space(parameters.color.matrix);
   codecpar->color_range = color_range(parameters.color.range);
 
-  const std::vector<std::uint8_t> extradata = build_annexb_extradata(parameters.parameter_sets);
+  std::vector<std::uint8_t> extradata;
+  if (parameters.codec == hal::VideoCodec::av1 || parameters.parameter_sets.empty()) {
+    extradata = parameters.extradata;
+  } else {
+    extradata = build_annexb_extradata(parameters.parameter_sets);
+  }
   if (!attach_extradata(codecpar, extradata)) {
     return core::ErrorCode::container_write_failed;
   }
@@ -474,10 +480,6 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
       if (parameters.video.width == 0 || parameters.video.height == 0) {
         return reject("video width/height must be non-zero");
       }
-      if (parameters.video.codec == hal::VideoCodec::av1) {
-        tracer_.logf(core::LogLevel::warn, core::TraceContext{}, "mux: AV1 is not supported yet");
-        return core::ErrorCode::unsupported_format;
-      }
     } else if (parameters.kind == hal::StreamKind::audio) {
       if (parameters.audio.sample_rate == 0 || parameters.audio.channel_count == 0 ||
           parameters.audio.channel_count > 8) {
@@ -493,8 +495,13 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
     }
   }
 
-  // FFmpeg 中 .m4a 音频容器对应的 muxer 短名为 "ipod"；统一在此映射，上层可直接传 "m4a"。
-  const std::string format_name = (format == "m4a") ? std::string("ipod") : std::string(format);
+  // FFmpeg 中 .m4a 对应 "ipod"，.mkv 对应 "matroska"；统一在此映射。
+  std::string format_name(format);
+  if (format == "m4a") {
+    format_name = "ipod";
+  } else if (format == "mkv") {
+    format_name = "matroska";
+  }
   if (avformat_alloc_output_context2(&format_, nullptr, format_name.c_str(), path.c_str()) < 0 ||
       format_ == nullptr) {
     format_ = nullptr;
@@ -518,6 +525,8 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
     core::Status status;
     if (parameters.kind == hal::StreamKind::video) {
       status = configure_video(stream, parameters.video);
+      state.needs_annexb = (parameters.video.codec == hal::VideoCodec::h264 ||
+                            parameters.video.codec == hal::VideoCodec::hevc);
       state.frame_duration = parameters.video.frame_duration;
       if (parameters.video.fps_numerator > 0 && parameters.video.fps_denominator > 0) {
         const hal::ExportVideoTimeBase tb = hal::compute_export_video_time_base(
@@ -570,7 +579,8 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
   }
 
   interleave_ = mux_options.interleave;
-  fast_start_ = mux_options.fast_start;
+  fast_start_ = mux_options.fast_start &&
+                (format_name == "mp4" || format_name == "mov" || format_name == "ipod");
   for (const auto& [key, value] : mux_options.metadata) {
     if (!key.empty()) {
       av_dict_set(&format_->metadata, key.c_str(), value.c_str(), 0);
@@ -670,7 +680,7 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
       return core::ErrorCode::mux_pts_not_monotonic;
     }
   }
-  if (packet.kind == hal::StreamKind::video) {
+  if (packet.kind == hal::StreamKind::video && state.needs_annexb) {
     if (!video_input_format_.has_value()) {
       video_input_format_ = packet.bitstream_format;
     } else if (*video_input_format_ != packet.bitstream_format) {
@@ -690,9 +700,9 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
   if (!packet.data.empty()) {
     std::memcpy(native->data, packet.data.data(), packet.data.size());
   }
-  // 视频统一以 AnnexB 提交给容器库，由容器按自身需要转成 AVCC；
-  // extradata 同样是 AnnexB，两者必须一致，否则 muxer 会静默丢包。
-  if (packet.kind == hal::StreamKind::video &&
+  // H.264 / HEVC 统一以 AnnexB 提交给容器库，由容器按自身需要转成 AVCC/HVCC；
+  // AV1 为原生 OBU 帧，无需做长度前缀改写。
+  if (packet.kind == hal::StreamKind::video && state.needs_annexb &&
       packet.bitstream_format != hal::BitstreamFormat::annexb) {
     if (!length_prefixed_to_annexb(native->data, static_cast<std::size_t>(native->size))) {
       av_packet_free(&native);

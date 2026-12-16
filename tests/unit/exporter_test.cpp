@@ -873,7 +873,7 @@ TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
   }
   std::filesystem::remove(aac_out, ec);
 
-  // 2) Opus (MF 不支持 Opus 编码)：平滑回落到 FFmpeg 软编。
+  // 2) Opus：若系统安装 Web Media Extensions 则走 MF 原生，否则平滑回落 FFmpeg libopus。
   const std::filesystem::path opus_out = temp_output_dir() / "win_mf_fallback_opus.ogg";
   std::filesystem::remove(opus_out, ec);
   {
@@ -894,8 +894,9 @@ TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
     ASSERT_TRUE(editor.exporter().start().ok());
     ASSERT_TRUE(editor.exporter().wait().ok());
     EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
-    EXPECT_EQ(editor.exporter().snapshot().active_audio_backend,
-              std::string("ffmpeg_audio_encoder"));
+    const std::string& opus_backend = editor.exporter().snapshot().active_audio_backend;
+    EXPECT_TRUE(opus_backend == std::string(yacut::platform::windows::kWindowsMfAudioEncoderName) ||
+                opus_backend == std::string("ffmpeg_audio_encoder"));
     ASSERT_TRUE(editor.detach_target().ok());
 
     const auto probed = yacut::editor::probe_media(opus_out.string());
@@ -905,16 +906,16 @@ TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
   }
   std::filesystem::remove(opus_out, ec);
 
-  // 3) 关闭软编回落时，请求 MF 不支持的 Opus 编码必须显式失败。
-  const std::filesystem::path no_fb_out = temp_output_dir() / "win_mf_no_fallback_opus.ogg";
+  // 3) 关闭软编回落时，请求 MF 不支持的 MP3 编码必须显式失败。
+  const std::filesystem::path no_fb_out = temp_output_dir() / "win_mf_no_fallback_mp3.mp3";
   std::filesystem::remove(no_fb_out, ec);
   {
     ExportConfig cfg{};
     cfg.output_path = no_fb_out.string();
-    cfg.container.format = "ogg";
+    cfg.container.format = "mp3";
     cfg.video.enabled = false;
     cfg.audio.enabled = true;
-    cfg.audio.codec = yacut::editor::AudioExportCodec::opus;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::mp3;
     cfg.audio.sample_rate = 48000;
     cfg.audio.channel_count = 2;
     cfg.audio.allow_software_fallback = false;
@@ -933,3 +934,87 @@ TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
   ASSERT_TRUE(editor.release_resources().ok());
 }
 #endif
+
+TEST(YACutExporter, ExportsMp3AudioAndAv1VideoEndToEnd) {
+  const std::filesystem::path bgm =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests/fixtures/audio/bgm-11s.m4a";
+  if (!std::filesystem::exists(bgm)) {
+    return;
+  }
+
+  auto opener = std::make_shared<SimpleOpener>();
+  auto created = YACutEditor::create(EditorConfig{bgm.parent_path().string(), opener});
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"json({"version":1,"canvas":{"width":160,"height":120},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":400},"source":{"in":0,"out":400}}]}]})json";
+  ASSERT_TRUE(editor.load(draft).ok());
+
+  std::error_code ec;
+
+  // 1) 纯音频 MP3 导出（libmp3lame LGPL）。
+  const std::filesystem::path mp3_out = temp_output_dir() / "export_audio_mp3.mp3";
+  std::filesystem::remove(mp3_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = mp3_out.string();
+    cfg.container.format = "mp3";
+    cfg.video.enabled = false;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::mp3;
+    cfg.audio.sample_rate = 44100;
+    cfg.audio.channel_count = 2;
+    cfg.audio.bitrate_bps = 192000;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(400);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    ASSERT_TRUE(editor.detach_target().ok());
+
+    const auto probed = yacut::editor::probe_media(mp3_out.string());
+    ASSERT_TRUE(probed.has_value());
+    ASSERT_TRUE(probed.value().has_audio());
+    EXPECT_EQ(probed.value().audio->codec_name, std::string("mp3"));
+    EXPECT_EQ(probed.value().audio->sample_rate, 44100U);
+    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+  }
+  std::filesystem::remove(mp3_out, ec);
+
+  // 2) AV1 视频 + AAC 音频导出到 MP4（SVT-AV1 软编或硬件 AV1）。
+  const std::filesystem::path av1_out = temp_output_dir() / "export_av1_aac.mp4";
+  std::filesystem::remove(av1_out, ec);
+  {
+    ExportConfig cfg{};
+    cfg.output_path = av1_out.string();
+    cfg.container.format = "mp4";
+    cfg.video.enabled = true;
+    cfg.video.codec = yacut::hal::VideoCodec::av1;
+    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::fast;
+    cfg.audio.enabled = true;
+    cfg.audio.codec = yacut::editor::AudioExportCodec::aac_lc;
+    cfg.export_in = std::chrono::milliseconds(0);
+    cfg.export_out = std::chrono::milliseconds(300);
+
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    ASSERT_TRUE(editor.exporter().start().ok());
+    const Status st = editor.exporter().wait();
+    if (st.ok()) {
+      EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+      const auto probed = yacut::editor::probe_media(av1_out.string());
+      ASSERT_TRUE(probed.has_value());
+      ASSERT_TRUE(probed.value().has_video());
+      EXPECT_EQ(probed.value().video->codec_name, std::string("av1"));
+      EXPECT_EQ(probed.value().video->width, 160U);
+      EXPECT_EQ(probed.value().video->height, 120U);
+      ASSERT_TRUE(probed.value().has_audio());
+      EXPECT_EQ(probed.value().audio->codec_name, std::string("aac"));
+    }
+    ASSERT_TRUE(editor.detach_target().ok());
+  }
+  std::filesystem::remove(av1_out, ec);
+  ASSERT_TRUE(editor.release_resources().ok());
+}

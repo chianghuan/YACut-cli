@@ -18,10 +18,15 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
@@ -154,6 +159,8 @@ struct VideoStreamParams {
   std::uint32_t time_base_num = 0;             // 0 表示由封装器按 fps 自动推导 {1, timescale}
   std::uint32_t time_base_den = 1;
   std::vector<std::span<const std::uint8_t>> parameter_sets;  // H.264: SPS,PPS；H.265: VPS,SPS,PPS
+  // 非 AnnexB 编码（如 AV1 的 av1C/OBU 序列头）直接传递原始 extradata。
+  std::vector<std::uint8_t> extradata;
   ColorInfo color;
 };
 
@@ -211,6 +218,27 @@ class IVideoEncoder {
 
   // 流参数；必须在 configure 成功后调用。
   virtual VideoStreamParams stream_params() const = 0;
+
+  // 当前后端名称（供导出快照回显与日志诊断）。
+  virtual std::string_view backend_name() const noexcept { return "unknown"; }
+};
+
+// 将任意 IVideoEncoder 包装为 core::Backend，供 BackendRegistry 注册与装配层解耦获取。
+class VideoEncoderBackend final : public core::Backend {
+ public:
+  VideoEncoderBackend(std::string name, std::unique_ptr<IVideoEncoder> encoder)
+      : name_(std::move(name)), encoder_(std::move(encoder)) {}
+
+  core::BackendKind kind() const noexcept override { return core::BackendKind::encoder; }
+  std::string_view name() const noexcept override { return name_; }
+
+  IVideoEncoder* encoder() noexcept { return encoder_.get(); }
+  const IVideoEncoder* encoder() const noexcept { return encoder_.get(); }
+  std::unique_ptr<IVideoEncoder> take_encoder() noexcept { return std::move(encoder_); }
+
+ private:
+  std::string name_;
+  std::unique_ptr<IVideoEncoder> encoder_;
 };
 
 }  // namespace yacut::hal

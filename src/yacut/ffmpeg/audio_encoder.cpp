@@ -62,8 +62,12 @@ const AVCodec* find_audio_encoder(hal::AudioCodec codec) noexcept {
   switch (codec) {
     case hal::AudioCodec::aac:
       return avcodec_find_encoder(AV_CODEC_ID_AAC);
-    case hal::AudioCodec::mp3:
+    case hal::AudioCodec::mp3: {
+      if (const AVCodec* lame = avcodec_find_encoder_by_name("libmp3lame"); lame != nullptr) {
+        return lame;
+      }
       return avcodec_find_encoder(AV_CODEC_ID_MP3);
+    }
     case hal::AudioCodec::flac:
       return avcodec_find_encoder(AV_CODEC_ID_FLAC);
     case hal::AudioCodec::opus: {

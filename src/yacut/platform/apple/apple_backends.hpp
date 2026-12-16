@@ -14,6 +14,7 @@
 namespace yacut::platform::apple {
 
 inline constexpr std::string_view kVideoToolboxDecoderName = "videotoolbox";
+inline constexpr std::string_view kVideoToolboxEncoderName = "videotoolbox";
 inline constexpr std::string_view kImageIOImageDecoderName = "imageio";
 inline constexpr std::string_view kImageIOImageEncoderName = "imageio";
 inline constexpr std::string_view kAudioToolboxAudioDecoderName =

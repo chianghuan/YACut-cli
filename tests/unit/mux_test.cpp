@@ -215,8 +215,10 @@ TEST(Muxer, OpenRejectsInvalidParameters) {
   StreamParams av1 = video_stream();
   av1.video.codec = VideoCodec::av1;
   std::vector<StreamParams> av1_stream{av1};
-  EXPECT_EQ(mux.open(output.path.string(), "mp4", av1_stream).error(),
-            ErrorCode::unsupported_format);
+  ASSERT_TRUE(mux.open(output.path.string(), "mp4", av1_stream).ok());
+  EXPECT_TRUE(mux.opened());
+  mux.close();
+  EXPECT_FALSE(mux.opened());
 
   // 未知容器名：由容器库拒绝，映射为参数错误且不残留已打开状态。
   std::vector<StreamParams> valid{video_stream()};

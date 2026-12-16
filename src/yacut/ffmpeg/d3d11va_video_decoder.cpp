@@ -70,6 +70,12 @@ std::string canonical_codec_name(std::string_view name) {
   if (lower == "wmv3") {
     return "wmv3";
   }
+  if (lower == "mjpeg" || lower == "mjpg") {
+    return "mjpeg";
+  }
+  if (lower == "mpeg4" || lower == "mp4v" || lower == "xvid" || lower == "divx") {
+    return "mpeg4";
+  }
   return lower;
 }
 
@@ -101,6 +107,12 @@ constexpr GUID kGuidVc1Vld = {
     0x1b81bea3, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
 constexpr GUID kGuidVc1D2010 = {
     0x1b81bea4, 0xa0c7, 0x11d3, {0xb9, 0x84, 0x00, 0xc0, 0x4f, 0x2e, 0x73, 0xc5}};
+constexpr GUID kGuidMpeg4Pt2VldSimple = {
+    0xefd64d74, 0xc9e8, 0x41d7, {0xa5, 0xe9, 0xe9, 0xb0, 0xe3, 0x9f, 0xa3, 0x19}};
+constexpr GUID kGuidMpeg4Pt2VldAdvSimpleNoGmc = {
+    0xed418a9f, 0x010d, 0x4eda, {0x9a, 0xe3, 0x9a, 0x65, 0x35, 0x8d, 0x8d, 0x2e}};
+constexpr GUID kGuidMjpegVld420 = {
+    0x91cd2d6e, 0x897b, 0x4fa1, {0xb0, 0xd7, 0x51, 0xdc, 0x88, 0x01, 0x0e, 0x0a}};
 
 bool guid_equal(const GUID& a, const GUID& b) noexcept {
   return std::memcmp(&a, &b, sizeof(GUID)) == 0;
@@ -136,6 +148,12 @@ AVCodecID codec_id_for_canonical(std::string_view canonical) noexcept {
   }
   if (canonical == "wmv3") {
     return AV_CODEC_ID_WMV3;
+  }
+  if (canonical == "mjpeg") {
+    return AV_CODEC_ID_MJPEG;
+  }
+  if (canonical == "mpeg4") {
+    return AV_CODEC_ID_MPEG4;
   }
   return AV_CODEC_ID_NONE;
 }
@@ -224,6 +242,12 @@ D3D11VACapabilityReport probe_d3d11va_once() {
   const bool vc1_ok = has_profile(kGuidVc1Vld) || has_profile(kGuidVc1D2010);
   try_add("vc1", vc1_ok, false);
   try_add("wmv3", vc1_ok, false);
+  // 探测部分 Intel/NVIDIA/AMD GPU + FFmpeg 提供的 MJPEG 与 MPEG-4 Part 2 D3D11VA 硬解；
+  // 任一侧未暴露则不加入报告，自动保持软解路径。
+  try_add("mjpeg", has_profile(kGuidMjpegVld420), false);
+  try_add("mpeg4",
+          has_profile(kGuidMpeg4Pt2VldSimple) || has_profile(kGuidMpeg4Pt2VldAdvSimpleNoGmc),
+          false);
 
   report.available = !report.supported_codecs.empty();
   return report;

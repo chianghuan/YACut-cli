@@ -178,27 +178,58 @@ AVColorRange to_av_range(hal::ColorRange r) noexcept {
   return AVCOL_RANGE_UNSPECIFIED;
 }
 
-const AVCodec* find_soft_encoder(hal::VideoCodec codec) noexcept {
+const AVCodec* find_soft_encoder(hal::VideoCodec codec, bool allow_gpl) noexcept {
   switch (codec) {
     case hal::VideoCodec::h264: {
-      if (const AVCodec* x264 = avcodec_find_encoder_by_name("libx264"); x264 != nullptr) {
-        return x264;
+#if YACUT_ALLOW_GPL_CODECS
+      if (allow_gpl) {
+        if (const AVCodec* x264 = avcodec_find_encoder_by_name("libx264"); x264 != nullptr) {
+          return x264;
+        }
       }
-      return avcodec_find_encoder(AV_CODEC_ID_H264);
+#else
+      (void)allow_gpl;
+#endif
+      // 商业闭源或无 libx264 时仅探测 BSD-2 协议的 libopenh264，绝不回退到可能命中 GPL 的默认编码器。
+      return avcodec_find_encoder_by_name("libopenh264");
     }
     case hal::VideoCodec::hevc: {
-      if (const AVCodec* x265 = avcodec_find_encoder_by_name("libx265"); x265 != nullptr) {
-        return x265;
+#if YACUT_ALLOW_GPL_CODECS
+      if (allow_gpl) {
+        if (const AVCodec* x265 = avcodec_find_encoder_by_name("libx265"); x265 != nullptr) {
+          return x265;
+        }
       }
-      return avcodec_find_encoder(AV_CODEC_ID_HEVC);
-    }
-    case hal::VideoCodec::av1:
+#else
+      (void)allow_gpl;
+#endif
       return nullptr;
+    }
+    case hal::VideoCodec::av1: {
+      // SVT-AV1（BSD-3 + 免专利）为商业/开源共用的主力软编；缺失时回退 libaom-av1（BSD-2）。
+      if (const AVCodec* svt = avcodec_find_encoder_by_name("libsvtav1"); svt != nullptr) {
+        return svt;
+      }
+      return avcodec_find_encoder_by_name("libaom-av1");
+    }
   }
   return nullptr;
 }
 
 int preset_to_crf(hal::VideoQualityPreset preset, hal::VideoCodec codec) noexcept {
+  if (codec == hal::VideoCodec::av1) {
+    switch (preset) {
+      case hal::VideoQualityPreset::low:
+        return 45;
+      case hal::VideoQualityPreset::standard:
+        return 36;
+      case hal::VideoQualityPreset::high:
+        return 30;
+      case hal::VideoQualityPreset::ultra:
+        return 24;
+    }
+    return 30;
+  }
   const int offset = (codec == hal::VideoCodec::hevc) ? 2 : 0;
   switch (preset) {
     case hal::VideoQualityPreset::low:
@@ -231,12 +262,26 @@ std::uint64_t estimate_auto_bitrate(const hal::VideoEncoderConfig& config) noexc
   }
   if (config.codec == hal::VideoCodec::hevc) {
     bpp *= 0.65;
+  } else if (config.codec == hal::VideoCodec::av1) {
+    bpp *= 0.55;
   }
   const double fps =
       static_cast<double>(config.fps_numerator) / static_cast<double>(config.fps_denominator);
   const double pixels_per_sec =
       static_cast<double>(config.width) * static_cast<double>(config.height) * fps;
   return std::max<std::uint64_t>(200'000ULL, static_cast<std::uint64_t>(pixels_per_sec * bpp));
+}
+
+const char* svtav1_preset_name(hal::EncoderSpeedPreset preset) noexcept {
+  switch (preset) {
+    case hal::EncoderSpeedPreset::fast:
+      return "10";
+    case hal::EncoderSpeedPreset::balanced:
+      return "8";
+    case hal::EncoderSpeedPreset::quality:
+      return "6";
+  }
+  return "8";
 }
 
 const char* speed_preset_name(hal::EncoderSpeedPreset preset) noexcept {
@@ -294,6 +339,7 @@ bool is_annexb_start(std::span<const std::uint8_t> bytes) noexcept {
 
 class FFmpegSoftVideoEncoder::Impl {
  public:
+  explicit Impl(SoftVideoEncoderOptions options) : options_(options) {}
   ~Impl() { close(); }
 
   hal::VideoEncoderCapabilities query_capabilities() const noexcept {
@@ -319,7 +365,7 @@ class FFmpegSoftVideoEncoder::Impl {
       return core::ErrorCode::unsupported_format;
     }
 
-    const AVCodec* codec = find_soft_encoder(config.codec);
+    const AVCodec* codec = find_soft_encoder(config.codec, options_.allow_gpl_codecs);
     if (codec == nullptr) {
       return core::ErrorCode::unsupported_format;
     }
@@ -392,7 +438,18 @@ class FFmpegSoftVideoEncoder::Impl {
 
     const std::string codec_name = codec->name != nullptr ? codec->name : "";
     const bool is_x264_or_x265 = (codec_name == "libx264" || codec_name == "libx265");
-    if (is_x264_or_x265) {
+    const bool is_svtav1 = (codec_name == "libsvtav1");
+    const bool is_aom_av1 = (codec_name == "libaom-av1");
+    const bool is_openh264 = (codec_name == "libopenh264");
+    const bool supports_crf = is_x264_or_x265 || is_svtav1 || is_aom_av1;
+
+    if (is_openh264) {
+      // OpenH264 不支持 B 帧，显式归零避免编码器拒绝打开。
+      context_->max_b_frames = 0;
+      if (const char* prof = profile_option_name(config.profile, config.codec); prof != nullptr) {
+        av_opt_set(context_->priv_data, "profile", prof, 0);
+      }
+    } else if (is_x264_or_x265) {
       av_opt_set(context_->priv_data, "preset", speed_preset_name(config.speed_preset), 0);
       if (codec_name == "libx265") {
         av_opt_set(context_->priv_data, "log-level", "error", 0);
@@ -400,6 +457,13 @@ class FFmpegSoftVideoEncoder::Impl {
       if (const char* prof = profile_option_name(config.profile, config.codec); prof != nullptr) {
         av_opt_set(context_->priv_data, "profile", prof, 0);
       }
+    } else if (is_svtav1) {
+      av_opt_set(context_->priv_data, "preset", svtav1_preset_name(config.speed_preset), 0);
+    } else if (is_aom_av1) {
+      const char* cpu_used = config.speed_preset == hal::EncoderSpeedPreset::fast     ? "8"
+                             : config.speed_preset == hal::EncoderSpeedPreset::quality ? "4"
+                                                                                       : "6";
+      av_opt_set(context_->priv_data, "cpu-used", cpu_used, 0);
     }
 
     // 码控模式映射：preset_auto / constant_quality / vbr / cbr。
@@ -409,7 +473,7 @@ class FFmpegSoftVideoEncoder::Impl {
             : config.rate_control;
 
     if (mode == hal::VideoRateControlMode::preset_auto) {
-      if (is_x264_or_x265) {
+      if (supports_crf) {
         const int crf = preset_to_crf(config.quality_preset, config.codec);
         av_opt_set(context_->priv_data, "crf", std::to_string(crf).c_str(), 0);
       } else {
@@ -418,10 +482,15 @@ class FFmpegSoftVideoEncoder::Impl {
       }
     } else if (mode == hal::VideoRateControlMode::constant_quality) {
       const float clamped_q = std::clamp(config.quality, 0.0F, 1.0F);
-      const int base_crf = (config.codec == hal::VideoCodec::hevc) ? 40 : 38;
-      const int crf = std::clamp(
-          static_cast<int>(std::lround(static_cast<double>(base_crf) - clamped_q * 24.0)), 10, 45);
-      if (is_x264_or_x265) {
+      const int crf =
+          (config.codec == hal::VideoCodec::av1)
+              ? std::clamp(static_cast<int>(std::lround(52.0 - clamped_q * 32.0)), 16, 56)
+              : std::clamp(
+                    static_cast<int>(std::lround(
+                        static_cast<double>((config.codec == hal::VideoCodec::hevc) ? 40 : 38) -
+                        clamped_q * 24.0)),
+                    10, 45);
+      if (supports_crf) {
         av_opt_set(context_->priv_data, "crf", std::to_string(crf).c_str(), 0);
       } else {
         context_->bit_rate = static_cast<std::int64_t>(estimate_auto_bitrate(config));
@@ -466,14 +535,20 @@ class FFmpegSoftVideoEncoder::Impl {
 
     // 立即解析 GLOBAL_HEADER 产生的 extradata，使 stream_params() 在开封装器前就绪。
     parameter_sets_.clear();
+    raw_extradata_.clear();
     if (context_->extradata != nullptr && context_->extradata_size > 0) {
-      const VideoCodec ps_codec =
-          config.codec == hal::VideoCodec::hevc ? VideoCodec::hevc : VideoCodec::h264;
-      const std::span<const std::uint8_t> extradata(
-          context_->extradata, static_cast<std::size_t>(context_->extradata_size));
-      if (!parameter_sets_.parse_extradata(extradata, ps_codec).ok()) {
-        close();
-        return core::ErrorCode::backend_creation_failed;
+      if (config.codec == hal::VideoCodec::av1) {
+        raw_extradata_.assign(context_->extradata,
+                              context_->extradata + context_->extradata_size);
+      } else {
+        const VideoCodec ps_codec =
+            config.codec == hal::VideoCodec::hevc ? VideoCodec::hevc : VideoCodec::h264;
+        const std::span<const std::uint8_t> extradata(
+            context_->extradata, static_cast<std::size_t>(context_->extradata_size));
+        if (!parameter_sets_.parse_extradata(extradata, ps_codec).ok()) {
+          close();
+          return core::ErrorCode::backend_creation_failed;
+        }
       }
     }
 
@@ -621,8 +696,10 @@ class FFmpegSoftVideoEncoder::Impl {
     out.kind = StreamKind::video;
     out.stream_index = 0;
     out.is_key_frame = (packet_->flags & AV_PKT_FLAG_KEY) != 0;
-    out.bitstream_format =
-        is_annexb_start(out.data) ? BitstreamFormat::annexb : BitstreamFormat::avcc;
+    out.bitstream_format = (config_.codec == hal::VideoCodec::av1)
+                               ? BitstreamFormat::raw_packet
+                               : (is_annexb_start(out.data) ? BitstreamFormat::annexb
+                                                            : BitstreamFormat::avcc);
     return out;
   }
 
@@ -669,11 +746,12 @@ class FFmpegSoftVideoEncoder::Impl {
     params.time_base_num = 1U;
     params.time_base_den = time_base_.timescale;
     params.parameter_sets = parameter_sets_.sets();
+    params.extradata = raw_extradata_;
     params.color = effective_color_;
     return params;
   }
 
-  std::string backend_name() const { return backend_name_; }
+  std::string_view backend_name() const noexcept { return backend_name_; }
 
  private:
   void close() noexcept {
@@ -687,15 +765,18 @@ class FFmpegSoftVideoEncoder::Impl {
       avcodec_free_context(&context_);
     }
     parameter_sets_.clear();
+    raw_extradata_.clear();
     backend_name_.clear();
     flushed_ = false;
     configured_ = false;
   }
 
+  SoftVideoEncoderOptions options_;
   AVCodecContext* context_ = nullptr;
   AVFrame* frame_ = nullptr;
   AVPacket* packet_ = nullptr;
   ParameterSetStore parameter_sets_;
+  std::vector<std::uint8_t> raw_extradata_;
   hal::VideoEncoderConfig config_;
   hal::ExportVideoTimeBase time_base_{};
   hal::ColorInfo effective_color_;
@@ -704,7 +785,8 @@ class FFmpegSoftVideoEncoder::Impl {
   bool configured_ = false;
 };
 
-FFmpegSoftVideoEncoder::FFmpegSoftVideoEncoder() : impl_(std::make_unique<Impl>()) {}
+FFmpegSoftVideoEncoder::FFmpegSoftVideoEncoder(SoftVideoEncoderOptions options)
+    : impl_(std::make_unique<Impl>(options)) {}
 
 FFmpegSoftVideoEncoder::~FFmpegSoftVideoEncoder() = default;
 
@@ -742,6 +824,8 @@ hal::VideoStreamParams FFmpegSoftVideoEncoder::stream_params() const {
   return impl_->stream_params();
 }
 
-std::string FFmpegSoftVideoEncoder::backend_name() const { return impl_->backend_name(); }
+std::string_view FFmpegSoftVideoEncoder::backend_name() const noexcept {
+  return impl_->backend_name();
+}
 
 }  // namespace yacut::ffmpeg

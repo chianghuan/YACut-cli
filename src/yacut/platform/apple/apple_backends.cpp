@@ -10,12 +10,14 @@
 #include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
+#include "yacut/hal/video_encoder.hpp"
 #include "yacut/platform/apple/audiotoolbox_audio_decoder.hpp"
 #include "yacut/platform/apple/audiotoolbox_audio_encoder.hpp"
 #include "yacut/platform/apple/imageio_image_decoder.hpp"
 #include "yacut/platform/apple/imageio_image_encoder.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
 #include "yacut/platform/apple/videotoolbox_decoder.hpp"
+#include "yacut/platform/apple/videotoolbox_encoder.hpp"
 
 namespace yacut::platform::apple {
 
@@ -28,6 +30,16 @@ core::Status register_apple_backends(core::BackendRegistry& registry) {
             return Result(std::make_unique<hal::VideoDecoderBackend>(
                 std::string(kVideoToolboxDecoderName),
                 std::make_unique<VideoToolboxVideoDecoder>()));
+          });
+      !s.ok()) {
+    return s;
+  }
+
+  if (const core::Status s = registry.register_backend(
+          BackendKind::encoder, std::string(kVideoToolboxEncoderName), []() -> Result {
+            return Result(std::make_unique<hal::VideoEncoderBackend>(
+                std::string(kVideoToolboxEncoderName),
+                std::make_unique<VideoToolboxVideoEncoder>()));
           });
       !s.ok()) {
     return s;
