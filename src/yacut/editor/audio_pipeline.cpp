@@ -329,7 +329,6 @@ class AudioTrackDecoder final {
       return AudioResult::success(std::move(output), request.range);
     }
 
-    const bool is_playback = request.context.output_kind == core::OutputKind::playback;
     for (const AudioClipRequest& clip : request.clips) {
       if (request.cancelled()) {
         return AudioResult::cancelled();
@@ -339,12 +338,9 @@ class AudioTrackDecoder final {
       }
       if (const Status prepared = ensure_source_open(clip.source, request.output_format);
           !prepared.ok()) {
-        if (is_playback) {
-          // 实时预览容错：单条坏音频素材降级静音，不中断其它音轨与视频播放。
-          mark_source_silenced(clip.source, request.output_format);
-          continue;
-        }
-        return AudioResult::failed(ExecError::execution_failed);
+        // 预览与导出统一容错：单条坏/无法打开的音频素材降级静音，不中断其它音轨、视频播放或整体导出。
+        mark_source_silenced(clip.source, request.output_format);
+        continue;
       }
       // 纯视频无音轨素材（如无声录屏/测试视频）：合法输出等长静音，不报错中断。
       if (source_has_no_audio_) {
@@ -367,11 +363,9 @@ class AudioTrackDecoder final {
         if (rendered.error() == ErrorCode::cancelled) {
           return AudioResult::cancelled();
         }
-        if (is_playback) {
-          mark_source_silenced(clip.source, request.output_format);
-          continue;
-        }
-        return AudioResult::failed(ExecError::execution_failed);
+        // 软解仍失败时降级该片段为静音，保证播放与导出继续完成。
+        mark_source_silenced(clip.source, request.output_format);
+        continue;
       }
     }
 
