@@ -334,7 +334,14 @@ struct MetalGpuContext::Impl {
           shared_event = [device newSharedEvent];
         }
         if (command_queue != nil) {
-          CVMetalTextureCacheCreate(kCFAllocatorDefault, nullptr, device, nullptr, &cv_cache);
+          // 默认 1s 过期时间会导致高频 Scrub 突发期间 CVMetalTextureCache 滞留数百 MB 的
+          // 历史 IOSurface Metal 纹理包装；设为 10ms 配合周期性 Flush 可及时回收已归零的映射，
+          // 同时不影响仍在途或刚完成帧的短窗口复用。
+          NSDictionary* cache_attrs = @{
+            (__bridge NSString*)kCVMetalTextureCacheMaximumTextureAgeKey : @(0.01)
+          };
+          CVMetalTextureCacheCreate(kCFAllocatorDefault, (__bridge CFDictionaryRef)cache_attrs,
+                                    device, nullptr, &cv_cache);
         }
       }
     }
@@ -413,7 +420,11 @@ struct MetalGpuContext::Impl {
     export_cv_pools.clear();
     imported_cv_pool.reset();
     if (cv_cache != nullptr) {
-      CVMetalTextureCacheFlush(cv_cache, 0);
+      std::lock_guard<std::mutex> cv_lock(cv_cache_mutex);
+      @autoreleasepool {
+        CVMetalTextureCacheFlush(cv_cache, 0);
+      }
+      cv_cache_ops = 0;
     }
     std::lock_guard<std::mutex> rlock(readback_mutex);
     @autoreleasepool {
@@ -603,6 +614,9 @@ struct MetalGpuContext::Impl {
   std::atomic<std::uint64_t> timeline_value{0};
   std::shared_ptr<CompletionTracker> completion_tracker = std::make_shared<CompletionTracker>();
   CVMetalTextureCacheRef cv_cache = nullptr;
+  // 串行化 CVMetalTextureCache 创建与周期性 Flush，防止高频 Scrub 时僵尸 IOSurface 纹理滞留堆积。
+  std::mutex cv_cache_mutex;
+  std::uint64_t cv_cache_ops = 0;
   // 保护 pools / upload_pools / export_cv_pools / imported_cv_pool 与 readback PSO 一次性初始化。
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
@@ -680,18 +694,25 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
 
       CVMetalTextureRef cv_y = nullptr;
       CVMetalTextureRef cv_uv = nullptr;
-      const CVReturn r0 = CVMetalTextureCacheCreateTextureFromImage(
-          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, y_mtl_fmt, y_w, y_h, 0,
-          &cv_y);
-      if (r0 != kCVReturnSuccess || cv_y == nullptr) {
-        return core::ErrorCode::render_failed;
-      }
-      const CVReturn r1 = CVMetalTextureCacheCreateTextureFromImage(
-          kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, uv_mtl_fmt, uv_w, uv_h, 1,
-          &cv_uv);
-      if (r1 != kCVReturnSuccess || cv_uv == nullptr) {
-        CFRelease(cv_y);
-        return core::ErrorCode::render_failed;
+      {
+        std::lock_guard<std::mutex> cv_lock(impl_->cv_cache_mutex);
+        // 周期性刷新 CVMetalTextureCache，仅回收外部引用计数已归零的历史 IOSurface 映射，不影响在途帧。
+        if ((++impl_->cv_cache_ops & 3U) == 0U) {
+          CVMetalTextureCacheFlush(impl_->cv_cache, 0);
+        }
+        const CVReturn r0 = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, y_mtl_fmt, y_w, y_h, 0,
+            &cv_y);
+        if (r0 != kCVReturnSuccess || cv_y == nullptr) {
+          return core::ErrorCode::render_failed;
+        }
+        const CVReturn r1 = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, impl_->cv_cache, pixel_buffer, nullptr, uv_mtl_fmt, uv_w, uv_h, 1,
+            &cv_uv);
+        if (r1 != kCVReturnSuccess || cv_uv == nullptr) {
+          CFRelease(cv_y);
+          return core::ErrorCode::render_failed;
+        }
       }
 
       core::BufferHandle handle;
@@ -1281,16 +1302,22 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
 
     CVMetalTextureRef cv_y = nullptr;
     CVMetalTextureRef cv_uv = nullptr;
-    const CVReturn rc0 = CVMetalTextureCacheCreateTextureFromImage(
-        kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
-        (__bridge CFDictionaryRef)tex_attrs, y_fmt, storage->width, storage->height, 0, &cv_y);
-    const CVReturn rc1 = CVMetalTextureCacheCreateTextureFromImage(
-        kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
-        (__bridge CFDictionaryRef)tex_attrs, uv_fmt, cw, ch, 1, &cv_uv);
-    if (rc0 != kCVReturnSuccess || rc1 != kCVReturnSuccess || cv_y == nullptr || cv_uv == nullptr) {
-      if (cv_y != nullptr) CFRelease(cv_y);
-      if (cv_uv != nullptr) CFRelease(cv_uv);
-      return core::ErrorCode::unsupported_format;
+    {
+      std::lock_guard<std::mutex> cv_lock(impl_->cv_cache_mutex);
+      if ((++impl_->cv_cache_ops & 3U) == 0U) {
+        CVMetalTextureCacheFlush(impl_->cv_cache, 0);
+      }
+      const CVReturn rc0 = CVMetalTextureCacheCreateTextureFromImage(
+          kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
+          (__bridge CFDictionaryRef)tex_attrs, y_fmt, storage->width, storage->height, 0, &cv_y);
+      const CVReturn rc1 = CVMetalTextureCacheCreateTextureFromImage(
+          kCFAllocatorDefault, impl_->cv_cache, dst->box.pixel_buffer,
+          (__bridge CFDictionaryRef)tex_attrs, uv_fmt, cw, ch, 1, &cv_uv);
+      if (rc0 != kCVReturnSuccess || rc1 != kCVReturnSuccess || cv_y == nullptr || cv_uv == nullptr) {
+        if (cv_y != nullptr) CFRelease(cv_y);
+        if (cv_uv != nullptr) CFRelease(cv_uv);
+        return core::ErrorCode::unsupported_format;
+      }
     }
 
     id<MTLTexture> y_tex = CVMetalTextureGetTexture(cv_y);

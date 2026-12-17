@@ -4,7 +4,7 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
 >
-> **近期重点**：音视频、图形与色彩底层底座已全面夯实（涵盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出** `ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`、10-bit HDR 线性直通与监视器直通预览 `Metal EDR / Vulkan HDR10·scRGB`、`mdcv`/`clli` 导出闭环、**ACES 2.0 (`WorkingColorSpace::aces_cg`) + Bradford CAT + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、无头 ICC/10-bit 图片与 APNG/Animated WebP 多帧播放、多轮脏素材兼容加固与音视频容错，以及 Linux ALSA/PipeWire 音频输出与静音自动降级）。完整现状盘点、全平台能力矩阵与合规方案详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
+> **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、全平台能力矩阵、合规方案与性能演进基线详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
 
 ---
 
@@ -31,9 +31,9 @@
 - **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`PlayerProgress` 进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
 - **硬件主时钟 AV Sync 与无声卡降级**：`PlaybackClock` 在实时播放期由音频硬件回调接管主时钟（自动扣除声卡/蓝牙延迟、静音期保持晶振锁定、断流平滑回落墙钟、片尾排空硬件缓冲），无声卡环境下自动静音播放降级；音频解码窗对 ±2ms 外的正向空洞自动补静音、负向重叠自动截断，防止静默漂移。
 
-### 4. 色彩科学与 GPU 渲染管线
-- **跨后端色彩数学单一事实源（SSOT）**：Metal / Vulkan / CPU 共享统一的 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full）、含 **Bradford CAT（D65↔D60）** 的 CIE xy 线性色域转换矩阵（BT.601 / BT.709 / Display P3 / BT.2020 / ACES AP0·AP1 / 相机广色域）、精确 sRGB / BT.709 / PQ (ST 2084) / HLG (ARIB STD-B67 + BT.2100 OOTF) / ACEScct 曲线与 ITU-R BT.2390 EETF HDR→SDR 色调映射。
-- **线性预乘工作空间、HDR 直通闭环与 ACES 2.0 / OCIO v2**：桌面端默认采用 `RGBA16F` 线性预乘 Alpha 工作空间（移动端默认 8-bit，可通过 `WorkingPrecision` 显式指定），支持 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光 / **`aces_cg` 强制 `RGBA16F` 线性 AP1 管线**），并支持显式输入/输出色彩管理契约（`ColorManagementConfig`）：桌面端可选接入 **OpenColorIO v2（BSD-3）**，内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置与 `.cube` 3D LUT，经 **ACEScct Log Shaper + 65³ float 3D LUT** 直通 Vulkan / Metal / CPU 管线（移动端自动跳过 OCIO 保持零重依赖，走轻量内置 Bradford CAT + `.cube` 后端）；支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
+### 4. 严格专业色彩管理与 GPU 渲染管线
+- **跨后端色彩数学单一事实源（SSOT，零端间色差）**：Metal / Vulkan / CPU 共享同一套严格色彩数学实现（编译期 `constexpr` 查表），涵盖标准 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full Range）、含 **Bradford CAT（D65↔D60 色适应）** 的 CIE xy 线性色域转换 3×3 矩阵（BT.601 / BT.709 / Display P3 / BT.2020 / ACES AP0·AP1 / 相机广色域）、精确区分 **sRGB vs BT.709** / **PQ (ST 2084)** / **HLG (ARIB STD-B67 + BT.2100 OOTF)** / **ACEScct** 传递函数，以及 ITU-R BT.2390 EETF HDR→SDR 软滚降色调映射。
+- **线性预乘工作空间、显式色彩契约与 ACES 2.0 / OCIO v2**：全管线统一为**预乘 Alpha（Premultiplied Alpha）**并默认在桌面端采用 **`RGBA16F` 线性光工作空间**（彻底消除非线性混合变暗、8-bit 量化色带与透明缩放/旋转黑边；移动端默认 8-bit，可按需通过 `WorkingPrecision` 显式开启 `RGBA16F`）。支持工程级 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光 / **`aces_cg` 强制 `RGBA16F` 线性 AP1 管线**）与显式输入/输出色彩管理契约（`ColorManagementConfig`）：桌面端可选接入 **OpenColorIO v2（BSD-3）**，支持内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置、Look 与 `.cube` 3D LUT，经 **ACEScct Log Shaper + 65³ float 3D LUT** 直通 Vulkan / Metal / CPU 管线（移动端自动跳过 OCIO 保持零重依赖，走轻量内置 Bradford CAT + `.cube` 后端）；静态图片解码内置纯 C++ 无头 **ICC v2/v4** 色彩配置解析，视频支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
 - **多后端 GPU 渲染与外部显存零拷贝**：
   - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏（支持 **Metal EDR `RGBA16Float + ExtendedLinear*` HDR 直通预览**，SDR 屏自动 BT.2390 软滚降），以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
   - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存零拷贝导入与 `SharedD3D11TexturePool` 共享纹理池化复用 NT 句柄，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
@@ -117,6 +117,23 @@ ctest --test-dir build/preview --output-on-failure
 ```
 
 快捷键：`Space` 播放/暂停、`S` 停止并回到开头、`R` 回到开头、`E` 后台导出 MP4（输出到 `exports/<文件名>_export.mp4`）、`M` 静音切换、`Left/Right` 后退/前进 1s。
+
+### 性能基准测试与回归（Benchmarks）
+
+仓库在 [`benchmarks/`](benchmarks/README.md) 下维护了长期演进的基准测试套件（`yacut_benchmark`）与按硬件 Profile 隔离的基线/历史记录体系，覆盖核心微基准、GPU 1080p 色转/回读与 ACES 2.0 65³ 3D LUT、Lottie 矢量渲染，以及端到端**播放（TTFF / Seek / 多轨 2s 上屏帧率与掉帧卡顿遥测）、Scrub（关键帧快拖 / 精确帧慢拖 / 120Hz 高频合并）、批量抽帧与离线导出**，并逐用例采集 **VSS / RSS / PSS / GPU Alloc** 内存水位：
+
+```bash
+# 构建 Release 基准测试（禁用预览窗口以减少无关目标）
+cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DYACUT_BUILD_BENCHMARKS=ON -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_DESKTOP_PREVIEW=OFF
+cmake --build build/bench --target yacut_benchmark
+
+# 运行全量基准并生成 JSON 快照，再与当前平台基线做 A/B 回归门禁对比
+./build/bench/benchmarks/yacut_benchmark --json --profile=macos-arm64-m1max-metal > build/bench/current.json
+python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1max-metal.json build/bench/current.json
+```
+
+各版本演进指标、回归门禁判定标准及历史快照详见 [`benchmarks/README.md`](benchmarks/README.md) 与 [`benchmarks/reports/INDEX.md`](benchmarks/reports/INDEX.md)。
 
 ## 跨平台设计
 
