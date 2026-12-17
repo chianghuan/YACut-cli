@@ -142,9 +142,14 @@ core::BufferTraits pool_texture_traits(VulkanGpuContext::Impl* ctx,
       const VkDeviceSize bytes =
           static_cast<VkDeviceSize>(descriptor.width) * descriptor.height * 4U;
       ok = ctx->create_buffer(
-          bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-          storage->readback_buffer, storage->readback_memory);
+               bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+               storage->readback_buffer, storage->readback_memory) ||
+           ctx->create_buffer(
+               bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+               storage->readback_buffer, storage->readback_memory);
       if (ok) {
         if (vkMapMemory(ctx->device, storage->readback_memory, 0, bytes, 0,
                         &storage->readback_mapped) != VK_SUCCESS) {

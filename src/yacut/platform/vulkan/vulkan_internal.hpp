@@ -116,6 +116,7 @@ struct VulkanGpuContext::Impl {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     void* mapped = nullptr;
     VkDeviceSize capacity = 0;
+    bool needs_invalidate = false;
   };
 
   explicit Impl(VulkanContextOptions opts);

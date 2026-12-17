@@ -7,10 +7,68 @@
 #include "yacut/platform/vulkan/vulkan_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
 namespace yacut::platform::vulkan {
+namespace {
+
+float decode_f16_scalar(std::uint16_t h) noexcept {
+  const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000U) << 16U;
+  const std::uint32_t exp = (h >> 10U) & 0x1FU;
+  const std::uint32_t mant = h & 0x03FFU;
+  std::uint32_t bits = 0;
+  if (exp == 0) {
+    if (mant != 0) {
+      const float v = static_cast<float>(mant) / 1024.0F * (1.0F / 16384.0F);
+      return (sign != 0U) ? -v : v;
+    }
+    bits = sign;
+  } else if (exp == 31U) {
+    bits = sign | 0x7F800000U | (mant << 13U);
+  } else {
+    bits = sign | ((exp + 112U) << 23U) | (mant << 13U);
+  }
+  float out = 0.0F;
+  std::memcpy(&out, &bits, sizeof(out));
+  return out;
+}
+
+inline std::uint8_t round_clamped_u8(float v) noexcept {
+  const float c = std::clamp(v, 0.0F, 1.0F);
+  return static_cast<std::uint8_t>(c * 255.0F + 0.5F);
+}
+
+// 精确 65536 项 IEEE 754 binary16 → 线性编码表（零近似误差，消除 1080p 回读每帧 600 万次 powf/lround）。
+struct F16LinearReadbackLuts {
+  std::array<float, 65536> srgb_f32{};
+  std::array<float, 65536> bt709_f32{};
+  std::array<std::uint8_t, 65536> srgb_u8{};
+  std::array<std::uint8_t, 65536> bt709_u8{};
+  std::array<std::uint8_t, 65536> alpha_u8{};
+
+  F16LinearReadbackLuts() noexcept {
+    for (std::uint32_t i = 0; i < 65536U; ++i) {
+      const float f = decode_f16_scalar(static_cast<std::uint16_t>(i));
+      const float pos = (std::isfinite(f) && f > 0.0F) ? f : 0.0F;
+      const float s = core::color_math::linear_to_srgb(pos);
+      const float b = core::color_math::linear_to_bt709(pos);
+      srgb_f32[i] = s;
+      bt709_f32[i] = b;
+      srgb_u8[i] = round_clamped_u8(s);
+      bt709_u8[i] = round_clamped_u8(b);
+      alpha_u8[i] = round_clamped_u8(std::isfinite(f) ? f : 0.0F);
+    }
+  }
+};
+
+const F16LinearReadbackLuts& f16_luts() noexcept {
+  static const F16LinearReadbackLuts kLuts;
+  return kLuts;
+}
+
+}  // namespace
 
 bool VulkanGpuContext::Impl::ensure_readback_slot(ReadbackSlot& slot,
                                                   VkDeviceSize required_bytes) noexcept {
@@ -54,9 +112,29 @@ bool VulkanGpuContext::Impl::ensure_readback_slot(ReadbackSlot& slot,
   slot.capacity = 0;
 
   const VkDeviceSize alloc_size = std::max<VkDeviceSize>(required_bytes, 4U * 1024U * 1024U);
-  if (!create_buffer(alloc_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     slot.buffer, slot.memory)) {
+  // GPU→CPU 回读缓冲优先分配 HOST_CACHED 内存，避免 CPU 逐像素读取非缓存 WC 显存触发几十倍总线停顿。
+  slot.needs_invalidate = false;
+  bool allocated = create_buffer(
+      alloc_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+          VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+      slot.buffer, slot.memory);
+  if (!allocated) {
+    allocated = create_buffer(
+        alloc_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, slot.buffer,
+        slot.memory);
+    if (allocated) {
+      slot.needs_invalidate = true;
+    }
+  }
+  if (!allocated) {
+    allocated = create_buffer(
+        alloc_size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, slot.buffer,
+        slot.memory);
+  }
+  if (!allocated) {
     return false;
   }
   if (vkMapMemory(device, slot.memory, 0, alloc_size, 0, &slot.mapped) != VK_SUCCESS) {
@@ -195,28 +273,17 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
   if (vkWaitForFences(device, 1, &slot.fence, VK_TRUE, kReadbackTimeoutNs) != VK_SUCCESS) {
     return core::ErrorCode::render_failed;
   }
+  if (slot.needs_invalidate) {
+    VkMappedMemoryRange range{};
+    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    range.memory = slot.memory;
+    range.offset = 0;
+    range.size = VK_WHOLE_SIZE;
+    vkInvalidateMappedMemoryRanges(device, 1, &range);
+  }
 
   const auto* src = static_cast<const std::uint8_t*>(slot.mapped);
-  const auto f16_to_f32 = [](std::uint16_t h) noexcept -> float {
-    const std::uint32_t sign = static_cast<std::uint32_t>(h & 0x8000U) << 16U;
-    const std::uint32_t exp = (h >> 10U) & 0x1FU;
-    const std::uint32_t mant = h & 0x03FFU;
-    std::uint32_t bits = 0;
-    if (exp == 0) {
-      if (mant != 0) {
-        float v = static_cast<float>(mant) / 1024.0F * (1.0F / 16384.0F);
-        return (sign != 0U) ? -v : v;
-      }
-      bits = sign;
-    } else if (exp == 31U) {
-      bits = sign | 0x7F800000U | (mant << 13U);
-    } else {
-      bits = sign | ((exp + 112U) << 23U) | (mant << 13U);
-    }
-    float out = 0.0F;
-    std::memcpy(&out, &bits, sizeof(out));
-    return out;
-  };
+  const auto f16_to_f32 = [](std::uint16_t h) noexcept -> float { return decode_f16_scalar(h); };
 
   const bool unpremultiply_to_straight =
       target.unpremultiply_alpha && (storage->color.alpha == hal::AlphaMode::premultiplied);
@@ -245,6 +312,123 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
     const bool src_is_bgra = (storage->format == hal::PixelFormat::bgra8);
     const bool need_color =
         (src_tf == core::color_math::kTransferLinear) || apply_gamut || (src_tf != dst_tf);
+
+    // 极速无损路径：线性 RGBA16F → SDR (sRGB / BT.709) BGRA8/RGBA8 或 NV12（无跨色域/3D LUT/反预乘）。
+    // 使用 65536 项精确 binary16 查找表，完全等价于标量 OETF 且免去每帧数百万次 powf/lround。
+    const bool fast_f16_sdr = src_is_f16 && src_tf == core::color_math::kTransferLinear &&
+                              !apply_gamut && !unpremultiply_to_straight &&
+                              active_lut == nullptr &&
+                              (dst_tf == core::color_math::kTransferSrgb ||
+                               dst_tf == core::color_math::kTransferBt709);
+    if (fast_f16_sdr &&
+        (target.format == hal::PixelFormat::bgra8 || target.format == hal::PixelFormat::rgba8)) {
+      const auto& luts = f16_luts();
+      const auto& c_lut =
+          (dst_tf == core::color_math::kTransferSrgb) ? luts.srgb_u8 : luts.bt709_u8;
+      const auto& a_lut = luts.alpha_u8;
+      const bool dst_is_bgra = (target.format == hal::PixelFormat::bgra8);
+      for (std::uint32_t y = 0; y < target.height; ++y) {
+        const auto* src_row = reinterpret_cast<const std::uint16_t*>(
+            src + static_cast<std::size_t>(y) * src_row_bytes);
+        std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
+        if (dst_is_bgra) {
+          for (std::uint32_t x = 0; x < target.width; ++x) {
+            const std::uint16_t* px = src_row + static_cast<std::size_t>(x) * 4U;
+            dst_row[x * 4U + 0] = c_lut[px[2]];
+            dst_row[x * 4U + 1] = c_lut[px[1]];
+            dst_row[x * 4U + 2] = c_lut[px[0]];
+            dst_row[x * 4U + 3] = a_lut[px[3]];
+          }
+        } else {
+          for (std::uint32_t x = 0; x < target.width; ++x) {
+            const std::uint16_t* px = src_row + static_cast<std::size_t>(x) * 4U;
+            dst_row[x * 4U + 0] = c_lut[px[0]];
+            dst_row[x * 4U + 1] = c_lut[px[1]];
+            dst_row[x * 4U + 2] = c_lut[px[2]];
+            dst_row[x * 4U + 3] = a_lut[px[3]];
+          }
+        }
+      }
+      return {};
+    }
+    if (fast_f16_sdr && target.format == hal::PixelFormat::nv12) {
+      const std::uint32_t cw = (target.width + 1U) / 2U;
+      const std::uint32_t ch = (target.height + 1U) / 2U;
+      const std::size_t uv_row_bytes = static_cast<std::size_t>(cw) * 2U;
+      const std::size_t uv_dst_stride = target.uv_stride == 0 ? uv_row_bytes : target.uv_stride;
+      if (uv_dst_stride < uv_row_bytes) {
+        return core::ErrorCode::invalid_argument;
+      }
+      const hal::MatrixCoefficients out_mat =
+          (target.output_color.matrix == hal::MatrixCoefficients::identity ||
+           target.output_color.matrix == hal::MatrixCoefficients::unspecified)
+              ? (dp == hal::ColorPrimaries::bt2020 ? hal::MatrixCoefficients::bt2020_ncl
+                                                   : hal::MatrixCoefficients::bt709)
+              : target.output_color.matrix;
+      const hal::ColorRange out_range = target.output_color.range == hal::ColorRange::unspecified
+                                            ? hal::ColorRange::limited
+                                            : target.output_color.range;
+      const core::color_math::RgbToYuvCoeffs r2y =
+          core::color_math::rgb_to_yuv_coeffs(out_mat, out_range, false);
+      const float y_off = r2y.y_offset * 255.0F + 0.5F;
+      const float y_r = r2y.y_scale * r2y.kr * 255.0F;
+      const float y_g = r2y.y_scale * r2y.kg * 255.0F;
+      const float y_b = r2y.y_scale * r2y.kb * 255.0F;
+      const float uv_off = r2y.uv_offset * 255.0F + 0.5F;
+      const float cb_scale = r2y.uv_scale / (2.0F * (1.0F - r2y.kb)) * 255.0F;
+      const float cr_scale = r2y.uv_scale / (2.0F * (1.0F - r2y.kr)) * 255.0F;
+      const auto& luts = f16_luts();
+      const auto& f_lut =
+          (dst_tf == core::color_math::kTransferSrgb) ? luts.srgb_f32 : luts.bt709_f32;
+      for (std::uint32_t cy = 0; cy < ch; ++cy) {
+        const std::uint32_t y0 = cy * 2U;
+        const std::uint32_t y1 = std::min(y0 + 1U, target.height - 1U);
+        const auto* s0 = reinterpret_cast<const std::uint16_t*>(
+            src + static_cast<std::size_t>(y0) * src_row_bytes);
+        const auto* s1 = reinterpret_cast<const std::uint16_t*>(
+            src + static_cast<std::size_t>(y1) * src_row_bytes);
+        std::uint8_t* dy0 = target.data + static_cast<std::size_t>(y0) * dst_stride;
+        std::uint8_t* dy1 =
+            (y0 + 1U < target.height) ? (target.data + static_cast<std::size_t>(y0 + 1U) * dst_stride)
+                                      : nullptr;
+        std::uint8_t* uv_row = target.uv_data + static_cast<std::size_t>(cy) * uv_dst_stride;
+        for (std::uint32_t cx = 0; cx < cw; ++cx) {
+          const std::uint32_t x0 = cx * 2U;
+          const std::uint32_t x1 = std::min(x0 + 1U, target.width - 1U);
+          const std::uint16_t* p00 = s0 + static_cast<std::size_t>(x0) * 4U;
+          const std::uint16_t* p10 = s0 + static_cast<std::size_t>(x1) * 4U;
+          const std::uint16_t* p01 = s1 + static_cast<std::size_t>(x0) * 4U;
+          const std::uint16_t* p11 = s1 + static_cast<std::size_t>(x1) * 4U;
+          const float r00 = f_lut[p00[0]], g00 = f_lut[p00[1]], b00 = f_lut[p00[2]];
+          const float r10 = f_lut[p10[0]], g10 = f_lut[p10[1]], b10 = f_lut[p10[2]];
+          const float r01 = f_lut[p01[0]], g01 = f_lut[p01[1]], b01 = f_lut[p01[2]];
+          const float r11 = f_lut[p11[0]], g11 = f_lut[p11[1]], b11 = f_lut[p11[2]];
+          dy0[x0] = static_cast<std::uint8_t>(std::clamp(y_off + y_r * r00 + y_g * g00 + y_b * b00,
+                                                         0.0F, 255.0F));
+          if (x0 + 1U < target.width) {
+            dy0[x0 + 1U] = static_cast<std::uint8_t>(
+                std::clamp(y_off + y_r * r10 + y_g * g10 + y_b * b10, 0.0F, 255.0F));
+          }
+          if (dy1 != nullptr) {
+            dy1[x0] = static_cast<std::uint8_t>(
+                std::clamp(y_off + y_r * r01 + y_g * g01 + y_b * b01, 0.0F, 255.0F));
+            if (x0 + 1U < target.width) {
+              dy1[x0 + 1U] = static_cast<std::uint8_t>(
+                  std::clamp(y_off + y_r * r11 + y_g * g11 + y_b * b11, 0.0F, 255.0F));
+            }
+          }
+          const float ar = 0.25F * (r00 + r10 + r01 + r11);
+          const float ag = 0.25F * (g00 + g10 + g01 + g11);
+          const float ab = 0.25F * (b00 + b10 + b01 + b11);
+          const float luma = r2y.kr * ar + r2y.kg * ag + r2y.kb * ab;
+          uv_row[cx * 2U + 0] = static_cast<std::uint8_t>(
+              std::clamp(uv_off + cb_scale * (ab - luma), 0.0F, 255.0F));
+          uv_row[cx * 2U + 1] = static_cast<std::uint8_t>(
+              std::clamp(uv_off + cr_scale * (ar - luma), 0.0F, 255.0F));
+        }
+      }
+      return {};
+    }
 
     const auto fetch_encoded_rgb = [&](std::uint32_t x, std::uint32_t y, float& r, float& g,
                                        float& b, float& a) noexcept {
