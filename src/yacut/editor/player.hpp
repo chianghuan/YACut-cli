@@ -112,7 +112,7 @@ class YACutPlayer {
   YACutPlayer();
   explicit YACutPlayer(std::unique_ptr<Impl> impl);
 
-  // 由编辑器在附着/切回预览时激活：复用共享图并启动驱动线程，自动恢复门面持久参数与回调。
+  // 由编辑器在附着/切回预览时激活：复用共享管线并启动驱动线程，自动恢复门面持久参数与回调。
   // direct_gpu_passthrough=false 且底层为 GPU 渲染器时，预览汇点自动经 IGpuContext::readback() 回读为 cpu_buffer。
   core::Status activate(std::shared_ptr<EditorRuntime> runtime,
                         std::shared_ptr<hal::VideoSurface> surface, EditorContent content,
@@ -123,12 +123,12 @@ class YACutPlayer {
                         bool direct_gpu_passthrough = true,
                         bool allow_silent_audio_fallback = true);
 
-  // 由编辑器在停止态下按新草稿增量重建；新 EffectParams 会在图编译成功后、
+  // 由编辑器在停止态下按新草稿增量重建；新 EffectParams 会在管线编译成功后、
   // 触发首帧同步与预热前原子发布，失败时保持旧内容与旧参数不变。
   core::Status rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params = {});
 
   // 由编辑器在 detach_target / retarget / detach_surface 时调用；
-  // preserve_shared_pipeline=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 图供导出复用。
+  // preserve_shared_pipeline=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 管线供导出复用。
   core::Status shutdown(bool preserve_shared_pipeline = false);
 
   std::unique_ptr<Impl> impl_;

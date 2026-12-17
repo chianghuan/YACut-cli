@@ -7,7 +7,7 @@
 //
 // 设计对应 runtime-frame-graph design D1/D2/D15：
 //  - token 保持小对象；帧载荷经通用缓冲句柄（BufferHandle）承接真实纹理 /
-//    CVPixelBuffer / AHardwareBuffer，Stage 与 Flow 不直接依赖任何平台像素缓冲类型。
+//    CVPixelBuffer / AHardwareBuffer，算子与执行器不直接依赖任何平台像素缓冲类型。
 //  - 帧一旦发布即不可变：FrameRef 只暴露 const 访问；填充由生产者经
 //    FrameBufferPool::acquire() 拿到可变句柄完成，之后构造 FrameRef 下发。
 //  - 引用计数为原子；最后一个引用释放时缓冲归还所属帧池，归还可在任意线程发生。

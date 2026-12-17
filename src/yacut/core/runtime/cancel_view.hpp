@@ -13,7 +13,7 @@
 //
 // 只保存两个指向会话级原子量的指针，按值拷贝零分配；不持锁、不注册等待者、
 // 没有回调，检查点可在任意线程调用。代次单调递增，旧 token 不会复活。
-// CancelView 的生命周期由 EpochSource 保证，必须长于所有 token 与 Flow。
+// CancelView 的生命周期由 EpochSource 保证，必须长于所有 token 与管线执行器。
 //
 // 节点在检查点轮询 cancelled()；scrub 相关阶段可额外读取 stale() 决定
 // 「停止向旧目标解码，但返回已解出的帧」。挂起式取消只用于 driver 的长等待

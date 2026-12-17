@@ -162,7 +162,12 @@ std::chrono::nanoseconds Transport::position_at(TimePoint at) const noexcept {
 }
 
 TransportSnapshot Transport::snapshot_at(TimePoint at) const noexcept {
-  return TransportSnapshot{position_at(at), speed_, epochs_.current(), state_};
+  TransportSnapshot snap{};
+  snap.playhead = position_at(at);
+  snap.state = state_;
+  snap.speed = speed_;
+  snap.epoch = epochs_.current();
+  return snap;
 }
 
 }  // namespace yacut::core

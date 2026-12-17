@@ -182,8 +182,8 @@ Status YACutEditor::load(std::string_view json) {
 
   auto params = std::make_shared<core::EffectParams>(std::move(result.effect_params));
 
-  // 播放中不接受新内容；rebuild 自身也会拒绝并保持旧图与旧参数。
-  // 播放器激活态由 rebuild 在图编译成功后、首帧同步/预热前原子发布新参数，
+  // 播放中不接受新内容；rebuild 自身也会拒绝并保持旧管线与旧参数。
+  // 播放器激活态由 rebuild 在管线编译成功后、首帧同步/预热前原子发布新参数，
   // 消除发布晚于 rebuild 的首帧竞态，同时避免 rebuild 失败时污染在播参数。
   if (target_ == EditorTarget::player) {
     if (const Status rebuilt = player_->rebuild(next, std::move(params)); !rebuilt.ok()) {
@@ -191,7 +191,7 @@ Status YACutEditor::load(std::string_view json) {
     }
   } else {
     if (shared_pipeline_) {
-      // 处于空闲或已停导出态但保留了热图：增量编译更新共享图。
+      // 处于空闲或已停导出态但保留了热管线：增量编译更新共享管线。
       if (!shared_pipeline_->compile(next).ok()) {
         return ErrorCode::invalid_argument;
       }
@@ -285,7 +285,7 @@ Status YACutEditor::ensure_shared_pipeline(bool need_audio) {
   const bool want_audio = need_audio || has_audio_clips;
 
   if (shared_pipeline_ && want_audio && !shared_pipeline_has_audio_) {
-    // 之前以无音频方式建图，但新形态需要音频图：先拆旧图释放各阶段缓存纹理，再清理渲染器纹理池。
+    // 之前以无音频方式构建管线，但新形态需要音频管线：先拆旧管线释放缓存纹理，再清理渲染器纹理池。
     shared_pipeline_->shutdown();
     shared_pipeline_.reset();
     if (renderer_) {
@@ -420,7 +420,7 @@ Status YACutEditor::detach_target() {
     // 热卸下：仅排空播控、卸下预览汇点并解绑 Surface 呈现资源；100% 保留热 shared_pipeline_ 与离屏 renderer_。
     const Status st = player_->shutdown(/*preserve_shared_pipeline=*/true);
     if (st.error() == ErrorCode::timeout) {
-      // 在途协程转交后台收尸线程：隔离本侧共享图与渲染器句柄。
+      // 在途协程转交后台收尸线程：隔离本侧共享管线与渲染器句柄。
       shared_pipeline_.reset();
       renderer_.reset();
       shared_pipeline_has_audio_ = false;
@@ -461,13 +461,13 @@ Status YACutEditor::release_resources() {
     target_ = EditorTarget::none;
   }
   if (status.error() == ErrorCode::timeout) {
-    // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享图或重置渲染器，仅交出本侧引用。
+    // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享管线或重置渲染器，仅交出本侧引用。
     shared_pipeline_.reset();
     renderer_.reset();
     shared_pipeline_has_audio_ = false;
     return status;
   }
-  // 先拆共享图，使图内阶段（如 ImageSourceStage 缓存）先把纹理句柄归还给存活的渲染器池，
+  // 先拆共享管线，使管线内缓存（如 OpContext 图片纹理缓存）先把纹理句柄归还给存活的渲染器池，
   // 随后再清理并释放离屏渲染器。
   if (shared_pipeline_) {
     shared_pipeline_->shutdown();

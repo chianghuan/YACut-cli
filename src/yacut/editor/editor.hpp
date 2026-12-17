@@ -117,7 +117,7 @@ class YACutEditor {
 
   // 加载或更新草稿：编辑器是草稿操作的主体。
   // 失败（含语法错误、已绑定播放器正在播放）时不改变已加载内容与参数。
-  // 已绑定播放器且处于非播放态时，按新内容增量重建图。
+  // 已绑定播放器且处于非播放态时，按新内容增量重建管线。
   core::Status load(std::string_view json);
 
   bool loaded() const noexcept { return loaded_; }
@@ -134,7 +134,7 @@ class YACutEditor {
   // 轨道显示顺序（草稿 tracks[] 原顺序）。
   const std::vector<core::TrackId>& track_order() const noexcept { return track_order_; }
 
-  // 渲染参数版本：合成阶段每拍取用一次，替换版本不重建图。
+  // 渲染参数版本：合成阶段每拍取用一次，替换版本不重建管线。
   core::EffectParamsVersion& effect_params() noexcept;
   const core::EffectParamsVersion& effect_params() const noexcept;
 
@@ -158,13 +158,13 @@ class YACutEditor {
   core::Status attach_grabber(GrabberConfig config = {});
 
   // 卸下当前输出目标（Player 解绑外部 Surface/Audio；Exporter 立即释放 Encoder/Muxer；
-  // Grabber 卸下抓取 Sink），保留底层已热的 Reader / Decoder / Compositor 图供快速 retarget。
+  // Grabber 卸下抓取 Sink），保留底层已热的 Reader / Decoder / Compositor 管线供快速 retarget。
   core::Status detach_target();
 
   // 彻底卸载当前目标并销毁全部底层 Reader / Decoder / 帧缓冲池（如移动端退后台、关闭工程）。
   core::Status release_resources();
 
-  // 兼容既有接口：若当前为预览态则执行彻底释放（排空、解绑渲染器并销毁图）。
+  // 兼容既有接口：若当前为预览态则执行彻底释放（排空、解绑渲染器并销毁管线）。
   core::Status detach_surface();
 
   // 原位形态切换（移动端主路径：复用热 Reader / Decoder / Compositor，不重复创建硬解会话；
@@ -187,7 +187,7 @@ class YACutEditor {
   const YACutGrabber& grabber() const noexcept { return *grabber_; }
 
   // 宿主注入可观测性采集器（共享所有权，自动随 clone() 与超时收尸线程保活）；
-  // 非空时所有 stage 自动打点；必须在 attach_surface 之前设置（或 detach 后重建图之前）。
+  // 非空时所有执行节点与汇点自动打点；必须在 attach_surface 之前设置（或 detach 后重建管线之前）。
   void set_metrics(std::shared_ptr<core::Metrics> metrics) noexcept;
 
   // 平台能力注册表：宿主在 attach_surface 前注册硬解/渲染等平台后端（如 Apple VideoToolbox）。

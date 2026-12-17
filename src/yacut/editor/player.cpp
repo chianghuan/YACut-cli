@@ -187,7 +187,7 @@ struct PlayerSession {
     in_flight_cv.wait(lock, [this] { return total_in_flight_locked() == 0; });
   }
 
-  // 只能在 total_in_flight == 0 之后调用：先按模式拆图或仅卸下预览汇点，再通知输出面解绑呈现资源。
+  // 只能在 total_in_flight == 0 之后调用：先按模式拆管线或仅卸下预览汇点，再通知输出面解绑呈现资源。
   void teardown_after_drain(bool call_surface_detach,
                             bool preserve_shared_pipeline = false) noexcept {
     if (graph != nullptr) {
@@ -475,7 +475,7 @@ class YACutPlayer::Impl {
     }
     const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
     sync_clock(state);
-    // 复用既有热图切回预览时，用 barrier 复位 Reader/Decoder 状态并解除此前可能的打断标志。
+    // 复用既有热管线切回预览时，用 barrier 复位 Reader/Decoder 状态并解除此前可能的打断标志。
     static_cast<void>(sync_epoch(state.epoch, state.playhead));
     publish();
     return {};
@@ -673,7 +673,7 @@ class YACutPlayer::Impl {
     // 1. 停音频设备硬件回调并关闭音频设备（音频协程不碰 audio_output_，停回调后关闭安全）；
     // 2. 停泵 -> 递增代次触发 CancelView -> 全链路主动打断（汇点/视频Reader/预取器/音频Reader）；
     // 3. 关准入并等待所有在途协程（run_token / run_refresh / run_audio_block）归零；
-    // 4. 归零则同步拆图/卸汇点并回调 detach_renderer；极端超时则移交独立后台收尸线程，严禁强拆 UAF。
+    // 4. 归零则同步拆管线/卸汇点并回调 detach_renderer；极端超时则移交独立后台收尸线程，严禁强拆 UAF。
     stop_audio_output();
     if (audio_device_open_ && audio_output_ != nullptr) {
       audio_output_->close();
@@ -1404,7 +1404,7 @@ class YACutPlayer::Impl {
       std::lock_guard<std::mutex> lock(snapshot_mutex_);
       duration_ns_ = content_.duration.count();
     }
-    // 在新图编译成功后、触发首帧同步与预热前发布新 EffectParams，
+    // 在新管线编译成功后、触发首帧同步与预热前发布新 EffectParams，
     // 消除 rebuild 首帧读到旧参数的竞态，同时保证 rebuild 失败时不污染旧参数。
     runtime_->params.publish(std::move(params));
     core::sync_wait(transport_.seek(std::chrono::nanoseconds::zero(), admission_));

@@ -29,8 +29,8 @@ stateDiagram-v2
     Player --> Grabber: retarget_to_grabber(cfg)
     Grabber --> Player: retarget_to_player(surface, audio, cfg)
 
-    Player --> Idle: detach_target() [保留热图与渲染器]\nrelease_resources() [彻底释放全部重资源]
-    Exporter --> Idle: detach_target() [释放 Encoder/Muxer，保留热图]\nrelease_resources() [彻底释放全部重资源]
+    Player --> Idle: detach_target() [保留热管线与渲染器]\nrelease_resources() [彻底释放全部重资源]
+    Exporter --> Idle: detach_target() [释放 Encoder/Muxer，保留热管线]\nrelease_resources() [彻底释放全部重资源]
 ```
 
 ### 2.1 场景映射
@@ -39,14 +39,14 @@ stateDiagram-v2
 | --- | --- | --- |
 | **桌面端并行导出** | `auto bg = editor.clone();`<br>`bg->attach_exporter(cfg);` | `clone()` 仅复制轻量拓扑（`EditorContent`、`EffectParams` 快照、`BackendRegistry`、`color_backend` 与 `metrics`），**零重资源**；`bg` 独立建立自己的解码、渲染与编码链，导完析构整套释放，原 `editor` 预览零干扰 |
 | **移动端互斥导出** | `editor.retarget_to_exporter(cfg);`<br>导完/取消 → `editor.retarget_to_player(surface, audio, pcfg);` | **原位复用**共享 `EditorPipeline`（各轨已打开的 `MediaStreamReader`、`IVideoDecoder` 硬解会话 / `SoftAudioDecoder`）与离屏 `IRenderer`；切离预览时解绑外部 `VideoSurface`/`IAudioOutput` 并记录 `preview_bookmark_playhead_`，离开导出时立即销毁 `Encoder`/`Muxer` |
-| **CLI 离线导出** | `create()` → `load(json)` → `attach_exporter(cfg)` → `exporter().start()` → `wait()` | 全程无窗口、无音频设备，单份离线图跑完即毁 |
+| **CLI 离线导出** | `create()` → `load(json)` → `attach_exporter(cfg)` → `exporter().start()` → `wait()` | 全程无窗口、无音频设备，单份离线管线跑完即毁 |
 
 ### 2.2 控制面门面（`player()` / `exporter()` / `grabber()`）跨 `retarget` 生命周期契约
 
 `YACutPlayer`、`YACutExporter` 与 `YACutGrabber` 均为 `YACutEditor` 内置的**终身稳定薄门面**（与 `YACutEditor` 同生命周期，地址永不改变），`retarget` 仅切换其内部激活绑定：
 
 - **对已持有的 `player` 引用**：
-  - 处于 `EditorTarget::player`（激活态）：`play() / pause() / seek() / stop() / scrub_*()` 正常驱动共享双图与当前 `VideoSurface`；
+  - 处于 `EditorTarget::player`（激活态）：`play() / pause() / seek() / stop() / scrub_*()` 正常驱动共享管线与当前 `VideoSurface`；
   - `retarget_to_exporter(...)` 切走期间（非激活态）：原 `player` 引用**仍然合法、零 UAF**；`player.snapshot()` 安全返回切走前冻结的快照，主动播控调用返回 `ErrorCode::not_ready`；
   - 再次 `retarget_to_player(...)` 切回后：同一个 `player` 引用原地重新激活，并自动按 `preview_bookmark_playhead_` 显式 `seek` 复位共享源游标与首帧。
 - **对已持有的 `exporter` 引用**：
@@ -64,7 +64,7 @@ stateDiagram-v2
 - **解码与渲染侧重资源跨形态同构**：
   - `EditorPipeline`（[editor_pipeline.hpp](../src/yacut/editor/editor_pipeline.hpp)）封装 `VideoPipeline` + `AudioPipeline` + `EpochBarrier`，连同离屏 `IRenderer`（Vulkan / Metal / CPU，含 GPU Context、Shader 管线、3D LUT 与固定 `canvas` 纹理池）一起直接归 `YACutEditor` 持有，与 `VideoSurface`、`YACutPlayer`、`YACutExporter` 完全解耦。
   - 切换形态时经 `EpochBarrier::run(run_epoch, export_in)` 递增 `epoch` 复位复用解码器与 `MediaStreamReader` 到 `export_in`，不重建硬件解码会话，也不重配离屏 `canvas` FBO 尺寸。
-  - 若先前以无音频方式建图（例如从纯视觉 `Grabber` 切入含音轨导出），`ensure_shared_graph(need_audio)` 会按需重建共享图并补齐 `AudioPipeline`。
+  - 若先前以无音频方式构建管线（例如从纯视觉 `Grabber` 切入含音轨导出），`ensure_shared_pipeline(need_audio)` 会按需重建共享管线并补齐 `AudioPipeline`。
 - **编码与封装资源仅在单次导出运行期存活**：
   - `IVideoEncoder`、`IAudioEncoder` 与 `ffmpeg::Muxer`（或 WAV `std::ofstream`）全部在导出工作线程 `run_export()` 内创建，并在 `write_trailer` / `close` 后立即销毁，第一时间归还硬件编码会话与文件句柄。
 
@@ -74,8 +74,8 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | 线程池（`EditorRuntime`）、`BackendRegistry`、`IColorManagementBackend` | **保留复用** | **保留复用** | 析构释放（共享时按引用计数） |
 | `EditorPipeline` 视频侧（`ClipSessionManager`、`MediaStreamReader`、硬/软解码会话） | **保留复用**（`EpochBarrier` 复位至 `export_in`） | **保留复用**（`seek` 恢复 `preview_bookmark_playhead_`） | **彻底销毁** |
-| `EditorPipeline` 音频侧（`AudioTrackDecoder` + `AudioMixer`） | **保留复用**（若旧图无音频则按需补建） | **保留复用** | **彻底销毁** |
-| 离屏渲染器 `IRenderer`（Vulkan / Metal / CPU：GPU Context、Shader、3D LUT、固定 `canvas` 纹理池） | **保留复用** | **保留复用** | **彻底销毁**（先拆图还纹理，再 `reset_pools()`） |
+| `EditorPipeline` 音频侧（`AudioTrackDecoder` + `AudioMixer`） | **保留复用**（若旧管线无音频则按需补建） | **保留复用** | **彻底销毁** |
+| 离屏渲染器 `IRenderer`（Vulkan / Metal / CPU：GPU Context、Shader、3D LUT、固定 `canvas` 纹理池） | **保留复用** | **保留复用** | **彻底销毁**（先拆管线还纹理，再 `reset_pools()`） |
 | 外部 `std::shared_ptr<VideoSurface>` / `IAudioOutput` | **立即解绑**（记录 `preview_bookmark_playhead_`） | **重新绑定**宿主传入的新有效实例 | 未绑定 / 解绑 |
 | `PreviewSink` / `PlaybackClock` / `SpscAudioRingBuffer` | **销毁** | **按需创建** | **彻底销毁** |
 | `ExportSink` / `VideoCommitter` / `AudioCommitter` / `IVideoEncoder` / `IAudioEncoder` / `IMuxer` | **导出 `start()` 时创建，结束即毁** | **已销毁** | **彻底销毁** |

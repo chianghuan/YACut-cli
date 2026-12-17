@@ -860,7 +860,7 @@ TEST(EditorPlayer, DetachTimeoutReapsSafelyOnBlockedRender) {
   ASSERT_TRUE(gate->wait_entered());
 
   // 渲染器卡死超过 drain_timeout：detach_surface 必须快速返回 timeout，
-  // 且绝不能在在途协程尚未退出前调用 on_pipeline_destroy 强拆图。
+  // 且绝不能在在途协程尚未退出前调用 on_pipeline_destroy 强拆管线。
   const Status detached = editor->detach_surface();
   EXPECT_TRUE(detached.error() == ErrorCode::timeout);
   EXPECT_FALSE(editor->surface_attached());
@@ -1766,7 +1766,7 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   ASSERT_TRUE(editor.player().seek(std::chrono::milliseconds(150)).ok());
   EXPECT_TRUE(surface->presented() > 0);
 
-  // 2. 热切 Grabber（保留离屏 Vulkan 渲染器与共享图，走 readback 出 BGRA）
+  // 2. 热切 Grabber（保留离屏 Vulkan 渲染器与共享管线，走 readback 出 BGRA）
   ASSERT_TRUE(editor.retarget_to_grabber().ok());
   EXPECT_TRUE(editor.using_gpu_renderer());
   auto grabbed = editor.grabber().grab(std::chrono::milliseconds(200));
@@ -1775,7 +1775,7 @@ TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   EXPECT_EQ(grabbed.value().height, std::uint32_t{180});
   EXPECT_EQ(grabbed.value().pixels.size(), std::size_t{320U * 180U * 4U});
 
-  // 3. 热切 Exporter（继续复用 Vulkan 渲染器与共享图，走 readback 送软编出 MP4）
+  // 3. 热切 Exporter（继续复用 Vulkan 渲染器与共享管线，走 readback 送软编出 MP4）
   const std::filesystem::path out_mp4 =
       std::filesystem::temp_directory_path() / "yacut_issue21_vulkan_retarget.mp4";
   std::error_code ec;

@@ -116,7 +116,7 @@ constexpr std::string_view error_message(ErrorCode code) noexcept {
   return "unknown error";
 }
 
-// 无值结果：成功或一个错误码。用于 lifecycle/注册等只需要成功/失败的接口。
+// 无值结果：成功或一个错误码。用于启停/注册等只需要成功/失败的接口。
 class Status {
  public:
   Status() noexcept = default;

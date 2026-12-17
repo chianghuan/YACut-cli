@@ -5,7 +5,7 @@
 
 // Windows 原生静态图片解码器（WIC: Windows Imaging Component）：
 //
-// - 经 BackendRegistry（BackendKind::image_decoder, name="wic"）注册，由 ImageSourceStage
+// - 经 BackendRegistry（BackendKind::image_decoder, name="wic"）注册，由 ImageLoadOp / OpContext
 //   优先选用；遇系统未安装解码器的格式（如未装扩展的 WebP/HEIC）返回 unsupported_format，
 //   由上层无缝回落至 FFmpegSoftImageDecoder；
 // - 原生支持 PNG（直通 Alpha）、JPEG（含 EXIF 方向）、BMP、TIFF、GIF 首帧，并在解码链内
