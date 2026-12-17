@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -551,7 +552,9 @@ inline constexpr PrimaryXy primary_xy(hal::ColorPrimaries p) noexcept {
   }
 }
 
-inline void invert_3x3(const double a[3][3], double inv[3][3]) noexcept {
+inline constexpr double abs_double(double v) noexcept { return v < 0.0 ? -v : v; }
+
+inline constexpr void invert_3x3(const double a[3][3], double inv[3][3]) noexcept {
   const double c00 = a[1][1] * a[2][2] - a[1][2] * a[2][1];
   const double c01 = -(a[1][0] * a[2][2] - a[1][2] * a[2][0]);
   const double c02 = a[1][0] * a[2][1] - a[1][1] * a[2][0];
@@ -574,7 +577,7 @@ inline void invert_3x3(const double a[3][3], double inv[3][3]) noexcept {
   inv[2][2] = c22 * id;
 }
 
-inline void mul_3x3(const double a[3][3], const double b[3][3], double out[3][3]) noexcept {
+inline constexpr void mul_3x3(const double a[3][3], const double b[3][3], double out[3][3]) noexcept {
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) {
       out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
@@ -582,7 +585,7 @@ inline void mul_3x3(const double a[3][3], const double b[3][3], double out[3][3]
   }
 }
 
-inline void rgb_to_xyz_native(const PrimaryXy& p, double out[3][3]) noexcept {
+inline constexpr void rgb_to_xyz_native(const PrimaryXy& p, double out[3][3]) noexcept {
   const double white[3] = {p.wx / p.wy, 1.0, (1.0 - p.wx - p.wy) / p.wy};
   const double base[3][3] = {
       {p.rx / p.ry, p.gx / p.gy, p.bx / p.by},
@@ -602,20 +605,20 @@ inline void rgb_to_xyz_native(const PrimaryXy& p, double out[3][3]) noexcept {
   }
 }
 
-inline void rgb_to_xyz_d65(const PrimaryXy& p, double out[3][3]) noexcept {
+inline constexpr void rgb_to_xyz_d65(const PrimaryXy& p, double out[3][3]) noexcept {
   rgb_to_xyz_native(p, out);
 }
 
 // Bradford 色度适应矩阵（XYZ_src -> XYZ_dst）；源/目标白点相同时返回精确单位阵。
-inline void bradford_cat_matrix(double src_wx, double src_wy, double dst_wx, double dst_wy,
-                                double out[3][3]) noexcept {
-  if (std::abs(src_wx - dst_wx) < 1e-7 && std::abs(src_wy - dst_wy) < 1e-7) {
+inline constexpr void bradford_cat_matrix(double src_wx, double src_wy, double dst_wx,
+                                          double dst_wy, double out[3][3]) noexcept {
+  if (abs_double(src_wx - dst_wx) < 1e-7 && abs_double(src_wy - dst_wy) < 1e-7) {
     out[0][0] = 1.0; out[0][1] = 0.0; out[0][2] = 0.0;
     out[1][0] = 0.0; out[1][1] = 1.0; out[1][2] = 0.0;
     out[2][0] = 0.0; out[2][1] = 0.0; out[2][2] = 1.0;
     return;
   }
-  static constexpr double kBradford[3][3] = {
+  constexpr double kBradford[3][3] = {
       {0.8951, 0.2664, -0.1614},
       {-0.7502, 1.7135, 0.0367},
       {0.0389, -0.0685, 1.0296},
@@ -633,7 +636,7 @@ inline void bradford_cat_matrix(double src_wx, double src_wy, double dst_wx, dou
   }
   double scale_m[3][3]{};
   for (int r = 0; r < 3; ++r) {
-    const double ratio = (std::abs(cs[r]) > 1e-12) ? (cd[r] / cs[r]) : 1.0;
+    const double ratio = (abs_double(cs[r]) > 1e-12) ? (cd[r] / cs[r]) : 1.0;
     for (int c = 0; c < 3; ++c) {
       scale_m[r][c] = ratio * kBradford[r][c];
     }
@@ -641,30 +644,32 @@ inline void bradford_cat_matrix(double src_wx, double src_wy, double dst_wx, dou
   mul_3x3(inv_bradford, scale_m, out);
 }
 
-inline hal::ColorPrimaries effective_primaries(hal::ColorPrimaries p) noexcept {
+inline constexpr hal::ColorPrimaries effective_primaries(hal::ColorPrimaries p) noexcept {
   return (p == hal::ColorPrimaries::unspecified) ? hal::ColorPrimaries::bt709 : p;
 }
 
-inline Mat3 gamut_matrix(hal::ColorPrimaries src, hal::ColorPrimaries dst) noexcept {
-  const hal::ColorPrimaries sp = effective_primaries(src);
-  const hal::ColorPrimaries dp = effective_primaries(dst);
+inline constexpr Mat3 compute_gamut_matrix(hal::ColorPrimaries sp, hal::ColorPrimaries dp) noexcept {
   if (sp == dp) {
     return {};
   }
   const PrimaryXy sxy = primary_xy(sp);
   const PrimaryXy dxy = primary_xy(dp);
   double s2x[3][3]{};
-  double cat[3][3]{};
-  double adapted[3][3]{};
   double d2x[3][3]{};
   double x2d[3][3]{};
   double final_m[3][3]{};
   rgb_to_xyz_native(sxy, s2x);
-  bradford_cat_matrix(sxy.wx, sxy.wy, dxy.wx, dxy.wy, cat);
-  mul_3x3(cat, s2x, adapted);
   rgb_to_xyz_native(dxy, d2x);
   invert_3x3(d2x, x2d);
-  mul_3x3(x2d, adapted, final_m);
+  if (abs_double(sxy.wx - dxy.wx) < 1e-7 && abs_double(sxy.wy - dxy.wy) < 1e-7) {
+    mul_3x3(x2d, s2x, final_m);
+  } else {
+    double cat[3][3]{};
+    double adapted[3][3]{};
+    bradford_cat_matrix(sxy.wx, sxy.wy, dxy.wx, dxy.wy, cat);
+    mul_3x3(cat, s2x, adapted);
+    mul_3x3(x2d, adapted, final_m);
+  }
   Mat3 res{};
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) {
@@ -672,6 +677,33 @@ inline Mat3 gamut_matrix(hal::ColorPrimaries src, hal::ColorPrimaries dst) noexc
     }
   }
   return res;
+}
+
+inline constexpr std::size_t kGamutPrimaryCount =
+    static_cast<std::size_t>(hal::ColorPrimaries::dji_d_gamut) + 1U;
+
+inline constexpr std::array<std::array<Mat3, kGamutPrimaryCount>, kGamutPrimaryCount>
+build_gamut_matrix_table() noexcept {
+  std::array<std::array<Mat3, kGamutPrimaryCount>, kGamutPrimaryCount> table{};
+  for (std::size_t s = 0; s < kGamutPrimaryCount; ++s) {
+    const auto sp = effective_primaries(static_cast<hal::ColorPrimaries>(s));
+    for (std::size_t d = 0; d < kGamutPrimaryCount; ++d) {
+      const auto dp = effective_primaries(static_cast<hal::ColorPrimaries>(d));
+      table[s][d] = compute_gamut_matrix(sp, dp);
+    }
+  }
+  return table;
+}
+
+inline constexpr auto kGamutMatrixTable = build_gamut_matrix_table();
+
+inline constexpr Mat3 gamut_matrix(hal::ColorPrimaries src, hal::ColorPrimaries dst) noexcept {
+  const auto si = static_cast<std::size_t>(src);
+  const auto di = static_cast<std::size_t>(dst);
+  if (si < kGamutPrimaryCount && di < kGamutPrimaryCount) {
+    return kGamutMatrixTable[si][di];
+  }
+  return compute_gamut_matrix(effective_primaries(src), effective_primaries(dst));
 }
 
 }  // namespace yacut::core::color_math

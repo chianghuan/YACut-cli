@@ -43,6 +43,7 @@ target_link_libraries(yacut_platform_apple
     "-framework CoreFoundation"
     "-framework ImageIO"
     "-framework CoreGraphics"
+    "-framework Foundation"
     "-framework Metal"
     "-framework QuartzCore"
 )

@@ -24,6 +24,9 @@
 #if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
+#if defined(__APPLE__)
+#include "yacut/platform/apple/metal_renderer.hpp"
+#endif
 
 namespace {
 
@@ -422,6 +425,128 @@ TEST(AcesOcioColor, VulkanGpuColorConvert3dLutIdtAndReadbackOdtRoundTrip) {
   EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[2]) - ref_r) <= 4);
   EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[1]) - ref_g) <= 4);
   EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[0]) - ref_b) <= 4);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[3]) - 128) <= 2);
+}
+#endif
+
+TEST(AcesOcioColor, GamutMatrixIsConstexprAndMatchesBradford) {
+  constexpr auto m_bt2020_709 = yacut::core::color_math::gamut_matrix(
+      yacut::hal::ColorPrimaries::bt2020, yacut::hal::ColorPrimaries::bt709);
+  constexpr auto m_aces_709 = yacut::core::color_math::gamut_matrix(
+      yacut::hal::ColorPrimaries::aces_ap1, yacut::hal::ColorPrimaries::bt709);
+  static_assert(m_bt2020_709.m[0][0] > 1.5F && m_bt2020_709.m[1][1] > 1.0F);
+  // 白点 D60 (1,1,1) 经 Bradford CAT 映射到 D65 BT.709 后应保持中性灰 (1,1,1)。
+  const float r = m_aces_709.m[0][0] + m_aces_709.m[0][1] + m_aces_709.m[0][2];
+  const float g = m_aces_709.m[1][0] + m_aces_709.m[1][1] + m_aces_709.m[1][2];
+  const float b = m_aces_709.m[2][0] + m_aces_709.m[2][1] + m_aces_709.m[2][2];
+  EXPECT_TRUE(std::abs(r - 1.0F) < 1e-3F);
+  EXPECT_TRUE(std::abs(g - 1.0F) < 1e-3F);
+  EXPECT_TRUE(std::abs(b - 1.0F) < 1e-3F);
+}
+
+#if defined(__APPLE__)
+TEST(AcesOcioColor, MetalGpuReadback3dLutAndUnpremultiplyMatchesCpu) {
+  yacut::platform::apple::MetalRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  // 构造 17^3 ACEScct Shaper 3D LUT：输出对输入 log 坐标做非对称通道映射（R' = 0.8*u, G' = 0.6*v + 0.1, B' = 0.5*w + 0.2）。
+  auto lut = std::make_shared<yacut::core::BakedColorLut3D>();
+  lut->edge_size = 17U;
+  lut->shaper = yacut::core::ColorShaperMode::acescct;
+  lut->rgba.resize(17U * 17U * 17U * 4U);
+  const float inv = 1.0F / 16.0F;
+  for (std::uint32_t b = 0; b < 17U; ++b) {
+    for (std::uint32_t g = 0; g < 17U; ++g) {
+      for (std::uint32_t r = 0; r < 17U; ++r) {
+        const std::size_t idx = (static_cast<std::size_t>(b) * 17U + g) * 17U + r;
+        const float u = static_cast<float>(r) * inv;
+        const float v = static_cast<float>(g) * inv;
+        const float w = static_cast<float>(b) * inv;
+        lut->rgba[idx * 4U + 0U] = 0.8F * u;
+        lut->rgba[idx * 4U + 1U] = 0.6F * v + 0.1F;
+        lut->rgba[idx * 4U + 2U] = 0.5F * w + 0.2F;
+        lut->rgba[idx * 4U + 3U] = 1.0F;
+      }
+    }
+  }
+  lut->compute_hash();
+
+  const yacut::hal::ColorInfo srgb_src{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+  const yacut::hal::ColorInfo lin_work{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::linear,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::float16,
+                                       yacut::hal::AlphaMode::premultiplied};
+  const yacut::hal::ColorInfo srgb_dst{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+
+  // 4x4 半透明直通 BGRA8 (B=64, G=144, R=216, A=128)
+  std::vector<std::uint8_t> src_bgra(4U * 4U * 4U);
+  for (std::size_t i = 0; i < 16U; ++i) {
+    src_bgra[i * 4U + 0U] = 64U;
+    src_bgra[i * 4U + 1U] = 144U;
+    src_bgra[i * 4U + 2U] = 216U;
+    src_bgra[i * 4U + 3U] = 128U;
+  }
+
+  yacut::hal::ExternalTexture ext;
+  ext.native_handle = src_bgra.data();
+  ext.kind = yacut::hal::TextureKind::cpu_buffer;
+  ext.format = yacut::hal::PixelFormat::bgra8;
+  ext.width = 4U;
+  ext.height = 4U;
+  ext.color = srgb_src;
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  yacut::hal::ColorConvertRequest cc_req;
+  cc_req.input = imported.value().frame;
+  cc_req.output_width = 4U;
+  cc_req.output_height = 4U;
+  cc_req.output_format = yacut::hal::PixelFormat::rgba16f;
+  cc_req.output_color = lin_work;
+  auto converted = yacut::core::sync_wait(
+      renderer.color_convert_renderer()->render(cc_req, yacut::core::VideoToken{}));
+  ASSERT_TRUE(converted.has_value());
+  ASSERT_TRUE(converted.value().frame.valid());
+
+  std::vector<std::uint8_t> out_bgra(4U * 4U * 4U, 0U);
+  yacut::hal::ReadbackTarget rb;
+  rb.data = out_bgra.data();
+  rb.width = 4U;
+  rb.height = 4U;
+  rb.format = yacut::hal::PixelFormat::bgra8;
+  rb.output_color = srgb_dst;
+  rb.color_lut = lut;
+  rb.unpremultiply_alpha = true;
+  ASSERT_TRUE(renderer.context().readback(converted.value().frame, rb).ok());
+
+  const float lin_r = yacut::core::color_math::to_linear(216.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const float lin_g = yacut::core::color_math::to_linear(144.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const float lin_b = yacut::core::color_math::to_linear(64.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const auto ref = lut->evaluate(lin_r, lin_g, lin_b);
+  const int ref_r = static_cast<int>(std::lround(std::clamp(ref[0], 0.0F, 1.0F) * 255.0F));
+  const int ref_g = static_cast<int>(std::lround(std::clamp(ref[1], 0.0F, 1.0F) * 255.0F));
+  const int ref_b = static_cast<int>(std::lround(std::clamp(ref[2], 0.0F, 1.0F) * 255.0F));
+
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[2]) - ref_r) <= 3);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[1]) - ref_g) <= 3);
+  EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[0]) - ref_b) <= 3);
   EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[3]) - 128) <= 2);
 }
 #endif

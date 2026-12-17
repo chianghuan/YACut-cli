@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "timestamp_utc": "2026-12-17T00:15:49Z",
+  "git_commit": "10cc2bb",
+  "profile": "win-x64-rtx3060ti-vulkan",
+  "note": "Migrated from docs/benchmark_report.md (Windows 11 RTX 3060 Ti Vulkan post-optimization baseline). Re-run yacut_benchmark --json on Windows to populate memory watermarks and playback/scrub telemetry.",
+  "environment": {
+    "os": "Windows",
+    "arch": "x64",
+    "cpu": "Windows 11 x64",
+    "gpu": "NVIDIA GeForce RTX 3060 Ti (Vulkan 1.4.357)",
+    "compiler": "GCC 16.2.0 (MSYS2 UCRT64)",
+    "build_type": "Release",
+    "backends": "vulkan+d3d11va+mediafoundation",
+    "ocio_enabled": true,
+    "cpu_only": false
+  },
+  "benchmarks": [
+    {"name": "probe_media_mp4", "category": "core", "iterations": 25, "median_ms": 6.638, "mean_ms": 6.638, "p95_ms": 6.638, "min_ms": 6.638, "throughput": 150.7, "unit": "probes/s"},
+    {"name": "probe_media_png", "category": "core", "iterations": 30, "median_ms": 0.387, "mean_ms": 0.387, "p95_ms": 0.387, "min_ms": 0.387, "throughput": 2585.6, "unit": "probes/s"},
+    {"name": "editor_create_and_load_sdr", "category": "core", "iterations": 50, "median_ms": 1.431, "mean_ms": 1.431, "p95_ms": 1.431, "min_ms": 1.431, "throughput": 698.7, "unit": "loads/s"},
+    {"name": "color_math_gamut_matrix_100k", "category": "core", "iterations": 15, "median_ms": 0.063, "mean_ms": 0.063, "p95_ms": 0.063, "min_ms": 0.063, "throughput": 1587301587.3, "unit": "mats/s"},
+    {"name": "ocio_aces2_init_and_bake_cold", "category": "ocio", "iterations": 5, "median_ms": 26.824, "mean_ms": 26.824, "p95_ms": 27.301, "min_ms": 26.824, "throughput": 37.3, "unit": "bakes/s"},
+    {"name": "ocio_aces2_lut_cache_hit", "category": "ocio", "iterations": 1000, "median_ms": 0.005, "mean_ms": 0.005, "p95_ms": 0.005, "min_ms": 0.005, "throughput": 192307.0, "unit": "lookups/s"},
+    {"name": "vulkan_cc_1080p_nv12_to_rgba16f", "category": "gpu", "iterations": 80, "median_ms": 0.118, "mean_ms": 0.118, "p95_ms": 0.118, "min_ms": 0.118, "throughput": 8496.2, "unit": "fps"},
+    {"name": "vulkan_cc_1080p_yuv420p_to_rgba16f", "category": "gpu", "iterations": 80, "median_ms": 0.122, "mean_ms": 0.122, "p95_ms": 0.122, "min_ms": 0.122, "throughput": 8227.1, "unit": "fps"},
+    {"name": "vulkan_cc_1080p_yuva420p_to_rgba16f", "category": "gpu", "iterations": 80, "median_ms": 0.123, "mean_ms": 0.123, "p95_ms": 0.123, "min_ms": 0.123, "throughput": 8097.2, "unit": "fps"},
+    {"name": "vulkan_readback_1080p_rgba16f_to_nv12", "category": "gpu", "iterations": 20, "median_ms": 5.897, "mean_ms": 5.897, "p95_ms": 5.897, "min_ms": 5.897, "throughput": 169.6, "unit": "fps"},
+    {"name": "vulkan_readback_1080p_rgba16f_to_bgra8", "category": "gpu", "iterations": 20, "median_ms": 3.101, "mean_ms": 3.101, "p95_ms": 3.101, "min_ms": 3.101, "throughput": 322.5, "unit": "fps"},
+    {"name": "vulkan_cc_1080p_nv12_with_aces2_65lut", "category": "gpu", "iterations": 80, "median_ms": 0.230, "mean_ms": 0.230, "p95_ms": 0.243, "min_ms": 0.230, "throughput": 4352.6, "unit": "fps"},
+    {"name": "vulkan_readback_1080p_aces2_odt_lut", "category": "gpu", "iterations": 10, "median_ms": 303.410, "mean_ms": 303.410, "p95_ms": 307.931, "min_ms": 303.410, "throughput": 3.3, "unit": "fps"},
+    {"name": "lottie_render_640x360", "category": "lottie", "iterations": 60, "median_ms": 0.264, "mean_ms": 0.264, "p95_ms": 0.288, "min_ms": 0.264, "throughput": 3786.4, "unit": "fps"},
+    {"name": "lottie_render_1080p", "category": "lottie", "iterations": 40, "median_ms": 1.359, "mean_ms": 1.359, "p95_ms": 1.392, "min_ms": 1.359, "throughput": 735.7, "unit": "fps"},
+    {"name": "e2e_grab_30frames_720p_gpu", "category": "grab", "iterations": 5, "median_ms": 311.1, "mean_ms": 311.1, "p95_ms": 311.1, "min_ms": 311.1, "throughput": 96.4, "unit": "fps"},
+    {"name": "e2e_export_720p_3s_mp4_gpu", "category": "export", "iterations": 3, "median_ms": 997.4, "mean_ms": 997.4, "p95_ms": 997.4, "min_ms": 997.4, "throughput": 90.2, "unit": "fps"}
+  ]
+}

@@ -1,0 +1,23 @@
+# YACut.CLI 性能基线与版本演进总表
+
+> **维护规则**：本文件按硬件 Profile 分表记录各版本核心指标，**只追加新行、不覆盖历史**。基线切换时在“备注”列注明 `Baseline Promoted`。
+
+---
+
+## Profile 1: `macos-arm64-m1max-metal`（Apple M1 Max / 64 GB / Metal + VideoToolbox + AudioToolbox / Release `-O3`）
+
+- **当前官方基线**：[`baselines/macos-arm64-m1max-metal.json`](../baselines/macos-arm64-m1max-metal.json)（v1, 2026-12-17）
+
+| 日期 | 版本 / Commit | 1080p NV12→F16<br>(ms) | 1080p F16→NV12<br>Readback (ms) | 1080p ODT 65³ LUT<br>Readback (ms) | Play TTFF<br>(ms) | Play 2s 掉帧/卡顿 | Scrub 快拖 12 步<br>(ms) | Grab 30f<br>(ms) | Export 720p 3s<br>(ms) | Peak RSS / End GPU<br>(MB) | 详细快照 / 报告 |
+| --- | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | --- |
+| 2026-12-17 | `v1-baseline` (`10cc2bb`+) | 0.311 | 0.401 | 0.506 | 31.95 | 0 / 0 (61/60f) | 35.59 | 63.82 | 463.45 | 131.6 / 0.7 | [JSON](../history/2026-12-17_v1-baseline_macos-arm64-m1max-metal.json) · [v1 报告](2026-12-17_v1-baseline-vulkan-metal.md) *(Baseline)* |
+
+---
+
+## Profile 2: `win-x64-rtx3060ti-vulkan`（Windows 11 / RTX 3060 Ti / Vulkan + D3D11VA + OCIO 2.5.2 / Release `-O3`）
+
+- **当前官方基线**：[`baselines/win-x64-rtx3060ti-vulkan.json`](../baselines/win-x64-rtx3060ti-vulkan.json)（v1, 2026-12-17）
+
+| 日期 | 版本 / Commit | 1080p NV12→F16<br>(ms) | 1080p F16→NV12<br>Readback (ms) | 1080p ODT 65³ LUT<br>Readback (ms) | Play TTFF<br>(ms) | Play 2s 掉帧/卡顿 | Scrub 快拖 12 步<br>(ms) | Grab 30f<br>(ms) | Export 720p 3s<br>(ms) | Peak RSS<br>(MB) | 详细快照 / 报告 |
+| --- | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | --- |
+| 2026-12-17 | `v1-baseline` (`10cc2bb`) | 0.118 | 5.897 | 303.410 | — | — | — | 311.10 | 997.40 | — | [JSON](../history/2026-12-17_v1-baseline_win-x64-rtx3060ti-vulkan.json) · [v1 报告](2026-12-17_v1-baseline-vulkan-metal.md) *(Baseline; 待 Windows 补跑播放/Scrub/内存)* |
