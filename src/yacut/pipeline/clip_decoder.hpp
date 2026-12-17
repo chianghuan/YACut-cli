@@ -73,7 +73,7 @@ struct DecodeCursorSnapshot {
   bool can_continue_forward = false;
   bool has_clip = false;
   core::ClipId clip_id = 0;
-  core::SourceId source = 0;
+  core::AssetId asset_id = 0;
   bool reversed = false;
   bool exhausted = false;
   // 缓冲区内的最早可用帧（含 hold 保留帧）：与 last_decoded_pts 一起界定可纯查表的窗口。

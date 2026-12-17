@@ -358,6 +358,10 @@ core::Status RealClipDecodeSession::open_container() {
   flip_horizontal_ = video->video.flip_horizontal;
   sar_num_ = video->video.sar_num;
   sar_den_ = video->video.sar_den;
+  if (video->video.fps_num > 0 && video->video.fps_den > 0) {
+    fps_numerator_ = video->video.fps_num;
+    fps_denominator_ = video->video.fps_den;
+  }
   codec_name_ = video->video.codec_name;
   pixel_format_name_ = video->video.pixel_format_name;
   codec_tag_ = video->video.codec_tag;
@@ -524,6 +528,10 @@ void RealClipDecodeSession::close() noexcept {
 core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDecodeOp& op,
                                                             const core::VideoToken& parent_token,
                                                             const core::Metrics* metrics) {
+  // 前置越界短路（负源时刻）：不触碰 demux_ / clip_decoder_，避免污染 Scrub 缓存与解码状态。
+  if (op.source_ts < std::chrono::nanoseconds::zero()) {
+    co_return core::VideoResult::end_of_stream();
+  }
   std::shared_ptr<pipeline::LottieAnimationDecoder> lottie;
   {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
@@ -532,6 +540,10 @@ core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDeco
   if (lottie != nullptr) {
     if (parent_token.cancelled() || parent_token.stale()) {
       co_return core::VideoResult::cancelled();
+    }
+    const std::chrono::nanoseconds lottie_dur = lottie->duration();
+    if (lottie_dur > std::chrono::nanoseconds::zero() && op.source_ts >= lottie_dur) {
+      co_return core::VideoResult::end_of_stream();
     }
     co_await yield_executor(decode_exec_);
     if (parent_token.cancelled() || parent_token.stale()) {
@@ -546,11 +558,26 @@ core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDeco
   if (clip_decoder_ == nullptr) {
     co_return core::VideoResult::failed(core::ExecError::execution_failed);
   }
+  // 已知容器时长时做前置尾部越界短路：半开区间 [0, effective_end) 内走正常解码，
+  // 越过上界直接返回确定性 EOS（透明），避免 Scrub 拖出素材范围时把 demux 推到 EOF 冲掉热缓存。
+  if (duration_ > std::chrono::nanoseconds::zero()) {
+    std::chrono::nanoseconds effective_end = duration_;
+    const pipeline::DecodeCursorSnapshot cur = clip_decoder_->cursor_snapshot();
+    if (cur.last_decoded_pts.has_value()) {
+      const std::chrono::nanoseconds nominal_frame_dur(
+          1'000'000'000LL * static_cast<std::int64_t>(std::max<std::uint32_t>(fps_denominator_, 1U)) /
+          static_cast<std::int64_t>(std::max<std::uint32_t>(fps_numerator_, 1U)));
+      effective_end = std::max(effective_end, *cur.last_decoded_pts + nominal_frame_dur);
+    }
+    if (op.source_ts >= effective_end) {
+      co_return core::VideoResult::end_of_stream();
+    }
+  }
   clip_decoder_->set_metrics(metrics);
   core::ClipRequest req;
   req.track = op.track_id;
   req.clip_id = op.clip_id;
-  req.source = op.source_id;
+  req.asset_id = op.asset_id;
   req.layer = op.layer;
   req.source_ts = op.source_ts;
   req.source_in = op.source_in;
@@ -642,7 +669,7 @@ bool RealClipDecodeSession::can_continue_sequentially(const core::ClipRequest& r
   }
   const pipeline::DecodeCursorSnapshot cur = clip_decoder->cursor_snapshot();
   if (!cur.active || !cur.has_clip || cur.clip_id != request.clip_id ||
-      cur.source != request.source || cur.reversed != request.reversed ||
+      cur.asset_id != request.asset_id || cur.reversed != request.reversed ||
       !cur.last_decoded_pts.has_value()) {
     scrub_planner_.reset();
     dbg("cursor-mismatch");
@@ -813,7 +840,7 @@ hal::DecoderConfig RealClipDecodeSession::build_decoder_config() const {
   cfg.width = width_;
   cfg.height = height_;
   cfg.fps_numerator = fps_numerator_;
-  cfg.fps_denominator = 1;
+  cfg.fps_denominator = std::max<std::uint32_t>(fps_denominator_, 1U);
   cfg.bitstream_format = bitstream_format_;
   cfg.has_alpha = has_alpha_;
   cfg.codec_tag = codec_tag_;

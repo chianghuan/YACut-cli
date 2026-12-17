@@ -29,30 +29,7 @@ namespace {
 
 using core::ErrorCode;
 using core::Expected;
-using core::SourceId;
 using core::Status;
-
-// 把宿主打开器包一层：草稿层只需要 SourceId，编辑器还需要 SourceId -> 路径，
-// 供轨道工厂创建各自独占的读取源。
-class PathRecordingOpener final : public draft::AssetOpener {
- public:
-  explicit PathRecordingOpener(draft::AssetOpener& host) : host_(host) {}
-
-  Expected<SourceId> open(std::string_view asset_id, std::string_view path) override {
-    Expected<SourceId> opened = host_.open(asset_id, path);
-    if (!opened) {
-      return opened.error();
-    }
-    sources_[opened.value()] = SourceEntry{std::string(path)};
-    return opened;
-  }
-
-  SourceTable take_sources() { return std::move(sources_); }
-
- private:
-  draft::AssetOpener& host_;
-  SourceTable sources_;
-};
 
 }  // namespace
 
@@ -138,6 +115,7 @@ const core::IColorManagementBackend* YACutEditor::color_management() const noexc
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   auto copy = std::unique_ptr<YACutEditor>(new YACutEditor(config_));
   copy->content_ = content_;
+  copy->id_registry_ = id_registry_;
   copy->warnings_ = warnings_;
   copy->track_order_ = track_order_;
   copy->loaded_ = loaded_;
@@ -160,8 +138,9 @@ Status YACutEditor::load(std::string_view json) {
   }
 
   draft::PathResolver paths(config_.resource_root);
-  PathRecordingOpener opener(*config_.asset_opener);
-  Expected<draft::LoadResult> loaded = draft::load_draft(json, paths, opener);
+  draft::DraftIdRegistry next_id_registry = id_registry_;
+  Expected<draft::LoadResult> loaded =
+      draft::load_draft(json, paths, *config_.asset_opener, &next_id_registry);
   if (!loaded) {
     // 结构错误：此前加载的画布、时间线与参数一律保持原状。
     return loaded.error();
@@ -170,7 +149,10 @@ Status YACutEditor::load(std::string_view json) {
   draft::LoadResult& result = loaded.value();
   EditorContent next;
   next.timeline = std::move(result.timeline);
-  next.sources = opener.take_sources();
+  next.assets.reserve(result.asset_paths.size());
+  for (auto& [asset_id, path] : result.asset_paths) {
+    next.assets.emplace(asset_id, AssetEntry{std::move(path)});
+  }
   next.track_kinds.reserve(result.track_kinds.size());
   for (const auto& [track, kind] : result.track_kinds) {
     next.track_kinds.emplace(track, kind == draft::TrackKind::audio ? TrackKind::audio
@@ -200,6 +182,7 @@ Status YACutEditor::load(std::string_view json) {
   }
 
   content_ = std::move(next);
+  id_registry_ = std::move(next_id_registry);
   track_order_ = std::move(result.track_order);
   warnings_ = std::move(result.warnings);
   loaded_ = true;

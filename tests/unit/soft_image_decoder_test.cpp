@@ -34,7 +34,7 @@ using yacut::core::BackendKind;
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
 using yacut::core::InlineExecutor;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::VideoToken;
 using yacut::draft::AssetOpener;
@@ -150,15 +150,12 @@ bool write_rgba_png(const std::filesystem::path& file_path, int width, int heigh
 
 class FileAssetOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
+  Status open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
     if (!std::filesystem::exists(std::filesystem::path(resolved_path))) {
       return ErrorCode::container_open_failed;
     }
-    return next_id_++;
+    return {};
   }
-
- private:
-  SourceId next_id_ = 1;
 };
 
 class CountingStubImageDecoder final : public IImageDecoder {

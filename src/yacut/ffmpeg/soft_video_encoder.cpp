@@ -378,7 +378,7 @@ class FFmpegSoftVideoEncoder::Impl {
         }
         av_opt_set(context_->priv_data, "crf", std::to_string(crf).c_str(), 0);
       } else {
-        const std::uint64_t target = core::estimate_auto_video_bitrate(config);
+        const std::uint64_t target = hal::estimate_auto_video_bitrate(config);
         context_->bit_rate = static_cast<std::int64_t>(target);
       }
     } else if (mode == hal::VideoRateControlMode::constant_quality) {
@@ -397,11 +397,11 @@ class FFmpegSoftVideoEncoder::Impl {
         }
         av_opt_set(context_->priv_data, "crf", std::to_string(crf).c_str(), 0);
       } else {
-        context_->bit_rate = static_cast<std::int64_t>(core::estimate_auto_video_bitrate(config));
+        context_->bit_rate = static_cast<std::int64_t>(hal::estimate_auto_video_bitrate(config));
       }
     } else if (mode == hal::VideoRateControlMode::vbr) {
       const std::uint64_t target =
-          config.bitrate > 0 ? config.bitrate : core::estimate_auto_video_bitrate(config);
+          config.bitrate > 0 ? config.bitrate : hal::estimate_auto_video_bitrate(config);
       const std::uint64_t max_br =
           config.max_bitrate > 0 ? std::max(config.max_bitrate, target) : (target * 3 / 2);
       context_->bit_rate = static_cast<std::int64_t>(target);
@@ -410,7 +410,7 @@ class FFmpegSoftVideoEncoder::Impl {
           std::min<std::uint64_t>(max_br * 2, static_cast<std::uint64_t>(INT32_MAX)));
     } else if (mode == hal::VideoRateControlMode::cbr) {
       const std::uint64_t target =
-          config.bitrate > 0 ? config.bitrate : core::estimate_auto_video_bitrate(config);
+          config.bitrate > 0 ? config.bitrate : hal::estimate_auto_video_bitrate(config);
       context_->bit_rate = static_cast<std::int64_t>(target);
       context_->rc_min_rate = static_cast<std::int64_t>(target);
       context_->rc_max_rate = static_cast<std::int64_t>(target);

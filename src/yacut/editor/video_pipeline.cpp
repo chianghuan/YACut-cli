@@ -151,13 +151,7 @@ void VideoPipeline::sync_sink_metrics() noexcept {
 core::RenderPlan VideoPipeline::build_plan_for_token(const core::VideoToken& token) {
   const core::EffectParamsVersion::Snapshot params_snap = runtime_.params.acquire();
   std::lock_guard<std::mutex> lock(plan_mutex_);
-  core::SequenceSpec spec;
-  spec.timeline = &video_timeline_;
-  spec.canvas_width = content_snapshot_.canvas_width;
-  spec.canvas_height = content_snapshot_.canvas_height;
-  spec.version = spec_version_;
-  spec.effect_params = params_snap.get();
-  return plan_builder_.build(spec, token.timeline_ts);
+  return plan_builder_.build(spec_snapshot_, token.timeline_ts, params_snap.get());
 }
 
 core::Task<core::VideoResult> VideoPipeline::execute(const core::VideoToken& token) {
@@ -197,8 +191,8 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     if (clip.offline) {
       continue;
     }
-    const auto it = content.sources.find(clip.source);
-    if (it == content.sources.end() || it->second.path.empty() ||
+    const auto it = content.assets.find(clip.asset_id);
+    if (it == content.assets.end() || it->second.path.empty() ||
         !std::filesystem::exists(std::filesystem::path(it->second.path))) {
       result.status = core::ErrorCode::invalid_argument;
       return result;
@@ -219,35 +213,38 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     }
   }
 
-  std::unordered_map<core::SourceId, SourceEntry> previous_sources;
+  std::unordered_map<core::AssetId, AssetEntry> previous_sources;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
-    previous_sources = content_snapshot_.sources;
+    previous_sources = content_snapshot_.assets;
     content_snapshot_ = content;
-    video_timeline_ = next_video_timeline;
-    video_timeline_snapshot_ = std::make_shared<const core::Timeline>(next_video_timeline);
     active_tracks_ = next_tracks;
-    spec_version_++;
+    auto next_spec = std::make_shared<core::SequenceSpec>();
+    next_spec->timeline = std::make_shared<const core::Timeline>(next_video_timeline);
+    next_spec->canvas_width = content_snapshot_.canvas_width;
+    next_spec->canvas_height = content_snapshot_.canvas_height;
+    spec_snapshot_ = std::move(next_spec);
     plan_builder_.invalidate();
     prewarm_has_last_ = false;
+    last_prewarm_spec_.reset();
   }
 
   if (evaluator_ != nullptr) {
-    // 换草稿时推进会话代次，以 (clip_id, path) 为准保留热会话并重绑新 SourceId，
+    // 换草稿时推进会话代次，以 (clip_id, path) 为准保留热会话并重绑新 AssetId，
     // 同时清理不匹配的空闲会话与旧图缓存，彻底杜绝换草稿串画。
-    std::unordered_map<core::ClipId, std::pair<core::SourceId, std::string>> next_clip_sources;
+    std::unordered_map<core::ClipId, std::pair<core::AssetId, std::string>> next_clip_sources;
     next_clip_sources.reserve(next_video_timeline.clips().size());
     for (const core::Clip& clip : next_video_timeline.clips()) {
       if (clip.offline || clip.is_image) {
         continue;
       }
-      if (const auto src_it = content.sources.find(clip.source); src_it != content.sources.end()) {
-        next_clip_sources.emplace(clip.id, std::pair{clip.source, src_it->second.path});
+      if (const auto src_it = content.assets.find(clip.asset_id); src_it != content.assets.end()) {
+        next_clip_sources.emplace(clip.id, std::pair{clip.asset_id, src_it->second.path});
       }
     }
     evaluator_->retain_and_rebind_sessions(
         [&next_clip_sources, &previous_sources](
-            core::ClipId clip_id, core::SourceId old_source_id) -> std::optional<core::SourceId> {
+            core::ClipId clip_id, core::AssetId old_source_id) -> std::optional<core::AssetId> {
           const auto next_it = next_clip_sources.find(clip_id);
           if (next_it == next_clip_sources.end()) {
             return std::nullopt;
@@ -260,7 +257,7 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
           return next_it->second.first;
         });
     evaluator_->clear_image_cache();
-    evaluator_->set_sources(content.sources);
+    evaluator_->set_assets(content.assets);
     evaluator_->set_track_count(next_tracks.size());
   }
 
@@ -358,30 +355,29 @@ bool VideoPipeline::should_dispatch_prewarm(std::chrono::nanoseconds playhead, i
   const int dir = direction < 0 ? -1 : 1;
 
   constexpr std::chrono::nanoseconds kPrewarmStep = std::chrono::milliseconds(80);
-  std::shared_ptr<const core::Timeline> timeline_snap;
-  std::uint64_t current_ver = 0;
+  core::SequenceSpecSnapshot spec_snap;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
-    timeline_snap = video_timeline_snapshot_;
-    current_ver = spec_version_;
-    if (!timeline_snap || timeline_snap->clips().empty()) {
+    spec_snap = spec_snapshot_;
+    if (!spec_snap || !spec_snap->timeline || spec_snap->timeline->clips().empty()) {
       return false;
     }
-    if (!include_now_clips && prewarm_has_last_ && last_prewarm_spec_version_ == current_ver &&
+    const core::SequenceSpecSnapshot last_spec = last_prewarm_spec_.lock();
+    if (!include_now_clips && prewarm_has_last_ && last_spec && last_spec == spec_snap &&
         last_prewarm_direction_ == dir && last_prewarm_keyframe_mode_ == keyframe_scrub_mode &&
         std::llabs((playhead - last_prewarm_playhead_).count()) < kPrewarmStep.count()) {
       return false;
     }
   }
 
-  const bool needed = evaluator_->needs_prewarm_work(*timeline_snap, playhead, dir,
+  const bool needed = evaluator_->needs_prewarm_work(*spec_snap, playhead, dir,
                                                      keyframe_scrub_mode, include_now_clips, speed);
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     last_prewarm_playhead_ = playhead;
     last_prewarm_direction_ = dir;
     last_prewarm_keyframe_mode_ = keyframe_scrub_mode;
-    last_prewarm_spec_version_ = current_ver;
+    last_prewarm_spec_ = spec_snap;
     prewarm_has_last_ = true;
   }
   return needed;
@@ -397,12 +393,12 @@ core::Task<core::Status> VideoPipeline::prewarm_async(core::TokenContext ctx,
   if (evaluator_ == nullptr) {
     co_return core::ErrorCode::not_ready;
   }
-  std::shared_ptr<const core::Timeline> timeline_snap;
+  core::SequenceSpecSnapshot spec_snap;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
-    timeline_snap = video_timeline_snapshot_;
+    spec_snap = spec_snapshot_;
   }
-  if (!timeline_snap || timeline_snap->clips().empty()) {
+  if (!spec_snap || !spec_snap->timeline || spec_snap->timeline->clips().empty()) {
     co_return core::Status{};
   }
 
@@ -411,8 +407,8 @@ core::Task<core::Status> VideoPipeline::prewarm_async(core::TokenContext ctx,
   if (ctx.cancelled()) {
     co_return core::ErrorCode::cancelled;
   }
-  evaluator_->prewarm_window(*timeline_snap, playhead, dir, keyframe_scrub_mode, include_now_clips,
-                             ctx.cancel, ctx.epoch, speed);
+  evaluator_->prewarm_window(*spec_snap, playhead, dir, keyframe_scrub_mode,
+                             include_now_clips, ctx.cancel, ctx.epoch, speed);
   co_return ctx.cancelled() ? core::ErrorCode::cancelled : core::Status{};
 }
 

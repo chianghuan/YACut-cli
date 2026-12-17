@@ -82,16 +82,12 @@ struct TempDir {
 
 class LocalAssetOpener final : public yacut::draft::AssetOpener {
  public:
-  Expected<yacut::core::SourceId> open(std::string_view /*asset_id*/,
-                                       std::string_view resolved_path) override {
+  yacut::core::Status open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
     if (!std::filesystem::exists(std::filesystem::path(resolved_path))) {
       return ErrorCode::container_open_failed;
     }
-    return next_id_++;
+    return {};
   }
-
- private:
-  yacut::core::SourceId next_id_ = 1;
 };
 
 std::string read_text_file(const std::filesystem::path& p) {

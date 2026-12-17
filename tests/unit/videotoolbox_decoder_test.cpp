@@ -37,7 +37,7 @@ using yacut::core::BackendRegistry;
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
 using yacut::core::FrameRef;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::VideoToken;
 using yacut::draft::AssetOpener;
@@ -108,15 +108,12 @@ bool has_varied_bytes(std::span<const std::uint8_t> bytes) {
 
 class FileOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view path) override {
+  Status open(std::string_view, std::string_view path) override {
     if (!std::filesystem::is_regular_file(std::filesystem::path(std::string(path)))) {
       return ErrorCode::container_open_failed;
     }
-    return SourceId{++next_};
+    return {};
   }
-
- private:
-  SourceId next_ = 0;
 };
 
 class CountingSurface final : public VideoSurface {

@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "yacut/hal/renderer.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core::simd {
 
@@ -51,7 +51,7 @@ void yuv420_to_rgb32(const YuvToRgbParams& params) noexcept;
 
 // 单像素 BGRA 整数定点混合（支持 source_over / add / multiply 与不透明短路）。
 void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is_rgba,
-                      std::uint32_t opacity_u8, hal::BlendMode mode, bool dst_is_black) noexcept;
+                      std::uint32_t opacity_u8, BlendMode mode, bool dst_is_black) noexcept;
 
 // 1:1 缩放、opacity=1、source_over 整行快速合成：全不透明像素走 SIMD 直拷/通道交换，
 // 含半透明像素自动回落精确混合。

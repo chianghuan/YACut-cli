@@ -59,10 +59,13 @@ namespace {
 
 // 每个块前面的内部头：记录来源 FramePoolState 与块大小；
 // state 仅在借出态非空（持有 1 次引用计数），归还前必须置空并 release_ref，杜绝循环引用。
-struct BlockHeader {
+// 显式按默认 new 对齐，保证返回的协程帧地址（block + sizeof(BlockHeader)）始终满足默认对齐要求。
+struct alignas(__STDCPP_DEFAULT_NEW_ALIGNMENT__) BlockHeader {
   detail::FramePoolState* state = nullptr;
   std::size_t block_size = 0;
 };
+static_assert(sizeof(BlockHeader) % __STDCPP_DEFAULT_NEW_ALIGNMENT__ == 0,
+              "BlockHeader size must preserve default new alignment");
 
 thread_local CoroutineFramePool* current_pool = nullptr;
 std::atomic<std::size_t> g_live_coroutine_frames{0};
@@ -160,23 +163,6 @@ void* CoroutineFramePool::allocate(std::size_t frame_size) {
   header->state = state_;
   header->block_size = block_size;
   return static_cast<char*>(block) + sizeof(BlockHeader);
-}
-
-void CoroutineFramePool::deallocate(void* block) noexcept {
-  if (block == nullptr) {
-    return;
-  }
-
-  auto* header = static_cast<BlockHeader*>(block);
-  detail::FramePoolState* state = header->state;
-  const std::size_t block_size = header->block_size;
-  header->state = nullptr;
-  if (state != nullptr) {
-    return_block_to_state(state, block, block_size);
-    state->release_ref();
-    return;
-  }
-  ::operator delete(block);
 }
 
 std::size_t CoroutineFramePool::heap_allocation_count() const noexcept {

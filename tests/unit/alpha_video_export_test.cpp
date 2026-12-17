@@ -45,18 +45,14 @@ std::filesystem::path write_text(const std::filesystem::path& file, std::string_
 
 class LocalAssetOpener final : public yacut::draft::AssetOpener {
  public:
-  yacut::core::Expected<yacut::core::SourceId> open(std::string_view,
-                                                    std::string_view path) override {
+  yacut::core::Status open(std::string_view, std::string_view path) override {
     std::error_code ec;
     const std::u8string u8(path.begin(), path.end());
     if (!std::filesystem::is_regular_file(std::filesystem::path(u8), ec) || ec) {
       return yacut::core::ErrorCode::container_open_failed;
     }
-    return yacut::core::SourceId{++next_};
+    return {};
   }
-
- private:
-  std::uint64_t next_ = 0;
 };
 
 // 120x60 SVG：左 1/3 不透明红，中 1/3 50% 半透明纯蓝，右 1/3 全透明。

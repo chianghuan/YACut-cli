@@ -128,13 +128,9 @@ void fill_p010_solid(CpuP010Texture& tex, std::uint16_t y10, std::uint16_t u10,
 
 class MemoryPathOpener final : public draft::AssetOpener {
  public:
-  core::Expected<core::SourceId> open(std::string_view /*asset_id*/,
-                                      std::string_view /*path*/) override {
-    return next_id_++;
+  core::Status open(std::string_view /*asset_id*/, std::string_view /*path*/) override {
+    return {};
   }
-
- private:
-  core::SourceId next_id_ = 1;
 };
 
 }  // namespace

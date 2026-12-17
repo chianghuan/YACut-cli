@@ -50,8 +50,8 @@ class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
   RenderNodeEvaluator(const RenderNodeEvaluator&) = delete;
   RenderNodeEvaluator& operator=(const RenderNodeEvaluator&) = delete;
 
-  // 更新当前草稿素材表（用于解析 SourceId -> 文件路径）；轻量操作，不触发重资源打开。
-  void set_sources(std::unordered_map<core::SourceId, SourceEntry> sources);
+  // 更新当前草稿素材表（用于解析 AssetId -> 文件路径）；轻量操作，不触发重资源打开。
+  void set_assets(std::unordered_map<core::AssetId, AssetEntry> sources);
 
   // 按当前草稿有效视频轨道数动态按比例调节非活跃 cooldown 槽数上限。
   void set_track_count(std::size_t track_count) noexcept;
@@ -62,13 +62,18 @@ class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
                                          const std::vector<core::EvaluatedInput>& inputs,
                                          const core::VideoToken& token) override;
 
-  // 区间前瞻预热：直接扫描 timeline 中 [playhead, playhead ± effective_lookahead(speed)] 的视频片段
-  // （每条轨道最多预热最近的 1 个未来片段、识别同轨交叠转场、保留同源无交叠硬切优化），支持 CancelView 取消。
+  // 区间前瞻预热：消费完整 SequenceSpec（含时间线、转场附加素材与复合片段），支持 CancelView 取消。
+  void prewarm_window(const core::SequenceSpec& spec, core::Timestamp playhead, int direction = 1,
+                      bool keyframe_scrub_mode = false, bool include_now_clips = false,
+                      core::CancelView cancel = {}, std::uint64_t epoch = 0, double speed = 1.0);
   void prewarm_window(const core::Timeline& timeline, core::Timestamp playhead, int direction = 1,
                       bool keyframe_scrub_mode = false, bool include_now_clips = false,
                       core::CancelView cancel = {}, std::uint64_t epoch = 0, double speed = 1.0);
 
   // 轻量判定当前位置是否存在待预热目标或待回收空闲会话；返回 false 时调用方可直接短路免切线程。
+  bool needs_prewarm_work(const core::SequenceSpec& spec, core::Timestamp playhead,
+                          int direction = 1, bool keyframe_scrub_mode = false,
+                          bool include_now_clips = false, double speed = 1.0) const noexcept;
   bool needs_prewarm_work(const core::Timeline& timeline, core::Timestamp playhead,
                           int direction = 1, bool keyframe_scrub_mode = false,
                           bool include_now_clips = false, double speed = 1.0) const noexcept;
@@ -94,7 +99,7 @@ class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
   std::size_t gc_expired() noexcept;
   void clear_idle() noexcept;
   void retain_and_rebind_sessions(
-      const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+      const std::function<std::optional<core::AssetId>(core::ClipId, core::AssetId)>&
           rebind) noexcept;
   void clear_image_cache() noexcept;
   void shutdown() noexcept;

@@ -116,6 +116,35 @@ struct VideoEncoderConfig {
   bool preserve_alpha = false;
 };
 
+// 视频编码自动码率估算（Soft / HW / VideoToolbox 共用）。
+inline std::uint64_t estimate_auto_video_bitrate(const VideoEncoderConfig& config) noexcept {
+  double bpp = 0.16;
+  switch (config.quality_preset) {
+    case VideoQualityPreset::low:
+      bpp = 0.05;
+      break;
+    case VideoQualityPreset::standard:
+      bpp = 0.10;
+      break;
+    case VideoQualityPreset::high:
+      bpp = 0.18;
+      break;
+    case VideoQualityPreset::ultra:
+      bpp = 0.32;
+      break;
+  }
+  if (config.codec == VideoCodec::hevc) {
+    bpp *= 0.65;
+  } else if (config.codec == VideoCodec::av1 || config.codec == VideoCodec::vp9) {
+    bpp *= 0.55;
+  }
+  const double fps =
+      static_cast<double>(config.fps_numerator) / static_cast<double>(config.fps_denominator);
+  const double pixels_per_sec =
+      static_cast<double>(config.width) * static_cast<double>(config.height) * fps;
+  return std::max<std::uint64_t>(200'000ULL, static_cast<std::uint64_t>(pixels_per_sec * bpp));
+}
+
 // 导出视频有理时间基推导结果：时间基固定为 1 / timescale（分子恒为 1，适配 MP4 mdhd.timescale），
 // 且满足 ticks_per_frame / timescale == fps_den / fps_num（零舍入误差）。
 struct ExportVideoTimeBase {

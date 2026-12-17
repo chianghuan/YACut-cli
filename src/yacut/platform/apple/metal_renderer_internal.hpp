@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "yacut/core/cube_lut.hpp"
+#include "yacut/core/platform_profile.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
 
 namespace yacut::platform::apple {
@@ -37,7 +38,8 @@ inline constexpr std::array<hal::PixelFormat, 3> kOutputFormats{
 inline constexpr std::array<hal::TransferFunction, 3> kTransferFunctions{
     hal::TransferFunction::sdr, hal::TransferFunction::srgb, hal::TransferFunction::linear};
 inline constexpr std::uint32_t kMaxTextureSize = 8192;
-inline constexpr std::uint32_t kMaxLayerCount = 64;
+inline constexpr std::uint32_t kMaxLayerCount =
+    core::memory_profile() == core::MemoryProfile::desktop ? 1024U : 64U;
 
 inline constexpr std::size_t kFormatCount = 3;
 

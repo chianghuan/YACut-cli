@@ -11,15 +11,6 @@
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/hal/video_encoder.hpp"
 #include "yacut/platform/linux/alsa_audio_output.hpp"
-  if (const core::Status s = registry.register_backend(
-          BackendKind::audio_device, std::string(kLinuxAlsaAudioOutputName), []() -> Result {
-            return Result(std::make_unique<hal::AudioOutputBackend>(
-                std::string(kLinuxAlsaAudioOutputName),
-                std::make_unique<LinuxAlsaAudioOutput>()));
-          });
-      !s.ok()) {
-    return s;
-  }
 
 #if defined(YACUT_HAS_LINUX_HW_CODEC)
 #include "yacut/ffmpeg/hw_video_encoder.hpp"

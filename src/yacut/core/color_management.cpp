@@ -27,8 +27,8 @@ std::array<float, 3> apply_mat3(const color_math::Mat3& m, float r, float g, flo
   };
 }
 
-std::array<float, 3> builtin_input_pixel(float r, float g, float b, const hal::ColorInfo& src,
-                                         hal::ColorPrimaries working_primaries) noexcept {
+std::array<float, 3> builtin_input_pixel(float r, float g, float b, const ColorInfo& src,
+                                         ColorPrimaries working_primaries) noexcept {
   const std::uint32_t tf = color_math::transfer_code(src.transfer);
   std::array<float, 3> lin{};
   if (color_math::is_hdr_transfer_code(tf)) {
@@ -42,13 +42,13 @@ std::array<float, 3> builtin_input_pixel(float r, float g, float b, const hal::C
 }
 
 std::array<float, 3> builtin_output_pixel(float r, float g, float b,
-                                          hal::ColorPrimaries working_primaries,
-                                          const hal::ColorInfo& dst,
+                                          ColorPrimaries working_primaries,
+                                          const ColorInfo& dst,
                                           const BakedColorLut3D* creative_lut) noexcept {
   const color_math::Mat3 gm = color_math::gamut_matrix(working_primaries, dst.primaries);
   const auto mapped = apply_mat3(gm, r, g, b);
   const std::uint32_t dst_tf = color_math::transfer_code(
-      dst.transfer == hal::TransferFunction::unspecified ? hal::TransferFunction::sdr
+      dst.transfer == TransferFunction::unspecified ? TransferFunction::sdr
                                                          : dst.transfer);
   auto enc = color_math::linear_to_encoded_rgb(mapped[0], mapped[1], mapped[2], dst_tf);
   if (creative_lut != nullptr && creative_lut->valid()) {
@@ -70,14 +70,14 @@ class BuiltinColorBackend final : public IColorManagementBackend {
   bool is_ocio() const noexcept override { return false; }
 
   std::shared_ptr<const BakedColorLut3D> bake_input_lut(
-      const hal::ColorInfo& /*src_color*/, hal::ColorPrimaries /*working_primaries*/,
+      const ColorInfo& /*src_color*/, ColorPrimaries /*working_primaries*/,
       std::string_view /*src_space_override*/) const override {
     // 内置路径的 EOTF + Bradford 3×3 矩阵可直接由解析着色器执行，无需额外 3D LUT。
     return nullptr;
   }
 
   std::shared_ptr<const BakedColorLut3D> bake_output_lut(
-      hal::ColorPrimaries working_primaries, const hal::ColorInfo& dst_color,
+      ColorPrimaries working_primaries, const ColorInfo& dst_color,
       std::string_view /*display_override*/, std::string_view /*view_override*/) const override {
     if (!creative_lut_) {
       return nullptr;
@@ -118,8 +118,8 @@ class BuiltinColorBackend final : public IColorManagementBackend {
     return baked;
   }
 
-  Status apply_input_cpu(std::span<float> rgb_triplets, const hal::ColorInfo& src_color,
-                         hal::ColorPrimaries working_primaries,
+  Status apply_input_cpu(std::span<float> rgb_triplets, const ColorInfo& src_color,
+                         ColorPrimaries working_primaries,
                          std::string_view /*src_space_override*/) const override {
     if (rgb_triplets.size() % 3U != 0U) {
       return ErrorCode::invalid_argument;
@@ -134,8 +134,8 @@ class BuiltinColorBackend final : public IColorManagementBackend {
     return {};
   }
 
-  Status apply_output_cpu(std::span<float> rgb_triplets, hal::ColorPrimaries working_primaries,
-                          const hal::ColorInfo& dst_color, std::string_view /*display_override*/,
+  Status apply_output_cpu(std::span<float> rgb_triplets, ColorPrimaries working_primaries,
+                          const ColorInfo& dst_color, std::string_view /*display_override*/,
                           std::string_view /*view_override*/) const override {
     if (rgb_triplets.size() % 3U != 0U) {
       return ErrorCode::invalid_argument;

@@ -45,7 +45,7 @@ using detail::ResolvedGrabTarget;
 constexpr std::size_t kMediaGrabBatchAdmissionCapacity = 4;
 constexpr core::TrackId kSingleTrackId = 1;
 constexpr core::ClipId kSingleClipId = 1;
-constexpr core::SourceId kSingleSourceId = 1;
+constexpr core::AssetId kSingleAssetId = 1;
 
 std::shared_ptr<hal::IRenderer> try_create_gpu_color_renderer(
     const core::BackendRegistry& backends, const MediaGrabberConfig& config) {
@@ -95,7 +95,7 @@ core::ClipRequest make_clip_request(std::chrono::nanoseconds source_ts,
   core::ClipRequest req;
   req.track = kSingleTrackId;
   req.clip_id = kSingleClipId;
-  req.source = kSingleSourceId;
+  req.asset_id = kSingleAssetId;
   req.layer = 0;
   req.source_ts = source_ts;
   req.source_in = std::chrono::nanoseconds::zero();
@@ -111,7 +111,7 @@ core::ClipDecodeOp make_decode_op(std::chrono::nanoseconds source_ts,
   core::ClipDecodeOp op;
   op.track_id = kSingleTrackId;
   op.clip_id = kSingleClipId;
-  op.source_id = kSingleSourceId;
+  op.asset_id = kSingleAssetId;
   op.layer = 0;
   op.source_ts = source_ts;
   op.source_in = std::chrono::nanoseconds::zero();

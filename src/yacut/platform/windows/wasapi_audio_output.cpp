@@ -26,6 +26,8 @@
 #include <span>
 #include <thread>
 
+#include "yacut/platform/windows/win32_com.hpp"
+
 namespace yacut::platform::windows {
 namespace {
 
@@ -78,14 +80,6 @@ WAVEFORMATEXTENSIBLE make_float_format(const hal::AudioOutputConfig& config) noe
   fmt.dwChannelMask = static_cast<DWORD>(config.effective_layout().effective_mask());
   fmt.SubFormat = kSubtypeIeeeFloat;
   return fmt;
-}
-
-template <class T>
-void safe_release(T*& ptr) noexcept {
-  if (ptr != nullptr) {
-    ptr->Release();
-    ptr = nullptr;
-  }
 }
 
 }  // namespace
@@ -196,30 +190,26 @@ class DesktopAudioOutput::Impl {
   enum class Cmd : std::uint8_t { none, start, stop, close };
 
   void run() {
-    const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    const bool com_owned = SUCCEEDED(com_hr);
+    ComScope com_scope;
 
-    IMMDeviceEnumerator* enumerator = nullptr;
-    IMMDevice* device = nullptr;
-    IAudioClient* client = nullptr;
-    IAudioRenderClient* render_client = nullptr;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    ComPtr<IMMDevice> device;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render_client;
     HANDLE audio_event = nullptr;
     UINT32 buffer_frames = 0;
 
     auto cleanup = [&]() noexcept {
-      if (client != nullptr) {
+      if (client) {
         client->Stop();
       }
-      safe_release(render_client);
-      safe_release(client);
-      safe_release(device);
-      safe_release(enumerator);
+      render_client.reset();
+      client.reset();
+      device.reset();
+      enumerator.reset();
       if (audio_event != nullptr) {
         CloseHandle(audio_event);
         audio_event = nullptr;
-      }
-      if (com_owned) {
-        CoUninitialize();
       }
     };
 
@@ -233,23 +223,27 @@ class DesktopAudioOutput::Impl {
       cv_.notify_all();
     };
 
-    if (FAILED(CoCreateInstance(kClsidMmDeviceEnumerator, nullptr, CLSCTX_ALL,
-                                kIidImmDeviceEnumerator,
-                                reinterpret_cast<void**>(&enumerator))) ||
-        enumerator == nullptr) {
+    if (!com_scope.ok()) {
       fail_open();
       return;
     }
 
-    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)) ||
-        device == nullptr) {
+    if (FAILED(CoCreateInstance(kClsidMmDeviceEnumerator, nullptr, CLSCTX_ALL,
+                                kIidImmDeviceEnumerator,
+                                reinterpret_cast<void**>(enumerator.put()))) ||
+        !enumerator) {
+      fail_open();
+      return;
+    }
+
+    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.put())) || !device) {
       fail_open();
       return;
     }
 
     if (FAILED(device->Activate(kIidIAudioClient, CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(&client))) ||
-        client == nullptr) {
+                                reinterpret_cast<void**>(client.put()))) ||
+        !client) {
       fail_open();
       return;
     }
@@ -276,8 +270,8 @@ class DesktopAudioOutput::Impl {
     }
 
     if (FAILED(client->GetService(kIidIAudioRenderClient,
-                                  reinterpret_cast<void**>(&render_client))) ||
-        render_client == nullptr) {
+                                  reinterpret_cast<void**>(render_client.put()))) ||
+        !render_client) {
       fail_open();
       return;
     }

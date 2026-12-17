@@ -35,7 +35,7 @@ namespace {
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
 using yacut::core::RationalFps;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::draft::AssetOpener;
 using yacut::editor::EditorConfig;
 using yacut::editor::ExportConfig;
@@ -64,15 +64,12 @@ constexpr Rgb kYellow{230, 230, 20};
 
 class TestOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view path) override {
+  yacut::core::Status open(std::string_view, std::string_view path) override {
     if (!std::filesystem::is_regular_file(std::filesystem::path(std::string(path)))) {
       return ErrorCode::container_open_failed;
     }
-    return SourceId{++next_};
+    return {};
   }
-
- private:
-  SourceId next_ = 0;
 };
 
 std::filesystem::path temp_dir() {

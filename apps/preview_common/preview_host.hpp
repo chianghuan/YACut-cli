@@ -329,18 +329,15 @@ class ConsoleMetricsSink final : public core::MetricsSink {
 // 桌面宿主：只校验文件可打开；容器探测与解码由编辑器内部完成。
 class DesktopAssetOpener final : public draft::AssetOpener {
  public:
-  core::Expected<core::SourceId> open(std::string_view, std::string_view path) override {
+  core::Status open(std::string_view, std::string_view path) override {
     const std::string text(path);
     const std::u8string encoded(text.begin(), text.end());
     std::error_code error;
     if (!std::filesystem::is_regular_file(std::filesystem::path(encoded), error) || error) {
       return core::ErrorCode::container_open_failed;
     }
-    return core::SourceId{++next_};
+    return {};
   }
-
- private:
-  core::SourceId next_ = 0;
 };
 
 inline std::string pad_number(std::int64_t value, std::size_t width) {

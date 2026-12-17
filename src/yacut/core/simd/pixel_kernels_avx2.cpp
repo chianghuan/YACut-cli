@@ -134,7 +134,7 @@ void blit_row_1to1_source_over_avx2(std::uint8_t* dst, const std::uint8_t* src,
     } else {
       for (std::size_t i = 0; i < 8; ++i) {
         blend_pixel_bgra(dst + (x + i) * 4, src + (x + i) * 4, source_is_rgba, 255U,
-                         hal::BlendMode::source_over, dst_is_black);
+                         BlendMode::source_over, dst_is_black);
       }
     }
   }

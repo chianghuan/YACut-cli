@@ -130,17 +130,15 @@ class VideoPipeline final : public EpochParticipant {
 
   mutable std::mutex plan_mutex_;
   EditorContent content_snapshot_;
-  core::Timeline video_timeline_;
-  std::shared_ptr<const core::Timeline> video_timeline_snapshot_;
+  core::SequenceSpecSnapshot spec_snapshot_;
   std::vector<core::TrackId> active_tracks_;
-  std::uint64_t spec_version_ = 0;
   core::CachedRenderPlanBuilder plan_builder_;
 
   bool prewarm_has_last_ = false;
   std::chrono::nanoseconds last_prewarm_playhead_{0};
   int last_prewarm_direction_ = 1;
   bool last_prewarm_keyframe_mode_ = false;
-  std::uint64_t last_prewarm_spec_version_ = 0;
+  std::weak_ptr<const core::SequenceSpec> last_prewarm_spec_;
 
   std::unique_ptr<core::PreviewSink> sink_;
   std::unique_ptr<core::ExportSink> export_sink_;

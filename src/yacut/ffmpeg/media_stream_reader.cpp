@@ -506,6 +506,13 @@ class MediaStreamReader::Impl {
         if (nominal.count() == 0) {
           nominal = rational_to_nanoseconds(stream->avg_frame_rate);
         }
+        const AVRational rate = (stream->avg_frame_rate.num > 0 && stream->avg_frame_rate.den > 0)
+                                    ? stream->avg_frame_rate
+                                    : stream->r_frame_rate;
+        if (rate.num > 0 && rate.den > 0) {
+          info.video.fps_num = static_cast<std::uint32_t>(rate.num);
+          info.video.fps_den = static_cast<std::uint32_t>(rate.den);
+        }
       } else if (kind == StreamKind::audio) {
         info.audio.sample_rate =
             static_cast<std::uint32_t>(std::max(parameters->sample_rate, 0));

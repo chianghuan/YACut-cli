@@ -12,9 +12,7 @@
 #include <cstdint>
 
 #include "yacut/core/color_math.hpp"
-#include "yacut/hal/media_info.hpp"
-#include "yacut/hal/renderer.hpp"
-#include "yacut/hal/video_encoder.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
 
@@ -24,41 +22,41 @@ inline constexpr std::uint8_t clamp_u8(int value) noexcept {
 
 // ─── 平面 YUV 格式判定与色度维度（Metal / Vulkan 共用）───
 
-inline constexpr bool is_10bit_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::p010 || fmt == hal::PixelFormat::yuv420p10le ||
-         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le ||
-         fmt == hal::PixelFormat::yuva420p10le || fmt == hal::PixelFormat::yuva422p10le ||
-         fmt == hal::PixelFormat::yuva444p10le;
+inline constexpr bool is_10bit_yuv(PixelFormat fmt) noexcept {
+  return fmt == PixelFormat::p010 || fmt == PixelFormat::yuv420p10le ||
+         fmt == PixelFormat::yuv422p10le || fmt == PixelFormat::yuv444p10le ||
+         fmt == PixelFormat::yuva420p10le || fmt == PixelFormat::yuva422p10le ||
+         fmt == PixelFormat::yuva444p10le;
 }
 
-inline constexpr bool is_2plane_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::nv12 || fmt == hal::PixelFormat::p010;
+inline constexpr bool is_2plane_yuv(PixelFormat fmt) noexcept {
+  return fmt == PixelFormat::nv12 || fmt == PixelFormat::p010;
 }
 
-inline constexpr bool is_3plane_yuv(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::yuv420p || fmt == hal::PixelFormat::yuv422p ||
-         fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuv420p10le ||
-         fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuv444p10le;
+inline constexpr bool is_3plane_yuv(PixelFormat fmt) noexcept {
+  return fmt == PixelFormat::yuv420p || fmt == PixelFormat::yuv422p ||
+         fmt == PixelFormat::yuv444p || fmt == PixelFormat::yuv420p10le ||
+         fmt == PixelFormat::yuv422p10le || fmt == PixelFormat::yuv444p10le;
 }
 
-inline constexpr bool is_4plane_yuva(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::yuva420p || fmt == hal::PixelFormat::yuva422p ||
-         fmt == hal::PixelFormat::yuva444p || fmt == hal::PixelFormat::yuva420p10le ||
-         fmt == hal::PixelFormat::yuva422p10le || fmt == hal::PixelFormat::yuva444p10le;
+inline constexpr bool is_4plane_yuva(PixelFormat fmt) noexcept {
+  return fmt == PixelFormat::yuva420p || fmt == PixelFormat::yuva422p ||
+         fmt == PixelFormat::yuva444p || fmt == PixelFormat::yuva420p10le ||
+         fmt == PixelFormat::yuva422p10le || fmt == PixelFormat::yuva444p10le;
 }
 
-inline constexpr bool is_planar_yuv_format(hal::PixelFormat fmt) noexcept {
+inline constexpr bool is_planar_yuv_format(PixelFormat fmt) noexcept {
   return is_2plane_yuv(fmt) || is_3plane_yuv(fmt) || is_4plane_yuva(fmt);
 }
 
-inline void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::uint32_t height,
+inline void chroma_dimensions(PixelFormat fmt, std::uint32_t width, std::uint32_t height,
                               std::uint32_t& cw, std::uint32_t& ch) noexcept {
-  if (fmt == hal::PixelFormat::yuv444p || fmt == hal::PixelFormat::yuva444p ||
-      fmt == hal::PixelFormat::yuv444p10le || fmt == hal::PixelFormat::yuva444p10le) {
+  if (fmt == PixelFormat::yuv444p || fmt == PixelFormat::yuva444p ||
+      fmt == PixelFormat::yuv444p10le || fmt == PixelFormat::yuva444p10le) {
     cw = width;
     ch = height;
-  } else if (fmt == hal::PixelFormat::yuv422p || fmt == hal::PixelFormat::yuva422p ||
-             fmt == hal::PixelFormat::yuv422p10le || fmt == hal::PixelFormat::yuva422p10le) {
+  } else if (fmt == PixelFormat::yuv422p || fmt == PixelFormat::yuva422p ||
+             fmt == PixelFormat::yuv422p10le || fmt == PixelFormat::yuva422p10le) {
     cw = (width + 1U) / 2U;
     ch = height;
   } else {
@@ -67,41 +65,11 @@ inline void chroma_dimensions(hal::PixelFormat fmt, std::uint32_t width, std::ui
   }
 }
 
-// ─── 视频编码自动码率估算（Soft / HW / VideoToolbox 共用）───
-
-inline std::uint64_t estimate_auto_video_bitrate(const hal::VideoEncoderConfig& config) noexcept {
-  double bpp = 0.16;
-  switch (config.quality_preset) {
-    case hal::VideoQualityPreset::low:
-      bpp = 0.05;
-      break;
-    case hal::VideoQualityPreset::standard:
-      bpp = 0.10;
-      break;
-    case hal::VideoQualityPreset::high:
-      bpp = 0.18;
-      break;
-    case hal::VideoQualityPreset::ultra:
-      bpp = 0.32;
-      break;
-  }
-  if (config.codec == hal::VideoCodec::hevc) {
-    bpp *= 0.65;
-  } else if (config.codec == hal::VideoCodec::av1 || config.codec == hal::VideoCodec::vp9) {
-    bpp *= 0.55;
-  }
-  const double fps =
-      static_cast<double>(config.fps_numerator) / static_cast<double>(config.fps_denominator);
-  const double pixels_per_sec =
-      static_cast<double>(config.width) * static_cast<double>(config.height) * fps;
-  return std::max<std::uint64_t>(200'000ULL, static_cast<std::uint64_t>(pixels_per_sec * bpp));
-}
-
 // ─── CPU 定点 Q8 RGB32(BGRA8/RGBA8) → 各 YUV 平面格式转换（零 libswscale）───
 
 inline void convert_rgb32_to_yuv420p(const std::uint8_t* src, std::uint32_t width,
                                      std::uint32_t height, bool is_rgba,
-                                     const hal::ColorInfo& color, std::uint8_t* y_plane,
+                                     const ColorInfo& color, std::uint8_t* y_plane,
                                      std::size_t y_stride, std::uint8_t* u_plane,
                                      std::size_t u_stride, std::uint8_t* v_plane,
                                      std::size_t v_stride) noexcept {
@@ -146,7 +114,7 @@ inline void convert_rgb32_to_yuv420p(const std::uint8_t* src, std::uint32_t widt
 }
 
 inline void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width,
-                                  std::uint32_t height, bool is_rgba, const hal::ColorInfo& color,
+                                  std::uint32_t height, bool is_rgba, const ColorInfo& color,
                                   std::uint8_t* y_plane, std::size_t y_stride,
                                   std::uint8_t* uv_plane, std::size_t uv_stride) noexcept {
   const color_math::RgbToYuvFixedQ8 c = color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
@@ -189,7 +157,7 @@ inline void convert_rgb32_to_nv12(const std::uint8_t* src, std::uint32_t width,
 }
 
 inline void convert_rgb32_to_p010(const std::uint8_t* src, std::uint32_t width,
-                                  std::uint32_t height, bool is_rgba, const hal::ColorInfo& color,
+                                  std::uint32_t height, bool is_rgba, const ColorInfo& color,
                                   std::uint8_t* y_plane, std::size_t y_stride,
                                   std::uint8_t* uv_plane, std::size_t uv_stride) noexcept {
   const color_math::RgbToYuvFixedQ8 c = color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
@@ -240,7 +208,7 @@ inline void convert_rgb32_to_p010(const std::uint8_t* src, std::uint32_t width,
 }
 
 inline void convert_rgb32_to_p210(const std::uint8_t* src, std::uint32_t width,
-                                  std::uint32_t height, bool is_rgba, const hal::ColorInfo& color,
+                                  std::uint32_t height, bool is_rgba, const ColorInfo& color,
                                   std::uint8_t* y_plane, std::size_t y_stride,
                                   std::uint8_t* uv_plane, std::size_t uv_stride) noexcept {
   const color_math::RgbToYuvFixedQ8 c = color_math::rgb_to_yuv_fixed_q8(color.matrix, color.range);
@@ -281,7 +249,7 @@ inline void convert_rgb32_to_p210(const std::uint8_t* src, std::uint32_t width,
 
 inline void convert_rgb32_to_yuv420p10le(const std::uint8_t* src, std::uint32_t width,
                                         std::uint32_t height, bool is_rgba,
-                                        const hal::ColorInfo& color, std::uint8_t* y_plane,
+                                        const ColorInfo& color, std::uint8_t* y_plane,
                                         std::size_t y_stride, std::uint8_t* u_plane,
                                         std::size_t u_stride, std::uint8_t* v_plane,
                                         std::size_t v_stride) noexcept {
@@ -336,7 +304,7 @@ inline void convert_rgb32_to_yuv420p10le(const std::uint8_t* src, std::uint32_t 
 
 inline void convert_rgb32_to_yuv422p10le(const std::uint8_t* src, std::uint32_t width,
                                         std::uint32_t height, bool is_rgba,
-                                        const hal::ColorInfo& color, std::uint8_t* y_plane,
+                                        const ColorInfo& color, std::uint8_t* y_plane,
                                         std::size_t y_stride, std::uint8_t* u_plane,
                                         std::size_t u_stride, std::uint8_t* v_plane,
                                         std::size_t v_stride) noexcept {
@@ -395,7 +363,7 @@ inline void unpremultiply_rgb8(int& r, int& g, int& b, int a, bool is_premultipl
 // BGRA8/RGBA8 -> 10-bit 4:4:4:4 YUVA444P10LE（ProRes 4444 / 4444 XQ 专用，零色度抽样，全范围 10-bit Alpha）。
 inline void convert_rgb32_to_yuva444p10le(const std::uint8_t* src, std::uint32_t width,
                                           std::uint32_t height, bool is_rgba,
-                                          bool is_premultiplied, const hal::ColorInfo& color,
+                                          bool is_premultiplied, const ColorInfo& color,
                                           std::uint8_t* y_plane, std::size_t y_stride,
                                           std::uint8_t* u_plane, std::size_t u_stride,
                                           std::uint8_t* v_plane, std::size_t v_stride,
@@ -436,7 +404,7 @@ inline void convert_rgb32_to_yuva444p10le(const std::uint8_t* src, std::uint32_t
 // BGRA8/RGBA8 -> 主 YUV420P（直通 RGB）+ 辅灰度 YUV420P（Y=直通 Alpha [0..255], U=V=128），供 WebM VP9 Alpha 双流编码。
 inline void convert_rgb32_to_yuv420p_with_alpha(
     const std::uint8_t* src, std::uint32_t width, std::uint32_t height, bool is_rgba,
-    bool is_premultiplied, const hal::ColorInfo& color, std::uint8_t* y_plane,
+    bool is_premultiplied, const ColorInfo& color, std::uint8_t* y_plane,
     std::size_t y_stride, std::uint8_t* u_plane, std::size_t u_stride, std::uint8_t* v_plane,
     std::size_t v_stride, std::uint8_t* ay_plane, std::size_t ay_stride, std::uint8_t* au_plane,
     std::size_t au_stride, std::uint8_t* av_plane, std::size_t av_stride) noexcept {

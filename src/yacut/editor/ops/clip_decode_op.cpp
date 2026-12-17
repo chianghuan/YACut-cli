@@ -35,7 +35,7 @@ double dbg_ms() noexcept {
 core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipDecodeOp& op,
                                                std::span<const core::EvaluatedInput>,
                                                const core::VideoToken& token) {
-  auto guard = ctx.sessions().acquire_active(op.clip_id, op.source_id);
+  auto guard = ctx.sessions().acquire_active(op.clip_id, op.asset_id);
   if (!guard) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }

@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -74,12 +75,17 @@ RenderNodeEvaluator::RenderNodeEvaluator(EditorRuntime& runtime, hal::IRenderer&
 
 RenderNodeEvaluator::~RenderNodeEvaluator() = default;
 
-void RenderNodeEvaluator::set_sources(std::unordered_map<core::SourceId, SourceEntry> sources) {
+void RenderNodeEvaluator::set_assets(std::unordered_map<core::AssetId, AssetEntry> sources) {
   std::lock_guard<std::mutex> lock(impl_->ctx.mutex);
-  impl_->ctx.sources = std::move(sources);
+  impl_->ctx.assets = std::move(sources);
 }
 
 void RenderNodeEvaluator::set_track_count(std::size_t track_count) noexcept {
+  // 软上限为 0（桌面端默认不限制）时，不额外裁剪闲置 cooldown 槽数，仅靠 TTL 回收。
+  if (impl_->config.session_config.soft_max_decoders == 0U) {
+    impl_->ctx.sessions().set_max_idle_cooldown_sessions(0U);
+    return;
+  }
   // 纯闲置 cooldown 槽数与有效视频轨道数按比例挂钩（约 0.5x，夹在 [1, soft_max / 3]）：
   // 当前帧活跃片段受 active_now_clips 保护不计入闲置槽，避免多段切点/Scrub 堆积过多冗余解码器。
   const std::size_t soft_cap =
@@ -187,7 +193,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
     for (const core::Clip* c : now_clips) {
       pipeline::ClipPrewarmTarget t;
       t.clip_id = c->id;
-      t.source_id = c->source;
+      t.asset_id = c->asset_id;
       t.boundary = playhead;
       t.is_overlap_transition = has_same_track_overlap(*c);
       t.clip_start = c->timeline_start;
@@ -229,7 +235,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
         const core::Timestamp a_start = active->timeline_start;
         const core::Timestamp a_end = core::clip_end(*active);
         const bool intervals_overlap = a_start < c_end && c_start < a_end;
-        if (active->source == c->source && active->id != c->id && !intervals_overlap) {
+        if (active->asset_id == c->asset_id && active->id != c->id && !intervals_overlap) {
           donor_claimed[i] = true;
           covered_by_same_source_handoff = true;
           break;
@@ -243,7 +249,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
 
     pipeline::ClipPrewarmTarget t;
     t.clip_id = c->id;
-    t.source_id = c->source;
+    t.asset_id = c->asset_id;
     t.boundary = dir > 0 ? c->timeline_start : core::clip_end(*c);
     t.is_overlap_transition = overlap;
     t.clip_start = c->timeline_start;
@@ -262,7 +268,63 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
   return out;
 }
 
+bool spec_has_extended_decode_sources(const core::SequenceSpec& spec) noexcept {
+  if (!spec.compound_clips.empty()) {
+    return true;
+  }
+  for (const auto& [track_id, mod] : spec.track_modifiers) {
+    (void)track_id;
+    if (!mod.transition_extra_clips.empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void append_spec_dry_run_targets(const core::SequenceSpec& spec, core::Timestamp playhead, int dir,
+                                 std::chrono::nanoseconds lookahead, WindowScanResult& scanned) {
+  if (!spec_has_extended_decode_sources(spec)) {
+    return;
+  }
+  const core::Timestamp probe_ts =
+      std::max(core::Timestamp{0}, playhead + (dir >= 0 ? lookahead : -lookahead));
+  const core::RenderPlan future = core::build_render_plan(spec, probe_ts);
+  std::unordered_set<core::ClipId> seen;
+  seen.reserve(scanned.targets.size() + 8U);
+  for (const auto& t : scanned.targets) {
+    seen.insert(t.clip_id);
+  }
+  for (const core::ClipDecodeOp& dec : core::extract_decode_targets(future)) {
+    if (seen.insert(dec.clip_id).second) {
+      scanned.targets.push_back(pipeline::ClipPrewarmTarget{
+          dec.clip_id, dec.asset_id, probe_ts, dec.is_overlap_transition});
+    }
+  }
+}
+
 }  // namespace
+
+bool RenderNodeEvaluator::needs_prewarm_work(const core::SequenceSpec& spec,
+                                              core::Timestamp playhead, int direction,
+                                              bool keyframe_scrub_mode,
+                                              bool include_now_clips, double speed) const noexcept {
+  if (!spec.timeline) {
+    return false;
+  }
+  const auto st = impl_->ctx.sessions().stats();
+  if (st.cooldown_decoders > 0 || st.warm_l0_containers > 0 || st.warm_l1_decoders > 0) {
+    return true;
+  }
+  if (keyframe_scrub_mode && !include_now_clips) {
+    return false;
+  }
+  const int dir = direction < 0 ? -1 : 1;
+  const auto lookahead = effective_lookahead(impl_->config, speed);
+  WindowScanResult scanned =
+      scan_prewarm_window(*spec.timeline, playhead, dir, lookahead, include_now_clips);
+  append_spec_dry_run_targets(spec, playhead, dir, lookahead, scanned);
+  return !scanned.targets.empty();
+}
 
 bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
                                               core::Timestamp playhead, int direction,
@@ -279,6 +341,47 @@ bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
   const WindowScanResult scanned =
       scan_prewarm_window(timeline, playhead, direction, lookahead, include_now_clips);
   return !scanned.targets.empty();
+}
+
+void RenderNodeEvaluator::prewarm_window(const core::SequenceSpec& spec, core::Timestamp playhead,
+                                          int direction, bool keyframe_scrub_mode,
+                                          bool include_now_clips, core::CancelView cancel,
+                                          std::uint64_t epoch, double speed) {
+  if (cancel.cancelled(epoch) || !spec.timeline) {
+    return;
+  }
+  const int dir = direction < 0 ? -1 : 1;
+  const auto lookahead = effective_lookahead(impl_->config, speed);
+  WindowScanResult scanned =
+      scan_prewarm_window(*spec.timeline, playhead, dir, lookahead, include_now_clips);
+  append_spec_dry_run_targets(spec, playhead, dir, lookahead, scanned);
+
+  pipeline::ClipSessionManager& sessions = impl_->ctx.sessions();
+  const auto before_stats = sessions.stats();
+  if (scanned.targets.empty() && before_stats.cooldown_decoders == 0 &&
+      before_stats.warm_l0_containers == 0 && before_stats.warm_l1_decoders == 0) {
+    return;
+  }
+
+  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir,
+                       scanned.targets, keyframe_scrub_mode, scanned.active_now_clips, cancel,
+                       epoch);
+  if (trace_prewarm_enabled()) {
+    const auto after_stats = sessions.stats();
+    if (after_stats.warm_l1_decoders != before_stats.warm_l1_decoders ||
+        after_stats.warm_l0_containers != before_stats.warm_l0_containers ||
+        after_stats.evictions != before_stats.evictions) {
+      std::fprintf(stderr,
+                   "[renderplan-prewarm] now=%.3fs targets=%zu open=%zu/%zu "
+                   "(active=%zu warm_l1=%zu cool=%zu l0=%zu hits=%llu handoffs=%llu)\n",
+                   static_cast<double>(playhead.count()) / 1e9, scanned.targets.size(),
+                   after_stats.total_open_decoders(), after_stats.soft_max_decoders,
+                   after_stats.active_decoders, after_stats.warm_l1_decoders,
+                   after_stats.cooldown_decoders, after_stats.warm_l0_containers,
+                   static_cast<unsigned long long>(after_stats.prewarm_hits),
+                   static_cast<unsigned long long>(after_stats.same_source_handoffs));
+    }
+  }
 }
 
 void RenderNodeEvaluator::prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
@@ -324,15 +427,12 @@ void RenderNodeEvaluator::prewarm_window(const core::Timeline& timeline, core::T
 void RenderNodeEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
                                            core::Timestamp playhead, int direction,
                                            bool keyframe_scrub_mode, bool include_now_clips) {
-  if (spec.timeline == nullptr) {
-    return;
-  }
-  prewarm_window(*spec.timeline, playhead, direction, keyframe_scrub_mode, include_now_clips);
+  prewarm_window(spec, playhead, direction, keyframe_scrub_mode, include_now_clips);
 }
 
 void RenderNodeEvaluator::abort_in_flight(bool permanent) noexcept {
   impl_->ctx.sessions().for_each_session(
-      [permanent](core::ClipId, core::SourceId, pipeline::ClipSessionState,
+      [permanent](core::ClipId, core::AssetId, pipeline::ClipSessionState,
                   const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         static_cast<RealClipDecodeSession*>(sess.get())->abort_in_flight(permanent);
       });
@@ -341,7 +441,7 @@ void RenderNodeEvaluator::abort_in_flight(bool permanent) noexcept {
 void RenderNodeEvaluator::quiesce(std::uint64_t /*epoch*/,
                                    std::chrono::nanoseconds /*target*/) {
   impl_->ctx.sessions().for_each_session(
-      [](core::ClipId, core::SourceId, pipeline::ClipSessionState,
+      [](core::ClipId, core::AssetId, pipeline::ClipSessionState,
          const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         static_cast<RealClipDecodeSession*>(sess.get())->quiesce();
       });
@@ -362,7 +462,7 @@ core::Status RenderNodeEvaluator::position_sources(const EditorContent& content,
 
   core::Status first_err{};
   impl_->ctx.sessions().for_each_session(
-      [&](core::ClipId clip_id, core::SourceId, pipeline::ClipSessionState,
+      [&](core::ClipId clip_id, core::AssetId, pipeline::ClipSessionState,
           const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         auto* real = static_cast<RealClipDecodeSession*>(sess.get());
         const auto found = active_reqs.find(clip_id);
@@ -389,7 +489,7 @@ core::Status RenderNodeEvaluator::reset_local(const EditorContent& content, std:
     active_reqs.emplace(req.clip_id, req);
   }
   impl_->ctx.sessions().for_each_session(
-      [&](core::ClipId clip_id, core::SourceId, pipeline::ClipSessionState,
+      [&](core::ClipId clip_id, core::AssetId, pipeline::ClipSessionState,
           const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         if (const auto found = active_reqs.find(clip_id); found != active_reqs.end()) {
           static_cast<RealClipDecodeSession*>(sess.get())
@@ -401,7 +501,7 @@ core::Status RenderNodeEvaluator::reset_local(const EditorContent& content, std:
 
 void RenderNodeEvaluator::resume(std::uint64_t /*epoch*/) {
   impl_->ctx.sessions().for_each_session(
-      [](core::ClipId, core::SourceId, pipeline::ClipSessionState,
+      [](core::ClipId, core::AssetId, pipeline::ClipSessionState,
          const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         static_cast<RealClipDecodeSession*>(sess.get())->resume();
       });
@@ -410,7 +510,7 @@ void RenderNodeEvaluator::resume(std::uint64_t /*epoch*/) {
 std::uint64_t RenderNodeEvaluator::total_reader_seeks() const noexcept {
   std::uint64_t total = 0;
   impl_->ctx.sessions().for_each_session(
-      [&total](core::ClipId, core::SourceId, pipeline::ClipSessionState,
+      [&total](core::ClipId, core::AssetId, pipeline::ClipSessionState,
                const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         total += static_cast<const RealClipDecodeSession*>(sess.get())->reader_seeks();
       });
@@ -420,7 +520,7 @@ std::uint64_t RenderNodeEvaluator::total_reader_seeks() const noexcept {
 std::uint64_t RenderNodeEvaluator::total_decoder_flushes() const noexcept {
   std::uint64_t total = 0;
   impl_->ctx.sessions().for_each_session(
-      [&total](core::ClipId, core::SourceId, pipeline::ClipSessionState,
+      [&total](core::ClipId, core::AssetId, pipeline::ClipSessionState,
                const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         total += static_cast<const RealClipDecodeSession*>(sess.get())->decoder_flushes();
       });
@@ -434,7 +534,7 @@ std::size_t RenderNodeEvaluator::gc_expired() noexcept {
 void RenderNodeEvaluator::clear_idle() noexcept { impl_->ctx.sessions().clear_idle(); }
 
 void RenderNodeEvaluator::retain_and_rebind_sessions(
-    const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+    const std::function<std::optional<core::AssetId>(core::ClipId, core::AssetId)>&
         rebind) noexcept {
   impl_->ctx.sessions().retain_and_rebind_sessions(rebind);
 }

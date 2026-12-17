@@ -51,6 +51,7 @@ class FrameRef {
 
   // 只读视图；返回 nullptr 表示无效帧。
   const void* payload() const noexcept { return handle_.data(); }
+  void* mutable_payload() const noexcept { return handle_.data(); }
   std::size_t size() const noexcept { return handle_.size(); }
 
   // 类型化只读访问；T 必须与创建该缓冲的 traits 约定一致。

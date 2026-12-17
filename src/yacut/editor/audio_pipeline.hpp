@@ -109,7 +109,7 @@ class AudioPipeline final : public EpochParticipant {
   core::IAudioCommitter* offline_committer_ = nullptr;
   std::unique_ptr<core::SpscAudioRingBuffer> ring_;
   EditorContent content_snapshot_;
-  std::shared_ptr<const SourceTable> sources_snapshot_;
+  std::shared_ptr<const AssetTable> sources_snapshot_;
   std::vector<core::TrackId> track_order_;
   std::map<core::TrackId, std::unique_ptr<AudioTrackDecoder>> tracks_;
   std::unique_ptr<core::AudioMixer> mixer_;

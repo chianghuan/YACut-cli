@@ -157,6 +157,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   core::SerialExecutor& io_exec_;
   core::SerialExecutor& decode_exec_;
   std::uint32_t fps_numerator_ = 30;
+  std::uint32_t fps_denominator_ = 1;
   bool prefer_platform_buffer_ = false;
   SourceProbeCache* probe_cache_ = nullptr;
   // 保护 reader_/packets_/demux_/clip_decoder_ 指针在并发 abort_in_flight()/统计读取与

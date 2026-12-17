@@ -14,7 +14,7 @@
 //      warm_l1   -> 已按该片段 SPS/PPS configure 解码器（计入软上限，可按距离淘汰）
 //      active    -> 正在被当前帧使用（in_flight > 0，绝不淘汰，必发允许超发）
 //      cooldown  -> 离开活跃区后的短暂冷却留存（默认 1.5s，防反拖 Scrub 抖动且支持同源硬切过户）
-// 3. 自动同源硬切过户：新片段激活时若发现同 SourceId 的空闲 cooldown 会话，
+// 3. 自动同源硬切过户：新片段激活时若发现同 AssetId 的空闲 cooldown 会话，
 //    直接零重开、零重配原地接管；若同源旧片段仍在 active（交叠转场），绝不抢占而另开独立会话；
 // 4. 三级回收（软上限 + 距离/LRU 淘汰 + 冷却超时）+ 高速 Scrub（keyframe 模式）自动抑制
 //    投机 L1 预热，彻底避免句柄/内存膨胀与预热风暴。
@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/platform_profile.hpp"
 #include "yacut/core/runtime/cancel_view.hpp"
 #include "yacut/core/runtime/request.hpp"
 
@@ -58,7 +59,7 @@ class IClipDecodeSession {
 
 struct ClipPrewarmTarget {
   core::ClipId clip_id = 0;
-  core::SourceId source_id = 0;
+  core::AssetId asset_id = 0;
   std::chrono::nanoseconds boundary{0};
   bool is_overlap_transition = false;
   // 可选片段时间线区间 [clip_start, clip_end)；有效时用于在追帧跳过后自动回收过站 warm 会话。
@@ -67,10 +68,11 @@ struct ClipPrewarmTarget {
 };
 
 struct ClipSessionManagerConfig {
-  // 解码器软上限（含 active + warm_l1 + cooldown）：
-  // active 与进入必达窗口的 overlap_transition 允许超发并如实记账，
+  // 解码器软上限（含 active + warm_l1 + cooldown；0 表示不限制，桌面端默认不限制，移动端默认 12 路）：
+  // 非 0 时 active 与进入必达窗口的 overlap_transition 允许超发并如实记账，
   // 投机 warm_l1 与 cooldown 严格服从软上限与 LRU 淘汰。
-  std::size_t soft_max_decoders = 12;
+  std::size_t soft_max_decoders =
+      core::memory_profile() == core::MemoryProfile::desktop ? 0U : 12U;
   // 非当前活跃帧的纯空闲 cooldown 槽数上限（0 表示不额外限制，仅受 soft_max_decoders 与 TTL 约束）；
   // 编辑器层可按有效视频轨道数动态按比例配置，控制多段切换/Scrub 时的峰值内存。
   std::size_t max_idle_cooldown_sessions = 0;
@@ -103,7 +105,7 @@ class ClipSessionManager {
 
  public:
   using SessionFactory =
-      std::function<std::unique_ptr<IClipDecodeSession>(core::ClipId, core::SourceId)>;
+      std::function<std::unique_ptr<IClipDecodeSession>(core::ClipId, core::AssetId)>;
   using WallClock = std::chrono::steady_clock;
 
   // RAII 活跃会话守卫：持有期间该 ClipSession 处于 active 且不可淘汰，
@@ -145,10 +147,10 @@ class ClipSessionManager {
   // 激活指定片段的解码会话（用于本帧真实解码，必达允许超发）：
   // 1. 命中 active / cooldown / warm_l1：直接零重建复用；
   // 2. 命中 warm_l0：复用已开容器，补做 configure_decoder()；
-  // 3. 未命中 clip_id 但存在同 SourceId 的空闲 cooldown 会话：零重开原地过户；
+  // 3. 未命中 clip_id 但存在同 AssetId 的空闲 cooldown 会话：零重开原地过户；
   // 4. 全未命中：冷开容器 + configure_decoder()。
   core::Expected<ActiveGuard> acquire_active(
-      core::ClipId clip_id, core::SourceId source_id,
+      core::ClipId clip_id, core::AssetId asset_id,
       WallClock::time_point now_wall = WallClock::now());
 
   // 驱动窗口预热与冷却淘汰（可由 Dry-Run RenderPlan 提取的 targets 喂入，支持独立后台线程并发调用）：
@@ -173,12 +175,12 @@ class ClipSessionManager {
 
   // 草稿替换时推进代次并清理所有不匹配新草稿的空闲会话（仅保留 keep 返回 true 的热会话）。
   void retain_matching_sessions(
-      const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept;
+      const std::function<bool(core::ClipId, core::AssetId)>& keep) noexcept;
 
-  // 草稿替换时推进代次：若 rebind 返回新 SourceId 则保留热会话并重绑 source_id（适用于
-  // (clip_id, path) 匹配但宿主分配了新 SourceId 的增量编辑）；返回 nullopt 则关闭淘汰。
+  // 草稿替换时推进代次：若 rebind 返回新 AssetId 则保留热会话并重绑 asset_id（适用于
+  // (clip_id, path) 匹配但宿主分配了新 AssetId 的增量编辑）；返回 nullopt 则关闭淘汰。
   void retain_and_rebind_sessions(
-      const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+      const std::function<std::optional<core::AssetId>(core::ClipId, core::AssetId)>&
           rebind) noexcept;
 
   // 查询某个 ClipId 当前所处 5 态之一。
@@ -186,7 +188,7 @@ class ClipSessionManager {
 
   // 遍历当前所有已创建的会话快照（供控制面屏障 quiesce/abort/reposition 与统计聚合使用，锁外回调）。
   void for_each_session(
-      const std::function<void(core::ClipId, core::SourceId, ClipSessionState,
+      const std::function<void(core::ClipId, core::AssetId, ClipSessionState,
                                const std::shared_ptr<IClipDecodeSession>&)>& fn) const;
 
   ClipSessionStats stats() const noexcept;

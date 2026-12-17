@@ -56,6 +56,9 @@ class FFmpegD3D11VAVideoDecoder final : public hal::IVideoDecoder {
   core::Task<core::Expected<hal::DecodedFrame>> retrieve(const core::VideoToken& token) override;
   core::Status signal_end_of_stream() override;
   core::Status flush() override;
+  void set_discard_before_pts(std::optional<std::chrono::nanoseconds> min_pts) noexcept override;
+  void set_defer_export_flush(bool defer) noexcept override;
+  void commit_pending_exports() noexcept override;
   std::chrono::nanoseconds latency() const noexcept override;
 
  private:

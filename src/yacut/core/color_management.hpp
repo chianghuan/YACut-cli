@@ -19,7 +19,7 @@
 
 #include "yacut/core/cube_lut.hpp"
 #include "yacut/core/error.hpp"
-#include "yacut/hal/media_info.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
 
@@ -33,7 +33,7 @@ struct ColorManagementConfig {
   std::string ocio_builtin_config;
   // 可选工作色彩空间名称覆盖（为空时按 WorkingColorSpace 推导，如 "ACEScg"）。
   std::string working_color_space;
-  // 可选输出 Display / View / Look 覆盖（为空时按目标 hal::ColorInfo 自动匹配）。
+  // 可选输出 Display / View / Look 覆盖（为空时按目标 ColorInfo 自动匹配）。
   std::string display_name;
   std::string view_name;
   std::string look_name;
@@ -54,24 +54,24 @@ class IColorManagementBackend {
   // 烘焙输入变换（IDT：源素材色彩 -> 工作线性空间），结果按变换键内部缓存复用。
   // 返回 nullptr 表示无需 3D LUT（可由常规解析 EOTF + Bradford 3×3 矩阵直通）。
   virtual std::shared_ptr<const BakedColorLut3D> bake_input_lut(
-      const hal::ColorInfo& src_color, hal::ColorPrimaries working_primaries,
+      const ColorInfo& src_color, ColorPrimaries working_primaries,
       std::string_view src_space_override = {}) const = 0;
 
   // 烘焙输出变换（ODT / Display View + 可选 Look / .cube LUT：工作线性空间 -> 目标输出色彩）。
   // 返回 nullptr 表示无需 3D LUT。
   virtual std::shared_ptr<const BakedColorLut3D> bake_output_lut(
-      hal::ColorPrimaries working_primaries, const hal::ColorInfo& dst_color,
+      ColorPrimaries working_primaries, const ColorInfo& dst_color,
       std::string_view display_override = {}, std::string_view view_override = {}) const = 0;
 
   // CPU 直算输入变换（rgb_triplets 长度须为 3 的倍数，就地修改），用于无 GPU / 单测对账。
-  virtual Status apply_input_cpu(std::span<float> rgb_triplets, const hal::ColorInfo& src_color,
-                                 hal::ColorPrimaries working_primaries,
+  virtual Status apply_input_cpu(std::span<float> rgb_triplets, const ColorInfo& src_color,
+                                 ColorPrimaries working_primaries,
                                  std::string_view src_space_override = {}) const = 0;
 
   // CPU 直算输出变换（rgb_triplets 长度须为 3 的倍数，就地修改），用于无 GPU / 单测对账。
   virtual Status apply_output_cpu(std::span<float> rgb_triplets,
-                                  hal::ColorPrimaries working_primaries,
-                                  const hal::ColorInfo& dst_color,
+                                  ColorPrimaries working_primaries,
+                                  const ColorInfo& dst_color,
                                   std::string_view display_override = {},
                                   std::string_view view_override = {}) const = 0;
 

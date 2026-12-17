@@ -25,11 +25,13 @@
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/core/platform_profile.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
 #include "yacut/draft/draft_asset.hpp"
+#include "yacut/draft/draft_loader.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
@@ -90,8 +92,9 @@ struct EditorConfig {
   std::chrono::milliseconds drain_timeout{2000};
   // 暂停态单帧刷新的等待超时上限；<= 0 时回落到默认值 2000ms。
   std::chrono::milliseconds refresh_timeout{2000};
-  // 解码会话软上限（传给 ClipSessionManager，默认 12 路；active 与交叠转场必达允许超发）。
-  std::size_t decode_session_soft_limit = 12;
+  // 解码会话软上限（传给 ClipSessionManager，0 表示不限制；桌面端默认不限制，移动端默认 12 路）。
+  std::size_t decode_session_soft_limit =
+      core::memory_profile() == core::MemoryProfile::desktop ? 0U : 12U;
   // 优先从 BackendRegistry 懒创建离屏 GPU 渲染器（如 Vulkan / Metal）；false 时强制使用 CPU 渲染器。
   bool prefer_gpu = true;
   // 可选：显式指定优先尝试的渲染后端名称（如 "vulkan" / "apple_metal" 或测试注入名）；
@@ -133,6 +136,8 @@ class YACutEditor {
   const core::IColorManagementBackend* color_management() const noexcept;
   // 轨道显示顺序（草稿 tracks[] 原顺序）。
   const std::vector<core::TrackId>& track_order() const noexcept { return track_order_; }
+  // 持久草稿 ID 映射表（供宿主按草稿字符串 ID 查运行时 AssetId / TrackId / ClipId）。
+  const draft::DraftIdRegistry& id_registry() const noexcept { return id_registry_; }
 
   // 渲染参数版本：合成阶段每拍取用一次，替换版本不重建管线。
   core::EffectParamsVersion& effect_params() noexcept;
@@ -210,6 +215,7 @@ class YACutEditor {
   std::shared_ptr<EditorPipeline> shared_pipeline_;
   bool shared_pipeline_has_audio_ = false;
   EditorContent content_;
+  draft::DraftIdRegistry id_registry_;
   std::vector<std::string> warnings_;
   std::vector<core::TrackId> track_order_;
   bool loaded_ = false;

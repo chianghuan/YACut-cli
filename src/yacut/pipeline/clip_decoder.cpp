@@ -222,7 +222,7 @@ void ClipDecoder::publish_cursor() noexcept {
   if (request_.has_value()) {
     snap.has_clip = true;
     snap.clip_id = request_->clip_id;
-    snap.source = request_->source;
+    snap.asset_id = request_->asset_id;
     snap.reversed = request_->reversed;
   }
   snap.exhausted = demux_exhausted_;
@@ -274,7 +274,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
     co_return VideoResult::no_material();
   }
   // 倒放的低位 EOS：素材时间轴零点（origin）以下没有可呈现帧。
-  if (reversed && source_ts < std::chrono::nanoseconds::zero()) {
+  if (source_ts < std::chrono::nanoseconds::zero()) {
     co_return VideoResult::end_of_stream();
   }
 
@@ -308,7 +308,7 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
   const bool clip_changed =
       request.has_value() != request_.has_value() ||
       (request.has_value() && (request->clip_id != request_->clip_id ||
-                               request->source != request_->source ||
+                               request->asset_id != request_->asset_id ||
                                request->reversed != request_->reversed));
   const bool keyframe_mode =
       token.keyframe_only ||
@@ -420,10 +420,22 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       (!demux_exhausted_ && stream_continuity_broken_) || demux_.stream_dropped();
   if (!have_epoch_ || token.context.epoch != epoch_ || clip_changed || jump_to_keyframe ||
       stream_broken || keyframe_mode) {
+    // 同源硬切无缝前向续解（如 c1[0..4s) -> c2[4s..8.5s)）：
+    // 同一素材、均为正放、流未断连且目标不早于当前已解进度时，直接免 flush / 免 seek 顺着当前 GOP 续解，
+    // 避免硬切到长 GOP 尾部时退回上一个关键帧重解整段 240 帧。
+    const bool same_asset_forward_cut =
+        have_epoch_ && token.context.epoch == epoch_ && clip_changed &&
+        request.has_value() && request_.has_value() &&
+        request->asset_id == request_->asset_id &&
+        !request->reversed && !request_->reversed &&
+        !demux_exhausted_ && !stream_broken && !keyframe_mode && !jump_to_keyframe &&
+        last_decoded_pts_.has_value() &&
+        source_ts + kSelectionTolerance >= *last_decoded_pts_;
     const bool can_continue_same_gop =
-        have_epoch_ && !clip_changed && !reversed && !demux_exhausted_ &&
-        !stream_broken && !keyframe_mode && !jump_to_keyframe &&
-        demux_.continued_for(token.context.epoch);
+        same_asset_forward_cut ||
+        (have_epoch_ && !clip_changed && !reversed && !demux_exhausted_ &&
+         !stream_broken && !keyframe_mode && !jump_to_keyframe &&
+         demux_.continued_for(token.context.epoch));
     if (can_continue_same_gop) {
       // 只在正放（非 scrub）时早丢：scrub 与反向目标需要保留低处帧，prune 会把刚解出的窗口削掉。
       const bool moving_forward =
@@ -498,7 +510,9 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
           co_return VideoResult::cancelled();
         }
         if (packet.error() == ErrorCode::container_eof) {
-          co_return VideoResult::end_of_stream();
+          // Keyframe Scrub 位于素材合法时长内但之后无关键帧时返回 missing 而非 EOS，
+          // 避免下游把快速拖动误判为确定性越界清屏闪黑。
+          co_return VideoResult::missing();
         }
         co_return VideoResult::failed(ExecError::execution_failed);
       }
@@ -546,10 +560,30 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
     co_return VideoResult::missing();
   }
 
+  // 退出本次 decode 时始终清除前置丢帧提示并一次性提交所有延迟的共享纹理 Flush，
+  // 避免追帧期间每解 1 帧就触发一次 GPU Flush，同时保证返回给渲染器及留在 reorder_ 里的帧全部可见。
+  struct DecodeBatchGuard {
+    hal::IVideoDecoder* dec = nullptr;
+    explicit DecodeBatchGuard(hal::IVideoDecoder* d) noexcept : dec(d) {
+      if (dec != nullptr) {
+        dec->set_defer_export_flush(true);
+      }
+    }
+    ~DecodeBatchGuard() {
+      if (dec != nullptr) {
+        dec->set_discard_before_pts(std::nullopt);
+        dec->commit_pending_exports();
+        dec->set_defer_export_flush(false);
+      }
+    }
+  } batch_guard(decoder_.get());
+
   std::size_t packets = 0;
   std::size_t probes = 0;
   std::size_t inline_packets = 0;
   std::size_t decoded_in_token = 0;
+  bool allow_discard_hint = true;
+  bool discard_hint_used = false;
   std::chrono::nanoseconds non_kf_rollback_cursor = source_ts;
   int non_kf_rollbacks = 0;
 
@@ -627,6 +661,14 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       }
     }
 
+    // 未知时长流（或容器已耗尽）：当目标已明确越过最后一帧的完整呈现区间
+    // [last_decoded_pts, last_decoded_pts + frame_duration) 时，返回确定性 end_of_stream（透明）；
+    // 落在最后一帧呈现区间内的目标仍由下方 take_for 复用尾帧，避免交界拍丢层闪黑。
+    if (demux_exhausted_ && last_decoded_pts_.has_value() &&
+        source_ts >= *last_decoded_pts_ + frame_duration + kSelectionTolerance) {
+      co_return VideoResult::end_of_stream();
+    }
+
     if (std::optional<hal::DecodedFrame> frame =
             reorder_.take_for(source_ts, kSelectionTolerance, direction, hold,
                               demux_exhausted_ || probes >= kReorderProbeLimit,
@@ -661,9 +703,15 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         (demux_exhausted_ || (last_decoded_pts_.has_value() &&
                               *last_decoded_pts_ + kSelectionTolerance >= source_ts));
     if (reversed && (below_segment_start || evicted_before_target)) {
-      // 同一次定位后仍拿不到更早的帧，说明素材前部没有可用帧，按 EOS 收尾。
+      // 同一次定位后仍拿不到更早的帧（此时 source_ts >= 0，多为片头 Edit List / B 帧偏移缺口），
+      // 返回 missing 而非确定性 EOS，避免片头误清屏闪黑。
       if (!gop_seek_armed_) {
-        co_return VideoResult::end_of_stream();
+        co_return VideoResult::missing();
+      }
+      if (below_segment_start && discard_hint_used) {
+        // 仅当上一次确实启用了前置丢帧且触发 below_segment_start 时关闭前置丢帧保底；
+        // 正常倒放跨 GOP 边界（如 4.167s -> 4.150s）仍保留前置丢帧加速。
+        allow_discard_hint = false;
       }
       gop_seek_armed_ = false;
       const core::Status flushed = decoder_->flush();
@@ -715,6 +763,9 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
                                               : std::chrono::nanoseconds::zero();
       }
       if (fallback_target.has_value()) {
+        if (discard_hint_used) {
+          allow_discard_hint = false;
+        }
         gop_seek_armed_ = false;
         const core::Status flushed = decoder_->flush();
         if (!flushed.ok()) {
@@ -743,9 +794,10 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
       }
     }
 
-    // 回退后仍早于本段最早产出帧（或已无更早关键帧，即素材开头缺口）：该 target 无帧。
+    // 回退后仍早于本段最早产出帧（或已无更早关键帧，即素材开头缺口，此时 source_ts >= 0）：
+    // 返回 missing 而非确定性 EOS，防止片头缺口触发误清屏闪黑。
     if (below_segment_start) {
-      co_return reversed ? VideoResult::end_of_stream() : VideoResult::missing();
+      co_return VideoResult::missing();
     }
 
     // 正放同代次下，若重排缓冲（含保留帧）已整体越过目标且经探测确认不会再有更早 B 帧到达，
@@ -916,6 +968,28 @@ core::Task<VideoResult> ClipDecoder::decode_on_executor(const core::VideoToken& 
         is_non_reference_slice(packet.value().packet,
                                config_.decoder.selected_capabilities.codec)) {
       continue;
+    }
+
+    // 长 GOP 追帧期间向硬解后端透传前置丢帧阈值：跳过马上会被淘汰的废帧导出（如 D3D11VA
+    // CopySubresourceRegion），仅在非 Scrub/非容差抓帧且未触发 below_segment_start 回退时启用。
+    if (playback_mode && !token.scrub.active && !use_tolerance && allow_discard_hint) {
+      if (reversed && reverse_drop_enabled && safe_floor > std::chrono::nanoseconds::zero()) {
+        decoder_->set_discard_before_pts(safe_floor);
+        discard_hint_used = true;
+      } else if (!reversed) {
+        const std::chrono::nanoseconds fwd_floor =
+            source_ts - std::max(forward_margin, frame_duration * 4);
+        if (fwd_floor > std::chrono::nanoseconds::zero()) {
+          decoder_->set_discard_before_pts(fwd_floor);
+          discard_hint_used = true;
+        } else {
+          decoder_->set_discard_before_pts(std::nullopt);
+        }
+      } else {
+        decoder_->set_discard_before_pts(std::nullopt);
+      }
+    } else {
+      decoder_->set_discard_before_pts(std::nullopt);
     }
 
     const bool submitted = decoder_->submit_packet(packet.value().packet).ok();

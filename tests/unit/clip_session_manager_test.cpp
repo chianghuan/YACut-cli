@@ -17,7 +17,7 @@ namespace {
 using yacut::core::Clip;
 using yacut::core::ClipId;
 using yacut::core::SequenceSpec;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::Timeline;
 using yacut::core::TrackId;
@@ -31,7 +31,7 @@ std::chrono::nanoseconds ms(std::int64_t v) { return std::chrono::milliseconds(v
 
 struct FakeCounters {
   ClipId created_clip = 0;
-  SourceId source = 0;
+  AssetId source = 0;
   int open_calls = 0;
   int configure_calls = 0;
   int handoff_calls = 0;
@@ -60,10 +60,10 @@ struct SessionRecorder {
   std::vector<std::unique_ptr<FakeCounters>> log;
 
   ClipSessionManager::SessionFactory factory() {
-    return [this](ClipId clip_id, SourceId source_id) -> std::unique_ptr<IClipDecodeSession> {
+    return [this](ClipId clip_id, AssetId asset_id) -> std::unique_ptr<IClipDecodeSession> {
       auto c = std::make_unique<FakeCounters>();
       c->created_clip = clip_id;
-      c->source = source_id;
+      c->source = asset_id;
       FakeCounters& ref = *c;
       log.push_back(std::move(c));
       return std::make_unique<FakeClipSession>(ref);
@@ -80,10 +80,10 @@ TEST(ClipSessionManager, SameSourceOverlapGetsTwoIndependentSessionsNoThrashing)
   ClipSessionManager mgr(cfg, rec.factory());
 
   const auto now = ClipSessionManager::WallClock::now();
-  // Clip 1 和 Clip 2 指向同一个 SourceId(77) 但同时活跃（同源交叠转场）：
+  // Clip 1 和 Clip 2 指向同一个 AssetId(77) 但同时活跃（同源交叠转场）：
   // 必须各自拿到独立解码会话，绝不复刻 Olive 的同源共享 seek thrashing 缺陷！
-  auto g1 = mgr.acquire_active(ClipId{1}, SourceId{77}, now);
-  auto g2 = mgr.acquire_active(ClipId{2}, SourceId{77}, now);
+  auto g1 = mgr.acquire_active(ClipId{1}, AssetId{77}, now);
+  auto g2 = mgr.acquire_active(ClipId{2}, AssetId{77}, now);
   ASSERT_TRUE(g1.has_value() && g2.has_value());
   EXPECT_NE(g1.value().get(), g2.value().get());
   EXPECT_EQ(rec.log.size(), std::size_t{2});
@@ -109,16 +109,16 @@ TEST(ClipSessionManager, SameSourceHardCutHandsOffCooldownSessionWithZeroReopen)
   const auto t0 = ClipSessionManager::WallClock::now();
   IClipDecodeSession* raw_first = nullptr;
   {
-    auto g1 = mgr.acquire_active(ClipId{1}, SourceId{55}, t0);
+    auto g1 = mgr.acquire_active(ClipId{1}, AssetId{55}, t0);
     ASSERT_TRUE(g1.has_value());
     raw_first = g1.value().get();
   }
   // Clip 1 播完离开进入 cooldown。
   EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cooldown);
 
-  // 同源硬切到 Clip 2（同 SourceId 55）：应直接把 Clip 1 的热会话原地过户给 Clip 2，
+  // 同源硬切到 Clip 2（同 AssetId 55）：应直接把 Clip 1 的热会话原地过户给 Clip 2，
   // 零重开、零重配！
-  auto g2 = mgr.acquire_active(ClipId{2}, SourceId{55}, t0 + std::chrono::milliseconds(50));
+  auto g2 = mgr.acquire_active(ClipId{2}, AssetId{55}, t0 + std::chrono::milliseconds(50));
   ASSERT_TRUE(g2.has_value());
   EXPECT_EQ(g2.value().get(), raw_first);
   EXPECT_EQ(rec.log.size(), std::size_t{1});
@@ -139,11 +139,11 @@ TEST(ClipSessionManager, OverlapTwoStagePrewarmL0ThenCommitWindowL1AndZeroRebuil
 
   const auto t0 = ClipSessionManager::WallClock::now();
   // 先占满 1 路 active。
-  auto g_active = mgr.acquire_active(ClipId{1}, SourceId{10}, t0);
+  auto g_active = mgr.acquire_active(ClipId{1}, AssetId{10}, t0);
   ASSERT_TRUE(g_active.has_value());
 
   // 1. 远期窗口（dist = 1500ms > 400ms）：交叠转场只开 L0 容器，绝不占解码器防抖动浪费。
-  ClipPrewarmTarget target{ClipId{2}, SourceId{20}, ms(1500), /*is_overlap_transition=*/true};
+  ClipPrewarmTarget target{ClipId{2}, AssetId{20}, ms(1500), /*is_overlap_transition=*/true};
   mgr.sync_window(t0, ms(0), +1, {target}, /*keyframe_scrub_mode=*/false);
   EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::warm_l0);
   EXPECT_EQ(mgr.stats().warm_l0_containers, std::size_t{1});
@@ -159,7 +159,7 @@ TEST(ClipSessionManager, OverlapTwoStagePrewarmL0ThenCommitWindowL1AndZeroRebuil
   EXPECT_EQ(rec.log[1]->configure_calls, 1);
 
   // 3. 真正跨入转场激活：命中预热，零重开零重配！
-  auto g2 = mgr.acquire_active(ClipId{2}, SourceId{20}, t0);
+  auto g2 = mgr.acquire_active(ClipId{2}, AssetId{20}, t0);
   ASSERT_TRUE(g2.has_value());
   EXPECT_EQ(rec.log[1]->open_calls, 1);
   EXPECT_EQ(rec.log[1]->configure_calls, 1);
@@ -176,26 +176,26 @@ TEST(ClipSessionManager, SuppressesPrewarmDuringFastScrubAndEvictsByLruAndTtl) {
   const auto t0 = ClipSessionManager::WallClock::now();
   // 高速 keyframe Scrub：抑制投机预热，不得产生预热风暴。
   mgr.sync_window(t0, ms(0), +1,
-                  {ClipPrewarmTarget{ClipId{10}, SourceId{100}, ms(500), false}},
+                  {ClipPrewarmTarget{ClipId{10}, AssetId{100}, ms(500), false}},
                   /*keyframe_scrub_mode=*/true);
   EXPECT_EQ(mgr.state_of(ClipId{10}), ClipSessionState::cold);
   EXPECT_TRUE(rec.log.empty());
 
   // 正常打开 2 个会话进入 cooldown 后再开第 3 个：按 LRU 驱逐最老的 Clip 1。
   {
-    auto g1 = mgr.acquire_active(ClipId{1}, SourceId{101}, t0);
+    auto g1 = mgr.acquire_active(ClipId{1}, AssetId{101}, t0);
     ASSERT_TRUE(g1.has_value());
   }
   {
-    auto g2 = mgr.acquire_active(ClipId{2}, SourceId{102}, t0 + std::chrono::milliseconds(100));
+    auto g2 = mgr.acquire_active(ClipId{2}, AssetId{102}, t0 + std::chrono::milliseconds(100));
     ASSERT_TRUE(g2.has_value());
   }
   // 刷新 Clip 2 使其比 Clip 1 更新。
   {
-    auto g2_again = mgr.acquire_active(ClipId{2}, SourceId{102}, t0 + std::chrono::milliseconds(200));
+    auto g2_again = mgr.acquire_active(ClipId{2}, AssetId{102}, t0 + std::chrono::milliseconds(200));
     ASSERT_TRUE(g2_again.has_value());
   }
-  auto g3 = mgr.acquire_active(ClipId{3}, SourceId{103}, t0 + std::chrono::milliseconds(300));
+  auto g3 = mgr.acquire_active(ClipId{3}, AssetId{103}, t0 + std::chrono::milliseconds(300));
   ASSERT_TRUE(g3.has_value());
   EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cold);
   EXPECT_EQ(rec.log[0]->close_calls, 1);
@@ -214,7 +214,7 @@ TEST(ClipSessionManager, DryRunRenderPlanFeedsPrewarmEndToEnd) {
   Clip c1;
   c1.id = 1;
   c1.track = 0;
-  c1.source = 101;
+  c1.asset_id = 101;
   c1.timeline_start = ms(0);
   c1.source_out = ms(3000);
   ASSERT_TRUE(tl.add_clip(c1).ok());
@@ -222,13 +222,13 @@ TEST(ClipSessionManager, DryRunRenderPlanFeedsPrewarmEndToEnd) {
   Clip c2;
   c2.id = 2;
   c2.track = 1;
-  c2.source = 202;
+  c2.asset_id = 202;
   c2.timeline_start = ms(4000);
   c2.source_out = ms(3000);
   ASSERT_TRUE(tl.add_clip(c2).ok());
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
 
   SessionRecorder rec;
   ClipSessionManagerConfig cfg;
@@ -240,7 +240,7 @@ TEST(ClipSessionManager, DryRunRenderPlanFeedsPrewarmEndToEnd) {
   const auto future = yacut::core::build_render_plan(spec, ms(4500));
   std::vector<ClipPrewarmTarget> targets;
   for (const auto& dec : yacut::core::extract_decode_targets(future)) {
-    targets.push_back(ClipPrewarmTarget{dec.clip_id, dec.source_id, ms(4000),
+    targets.push_back(ClipPrewarmTarget{dec.clip_id, dec.asset_id, ms(4000),
                                         dec.is_overlap_transition});
   }
   mgr.sync_window(ClipSessionManager::WallClock::now(), ms(2500), +1, targets, false);
@@ -261,15 +261,15 @@ TEST(ClipSessionManager, IdleCooldownCapProtectsActiveNowAndEvictsOldestIdle) {
   const auto t0 = ClipSessionManager::WallClock::now();
   // 激活 3 个异源片段后释放进入 cooldown（模拟当前帧仅 Clip 3 在播，Clip 1/2 已离开播放头）。
   {
-    auto g1 = mgr.acquire_active(ClipId{1}, SourceId{101}, t0);
+    auto g1 = mgr.acquire_active(ClipId{1}, AssetId{101}, t0);
     ASSERT_TRUE(g1.has_value());
   }
   {
-    auto g2 = mgr.acquire_active(ClipId{2}, SourceId{102}, t0 + std::chrono::milliseconds(10));
+    auto g2 = mgr.acquire_active(ClipId{2}, AssetId{102}, t0 + std::chrono::milliseconds(10));
     ASSERT_TRUE(g2.has_value());
   }
   {
-    auto g3 = mgr.acquire_active(ClipId{3}, SourceId{103}, t0 + std::chrono::milliseconds(20));
+    auto g3 = mgr.acquire_active(ClipId{3}, AssetId{103}, t0 + std::chrono::milliseconds(20));
     ASSERT_TRUE(g3.has_value());
   }
   EXPECT_EQ(mgr.stats().cooldown_decoders, std::size_t{3});
@@ -313,11 +313,11 @@ TEST(ClipSessionManager, SyncWindowRespectsCancelViewAndDiscardsStaleSession) {
   };
 
   ClipSessionManagerConfig cfg;
-  ClipSessionManager mgr(cfg, [&](ClipId, SourceId) -> std::unique_ptr<IClipDecodeSession> {
+  ClipSessionManager mgr(cfg, [&](ClipId, AssetId) -> std::unique_ptr<IClipDecodeSession> {
     return std::make_unique<CancellingSession>(epochs, admission, opened, closed);
   });
 
-  ClipPrewarmTarget target{ClipId{1}, SourceId{10}, ms(500), false};
+  ClipPrewarmTarget target{ClipId{1}, AssetId{10}, ms(500), false};
   mgr.sync_window(ClipSessionManager::WallClock::now(), ms(0), +1, {target}, false, {},
                   epochs.view(), start_epoch);
 
@@ -330,7 +330,7 @@ TEST(ClipSessionManager, SyncWindowRespectsCancelViewAndDiscardsStaleSession) {
 TEST(ClipSessionManager, AcquireActiveAndRetainMatchingPreventDraftSwapStaleReuse) {
   std::vector<std::unique_ptr<FakeCounters>> log;
   ClipSessionManagerConfig cfg;
-  ClipSessionManager mgr(cfg, [&](ClipId cid, SourceId sid) -> std::unique_ptr<IClipDecodeSession> {
+  ClipSessionManager mgr(cfg, [&](ClipId cid, AssetId sid) -> std::unique_ptr<IClipDecodeSession> {
     auto c = std::make_unique<FakeCounters>();
     c->created_clip = cid;
     c->source = sid;
@@ -342,37 +342,37 @@ TEST(ClipSessionManager, AcquireActiveAndRetainMatchingPreventDraftSwapStaleReus
   const auto t0 = ClipSessionManager::WallClock::now();
   // 旧草稿：Clip 1 -> Source 100，Clip 2 -> Source 200。
   {
-    auto g1 = mgr.acquire_active(ClipId{1}, SourceId{100}, t0);
+    auto g1 = mgr.acquire_active(ClipId{1}, AssetId{100}, t0);
     ASSERT_TRUE(g1.has_value());
-    auto g2 = mgr.acquire_active(ClipId{2}, SourceId{200}, t0);
+    auto g2 = mgr.acquire_active(ClipId{2}, AssetId{200}, t0);
     ASSERT_TRUE(g2.has_value());
   }
   EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cooldown);
   EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::cooldown);
 
   // 换草稿：Clip 1 保持同源保留，Clip 2 不匹配被立即清理。
-  mgr.retain_matching_sessions([](ClipId cid, SourceId sid) {
-    return cid == ClipId{1} && sid == SourceId{100};
+  mgr.retain_matching_sessions([](ClipId cid, AssetId sid) {
+    return cid == ClipId{1} && sid == AssetId{100};
   });
   EXPECT_EQ(mgr.state_of(ClipId{1}), ClipSessionState::cooldown);
   EXPECT_EQ(mgr.state_of(ClipId{2}), ClipSessionState::cold);
   EXPECT_EQ(log[1]->close_calls, 1);
 
-  // 若直接用不同 SourceId 请求同 ClipId=1，acquire_active 必须淘汰旧会话重开，绝不串画。
+  // 若直接用不同 AssetId 请求同 ClipId=1，acquire_active 必须淘汰旧会话重开，绝不串画。
   {
-    auto g1_new = mgr.acquire_active(ClipId{1}, SourceId{999}, t0);
+    auto g1_new = mgr.acquire_active(ClipId{1}, AssetId{999}, t0);
     ASSERT_TRUE(g1_new.has_value());
   }
   ASSERT_EQ(log.size(), std::size_t{3});
   EXPECT_EQ(log[0]->close_calls, 1);
-  EXPECT_EQ(log[2]->source, SourceId{999});
+  EXPECT_EQ(log[2]->source, AssetId{999});
 }
 
-TEST(ClipSessionManager, RetainAndRebindReusesSessionWhenSourceIdChangesForSamePath) {
+TEST(ClipSessionManager, RetainAndRebindReusesSessionWhenAssetIdChangesForSamePath) {
   std::vector<std::unique_ptr<FakeCounters>> log;
   ClipSessionManagerConfig cfg;
   cfg.soft_max_decoders = 4;
-  ClipSessionManager mgr(cfg, [&](ClipId cid, SourceId sid) -> std::unique_ptr<IClipDecodeSession> {
+  ClipSessionManager mgr(cfg, [&](ClipId cid, AssetId sid) -> std::unique_ptr<IClipDecodeSession> {
     auto c = std::make_unique<FakeCounters>();
     c->created_clip = cid;
     c->source = sid;
@@ -383,16 +383,16 @@ TEST(ClipSessionManager, RetainAndRebindReusesSessionWhenSourceIdChangesForSameP
 
   const auto t0 = ClipSessionManager::WallClock::now();
   {
-    auto g1 = mgr.acquire_active(ClipId{42}, SourceId{100}, t0);
+    auto g1 = mgr.acquire_active(ClipId{42}, AssetId{100}, t0);
     ASSERT_TRUE(g1.has_value());
-    auto g2 = mgr.acquire_active(ClipId{99}, SourceId{200}, t0);
+    auto g2 = mgr.acquire_active(ClipId{99}, AssetId{200}, t0);
     ASSERT_TRUE(g2.has_value());
   }
 
-  // 同 clip_id=42 对应同路径但宿主分配了新 SourceId=500：保留并重绑；clip_id=99 淘汰。
-  mgr.retain_and_rebind_sessions([](ClipId cid, SourceId /*old_sid*/) -> std::optional<SourceId> {
+  // 同 clip_id=42 对应同路径但宿主分配了新 AssetId=500：保留并重绑；clip_id=99 淘汰。
+  mgr.retain_and_rebind_sessions([](ClipId cid, AssetId /*old_sid*/) -> std::optional<AssetId> {
     if (cid == ClipId{42}) {
-      return SourceId{500};
+      return AssetId{500};
     }
     return std::nullopt;
   });
@@ -401,9 +401,9 @@ TEST(ClipSessionManager, RetainAndRebindReusesSessionWhenSourceIdChangesForSameP
   EXPECT_EQ(log[0]->close_calls, 0);
   EXPECT_EQ(log[1]->close_calls, 1);
 
-  // 使用新 SourceId=500 再次获取 clip_id=42：必须直接命中热会话，零重开。
+  // 使用新 AssetId=500 再次获取 clip_id=42：必须直接命中热会话，零重开。
   {
-    auto g1_reused = mgr.acquire_active(ClipId{42}, SourceId{500}, t0);
+    auto g1_reused = mgr.acquire_active(ClipId{42}, AssetId{500}, t0);
     ASSERT_TRUE(g1_reused.has_value());
   }
   EXPECT_EQ(log.size(), std::size_t{2});
@@ -419,9 +419,9 @@ TEST(ClipSessionManager, SyncWindowNeverEvictsCloserWarmForFartherTargetAndSkips
 
   const auto t0 = ClipSessionManager::WallClock::now();
   const std::vector<ClipPrewarmTarget> targets{
-      ClipPrewarmTarget{ClipId{1}, SourceId{101}, ms(200), false, ms(200), ms(500)},
-      ClipPrewarmTarget{ClipId{2}, SourceId{102}, ms(500), false, ms(500), ms(800)},
-      ClipPrewarmTarget{ClipId{3}, SourceId{103}, ms(900), false, ms(900), ms(1200)},
+      ClipPrewarmTarget{ClipId{1}, AssetId{101}, ms(200), false, ms(200), ms(500)},
+      ClipPrewarmTarget{ClipId{2}, AssetId{102}, ms(500), false, ms(500), ms(800)},
+      ClipPrewarmTarget{ClipId{3}, AssetId{103}, ms(900), false, ms(900), ms(1200)},
   };
   mgr.sync_window(t0, ms(0), +1, targets, false);
 
@@ -441,7 +441,7 @@ TEST(ClipSessionManager, SyncWindowPurgesPassedWarmSessionsIncludingOverlapCommi
 
   const auto t0 = ClipSessionManager::WallClock::now();
   const ClipPrewarmTarget overlap_target{
-      ClipId{5}, SourceId{505}, ms(200), /*is_overlap_transition=*/true, ms(200), ms(500)};
+      ClipId{5}, AssetId{505}, ms(200), /*is_overlap_transition=*/true, ms(200), ms(500)};
   mgr.sync_window(t0, ms(0), +1, {overlap_target}, false);
   EXPECT_EQ(mgr.state_of(ClipId{5}), ClipSessionState::warm_l1);
 

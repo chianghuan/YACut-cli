@@ -95,28 +95,6 @@ Timestamp ms_to_ns(std::int64_t ms) noexcept {
   return Timestamp{static_cast<std::int64_t>(ms * 1'000'000)};
 }
 
-// FNV-1a 32 位：把生产端的字符串轨道 id 映射为运行时 TrackId。
-// 同一字符串在任何加载中得到相同值；结果 0 被跳过（运行时以 0 作缺省）。
-TrackId hash_track_id(std::string_view text) noexcept {
-  std::uint32_t hash = 2166136261U;
-  for (const unsigned char byte : text) {
-    hash ^= byte;
-    hash *= 16777619U;
-  }
-  return hash;
-}
-
-// FNV-1a 64 位：把草稿中的全局唯一字符串片段 id 映射为运行时 ClipId。
-// 同一字符串在任何加载中得到相同值；结果 0 被跳过（运行时以 0 作缺省）。
-ClipId hash_clip_id(std::string_view text) noexcept {
-  std::uint64_t hash = 14695981039346656037ULL;
-  for (const unsigned char byte : text) {
-    hash ^= byte;
-    hash *= 1099511628211ULL;
-  }
-  return hash;
-}
-
 // ---------- transform 附件 ----------
 
 void read_xy(const json& object, const char* key, double fallback, std::string_view label,
@@ -205,9 +183,9 @@ std::optional<LayerTransform> read_transform_attachment(
 
 void load_clip(const json& clip_object, std::size_t index, TrackId track,
                std::string_view track_id, TrackKind kind, float track_volume, bool track_muted,
-               const Canvas& canvas, const std::unordered_map<std::string, SourceId>& assets,
-               const std::unordered_map<std::string, ClipId>& assigned_clips,
-               std::unordered_set<std::string>& seen_clip_ids, LoadResult& result) {
+               const Canvas& canvas, const std::unordered_map<std::string, AssetId>& assets,
+               DraftIdRegistry& id_registry, std::unordered_set<std::string>& seen_clip_ids,
+               LoadResult& result) {
   const std::string label =
       "track '" + std::string(track_id) + "' clip #" + std::to_string(index);
 
@@ -273,9 +251,9 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
     return;
   }
 
-  // 源区间：静态图片无需 source 字段，直接以时间线窗口作为区间；音视频必须提供 source.in/out。
+  // 源起点：静态图片无需 source 字段，直接以时间线窗口作为区间；音视频必须提供非负整数 source.in。
+  // 方案 B（时间线窗口 + 源起点 + 速度）：忽略草稿中可能残留的冗余 source.out 字段。
   std::int64_t source_begin = 0;
-  std::int64_t source_end = *end - *start;
   if (!is_image) {
     const json* source_object = find_field(clip_object, "source");
     if (source_object == nullptr || !source_object->is_object()) {
@@ -283,21 +261,11 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
       return;
     }
     const auto in = read_int(*source_object, "in");
-    const auto out = read_int(*source_object, "out");
-    if (!in || !out) {
-      result.warnings.push_back(label + ": source.in/out must be integers; skipped");
-      return;
-    }
-    if (*in == *out) {
-      result.warnings.push_back(label + ": source.in == source.out; skipped");
+    if (!in || *in < 0) {
+      result.warnings.push_back(label + ": source.in must be a non-negative integer; skipped");
       return;
     }
     source_begin = *in;
-    source_end = *out;
-    if (source_begin > source_end) {
-      std::swap(source_begin, source_end);
-      result.warnings.push_back(label + ": source.in > source.out; swapped");
-    }
   }
 
   bool reversed = false;
@@ -347,10 +315,11 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   }
   const auto span_ns = static_cast<std::int64_t>(std::llround(span_value));
 
-  const Timestamp source_start = ms_to_ns(reversed ? source_end : source_begin);
-  const Timestamp source_in = source_start;
+  // 方案 B（语义 A）：source.in 始终是时间线起点对应的源时刻；
+  // 正放向后延伸 [in, in + span)，倒放向前延伸 [in, in - span)，超出素材边界由解码层返回透明。
+  const Timestamp source_in = ms_to_ns(source_begin);
   const Timestamp source_out =
-      Timestamp{source_start.count() + (reversed ? -span_ns : span_ns)};
+      Timestamp{source_in.count() + (reversed ? -span_ns : span_ns)};
 
   float volume = 1.0F;
   if (const json* vol_field = find_field(clip_object, "volume"); vol_field != nullptr) {
@@ -401,9 +370,9 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   }
 
   Clip clip;
-  clip.id = assigned_clips.at(*clip_str_id);
+  clip.id = id_registry.intern_clip(DraftIdRegistry::make_clip_key({}, track_id, *clip_str_id));
   clip.track = track;
-  clip.source = offline ? SourceId{0} : asset_it->second;
+  clip.asset_id = offline ? AssetId{0} : asset_it->second;
   clip.layer = layer;
   clip.timeline_start = ms_to_ns(*start);
   clip.source_in = source_in;
@@ -430,7 +399,7 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
 // ---------- 素材与轨道 ----------
 
 void load_assets(const json& root, const PathResolver& paths, AssetOpener& opener,
-                 LoadResult& result) {
+                 DraftIdRegistry& id_registry, LoadResult& result) {
   const json* assets = find_field(root, "assets");
   if (assets == nullptr) {
     result.warnings.push_back("assets missing; treated as empty");
@@ -441,6 +410,7 @@ void load_assets(const json& root, const PathResolver& paths, AssetOpener& opene
     return;
   }
 
+  std::unordered_set<std::string> seen_asset_ids;
   for (std::size_t index = 0; index < assets->size(); ++index) {
     const json& asset = (*assets)[index];
     const std::string label = "asset #" + std::to_string(index);
@@ -453,7 +423,7 @@ void load_assets(const json& root, const PathResolver& paths, AssetOpener& opene
       result.warnings.push_back(label + ": missing or empty id; skipped");
       continue;
     }
-    if (result.assets.count(*id) != 0) {
+    if (!seen_asset_ids.insert(*id).second) {
       result.warnings.push_back("asset '" + *id + "': duplicate id; skipped");
       continue;
     }
@@ -467,12 +437,14 @@ void load_assets(const json& root, const PathResolver& paths, AssetOpener& opene
       result.warnings.push_back("asset '" + *id + "': path must be a relative POSIX path");
       continue;
     }
-    const auto opened = opener.open(*id, resolved.value());
-    if (!opened) {
+    const core::Status opened = opener.open(*id, resolved.value());
+    if (!opened.ok()) {
       result.warnings.push_back("asset '" + *id + "': cannot open '" + resolved.value() + "'");
       continue;
     }
-    result.assets.emplace(*id, opened.value());
+    const AssetId runtime_id = id_registry.intern_asset(*id);
+    result.assets.emplace(*id, runtime_id);
+    result.asset_paths.emplace(runtime_id, resolved.value());
   }
 }
 
@@ -484,67 +456,8 @@ struct TrackSpec {
   const json* clips = nullptr;
 };
 
-// 为字符串轨道 id 分配稳定 TrackId：先按 id 字典序排序再探测冲突，
-// 使结果只取决于 id 集合，与 tracks[] 数组顺序无关。
-std::unordered_map<std::string, TrackId> assign_track_ids(
-    const std::vector<TrackSpec>& specs) {
-  std::vector<std::string> ids;
-  ids.reserve(specs.size());
-  for (const TrackSpec& spec : specs) {
-    ids.push_back(spec.id);
-  }
-  std::sort(ids.begin(), ids.end());
-
-  std::unordered_set<TrackId> used;
-  std::unordered_map<std::string, TrackId> assigned;
-  assigned.reserve(ids.size());
-  for (const std::string& id : ids) {
-    TrackId value = hash_track_id(id);
-    while (value == 0 || used.count(value) != 0) {
-      ++value;
-    }
-    used.insert(value);
-    assigned.emplace(id, value);
-  }
-  return assigned;
-}
-
-// 为字符串片段 id 分配稳定 ClipId：先按 id 字典序排序再探测冲突，
-// 使结果只取决于 id 集合，与 tracks[] / clips[] 数组顺序无关。
-std::unordered_map<std::string, ClipId> assign_clip_ids(const std::vector<TrackSpec>& specs) {
-  std::vector<std::string> ids;
-  std::unordered_set<std::string> unique_ids;
-  for (const TrackSpec& spec : specs) {
-    if (spec.clips == nullptr || !spec.clips->is_array()) {
-      continue;
-    }
-    for (const json& clip_object : *spec.clips) {
-      if (!clip_object.is_object()) {
-        continue;
-      }
-      const auto id = read_string(clip_object, "id");
-      if (id && !id->empty() && unique_ids.insert(*id).second) {
-        ids.push_back(*id);
-      }
-    }
-  }
-  std::sort(ids.begin(), ids.end());
-
-  std::unordered_set<ClipId> used;
-  std::unordered_map<std::string, ClipId> assigned;
-  assigned.reserve(ids.size());
-  for (const std::string& id : ids) {
-    ClipId value = hash_clip_id(id);
-    while (value == 0 || used.count(value) != 0) {
-      ++value;
-    }
-    used.insert(value);
-    assigned.emplace(id, value);
-  }
-  return assigned;
-}
-
-void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
+void load_tracks(const json& root, const Canvas& canvas, DraftIdRegistry& id_registry,
+                 LoadResult& result) {
   const json* tracks = find_field(root, "tracks");
   if (tracks == nullptr || !tracks->is_array()) {
     return;  // 调用方已在结构检查中拒绝。
@@ -599,12 +512,8 @@ void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
     specs.push_back(std::move(spec));
   }
 
-  const std::unordered_map<std::string, TrackId> assigned = assign_track_ids(specs);
-  const std::unordered_map<std::string, ClipId> assigned_clips = assign_clip_ids(specs);
-  std::unordered_set<std::string> seen_clip_ids;
-
   for (const TrackSpec& spec : specs) {
-    const TrackId track = assigned.at(spec.id);
+    const TrackId track = id_registry.intern_track(DraftIdRegistry::make_track_key({}, spec.id));
     result.track_ids.emplace(spec.id, track);
     result.track_kinds.emplace(track, spec.kind);
     // tracks[] 原顺序即界面回显顺序，不排序。
@@ -617,9 +526,11 @@ void load_tracks(const json& root, const Canvas& canvas, LoadResult& result) {
       result.warnings.push_back("track '" + spec.id + "': clips must be an array; ignored");
       continue;
     }
+    // 同一轨道下 clip_id 不允许重复；不同轨道允许使用相同的字符串 clip_id（嵌套键隔离）。
+    std::unordered_set<std::string> seen_clip_ids;
     for (std::size_t index = 0; index < spec.clips->size(); ++index) {
       load_clip((*spec.clips)[index], index, track, spec.id, spec.kind, spec.volume, spec.muted,
-                canvas, result.assets, assigned_clips, seen_clip_ids, result);
+                canvas, result.assets, id_registry, seen_clip_ids, result);
     }
   }
 }
@@ -645,8 +556,79 @@ void check_version(const json& root, LoadResult& result) {
 
 }  // namespace
 
+AssetId DraftIdRegistry::intern_asset(std::string_view asset_id) {
+  std::string key(asset_id);
+  if (const auto it = assets_.find(key); it != assets_.end()) {
+    return it->second;
+  }
+  const AssetId id = next_asset_id_++;
+  assets_.emplace(std::move(key), id);
+  return id;
+}
+
+TrackId DraftIdRegistry::intern_track(std::string_view scoped_track_key) {
+  std::string key(scoped_track_key);
+  if (const auto it = tracks_.find(key); it != tracks_.end()) {
+    return it->second;
+  }
+  const TrackId id = next_track_id_++;
+  tracks_.emplace(std::move(key), id);
+  return id;
+}
+
+ClipId DraftIdRegistry::intern_clip(std::string_view scoped_clip_key) {
+  std::string key(scoped_clip_key);
+  if (const auto it = clips_.find(key); it != clips_.end()) {
+    return it->second;
+  }
+  const ClipId id = next_clip_id_++;
+  clips_.emplace(std::move(key), id);
+  return id;
+}
+
+std::optional<AssetId> DraftIdRegistry::find_asset(std::string_view asset_id) const {
+  const auto it = assets_.find(std::string(asset_id));
+  return it == assets_.end() ? std::nullopt : std::optional<AssetId>(it->second);
+}
+
+std::optional<TrackId> DraftIdRegistry::find_track(std::string_view scoped_track_key) const {
+  const auto it = tracks_.find(std::string(scoped_track_key));
+  return it == tracks_.end() ? std::nullopt : std::optional<TrackId>(it->second);
+}
+
+std::optional<ClipId> DraftIdRegistry::find_clip(std::string_view scoped_clip_key) const {
+  const auto it = clips_.find(std::string(scoped_clip_key));
+  return it == clips_.end() ? std::nullopt : std::optional<ClipId>(it->second);
+}
+
+std::string DraftIdRegistry::make_track_key(std::string_view scope, std::string_view track_id) {
+  if (scope.empty()) {
+    return std::string(track_id);
+  }
+  std::string key;
+  key.reserve(scope.size() + 1U + track_id.size());
+  key.append(scope);
+  key.push_back('\0');
+  key.append(track_id);
+  return key;
+}
+
+std::string DraftIdRegistry::make_clip_key(std::string_view scope, std::string_view track_id,
+                                           std::string_view clip_id) {
+  std::string key;
+  key.reserve((scope.empty() ? 0U : scope.size() + 1U) + track_id.size() + 1U + clip_id.size());
+  if (!scope.empty()) {
+    key.append(scope);
+    key.push_back('\0');
+  }
+  key.append(track_id);
+  key.push_back('\0');
+  key.append(clip_id);
+  return key;
+}
+
 Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths,
-                                AssetOpener& opener) {
+                                AssetOpener& opener, DraftIdRegistry* id_registry) {
   const json root = json::parse(text.begin(), text.end(), nullptr, false);
   if (root.is_discarded() || !root.is_object()) {
     return ErrorCode::invalid_argument;
@@ -676,8 +658,11 @@ Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths
   canvas.width = *width;
   canvas.height = *height;
 
-  load_assets(root, paths, opener, result);
-  load_tracks(root, canvas, result);
+  DraftIdRegistry local_registry;
+  DraftIdRegistry& registry = id_registry != nullptr ? *id_registry : local_registry;
+
+  load_assets(root, paths, opener, registry, result);
+  load_tracks(root, canvas, registry, result);
   return Expected<LoadResult>(std::move(result));
 }
 

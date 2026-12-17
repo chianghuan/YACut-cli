@@ -239,30 +239,18 @@ class StressSession {
 // 线程安全素材打开器：支持多 clone() 并发加载。
 class StressAssetOpener final : public yacut::draft::AssetOpener {
  public:
-  yacut::core::Expected<yacut::core::SourceId> open(std::string_view /*asset_id*/,
-                                                    std::string_view path) override {
+  yacut::core::Status open(std::string_view /*asset_id*/, std::string_view path) override {
     open_calls_.fetch_add(1, std::memory_order_relaxed);
     std::error_code ec;
     if (!std::filesystem::exists(std::filesystem::path(path), ec)) {
       return yacut::core::ErrorCode::container_open_failed;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    const std::string key(path);
-    auto it = ids_.find(key);
-    if (it != ids_.end()) {
-      return it->second;
-    }
-    const yacut::core::SourceId id = ++next_id_;
-    ids_.emplace(key, id);
-    return id;
+    return {};
   }
 
   std::size_t open_calls() const noexcept { return open_calls_.load(std::memory_order_relaxed); }
 
  private:
-  std::mutex mutex_;
-  std::unordered_map<std::string, yacut::core::SourceId> ids_;
-  yacut::core::SourceId next_id_ = 0;
   std::atomic<std::size_t> open_calls_{0};
 };
 
@@ -692,7 +680,7 @@ inline DraftBundle make_rich_multiclip_draft() {
          "timeline": {"start": 1400, "end": 3200}, "source": {"in": 0, "out": 1800}},
         {"id": "v1-c", "type": "video", "asset": "c", "layer": 0, "volume": 0.5,
          "reversed": true, "speed": 1.25,
-         "timeline": {"start": 3200, "end": 5000}, "source": {"in": 200, "out": 2450}}
+         "timeline": {"start": 3200, "end": 5000}, "source": {"in": 2450}}
       ]},
       {"id": "v2", "kind": "video", "clips": [
         {"id": "v2-img", "type": "image", "asset": "img", "layer": 1,

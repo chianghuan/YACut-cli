@@ -33,7 +33,7 @@ namespace {
 
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::TransportSnapshot;
 using yacut::core::TransportState;
@@ -46,11 +46,11 @@ using yacut::hal::VideoSurface;
 
 class FakeOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view path) override {
+  Status open(std::string_view, std::string_view path) override {
     if (path.find("missing") != std::string_view::npos) {
       return ErrorCode::container_open_failed;
     }
-    return SourceId{7};
+    return {};
   }
 };
 
@@ -240,15 +240,6 @@ bool wrapped_to_start(const TransportSnapshot& snapshot) {
          snapshot.playhead.count() < 500'000'000;
 }
 
-yacut::core::ClipId fnv1a_clip_id(std::string_view text) noexcept {
-  std::uint64_t hash = 14695981039346656037ULL;
-  for (const unsigned char byte : text) {
-    hash ^= byte;
-    hash *= 1099511628211ULL;
-  }
-  return hash == 0 ? 1ULL : hash;
-}
-
 std::string clip_json(std::string_view clip_id, std::string_view asset, int duration_ms) {
   return std::string(R"json({"id":")json") + std::string(clip_id) +
          R"json(","type":"video","asset":")json" + std::string(asset) +
@@ -295,7 +286,7 @@ TEST(Editor, LoadsDraftAndExposesCanvas) {
   ASSERT_TRUE(params != nullptr);
   ASSERT_EQ(params->size(), static_cast<std::size_t>(1));
   const yacut::core::LayerTransform* transform =
-      params->find(editor.track_order().front(), fnv1a_clip_id("c1"));
+      params->find(editor.track_order().front(), yacut::core::ClipId{1});
   ASSERT_TRUE(transform != nullptr);
   EXPECT_NEAR(transform->translate_x, 640.0, 1e-6);
   EXPECT_NEAR(transform->translate_y, 360.0, 1e-6);
@@ -306,7 +297,7 @@ TEST(Editor, EditorContentProvidesVideoTrackView) {
   yacut::core::Clip video;
   video.id = 1;
   video.track = 11;
-  video.source = 7;
+  video.asset_id = 7;
   video.source_out = std::chrono::seconds(1);
   ASSERT_TRUE(content.timeline.add_clip(video).ok());
 
@@ -387,11 +378,11 @@ TEST(EditorVideoPipeline, MixedContentDoesNotBuildAudioChain) {
   yacut::editor::EditorContent content;
   content.canvas_width = 640;
   content.canvas_height = 360;
-  content.sources.emplace(7, yacut::editor::SourceEntry{"audio-only.mp4"});
+  content.assets.emplace(7, yacut::editor::AssetEntry{"audio-only.mp4"});
   yacut::core::Clip video;
   video.id = 1;
   video.track = 11;
-  video.source = 7;
+  video.asset_id = 7;
   video.source_out = std::chrono::seconds(1);
   video.offline = true;
   ASSERT_TRUE(content.timeline.add_clip(video).ok());
@@ -425,11 +416,11 @@ TEST(EditorVideoPipeline, RepeatedCompileFailedAssemblyAndShutdownAreSafe) {
   EXPECT_EQ(flow.sink(), sink);
 
   yacut::editor::EditorContent invalid = empty;
-  invalid.sources.emplace(7, yacut::editor::SourceEntry{"definitely-missing.mp4"});
+  invalid.assets.emplace(7, yacut::editor::AssetEntry{"definitely-missing.mp4"});
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 11;
-  clip.source = 7;
+  clip.asset_id = 7;
   clip.source_out = std::chrono::seconds(1);
   ASSERT_TRUE(invalid.timeline.add_clip(clip).ok());
   EXPECT_FALSE(flow.compile(invalid).ok());
@@ -555,7 +546,7 @@ TEST(EditorPlayer, ReloadPublishesEffectParamsDuringRebuildAndPreservesOnFailure
   ASSERT_TRUE(after_b != nullptr);
   ASSERT_EQ(after_b->size(), std::size_t{1});
   const yacut::core::LayerTransform* tb =
-      after_b->find(editor.track_order().front(), fnv1a_clip_id("c1"));
+      after_b->find(editor.track_order().front(), yacut::core::ClipId{1});
   ASSERT_TRUE(tb != nullptr);
   EXPECT_NEAR(tb->scale_x, 0.5, 1e-6);
   EXPECT_NEAR(tb->translate_x, 320.0, 1e-6);
@@ -569,7 +560,7 @@ TEST(EditorPlayer, ReloadPublishesEffectParamsDuringRebuildAndPreservesOnFailure
   const auto after_reject = editor.effect_params().acquire();
   ASSERT_TRUE(after_reject != nullptr);
   const yacut::core::LayerTransform* tr =
-      after_reject->find(editor.track_order().front(), fnv1a_clip_id("c1"));
+      after_reject->find(editor.track_order().front(), yacut::core::ClipId{1});
   ASSERT_TRUE(tr != nullptr);
   EXPECT_NEAR(tr->scale_x, 0.5, 1e-6);
   EXPECT_NEAR(tr->translate_x, 320.0, 1e-6);
@@ -1096,11 +1087,11 @@ TEST(EditorVideoPipeline, ReplaceSinkPreservesWarmTrackChains) {
   content.canvas_width = 320;
   content.canvas_height = 180;
   content.duration = std::chrono::milliseconds(500);
-  content.sources.emplace(1, yacut::editor::SourceEntry{media->string()});
+  content.assets.emplace(1, yacut::editor::AssetEntry{media->string()});
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 10;
-  clip.source = 1;
+  clip.asset_id = 1;
   clip.timeline_start = std::chrono::nanoseconds::zero();
   clip.source_in = std::chrono::nanoseconds::zero();
   clip.source_out = std::chrono::milliseconds(500);
@@ -1265,15 +1256,12 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
 
   class RealFileOpener final : public AssetOpener {
    public:
-    Expected<SourceId> open(std::string_view, std::string_view path) override {
+    Status open(std::string_view, std::string_view path) override {
       if (!std::filesystem::exists(std::filesystem::path(path))) {
         return ErrorCode::container_open_failed;
       }
-      return SourceId{++next_};
+      return {};
     }
-
-   private:
-    std::uint64_t next_ = 0;
   };
 
   auto opener = std::make_shared<RealFileOpener>();
@@ -1341,15 +1329,12 @@ TEST(EditorPlayer, Draft13RenderPlanMultiSourceCutAndOverlapTransitionPresentCle
 
   class RealFileOpener final : public AssetOpener {
    public:
-    Expected<SourceId> open(std::string_view, std::string_view path) override {
+    Status open(std::string_view, std::string_view path) override {
       if (!std::filesystem::exists(std::filesystem::path(path))) {
         return ErrorCode::container_open_failed;
       }
-      return SourceId{++next_};
+      return {};
     }
-
-   private:
-    std::uint64_t next_ = 0;
   };
 
   auto opener = std::make_shared<RealFileOpener>();
@@ -1860,4 +1845,55 @@ TEST(EditorPlayer, SilentAudioFallbackWhenAudioDeviceOpenFails) {
   }
 
   ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(EditorPlayer, SingleTrackVideoEosPresentsClearedFrameInPreviewAndRecoversOnScrubBack) {
+  const std::optional<std::filesystem::path> media = resolve_repo_media();
+  ASSERT_TRUE(media.has_value());
+  const std::u8string root_utf8 = media->parent_path().u8string();
+  const std::u8string file_utf8 = media->filename().u8string();
+
+  auto surface = std::make_shared<FakeSurface>();
+  Fixture fixture{std::string(root_utf8.begin(), root_utf8.end())};
+  auto created = fixture.make();
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  // clip-a.mp4 约 3s，放进 6000ms 时间线窗口（方案 B：仅传 source.in=0）。
+  const std::string draft =
+      std::string(R"json({
+        "version": 1,
+        "canvas": {"width": 320, "height": 180},
+        "assets": [{"id": "a1", "path": ")json") +
+      std::string(file_utf8.begin(), file_utf8.end()) +
+      R"json("}],
+        "tracks": [{"id": "v1", "kind": "video", "clips": [
+          {"id": "c1", "type": "video", "asset": "a1", "layer": 0,
+           "timeline": {"start": 0, "end": 6000},
+           "source": {"in": 0}}
+        ]}]
+      })json";
+  ASSERT_TRUE(editor.load(draft).ok());
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+
+  YACutPlayer& player = editor.player();
+  ASSERT_TRUE(player.seek(std::chrono::milliseconds(500)).ok());
+  const std::size_t after_in_bounds = surface->presented();
+  EXPECT_TRUE(after_in_bounds > 0);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(500'000'000));
+
+  // Seek 到明确越界区（5000ms > ~3000ms 素材时长）：
+  // 预览必须真实上屏清屏帧（presented 递增、时间戳推进到 5000ms），绝不冻在 500ms 旧帧。
+  ASSERT_TRUE(player.seek(std::chrono::milliseconds(5000)).ok());
+  const std::size_t after_eos = surface->presented();
+  EXPECT_TRUE(after_eos > after_in_bounds);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(5'000'000'000));
+
+  // 从越界区 Scrub 拖回素材有效区间（600ms）：解码器与缓存未被污染，应干净恢复出帧。
+  ASSERT_TRUE(player.begin_scrub().ok());
+  ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(600)).ok());
+  EXPECT_TRUE(surface->presented() > after_eos);
+  EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(600'000'000));
+
+  ASSERT_TRUE(editor.detach_surface().ok());
 }

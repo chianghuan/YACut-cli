@@ -14,7 +14,7 @@ namespace yacut::core {
 using TokenId = std::uint64_t;
 using TrackId = std::uint32_t;
 using ClipId = std::uint64_t;
-using SourceId = std::uint64_t;
+using AssetId = std::uint64_t;
 
 enum class OutputKind {
   playback,
@@ -51,7 +51,7 @@ struct ScrubHint {
 struct ClipRequest {
   TrackId track = 0;
   ClipId clip_id = 0;
-  SourceId source = 0;
+  AssetId asset_id = 0;
   std::chrono::nanoseconds source_ts{0};
   std::chrono::nanoseconds source_in{0};
   std::chrono::nanoseconds source_out{0};

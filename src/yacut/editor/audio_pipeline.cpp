@@ -241,7 +241,7 @@ class AudioTrackDecoder final {
  public:
   AudioTrackDecoder(std::string name, core::Executor& executor, core::TrackId track,
                     const core::BackendRegistry& backends,
-                    std::shared_ptr<const SourceTable> sources)
+                    std::shared_ptr<const AssetTable> sources)
       : name_(std::move(name)),
         executor_(executor),
         track_(track),
@@ -253,7 +253,7 @@ class AudioTrackDecoder final {
     return active_decoder_name_;
   }
 
-  void set_sources(std::shared_ptr<const SourceTable> sources) noexcept {
+  void set_sources(std::shared_ptr<const AssetTable> sources) noexcept {
     std::lock_guard<std::mutex> lock(mutex_);
     sources_ = std::move(sources);
   }
@@ -336,10 +336,10 @@ class AudioTrackDecoder final {
       if (clip.muted || clip.gain <= 0.0F || clip.output_frames <= 0) {
         continue;
       }
-      if (const Status prepared = ensure_source_open(clip.source, request.output_format);
+      if (const Status prepared = ensure_source_open(clip.asset_id, request.output_format);
           !prepared.ok()) {
         // 预览与导出统一容错：单条坏/无法打开的音频素材降级静音，不中断其它音轨、视频播放或整体导出。
-        mark_source_silenced(clip.source, request.output_format);
+        mark_source_silenced(clip.asset_id, request.output_format);
         continue;
       }
       // 纯视频无音轨素材（如无声录屏/测试视频）：合法输出等长静音，不报错中断。
@@ -353,7 +353,7 @@ class AudioTrackDecoder final {
       if (!rendered.ok() && rendered.error() != ErrorCode::cancelled && !using_software_fallback_) {
         // 平台硬/系统音频解码器（如 Windows MF MFT）可能 configure 成功但首包解码失败：
         // 自动切回 FFmpeg 软解并重试一次当前音频块。
-        if (ensure_source_open(clip.source, request.output_format, /*force_software=*/true).ok() &&
+        if (ensure_source_open(clip.asset_id, request.output_format, /*force_software=*/true).ok() &&
             !source_has_no_audio_) {
           rendered = clip.reversed ? render_reverse_slice(request, clip, output)
                                    : render_forward_slice(request, clip, output);
@@ -364,7 +364,7 @@ class AudioTrackDecoder final {
           return AudioResult::cancelled();
         }
         // 软解仍失败时降级该片段为静音，保证播放与导出继续完成。
-        mark_source_silenced(clip.source, request.output_format);
+        mark_source_silenced(clip.asset_id, request.output_format);
         continue;
       }
     }
@@ -384,7 +384,7 @@ class AudioTrackDecoder final {
     }
   }
 
-  void mark_source_silenced(core::SourceId source, AudioFormat target_format) {
+  void mark_source_silenced(core::AssetId source, AudioFormat target_format) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       reader_.reset();
@@ -401,14 +401,14 @@ class AudioTrackDecoder final {
     eof_ = false;
   }
 
-  Status ensure_source_open(core::SourceId source, AudioFormat target_format,
+  Status ensure_source_open(core::AssetId source, AudioFormat target_format,
                             bool force_software = false) {
     if (!force_software && active_source_ == source && target_format_ == target_format &&
         (reader_ != nullptr || source_has_no_audio_)) {
       return {};
     }
 
-    std::shared_ptr<const SourceTable> sources;
+    std::shared_ptr<const AssetTable> sources;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       sources = sources_;
@@ -606,6 +606,9 @@ class AudioTrackDecoder final {
 
   Status render_forward_slice(const AudioRequest& request, const AudioClipRequest& clip,
                               AudioBlock& output) {
+    if (std::max(clip.source_start, clip.source_end) <= std::chrono::nanoseconds::zero()) {
+      return {};
+    }
     const std::chrono::nanoseconds need_start = std::max(std::chrono::nanoseconds::zero(),
                                                          clip.source_start);
     const std::chrono::nanoseconds need_end = std::max(need_start, clip.source_end);
@@ -645,6 +648,9 @@ class AudioTrackDecoder final {
   // 分段反向窗口倒放：把 [win_start, win_end) 正向解码入 2 秒有界缓存，再反向采样。
   Status render_reverse_slice(const AudioRequest& request, const AudioClipRequest& clip,
                               AudioBlock& output) {
+    if (std::max(clip.source_start, clip.source_end) <= std::chrono::nanoseconds::zero()) {
+      return {};
+    }
     const std::chrono::nanoseconds need_lo =
         std::max(std::chrono::nanoseconds::zero(), std::min(clip.source_start, clip.source_end));
     const std::chrono::nanoseconds need_hi =
@@ -747,13 +753,13 @@ class AudioTrackDecoder final {
 
   mutable std::mutex mutex_;
   core::Metrics* metrics_ = nullptr;
-  std::shared_ptr<const SourceTable> sources_;
+  std::shared_ptr<const AssetTable> sources_;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
   std::string active_decoder_name_;
   std::uint64_t epoch_ = 0;
   bool needs_reset_ = false;
 
-  core::SourceId active_source_ = 0;
+  core::AssetId active_source_ = 0;
   bool source_has_no_audio_ = false;
   std::uint32_t source_sample_rate_ = 0;
   std::uint32_t source_channels_ = 0;
@@ -882,7 +888,7 @@ AudioCompileResult AudioPipeline::compile(const EditorContent& content) {
   }
 
   content_snapshot_ = content;
-  sources_snapshot_ = std::make_shared<const SourceTable>(content_snapshot_.sources);
+  sources_snapshot_ = std::make_shared<const AssetTable>(content_snapshot_.assets);
   const core::Timeline audio_timeline = content.audio_timeline();
 
   std::vector<core::TrackId> next_tracks;

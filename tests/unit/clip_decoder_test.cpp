@@ -392,7 +392,7 @@ core::ClipRequest make_request(std::int64_t source_ts_ms, std::int64_t source_in
   core::ClipRequest request;
   request.track = 1;
   request.clip_id = 1;
-  request.source = 1;
+  request.asset_id = 1;
   request.source_ts = ms(source_ts_ms);
   request.source_in = ms(source_in_ms);
   request.source_out = ms(source_out_ms);
@@ -1042,7 +1042,7 @@ TEST(ClipDecoder, LongGopReverseSubMicrosecondOffsetAfterRollbackDoesNotReturnEo
   auto make_ns_request = [](std::chrono::nanoseconds ts) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ts;
     req.source_in = ms(350);
     req.source_out = ms(-1);
@@ -1087,7 +1087,7 @@ TEST(ClipDecoder, SameGopForwardContinuationSkipsFlushAndSeek) {
   auto make_fwd_request = [](std::int64_t ts_ms) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(200);
@@ -1153,7 +1153,7 @@ TEST(ClipDecoder, DroppedCachePreventsContinuationAndForcesSafeReset) {
   auto make_fwd_request = [](std::int64_t ts_ms) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(200);
@@ -1201,7 +1201,7 @@ TEST(ClipDecoder, BackwardScrubNudgeIsServedFromBuffer) {
   auto make_fwd_request = [](std::int64_t ts_ms) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(200);
@@ -1260,7 +1260,7 @@ TEST(ClipDecoder, StreamBreakBeforeLayer0CacheHitForcesFlushAndSeekOnAdvance) {
   auto make_fwd_request = [](std::int64_t ts_ms) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(200);
@@ -1320,7 +1320,7 @@ TEST(ClipDecoder, NormalSequentialAdvanceAcrossKeyframeDoesNotSpuriouslyFlushOrS
   auto make_fwd_request = [](std::int64_t ts_ms) {
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(700);
@@ -1399,7 +1399,7 @@ TEST(ClipDecoder, ForwardSeekOvershootingGopTailFallsBackToPreviousKeyframe) {
 
   core::ClipRequest req;
   req.clip_id = 1;
-  req.source = 1;
+  req.asset_id = 1;
   req.source_ts = ms(200);
   req.source_in = ms(0);
   req.source_out = ms(360);
@@ -1587,7 +1587,7 @@ TEST(ClipDecoder, ForwardThenBackwardScrubRetainsWindowWithoutFlushOrSeek) {
     tok.scrub.timeline_direction = dir;
     core::ClipRequest req;
     req.clip_id = 1;
-    req.source = 1;
+    req.asset_id = 1;
     req.source_ts = ms(ts_ms);
     req.source_in = ms(0);
     req.source_out = ms(800);
@@ -1646,7 +1646,7 @@ TEST(ClipDecoder, IndexlessSeekLandingOnNonKeyframeRollsBackToPrecedingKeyframe)
   core::VideoToken tok = make_token(1, 500, 1);
   core::ClipRequest req;
   req.clip_id = 1;
-  req.source = 1;
+  req.asset_id = 1;
   req.source_ts = ms(500);
   req.source_in = ms(0);
   req.source_out = ms(700);
@@ -1657,4 +1657,59 @@ TEST(ClipDecoder, IndexlessSeekLandingOnNonKeyframeRollsBackToPrecedingKeyframe)
   EXPECT_EQ(stamp_of(res), ms(500).count());
   EXPECT_TRUE(source.seek_calls >= 2);
   EXPECT_TRUE(decoder->submit_calls >= 6);
+}
+
+TEST(ClipDecoder, ReturnsEndOfStreamPastLastFrameDisplayIntervalAndNegativeSourceTs) {
+  FakeSource source;
+  source.packets = {make_packet(0), make_packet(33), make_packet(66)};
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                    ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4});
+  auto owned = std::make_unique<FakeDecoder>();
+
+  core::InlineExecutor executor;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, ClipDecoderConfig{});
+
+  // 正常解完 3 帧并命中尾帧显示区间 [66ms, 99.33ms)。
+  for (const std::int64_t ts : {std::int64_t{0}, std::int64_t{33}, std::int64_t{66}, std::int64_t{91}}) {
+    const core::VideoResult r = core::sync_wait(stage.decode(make_token(1, ts)));
+    ASSERT_EQ(r.status, core::ExecStatus::ok);
+  }
+
+  // 明确越过尾帧显示区间（66ms + 33.33ms）后返回确定性 end_of_stream。
+  const core::VideoResult past_end = core::sync_wait(stage.decode(make_token(1, 110)));
+  EXPECT_EQ(past_end.status, core::ExecStatus::end_of_stream);
+
+  // 负源时刻无论是否倒放均直接返回确定性 end_of_stream。
+  const core::VideoResult neg_ts = core::sync_wait(stage.decode(make_token(2, -10)));
+  EXPECT_EQ(neg_ts.status, core::ExecStatus::end_of_stream);
+}
+
+TEST(ClipDecoder, KeyframeScrubContainerEofReturnsMissingNotEos) {
+  FakeSource source;
+  auto p0 = make_packet(0);
+  p0.packet.is_key_frame = true;
+  auto p1 = make_packet(100);
+  p1.packet.is_key_frame = false;
+  source.packets = {p0, p1};
+  source.seek_to_start = false;  // seek(100ms) 落在非关键帧，之后就是 EOF
+
+  core::InlineExecutor io;
+  core::InlineExecutor consumer;
+  ClipDemuxer demux(source, io, consumer,
+                    ClipDemuxer::Config{StreamKind::video, 0, DemuxRange{}, 4});
+  auto owned = std::make_unique<FakeDecoder>();
+
+  core::InlineExecutor executor;
+  ClipDecoder stage("decode", executor, std::move(owned), demux, ClipDecoderConfig{});
+
+  core::VideoToken tok = make_token(1, 100);
+  tok.scrub.active = true;
+  tok.scrub.accuracy = core::SeekAccuracy::keyframe;
+
+  const core::VideoResult res = core::sync_wait(stage.decode(tok));
+  // 合法时长内 keyframe scrub 扫到 EOF 必须返回 missing 而非 end_of_stream，防止预览误清屏闪黑。
+  EXPECT_EQ(res.status, core::ExecStatus::missing);
 }

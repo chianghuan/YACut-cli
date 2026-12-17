@@ -60,7 +60,7 @@ using yacut::core::PlaybackClockConfig;
 using yacut::core::PlaybackClockMode;
 using yacut::core::RealtimeAudioSink;
 using yacut::core::SampleRange;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::SpscAudioRingBuffer;
 using yacut::core::ExecStatus;
 using yacut::core::Status;
@@ -102,10 +102,7 @@ class RecordingAudioCommitter final : public IAudioCommitter {
 
 class SimpleOpener final : public yacut::draft::AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view) override { return SourceId{++next_}; }
-
- private:
-  SourceId next_ = 0;
+  Status open(std::string_view, std::string_view) override { return {}; }
 };
 
 class DummySurface final : public VideoSurface {
@@ -304,14 +301,14 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   // 1. 直接验证 AudioPipeline 独立音频 Reader 的正放与分段窗口倒放（OfflineAudioSink）。
   EditorRuntime runtime(30);
   EditorContent content;
-  content.sources.emplace(1, yacut::editor::SourceEntry{media});
+  content.assets.emplace(1, yacut::editor::AssetEntry{media});
   content.track_kinds.emplace(10, TrackKind::audio);
   content.duration = std::chrono::milliseconds(600);
 
   yacut::core::Clip fwd;
   fwd.id = 1;
   fwd.track = 10;
-  fwd.source = 1;
+  fwd.asset_id = 1;
   fwd.timeline_start = std::chrono::milliseconds(0);
   fwd.source_in = std::chrono::milliseconds(0);
   fwd.source_out = std::chrono::milliseconds(300);
@@ -320,7 +317,7 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   yacut::core::Clip rev;
   rev.id = 2;
   rev.track = 10;
-  rev.source = 1;
+  rev.asset_id = 1;
   rev.timeline_start = std::chrono::milliseconds(300);
   rev.source_in = std::chrono::milliseconds(300);
   rev.source_out = std::chrono::milliseconds(0);
@@ -408,7 +405,7 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
       std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
       file +
       R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
-      R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reversed":true,"timeline":{"start":0,"end":600},"source":{"in":0,"out":1200}})json" +
+      R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reversed":true,"timeline":{"start":0,"end":600},"source":{"in":1200}})json" +
       R"json(]}]})json";
 
   auto opener = std::make_shared<SimpleOpener>();
@@ -981,13 +978,13 @@ TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
 
   EditorRuntime runtime(30);
   EditorContent content;
-  content.sources.emplace(1, yacut::editor::SourceEntry{wav_51.string()});
+  content.assets.emplace(1, yacut::editor::AssetEntry{wav_51.string()});
   content.track_kinds.emplace(1, TrackKind::audio);
   content.duration = std::chrono::milliseconds(500);
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 1;
-  clip.source = 1;
+  clip.asset_id = 1;
   clip.timeline_start = std::chrono::milliseconds(0);
   clip.source_in = std::chrono::milliseconds(0);
   clip.source_out = std::chrono::milliseconds(500);
@@ -1023,7 +1020,7 @@ TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
                                  {0.0F, 0.0F, 0.0F, 0.85F, 0.0F, 0.0F},
                                  {220.0F, 330.0F, 440.0F, 60.0F, 550.0F, 660.0F}));
   EditorContent lfe_content;
-  lfe_content.sources.emplace(1, yacut::editor::SourceEntry{wav_lfe.string()});
+  lfe_content.assets.emplace(1, yacut::editor::AssetEntry{wav_lfe.string()});
   lfe_content.track_kinds.emplace(1, TrackKind::audio);
   lfe_content.duration = std::chrono::milliseconds(200);
   clip.source_out = std::chrono::milliseconds(200);
@@ -1125,13 +1122,13 @@ TEST(AudioPipeline, ReimportsAndPlaysExportedWavFlacAndOpusAndFallsBackGracefull
                     .ok());
 
     EditorContent reimport;
-    reimport.sources.emplace(1, yacut::editor::SourceEntry{out_file.string()});
+    reimport.assets.emplace(1, yacut::editor::AssetEntry{out_file.string()});
     reimport.track_kinds.emplace(1, TrackKind::audio);
     reimport.duration = std::chrono::milliseconds(600);
     yacut::core::Clip clip;
     clip.id = 1;
     clip.track = 1;
-    clip.source = 1;
+    clip.asset_id = 1;
     clip.timeline_start = std::chrono::milliseconds(0);
     clip.source_in = std::chrono::milliseconds(0);
     clip.source_out = std::chrono::milliseconds(600);
@@ -1182,13 +1179,13 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
   // 1) AAC (.m4a)：选中 Windows MF 原生音频解码器并产出有效 PCM。
   {
     EditorContent content;
-    content.sources.emplace(1, yacut::editor::SourceEntry{bgm.string()});
+    content.assets.emplace(1, yacut::editor::AssetEntry{bgm.string()});
     content.track_kinds.emplace(1, TrackKind::audio);
     content.duration = std::chrono::milliseconds(500);
     yacut::core::Clip clip;
     clip.id = 1;
     clip.track = 1;
-    clip.source = 1;
+    clip.asset_id = 1;
     clip.timeline_start = std::chrono::milliseconds(0);
     clip.source_in = std::chrono::milliseconds(0);
     clip.source_out = std::chrono::milliseconds(500);
@@ -1237,13 +1234,13 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
 
   {
     EditorContent content;
-    content.sources.emplace(1, yacut::editor::SourceEntry{opus_file.string()});
+    content.assets.emplace(1, yacut::editor::AssetEntry{opus_file.string()});
     content.track_kinds.emplace(1, TrackKind::audio);
     content.duration = std::chrono::milliseconds(500);
     yacut::core::Clip clip;
     clip.id = 1;
     clip.track = 1;
-    clip.source = 1;
+    clip.asset_id = 1;
     clip.timeline_start = std::chrono::milliseconds(0);
     clip.source_in = std::chrono::milliseconds(0);
     clip.source_out = std::chrono::milliseconds(500);
@@ -1271,14 +1268,14 @@ TEST(AudioPipeline, CorruptAudioClipDegradesToSilenceInPlaybackAndExport) {
   EditorRuntime runtime;
 
   EditorContent content;
-  content.sources.emplace(1, yacut::editor::SourceEntry{"/nonexistent/corrupt_audio_clip.mp4"});
+  content.assets.emplace(1, yacut::editor::AssetEntry{"/nonexistent/corrupt_audio_clip.mp4"});
   content.track_kinds.emplace(1, TrackKind::audio);
   content.duration = std::chrono::milliseconds(500);
 
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 1;
-  clip.source = 1;
+  clip.asset_id = 1;
   clip.timeline_start = std::chrono::milliseconds(0);
   clip.source_in = std::chrono::milliseconds(0);
   clip.source_out = std::chrono::milliseconds(500);

@@ -34,7 +34,7 @@ namespace {
 
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::draft::AssetOpener;
 using yacut::editor::AudioExportCodec;
@@ -98,15 +98,12 @@ std::string read_text(const std::filesystem::path& p) {
 
 class FileAssetOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
+  Status open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
     if (!std::filesystem::exists(std::filesystem::path(resolved_path))) {
       return ErrorCode::container_open_failed;
     }
-    return next_id_++;
+    return {};
   }
-
- private:
-  SourceId next_id_ = 1;
 };
 
 class SimpleSurface final : public VideoSurface {
@@ -524,12 +521,12 @@ TEST(VideoPipeline, SameGopForwardSeekSkipsReaderSeekAndDecoderFlush) {
   content.canvas_width = 1280;
   content.canvas_height = 720;
   content.duration = std::chrono::seconds(10);
-  content.sources[1] = yacut::editor::SourceEntry{bbb.string()};
+  content.assets[1] = yacut::editor::AssetEntry{bbb.string()};
   content.track_kinds[1] = yacut::editor::TrackKind::video;
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 1;
-  clip.source = 1;
+  clip.asset_id = 1;
   clip.timeline_start = std::chrono::nanoseconds::zero();
   clip.source_in = std::chrono::nanoseconds::zero();
   clip.source_out = std::chrono::seconds(10);
@@ -619,12 +616,12 @@ TEST(VideoPipeline, SameEpochExportTokensAutoJumpAcrossGopsWithoutEpochSwitch) {
   content.canvas_width = 1280;
   content.canvas_height = 720;
   content.duration = std::chrono::seconds(10);
-  content.sources[1] = yacut::editor::SourceEntry{bbb.string()};
+  content.assets[1] = yacut::editor::AssetEntry{bbb.string()};
   content.track_kinds[1] = yacut::editor::TrackKind::video;
   yacut::core::Clip clip;
   clip.id = 1;
   clip.track = 1;
-  clip.source = 1;
+  clip.asset_id = 1;
   clip.timeline_start = std::chrono::nanoseconds::zero();
   clip.source_in = std::chrono::nanoseconds::zero();
   clip.source_out = std::chrono::seconds(10);

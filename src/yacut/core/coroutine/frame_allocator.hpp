@@ -20,6 +20,7 @@ namespace yacut::core {
 
 namespace detail {
 struct FramePoolState;
+void* allocate_coroutine_frame(std::size_t frame_size);
 }  // namespace detail
 
 class CoroutineFramePool {
@@ -36,10 +37,6 @@ class CoroutineFramePool {
   CoroutineFramePool(const CoroutineFramePool&) = delete;
   CoroutineFramePool& operator=(const CoroutineFramePool&) = delete;
 
-  // 内部接口：由 coroutine frame 的 operator new/delete 调用。
-  void* allocate(std::size_t frame_size);
-  void deallocate(void* block) noexcept;
-
   // 统计（测试与诊断用）：真实走堆的次数 / 命中池的次数。
   std::size_t heap_allocation_count() const noexcept;
   std::size_t pooled_allocation_count() const noexcept;
@@ -48,6 +45,9 @@ class CoroutineFramePool {
   std::size_t retained_block_count() const;
 
  private:
+  friend void* detail::allocate_coroutine_frame(std::size_t frame_size);
+
+  void* allocate(std::size_t frame_size);
   static std::size_t class_index(std::size_t block_size) noexcept;
 
   // 侵入式引用计数状态：仅在块处于借出态时由块头持有，归还入空闲链表前先置空并释放计数，

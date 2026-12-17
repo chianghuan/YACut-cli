@@ -33,7 +33,7 @@ using yacut::core::Expected;
 using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::VideoToken;
 using yacut::core::sync_wait;
@@ -214,12 +214,7 @@ std::size_t decode_and_verify_mp4(const std::filesystem::path& path, std::uint32
 
 class VtSimpleOpener final : public yacut::draft::AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view) override {
-    return SourceId{++next_};
-  }
-
- private:
-  std::uint64_t next_ = 0;
+  Status open(std::string_view, std::string_view) override { return {}; }
 };
 
 }  // namespace

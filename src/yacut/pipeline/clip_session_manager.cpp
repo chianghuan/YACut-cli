@@ -15,7 +15,7 @@ namespace yacut::pipeline {
 
 struct ClipSessionManager::Entry {
   core::ClipId clip_id = 0;
-  core::SourceId source_id = 0;
+  core::AssetId asset_id = 0;
   ClipSessionState state = ClipSessionState::cold;
   std::shared_ptr<IClipDecodeSession> session;
   std::size_t in_flight = 0;
@@ -226,7 +226,7 @@ ClipSessionManager::ClipSessionManager(ClipSessionManagerConfig config, SessionF
 ClipSessionManager::~ClipSessionManager() = default;
 
 core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_active(
-    core::ClipId clip_id, core::SourceId source_id, WallClock::time_point now_wall) {
+    core::ClipId clip_id, core::AssetId asset_id, WallClock::time_point now_wall) {
   std::shared_ptr<IClipDecodeSession> session;
   bool need_open = false;
   bool need_configure = false;
@@ -240,7 +240,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
     });
     if (auto it = impl_->entries.find(clip_id); it != impl_->entries.end()) {
       Entry& entry = it->second;
-      if (entry.source_id != source_id && entry.in_flight == 0) {
+      if (entry.asset_id != asset_id && entry.in_flight == 0) {
         // 草稿替换导致同 ClipId 指向了不同素材源：淘汰旧会话并重新打开，杜绝串画。
         if (entry.session) {
           evicted_to_close.push_back(std::move(entry.session));
@@ -263,13 +263,13 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
       }
     }
     if (session == nullptr) {
-      // 未命中 clip_id：优先检查是否存在同 SourceId 的空闲 cooldown 会话（同源硬切零重开过户）。
+      // 未命中 clip_id：优先检查是否存在同 AssetId 的空闲 cooldown 会话（同源硬切零重开过户）。
       // 注意：同源交叠转场时旧片段仍在 active (in_flight > 0)，绝不会被过户抢走！
       auto handoff_it = impl_->entries.end();
       for (auto cand = impl_->entries.begin(); cand != impl_->entries.end(); ++cand) {
         const Entry& e = cand->second;
         if (e.state == ClipSessionState::cooldown && e.in_flight == 0 &&
-            !impl_->is_opening_locked(e.clip_id) && e.source_id == source_id &&
+            !impl_->is_opening_locked(e.clip_id) && e.asset_id == asset_id &&
             e.session != nullptr) {
           if (handoff_it == impl_->entries.end() || e.last_used > handoff_it->second.last_used) {
             handoff_it = cand;
@@ -282,7 +282,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
         session->on_handoff_to_clip(clip_id);
         Entry next;
         next.clip_id = clip_id;
-        next.source_id = source_id;
+        next.asset_id = asset_id;
         next.state = ClipSessionState::active;
         next.session = session;
         next.in_flight = 1;
@@ -290,8 +290,9 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
         impl_->entries.emplace(clip_id, std::move(next));
         ++impl_->same_source_handoffs;
       } else {
-        // 新建会话前若已达软上限，先驱逐非 active 会话腾名额；若全是 active 则允许必发超发。
-        while (impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
+        // 新建会话前若启用了软上限且已达上限，先驱逐非 active 会话腾名额；若全是 active 则允许必发超发。
+        while (impl_->config.soft_max_decoders > 0 &&
+               impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
           auto ev = impl_->evict_one_locked(std::chrono::nanoseconds{0},
                                             /*allow_evict_cooldown=*/true, clip_id);
           if (!ev) {
@@ -330,7 +331,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
     if (!impl_->factory) {
       return core::ErrorCode::backend_creation_failed;
     }
-    std::unique_ptr<IClipDecodeSession> created = impl_->factory(clip_id, source_id);
+    std::unique_ptr<IClipDecodeSession> created = impl_->factory(clip_id, asset_id);
     if (!created) {
       return core::ErrorCode::backend_creation_failed;
     }
@@ -374,7 +375,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
         } else {
           discard_to_close = std::move(it->second.session);
           it->second.session = session;
-          it->second.source_id = source_id;
+          it->second.asset_id = asset_id;
           it->second.state = ClipSessionState::active;
           it->second.in_flight = 1;
           it->second.overlap_committed = false;
@@ -383,7 +384,7 @@ core::Expected<ClipSessionManager::ActiveGuard> ClipSessionManager::acquire_acti
       } else {
         Entry next;
         next.clip_id = clip_id;
-        next.source_id = source_id;
+        next.asset_id = asset_id;
         next.state = ClipSessionState::active;
         next.session = session;
         next.in_flight = 1;
@@ -464,7 +465,8 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
     std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
     {
       std::lock_guard<std::mutex> lock(impl_->mutex);
-      while (impl_->open_decoders_locked() > impl_->config.soft_max_decoders) {
+      while (impl_->config.soft_max_decoders > 0 &&
+             impl_->open_decoders_locked() > impl_->config.soft_max_decoders) {
         auto ev = impl_->evict_one_locked(playhead, /*allow_evict_cooldown=*/true, 0,
                                           &active_now_clips);
         if (!ev) break;
@@ -500,7 +502,7 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
         already_satisfied = true;
       } else if (auto it = impl_->entries.find(target.clip_id); it != impl_->entries.end()) {
         Entry& e = it->second;
-        if (e.source_id != target.source_id && e.in_flight == 0) {
+        if (e.asset_id != target.asset_id && e.in_flight == 0) {
           if (e.session) {
             evicted_to_close.push_back(std::move(e.session));
           }
@@ -532,7 +534,8 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
         // 绝不让远片段踢掉近片段。
         const std::int64_t target_dist = std::llabs((target.boundary - playhead).count());
         const std::int64_t min_warm_dist = in_overlap_commit ? -1 : target_dist;
-        while (impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
+        while (impl_->config.soft_max_decoders > 0 &&
+               impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
           auto ev = impl_->evict_one_locked(playhead, /*allow_evict_cooldown=*/true,
                                             target.clip_id, &active_now_clips, min_warm_dist);
           if (!ev) {
@@ -542,6 +545,7 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
         }
         // 非必达普通预热在满槽且无更远/无旧 cooldown 可踢时直接跳过，避免无意义开容器抖动。
         if (!in_overlap_commit && !target.is_overlap_transition && need_new_session &&
+            impl_->config.soft_max_decoders > 0 &&
             impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
           need_new_session = false;
           already_satisfied = true;
@@ -585,7 +589,7 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
       if (!impl_->factory) {
         continue;
       }
-      auto created = impl_->factory(target.clip_id, target.source_id);
+      auto created = impl_->factory(target.clip_id, target.asset_id);
       if (!created) {
         continue;
       }
@@ -603,7 +607,8 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
     bool can_open_l1 = want_l1 && !cancel.cancelled(epoch);
     if (can_open_l1 && !in_overlap_commit) {
       std::lock_guard<std::mutex> lock(impl_->mutex);
-      if (impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
+      if (impl_->config.soft_max_decoders > 0 &&
+          impl_->open_decoders_locked() >= impl_->config.soft_max_decoders) {
         // 预算已被 active / 必达转场占满：普通预热优雅降级保留 L0，绝不超发！
         can_open_l1 = false;
       }
@@ -637,7 +642,7 @@ void ClipSessionManager::sync_window(WallClock::time_point now_wall,
       } else if (need_new_session) {
         Entry next;
         next.clip_id = target.clip_id;
-        next.source_id = target.source_id;
+        next.asset_id = target.asset_id;
         next.state = achieved;
         next.session = std::move(session);
         next.overlap_committed = (achieved == ClipSessionState::warm_l1) && in_overlap_commit;
@@ -702,18 +707,18 @@ void ClipSessionManager::clear_idle() noexcept {
 }
 
 void ClipSessionManager::retain_matching_sessions(
-    const std::function<bool(core::ClipId, core::SourceId)>& keep) noexcept {
+    const std::function<bool(core::ClipId, core::AssetId)>& keep) noexcept {
   retain_and_rebind_sessions(
-      [&keep](core::ClipId clip_id, core::SourceId source_id) -> std::optional<core::SourceId> {
-        if (keep && keep(clip_id, source_id)) {
-          return source_id;
+      [&keep](core::ClipId clip_id, core::AssetId asset_id) -> std::optional<core::AssetId> {
+        if (keep && keep(clip_id, asset_id)) {
+          return asset_id;
         }
         return std::nullopt;
       });
 }
 
 void ClipSessionManager::retain_and_rebind_sessions(
-    const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
+    const std::function<std::optional<core::AssetId>(core::ClipId, core::AssetId)>&
         rebind) noexcept {
   std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
   {
@@ -722,8 +727,8 @@ void ClipSessionManager::retain_and_rebind_sessions(
     for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
       if (it->second.state != ClipSessionState::active && it->second.in_flight == 0 &&
           !impl_->is_opening_locked(it->first)) {
-        const std::optional<core::SourceId> rebound =
-            rebind ? rebind(it->first, it->second.source_id) : std::nullopt;
+        const std::optional<core::AssetId> rebound =
+            rebind ? rebind(it->first, it->second.asset_id) : std::nullopt;
         if (!rebound.has_value()) {
           if (it->second.session) {
             to_close.push_back(std::move(it->second.session));
@@ -731,7 +736,7 @@ void ClipSessionManager::retain_and_rebind_sessions(
           it = impl_->entries.erase(it);
           continue;
         }
-        it->second.source_id = *rebound;
+        it->second.asset_id = *rebound;
       }
       ++it;
     }
@@ -748,14 +753,14 @@ ClipSessionState ClipSessionManager::state_of(core::ClipId clip_id) const noexce
 }
 
 void ClipSessionManager::for_each_session(
-    const std::function<void(core::ClipId, core::SourceId, ClipSessionState,
+    const std::function<void(core::ClipId, core::AssetId, ClipSessionState,
                              const std::shared_ptr<IClipDecodeSession>&)>& fn) const {
   if (!fn) {
     return;
   }
   struct Snapshot {
     core::ClipId clip_id;
-    core::SourceId source_id;
+    core::AssetId asset_id;
     ClipSessionState state;
     std::shared_ptr<IClipDecodeSession> session;
   };
@@ -765,12 +770,12 @@ void ClipSessionManager::for_each_session(
     snap.reserve(impl_->entries.size());
     for (const auto& [id, e] : impl_->entries) {
       if (e.session) {
-        snap.push_back(Snapshot{e.clip_id, e.source_id, e.state, e.session});
+        snap.push_back(Snapshot{e.clip_id, e.asset_id, e.state, e.session});
       }
     }
   }
   for (const Snapshot& s : snap) {
-    fn(s.clip_id, s.source_id, s.state, s.session);
+    fn(s.clip_id, s.asset_id, s.state, s.session);
   }
 }
 

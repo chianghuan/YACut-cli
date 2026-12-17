@@ -153,6 +153,16 @@ class IVideoDecoder {
   // 重置内部状态，丢弃所有在途包；等待所有尚未完成的 retrieve 结束或被取消。
   virtual core::Status flush() = 0;
 
+  // 可选性能优化提示：丢弃 PTS 严格早于 min_pts 的已解码输出帧（跳过 GPU 共享纹理拷贝/Flush/CPU 回读），
+  // 仅用于长 GOP 追帧期间避免为马上被淘汰的废帧支付昂贵导出开销；传 nullopt 表示不过滤。
+  virtual void set_discard_before_pts(std::optional<std::chrono::nanoseconds> /*min_pts*/) noexcept {}
+
+  // 可选批量导出提交提示（如 D3D11VA -> Vulkan 共享纹理）：
+  // 置 true 时，retrieve() 仅记录拷贝命令而不逐帧 Flush()，由调用方在选出目标帧交给渲染器前
+  // 调用 commit_pending_exports() 一次性 Flush；默认 false 保持单帧即刻可见语义。
+  virtual void set_defer_export_flush(bool /*defer*/) noexcept {}
+  virtual void commit_pending_exports() noexcept {}
+
   // 当前解码延迟估计；同步模块在播放期周期性读取。
   virtual std::chrono::nanoseconds latency() const noexcept = 0;
 };

@@ -437,6 +437,14 @@ class FFmpegD3D11VAVideoDecoder::Impl {
           av_frame_unref(hw_frame_);
           continue;
         }
+        if (discard_before_pts_.has_value()) {
+          const std::chrono::nanoseconds frame_pts =
+              resolve_frame_pts(hw_frame_, last_submitted_pts_);
+          if (frame_pts < *discard_before_pts_) {
+            av_frame_unref(hw_frame_);
+            continue;
+          }
+        }
         core::Expected<hal::DecodedFrame> decoded = emit_frame(started);
         av_frame_unref(hw_frame_);
         av_frame_unref(sw_frame_);
@@ -511,8 +519,44 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     queue_.clear();
     eos_signaled_ = false;
     eos_sent_ = false;
+    discard_before_pts_.reset();
+    has_pending_export_flush_ = false;
 #endif
     return {};
+  }
+
+  void set_discard_before_pts(std::optional<std::chrono::nanoseconds> min_pts) noexcept {
+    discard_before_pts_ = min_pts;
+  }
+
+  void set_defer_export_flush(bool defer) noexcept {
+    defer_export_flush_ = defer;
+    if (!defer) {
+      commit_pending_exports();
+    }
+  }
+
+  void commit_pending_exports() noexcept {
+#if defined(_WIN32)
+    if (!has_pending_export_flush_ || hw_device_ctx_ == nullptr) {
+      has_pending_export_flush_ = false;
+      return;
+    }
+    has_pending_export_flush_ = false;
+    auto* hw_ctx = reinterpret_cast<AVHWDeviceContext*>(hw_device_ctx_->data);
+    auto* d3d11_ctx =
+        hw_ctx != nullptr ? static_cast<AVD3D11VADeviceContext*>(hw_ctx->hwctx) : nullptr;
+    if (d3d11_ctx == nullptr || d3d11_ctx->device_context == nullptr) {
+      return;
+    }
+    if (d3d11_ctx->lock != nullptr) {
+      d3d11_ctx->lock(d3d11_ctx->lock_ctx);
+    }
+    d3d11_ctx->device_context->Flush();
+    if (d3d11_ctx->unlock != nullptr) {
+      d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
+    }
+#endif
   }
 
   std::chrono::nanoseconds latency() const noexcept { return latency_; }
@@ -546,7 +590,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   };
 
   struct SharedD3D11TexturePool : std::enable_shared_from_this<SharedD3D11TexturePool> {
-    static constexpr std::size_t kMaxIdleSlots = 16;
+    static constexpr std::size_t kMaxIdleSlots = 40;
 
     std::mutex mutex;
     std::vector<std::unique_ptr<SharedD3D11Slot>> idle;
@@ -691,7 +735,11 @@ class FFmpegD3D11VAVideoDecoder::Impl {
     }
     d3d11_ctx->device_context->CopySubresourceRegion(owner->texture, 0, 0, 0, 0, src_tex, src_slice,
                                                      &src_box);
-    d3d11_ctx->device_context->Flush();
+    if (!defer_export_flush_) {
+      d3d11_ctx->device_context->Flush();
+    } else {
+      has_pending_export_flush_ = true;
+    }
     if (d3d11_ctx->unlock != nullptr) {
       d3d11_ctx->unlock(d3d11_ctx->lock_ctx);
     }
@@ -707,7 +755,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         *b = hal::ExternalPlatformBufferBox{};
       };
       pt.payload_size = 0;
-      platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 32);
+      platform_pool_ = std::make_unique<core::FrameBufferPool>(pt, 40);
     }
     core::BufferHandle handle = platform_pool_->acquire();
     if (!handle.valid()) {
@@ -863,6 +911,9 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   hal::ColorInfo output_color_;
   std::chrono::nanoseconds latency_{0};
   std::chrono::nanoseconds last_submitted_pts_{0};
+  std::optional<std::chrono::nanoseconds> discard_before_pts_;
+  bool defer_export_flush_ = false;
+  bool has_pending_export_flush_ = false;
 #if defined(_WIN32)
   AVBufferRef* hw_device_ctx_ = nullptr;
   AVCodecContext* context_ = nullptr;
@@ -912,6 +963,19 @@ core::Status FFmpegD3D11VAVideoDecoder::signal_end_of_stream() {
 }
 
 core::Status FFmpegD3D11VAVideoDecoder::flush() { return impl_->flush(); }
+
+void FFmpegD3D11VAVideoDecoder::set_discard_before_pts(
+    std::optional<std::chrono::nanoseconds> min_pts) noexcept {
+  impl_->set_discard_before_pts(min_pts);
+}
+
+void FFmpegD3D11VAVideoDecoder::set_defer_export_flush(bool defer) noexcept {
+  impl_->set_defer_export_flush(defer);
+}
+
+void FFmpegD3D11VAVideoDecoder::commit_pending_exports() noexcept {
+  impl_->commit_pending_exports();
+}
 
 std::chrono::nanoseconds FFmpegD3D11VAVideoDecoder::latency() const noexcept {
   return impl_->latency();

@@ -17,8 +17,13 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
   }
   std::vector<hal::RenderLayer> render_layers;
   render_layers.reserve(inputs.size());
+  bool all_transparent_eos = !inputs.empty();
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     if (inputs[i].status != core::ExecStatus::ok || !inputs[i].frame.valid()) {
+      if (inputs[i].status != core::ExecStatus::end_of_stream &&
+          inputs[i].status != core::ExecStatus::no_material) {
+        all_transparent_eos = false;
+      }
       continue;
     }
     hal::RenderLayer layer;
@@ -38,7 +43,9 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
     layer.blend = hal::BlendMode::source_over;
     render_layers.push_back(std::move(layer));
   }
-  if (render_layers.empty()) {
+  if (render_layers.empty() && !all_transparent_eos) {
+    // 存在非确定性缺帧（如 Keyframe Scrub 未命中、片头缺口、解码失败）：
+    // 返回 missing 让预览保持上一帧，绝不误清屏闪黑。
     co_return core::NodeOutputs::missing();
   }
   const hal::RenderRequest req{

@@ -137,14 +137,14 @@ class OpContext {
   pipeline::ClipSessionManager& sessions() noexcept { return *session_manager_; }
   SourceProbeCache* probe_cache() noexcept { return probe_cache_.get(); }
 
-  // 解析 SourceId 对应的素材文件路径（未登记返回 std::nullopt）。
-  std::optional<std::string> source_path(core::SourceId source_id);
+  // 解析 AssetId 对应的素材文件路径（未登记返回 std::nullopt）。
+  std::optional<std::string> asset_path(core::AssetId asset_id);
 
   // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
   static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;
   static constexpr std::size_t kDefaultImageCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
-  std::optional<core::FrameRef> find_cached_image(core::SourceId source_id);
-  void put_cached_image(core::SourceId source_id, core::FrameRef frame, std::size_t approx_bytes);
+  std::optional<core::FrameRef> find_cached_image(core::AssetId asset_id);
+  void put_cached_image(core::AssetId asset_id, core::FrameRef frame, std::size_t approx_bytes);
   void clear_image_cache() noexcept;
   void set_image_cache_budget(std::size_t max_entries, std::size_t max_bytes) noexcept;
   std::size_t image_cache_size() const noexcept;
@@ -158,17 +158,17 @@ class OpContext {
   std::vector<std::unique_ptr<hal::IImageDecoder>> image_decoders;
 
   mutable std::mutex mutex;
-  std::unordered_map<core::SourceId, SourceEntry> sources;
+  std::unordered_map<core::AssetId, AssetEntry> assets;
 
  private:
   struct ImageCacheEntry {
-    core::SourceId source_id = 0;
+    core::AssetId asset_id = 0;
     core::FrameRef frame;
     std::size_t approx_bytes = 0;
   };
 
   std::list<ImageCacheEntry> image_cache_lru_;
-  std::unordered_map<core::SourceId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
+  std::unordered_map<core::AssetId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
   std::size_t image_cache_bytes_ = 0;
   std::size_t image_cache_max_entries_ = kDefaultImageCacheMaxEntries;
   std::size_t image_cache_max_bytes_ = kDefaultImageCacheMaxBytes;

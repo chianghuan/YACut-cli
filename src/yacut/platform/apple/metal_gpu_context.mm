@@ -1167,7 +1167,7 @@ bool MetalGpuContext::readback_to_cpu(const core::FrameRef& frame) noexcept {
     return false;
   }
   auto* storage =
-      const_cast<MetalTextureStorage*>(hal::texture_storage_cast<MetalTextureStorage>(frame.payload()));
+      const_cast<MetalTextureStorage*>(hal::texture_storage_cast<MetalTextureStorage>(frame.mutable_payload()));
   if (storage == nullptr || storage->planes[0] == nil || storage->cpu_pixels.empty()) {
     return false;
   }

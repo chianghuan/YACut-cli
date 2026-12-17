@@ -39,7 +39,7 @@ namespace {
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
 using yacut::core::RationalFps;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::core::TransportState;
 using yacut::core::VideoToken;
@@ -68,15 +68,12 @@ using yacut::ffmpeg::StreamKind;
 
 class SimpleOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view path) override {
+  Status open(std::string_view, std::string_view path) override {
     if (!std::filesystem::exists(std::filesystem::path(path))) {
       return ErrorCode::container_open_failed;
     }
-    return ++next_id_;
+    return {};
   }
-
- private:
-  SourceId next_id_ = 0;
 };
 
 class SimpleSurface final : public VideoSurface {

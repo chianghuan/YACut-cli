@@ -113,7 +113,7 @@ std::string find_colorspace_by_candidates(const OCIO::ConstConfigRcPtr& cfg,
 }
 
 std::string resolve_working_colorspace(const OCIO::ConstConfigRcPtr& cfg,
-                                       hal::ColorPrimaries working_primaries,
+                                       ColorPrimaries working_primaries,
                                        std::string_view override_name) {
   if (!override_name.empty()) {
     const std::string s(override_name);
@@ -122,22 +122,22 @@ std::string resolve_working_colorspace(const OCIO::ConstConfigRcPtr& cfg,
     }
   }
   switch (working_primaries) {
-    case hal::ColorPrimaries::aces_ap1:
+    case ColorPrimaries::aces_ap1:
       return find_colorspace_by_candidates(
           cfg, {"ACEScg", "ACES - ACEScg", "scene_linear"}, {"acescg", "ap1"});
-    case hal::ColorPrimaries::aces_ap0:
+    case ColorPrimaries::aces_ap0:
       return find_colorspace_by_candidates(
           cfg, {"ACES2065-1", "ACES - ACES2065-1"}, {"aces2065", "ap0"});
-    case hal::ColorPrimaries::display_p3:
+    case ColorPrimaries::display_p3:
       return find_colorspace_by_candidates(
           cfg, {"Linear P3-D65", "Utility - Linear - P3-D65", "ACEScg"}, {"linear p3", "acescg"});
-    case hal::ColorPrimaries::bt2020:
+    case ColorPrimaries::bt2020:
       return find_colorspace_by_candidates(
           cfg, {"Linear Rec.2020", "Utility - Linear - Rec.2020", "ACEScg"},
           {"linear rec.2020", "acescg"});
-    case hal::ColorPrimaries::bt709:
-    case hal::ColorPrimaries::bt601:
-    case hal::ColorPrimaries::unspecified:
+    case ColorPrimaries::bt709:
+    case ColorPrimaries::bt601:
+    case ColorPrimaries::unspecified:
     default:
       return find_colorspace_by_candidates(
           cfg,
@@ -148,7 +148,7 @@ std::string resolve_working_colorspace(const OCIO::ConstConfigRcPtr& cfg,
 }
 
 std::string resolve_source_colorspace(const OCIO::ConstConfigRcPtr& cfg,
-                                      const hal::ColorInfo& src,
+                                      const ColorInfo& src,
                                       std::string_view override_name) {
   if (!override_name.empty()) {
     const std::string s(override_name);
@@ -159,44 +159,44 @@ std::string resolve_source_colorspace(const OCIO::ConstConfigRcPtr& cfg,
 
   // 1. 电影机 Log 与 ACES Log 空间优先精确匹配。
   switch (src.transfer) {
-    case hal::TransferFunction::aces_cc:
+    case TransferFunction::aces_cc:
       return find_colorspace_by_candidates(cfg, {"ACEScc", "ACES - ACEScc"}, {"acescc"});
-    case hal::TransferFunction::aces_cct:
+    case TransferFunction::aces_cct:
       return find_colorspace_by_candidates(cfg, {"ACEScct", "ACES - ACEScct"}, {"acescct"});
-    case hal::TransferFunction::s_log3:
+    case TransferFunction::s_log3:
       return find_colorspace_by_candidates(
           cfg,
           {"S-Log3 S-Gamut3.Cine", "Sony S-Log3 S-Gamut3.Cine",
            "Input - Sony - S-Log3 - S-Gamut3.Cine"},
           {"s-log3", "slog3"});
-    case hal::TransferFunction::arri_logc3:
+    case TransferFunction::arri_logc3:
       return find_colorspace_by_candidates(
           cfg,
           {"ARRI LogC3 (EI800)", "ARRI LogC3 (EI800) - Wide Gamut 3",
            "Input - ARRI - V3 LogC (EI800) - Wide Gamut"},
           {"logc3", "logc"});
-    case hal::TransferFunction::arri_logc4:
+    case TransferFunction::arri_logc4:
       return find_colorspace_by_candidates(
           cfg, {"ARRI LogC4", "ARRI LogC4 - Wide Gamut 4"}, {"logc4"});
-    case hal::TransferFunction::apple_log:
+    case TransferFunction::apple_log:
       return find_colorspace_by_candidates(cfg, {"Apple Log Profile", "Apple Log"}, {"apple log"});
-    case hal::TransferFunction::canon_log2:
+    case TransferFunction::canon_log2:
       return find_colorspace_by_candidates(
           cfg, {"CanonLog2 CinemaGamut D55", "Canon Log 2 Cinema Gamut"}, {"canonlog2", "canon"});
-    case hal::TransferFunction::v_log:
+    case TransferFunction::v_log:
       return find_colorspace_by_candidates(cfg, {"V-Log V-Gamut", "Panasonic V-Log V-Gamut"},
                                            {"v-log"});
-    case hal::TransferFunction::d_log:
+    case TransferFunction::d_log:
       return find_colorspace_by_candidates(cfg, {"D-Log D-Gamut", "DJI D-Log D-Gamut"}, {"d-log"});
-    case hal::TransferFunction::linear:
+    case TransferFunction::linear:
       return resolve_working_colorspace(cfg, src.primaries, {});
-    case hal::TransferFunction::pq:
+    case TransferFunction::pq:
       return find_colorspace_by_candidates(
           cfg, {"Rec.2100-PQ - Display", "ST2084-P3-D65 - Display"}, {"2100-pq", "pq"});
-    case hal::TransferFunction::hlg:
+    case TransferFunction::hlg:
       return find_colorspace_by_candidates(cfg, {"Rec.2100-HLG - Display"}, {"2100-hlg", "hlg"});
-    case hal::TransferFunction::srgb:
-      if (src.primaries == hal::ColorPrimaries::display_p3) {
+    case TransferFunction::srgb:
+      if (src.primaries == ColorPrimaries::display_p3) {
         return find_colorspace_by_candidates(
             cfg, {"sRGB Encoded P3-D65", "Display P3 - Display", "sRGB - Texture"},
             {"p3-d65", "display p3", "srgb"});
@@ -204,21 +204,21 @@ std::string resolve_source_colorspace(const OCIO::ConstConfigRcPtr& cfg,
       return find_colorspace_by_candidates(
           cfg, {"sRGB - Texture", "sRGB Encoded Rec.709 (sRGB)", "sRGB - Display", "sRGB"},
           {"srgb"});
-    case hal::TransferFunction::sdr:
-    case hal::TransferFunction::unspecified:
+    case TransferFunction::sdr:
+    case TransferFunction::unspecified:
     default:
       break;
   }
 
-  if (src.primaries == hal::ColorPrimaries::display_p3) {
+  if (src.primaries == ColorPrimaries::display_p3) {
     return find_colorspace_by_candidates(
         cfg, {"Display P3 - Display", "sRGB Encoded P3-D65", "sRGB - Texture"},
         {"display p3", "p3-d65", "srgb"});
   }
-  if (src.primaries == hal::ColorPrimaries::aces_ap1) {
+  if (src.primaries == ColorPrimaries::aces_ap1) {
     return find_colorspace_by_candidates(cfg, {"ACEScg", "ACES - ACEScg"}, {"acescg"});
   }
-  if (src.primaries == hal::ColorPrimaries::aces_ap0) {
+  if (src.primaries == ColorPrimaries::aces_ap0) {
     return find_colorspace_by_candidates(cfg, {"ACES2065-1", "ACES - ACES2065-1"}, {"aces2065"});
   }
   return find_colorspace_by_candidates(
@@ -278,7 +278,7 @@ std::string pick_best_view_for_display(const OCIO::ConstConfigRcPtr& cfg,
 }
 
 DisplayViewPair resolve_display_view(const OCIO::ConstConfigRcPtr& cfg,
-                                     const hal::ColorInfo& dst,
+                                     const ColorInfo& dst,
                                      std::string_view display_override,
                                      std::string_view view_override) {
   const int ndisp = cfg->getNumDisplays();
@@ -312,13 +312,13 @@ DisplayViewPair resolve_display_view(const OCIO::ConstConfigRcPtr& cfg,
   }
   const bool want_hdr = dst.hdr();
   if (res.display.empty()) {
-    if (dst.transfer == hal::TransferFunction::pq) {
+    if (dst.transfer == TransferFunction::pq) {
       res.display = find_display({"Rec.2100-PQ", "ST2084", "PQ"});
-    } else if (dst.transfer == hal::TransferFunction::hlg) {
+    } else if (dst.transfer == TransferFunction::hlg) {
       res.display = find_display({"Rec.2100-HLG", "HLG"});
-    } else if (dst.primaries == hal::ColorPrimaries::display_p3) {
+    } else if (dst.primaries == ColorPrimaries::display_p3) {
       res.display = find_display({"Display P3", "P3-D65", "sRGB"});
-    } else if (dst.transfer == hal::TransferFunction::srgb) {
+    } else if (dst.transfer == TransferFunction::srgb) {
       res.display = find_display({"sRGB - Display", "sRGB", "Rec.709"});
     } else {
       res.display = find_display({"Rec.1886 Rec.709", "Rec.709", "sRGB"});
@@ -422,7 +422,7 @@ class OcioColorBackend final : public IColorManagementBackend {
   bool is_ocio() const noexcept override { return true; }
 
   std::shared_ptr<const BakedColorLut3D> bake_input_lut(
-      const hal::ColorInfo& src_color, hal::ColorPrimaries working_primaries,
+      const ColorInfo& src_color, ColorPrimaries working_primaries,
       std::string_view src_space_override) const override {
     const std::string src_cs = resolve_source_colorspace(ocio_config_, src_color, src_space_override);
     const std::string dst_cs =
@@ -431,7 +431,7 @@ class OcioColorBackend final : public IColorManagementBackend {
       return nullptr;
     }
 
-    const ColorShaperMode shaper = (src_color.transfer == hal::TransferFunction::linear)
+    const ColorShaperMode shaper = (src_color.transfer == TransferFunction::linear)
                                        ? ColorShaperMode::acescct
                                        : ColorShaperMode::none;
     const std::string cache_key =
@@ -458,7 +458,7 @@ class OcioColorBackend final : public IColorManagementBackend {
   }
 
   std::shared_ptr<const BakedColorLut3D> bake_output_lut(
-      hal::ColorPrimaries working_primaries, const hal::ColorInfo& dst_color,
+      ColorPrimaries working_primaries, const ColorInfo& dst_color,
       std::string_view display_override, std::string_view view_override) const override {
     const std::string src_cs =
         resolve_working_colorspace(ocio_config_, working_primaries, config_.working_color_space);
@@ -495,8 +495,8 @@ class OcioColorBackend final : public IColorManagementBackend {
     return baked;
   }
 
-  Status apply_input_cpu(std::span<float> rgb_triplets, const hal::ColorInfo& src_color,
-                         hal::ColorPrimaries working_primaries,
+  Status apply_input_cpu(std::span<float> rgb_triplets, const ColorInfo& src_color,
+                         ColorPrimaries working_primaries,
                          std::string_view src_space_override) const override {
     if (rgb_triplets.size() % 3U != 0U) {
       return ErrorCode::invalid_argument;
@@ -527,8 +527,8 @@ class OcioColorBackend final : public IColorManagementBackend {
     }
   }
 
-  Status apply_output_cpu(std::span<float> rgb_triplets, hal::ColorPrimaries working_primaries,
-                          const hal::ColorInfo& dst_color, std::string_view display_override,
+  Status apply_output_cpu(std::span<float> rgb_triplets, ColorPrimaries working_primaries,
+                          const ColorInfo& dst_color, std::string_view display_override,
                           std::string_view view_override) const override {
     if (rgb_triplets.size() % 3U != 0U) {
       return ErrorCode::invalid_argument;

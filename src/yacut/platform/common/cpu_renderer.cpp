@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/platform_profile.hpp"
 #include "yacut/core/simd/pixel_kernels.hpp"
 
 namespace yacut::platform::common {
@@ -59,7 +60,8 @@ constexpr std::array<hal::PixelFormat, 2> kOutputFormats{
 constexpr std::array<hal::TransferFunction, 2> kTransferFunctions{
     hal::TransferFunction::sdr, hal::TransferFunction::srgb};
 constexpr std::uint32_t kMaxTextureSize = 8192;
-constexpr std::uint32_t kMaxLayerCount = 64;
+constexpr std::uint32_t kMaxLayerCount =
+    core::memory_profile() == core::MemoryProfile::desktop ? 1024U : 64U;
 
 template <typename T, std::size_t N>
 bool contains(const std::array<T, N>& values, T value) noexcept {

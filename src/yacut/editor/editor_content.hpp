@@ -18,11 +18,11 @@
 
 namespace yacut::editor {
 
-struct SourceEntry {
+struct AssetEntry {
   std::string path;
 };
 
-using SourceTable = std::unordered_map<core::SourceId, SourceEntry>;
+using AssetTable = std::unordered_map<core::AssetId, AssetEntry>;
 
 enum class TrackKind : std::uint8_t { video, audio };
 using TrackKindTable = std::unordered_map<core::TrackId, TrackKind>;
@@ -30,7 +30,7 @@ using TrackKindTable = std::unordered_map<core::TrackId, TrackKind>;
 // 播放器与编辑器所需的全部内容快照，创建/重建时整份拷贝，运行期只读。
 struct EditorContent {
   core::Timeline timeline;
-  SourceTable sources;
+  AssetTable assets;
   TrackKindTable track_kinds;
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;

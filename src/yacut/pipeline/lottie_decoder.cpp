@@ -115,6 +115,16 @@ void compute_target_size(float raw_w, float raw_h, std::uint32_t max_w, std::uin
   out_h = static_cast<std::uint32_t>(std::max<long long>(1, std::llround(h * scale)));
 }
 
+struct SwCanvasDeleter {
+  void operator()(tvg::SwCanvas* canvas) const noexcept {
+    if (canvas != nullptr) {
+      static_cast<void>(canvas->sync());
+      delete canvas;
+    }
+  }
+};
+using SwCanvasPtr = std::unique_ptr<tvg::SwCanvas, SwCanvasDeleter>;
+
 }  // namespace
 
 std::optional<LottieProbeInfo> probe_lottie_file(std::string_view path) {
@@ -166,22 +176,16 @@ struct LottieAnimationDecoder::Impl {
   float total_frames = 0.0F;
   float duration_sec = 0.0F;
   std::chrono::nanoseconds duration{0};
-  tvg::Animation* animation = nullptr;
-  tvg::SwCanvas* canvas = nullptr;
+  // 声明顺序保证析构时先销毁 canvas（其引用 animation->picture()），再销毁 animation。
+  std::unique_ptr<tvg::Animation> animation;
+  SwCanvasPtr canvas;
   std::unique_ptr<core::FrameBufferPool> pool;
 
   ~Impl() { close_locked(); }
 
   void close_locked() noexcept {
-    if (canvas != nullptr) {
-      static_cast<void>(canvas->sync());
-      delete canvas;
-      canvas = nullptr;
-    }
-    if (animation != nullptr) {
-      delete animation;
-      animation = nullptr;
-    }
+    canvas.reset();
+    animation.reset();
     pool.reset();
     opened = false;
     width = 0;
@@ -207,9 +211,8 @@ core::Status LottieAnimationDecoder::open(std::string_view path, std::uint32_t m
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->close_locked();
 
-  auto* anim = tvg::Animation::gen();
-  if (anim == nullptr || anim->picture() == nullptr) {
-    delete anim;
+  std::unique_ptr<tvg::Animation> anim(tvg::Animation::gen());
+  if (!anim || anim->picture() == nullptr) {
     return core::ErrorCode::decode_failed;
   }
   const std::string rpath = std::filesystem::path(path).parent_path().string();
@@ -217,7 +220,6 @@ core::Status LottieAnimationDecoder::open(std::string_view path, std::uint32_t m
       bytes.data(), static_cast<std::uint32_t>(bytes.size()), "lottie",
       rpath.empty() ? nullptr : rpath.c_str(), true);
   if (loaded != tvg::Result::Success) {
-    delete anim;
     return core::ErrorCode::unsupported_format;
   }
 
@@ -227,7 +229,6 @@ core::Status LottieAnimationDecoder::open(std::string_view path, std::uint32_t m
   const float total_frames = anim->totalFrame();
   const float dur_sec = anim->duration();
   if (raw_w <= 0.0F || raw_h <= 0.0F || total_frames <= 0.0F || dur_sec <= 0.0F) {
-    delete anim;
     return core::ErrorCode::unsupported_format;
   }
 
@@ -237,20 +238,17 @@ core::Status LottieAnimationDecoder::open(std::string_view path, std::uint32_t m
   compute_target_size(raw_w, raw_h, limit, limit, dst_w, dst_h);
   static_cast<void>(anim->picture()->size(static_cast<float>(dst_w), static_cast<float>(dst_h)));
 
-  auto* canvas = tvg::SwCanvas::gen();
-  if (canvas == nullptr) {
-    delete anim;
+  SwCanvasPtr canvas(tvg::SwCanvas::gen());
+  if (!canvas) {
     return core::ErrorCode::decode_failed;
   }
   if (canvas->add(anim->picture()) != tvg::Result::Success) {
-    delete canvas;
-    delete anim;
     return core::ErrorCode::decode_failed;
   }
 
   const std::size_t frame_bytes = static_cast<std::size_t>(dst_w) * dst_h * 4U;
-  impl_->animation = anim;
-  impl_->canvas = canvas;
+  impl_->animation = std::move(anim);
+  impl_->canvas = std::move(canvas);
   impl_->width = dst_w;
   impl_->height = dst_h;
   impl_->total_frames = total_frames;

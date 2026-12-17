@@ -77,7 +77,7 @@ inline std::int64_t time_to_sample(std::chrono::nanoseconds time,
 struct AudioClipRequest {
   TrackId track = 0;
   ClipId clip_id = 0;
-  SourceId source = 0;
+  AssetId asset_id = 0;
   // 本片段在当前 AudioRequest::range 内覆盖的相对偏移与帧数：
   // 写入输出块的 [output_offset, output_offset + output_frames)。
   std::int64_t output_offset = 0;

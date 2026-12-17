@@ -13,7 +13,8 @@ namespace {
 
 class PlanCompiler {
  public:
-  explicit PlanCompiler(const SequenceSpec& root_spec) : root_spec_(root_spec) {}
+  PlanCompiler(const SequenceSpec& root_spec, const EffectParams* effect_params)
+      : root_spec_(root_spec), effect_params_(effect_params) {}
 
   RenderPlan compile(Timestamp pts) {
     plan_.timeline_ts = pts;
@@ -113,18 +114,18 @@ class PlanCompiler {
       ImageLoadOp load;
       load.clip_id = clip.id;
       load.track_id = clip.track;
-      load.source_id = clip.source;
+      load.asset_id = clip.asset_id;
       load.layer = clip.layer;
       const NodeId img_node = add_node({}, std::move(load), 1);
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
-      norm.source_id = clip.source;
+      norm.asset_id = clip.asset_id;
       current = PortRef{add_node({PortRef{img_node, 0}}, std::move(norm), 1), 0};
     } else {
       ClipDecodeOp dec;
       dec.clip_id = clip.id;
       dec.track_id = clip.track;
-      dec.source_id = clip.source;
+      dec.asset_id = clip.asset_id;
       dec.layer = clip.layer;
       dec.source_ts = local_ts;
       dec.source_in = clip.source_in;
@@ -135,7 +136,7 @@ class PlanCompiler {
       const NodeId dec_node = add_node({}, std::move(dec), 1);
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
-      norm.source_id = clip.source;
+      norm.asset_id = clip.asset_id;
       current = PortRef{add_node({PortRef{dec_node, 0}}, std::move(norm), 1), 0};
     }
 
@@ -334,8 +335,8 @@ class PlanCompiler {
       desc.track = q.track;
       desc.clip = compiled->primary_clip;
       desc.layer = compiled->layer;
-      if (spec.effect_params != nullptr) {
-        if (const LayerTransform* xf = spec.effect_params->find(q.track, compiled->primary_clip);
+      if (effect_params_ != nullptr && &spec == &root_spec_) {
+        if (const LayerTransform* xf = effect_params_->find(q.track, compiled->primary_clip);
             xf != nullptr) {
           desc.transform = *xf;
         }
@@ -350,14 +351,16 @@ class PlanCompiler {
   }
 
   const SequenceSpec& root_spec_;
+  const EffectParams* effect_params_ = nullptr;
   RenderPlan plan_;
   std::unordered_map<TrackMemoKey, TrackCompiled, TrackMemoHash> track_memo_;
 };
 
 }  // namespace
 
-RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts) {
-  PlanCompiler compiler(spec);
+RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts,
+                             const EffectParams* effect_params) {
+  PlanCompiler compiler(spec, effect_params);
   return compiler.compile(pts);
 }
 
@@ -411,14 +414,14 @@ std::string dump_render_plan(const RenderPlan& plan) {
             char buf[160];
             std::snprintf(buf, sizeof(buf), "ClipDecode(clip=%llu src=%llu src_ts=%.3fs overlap=%d)",
                           static_cast<unsigned long long>(op.clip_id),
-                          static_cast<unsigned long long>(op.source_id),
+                          static_cast<unsigned long long>(op.asset_id),
                           static_cast<double>(op.source_ts.count()) / 1e9,
                           op.is_overlap_transition ? 1 : 0);
             oss << buf;
           } else if constexpr (std::is_same_v<T, ImageLoadOp>) {
-            oss << "ImageLoad(clip=" << op.clip_id << " src=" << op.source_id << ")";
+            oss << "ImageLoad(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, ColorNormalizeOp>) {
-            oss << "ColorNorm(clip=" << op.clip_id << " src=" << op.source_id << ")";
+            oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, EffectOp>) {
             oss << "Effect(" << op.kind << " out=" << static_cast<unsigned>(node.output_count)
                 << ")";
@@ -498,14 +501,34 @@ std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effe
   return std::nullopt;
 }
 
+void apply_effect_params(RenderPlan& plan, const EffectParams* effect_params) {
+  if (effect_params == nullptr) {
+    return;
+  }
+  for (RenderNode& node : plan.nodes) {
+    if (auto* comp = std::get_if<CompositorOp>(&node.op)) {
+      for (CompositorLayerDesc& layer : comp->layers) {
+        if (const LayerTransform* xf = effect_params->find(layer.track, layer.clip);
+            xf != nullptr) {
+          layer.transform = *xf;
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 
-RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pts) {
-  const bool can_reuse = has_cache_ && !cached_has_compound_ &&
-                         cached_timeline_ == spec.timeline && cached_version_ == spec.version &&
-                         cached_canvas_width_ == spec.canvas_width &&
-                         cached_canvas_height_ == spec.canvas_height &&
-                         spec.compound_clips.empty() && pts >= cached_plan_.valid_start &&
+RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Timestamp pts,
+                                          const EffectParams* effect_params) {
+  if (!spec) {
+    invalidate();
+    return {};
+  }
+
+  const SequenceSpecSnapshot locked = cached_spec_.lock();
+  const bool can_reuse = has_cache_ && !cached_has_compound_ && locked && locked == spec &&
+                         spec->compound_clips.empty() && pts >= cached_plan_.valid_start &&
                          pts < cached_plan_.valid_end;
   if (can_reuse) {
     ++cache_hits_;
@@ -527,41 +550,28 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
       auto& fx = std::get<EffectOp>(out.nodes[binding.node_id].op);
       fx.local_ts = binding.clip.has_value() ? warp(*binding.clip, pts) : pts;
     }
-    if (spec.effect_params != nullptr) {
-      for (RenderNode& node : out.nodes) {
-        if (auto* comp = std::get_if<CompositorOp>(&node.op)) {
-          for (CompositorLayerDesc& layer : comp->layers) {
-            if (const LayerTransform* xf = spec.effect_params->find(layer.track, layer.clip);
-                xf != nullptr) {
-              layer.transform = *xf;
-            }
-          }
-        }
-      }
-    }
+    apply_effect_params(out, effect_params);
     return out;
   }
 
   ++cache_misses_;
-  RenderPlan fresh = build_render_plan(spec, pts);
+  // 模板本身不烘焙每帧 EffectParams，避免后续帧参数移除或传入 nullptr 时残留旧变换。
+  RenderPlan fresh = build_render_plan(*spec, pts, nullptr);
   cached_plan_ = fresh;
-  cached_timeline_ = spec.timeline;
-  cached_version_ = spec.version;
-  cached_canvas_width_ = spec.canvas_width;
-  cached_canvas_height_ = spec.canvas_height;
-  cached_has_compound_ = !spec.compound_clips.empty();
+  cached_spec_ = spec;
+  cached_has_compound_ = !spec->compound_clips.empty();
   decode_bindings_.clear();
   transition_bindings_.clear();
   effect_bindings_.clear();
 
-  if (spec.timeline != nullptr && !cached_has_compound_) {
+  if (spec->timeline != nullptr && !cached_has_compound_) {
     for (const RenderNode& node : fresh.nodes) {
       if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
-        if (std::optional<Clip> clip = find_spec_clip(spec, dec->clip_id); clip.has_value()) {
+        if (std::optional<Clip> clip = find_spec_clip(*spec, dec->clip_id); clip.has_value()) {
           decode_bindings_.push_back(CachedDecodeBinding{node.id, *clip});
         }
       } else if (const auto* trans = std::get_if<TransitionOp>(&node.op)) {
-        const TrackQuery q = spec.timeline->query_track(trans->track_id, pts);
+        const TrackQuery q = spec->timeline->query_track(trans->track_id, pts);
         if (q.clips.size() >= 2) {
           const Timestamp start = q.clips[1].clip->timeline_start;
           const Timestamp end =
@@ -572,7 +582,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
         std::optional<Clip> owner_clip;
         if (const std::optional<ClipId> clip_id = find_effect_owner_clip(fresh, node.id);
             clip_id.has_value()) {
-          owner_clip = find_spec_clip(spec, *clip_id);
+          owner_clip = find_spec_clip(*spec, *clip_id);
         }
         effect_bindings_.push_back(CachedEffectBinding{node.id, std::move(owner_clip)});
       }
@@ -582,6 +592,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpec& spec, Timestamp pt
     has_cache_ = false;
   }
 
+  apply_effect_params(fresh, effect_params);
   return fresh;
 }
 

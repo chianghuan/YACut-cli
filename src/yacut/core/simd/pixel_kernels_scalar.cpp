@@ -72,7 +72,7 @@ void convert_row_tail_impl(const std::uint8_t* y_row, const std::uint8_t* u_row,
 }  // namespace
 
 void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is_rgba,
-                      std::uint32_t opacity_u8, hal::BlendMode mode, bool dst_is_black) noexcept {
+                      std::uint32_t opacity_u8, BlendMode mode, bool dst_is_black) noexcept {
   const std::uint32_t sb = source_is_rgba ? src[2] : src[0];
   const std::uint32_t sg = src[1];
   const std::uint32_t sr = source_is_rgba ? src[0] : src[2];
@@ -80,7 +80,7 @@ void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is
                                ? static_cast<std::uint32_t>(src[3])
                                : div255_round(static_cast<std::uint32_t>(src[3]) * opacity_u8);
 
-  if (mode == hal::BlendMode::source_over && sa == 255U) {
+  if (mode == BlendMode::source_over && sa == 255U) {
     dst[0] = static_cast<std::uint8_t>(sb);
     dst[1] = static_cast<std::uint8_t>(sg);
     dst[2] = static_cast<std::uint8_t>(sr);
@@ -97,12 +97,12 @@ void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is
   std::uint32_t og = 0;
   std::uint32_t or_ = 0;
   switch (mode) {
-    case hal::BlendMode::add:
+    case BlendMode::add:
       ob = std::min<std::uint32_t>(255U, db + div255_round(sb * sa));
       og = std::min<std::uint32_t>(255U, dg + div255_round(sg * sa));
       or_ = std::min<std::uint32_t>(255U, dr + div255_round(sr * sa));
       break;
-    case hal::BlendMode::multiply: {
+    case BlendMode::multiply: {
       const std::uint32_t mb = div255_round(db * sb);
       const std::uint32_t mg = div255_round(dg * sg);
       const std::uint32_t mr = div255_round(dr * sr);
@@ -111,7 +111,7 @@ void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is
       or_ = div255_round(mr * sa + dr * inv);
       break;
     }
-    case hal::BlendMode::source_over:
+    case BlendMode::source_over:
     default:
       ob = div255_round(sb * sa + db * inv);
       og = div255_round(sg * sa + dg * inv);
@@ -160,7 +160,7 @@ void blit_row_1to1_source_over_scalar(std::uint8_t* dst, const std::uint8_t* src
                                       std::size_t pixel_count, bool source_is_rgba,
                                       bool dst_is_black) noexcept {
   for (std::size_t x = 0; x < pixel_count; ++x) {
-    blend_pixel_bgra(dst + x * 4, src + x * 4, source_is_rgba, 255U, hal::BlendMode::source_over,
+    blend_pixel_bgra(dst + x * 4, src + x * 4, source_is_rgba, 255U, BlendMode::source_over,
                      dst_is_black);
   }
 }

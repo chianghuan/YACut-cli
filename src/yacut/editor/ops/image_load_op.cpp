@@ -20,11 +20,11 @@ core::Task<core::NodeOutputs> eval_image_load(OpContext& ctx, const core::ImageL
     co_return core::NodeOutputs::cancelled();
   }
 
-  if (std::optional<core::FrameRef> hit = ctx.find_cached_image(op.source_id); hit.has_value()) {
+  if (std::optional<core::FrameRef> hit = ctx.find_cached_image(op.asset_id); hit.has_value()) {
     co_return core::NodeOutputs::single(std::move(*hit));
   }
 
-  const std::optional<std::string> path = ctx.source_path(op.source_id);
+  const std::optional<std::string> path = ctx.asset_path(op.asset_id);
   if (!path.has_value()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
@@ -69,7 +69,7 @@ core::Task<core::NodeOutputs> eval_image_load(OpContext& ctx, const core::ImageL
   pkt->height = decoded_img->height;
   pkt->color = decoded_img->color;
   core::FrameRef cached(std::move(pkt_h));
-  ctx.put_cached_image(op.source_id, cached, approx_bytes);
+  ctx.put_cached_image(op.asset_id, cached, approx_bytes);
   co_return core::NodeOutputs::single(std::move(cached));
 }
 

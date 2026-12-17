@@ -49,6 +49,43 @@ core::Task<core::NodeOutputs> dissolve(OpContext& ctx, std::span<const core::Eva
 
 }  // namespace
 
+namespace {
+
+bool is_transparent_eos(core::ExecStatus status) noexcept {
+  return status == core::ExecStatus::end_of_stream || status == core::ExecStatus::no_material;
+}
+
+core::Task<core::NodeOutputs> render_single_dissolve(OpContext& ctx, const core::FrameRef& frame,
+                                                     float opacity, std::uint32_t canvas_width,
+                                                     std::uint32_t canvas_height,
+                                                     const core::VideoToken& token) {
+  const auto* tex = frame.as<hal::GpuTexture>();
+  if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
+    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+  }
+  hal::RenderLayer layer{};
+  layer.texture = frame;
+  layer.transform = fit_transform_matrix(core::LayerTransform{}, tex->width, tex->height,
+                                         canvas_width, canvas_height);
+  layer.opacity = std::clamp(opacity, 0.0F, 1.0F);
+  layer.blend = hal::BlendMode::source_over;
+  const hal::RenderRequest req{
+      .layers = std::span<const hal::RenderLayer>(&layer, 1),
+      .output = ctx.output_descriptor(canvas_width, canvas_height),
+      .output_color = ctx.working_color(),
+      .pts = token.timeline_ts,
+      .epoch = token.context.epoch,
+      .clear_transparent = true,
+  };
+  auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
+  if (!rendered || !rendered.value().frame.valid()) {
+    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+  }
+  co_return core::NodeOutputs::single(std::move(rendered.value().frame));
+}
+
+}  // namespace
+
 // TransitionOp：2/3/4 输入交叠转场，按 progress 在两端之间叠化。
 core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::TransitionOp& op,
                                               std::span<const core::EvaluatedInput> inputs,
@@ -66,8 +103,22 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
         ? core::NodeOutputs::single(inputs[1].frame)
         : core::NodeOutputs::status_only(inputs[1].status, inputs[1].error);
   }
-  if (inputs[0].status != core::ExecStatus::ok || inputs[1].status != core::ExecStatus::ok ||
-      !inputs[0].frame.valid() || !inputs[1].frame.valid()) {
+  const bool a_ok = (inputs[0].status == core::ExecStatus::ok && inputs[0].frame.valid());
+  const bool b_ok = (inputs[1].status == core::ExecStatus::ok && inputs[1].frame.valid());
+  const bool a_eos = is_transparent_eos(inputs[0].status);
+  const bool b_eos = is_transparent_eos(inputs[1].status);
+  if (a_eos && b_eos) {
+    co_return core::NodeOutputs::status_only(core::ExecStatus::end_of_stream);
+  }
+  if (a_ok && b_eos) {
+    co_return co_await render_single_dissolve(ctx, inputs[0].frame, 1.0F - op.progress,
+                                              op.canvas_width, op.canvas_height, token);
+  }
+  if (a_eos && b_ok) {
+    co_return co_await render_single_dissolve(ctx, inputs[1].frame, op.progress,
+                                              op.canvas_width, op.canvas_height, token);
+  }
+  if (!a_ok || !b_ok) {
     co_return core::NodeOutputs::missing();
   }
   co_return co_await dissolve(ctx, inputs, op.progress, op.canvas_width, op.canvas_height,

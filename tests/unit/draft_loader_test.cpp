@@ -11,29 +11,25 @@
 
 namespace {
 
+using yacut::core::AssetId;
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
-using yacut::core::SourceId;
+using yacut::core::Status;
 using yacut::draft::AssetOpener;
+using yacut::draft::DraftIdRegistry;
 using yacut::draft::LoadResult;
 using yacut::draft::PathResolver;
 using yacut::draft::TrackKind;
 
-// 宿主打开器的假实现：按路径模拟探测失败，其余素材返回固定 SourceId。
+// 宿主打开器的假实现：按路径模拟探测失败。
 class FakeOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view asset_id, std::string_view path) override {
+  Status open(std::string_view /*asset_id*/, std::string_view path) override {
     last_path.assign(path);
     if (path.find("missing") != std::string_view::npos) {
       return ErrorCode::container_open_failed;
     }
-    if (asset_id == "a1") {
-      return SourceId{11};
-    }
-    if (asset_id == "a2") {
-      return SourceId{22};
-    }
-    return SourceId{99};
+    return {};
   }
 
   std::string last_path;
@@ -77,7 +73,8 @@ TEST(DraftLoader, LoadsMinimalDraft) {
   ASSERT_EQ(result.timeline.clips().size(), static_cast<std::size_t>(1));
   const yacut::core::Clip& clip = result.timeline.clips().front();
   EXPECT_EQ(clip.track, result.track_ids.at("t1"));
-  EXPECT_EQ(clip.source, SourceId{11});
+  EXPECT_EQ(clip.asset_id, result.assets.at("a1"));
+  EXPECT_TRUE(clip.asset_id != AssetId{0});
   EXPECT_EQ(clip.layer, static_cast<std::uint32_t>(2));
   EXPECT_EQ(clip.timeline_start.count(), static_cast<std::int64_t>(0));
   EXPECT_EQ(clip.source_in.count(), static_cast<std::int64_t>(0));
@@ -85,7 +82,7 @@ TEST(DraftLoader, LoadsMinimalDraft) {
   EXPECT_EQ(clip.speed, 1.0);
   EXPECT_FALSE(clip.reversed);
 
-  EXPECT_EQ(result.assets.at("a1"), SourceId{11});
+  EXPECT_EQ(result.asset_paths.at(clip.asset_id), std::string("/project/media/a.mp4"));
   EXPECT_EQ(result.track_kinds.at(clip.track), TrackKind::video);
   ASSERT_EQ(result.track_order.size(), static_cast<std::size_t>(1));
   EXPECT_EQ(result.track_order.front(), clip.track);
@@ -145,7 +142,7 @@ TEST(DraftLoader, IgnoresMistypedOptionalFields) {
   EXPECT_TRUE(has_warning(result, "speed must be a number"));
 }
 
-TEST(DraftLoader, SkipsZeroLengthClipsAndWindows) {
+TEST(DraftLoader, SkipsInvalidSourceInAndZeroLengthWindows) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
     "version": 1,
@@ -155,25 +152,30 @@ TEST(DraftLoader, SkipsZeroLengthClipsAndWindows) {
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 500, "out": 500}},
+         "source": {"in": -100}},
         {"id": "c2", "type": "video", "asset": "a1",
          "timeline": {"start": 1000, "end": 1000},
-         "source": {"in": 0, "out": 1000}},
+         "source": {"in": 0}},
         {"id": "c3", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 1000}}
+         "source": {"in": 500, "out": 500}}
       ]}
     ]
   })json";
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
   ASSERT_TRUE(loaded.has_value());
-  EXPECT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(1));
-  EXPECT_TRUE(has_warning(loaded.value(), "source.in == source.out"));
+  ASSERT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(1));
+  // c3 携带旧字段 source.out==source.in：按方案 B 忽略 source.out，正常加载。
+  EXPECT_EQ(loaded.value().timeline.clips().front().source_in.count(),
+            static_cast<std::int64_t>(500'000'000));
+  EXPECT_EQ(loaded.value().timeline.clips().front().source_out.count(),
+            static_cast<std::int64_t>(1'500'000'000));
+  EXPECT_TRUE(has_warning(loaded.value(), "source.in must be a non-negative integer"));
   EXPECT_TRUE(has_warning(loaded.value(), "timeline.end <= timeline.start"));
 }
 
-TEST(DraftLoader, NormalizesSpeedAndSwapsReversedSourceRange) {
+TEST(DraftLoader, NormalizesSpeedAndIgnoresLegacySourceOut) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
     "version": 1,
@@ -194,19 +196,18 @@ TEST(DraftLoader, NormalizesSpeedAndSwapsReversedSourceRange) {
   ASSERT_EQ(result.timeline.clips().size(), static_cast<std::size_t>(1));
 
   const yacut::core::Clip& clip = result.timeline.clips().front();
-  // in > out 被交换；speed<=0 归一化为 1.0；源区间另一端由窗口推导（1000ms × 1.0）。
-  EXPECT_EQ(clip.source_in.count(), static_cast<std::int64_t>(0));
-  EXPECT_EQ(clip.source_out.count(), static_cast<std::int64_t>(1'000'000'000));
+  // source.out 被忽略；speed<=0 归一化为 1.0；源区间由 [in, in + window * speed) 推导。
+  EXPECT_EQ(clip.source_in.count(), static_cast<std::int64_t>(2'000'000'000));
+  EXPECT_EQ(clip.source_out.count(), static_cast<std::int64_t>(3'000'000'000));
   EXPECT_FALSE(clip.reversed);
   EXPECT_EQ(clip.speed, 1.0);
-  EXPECT_TRUE(has_warning(result, "source.in > source.out"));
   EXPECT_TRUE(has_warning(result, "speed <= 0"));
 }
 
 TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
   Fixture fixture;
 
-  // 正向：窗口 1000ms、速度 2.0 —— 源区间终点被推导为 2000ms（播少）。
+  // 正向：窗口 1000ms、速度 2.0 —— 源区间终点被推导为 2000ms。
   constexpr std::string_view forward = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
@@ -215,7 +216,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "speed": 2,
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 5000}}
+         "source": {"in": 0}}
       ]}
     ]
   })json";
@@ -230,7 +231,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
   EXPECT_EQ(yacut::core::clip_duration(clip).count(),
             static_cast<std::int64_t>(1'000'000'000));
 
-  // 倒放：从 source.out 起反向播放，窗口 1000ms、速度 2.0 —— 终点推导为 1000ms。
+  // 倒放（语义 A）：从 source.in=3000ms 起反向播放，窗口 1000ms、速度 2.0 —— 终点推导为 1000ms。
   constexpr std::string_view reverse = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
@@ -239,7 +240,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "speed": 2, "reversed": true,
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 3000}}
+         "source": {"in": 3000}}
       ]}
     ]
   })json";
@@ -266,7 +267,7 @@ TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "reversed": true,
          "timeline": {"start": 1234, "end": 4234},
-         "source": {"in": 0, "out": 3000}}
+         "source": {"in": 3000}}
       ]}
     ]
   })json";
@@ -509,7 +510,7 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
       {"id": "v-overlay", "kind": "video", "clips": [
         {"id": "clip-overlay", "type": "video", "asset": "a2", "layer": 1, "reversed": true,
          "timeline": {"start": 0, "end": 3000},
-         "source": {"in": 0, "out": 3000},
+         "source": {"in": 3000},
          "attachments": [{"type": "transform",
                           "scale": {"x": 0.5, "y": 0.5},
                           "translate": {"x": 0.5, "y": 0}}]}
@@ -564,7 +565,7 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
   EXPECT_TRUE(found_reversed);
 }
 
-TEST(DraftLoader, RequiresUniqueClipId) {
+TEST(DraftLoader, RequiresUniqueClipIdPerTrackAndAllowsSameClipIdAcrossTracks) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
     "version": 1,
@@ -580,6 +581,9 @@ TEST(DraftLoader, RequiresUniqueClipId) {
          "source": {"in": 0, "out": 1000}},
         {"id": "dup", "type": "video", "asset": "a1",
          "timeline": {"start": 2000, "end": 3000},
+         "source": {"in": 0, "out": 1000}},
+        {"id": "dup", "type": "video", "asset": "a1",
+         "timeline": {"start": 3000, "end": 4000},
          "source": {"in": 0, "out": 1000}}
       ]},
       {"id": "t2", "kind": "video", "clips": [
@@ -592,58 +596,79 @@ TEST(DraftLoader, RequiresUniqueClipId) {
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
   ASSERT_TRUE(loaded.has_value());
-  ASSERT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(1));
-  EXPECT_TRUE(loaded.value().timeline.clips().front().id != yacut::core::ClipId{0});
+  // 同轨 t1 内的第二个 dup 被跳过；不同轨 t2 的 dup 合法且拿到独立 ClipId。
+  ASSERT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(2));
+  const auto id0 = loaded.value().timeline.clips()[0].id;
+  const auto id1 = loaded.value().timeline.clips()[1].id;
+  EXPECT_TRUE(id0 != yacut::core::ClipId{0});
+  EXPECT_TRUE(id1 != yacut::core::ClipId{0});
+  EXPECT_NE(id0, id1);
   EXPECT_TRUE(has_warning(loaded.value(), "missing or empty id"));
   EXPECT_TRUE(has_warning(loaded.value(), "duplicate id 'dup'"));
 }
 
-TEST(DraftLoader, AssignsStableClipIdsAcrossEditsAndTrackMoves) {
+TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
   Fixture fixture;
+  DraftIdRegistry registry;
   constexpr std::string_view before = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": [{"id": "a1", "path": "media/a.mp4"}],
     "tracks": [
-      {"id": "t1", "kind": "video", "clips": [
-        {"id": "clip-keep", "type": "video", "asset": "a1",
+      {"id": "a", "kind": "video", "clips": [
+        {"id": "b_c", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
          "source": {"in": 0, "out": 1000}}
       ]}
     ]
   })json";
 
-  // 在前方插入新片段，并将 clip-keep 拖拽到新轨道 t2：ClipId 必须保持完全一致。
+  // 前方插入新素材、新轨道与新片段，并加入易撞 '_' 拼接键的 track="a_b", clip="c"。
   constexpr std::string_view after = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": [
+      {"id": "bgm", "path": "media/bgm.m4a"},
+      {"id": "a1", "path": "media/a.mp4"}
+    ],
     "tracks": [
-      {"id": "t1", "kind": "video", "clips": [
-        {"id": "clip-inserted", "type": "video", "asset": "a1",
+      {"id": "a_b", "kind": "video", "clips": [
+        {"id": "c", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 500},
          "source": {"in": 0, "out": 500}}
       ]},
-      {"id": "t2", "kind": "video", "clips": [
-        {"id": "clip-keep", "type": "video", "asset": "a1",
+      {"id": "a", "kind": "video", "clips": [
+        {"id": "b_c", "type": "video", "asset": "a1",
          "timeline": {"start": 500, "end": 1500},
          "source": {"in": 0, "out": 1000}}
       ]}
     ]
   })json";
 
-  const auto loaded_before = yacut::draft::load_draft(before, fixture.paths, fixture.opener);
-  const auto loaded_after = yacut::draft::load_draft(after, fixture.paths, fixture.opener);
+  const auto loaded_before =
+      yacut::draft::load_draft(before, fixture.paths, fixture.opener, &registry);
+  const auto loaded_after =
+      yacut::draft::load_draft(after, fixture.paths, fixture.opener, &registry);
   ASSERT_TRUE(loaded_before.has_value());
   ASSERT_TRUE(loaded_after.has_value());
 
-  const yacut::core::ClipId id_before = loaded_before.value().timeline.clips().front().id;
-  const auto t2 = loaded_after.value().track_ids.at("t2");
-  yacut::core::ClipId id_after = 0;
+  // 持久表保证已有 asset / track / clip 的运行时 ID 绝对稳定。
+  EXPECT_EQ(loaded_after.value().assets.at("a1"), loaded_before.value().assets.at("a1"));
+  EXPECT_EQ(loaded_after.value().track_ids.at("a"), loaded_before.value().track_ids.at("a"));
+
+  const yacut::core::ClipId keep_before = loaded_before.value().timeline.clips().front().id;
+  const auto track_a = loaded_after.value().track_ids.at("a");
+  const auto track_ab = loaded_after.value().track_ids.at("a_b");
+  yacut::core::ClipId keep_after = 0;
+  yacut::core::ClipId other_after = 0;
   for (const yacut::core::Clip& clip : loaded_after.value().timeline.clips()) {
-    if (clip.track == t2) {
-      id_after = clip.id;
+    if (clip.track == track_a) {
+      keep_after = clip.id;
+    } else if (clip.track == track_ab) {
+      other_after = clip.id;
     }
   }
-  EXPECT_EQ(id_after, id_before);
+  EXPECT_EQ(keep_after, keep_before);
+  EXPECT_NE(other_after, yacut::core::ClipId{0});
+  EXPECT_NE(other_after, keep_after);
 }

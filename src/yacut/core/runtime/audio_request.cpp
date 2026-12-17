@@ -48,7 +48,7 @@ std::vector<AudioClipRequest> resolve_audio_clip_requests(const Timeline& audio_
     AudioClipRequest req;
     req.track = clip.track;
     req.clip_id = clip.id;
-    req.source = clip.source;
+    req.asset_id = clip.asset_id;
     req.output_offset = slice_start - range.start;
     req.output_frames = slice_end - slice_start;
     req.source_start = warp(clip, slice_start_ts);

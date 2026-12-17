@@ -17,7 +17,7 @@
 #include <optional>
 
 #include "yacut/core/simd/pixel_kernels.hpp"
-#include "yacut/hal/media_info.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core::color_math {
 
@@ -34,18 +34,18 @@ inline constexpr bool is_hdr_transfer_code(std::uint32_t code) noexcept {
   return code == kTransferPq || code == kTransferHlg;
 }
 
-inline constexpr std::uint32_t transfer_code(hal::TransferFunction tf) noexcept {
+inline constexpr std::uint32_t transfer_code(TransferFunction tf) noexcept {
   switch (tf) {
-    case hal::TransferFunction::linear:
+    case TransferFunction::linear:
       return kTransferLinear;
-    case hal::TransferFunction::srgb:
+    case TransferFunction::srgb:
       return kTransferSrgb;
-    case hal::TransferFunction::pq:
+    case TransferFunction::pq:
       return kTransferPq;
-    case hal::TransferFunction::hlg:
+    case TransferFunction::hlg:
       return kTransferHlg;
-    case hal::TransferFunction::sdr:
-    case hal::TransferFunction::unspecified:
+    case TransferFunction::sdr:
+    case TransferFunction::unspecified:
     default:
       return kTransferBt709;
   }
@@ -56,9 +56,9 @@ inline constexpr float kSdrReferenceWhiteNits = 203.0F;
 inline constexpr float kPqMaxNits = 10000.0F;
 inline constexpr float kHlgNominalPeakNits = 1000.0F;
 
-inline float effective_hdr_peak_nits(hal::TransferFunction tf,
-                                     const std::optional<hal::HdrStaticMetadata>& meta) noexcept {
-  if (tf == hal::TransferFunction::hlg) {
+inline float effective_hdr_peak_nits(TransferFunction tf,
+                                     const std::optional<HdrStaticMetadata>& meta) noexcept {
+  if (tf == TransferFunction::hlg) {
     return kHlgNominalPeakNits;
   }
   if (meta.has_value()) {
@@ -356,11 +356,11 @@ struct LumaWeights {
   float kb = 0.0722F;
 };
 
-inline constexpr LumaWeights luma_weights_for_matrix(hal::MatrixCoefficients matrix) noexcept {
-  if (matrix == hal::MatrixCoefficients::bt601) {
+inline constexpr LumaWeights luma_weights_for_matrix(MatrixCoefficients matrix) noexcept {
+  if (matrix == MatrixCoefficients::bt601) {
     return {0.2990F, 0.5870F, 0.1140F};
   }
-  if (matrix == hal::MatrixCoefficients::bt2020_ncl) {
+  if (matrix == MatrixCoefficients::bt2020_ncl) {
     return {0.2627F, 0.6780F, 0.0593F};
   }
   return {0.2126F, 0.7152F, 0.0722F};
@@ -379,12 +379,12 @@ struct YuvToRgbCoeffs {
   float sample_scale = 1.0F;
 };
 
-inline constexpr YuvToRgbCoeffs yuv_to_rgb_coeffs(hal::MatrixCoefficients matrix,
-                                                  hal::ColorRange range,
+inline constexpr YuvToRgbCoeffs yuv_to_rgb_coeffs(MatrixCoefficients matrix,
+                                                  ColorRange range,
                                                   bool is_10bit = false,
                                                   bool is_msb_aligned = false) noexcept {
   YuvToRgbCoeffs c{};
-  const bool full_range = (range == hal::ColorRange::full);
+  const bool full_range = (range == ColorRange::full);
   if (is_10bit) {
     c.sample_scale = is_msb_aligned ? (65535.0F / 65472.0F) : (65535.0F / 1023.0F);
     c.chroma_zero = 512.0F / 1023.0F;
@@ -417,11 +417,11 @@ struct RgbToYuvCoeffs {
   float kb = 0.0722F;
 };
 
-inline constexpr RgbToYuvCoeffs rgb_to_yuv_coeffs(hal::MatrixCoefficients matrix,
-                                                  hal::ColorRange range,
+inline constexpr RgbToYuvCoeffs rgb_to_yuv_coeffs(MatrixCoefficients matrix,
+                                                  ColorRange range,
                                                   bool is_10bit = false) noexcept {
   RgbToYuvCoeffs c{};
-  const bool full_range = (range == hal::ColorRange::full);
+  const bool full_range = (range == ColorRange::full);
   if (is_10bit) {
     c.y_offset = full_range ? 0.0F : (64.0F / 1023.0F);
     c.y_scale = full_range ? 1.0F : (876.0F / 1023.0F);
@@ -448,17 +448,17 @@ struct RgbToYuvFixedQ8 {
   int vr, vg, vb;
 };
 
-inline constexpr RgbToYuvFixedQ8 rgb_to_yuv_fixed_q8(hal::MatrixCoefficients matrix,
-                                                     hal::ColorRange range) noexcept {
-  const bool full = (range == hal::ColorRange::full);
-  if (matrix == hal::MatrixCoefficients::bt601) {
+inline constexpr RgbToYuvFixedQ8 rgb_to_yuv_fixed_q8(MatrixCoefficients matrix,
+                                                     ColorRange range) noexcept {
+  const bool full = (range == ColorRange::full);
+  if (matrix == MatrixCoefficients::bt601) {
     if (full) {
       return {77, 150, 29, 0, -43, -85, 128, 128, -107, -21};
     }
     return {66, 129, 25, 16, -38, -74, 112, 112, -94, -18};
   }
-  if (matrix == hal::MatrixCoefficients::bt2020_ncl ||
-      matrix == hal::MatrixCoefficients::smpte2085) {
+  if (matrix == MatrixCoefficients::bt2020_ncl ||
+      matrix == MatrixCoefficients::smpte2085) {
     if (full) {
       return {67, 174, 15, 0, -36, -92, 128, 128, -118, -10};
     }
@@ -471,9 +471,9 @@ inline constexpr RgbToYuvFixedQ8 rgb_to_yuv_fixed_q8(hal::MatrixCoefficients mat
   return {47, 157, 16, 16, -26, -87, 112, 112, -102, -10};
 }
 
-inline simd::IntMatrixQ13 yuv_to_rgb_q13(hal::MatrixCoefficients matrix,
-                                         hal::ColorRange range) noexcept {
-  const bool full_range = (range == hal::ColorRange::full);
+inline simd::IntMatrixQ13 yuv_to_rgb_q13(MatrixCoefficients matrix,
+                                         ColorRange range) noexcept {
+  const bool full_range = (range == ColorRange::full);
   const YuvToRgbCoeffs f = yuv_to_rgb_coeffs(matrix, range);
   constexpr float kQ13 = 8192.0F;
   simd::IntMatrixQ13 m{};
@@ -519,34 +519,34 @@ struct PrimaryXy {
   double wy = 0.3290;
 };
 
-inline constexpr PrimaryXy primary_xy(hal::ColorPrimaries p) noexcept {
+inline constexpr PrimaryXy primary_xy(ColorPrimaries p) noexcept {
   constexpr double kD65x = 0.3127;
   constexpr double kD65y = 0.3290;
   constexpr double kD60x = 0.32168;
   constexpr double kD60y = 0.33767;
   switch (p) {
-    case hal::ColorPrimaries::bt601:
+    case ColorPrimaries::bt601:
       return {0.630, 0.340, 0.310, 0.595, 0.155, 0.070, kD65x, kD65y};
-    case hal::ColorPrimaries::display_p3:
+    case ColorPrimaries::display_p3:
       return {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, kD65x, kD65y};
-    case hal::ColorPrimaries::bt2020:
+    case ColorPrimaries::bt2020:
       return {0.708, 0.292, 0.170, 0.797, 0.131, 0.046, kD65x, kD65y};
-    case hal::ColorPrimaries::aces_ap0:
+    case ColorPrimaries::aces_ap0:
       return {0.7347, 0.2653, 0.0000, 1.0000, 0.0001, -0.0770, kD60x, kD60y};
-    case hal::ColorPrimaries::aces_ap1:
+    case ColorPrimaries::aces_ap1:
       return {0.713, 0.293, 0.165, 0.830, 0.128, 0.044, kD60x, kD60y};
-    case hal::ColorPrimaries::s_gamut3_cine:
+    case ColorPrimaries::s_gamut3_cine:
       return {0.766, 0.275, 0.225, 0.800, 0.089, -0.087, kD65x, kD65y};
-    case hal::ColorPrimaries::arri_wide_gamut3:
+    case ColorPrimaries::arri_wide_gamut3:
       return {0.6840, 0.3130, 0.2210, 0.8480, 0.0861, -0.1020, kD65x, kD65y};
-    case hal::ColorPrimaries::arri_wide_gamut4:
+    case ColorPrimaries::arri_wide_gamut4:
       return {0.7347, 0.2653, 0.1424, 0.8576, 0.0991, -0.0308, kD65x, kD65y};
-    case hal::ColorPrimaries::red_wide_gamut_rgb:
+    case ColorPrimaries::red_wide_gamut_rgb:
       return {0.780308, 0.304253, 0.121595, 1.493994, 0.095612, -0.084589, kD65x, kD65y};
-    case hal::ColorPrimaries::dji_d_gamut:
+    case ColorPrimaries::dji_d_gamut:
       return {0.71, 0.31, 0.21, 0.88, 0.09, -0.08, kD65x, kD65y};
-    case hal::ColorPrimaries::bt709:
-    case hal::ColorPrimaries::unspecified:
+    case ColorPrimaries::bt709:
+    case ColorPrimaries::unspecified:
     default:
       return {0.640, 0.330, 0.300, 0.600, 0.150, 0.060, kD65x, kD65y};
   }
@@ -644,11 +644,11 @@ inline constexpr void bradford_cat_matrix(double src_wx, double src_wy, double d
   mul_3x3(inv_bradford, scale_m, out);
 }
 
-inline constexpr hal::ColorPrimaries effective_primaries(hal::ColorPrimaries p) noexcept {
-  return (p == hal::ColorPrimaries::unspecified) ? hal::ColorPrimaries::bt709 : p;
+inline constexpr ColorPrimaries effective_primaries(ColorPrimaries p) noexcept {
+  return (p == ColorPrimaries::unspecified) ? ColorPrimaries::bt709 : p;
 }
 
-inline constexpr Mat3 compute_gamut_matrix(hal::ColorPrimaries sp, hal::ColorPrimaries dp) noexcept {
+inline constexpr Mat3 compute_gamut_matrix(ColorPrimaries sp, ColorPrimaries dp) noexcept {
   if (sp == dp) {
     return {};
   }
@@ -680,15 +680,15 @@ inline constexpr Mat3 compute_gamut_matrix(hal::ColorPrimaries sp, hal::ColorPri
 }
 
 inline constexpr std::size_t kGamutPrimaryCount =
-    static_cast<std::size_t>(hal::ColorPrimaries::dji_d_gamut) + 1U;
+    static_cast<std::size_t>(ColorPrimaries::dji_d_gamut) + 1U;
 
 inline constexpr std::array<std::array<Mat3, kGamutPrimaryCount>, kGamutPrimaryCount>
 build_gamut_matrix_table() noexcept {
   std::array<std::array<Mat3, kGamutPrimaryCount>, kGamutPrimaryCount> table{};
   for (std::size_t s = 0; s < kGamutPrimaryCount; ++s) {
-    const auto sp = effective_primaries(static_cast<hal::ColorPrimaries>(s));
+    const auto sp = effective_primaries(static_cast<ColorPrimaries>(s));
     for (std::size_t d = 0; d < kGamutPrimaryCount; ++d) {
-      const auto dp = effective_primaries(static_cast<hal::ColorPrimaries>(d));
+      const auto dp = effective_primaries(static_cast<ColorPrimaries>(d));
       table[s][d] = compute_gamut_matrix(sp, dp);
     }
   }
@@ -697,7 +697,7 @@ build_gamut_matrix_table() noexcept {
 
 inline constexpr auto kGamutMatrixTable = build_gamut_matrix_table();
 
-inline constexpr Mat3 gamut_matrix(hal::ColorPrimaries src, hal::ColorPrimaries dst) noexcept {
+inline constexpr Mat3 gamut_matrix(ColorPrimaries src, ColorPrimaries dst) noexcept {
   const auto si = static_cast<std::size_t>(src);
   const auto di = static_cast<std::size_t>(dst);
   if (si < kGamutPrimaryCount && di < kGamutPrimaryCount) {

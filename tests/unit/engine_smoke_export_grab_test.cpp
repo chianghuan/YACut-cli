@@ -676,7 +676,7 @@ TEST(EngineSmokeExportGrab, ClipSessionManagerHighContentionEvictAbortAndAcquire
   ClipSessionManager manager(
       cfg, [&overlap_violations, &closed_total, &inspect_total](
                yacut::core::ClipId clip_id,
-               yacut::core::SourceId /*source_id*/) -> std::unique_ptr<IClipDecodeSession> {
+               yacut::core::AssetId /*asset_id*/) -> std::unique_ptr<IClipDecodeSession> {
         return std::make_unique<ContentionFakeSession>(clip_id, overlap_violations, closed_total,
                                                        inspect_total);
       });
@@ -706,8 +706,8 @@ TEST(EngineSmokeExportGrab, ClipSessionManagerHighContentionEvictAbortAndAcquire
     std::uniform_int_distribution<std::uint64_t> clip_dist(1U, 8U);
     while (!stop_flag.load(std::memory_order_acquire)) {
       const yacut::core::ClipId clip_id = clip_dist(rng);
-      const yacut::core::SourceId source_id = ((clip_id - 1U) % 4U) + 1U;
-      auto guard_res = manager.acquire_active(clip_id, source_id);
+      const yacut::core::AssetId asset_id = ((clip_id - 1U) % 4U) + 1U;
+      auto guard_res = manager.acquire_active(clip_id, asset_id);
       if (guard_res.has_value() && guard_res.value().valid()) {
         auto* fake = static_cast<ContentionFakeSession*>(guard_res.value().get());
         fake->simulate_active_decode();
@@ -732,7 +732,7 @@ TEST(EngineSmokeExportGrab, ClipSessionManagerHighContentionEvictAbortAndAcquire
         const yacut::core::ClipId cid = ((start_clip + offset - 1U) % 8U) + 1U;
         ClipPrewarmTarget target;
         target.clip_id = cid;
-        target.source_id = ((cid - 1U) % 4U) + 1U;
+        target.asset_id = ((cid - 1U) % 4U) + 1U;
         target.boundary = playhead + std::chrono::milliseconds{static_cast<std::int64_t>(offset * 150U)};
         target.is_overlap_transition = (offset == 0U && (iter % 3U == 0U));
         target.clip_start = target.boundary;
@@ -748,7 +748,7 @@ TEST(EngineSmokeExportGrab, ClipSessionManagerHighContentionEvictAbortAndAcquire
       if (iter % 11U == 0U) {
         const std::uint64_t keep_parity = rng() & 1ULL;
         manager.retain_matching_sessions(
-            [keep_parity](yacut::core::ClipId cid, yacut::core::SourceId /*sid*/) {
+            [keep_parity](yacut::core::ClipId cid, yacut::core::AssetId /*sid*/) {
               return (cid & 1ULL) == keep_parity;
             });
       }
@@ -761,7 +761,7 @@ TEST(EngineSmokeExportGrab, ClipSessionManagerHighContentionEvictAbortAndAcquire
   std::thread t4([&]() {
     while (!stop_flag.load(std::memory_order_acquire)) {
       manager.for_each_session(
-          [](yacut::core::ClipId /*cid*/, yacut::core::SourceId /*sid*/,
+          [](yacut::core::ClipId /*cid*/, yacut::core::AssetId /*sid*/,
              ClipSessionState /*state*/, const std::shared_ptr<IClipDecodeSession>& sess) {
             if (sess) {
               static_cast<ContentionFakeSession*>(sess.get())->inspect_or_abort();

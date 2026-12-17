@@ -33,7 +33,7 @@ namespace {
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
 using yacut::core::FillMode;
-using yacut::core::SourceId;
+using yacut::core::AssetId;
 using yacut::core::Status;
 using yacut::draft::AssetOpener;
 using yacut::editor::ContactSheetOptions;
@@ -78,15 +78,12 @@ std::filesystem::path data_path(const char* relative) {
 
 class SingleFileOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view, std::string_view resolved_path) override {
+  Status open(std::string_view, std::string_view resolved_path) override {
     if (!std::filesystem::is_regular_file(std::filesystem::path(resolved_path))) {
       return ErrorCode::container_open_failed;
     }
-    return next_id_++;
+    return {};
   }
-
- private:
-  SourceId next_id_ = 1;
 };
 
 std::string json_escape(std::string_view s) {

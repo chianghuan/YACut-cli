@@ -38,35 +38,13 @@
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/runtime/video_token.hpp"
+#include "yacut/core/video_types.hpp"
 #include "yacut/hal/media_info.hpp"
 
 namespace yacut::hal {
 
-// 像素格式。具体字节布局与色彩空间由色彩转换阶段决定，本层只做标识。
-// 位深扩展见 BitDepth：rgb10a2 / rgba16f / p210 / p410 用于 HDR 合成与输出。
-enum class PixelFormat : std::uint8_t {
-  unknown = 0,
-  rgba8,
-  bgra8,
-  nv12,
-  yuv420p,
-  yuv422p,
-  yuv444p,
-  yuva420p,
-  yuva422p,
-  yuva444p,
-  p010,          // 10-bit 4:2:0 半平面（MSB 对齐）
-  yuv420p10le,   // 10-bit 4:2:0 平面（LSB 对齐）
-  yuv422p10le,   // 10-bit 4:2:2 平面（LSB 对齐）
-  yuv444p10le,   // 10-bit 4:4:4 平面（LSB 对齐）
-  yuva420p10le,  // 10-bit 4:2:0 + Alpha 平面（LSB 对齐）
-  yuva422p10le,  // 10-bit 4:2:2 + Alpha 平面（LSB 对齐）
-  yuva444p10le,  // 10-bit 4:4:4 + Alpha 平面（LSB 对齐）
-  rgb10a2,       // 10bit RGB，A2 为填充位
-  rgba16f,       // 半精度浮点 RGBA（线性工作空间）
-  p210,          // 10bit 4:2:2 半平面
-  p410,          // 10bit 4:4:4 半平面
-};
+using core::BlendMode;
+using core::PixelFormat;
 
 // 纹理载荷形态，构成池键的一部分。
 enum class TextureKind : std::uint8_t {
@@ -278,12 +256,6 @@ struct RendererCapabilities {
   std::span<const PixelFormat> supported_output_formats;
   // 支持的传递函数：决定该后端能否输出 HDR。
   std::span<const TransferFunction> supported_transfer_functions;
-};
-
-enum class BlendMode : std::uint8_t {
-  source_over = 0,
-  add,
-  multiply,
 };
 
 // 合成输入层。

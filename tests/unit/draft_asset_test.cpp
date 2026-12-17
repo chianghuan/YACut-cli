@@ -10,21 +10,20 @@
 namespace {
 
 using yacut::core::ErrorCode;
-using yacut::core::Expected;
-using yacut::core::SourceId;
+using yacut::core::Status;
 using yacut::draft::AssetOpener;
 
 // 假实现：按 id 模拟宿主探测结果，并记录加载器传入的参数。
 class FakeAssetOpener final : public AssetOpener {
  public:
-  Expected<SourceId> open(std::string_view asset_id, std::string_view path) override {
+  Status open(std::string_view asset_id, std::string_view path) override {
     ++calls;
     last_asset_id.assign(asset_id);
     last_path.assign(path);
     if (asset_id == "missing") {
       return ErrorCode::container_open_failed;
     }
-    return SourceId{42};
+    return {};
   }
 
   int calls = 0;
@@ -37,9 +36,8 @@ class FakeAssetOpener final : public AssetOpener {
 TEST(DraftAsset, OpensAssetThroughInjectedOpener) {
   FakeAssetOpener opener;
 
-  const auto opened = opener.open("a1", "/project/media/a.mp4");
-  ASSERT_TRUE(opened.has_value());
-  EXPECT_EQ(opened.value(), SourceId{42});
+  const Status opened = opener.open("a1", "/project/media/a.mp4");
+  ASSERT_TRUE(opened.ok());
   EXPECT_EQ(opener.calls, 1);
   EXPECT_EQ(opener.last_asset_id, std::string("a1"));
   EXPECT_EQ(opener.last_path, std::string("/project/media/a.mp4"));
@@ -48,7 +46,7 @@ TEST(DraftAsset, OpensAssetThroughInjectedOpener) {
 TEST(DraftAsset, ReportsOpenFailureWithoutThrowing) {
   FakeAssetOpener opener;
 
-  const auto opened = opener.open("missing", "/project/media/none.mp4");
-  EXPECT_FALSE(opened.has_value());
+  const Status opened = opener.open("missing", "/project/media/none.mp4");
+  EXPECT_FALSE(opened.ok());
   EXPECT_EQ(opened.error(), ErrorCode::container_open_failed);
 }

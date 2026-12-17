@@ -27,12 +27,12 @@ using namespace yacut::core;
 
 Timestamp ms(std::int64_t v) { return std::chrono::milliseconds(v); }
 
-Clip make_clip(ClipId id, TrackId track, SourceId src, std::int64_t start_ms,
+Clip make_clip(ClipId id, TrackId track, AssetId src, std::int64_t start_ms,
                std::int64_t dur_ms, std::uint32_t layer = 0, bool is_image = false) {
   Clip c;
   c.id = id;
   c.track = track;
-  c.source = src;
+  c.asset_id = src;
   c.layer = layer;
   c.timeline_start = ms(start_ms);
   c.source_in = Timestamp{0};
@@ -62,7 +62,7 @@ TEST(RenderPlan, PrunesInactiveTracksCompletely) {
   ASSERT_TRUE(tl.add_clip(make_clip(3, 2, 103, 10000, 3000)).ok());
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
 
   // t = 1s：只有 Track 0 活跃，Track 1/2 绝不进入 RenderPlan。
   const RenderPlan p1 = build_render_plan(spec, ms(1000));
@@ -70,7 +70,7 @@ TEST(RenderPlan, PrunesInactiveTracksCompletely) {
   const auto targets1 = extract_decode_targets(p1);
   ASSERT_EQ(targets1.size(), std::size_t{1});
   EXPECT_EQ(targets1[0].clip_id, ClipId{1});
-  EXPECT_EQ(targets1[0].source_id, SourceId{101});
+  EXPECT_EQ(targets1[0].asset_id, AssetId{101});
   EXPECT_FALSE(targets1[0].is_overlap_transition);
 
   // t = 4s：空档区间，RenderPlan 为空。
@@ -86,7 +86,7 @@ TEST(RenderPlan, BuildsThreeInputOverlapTransitionWithPerClipColorNorm) {
   ASSERT_TRUE(tl.add_clip(make_clip(2, 0, 102, 2000, 3000)).ok());
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   TrackModifierSpec mod;
   mod.transition_mode = "luma_wipe";
   mod.transition_extra_clips.push_back(make_clip(99, 0, 999, 2000, 1000, 0, /*is_image=*/true));
@@ -128,7 +128,7 @@ TEST(RenderPlan, AdjustmentLayerGradesBelowAndLeavesAboveUntouched) {
   ASSERT_TRUE(tl.add_clip(make_clip(4, 3, 104, 0, 5000, 3)).ok());  // Track 3: 上层字幕
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   TrackModifierSpec adj;
   adj.is_adjustment_layer = true;
   adj.adjustment_effects.push_back(ClipEffectSpec{"lut_grade", 77, 1, 0.8});
@@ -162,7 +162,7 @@ TEST(RenderPlan, TrackMatteSharesUpstreamMultiOutletNodeWithoutDuplication) {
   ASSERT_TRUE(tl.add_clip(make_clip(2, 1, 102, 0, 5000, 1)).ok());
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   // Track 1 (Clip 2) 挂一个双输出 AIKeyer（port 0 = RGB, port 1 = AlphaMask）。
   spec.clip_effects[ClipId{2}].push_back(ClipEffectSpec{"ai_keyer", 88, /*output_count=*/2, 1.0});
   // Track 0 使用 Track 1 的 port 1 作为跨轨遮罩。
@@ -203,13 +203,13 @@ TEST(RenderPlan, NestedCompoundClipSpeedWarpAndDryRunExtraction) {
   Timeline sub_tl;
   ASSERT_TRUE(sub_tl.add_clip(make_clip(10, 0, 501, 0, 4000)).ok());
   auto sub_spec = std::make_shared<SequenceSpec>();
-  sub_spec->timeline = &sub_tl;
+  sub_spec->timeline = std::make_shared<const Timeline>(sub_tl);
 
   Timeline main_tl;
   Clip compound;
   compound.id = 100;
   compound.track = 0;
-  compound.source = 0;
+  compound.asset_id = 0;
   compound.timeline_start = ms(2000);
   compound.source_in = Timestamp{0};
   compound.source_out = ms(4000);
@@ -217,7 +217,7 @@ TEST(RenderPlan, NestedCompoundClipSpeedWarpAndDryRunExtraction) {
   ASSERT_TRUE(main_tl.add_clip(compound).ok());
 
   SequenceSpec main_spec;
-  main_spec.timeline = &main_tl;
+  main_spec.timeline = std::make_shared<const Timeline>(main_tl);
   main_spec.compound_clips.emplace(ClipId{100}, sub_spec);
 
   // Dry-Run 提前 2 秒在主时间线 2.5s 探测：应穿透复合片段自动算出子片段 source_ts = 1.0s！
@@ -226,7 +226,7 @@ TEST(RenderPlan, NestedCompoundClipSpeedWarpAndDryRunExtraction) {
   const auto targets = extract_decode_targets(future);
   ASSERT_EQ(targets.size(), std::size_t{1});
   EXPECT_EQ(targets[0].clip_id, ClipId{10});
-  EXPECT_EQ(targets[0].source_id, SourceId{501});
+  EXPECT_EQ(targets[0].asset_id, AssetId{501});
   EXPECT_EQ(targets[0].source_ts.count(), ms(1000).count());
 }
 
@@ -235,9 +235,8 @@ TEST(RenderPlan, CachedBuilderReusesTopologyWithinValidInterval) {
   ASSERT_TRUE(tl.add_clip(make_clip(1, 0, 101, 0, 3000)).ok());
   ASSERT_TRUE(tl.add_clip(make_clip(2, 0, 102, 2000, 3000)).ok());
 
-  SequenceSpec spec;
-  spec.timeline = &tl;
-  spec.version = 1;
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
 
   CachedRenderPlanBuilder builder;
   const RenderPlan a = builder.build(spec, ms(2100));
@@ -259,7 +258,7 @@ TEST(RenderPlanExecutor, DeduplicatesConcurrentFanoutAndRoutesMultiOutletPorts) 
   ASSERT_TRUE(tl.add_clip(make_clip(2, 1, 102, 0, 5000, 1)).ok());
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   spec.clip_effects[ClipId{2}].push_back(ClipEffectSpec{"ai_keyer", 88, /*output_count=*/2, 1.0});
   TrackModifierSpec t0_mod;
   t0_mod.matte_source_track = TrackId{1};
@@ -295,7 +294,7 @@ TEST(RenderPlanExecutor, DeduplicatesConcurrentFanoutAndRoutesMultiOutletPorts) 
         // 刻意拉长一点耗时，放大两个分支并发拉取同一 AIKeyer 的竞态窗口。
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         co_return NodeOutputs::single(
-            make_tagged_frame(pool_, static_cast<std::uint32_t>(dec->source_id)));
+            make_tagged_frame(pool_, static_cast<std::uint32_t>(dec->asset_id)));
       }
       if (std::holds_alternative<ColorNormalizeOp>(node.op)) {
         co_return NodeOutputs::single(make_tagged_frame(pool_, read_tag(inputs[0].frame) + 1000U));
@@ -361,14 +360,13 @@ TEST(RenderPlan, CachedBuilderUpdatesClipAndAdjustmentEffectLocalTs) {
   ASSERT_TRUE(tl.add_clip(v1).ok());
   ASSERT_TRUE(tl.add_clip(adj).ok());
 
-  SequenceSpec spec;
-  spec.timeline = &tl;
-  spec.version = 1;
-  spec.clip_effects[1] = {ClipEffectSpec{"blur", 11, 1, 0.8}};
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
+  spec->clip_effects[1] = {ClipEffectSpec{"blur", 11, 1, 0.8}};
   TrackModifierSpec adj_mod;
   adj_mod.is_adjustment_layer = true;
   adj_mod.adjustment_effects = {ClipEffectSpec{"lut", 22, 1, 1.0}};
-  spec.track_modifiers[2] = adj_mod;
+  spec->track_modifiers[2] = adj_mod;
 
   CachedRenderPlanBuilder builder;
   const RenderPlan p1 = builder.build(spec, ms(500));
@@ -404,15 +402,14 @@ TEST(RenderPlan, CachedBuilderRespectsTransitionExtraClipIntervalAndCanvasChange
   ASSERT_TRUE(tl.add_clip(make_clip(1, 1, 100, 0, 3000, 0)).ok());
   ASSERT_TRUE(tl.add_clip(make_clip(2, 1, 101, 1000, 3000, 0)).ok());
 
-  SequenceSpec spec;
-  spec.timeline = &tl;
-  spec.canvas_width = 1280;
-  spec.canvas_height = 720;
-  spec.version = 1;
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
+  spec->canvas_width = 1280;
+  spec->canvas_height = 720;
   TrackModifierSpec mod;
   mod.transition_mode = "luma_wipe";
   mod.transition_extra_clips = {make_clip(99, 1, 900, 1500, 1000, 0)};
-  spec.track_modifiers[1] = mod;
+  spec->track_modifiers[1] = mod;
 
   CachedRenderPlanBuilder builder;
   // 1200ms 在 extra_clip 起点 1500ms 之前：valid_end 必须在 1500ms 截断，不能跨越到 3000ms。
@@ -441,14 +438,56 @@ TEST(RenderPlan, CachedBuilderRespectsTransitionExtraClipIntervalAndCanvasChange
   ASSERT_TRUE(matte_ts.has_value());
   EXPECT_EQ(matte_ts->count(), ms(500).count());
 
-  // 同区间同 version 仅修改画布尺寸：必须缓存 miss 并产出新尺寸。
-  spec.canvas_width = 1920;
-  spec.canvas_height = 1080;
-  const RenderPlan p_resized = builder.build(spec, ms(2100));
+  // 同区间构造新快照并修改画布尺寸：必须缓存 miss 并产出新尺寸。
+  auto resized_spec = std::make_shared<SequenceSpec>(*spec);
+  resized_spec->canvas_width = 1920;
+  resized_spec->canvas_height = 1080;
+  const RenderPlan p_resized = builder.build(resized_spec, ms(2100));
   ASSERT_TRUE(validate_render_plan(p_resized));
   EXPECT_EQ(builder.cache_misses(), std::uint64_t{3});
   const auto* comp = std::get_if<CompositorOp>(&p_resized.nodes[p_resized.root].op);
   ASSERT_TRUE(comp != nullptr);
   EXPECT_EQ(comp->canvas_width, std::uint32_t{1920});
   EXPECT_EQ(comp->canvas_height, std::uint32_t{1080});
+}
+
+TEST(RenderPlan, CachedBuilderRejectsReplacedSnapshotAndIsolatesEffectParams) {
+  CachedRenderPlanBuilder builder;
+
+  // 第一代快照在作用域结束时销毁，随后新建同 version=0 快照，绝不能因地址复用(ABA)误命中。
+  {
+    Timeline tl1;
+    ASSERT_TRUE(tl1.add_clip(make_clip(1, 0, 101, 0, 5000)).ok());
+    auto snap1 = std::make_shared<SequenceSpec>();
+    snap1->timeline = std::make_shared<const Timeline>(tl1);
+    const RenderPlan p1 = builder.build(snap1, ms(1000));
+    ASSERT_EQ(extract_decode_targets(p1).size(), std::size_t{1});
+    EXPECT_EQ(extract_decode_targets(p1)[0].asset_id, AssetId{101});
+  }
+
+  Timeline tl2;
+  ASSERT_TRUE(tl2.add_clip(make_clip(1, 0, 202, 0, 5000)).ok());
+  auto snap2 = std::make_shared<SequenceSpec>();
+  snap2->timeline = std::make_shared<const Timeline>(tl2);
+
+  EffectParams params;
+  LayerTransform custom_xf;
+  custom_xf.scale_x = 0.5;
+  params.set(TrackId{0}, ClipId{1}, custom_xf);
+
+  const RenderPlan p2 = builder.build(snap2, ms(1200), &params);
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{2});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{0});
+  ASSERT_EQ(extract_decode_targets(p2).size(), std::size_t{1});
+  EXPECT_EQ(extract_decode_targets(p2)[0].asset_id, AssetId{202});
+  const auto* comp2 = std::get_if<CompositorOp>(&p2.nodes[p2.root].op);
+  ASSERT_TRUE(comp2 != nullptr && comp2->layers.size() == 1);
+  EXPECT_NEAR(comp2->layers[0].transform.scale_x, 0.5, 1e-6);
+
+  // 同快照下一帧命中缓存且不传 EffectParams：不得残留上一帧的 scale_x=0.5。
+  const RenderPlan p3 = builder.build(snap2, ms(1500), nullptr);
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+  const auto* comp3 = std::get_if<CompositorOp>(&p3.nodes[p3.root].op);
+  ASSERT_TRUE(comp3 != nullptr && comp3->layers.size() == 1);
+  EXPECT_NEAR(comp3->layers[0].transform.scale_x, 1.0, 1e-6);
 }

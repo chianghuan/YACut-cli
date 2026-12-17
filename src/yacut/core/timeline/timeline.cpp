@@ -119,7 +119,7 @@ std::vector<ClipRequest> resolve_clip_requests(const Timeline& timeline, Timesta
       ClipRequest request;
       request.track = active.clip->track;
       request.clip_id = active.clip->id;
-      request.source = active.clip->source;
+      request.asset_id = active.clip->asset_id;
       request.source_ts = active.source_ts;
       request.source_in = active.clip->source_in;
       request.source_out = active.clip->source_out;

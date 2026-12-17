@@ -25,17 +25,17 @@ using namespace yacut::core;
 using yacut::editor::EditorRuntime;
 using yacut::editor::RenderNodeEvaluatorConfig;
 using yacut::editor::RenderNodeEvaluator;
-using yacut::editor::SourceEntry;
+using yacut::editor::AssetEntry;
 using yacut::pipeline::ClipSessionState;
 
 Timestamp ms(std::int64_t v) { return std::chrono::milliseconds(v); }
 
-Clip make_video_clip(ClipId id, TrackId track, SourceId src, std::int64_t tl_start_ms,
+Clip make_video_clip(ClipId id, TrackId track, AssetId src, std::int64_t tl_start_ms,
                      std::int64_t src_in_ms, std::int64_t src_out_ms) {
   Clip c;
   c.id = id;
   c.track = track;
-  c.source = src;
+  c.asset_id = src;
   c.timeline_start = ms(tl_start_ms);
   c.source_in = ms(src_in_ms);
   c.source_out = ms(src_out_ms);
@@ -53,10 +53,10 @@ TEST(RenderGraphE2E, TwentyNonOverlappingTracksOnlyActivateCurrentClip) {
   }
 
   Timeline tl;
-  std::unordered_map<SourceId, SourceEntry> sources;
+  std::unordered_map<AssetId, AssetEntry> sources;
   for (std::uint64_t i = 0; i < 20; ++i) {
-    const SourceId src = i + 1;
-    sources.emplace(src, SourceEntry{bbb.string()});
+    const AssetId src = i + 1;
+    sources.emplace(src, AssetEntry{bbb.string()});
     ASSERT_TRUE(tl.add_clip(make_video_clip(i + 1, i, src, static_cast<std::int64_t>(i * 2000),
                                             0, 1500))
                     .ok());
@@ -67,10 +67,10 @@ TEST(RenderGraphE2E, TwentyNonOverlappingTracksOnlyActivateCurrentClip) {
   RenderNodeEvaluatorConfig cfg;
   cfg.session_config.soft_max_decoders = 12;
   RenderNodeEvaluator eval(runtime, renderer, cfg);
-  eval.set_sources(sources);
+  eval.set_assets(sources);
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   spec.canvas_width = 1280;
   spec.canvas_height = 720;
 
@@ -115,10 +115,10 @@ TEST(RenderGraphE2E, SameSourceOverlapAndDiffSourceDryRunPrewarmOnRealMp4s) {
   RenderNodeEvaluatorConfig cfg;
   cfg.prewarm_lookahead = std::chrono::milliseconds(2000);
   RenderNodeEvaluator eval(runtime, renderer, cfg);
-  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+  eval.set_assets({{1, AssetEntry{bbb.string()}}, {2, AssetEntry{sintel.string()}}});
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   spec.canvas_width = 1280;
   spec.canvas_height = 720;
 
@@ -175,7 +175,7 @@ TEST(RenderGraphE2E, PrewarmWindowFindsShortClipInsideLookaheadAndShortCircuitsW
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
   RenderNodeEvaluator eval(runtime, renderer);
-  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+  eval.set_assets({{1, AssetEntry{bbb.string()}}, {2, AssetEntry{sintel.string()}}});
 
   // 1. t=0 前瞻 2s：区间扫描必须发现并预热 [500ms, 1000ms) 的短片段 Clip 2！
   EXPECT_TRUE(eval.needs_prewarm_work(tl, ms(0), +1, false, false));
@@ -209,7 +209,7 @@ TEST(RenderGraphE2E, PrewarmWindowCapsOnePerTrackAndScalesWithSpeed) {
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
   RenderNodeEvaluator eval(runtime, renderer);  // 默认 1x 窗口 = 1000ms
-  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+  eval.set_assets({{1, AssetEntry{bbb.string()}}, {2, AssetEntry{sintel.string()}}});
 
   // 1x 播放：Track 0 只预热最近的 Clip 2，不预热 Clip 3；Track 1 的 Clip 4 在 1s 窗口外保持 cold。
   eval.prewarm_window(tl, ms(0), +1, false, false, {}, 0, /*speed=*/1.0);
@@ -248,10 +248,10 @@ TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) 
   EditorRuntime runtime;
   RenderNodeEvaluatorConfig cfg;
   RenderNodeEvaluator eval(runtime, vk_renderer, cfg);
-  eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
+  eval.set_assets({{1, AssetEntry{bbb.string()}}, {2, AssetEntry{sintel.string()}}});
 
   SequenceSpec spec;
-  spec.timeline = &tl;
+  spec.timeline = std::make_shared<const Timeline>(tl);
   spec.canvas_width = 1280;
   spec.canvas_height = 720;
 

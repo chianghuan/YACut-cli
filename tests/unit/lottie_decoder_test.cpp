@@ -98,18 +98,14 @@ constexpr std::string_view kMovingRedBoxLottieJson = R"json({
 
 class LocalAssetOpener final : public yacut::draft::AssetOpener {
  public:
-  yacut::core::Expected<yacut::core::SourceId> open(std::string_view,
-                                                    std::string_view path) override {
+  yacut::core::Status open(std::string_view, std::string_view path) override {
     std::error_code ec;
     const std::u8string u8(path.begin(), path.end());
     if (!std::filesystem::is_regular_file(std::filesystem::path(u8), ec) || ec) {
       return yacut::core::ErrorCode::container_open_failed;
     }
-    return yacut::core::SourceId{++next_};
+    return {};
   }
-
- private:
-  std::uint64_t next_ = 0;
 };
 
 }  // namespace
@@ -231,4 +227,89 @@ TEST(LottieDecoder, EditorTimelineGrabsAnimatedLottieFrames) {
   EXPECT_TRUE(px(g0.value(), 104, 32)[2] < 30U);
   EXPECT_TRUE(px(g1.value(), 104, 32)[2] > 200U);
   EXPECT_TRUE(px(g1.value(), 24, 32)[2] < 30U);
+}
+
+TEST(LottieDecoder, EditorTimelineLottieEosReturnsTransparent) {
+  TempLottieDir dir("eos");
+  const auto lottie_path = write_text(dir.path / "box.json", kMovingRedBoxLottieJson);
+
+  yacut::editor::EditorConfig cfg;
+  cfg.resource_root = dir.path.string();
+  cfg.asset_opener = std::make_shared<LocalAssetOpener>();
+  cfg.prefer_gpu = false;
+  auto ed_res = yacut::editor::YACutEditor::create(std::move(cfg));
+  ASSERT_TRUE(ed_res.has_value());
+  auto& ed = *ed_res.value();
+
+  // 1) 正放：1000ms 的 Lottie 放在 2000ms 时间线上，超过 1000ms 应返回透明/清屏黑底，不定格尾帧。
+  const std::string forward_draft = R"json({
+    "version": 1,
+    "canvas": {"width": 128, "height": 64},
+    "assets": [{"id": "lot1", "path": "box.json"}],
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "video",
+            "asset": "lot1",
+            "layer": 0,
+            "timeline": {"start": 0, "end": 2000},
+            "source": {"in": 0}
+          }
+        ]
+      }
+    ]
+  })json";
+  ASSERT_TRUE(ed.load(forward_draft).ok());
+  ASSERT_TRUE(ed.attach_grabber().ok());
+
+  auto px = [](const yacut::editor::GrabbedFrame& f, std::uint32_t x, std::uint32_t y) {
+    return f.pixels.data() + static_cast<std::size_t>(y) * f.stride + x * 4U;
+  };
+
+  auto g_in = ed.grabber().grab(std::chrono::milliseconds(900));
+  ASSERT_TRUE(g_in.has_value());
+  EXPECT_TRUE(px(g_in.value(), 104, 32)[2] > 200U);
+
+  auto g_eos = ed.grabber().grab(std::chrono::milliseconds(1200));
+  ASSERT_TRUE(g_eos.has_value());
+  EXPECT_TRUE(px(g_eos.value(), 104, 32)[2] < 10U);
+  EXPECT_TRUE(px(g_eos.value(), 24, 32)[2] < 10U);
+
+  // 2) 倒放（语义 A）：source.in=500ms，timeline=[0, 1000)；t=100ms 对应 400ms 可见，t=700ms 对应 -200ms 越界透明。
+  const std::string reverse_draft = R"json({
+    "version": 1,
+    "canvas": {"width": 128, "height": 64},
+    "assets": [{"id": "lot1", "path": "box.json"}],
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "video",
+            "asset": "lot1",
+            "layer": 0,
+            "reversed": true,
+            "timeline": {"start": 0, "end": 1000},
+            "source": {"in": 500}
+          }
+        ]
+      }
+    ]
+  })json";
+  ASSERT_TRUE(ed.load(reverse_draft).ok());
+
+  auto g_rev_in = ed.grabber().grab(std::chrono::milliseconds(450));
+  ASSERT_TRUE(g_rev_in.has_value());
+  EXPECT_TRUE(px(g_rev_in.value(), 24, 32)[2] > 200U);
+
+  auto g_rev_eos = ed.grabber().grab(std::chrono::milliseconds(700));
+  ASSERT_TRUE(g_rev_eos.has_value());
+  EXPECT_TRUE(px(g_rev_eos.value(), 24, 32)[2] < 10U);
+  EXPECT_TRUE(px(g_rev_eos.value(), 104, 32)[2] < 10U);
 }

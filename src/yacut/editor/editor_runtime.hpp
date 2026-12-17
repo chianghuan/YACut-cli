@@ -18,6 +18,7 @@
 #include "yacut/core/executor/inline_executor.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/executor/thread_pool_executor.hpp"
+#include "yacut/core/platform_profile.hpp"
 #include "yacut/core/executor/timer_executor.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
@@ -73,8 +74,9 @@ struct EditorRuntime {
   // VideoPipeline / AudioPipeline 编译时自动透传缓存指针 metrics。
   std::shared_ptr<core::Metrics> metrics_owner;
   core::Metrics* metrics = nullptr;
-  // 解码器软上限（透传给 ClipSessionManager::soft_max_decoders，默认 12 路）。
-  std::size_t decode_session_soft_limit = 12;
+  // 解码器软上限（透传给 ClipSessionManager::soft_max_decoders，0 表示不限制；桌面端默认不限制，移动端默认 12 路）。
+  std::size_t decode_session_soft_limit =
+      core::memory_profile() == core::MemoryProfile::desktop ? 0U : 12U;
   // 是否优先启用 rgba16f 线性工作空间（桌面端默认 true，移动端默认 false；由 EditorConfig 解析）。
   bool prefer_float16_working_space = true;
   // 工作空间原色（BT.709 / Display P3 / BT.2020 / ACES AP1）与是否启用 HDR 线性直通（保留 >1.0 高光）。

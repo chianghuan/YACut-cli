@@ -149,16 +149,12 @@ class BenchContext {
 
 class FileAssetOpener final : public draft::AssetOpener {
  public:
-  core::Expected<core::SourceId> open(std::string_view /*asset_id*/,
-                                      std::string_view resolved_path) override {
+  core::Status open(std::string_view /*asset_id*/, std::string_view resolved_path) override {
     if (!std::filesystem::exists(std::filesystem::path(resolved_path))) {
       return core::ErrorCode::container_open_failed;
     }
-    return next_id_++;
+    return {};
   }
-
- private:
-  core::SourceId next_id_ = 1;
 };
 
 std::filesystem::path data_path(const char* relative);

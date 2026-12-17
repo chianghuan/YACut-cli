@@ -19,6 +19,8 @@
 #include <memory>
 #include <vector>
 
+#include "yacut/platform/windows/win32_com.hpp"
+
 namespace yacut::platform::windows {
 namespace {
 
@@ -215,42 +217,38 @@ bool is_monitor_advanced_color_enabled(const wchar_t* gdi_device_name) noexcept 
 }
 
 bool query_dxgi_output_primaries(HMONITOR monitor, DisplayColorMatrix3x3& out) noexcept {
-  IDXGIFactory4* factory = nullptr;
-  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&factory))) ||
-      factory == nullptr) {
+  ComPtr<IDXGIFactory4> factory;
+  if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4),
+                                reinterpret_cast<void**>(factory.put()))) ||
+      !factory) {
     return false;
   }
-  bool found = false;
-  for (UINT ai = 0; !found; ++ai) {
-    IDXGIAdapter1* adapter = nullptr;
-    if (factory->EnumAdapters1(ai, &adapter) == DXGI_ERROR_NOT_FOUND || adapter == nullptr) {
+  for (UINT ai = 0;; ++ai) {
+    ComPtr<IDXGIAdapter1> adapter;
+    if (factory->EnumAdapters1(ai, adapter.put()) == DXGI_ERROR_NOT_FOUND || !adapter) {
       break;
     }
-    for (UINT oi = 0; !found; ++oi) {
-      IDXGIOutput* output = nullptr;
-      if (adapter->EnumOutputs(oi, &output) == DXGI_ERROR_NOT_FOUND || output == nullptr) {
+    for (UINT oi = 0;; ++oi) {
+      ComPtr<IDXGIOutput> output;
+      if (adapter->EnumOutputs(oi, output.put()) == DXGI_ERROR_NOT_FOUND || !output) {
         break;
       }
-      IDXGIOutput6* output6 = nullptr;
+      ComPtr<IDXGIOutput6> output6;
       if (SUCCEEDED(output->QueryInterface(__uuidof(IDXGIOutput6),
-                                           reinterpret_cast<void**>(&output6))) &&
-          output6 != nullptr) {
+                                           reinterpret_cast<void**>(output6.put()))) &&
+          output6) {
         DXGI_OUTPUT_DESC1 desc1{};
         if (SUCCEEDED(output6->GetDesc1(&desc1)) && desc1.Monitor == monitor) {
           out = compute_display_color_from_primaries(
               desc1.RedPrimary[0], desc1.RedPrimary[1], desc1.GreenPrimary[0],
               desc1.GreenPrimary[1], desc1.BluePrimary[0], desc1.BluePrimary[1],
               desc1.WhitePoint[0], desc1.WhitePoint[1]);
-          found = true;
+          return true;
         }
-        output6->Release();
       }
-      output->Release();
     }
-    adapter->Release();
   }
-  factory->Release();
-  return found;
+  return false;
 }
 
 std::uint64_t next_lut_generation() noexcept {

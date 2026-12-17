@@ -33,8 +33,7 @@
             "end": 7000
           },
           "source": {
-            "in": 0,
-            "out": 7000
+            "in": 0
           },
           "attachments": [
             {
@@ -68,8 +67,7 @@
             "end": 5000
           },
           "source": {
-            "in": 0,
-            "out": 8000
+            "in": 8000
           },
           "attachments": [
             {
@@ -101,8 +99,7 @@
             "end": 7000
           },
           "source": {
-            "in": 0,
-            "out": 3000
+            "in": 0
           },
           "attachments": [
             {

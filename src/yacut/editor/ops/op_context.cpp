@@ -105,9 +105,9 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
       probe_cache_(std::make_unique<SourceProbeCache>()) {
   session_manager_ = std::make_unique<pipeline::ClipSessionManager>(
       session_config,
-      [this](core::ClipId clip_id, core::SourceId source_id)
+      [this](core::ClipId clip_id, core::AssetId asset_id)
           -> std::unique_ptr<pipeline::IClipDecodeSession> {
-        const std::optional<std::string> path = source_path(source_id);
+        const std::optional<std::string> path = asset_path(asset_id);
         if (!path.has_value()) {
           return nullptr;
         }
@@ -193,18 +193,18 @@ hal::TextureDescriptor OpContext::output_descriptor(std::uint32_t width,
   return hal::TextureDescriptor{out_kind, working_format(), width, height};
 }
 
-std::optional<std::string> OpContext::source_path(core::SourceId source_id) {
+std::optional<std::string> OpContext::asset_path(core::AssetId asset_id) {
   std::lock_guard<std::mutex> lock(mutex);
-  const auto it = sources.find(source_id);
-  if (it == sources.end()) {
+  const auto it = assets.find(asset_id);
+  if (it == assets.end()) {
     return std::nullopt;
   }
   return it->second.path;
 }
 
-std::optional<core::FrameRef> OpContext::find_cached_image(core::SourceId source_id) {
+std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {
   std::lock_guard<std::mutex> lock(mutex);
-  const auto it = image_cache_index_.find(source_id);
+  const auto it = image_cache_index_.find(asset_id);
   if (it == image_cache_index_.end()) {
     return std::nullopt;
   }
@@ -212,12 +212,12 @@ std::optional<core::FrameRef> OpContext::find_cached_image(core::SourceId source
   return it->second->frame;
 }
 
-void OpContext::put_cached_image(core::SourceId source_id, core::FrameRef frame,
+void OpContext::put_cached_image(core::AssetId asset_id, core::FrameRef frame,
                                  std::size_t approx_bytes) {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (const auto it = image_cache_index_.find(source_id); it != image_cache_index_.end()) {
+    if (const auto it = image_cache_index_.find(asset_id); it != image_cache_index_.end()) {
       image_cache_bytes_ -= it->second->approx_bytes;
       evicted.push_back(std::move(it->second->frame));
       it->second->frame = std::move(frame);
@@ -225,8 +225,8 @@ void OpContext::put_cached_image(core::SourceId source_id, core::FrameRef frame,
       image_cache_bytes_ += approx_bytes;
       image_cache_lru_.splice(image_cache_lru_.begin(), image_cache_lru_, it->second);
     } else {
-      image_cache_lru_.push_front(ImageCacheEntry{source_id, std::move(frame), approx_bytes});
-      image_cache_index_.emplace(source_id, image_cache_lru_.begin());
+      image_cache_lru_.push_front(ImageCacheEntry{asset_id, std::move(frame), approx_bytes});
+      image_cache_index_.emplace(asset_id, image_cache_lru_.begin());
       image_cache_bytes_ += approx_bytes;
     }
 
@@ -236,7 +236,7 @@ void OpContext::put_cached_image(core::SourceId source_id, core::FrameRef frame,
       ImageCacheEntry& tail = image_cache_lru_.back();
       image_cache_bytes_ -= tail.approx_bytes;
       evicted.push_back(std::move(tail.frame));
-      image_cache_index_.erase(tail.source_id);
+      image_cache_index_.erase(tail.asset_id);
       image_cache_lru_.pop_back();
     }
   }
@@ -267,7 +267,7 @@ void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_
       ImageCacheEntry& tail = image_cache_lru_.back();
       image_cache_bytes_ -= tail.approx_bytes;
       evicted.push_back(std::move(tail.frame));
-      image_cache_index_.erase(tail.source_id);
+      image_cache_index_.erase(tail.asset_id);
       image_cache_lru_.pop_back();
     }
   }

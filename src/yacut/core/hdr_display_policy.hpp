@@ -15,8 +15,7 @@
 #include <span>
 
 #include "yacut/core/color_math.hpp"
-#include "yacut/hal/media_info.hpp"
-#include "yacut/hal/renderer.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
 
@@ -53,17 +52,17 @@ struct VulkanSwapchainFormatChoice {
 };
 
 // 判断一帧合成输出是否携带宽色域或 HDR 线性动态范围，值得激活 HDR 监视器直通。
-inline bool frame_prefers_hdr_passthrough(hal::PixelFormat pixel_format,
-                                          const hal::ColorInfo& color) noexcept {
-  if (pixel_format != hal::PixelFormat::rgba16f && pixel_format != hal::PixelFormat::rgb10a2) {
+inline bool frame_prefers_hdr_passthrough(PixelFormat pixel_format,
+                                          const ColorInfo& color) noexcept {
+  if (pixel_format != PixelFormat::rgba16f && pixel_format != PixelFormat::rgb10a2) {
     return false;
   }
-  return color.primaries == hal::ColorPrimaries::bt2020 ||
-         color.primaries == hal::ColorPrimaries::display_p3 ||
-         color.transfer == hal::TransferFunction::pq ||
-         color.transfer == hal::TransferFunction::hlg ||
-         color.bit_depth == hal::BitDepth::bit10 ||
-         color.bit_depth == hal::BitDepth::bit12;
+  return color.primaries == ColorPrimaries::bt2020 ||
+         color.primaries == ColorPrimaries::display_p3 ||
+         color.transfer == TransferFunction::pq ||
+         color.transfer == TransferFunction::hlg ||
+         color.bit_depth == BitDepth::bit10 ||
+         color.bit_depth == BitDepth::bit12;
 }
 
 // Vulkan SwapChain 表面格式协商：
@@ -122,18 +121,18 @@ inline VulkanSwapchainFormatChoice select_vulkan_swapchain_format(
 }
 
 // 确定目标显示模式对应的目标色域原色（用于计算工作空间 → 显示器 3×3 线性矩阵）。
-inline hal::ColorPrimaries target_primaries_for_hdr_mode(HdrDisplayMode mode,
-                                                         hal::ColorPrimaries src_primaries) noexcept {
+inline ColorPrimaries target_primaries_for_hdr_mode(HdrDisplayMode mode,
+                                                    ColorPrimaries src_primaries) noexcept {
   switch (mode) {
     case HdrDisplayMode::hdr10_pq:
-      return hal::ColorPrimaries::bt2020;
+      return ColorPrimaries::bt2020;
     case HdrDisplayMode::extended_linear:
       // Metal EDR 直接按源色域匹配 ExtendedLinear* 色彩空间；Vulkan scRGB 固定为 BT.709 原色。
       return color_math::effective_primaries(src_primaries);
     case HdrDisplayMode::sdr:
-      return hal::ColorPrimaries::bt709;
+      return ColorPrimaries::bt709;
   }
-  return hal::ColorPrimaries::bt709;
+  return ColorPrimaries::bt709;
 }
 
 // 打包 Vulkan PresentPC::color_flags：

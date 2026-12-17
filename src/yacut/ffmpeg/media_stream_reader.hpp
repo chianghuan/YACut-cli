@@ -40,6 +40,8 @@ struct VideoStreamInfo {
   bool flip_horizontal = false;
   std::uint32_t sar_num = 1;
   std::uint32_t sar_den = 1;
+  std::uint32_t fps_num = 0;
+  std::uint32_t fps_den = 1;
   std::string codec_name;  // "h264" / "hevc" / "av1" / "vp9" / "vp8" / "mjpeg" / "vvc" ...
   std::string pixel_format_name;
   std::uint32_t codec_tag = 0;

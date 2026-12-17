@@ -366,7 +366,7 @@ class FFmpegHwVideoEncoder::Impl {
             : config.rate_control;
     const int qp = quality_to_qp(config);
     const std::uint64_t target_br =
-        config.bitrate > 0 ? config.bitrate : core::estimate_auto_video_bitrate(config);
+        config.bitrate > 0 ? config.bitrate : hal::estimate_auto_video_bitrate(config);
     const std::uint64_t max_br =
         config.max_bitrate > 0 ? std::max(config.max_bitrate, target_br) : (target_br * 3U / 2U);
 

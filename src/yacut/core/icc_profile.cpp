@@ -244,7 +244,7 @@ void build_d50_to_linear_srgb_matrix(double out[3][3]) noexcept {
   mul_3x3(bradford_inv, tmp, adapt_d50_to_d65);
 
   // 使用同一 D65 白点构造 sRGB 原色 RGB → XYZ_D65 矩阵再求逆，保证 D50 灰阶精确映射到 [1, 1, 1]。
-  const color_math::PrimaryXy p = color_math::primary_xy(hal::ColorPrimaries::bt709);
+  const color_math::PrimaryXy p = color_math::primary_xy(ColorPrimaries::bt709);
   const double base[3][3] = {
       {p.rx / p.ry, p.gx / p.gy, p.bx / p.by},
       {1.0, 1.0, 1.0},

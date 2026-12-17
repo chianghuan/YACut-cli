@@ -685,17 +685,17 @@ class VideoToolboxVideoEncoder::Impl {
       const float q = preset_to_vt_quality(config_.quality_preset);
       if (!set_cf_float(session_, kVTCompressionPropertyKey_Quality, q)) {
         (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
-                           static_cast<std::int64_t>(core::estimate_auto_video_bitrate(config_)));
+                           static_cast<std::int64_t>(hal::estimate_auto_video_bitrate(config_)));
       }
     } else if (mode == hal::VideoRateControlMode::constant_quality) {
       const float q = std::clamp(config_.quality, 0.0F, 1.0F);
       if (!set_cf_float(session_, kVTCompressionPropertyKey_Quality, q)) {
         (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
-                           static_cast<std::int64_t>(core::estimate_auto_video_bitrate(config_)));
+                           static_cast<std::int64_t>(hal::estimate_auto_video_bitrate(config_)));
       }
     } else if (mode == hal::VideoRateControlMode::vbr) {
       const std::uint64_t target =
-          config_.bitrate > 0 ? config_.bitrate : core::estimate_auto_video_bitrate(config_);
+          config_.bitrate > 0 ? config_.bitrate : hal::estimate_auto_video_bitrate(config_);
       const std::uint64_t max_br =
           config_.max_bitrate > 0 ? std::max(config_.max_bitrate, target) : (target * 3U / 2U);
       (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
@@ -703,7 +703,7 @@ class VideoToolboxVideoEncoder::Impl {
       set_cf_double_rate_limits(session_, max_br);
     } else if (mode == hal::VideoRateControlMode::cbr) {
       const std::uint64_t target =
-          config_.bitrate > 0 ? config_.bitrate : core::estimate_auto_video_bitrate(config_);
+          config_.bitrate > 0 ? config_.bitrate : hal::estimate_auto_video_bitrate(config_);
       (void)set_cf_int64(session_, kVTCompressionPropertyKey_AverageBitRate,
                          static_cast<std::int64_t>(target));
       set_cf_double_rate_limits(session_, target);

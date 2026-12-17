@@ -52,7 +52,7 @@ struct PortRef {
 struct ClipDecodeOp {
   ClipId clip_id = 0;
   TrackId track_id = 0;
-  SourceId source_id = 0;
+  AssetId asset_id = 0;
   std::uint32_t layer = 0;
   Timestamp source_ts{0};
   Timestamp source_in{0};
@@ -66,7 +66,7 @@ struct ClipDecodeOp {
 struct ImageLoadOp {
   ClipId clip_id = 0;
   TrackId track_id = 0;
-  SourceId source_id = 0;
+  AssetId asset_id = 0;
   std::uint32_t layer = 0;
 };
 
@@ -74,7 +74,7 @@ struct ImageLoadOp {
 // 运行期由执行器结合每帧动态 FrameMeta（实际宽/高/像素格式/色域）执行，不写死建图期尺寸。
 struct ColorNormalizeOp {
   ClipId clip_id = 0;
-  SourceId source_id = 0;
+  AssetId asset_id = 0;
 };
 
 struct EffectOp {
@@ -161,11 +161,10 @@ struct TrackModifierSpec {
 };
 
 struct SequenceSpec {
-  const Timeline* timeline = nullptr;
+  // 不可变时间线快照：随 SequenceSpecSnapshot 跨线程共享，杜绝裸指针悬空。
+  std::shared_ptr<const Timeline> timeline;
   std::uint32_t canvas_width = 1280;
   std::uint32_t canvas_height = 720;
-  std::uint64_t version = 0;
-  const EffectParams* effect_params = nullptr;
   // 按 ClipId 附加的单片段滤镜列表。
   std::unordered_map<ClipId, std::vector<ClipEffectSpec>> clip_effects;
   // 按 ClipId 绑定的复合片段子序列（存在该项则视为 Compound Clip，递归编译）。
@@ -174,10 +173,16 @@ struct SequenceSpec {
   std::unordered_map<TrackId, TrackModifierSpec> track_modifiers;
 };
 
+// 不可变序列拓扑快照：慢变拓扑（时间线/画布/滤镜/轨道修饰/复合片段）打包为只读快照，
+// 跨线程安全共享给渲染与预热；每帧快变的 EffectParams 单独传入，不污染拓扑快照。
+using SequenceSpecSnapshot = std::shared_ptr<const SequenceSpec>;
+
 // ---- 纯函数规划、校验、Dry-Run 依赖提取与诊断打印 -------------------------
 
 // 纯函数：按 pts 为整条序列构建精确的本帧微 DAG（仅含活跃节点，零重资源）。
-RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts);
+// effect_params 为可选的每帧实时变换覆盖表（不影响拓扑结构）。
+RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts,
+                             const EffectParams* effect_params = nullptr);
 
 // Dry-Run 依赖提取：扫出 plan 中全部 ClipDecodeOp（穿透复合片段嵌套、转场与跨轨遮罩）。
 std::vector<ClipDecodeOp> extract_decode_targets(const RenderPlan& plan);
@@ -188,12 +193,17 @@ bool validate_render_plan(const RenderPlan& plan) noexcept;
 // 生成可读的微图转储文本（用于日志排查与单测诊断）。
 std::string dump_render_plan(const RenderPlan& plan);
 
-// 带区间模板缓存的规划器：同区间同版本内直接复用节点拓扑，仅原地更新时间戳与转场进度。
+// 带区间模板缓存的规划器：基于不可变 SequenceSpecSnapshot 判定同代同区间，
+// 复用节点拓扑并原地更新时间戳、转场进度与每帧 EffectParams（杜绝裸指针悬空与 ABA 复用）。
 class CachedRenderPlanBuilder {
  public:
-  RenderPlan build(const SequenceSpec& spec, Timestamp pts);
+  RenderPlan build(const SequenceSpecSnapshot& spec, Timestamp pts,
+                   const EffectParams* effect_params = nullptr);
 
-  void invalidate() noexcept { has_cache_ = false; }
+  void invalidate() noexcept {
+    has_cache_ = false;
+    cached_spec_.reset();
+  }
 
   std::uint64_t cache_hits() const noexcept { return cache_hits_; }
   std::uint64_t cache_misses() const noexcept { return cache_misses_; }
@@ -215,10 +225,7 @@ class CachedRenderPlanBuilder {
   };
 
   bool has_cache_ = false;
-  const Timeline* cached_timeline_ = nullptr;
-  std::uint64_t cached_version_ = 0;
-  std::uint32_t cached_canvas_width_ = 0;
-  std::uint32_t cached_canvas_height_ = 0;
+  std::weak_ptr<const SequenceSpec> cached_spec_;
   bool cached_has_compound_ = false;
   RenderPlan cached_plan_;
   std::vector<CachedDecodeBinding> decode_bindings_;
