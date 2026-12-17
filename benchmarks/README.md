@@ -24,7 +24,8 @@ benchmarks/
 ├── history/                     # 历史版本快照（只增不改，永不覆盖历史记录）
 ├── reports/                     # 人类可读报告与版本演进总表（INDEX.md）
 └── scripts/
-    └── compare_bench.py         # 零依赖 Python 3 对比脚本（耗时 + 内存红线 + 播放/Scrub 遥测）
+    ├── compare_bench.py         # 零依赖 Python 3 对比脚本（耗时 + 内存红线 + 播放/Scrub 遥测）
+    └── generate_report.py       # 零依赖 Python 3 报告生成脚本（由 JSON 快照自动生成标准 Markdown 报告）
 ```
 
 ### 版本更新铁律
@@ -54,7 +55,12 @@ python3 benchmarks/scripts/compare_bench.py \
   benchmarks/baselines/macos-arm64-m1max-metal.json \
   benchmarks/history/<new_snapshot>.json
 
-# 5. 常用过滤参数
+# 5. 从 JSON 快照一键生成标准 Markdown 报告
+python3 benchmarks/scripts/generate_report.py \
+  benchmarks/history/<new_snapshot>.json \
+  --output benchmarks/reports/$(date +%Y-%m-%d)_<tag>_macos-arm64-m1max-metal.md
+
+# 6. 常用过滤参数
 ./build/bench/benchmarks/yacut_benchmark --list                 # 列出所有基准项
 ./build/bench/benchmarks/yacut_benchmark --filter=scrub         # 仅运行 Scrub 相关基准
 ./build/bench/benchmarks/yacut_benchmark --filter=export        # 仅运行导出相关基准

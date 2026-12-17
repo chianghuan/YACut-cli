@@ -10,7 +10,7 @@
 
 | 日期 | 版本 / Commit | 1080p NV12→F16<br>(ms) | 1080p F16→NV12<br>Readback (ms) | 1080p ODT 65³ LUT<br>Readback (ms) | Play TTFF<br>(ms) | Play 2s 掉帧/卡顿 | Scrub 快拖 12 步<br>(ms) | Grab 30f<br>(ms) | Export 720p 3s<br>(ms) | Peak RSS / End GPU<br>(MB) | 详细快照 / 报告 |
 | --- | --- | ---: | ---: | ---: | ---: | :---: | ---: | ---: | ---: | ---: | --- |
-| 2026-12-17 | `v1-baseline` (`10cc2bb`+) | 0.311 | 0.401 | 0.506 | 31.95 | 0 / 0 (61/60f) | 35.59 | 63.82 | 463.45 | 131.6 / 0.7 | [JSON](../history/2026-12-17_v1-baseline_macos-arm64-m1max-metal.json) · [v1 报告](2026-12-17_v1-baseline-vulkan-metal.md) *(Baseline)* |
+| 2026-12-17 | `v1-baseline` (`25a5ada`) | 0.303 | 0.402 | 0.504 | 32.67 | 0 / 0 (61/60f) | 34.68 | 65.20 | 461.70 | 125.7 / 0.7 | [JSON](../history/2026-12-17_v1-baseline_macos-arm64-m1max-metal.json) · [macOS 基线报告](2026-12-17_baseline_macos-arm64-m1max-metal.md) · [双端汇总](2026-12-17_v1-baseline-vulkan-metal.md) *(Baseline)* |
 
 ---
 
