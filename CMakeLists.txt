@@ -17,6 +17,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(YACUT_BUILD_TESTS "构建单元测试" ON)
+option(YACUT_BUILD_BENCHMARKS "构建性能基准测试" OFF)
 option(YACUT_WARNINGS_AS_ERRORS "把编译警告视为错误" ON)
 option(YACUT_BUILD_DESKTOP_PREVIEW "构建桌面预览程序（仅开发用，支持 Windows / macOS）" OFF)
 option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
@@ -46,6 +47,10 @@ endif()
 if(YACUT_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(YACUT_BUILD_BENCHMARKS)
+  add_subdirectory(benchmarks)
 endif()
 
 # 语言服务器（clangd / IDE 内置 C++ 索引）只在工作区根目录找 compile_commands.json，
