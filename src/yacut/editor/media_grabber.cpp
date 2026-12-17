@@ -624,9 +624,8 @@ class MediaGrabber::Impl {
     core::FrameRef gpu_converted;
     if (gpu_renderer) {
       hal::IColorConvertRenderer* color_renderer = gpu_renderer->color_convert_renderer();
-      const std::optional<hal::PixelFormat> gpu_fmt = hal_pixel_format_from_layout(pkt.layout);
-      if (color_renderer != nullptr && gpu_fmt.has_value() &&
-          color_renderer->supports_input(*gpu_fmt)) {
+      if (color_renderer != nullptr && pkt.layout != hal::PixelFormat::unknown &&
+          color_renderer->supports_input(pkt.layout)) {
         co_await core::schedule_on(gpu_renderer->context().executor());
         if (token.cancelled()) {
           co_return ErrorCode::cancelled;
@@ -634,7 +633,7 @@ class MediaGrabber::Impl {
         hal::ExternalTexture ext;
         ext.native_handle = pkt.raw_frame.payload();
         ext.kind = pkt.kind;
-        ext.format = *gpu_fmt;
+        ext.format = pkt.layout;
         ext.width = pkt.width;
         ext.height = pkt.height;
         ext.color = pkt.color;

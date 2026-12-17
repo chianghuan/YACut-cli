@@ -14,8 +14,8 @@
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/media_probe.hpp"
-#include "yacut/editor/svg_image_decoder.hpp"
 #include "yacut/hal/image_decoder.hpp"
+#include "yacut/pipeline/svg_image_decoder.hpp"
 
 namespace {
 
@@ -67,7 +67,7 @@ TEST(SvgImageDecoder, DecodesShapesAlphaAndStraightBgra8) {
   <rect x="40" y="0" width="40" height="60" fill="#0000FF" fill-opacity="0.5"/>
 </svg>)svg");
 
-  yacut::editor::SvgImageDecoder decoder;
+  yacut::pipeline::SvgImageDecoder decoder;
   auto res = decoder.decode_file(svg_path.string());
   ASSERT_TRUE(res.has_value());
   const yacut::hal::DecodedImage& img = res.value();
@@ -114,7 +114,7 @@ TEST(SvgImageDecoder, RespectsMaxDimensionsAndPreservesAspectRatio) {
   <rect width="400" height="200" fill="#00FF00"/>
 </svg>)svg");
 
-  yacut::editor::SvgImageDecoder decoder;
+  yacut::pipeline::SvgImageDecoder decoder;
   yacut::hal::ImageDecodeOptions opts;
   opts.max_width = 100;
   opts.max_height = 100;
@@ -126,7 +126,7 @@ TEST(SvgImageDecoder, RespectsMaxDimensionsAndPreservesAspectRatio) {
 
 TEST(SvgImageDecoder, RejectsNonSvgAndMalformedInputCleanly) {
   TempSvgDir dir("invalid");
-  yacut::editor::SvgImageDecoder decoder;
+  yacut::pipeline::SvgImageDecoder decoder;
 
   // 不存在的文件
   auto missing = decoder.decode_file((dir.path / "nope.svg").string());

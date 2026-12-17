@@ -3,7 +3,7 @@
 
 #pragma once
 
-// FrameGraphExecutor：每帧 RenderPlan 的 pull-based 协程 DAG 执行器。
+// render_plan_executor（execute_render_plan）：每帧 RenderPlan 的 pull-based 协程 DAG 执行器。
 //
 // 核心契约：
 // 1. O(1) 帧内共享缓存（std::vector<NodeEvalSlot>，下标即 NodeId）：
@@ -68,7 +68,7 @@ struct NodeOutputs {
   }
 };
 
-// 节点输入项：由 FrameGraphExecutor 按 RenderNode::inputs 拉齐后按序传入算子。
+// 节点输入项：由 execute_render_plan 按 RenderNode::inputs 拉齐后按序传入算子。
 struct EvaluatedInput {
   ExecStatus status = ExecStatus::missing;
   ExecError error = ExecError::none;

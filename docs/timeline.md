@@ -7,7 +7,7 @@
 - [timeline.hpp](../src/yacut/core/timeline/timeline.hpp) / [timeline.cpp](../src/yacut/core/timeline/timeline.cpp)
 - [frame_table.hpp](../src/yacut/core/timeline/frame_table.hpp) / [frame_table.cpp](../src/yacut/core/timeline/frame_table.cpp)
 - [frame_cursor.hpp](../src/yacut/core/timeline/frame_cursor.hpp) / [frame_cursor.cpp](../src/yacut/core/timeline/frame_cursor.cpp)
-- [clock_source.hpp](../src/yacut/core/runtime/clock_source.hpp)
+- [rational_fps.hpp](../src/yacut/core/runtime/rational_fps.hpp)
 
 ## 1. 定位与分层边界
 
@@ -294,9 +294,9 @@ sequenceDiagram
 
 职责边界：
 
-- `TokenPump` 负责按 `TokenAdmission` 空槽背压发放 `VideoToken`（帧时间戳由 `FixedIntervalClock` 按 `t(n) = floor(n * den * 1e9 / num)` 独立取整计算）；消费端呈现节律由 `PreviewSink` 对齐 `IMediaClock`（`PlaybackClock`）控制。
+- `TokenPump` 负责按 `TokenAdmission` 空槽背压发放 `VideoToken`（帧时间戳由 `core::RationalFps::timestamp()` 按 `t(n) = floor(n * den * 1e9 / num)` 独立取整计算）；消费端呈现节律由 `PreviewSink` 对齐 `IMediaClock`（`PlaybackClock`）控制。
 - `Timeline` 不产生 token，也不关心播放、导出、epoch 或槽位；所有函数都是同步纯计算（`add_clip` 除外）。
-- `CachedRenderPlanBuilder` 每帧查询 `Timeline` 生成纯数据 `RenderPlan`（内含各活动片段的 `source_ts`），并由 `FrameGraphExecutor` 驱动求值。
+- `CachedRenderPlanBuilder` 每帧查询 `Timeline` 生成纯数据 `RenderPlan`（内含各活动片段的 `source_ts`），并由 `execute_render_plan` 驱动求值。
 - 音频侧同样使用 `warp` 换算源样本区间 `[warp(t0), warp(t1))`，不得另建一套变速/倒放映射。
 - 取消、deadline 与槽位归还在解码与下游节点处理；本层不感知取消。
 
@@ -349,4 +349,4 @@ VFR 素材存在真实空隙，流式解码又存在「尚未录制」区间。�
 - trim、speed、reverse、往返一致性、交界与转场查询、时长与非法片段：[timeline_test.cpp](../tests/unit/timeline_test.cpp)
 - 二分选帧、VFR 空隙、三态、流式追加、覆盖段、回退帧忽略：[frame_table_test.cpp](../tests/unit/frame_table_test.cpp)
 - 流式推进、倒放覆盖要求、索引录制、EOF、reset：[frame_cursor_test.cpp](../tests/unit/frame_cursor_test.cpp)
-- 固定帧率时钟与边界选帧：[token_pump_test.cpp](../tests/unit/token_pump_test.cpp)、[clock_source.hpp](../src/yacut/core/runtime/clock_source.hpp)
+- 固定帧率时钟与边界选帧：[token_pump_test.cpp](../tests/unit/token_pump_test.cpp)、[rational_fps.hpp](../src/yacut/core/runtime/rational_fps.hpp)

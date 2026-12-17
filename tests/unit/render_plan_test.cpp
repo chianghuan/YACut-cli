@@ -17,7 +17,7 @@
 #include "yacut/core/executor/thread_pool_executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/epoch_source.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
 #include "support/test_framework.hpp"
 
@@ -253,7 +253,7 @@ TEST(RenderPlan, CachedBuilderReusesTopologyWithinValidInterval) {
   EXPECT_EQ(extract_decode_targets(c).size(), std::size_t{1});
 }
 
-TEST(FrameGraphExecutor, DeduplicatesConcurrentFanoutAndRoutesMultiOutletPorts) {
+TEST(RenderPlanExecutor, DeduplicatesConcurrentFanoutAndRoutesMultiOutletPorts) {
   Timeline tl;
   ASSERT_TRUE(tl.add_clip(make_clip(1, 0, 101, 0, 5000, 0)).ok());
   ASSERT_TRUE(tl.add_clip(make_clip(2, 1, 102, 0, 5000, 1)).ok());

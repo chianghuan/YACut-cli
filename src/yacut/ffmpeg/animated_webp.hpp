@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/keyframe_index.hpp"
 
 namespace yacut::ffmpeg {

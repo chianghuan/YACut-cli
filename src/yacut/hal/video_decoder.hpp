@@ -86,28 +86,6 @@ struct DecoderConfig {
   bool prefer_platform_buffer = false;
 };
 
-// 解码产出的紧凑像素格式标识（自描述，供装配层按真实解码输出建色转链，
-// 不依赖具体解码器子类）。
-enum class DecodedPixelFormat : std::uint8_t {
-  unknown = 0,
-  yuv420p,
-  yuv422p,
-  yuv444p,
-  nv12,
-  p010,          // 10-bit 4:2:0 半平面（MSB 对齐，D3D11VA / VideoToolbox 原生）
-  yuv420p10le,   // 10-bit 4:2:0 平面（LSB 对齐）
-  yuv422p10le,   // 10-bit 4:2:2 平面（LSB 对齐，ProRes 422 / HEVC 422 等）
-  yuv444p10le,   // 10-bit 4:4:4 平面（LSB 对齐，ProRes 4444 无 Alpha 等）
-  yuva420p,
-  yuva422p,
-  yuva444p,
-  yuva420p10le,  // 10-bit 4:2:0 + Alpha 平面（LSB 对齐）
-  yuva422p10le,  // 10-bit 4:2:2 + Alpha 平面（LSB 对齐）
-  yuva444p10le,  // 10-bit 4:4:4 + Alpha 平面（LSB 对齐，ProRes 4444 / 4444 XQ）
-  rgba8,
-  bgra8,
-};
-
 // 解码输出：FrameRef + fence 完成信号 + 实际解码延迟。
 struct DecodedFrame {
   core::FrameRef frame;                                       // 只读帧视图
@@ -121,7 +99,7 @@ struct DecodedFrame {
   // 解码产出的有效像素尺寸与平面布局；0 / unknown 表示由上下文推断（兼容旧 mock/测试）。
   std::uint32_t width = 0;
   std::uint32_t height = 0;
-  DecodedPixelFormat pixel_format = DecodedPixelFormat::unknown;
+  PixelFormat pixel_format = PixelFormat::unknown;
   TextureKind texture_kind = TextureKind::cpu_buffer;
 };
 

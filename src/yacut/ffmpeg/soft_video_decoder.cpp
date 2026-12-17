@@ -387,7 +387,7 @@ class FFmpegSoftVideoDecoder::Impl {
                                        hal::BitDepth::bit8, hal::AlphaMode::straight};
         decoded.width = layout_->width;
         decoded.height = layout_->height;
-        decoded.pixel_format = hal::DecodedPixelFormat::rgba8;
+        decoded.pixel_format = hal::PixelFormat::rgba8;
         decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - started);
         latency_ = decoded.decode_latency;

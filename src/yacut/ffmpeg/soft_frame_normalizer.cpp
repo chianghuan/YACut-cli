@@ -665,42 +665,42 @@ AVPixelFormat av_format_of(YuvFormat format) noexcept {
   return AV_PIX_FMT_NONE;
 }
 
-hal::DecodedPixelFormat decoded_pixel_format_of(YuvFormat format) noexcept {
+hal::PixelFormat decoded_pixel_format_of(YuvFormat format) noexcept {
   switch (format) {
     case YuvFormat::yuv420p:
-      return hal::DecodedPixelFormat::yuv420p;
+      return hal::PixelFormat::yuv420p;
     case YuvFormat::yuv422p:
-      return hal::DecodedPixelFormat::yuv422p;
+      return hal::PixelFormat::yuv422p;
     case YuvFormat::yuv444p:
-      return hal::DecodedPixelFormat::yuv444p;
+      return hal::PixelFormat::yuv444p;
     case YuvFormat::nv12:
-      return hal::DecodedPixelFormat::nv12;
+      return hal::PixelFormat::nv12;
     case YuvFormat::p010:
-      return hal::DecodedPixelFormat::p010;
+      return hal::PixelFormat::p010;
     case YuvFormat::yuv420p10le:
-      return hal::DecodedPixelFormat::yuv420p10le;
+      return hal::PixelFormat::yuv420p10le;
     case YuvFormat::yuv422p10le:
-      return hal::DecodedPixelFormat::yuv422p10le;
+      return hal::PixelFormat::yuv422p10le;
     case YuvFormat::yuv444p10le:
-      return hal::DecodedPixelFormat::yuv444p10le;
+      return hal::PixelFormat::yuv444p10le;
     case YuvFormat::yuva420p:
-      return hal::DecodedPixelFormat::yuva420p;
+      return hal::PixelFormat::yuva420p;
     case YuvFormat::yuva422p:
-      return hal::DecodedPixelFormat::yuva422p;
+      return hal::PixelFormat::yuva422p;
     case YuvFormat::yuva444p:
-      return hal::DecodedPixelFormat::yuva444p;
+      return hal::PixelFormat::yuva444p;
     case YuvFormat::yuva420p10le:
-      return hal::DecodedPixelFormat::yuva420p10le;
+      return hal::PixelFormat::yuva420p10le;
     case YuvFormat::yuva422p10le:
-      return hal::DecodedPixelFormat::yuva422p10le;
+      return hal::PixelFormat::yuva422p10le;
     case YuvFormat::yuva444p10le:
-      return hal::DecodedPixelFormat::yuva444p10le;
+      return hal::PixelFormat::yuva444p10le;
     case YuvFormat::rgba8:
-      return hal::DecodedPixelFormat::rgba8;
+      return hal::PixelFormat::rgba8;
     case YuvFormat::bgra8:
-      return hal::DecodedPixelFormat::bgra8;
+      return hal::PixelFormat::bgra8;
   }
-  return hal::DecodedPixelFormat::unknown;
+  return hal::PixelFormat::unknown;
 }
 
 AVPixelFormat select_supported_pixel_format(AVCodecContext* /*context*/,

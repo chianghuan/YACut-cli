@@ -13,7 +13,7 @@
 #include "support/test_framework.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/exporter.hpp"
@@ -30,7 +30,7 @@ using yacut::core::BufferHandle;
 using yacut::core::BufferTraits;
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
 using yacut::core::SourceId;
@@ -258,7 +258,7 @@ TEST(VideoToolboxEncoder, H264AndHevcRoundTripWithBgraAndNv12Inputs) {
     EXPECT_FALSE(params.parameter_sets.empty());
 
     VtPatternPool pool(cfg.width, cfg.height, c.input_fmt);
-    const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+    const RationalFps clock{30, 1};
     constexpr std::uint32_t kFrames = 15;
     std::vector<EncodedPacket> packets;
 
@@ -331,7 +331,7 @@ TEST(VideoToolboxEncoder, Hevc10BitMain10RoundTrip) {
   EXPECT_FALSE(encoder.stream_params().parameter_sets.empty());
 
   VtPatternPool pool(cfg.width, cfg.height, PixelFormat::bgra8);
-  const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+  const RationalFps clock{30, 1};
   constexpr std::uint32_t kFrames = 8;
   std::vector<EncodedPacket> packets;
 
@@ -539,7 +539,7 @@ TEST(VideoToolboxEncoder, ProRes422AndHqRoundTrip) {
     EXPECT_EQ(encoder.backend_name(), std::string_view("apple-videotoolbox-prores"));
 
     VtPatternPool pool(cfg.width, cfg.height, PixelFormat::bgra8);
-    const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+    const RationalFps clock{30, 1};
     constexpr std::uint32_t kFrames = 6;
     std::vector<EncodedPacket> packets;
 

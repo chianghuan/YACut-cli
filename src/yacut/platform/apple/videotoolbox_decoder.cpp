@@ -883,7 +883,7 @@ class VideoToolboxVideoDecoder::Impl {
     decoded.color = color;
     decoded.width = width;
     decoded.height = height;
-    decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    decoded.pixel_format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
     decoded.texture_kind = out_texture_kind;
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - ctx.submitted_at);

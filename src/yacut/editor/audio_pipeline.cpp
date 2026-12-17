@@ -874,7 +874,7 @@ void AudioPipeline::shutdown() noexcept {
   mixer_.reset();
 }
 
-AudioCompileResult AudioPipeline::compile(const PlayerContent& content) {
+AudioCompileResult AudioPipeline::compile(const EditorContent& content) {
   AudioCompileResult result;
   if (!mixer_) {
     result.status = core::ErrorCode::not_ready;

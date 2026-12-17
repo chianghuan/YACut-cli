@@ -19,7 +19,7 @@
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/hal/image_decoder.hpp"
 
-namespace yacut::editor {
+namespace yacut::pipeline {
 
 inline constexpr std::string_view kLottieImageDecoderName = "thorvg_lottie_image_decoder";
 inline constexpr std::string_view kLottieClipBackendName = "thorvg_lottie_decoder";
@@ -76,4 +76,4 @@ class LottieImageDecoder final : public hal::IImageDecoder {
       std::string_view path, const hal::ImageDecodeOptions& options = {}) override;
 };
 
-}  // namespace yacut::editor
+}  // namespace yacut::pipeline

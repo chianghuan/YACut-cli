@@ -8,7 +8,7 @@
 // 每个 RenderOp 都实现为独立算子函数：
 //   eval_xxx(OpContext&, const XxxOp&, std::span<const EvaluatedInput>, const VideoToken&)
 // 算子只依赖 OpContext 暴露的服务（解码会话 / 缓冲池 / 渲染器 / 素材表），
-// 不感知 RenderGraphEvaluator::Impl 的其它成员，因此新增 op 只需新增一个 .cpp。
+// 不感知 RenderNodeEvaluator::Impl 的其它成员，因此新增 op 只需新增一个 .cpp。
 
 #include <array>
 #include <cstddef>
@@ -23,9 +23,9 @@
 #include <vector>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/hal/image_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -53,7 +53,7 @@ inline constexpr hal::ColorInfo kWorkingColorLinearF16{
 struct DynamicDecodedPacket {
   core::FrameRef raw_frame;
   hal::TextureKind kind = hal::TextureKind::cpu_buffer;
-  pipeline::PixelLayout layout = pipeline::PixelLayout::yuv420p;
+  hal::PixelFormat layout = hal::PixelFormat::yuv420p;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   hal::ColorInfo color{};
@@ -71,9 +71,6 @@ struct CpuTextureStorage : hal::GpuTexture {
 
 core::BufferTraits dynamic_packet_traits();
 core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height);
-
-std::optional<hal::PixelFormat> hal_pixel_format_from_layout(pipeline::PixelLayout layout) noexcept;
-pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept;
 
 // 计算应用 SAR 缩放与顺时针旋转后的目标显示宽高，及是否需要几何变换。
 struct NormalizedDimensions {

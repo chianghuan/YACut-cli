@@ -520,7 +520,7 @@ TEST(VideoPipeline, SameGopForwardSeekSkipsReaderSeekAndDecoderFlush) {
   const std::filesystem::path bbb = data_path("media-720p/BigBuckBunny-720p.mp4");
   ASSERT_TRUE(std::filesystem::exists(bbb));
 
-  yacut::editor::PlayerContent content;
+  yacut::editor::EditorContent content;
   content.canvas_width = 1280;
   content.canvas_height = 720;
   content.duration = std::chrono::seconds(10);
@@ -615,7 +615,7 @@ TEST(VideoPipeline, SameEpochExportTokensAutoJumpAcrossGopsWithoutEpochSwitch) {
   const std::filesystem::path bbb = data_path("media-720p/BigBuckBunny-720p.mp4");
   ASSERT_TRUE(std::filesystem::exists(bbb));
 
-  yacut::editor::PlayerContent content;
+  yacut::editor::EditorContent content;
   content.canvas_width = 1280;
   content.canvas_height = 720;
   content.duration = std::chrono::seconds(10);

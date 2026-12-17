@@ -161,7 +161,7 @@ std::size_t semi_planar_bytes(std::uint32_t w, std::uint32_t h, std::size_t bps)
 }
 
 bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
-                              hal::DecodedPixelFormat& out_fmt) noexcept {
+                              hal::PixelFormat& out_fmt) noexcept {
   if (sw_frame == nullptr || sw_frame->width <= 0 || sw_frame->height <= 0 || dst == nullptr) {
     return false;
   }
@@ -171,7 +171,7 @@ bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
   const auto ch = (h + 1U) / 2U;
 
   if (sw_frame->format == AV_PIX_FMT_NV12) {
-    out_fmt = hal::DecodedPixelFormat::nv12;
+    out_fmt = hal::PixelFormat::nv12;
     const std::size_t y_bytes = w * h;
     const std::size_t uv_row = cw * 2U;
     for (std::size_t y = 0; y < h; ++y) {
@@ -186,7 +186,7 @@ bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
     return true;
   }
   if (sw_frame->format == AV_PIX_FMT_P010LE) {
-    out_fmt = hal::DecodedPixelFormat::p010;
+    out_fmt = hal::PixelFormat::p010;
     const std::size_t y_row = w * 2U;
     const std::size_t uv_row = cw * 4U;
     for (std::size_t y = 0; y < h; ++y) {
@@ -201,7 +201,7 @@ bool copy_sw_frame_to_compact(const AVFrame* sw_frame, std::uint8_t* dst,
     return true;
   }
   if (sw_frame->format == AV_PIX_FMT_YUV420P) {
-    out_fmt = hal::DecodedPixelFormat::nv12;
+    out_fmt = hal::PixelFormat::nv12;
     const std::size_t y_bytes = w * h;
     const std::size_t uv_row = cw * 2U;
     for (std::size_t y = 0; y < h; ++y) {
@@ -510,7 +510,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     if (!handle.valid()) {
       return core::ErrorCode::decode_failed;
     }
-    hal::DecodedPixelFormat pix_fmt = hal::DecodedPixelFormat::nv12;
+    hal::PixelFormat pix_fmt = hal::PixelFormat::nv12;
     if (!copy_sw_frame_to_compact(cpu_frame, static_cast<std::uint8_t*>(handle.data()), pix_fmt)) {
       return core::ErrorCode::unsupported_format;
     }
@@ -640,7 +640,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
     out.pts = resolve_frame_pts(hw_frame_);
     out.width = box->width;
     out.height = box->height;
-    out.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    out.pixel_format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
     out.texture_kind = hal::TextureKind::platform_buffer;
     out.color = populate_decoded_frame_color(
         hw_frame_, sw_fmt, fallback_color_,

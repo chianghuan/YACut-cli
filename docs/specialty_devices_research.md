@@ -81,3 +81,25 @@ YACut 底层 GPU（Vulkan `sampler3D` / Metal `texture3d`）与 CPU 管线已支
 | **球面元数据 `sv3d`/`st3d` 探测与透传** | **中等实用**（保证 360° 视频裁剪拼接导出后仍被 YouTube 360 / VR 设备识别） | **极低**（复用 `OwnedSideData` + FFmpeg `AV_PKT_DATA_SPHERICAL`） | **可按需轻量补齐**（同步可选 2:1 Equirectangular 导出 Preset） |
 | **重度真 360° 球面特效 / 球面文字 / VR 交互预览** | 投入产出比低（普通 2D 特效在两极畸变、±180° 接缝断裂，需重建整套球面坐标系特效生态） | **极高** | **明确不做** |
 | **`.insv` 双鱼眼缝合 / 机内 IMU 陀螺仪防抖** | 强绑定各家镜头光学标定与私有二进制流，行业通用由厂商工具 / Gyroflow 预处理 | **极高且维护脆弱** | **明确不做** |
+
+### 4.3 Equirectangular 摄像机运镜映射（Reframe）工程实现要点
+
+核心映射为单 Pass 光线反投影（Ray-casting），将输出像素坐标按目标画幅宽高比与 `FOV` 转成相机射线 $\vec{d}_{\text{cam}}$，经 `Yaw / Pitch / Roll` 旋转至世界球面空间 $\vec{d}_{\text{world}} = (X, Y, Z)$，再映射为经纬度 UV 采样 2:1 全景纹理：
+
+$$u = \frac{\text{atan2}(X, Z)}{2\pi} + 0.5, \qquad v = \frac{\arcsin(Y)}{\pi} + 0.5$$
+
+算法本身零第三方依赖、计算开销极低，但要达到产品级画质与顺滑运镜，架构与实现上需重点处理以下 4 项工程要点：
+
+1. **显存与带宽控制（严禁为 8K 全景分配全尺寸 `RGBA16F` 中间缓冲）**
+   - 5.7K / 8K 全景输入若先在 `ColorNormalizeOp` 转成同尺寸 8K `RGBA16F` 中间纹理，单帧即占 ~256 MB 显存，极易导致纹理池 OOM；
+   - **约束**：Reframe 节点须直接以**目标画布尺寸**（如 1920×1080 / 1080×1920）作为输出 RenderTarget，优先在色转阶段与投影采样融合（直接采样硬解零拷贝的 NV12/P010 纹理并输出目标画布尺寸），将中间显存开销降低一个数量级。
+2. **±180° 经度接缝伪影与极点锯齿修正**
+   - 经度 $u$ 跨越 `0.999 → 0.001` 时，GPU 自动屏幕导数 `dFdx(u)` 会发生跳变并触发最粗糙 Mipmap，产生 1 像素竖直模糊黑线；天顶/地底两极（$\pm 90^\circ$）易出现摩尔纹闪烁；
+   - **解法**：纹理水平寻址用 `Repeat`、垂直用 `ClampToEdge`，并在 Fragment Shader 中对跨周期导数做连续化修正后使用显式梯度采样（`textureGrad` / Metal `gradient2d`）。
+3. **关键帧运镜插值：四元数 SLERP 防绕远路与万向节死锁**
+   - 直接线性插值欧拉角会在 `Yaw` 跨 ±180° 时反向甩 340°，在 `Pitch` 逼近 $\pm 90^\circ$ 时触发万向节死锁（Gimbal Lock）；
+   - **解法**：对外 API / 草稿 JSON / AI Agent 仍暴露直观的 `(yaw, pitch, roll, fov)`，引擎内部关键帧插值统一转为**四元数（Quaternion）+ SLERP**，确保最短路径与平滑过渡。
+4. **超广角 / 小行星投影与运动模糊（可选增强）**
+   - 普通透视投影（Rectilinear）在 `FOV > 110°` 时边缘拉伸严重，可在同一 Shader 中增加 `stereographic_blend` 参数在透视投影与**球极投影（Stereographic / Tiny Planet）**之间连续插值；
+   - 快速甩镜时的方向性运动模糊可通过按 Shutter Angle 对旋转矩阵做 4–8 次时间偏移多采样实现，无需额外 Pass。
+

@@ -15,7 +15,7 @@
 
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/hw_video_encoder.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
@@ -34,7 +34,7 @@ using yacut::core::BufferHandle;
 using yacut::core::BufferTraits;
 using yacut::core::ErrorCode;
 using yacut::core::Expected;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
 using yacut::core::Status;
@@ -136,7 +136,7 @@ std::filesystem::path temp_mp4_path(const std::string& name) {
 
 std::vector<EncodedPacket> encode_sequence(FFmpegSoftVideoEncoder& encoder, std::uint32_t width,
                                            std::uint32_t height, std::uint32_t frame_count,
-                                           const FixedIntervalClock& clock) {
+                                           RationalFps clock) {
   PatternFramePool pool(width, height);
   std::vector<EncodedPacket> packets;
   for (std::uint32_t i = 0; i < frame_count; ++i) {
@@ -312,7 +312,7 @@ TEST(FFmpegSoftVideoEncoder, H264RoundTripWithBFramesAndFastStart) {
   EXPECT_EQ(params.height, std::uint32_t{180});
   ASSERT_TRUE(params.parameter_sets.size() >= 2);  // SPS + PPS
 
-  const FixedIntervalClock clock(30000, 1001);
+  const RationalFps clock(30000, 1001);
   constexpr std::uint32_t kFrameCount = 30;
   const std::vector<EncodedPacket> packets =
       encode_sequence(encoder, 320, 180, kFrameCount, clock);
@@ -370,7 +370,7 @@ TEST(FFmpegSoftVideoEncoder, AllIntraProducesAllKeyFrames) {
   config.keyframe_interval = std::chrono::milliseconds(0);  // All-Intra
 
   ASSERT_TRUE(encoder.configure(config).ok());
-  const FixedIntervalClock clock(30, 1);
+  const RationalFps clock(30, 1);
   const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, 12, clock);
   ASSERT_EQ(packets.size(), std::size_t{12});
   for (const EncodedPacket& pkt : packets) {
@@ -380,7 +380,7 @@ TEST(FFmpegSoftVideoEncoder, AllIntraProducesAllKeyFrames) {
 }
 
 TEST(FFmpegSoftVideoEncoder, QualityPresetUltraProducesLargerOutputThanLow) {
-  const FixedIntervalClock clock(30, 1);
+  const RationalFps clock(30, 1);
   auto encode_bytes = [&](VideoQualityPreset preset) -> std::size_t {
     FFmpegSoftVideoEncoder encoder;
     VideoEncoderConfig config;
@@ -428,7 +428,7 @@ TEST(FFmpegSoftVideoEncoder, HevcRoundTrip) {
   const auto params = encoder.stream_params();
   ASSERT_TRUE(params.parameter_sets.size() >= 3);  // VPS + SPS + PPS
 
-  const FixedIntervalClock clock(24, 1);
+  const RationalFps clock(24, 1);
   const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, 12, clock);
   ASSERT_EQ(packets.size(), std::size_t{12});
 
@@ -812,7 +812,7 @@ TEST(FFmpegSoftVideoEncoder, Av1SvtAv1RoundTripMp4AndMkv) {
   EXPECT_TRUE(encoder.backend_name() == "ffmpeg-libsvtav1" ||
               encoder.backend_name() == "ffmpeg-libaom-av1");
 
-  const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+  const RationalFps clock{30, 1};
   constexpr std::uint32_t kFrames = 12;
   const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
   ASSERT_EQ(packets.size(), std::size_t{kFrames});
@@ -887,7 +887,7 @@ TEST(FFmpegSoftVideoEncoder, Vp9WebmAndProResMovRoundTripCommercialClean) {
     const Status st = encoder.configure(cfg);
     if (st.ok()) {
       EXPECT_EQ(encoder.backend_name(), std::string_view("ffmpeg-libvpx-vp9"));
-      const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+      const RationalFps clock{30, 1};
       constexpr std::uint32_t kFrames = 10;
       const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
       ASSERT_EQ(packets.size(), std::size_t{kFrames});
@@ -936,7 +936,7 @@ TEST(FFmpegSoftVideoEncoder, Vp9WebmAndProResMovRoundTripCommercialClean) {
     EXPECT_TRUE(encoder.backend_name() == "ffmpeg-prores_ks" ||
                 encoder.backend_name() == "ffmpeg-prores_aw");
 
-    const FixedIntervalClock clock(yacut::core::RationalFps{30, 1});
+    const RationalFps clock{30, 1};
     constexpr std::uint32_t kFrames = 8;
     const std::vector<EncodedPacket> packets = encode_sequence(encoder, 160, 120, kFrames, clock);
     ASSERT_EQ(packets.size(), std::size_t{kFrames});

@@ -21,7 +21,6 @@ using yacut::core::Status;
 using yacut::core::TransportSnapshot;
 using yacut::core::TransportState;
 using yacut::editor::EditorTarget;
-using yacut::editor::PlayerProgress;
 using yacut::editor::PrepareOptions;
 using yacut::editor::ScrubAccuracy;
 using yacut::editor::ScrubOptions;
@@ -86,7 +85,7 @@ struct EosTracker {
     reached_eos = false;
   }
 
-  void on_progress(const PlayerProgress& progress) {
+  void on_progress(const TransportSnapshot& progress) {
     bool notify = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -142,7 +141,7 @@ TEST(EngineSmokePlayer, FullTransportStateMachineAndNaturalEosLoop) {
 
   YACutPlayer& player = editor->player();
   player.set_progress_callback(
-      [tracker](const PlayerProgress& progress) { tracker->on_progress(progress); });
+      [tracker](const TransportSnapshot& progress) { tracker->on_progress(progress); });
 
   session.step("verify initial stopped state -> play -> wait frames");
   EXPECT_EQ(player.snapshot().state, TransportState::stopped);
@@ -622,7 +621,7 @@ TEST(EngineSmokePlayer, AudioVideoChaosWithBluetoothLatencyAndMuteToggle) {
 
   YACutPlayer& player = editor->player();
   player.set_progress_callback(
-      [tracker](const PlayerProgress& progress) { tracker->on_progress(progress); });
+      [tracker](const TransportSnapshot& progress) { tracker->on_progress(progress); });
 
   session.step("play and toggle mute/volume across fade-in and cuts");
   ASSERT_TRUE(player.play().ok());

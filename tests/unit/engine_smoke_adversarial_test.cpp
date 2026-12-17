@@ -18,7 +18,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/present_geometry.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/transport.hpp"
 #include "yacut/editor/editor.hpp"

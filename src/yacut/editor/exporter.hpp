@@ -22,8 +22,8 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/video_encoder.hpp"
@@ -32,7 +32,7 @@ namespace yacut::editor {
 
 struct EditorRuntime;
 class YACutEditor;
-class PlayerGraph;
+class EditorPipeline;
 
 // 供 UI / CLI 使用的清晰度档位纯计算助手：以短边对齐目标档位，按草稿 canvas 宽高比推导偶数宽高。
 enum class ResolutionPreset : std::uint8_t {
@@ -195,8 +195,8 @@ class YACutExporter {
   class Impl;
   YACutExporter();
 
-  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<PlayerGraph> graph,
-                        PlayerContent content, ExportConfig config, std::uint64_t epoch);
+  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
+                        EditorContent content, ExportConfig config, std::uint64_t epoch);
   // 退出导出态：若正在 running 返回 invalid_argument（防误触掐断导出）；
   // 否则等待工作线程收束、卸下导出 Sink 并立即释放全部编码/封装资源，保留终态快照。
   core::Status deactivate();

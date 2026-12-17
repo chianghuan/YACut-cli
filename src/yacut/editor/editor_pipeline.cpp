@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 
 #include "yacut/hal/surface.hpp"
 
 namespace yacut::editor {
 
-PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
-                         core::IFramePresenter* preview_presenter, bool enable_audio,
-                         AudioPipelineConfig audio_config,
-                         std::shared_ptr<hal::IRenderer> renderer_owner)
+EditorPipeline::EditorPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
+                               core::IFramePresenter* preview_presenter, bool enable_audio,
+                               AudioPipelineConfig audio_config,
+                               std::shared_ptr<hal::IRenderer> renderer_owner)
     : renderer_owner_(std::move(renderer_owner)),
       video_(runtime, renderer, preview_presenter),
       audio_(enable_audio ? std::make_unique<AudioPipeline>(runtime, audio_config) : nullptr) {
@@ -32,30 +32,30 @@ PlayerGraph::PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
       });
 }
 
-PlayerGraph::~PlayerGraph() { shutdown(); }
+EditorPipeline::~EditorPipeline() { shutdown(); }
 
-void PlayerGraph::sync_metrics() noexcept {
+void EditorPipeline::sync_metrics() noexcept {
   video_.sync_sink_metrics();
   if (audio_ != nullptr) {
     audio_->sync_metrics();
   }
 }
 
-void PlayerGraph::abort_in_flight(bool permanent) noexcept {
+void EditorPipeline::abort_in_flight(bool permanent) noexcept {
   video_.abort_in_flight(permanent);
   if (audio_ != nullptr) {
     audio_->abort_in_flight();
   }
 }
 
-void PlayerGraph::shutdown() noexcept {
+void EditorPipeline::shutdown() noexcept {
   if (audio_ != nullptr) {
     audio_->shutdown();
   }
   video_.shutdown();
 }
 
-VideoCompileResult PlayerGraph::compile(const PlayerContent& content) {
+VideoCompileResult EditorPipeline::compile(const EditorContent& content) {
   VideoCompileResult video_result = video_.compile(content);
   if (!video_result.ok()) {
     return video_result;

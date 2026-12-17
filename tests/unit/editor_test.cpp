@@ -301,8 +301,8 @@ TEST(Editor, LoadsDraftAndExposesCanvas) {
   EXPECT_NEAR(transform->translate_y, 360.0, 1e-6);
 }
 
-TEST(Editor, PlayerContentProvidesVideoTrackView) {
-  yacut::editor::PlayerContent content;
+TEST(Editor, EditorContentProvidesVideoTrackView) {
+  yacut::editor::EditorContent content;
   yacut::core::Clip video;
   video.id = 1;
   video.track = 11;
@@ -384,7 +384,7 @@ TEST(EditorVideoPipeline, MixedContentDoesNotBuildAudioChain) {
   FakeSurface surface;
   yacut::editor::VideoPipeline flow(runtime, renderer, &surface);
 
-  yacut::editor::PlayerContent content;
+  yacut::editor::EditorContent content;
   content.canvas_width = 640;
   content.canvas_height = 360;
   content.sources.emplace(7, yacut::editor::SourceEntry{"audio-only.mp4"});
@@ -415,7 +415,7 @@ TEST(EditorVideoPipeline, RepeatedCompileFailedAssemblyAndShutdownAreSafe) {
   FakeSurface surface;
   yacut::editor::VideoPipeline flow(runtime, renderer, &surface);
 
-  yacut::editor::PlayerContent empty;
+  yacut::editor::EditorContent empty;
   empty.canvas_width = 640;
   empty.canvas_height = 360;
   ASSERT_TRUE(flow.compile(empty).ok());
@@ -424,7 +424,7 @@ TEST(EditorVideoPipeline, RepeatedCompileFailedAssemblyAndShutdownAreSafe) {
   ASSERT_TRUE(flow.compile(empty).ok());
   EXPECT_EQ(flow.sink(), sink);
 
-  yacut::editor::PlayerContent invalid = empty;
+  yacut::editor::EditorContent invalid = empty;
   invalid.sources.emplace(7, yacut::editor::SourceEntry{"definitely-missing.mp4"});
   yacut::core::Clip clip;
   clip.id = 1;
@@ -1042,11 +1042,11 @@ TEST(EditorPlayer, ProgressCallbackReachesExactOneOnNaturalCompletion) {
 
   std::mutex cb_mutex;
   std::condition_variable cb_cv;
-  std::vector<yacut::editor::PlayerProgress> events;
+  std::vector<TransportSnapshot> events;
   bool reached_end = false;
 
   YACutPlayer& player = editor.player();
-  player.set_progress_callback([&](const yacut::editor::PlayerProgress& p) {
+  player.set_progress_callback([&](const TransportSnapshot& p) {
     {
       std::lock_guard<std::mutex> lock(cb_mutex);
       events.push_back(p);
@@ -1064,11 +1064,14 @@ TEST(EditorPlayer, ProgressCallbackReachesExactOneOnNaturalCompletion) {
   }
 
   ASSERT_FALSE(events.empty());
-  const yacut::editor::PlayerProgress& last = events.back();
+  const TransportSnapshot& last = events.back();
   EXPECT_EQ(last.duration.count(), static_cast<std::int64_t>(250'000'000));
   EXPECT_EQ(last.playhead.count(), static_cast<std::int64_t>(250'000'000));
   EXPECT_EQ(last.progress, 1.0);
   EXPECT_TRUE(last.state == TransportState::paused);
+  const TransportSnapshot final_snap = player.snapshot();
+  EXPECT_EQ(final_snap.duration.count(), static_cast<std::int64_t>(250'000'000));
+  EXPECT_EQ(final_snap.progress, 1.0);
   ASSERT_TRUE(editor.detach_surface().ok());
 }
 
@@ -1089,7 +1092,7 @@ TEST(EditorVideoPipeline, ReplaceSinkPreservesWarmTrackChains) {
   } committer;
 
   yacut::editor::VideoPipeline flow(runtime, renderer, &preview_surface);
-  yacut::editor::PlayerContent content;
+  yacut::editor::EditorContent content;
   content.canvas_width = 320;
   content.canvas_height = 180;
   content.duration = std::chrono::milliseconds(500);
@@ -1683,7 +1686,7 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
     std::mutex cb_mutex;
     std::condition_variable cb_cv;
     bool reached_end = false;
-    editor.player().set_progress_callback([&](const yacut::editor::PlayerProgress& p) {
+    editor.player().set_progress_callback([&](const TransportSnapshot& p) {
       if (p.progress >= 1.0 && p.state == TransportState::paused) {
         {
           std::lock_guard<std::mutex> lock(cb_mutex);
@@ -1703,7 +1706,6 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
     ASSERT_TRUE(timestamps.size() >= 3U);
 
     // 验证所有呈现帧时间戳均严格落在对应 fps 时钟网格上，且存在小于 20ms 的帧步进（针对 60fps）。
-    yacut::core::FixedIntervalClock expected_clock(fps);
     bool saw_nonzero_grid_step = false;
     std::chrono::nanoseconds min_positive_step{std::chrono::seconds(10)};
     for (std::size_t i = 0; i < timestamps.size(); ++i) {
@@ -1714,7 +1716,7 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
             (static_cast<long double>(ts.count()) * static_cast<long double>(fps.num)) /
                 (1'000'000'000.0L * static_cast<long double>(fps.den)) +
             0.5L);
-        EXPECT_EQ(ts, expected_clock.timestamp(approx_idx));
+        EXPECT_EQ(ts, fps.timestamp(approx_idx));
         saw_nonzero_grid_step = true;
       }
       if (i > 0 && timestamps[i] > timestamps[i - 1]) {

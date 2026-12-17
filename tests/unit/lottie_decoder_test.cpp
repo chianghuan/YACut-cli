@@ -13,9 +13,9 @@
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/grabber.hpp"
-#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/hal/image_decoder.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
 
 namespace {
 
@@ -119,7 +119,7 @@ TEST(LottieDecoder, ProbeRejectsPlainDraftJsonAndAcceptsValidLottie) {
   const auto draft_path = write_text(
       dir.path / "draft.json",
       R"json({"version": 1, "canvas": {"width": 1280, "height": 720}, "tracks": []})json");
-  EXPECT_FALSE(yacut::editor::probe_lottie_file(draft_path.string()).has_value());
+  EXPECT_FALSE(yacut::pipeline::probe_lottie_file(draft_path.string()).has_value());
 
   const auto lottie_path = write_text(dir.path / "anim.json", kMovingRedBoxLottieJson);
   const auto probed = yacut::editor::probe_media(lottie_path.string());
@@ -139,7 +139,7 @@ TEST(LottieDecoder, AnimationDecoderRendersMovingShapeWithTransparentBackground)
   TempLottieDir dir("anim");
   const auto lottie_path = write_text(dir.path / "move.json", kMovingRedBoxLottieJson);
 
-  yacut::editor::LottieAnimationDecoder dec;
+  yacut::pipeline::LottieAnimationDecoder dec;
   ASSERT_TRUE(dec.open(lottie_path.string()).ok());
   EXPECT_EQ(dec.width(), 128U);
   EXPECT_EQ(dec.height(), 64U);
@@ -170,7 +170,7 @@ TEST(LottieDecoder, ImageDecoderRendersFrame0AndRespectsMaxDimensions) {
   TempLottieDir dir("img");
   const auto lottie_path = write_text(dir.path / "sticker.json", kMovingRedBoxLottieJson);
 
-  yacut::editor::LottieImageDecoder dec;
+  yacut::pipeline::LottieImageDecoder dec;
   yacut::hal::ImageDecodeOptions opts;
   opts.max_width = 64;
   opts.max_height = 64;

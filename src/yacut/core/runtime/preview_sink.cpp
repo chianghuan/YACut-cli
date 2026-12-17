@@ -20,7 +20,7 @@ namespace yacut::core {
 
 namespace {
 
-// 诊断开关（与 frame_graph_executor 同一环境变量）：打印实际上屏时刻以对账。
+// 诊断开关（与 render_plan_executor 同一环境变量）：打印实际上屏时刻以对账。
 bool trace_pts_enabled() noexcept {
   static const bool enabled = [] {
     const char* env = std::getenv("YACUT_TRACE_PTS");

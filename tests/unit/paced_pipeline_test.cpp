@@ -17,7 +17,7 @@
 #include "yacut/core/executor/thread_pool_executor.hpp"
 #include "yacut/core/executor/timer_executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/epoch_source.hpp"
 #include "yacut/core/runtime/media_clock.hpp"
 #include "yacut/core/runtime/preview_sink.hpp"
@@ -33,7 +33,7 @@ using yacut::core::BufferHandle;
 using yacut::core::byte_buffer_traits;
 using yacut::core::EpochSource;
 using yacut::core::Executor;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
 using yacut::core::IFramePresenter;
@@ -419,7 +419,7 @@ TEST(PacedPipeline, SlotDrivenPipelineRefillsImmediatelyUponConsumption) {
   constexpr std::size_t kSlots = 4;
   constexpr TokenId kTotalFrames = 6;
   TokenAdmission admission(kSlots);
-  FixedIntervalClock fps_clock(25);  // 40ms / 帧
+  RationalFps fps_clock(25);  // 40ms / 帧
 
   std::mutex pump_mutex;
   TokenPump* pump_ptr = nullptr;

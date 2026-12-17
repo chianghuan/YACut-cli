@@ -19,14 +19,14 @@ std::uint8_t clamp_u8_i32(std::int32_t v) noexcept {
 }
 
 void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t width,
-                                       std::uint32_t height, pipeline::PixelLayout layout,
+                                       std::uint32_t height, hal::PixelFormat layout,
                                        const core::simd::IntMatrixQ13& m,
                                        std::uint8_t* dst) noexcept {
   const std::size_t y_size = static_cast<std::size_t>(width) * height;
-  const bool full_x = (layout == pipeline::PixelLayout::yuv444p ||
-                       layout == pipeline::PixelLayout::yuva444p);
-  const bool half_y = (layout == pipeline::PixelLayout::yuv420p ||
-                       layout == pipeline::PixelLayout::yuva420p);
+  const bool full_x = (layout == hal::PixelFormat::yuv444p ||
+                       layout == hal::PixelFormat::yuva444p);
+  const bool half_y = (layout == hal::PixelFormat::yuv420p ||
+                       layout == hal::PixelFormat::yuva420p);
   const bool has_alpha = pipeline::is_yuva_layout(layout);
   const std::uint32_t cw = full_x ? width : (width + 1U) / 2U;
   const std::uint32_t ch = half_y ? (height + 1U) / 2U : height;
@@ -65,15 +65,15 @@ void convert_planar_yuv_to_bgra_scalar(const std::uint8_t* src, std::uint32_t wi
 // 复用 core::color_math 单一事实源，完整执行 YUV→RGB、PQ/HLG EOTF + BT.2390 色调映射、
 // 线性色域 3×3 + 亮度保持色域裁剪、目标 OETF 与 Premultiplied Alpha，与 GPU 渲染器语义一致。
 void convert_10bit_yuv_to_bgra_cpu(const std::uint8_t* src, std::uint32_t width,
-                                   std::uint32_t height, pipeline::PixelLayout layout,
+                                   std::uint32_t height, hal::PixelFormat layout,
                                    const hal::ColorInfo& src_color,
                                    const std::optional<hal::HdrStaticMetadata>& hdr_meta,
                                    const hal::ColorInfo& dst_color, std::uint8_t* dst) noexcept {
-  const bool is_p010 = (layout == pipeline::PixelLayout::p010);
-  const bool full_x = (layout == pipeline::PixelLayout::yuv444p10le ||
-                       layout == pipeline::PixelLayout::yuva444p10le);
-  const bool half_y = (is_p010 || layout == pipeline::PixelLayout::yuv420p10le ||
-                       layout == pipeline::PixelLayout::yuva420p10le);
+  const bool is_p010 = (layout == hal::PixelFormat::p010);
+  const bool full_x = (layout == hal::PixelFormat::yuv444p10le ||
+                       layout == hal::PixelFormat::yuva444p10le);
+  const bool half_y = (is_p010 || layout == hal::PixelFormat::yuv420p10le ||
+                       layout == hal::PixelFormat::yuva420p10le);
   const bool has_alpha = pipeline::is_yuva_layout(layout);
   const std::uint32_t cw = full_x ? width : (width + 1U) / 2U;
   const std::uint32_t ch = half_y ? (height + 1U) / 2U : height;
@@ -397,14 +397,14 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     return {};
   }
 
-  if (pkt.layout == pipeline::PixelLayout::yuv420p || pkt.layout == pipeline::PixelLayout::nv12) {
+  if (pkt.layout == hal::PixelFormat::yuv420p || pkt.layout == hal::PixelFormat::nv12) {
     const std::size_t y_size = static_cast<std::size_t>(pkt.width) * pkt.height;
     const std::size_t cw = (pkt.width + 1U) / 2U;
     const std::size_t ch = (pkt.height + 1U) / 2U;
     core::simd::YuvToRgbParams p{};
     p.y_plane = src_bytes;
     p.y_stride = pkt.width;
-    p.nv12 = (pkt.layout == pipeline::PixelLayout::nv12);
+    p.nv12 = (pkt.layout == hal::PixelFormat::nv12);
     if (p.nv12) {
       p.u_plane = src_bytes + y_size;
       p.u_stride = cw * 2U;
@@ -421,14 +421,14 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     p.matrix = select_yuv_matrix(pkt.color);
     p.dst_bgra = true;
     core::simd::yuv420_to_rgb32(p);
-  } else if (pkt.layout == pipeline::PixelLayout::yuv422p ||
-             pkt.layout == pipeline::PixelLayout::yuv444p ||
+  } else if (pkt.layout == hal::PixelFormat::yuv422p ||
+             pkt.layout == hal::PixelFormat::yuv444p ||
              pipeline::is_yuva_layout(pkt.layout)) {
     convert_planar_yuv_to_bgra_scalar(src_bytes, pkt.width, pkt.height, pkt.layout,
                                       select_yuv_matrix(pkt.color), dst_bgra);
-  } else if (pkt.layout == pipeline::PixelLayout::bgra8) {
+  } else if (pkt.layout == hal::PixelFormat::bgra8) {
     std::memcpy(dst_bgra, src_bytes, static_cast<std::size_t>(pkt.width) * pkt.height * 4U);
-  } else if (pkt.layout == pipeline::PixelLayout::rgba8) {
+  } else if (pkt.layout == hal::PixelFormat::rgba8) {
     const std::size_t n = static_cast<std::size_t>(pkt.width) * pkt.height;
     for (std::size_t i = 0; i < n; ++i) {
       dst_bgra[i * 4 + 0] = src_bytes[i * 4 + 2];
@@ -500,12 +500,12 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
   const bool needs_transform = dims.needs_transform;
 
   hal::IColorConvertRenderer* color_renderer = ctx.renderer.color_convert_renderer();
-  const std::optional<hal::PixelFormat> gpu_fmt = hal_pixel_format_from_layout(pkt->layout);
-  if (color_renderer != nullptr && gpu_fmt.has_value() && color_renderer->supports_input(*gpu_fmt)) {
+  if (color_renderer != nullptr && pkt->layout != hal::PixelFormat::unknown &&
+      color_renderer->supports_input(pkt->layout)) {
     hal::ExternalTexture ext;
     ext.native_handle = pkt->raw_frame.payload();
     ext.kind = pkt->kind;
-    ext.format = *gpu_fmt;
+    ext.format = pkt->layout;
     ext.width = pkt->width;
     ext.height = pkt->height;
     ext.color = pkt->color;

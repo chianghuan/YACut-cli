@@ -13,11 +13,12 @@ add_library(yacut_editor STATIC
   bgra_utils.cpp
   clip_decode_session.cpp
   editor.cpp
+  editor_pipeline.cpp
+  epoch_barrier.cpp
   export_wav.cpp
   exporter.cpp
   grab_common.cpp
   grabber.cpp
-  lottie_decoder.cpp
   media_extract.cpp
   media_grabber.cpp
   media_grabber_planner.cpp
@@ -30,10 +31,7 @@ add_library(yacut_editor STATIC
   ops/op_context.cpp
   ops/transition_op.cpp
   player.cpp
-  player_graph.cpp
-  epoch_barrier.cpp
-  render_graph_evaluator.cpp
-  svg_image_decoder.cpp
+  render_node_evaluator.cpp
   video_pipeline.cpp
 )
 
@@ -43,5 +41,5 @@ target_include_directories(yacut_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline
-  PRIVATE yacut::ffmpeg yacut::platform_common yacut_lunasvg yacut_thorvg)
+  PRIVATE yacut::ffmpeg yacut::platform_common)
 yacut_set_project_options(yacut_editor)

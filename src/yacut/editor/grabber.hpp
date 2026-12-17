@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/image_encoder.hpp"
 #include "yacut/hal/media_info.hpp"
@@ -34,7 +34,7 @@ namespace yacut::editor {
 
 struct EditorRuntime;
 class YACutEditor;
-class PlayerGraph;
+class EditorPipeline;
 
 struct GrabSize {
   std::uint32_t width = 0;
@@ -172,9 +172,9 @@ class YACutGrabber {
   class Impl;
   YACutGrabber();
 
-  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<PlayerGraph> graph,
-                        PlayerContent content, GrabberConfig config, std::uint64_t epoch);
-  void update_content(PlayerContent content);
+  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
+                        EditorContent content, GrabberConfig config, std::uint64_t epoch);
+  void update_content(EditorContent content);
   core::Status deactivate();
 
   std::unique_ptr<Impl> impl_;

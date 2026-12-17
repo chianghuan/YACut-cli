@@ -71,7 +71,7 @@ using yacut::editor::EditorConfig;
 using yacut::editor::EditorRuntime;
 using yacut::editor::YACutEditor;
 using yacut::editor::YACutPlayer;
-using yacut::editor::PlayerContent;
+using yacut::editor::EditorContent;
 using yacut::hal::SurfaceInfo;
 using yacut::editor::TrackKind;
 using yacut::hal::VideoSurface;
@@ -303,7 +303,7 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
 
   // 1. 直接验证 AudioPipeline 独立音频 Reader 的正放与分段窗口倒放（OfflineAudioSink）。
   EditorRuntime runtime(30);
-  PlayerContent content;
+  EditorContent content;
   content.sources.emplace(1, yacut::editor::SourceEntry{media});
   content.track_kinds.emplace(10, TrackKind::audio);
   content.duration = std::chrono::milliseconds(600);
@@ -980,7 +980,7 @@ TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
   EXPECT_EQ(probed.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
 
   EditorRuntime runtime(30);
-  PlayerContent content;
+  EditorContent content;
   content.sources.emplace(1, yacut::editor::SourceEntry{wav_51.string()});
   content.track_kinds.emplace(1, TrackKind::audio);
   content.duration = std::chrono::milliseconds(500);
@@ -1022,7 +1022,7 @@ TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
   ASSERT_TRUE(write_51_float_wav(wav_lfe, 48000, 9600,
                                  {0.0F, 0.0F, 0.0F, 0.85F, 0.0F, 0.0F},
                                  {220.0F, 330.0F, 440.0F, 60.0F, 550.0F, 660.0F}));
-  PlayerContent lfe_content;
+  EditorContent lfe_content;
   lfe_content.sources.emplace(1, yacut::editor::SourceEntry{wav_lfe.string()});
   lfe_content.track_kinds.emplace(1, TrackKind::audio);
   lfe_content.duration = std::chrono::milliseconds(200);
@@ -1124,7 +1124,7 @@ TEST(AudioPipeline, ReimportsAndPlaysExportedWavFlacAndOpusAndFallsBackGracefull
                         })
                     .ok());
 
-    PlayerContent reimport;
+    EditorContent reimport;
     reimport.sources.emplace(1, yacut::editor::SourceEntry{out_file.string()});
     reimport.track_kinds.emplace(1, TrackKind::audio);
     reimport.duration = std::chrono::milliseconds(600);
@@ -1181,7 +1181,7 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
 
   // 1) AAC (.m4a)：选中 Windows MF 原生音频解码器并产出有效 PCM。
   {
-    PlayerContent content;
+    EditorContent content;
     content.sources.emplace(1, yacut::editor::SourceEntry{bgm.string()});
     content.track_kinds.emplace(1, TrackKind::audio);
     content.duration = std::chrono::milliseconds(500);
@@ -1236,7 +1236,7 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
   }
 
   {
-    PlayerContent content;
+    EditorContent content;
     content.sources.emplace(1, yacut::editor::SourceEntry{opus_file.string()});
     content.track_kinds.emplace(1, TrackKind::audio);
     content.duration = std::chrono::milliseconds(500);
@@ -1270,7 +1270,7 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
 TEST(AudioPipeline, CorruptAudioClipDegradesToSilenceInPlaybackAndExport) {
   EditorRuntime runtime;
 
-  PlayerContent content;
+  EditorContent content;
   content.sources.emplace(1, yacut::editor::SourceEntry{"/nonexistent/corrupt_audio_clip.mp4"});
   content.track_kinds.emplace(1, TrackKind::audio);
   content.duration = std::chrono::milliseconds(500);

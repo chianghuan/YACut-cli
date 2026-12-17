@@ -12,14 +12,14 @@
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/core/runtime/token_admission.hpp"
 #include "yacut/core/runtime/token_pump.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "support/test_framework.hpp"
 
 namespace {
 
 using yacut::core::EpochSource;
 using yacut::core::Expected;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::VideoToken;
 using yacut::core::TokenAdmission;
 using yacut::core::TokenPump;
@@ -63,7 +63,7 @@ TEST(EpochSource, SeekAdvancesAndMarksOldTokensStale) {
 TEST(EpochCancel, HundredSeeksReleaseSlotsWithoutDeadlock) {
   TokenAdmission admission(3);
   EpochSource epochs;
-  FixedIntervalClock clock(30);
+  RationalFps clock(30);
 
   std::vector<VideoToken> tokens;
   std::vector<TokenAdmission::Slot> slots;

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/editor/render_graph_evaluator.hpp"
+#include "yacut/editor/render_node_evaluator.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -60,26 +60,26 @@ struct OpDispatcher {
 
 }  // namespace
 
-struct RenderGraphEvaluator::Impl {
-  Impl(EditorRuntime& rt, hal::IRenderer& rend, RenderGraphConfig cfg)
+struct RenderNodeEvaluator::Impl {
+  Impl(EditorRuntime& rt, hal::IRenderer& rend, RenderNodeEvaluatorConfig cfg)
       : ctx(rt, rend, cfg.session_config), config(cfg) {}
 
   OpContext ctx;
-  RenderGraphConfig config;
+  RenderNodeEvaluatorConfig config;
 };
 
-RenderGraphEvaluator::RenderGraphEvaluator(EditorRuntime& runtime, hal::IRenderer& renderer,
-                                           RenderGraphConfig config)
+RenderNodeEvaluator::RenderNodeEvaluator(EditorRuntime& runtime, hal::IRenderer& renderer,
+                                           RenderNodeEvaluatorConfig config)
     : impl_(std::make_unique<Impl>(runtime, renderer, config)) {}
 
-RenderGraphEvaluator::~RenderGraphEvaluator() = default;
+RenderNodeEvaluator::~RenderNodeEvaluator() = default;
 
-void RenderGraphEvaluator::set_sources(std::unordered_map<core::SourceId, SourceEntry> sources) {
+void RenderNodeEvaluator::set_sources(std::unordered_map<core::SourceId, SourceEntry> sources) {
   std::lock_guard<std::mutex> lock(impl_->ctx.mutex);
   impl_->ctx.sources = std::move(sources);
 }
 
-void RenderGraphEvaluator::set_track_count(std::size_t track_count) noexcept {
+void RenderNodeEvaluator::set_track_count(std::size_t track_count) noexcept {
   // 纯闲置 cooldown 槽数与有效视频轨道数按比例挂钩（约 0.5x，夹在 [1, soft_max / 3]）：
   // 当前帧活跃片段受 active_now_clips 保护不计入闲置槽，避免多段切点/Scrub 堆积过多冗余解码器。
   const std::size_t soft_cap =
@@ -89,7 +89,7 @@ void RenderGraphEvaluator::set_track_count(std::size_t track_count) noexcept {
   impl_->ctx.sessions().set_max_idle_cooldown_sessions(idle_limit);
 }
 
-core::Executor& RenderGraphEvaluator::executor_for(const core::RenderNode& node) noexcept {
+core::Executor& RenderNodeEvaluator::executor_for(const core::RenderNode& node) noexcept {
   if (const auto* dec = std::get_if<core::ClipDecodeOp>(&node.op)) {
     return impl_->ctx.clip_decode_exec(dec->clip_id);
   }
@@ -99,7 +99,7 @@ core::Executor& RenderGraphEvaluator::executor_for(const core::RenderNode& node)
   return impl_->ctx.gpu_or_render_exec();
 }
 
-core::Task<core::NodeOutputs> RenderGraphEvaluator::evaluate(
+core::Task<core::NodeOutputs> RenderNodeEvaluator::evaluate(
     const core::RenderNode& node, const std::vector<core::EvaluatedInput>& inputs,
     const core::VideoToken& token) {
   if (token.cancelled()) {
@@ -110,7 +110,7 @@ core::Task<core::NodeOutputs> RenderGraphEvaluator::evaluate(
 
 namespace {
 
-std::chrono::milliseconds effective_lookahead(const RenderGraphConfig& cfg,
+std::chrono::milliseconds effective_lookahead(const RenderNodeEvaluatorConfig& cfg,
                                               double speed) noexcept {
   const std::int64_t base_ms = std::max<std::int64_t>(0, cfg.prewarm_lookahead.count());
   const std::int64_t max_ms = std::max<std::int64_t>(base_ms, cfg.max_prewarm_lookahead.count());
@@ -264,7 +264,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
 
 }  // namespace
 
-bool RenderGraphEvaluator::needs_prewarm_work(const core::Timeline& timeline,
+bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
                                               core::Timestamp playhead, int direction,
                                               bool keyframe_scrub_mode,
                                               bool include_now_clips, double speed) const noexcept {
@@ -281,7 +281,7 @@ bool RenderGraphEvaluator::needs_prewarm_work(const core::Timeline& timeline,
   return !scanned.targets.empty();
 }
 
-void RenderGraphEvaluator::prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
+void RenderNodeEvaluator::prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
                                           int direction, bool keyframe_scrub_mode,
                                           bool include_now_clips, core::CancelView cancel,
                                           std::uint64_t epoch, double speed) {
@@ -321,7 +321,7 @@ void RenderGraphEvaluator::prewarm_window(const core::Timeline& timeline, core::
   }
 }
 
-void RenderGraphEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
+void RenderNodeEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
                                            core::Timestamp playhead, int direction,
                                            bool keyframe_scrub_mode, bool include_now_clips) {
   if (spec.timeline == nullptr) {
@@ -330,7 +330,7 @@ void RenderGraphEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
   prewarm_window(*spec.timeline, playhead, direction, keyframe_scrub_mode, include_now_clips);
 }
 
-void RenderGraphEvaluator::abort_in_flight(bool permanent) noexcept {
+void RenderNodeEvaluator::abort_in_flight(bool permanent) noexcept {
   impl_->ctx.sessions().for_each_session(
       [permanent](core::ClipId, core::SourceId, pipeline::ClipSessionState,
                   const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
@@ -338,7 +338,7 @@ void RenderGraphEvaluator::abort_in_flight(bool permanent) noexcept {
       });
 }
 
-void RenderGraphEvaluator::quiesce(std::uint64_t /*epoch*/,
+void RenderNodeEvaluator::quiesce(std::uint64_t /*epoch*/,
                                    std::chrono::nanoseconds /*target*/) {
   impl_->ctx.sessions().for_each_session(
       [](core::ClipId, core::SourceId, pipeline::ClipSessionState,
@@ -347,7 +347,7 @@ void RenderGraphEvaluator::quiesce(std::uint64_t /*epoch*/,
       });
 }
 
-core::Status RenderGraphEvaluator::position_sources(const PlayerContent& content,
+core::Status RenderNodeEvaluator::position_sources(const EditorContent& content,
                                                     std::uint64_t epoch,
                                                     std::chrono::nanoseconds target,
                                                     const core::ScrubHint& hint,
@@ -379,7 +379,7 @@ core::Status RenderGraphEvaluator::position_sources(const PlayerContent& content
   return first_err;
 }
 
-core::Status RenderGraphEvaluator::reset_local(const PlayerContent& content, std::uint64_t epoch,
+core::Status RenderNodeEvaluator::reset_local(const EditorContent& content, std::uint64_t epoch,
                                                std::chrono::nanoseconds target) {
   std::unordered_map<core::ClipId, core::ClipRequest> active_reqs;
   for (const core::ClipRequest& req : core::resolve_clip_requests(content.timeline, target)) {
@@ -399,7 +399,7 @@ core::Status RenderGraphEvaluator::reset_local(const PlayerContent& content, std
   return {};
 }
 
-void RenderGraphEvaluator::resume(std::uint64_t /*epoch*/) {
+void RenderNodeEvaluator::resume(std::uint64_t /*epoch*/) {
   impl_->ctx.sessions().for_each_session(
       [](core::ClipId, core::SourceId, pipeline::ClipSessionState,
          const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
@@ -407,7 +407,7 @@ void RenderGraphEvaluator::resume(std::uint64_t /*epoch*/) {
       });
 }
 
-std::uint64_t RenderGraphEvaluator::total_reader_seeks() const noexcept {
+std::uint64_t RenderNodeEvaluator::total_reader_seeks() const noexcept {
   std::uint64_t total = 0;
   impl_->ctx.sessions().for_each_session(
       [&total](core::ClipId, core::SourceId, pipeline::ClipSessionState,
@@ -417,7 +417,7 @@ std::uint64_t RenderGraphEvaluator::total_reader_seeks() const noexcept {
   return total;
 }
 
-std::uint64_t RenderGraphEvaluator::total_decoder_flushes() const noexcept {
+std::uint64_t RenderNodeEvaluator::total_decoder_flushes() const noexcept {
   std::uint64_t total = 0;
   impl_->ctx.sessions().for_each_session(
       [&total](core::ClipId, core::SourceId, pipeline::ClipSessionState,
@@ -427,30 +427,30 @@ std::uint64_t RenderGraphEvaluator::total_decoder_flushes() const noexcept {
   return total;
 }
 
-std::size_t RenderGraphEvaluator::gc_expired() noexcept {
+std::size_t RenderNodeEvaluator::gc_expired() noexcept {
   return impl_->ctx.sessions().gc_expired();
 }
 
-void RenderGraphEvaluator::clear_idle() noexcept { impl_->ctx.sessions().clear_idle(); }
+void RenderNodeEvaluator::clear_idle() noexcept { impl_->ctx.sessions().clear_idle(); }
 
-void RenderGraphEvaluator::retain_and_rebind_sessions(
+void RenderNodeEvaluator::retain_and_rebind_sessions(
     const std::function<std::optional<core::SourceId>(core::ClipId, core::SourceId)>&
         rebind) noexcept {
   impl_->ctx.sessions().retain_and_rebind_sessions(rebind);
 }
 
-void RenderGraphEvaluator::clear_image_cache() noexcept {
+void RenderNodeEvaluator::clear_image_cache() noexcept {
   impl_->ctx.clear_image_cache();
 }
 
-void RenderGraphEvaluator::shutdown() noexcept { impl_->ctx.shutdown(); }
+void RenderNodeEvaluator::shutdown() noexcept { impl_->ctx.shutdown(); }
 
-pipeline::ClipSessionState RenderGraphEvaluator::session_state(
+pipeline::ClipSessionState RenderNodeEvaluator::session_state(
     core::ClipId clip_id) const noexcept {
   return impl_->ctx.sessions().state_of(clip_id);
 }
 
-pipeline::ClipSessionStats RenderGraphEvaluator::session_stats() const noexcept {
+pipeline::ClipSessionStats RenderNodeEvaluator::session_stats() const noexcept {
   return impl_->ctx.sessions().stats();
 }
 

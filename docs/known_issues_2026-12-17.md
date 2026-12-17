@@ -1,0 +1,149 @@
+# YACut.CLI 已知问题与工程缺口审计（2026-12-17）
+
+> **审计日期**：2026-12-17  
+> **审计基线**：`master`（commit `0774a50` 之后；桌面端 macOS arm64 / Windows x64 全量单测与引擎压测均通过，无活跃 P0 崩溃/UAF/死锁缺陷）  
+> **说明**：本文档基于当前仓库源码与实测基准从零重新审计编写，**仅记录当前真实存在且未解决的性能瓶颈、潜伏架构隐患、能力缺口与实机验证缺口**；历史已收口问题不再保留。
+
+---
+
+## 总览表
+
+| 编号 | 优先级 | 类别 | 模块 | 问题简述 |
+| :--- | :---: | :--- | :--- | :--- |
+| `KI-01` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` | Vulkan 带 ACES / ODT 3D LUT 的回读仍在 CPU 逐像素三线性插值，1080p 仅 ~3.3 fps |
+| `KI-02` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径（仅 macOS IOSurface 已打通） |
+| `KI-03` | 🟡 P1 | 性能/显存 | `editor/ops` / `core/runtime` | 缺少基于输出画布与图层缩放的反向分辨率推导，多轨 4K / 8K 源片中间显存开销大 |
+| `KI-04` | 🟡 P1 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec` 仍持有非拥有裸指针 `const Timeline*` / `const EffectParams*`，启用复合片段缓存前须升级 |
+| `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
+| `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
+| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `EffectOp` / `MaskApplyOp` 仍为透传占位，`TransitionOp` 仅支持 `dissolve`，草稿未接入特效/遮罩/构图/字幕/关键帧 |
+| `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/runtime` / `editor/ops` | 缺少片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线，无法在混剪时间线上独立还原 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` |
+| `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
+| `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
+| `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
+| `KI-12` | 🟢 P2 | 工具链与交付 | `apps` / `editor` | 独立 `yacut-cli` 可执行目标、结构化 JSON 协议、草稿强校验器与 Workflow/Export Preset 体系尚未落地 |
+| `KI-13` | 🟢 P2 | 高阶工程能力 | `editor` / `pipeline` | 缺少增量编辑命令与 Undo/Redo、代理剪辑（Proxy Media）自动切换与导出断点续导 |
+
+---
+
+## 问题明细
+
+### `KI-01`（🟡 P1）：Vulkan 带 ACES / ODT 3D LUT 回读仍在 CPU 逐像素插值
+
+- **涉及文件**：[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp#L291)、[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp#L473)
+- **现象与数据**：
+  - 在 `benchmarks/reports/2026-12-17_v1-baseline-vulkan-metal.md` 实测中，Metal 端已将 65³ ODT 3D LUT 回读下沉至 GPU `texture3d`（1080p **0.506 ms / 1,974 fps**）；
+  - 但 Vulkan 端在 `target.color_lut` 非空时仍先回读 `RGBA16F` 到 CPU，再在 CPU 双层循环内逐像素执行 `active_lut->evaluate(r, g, b)` 三线性插值，1080p 耗时达 **303.4 ms（3.3 fps）**，成为 Windows/Linux 下 ACES 2.0 导出与抽帧的绝对瓶颈。
+- **建议方向**：参照 Metal 端实现，将 `RGBA16F → ODT 3D LUT (sampler3D) → BGRA8 / NV12 / P010` 下沉至 Vulkan Compute Shader（或全屏 Fragment Pass）后再回读紧凑目标格式。
+
+---
+
+### `KI-02`（🟡 P1）：Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径
+
+- **涉及文件**：[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L424-L505)、[`src/yacut/ffmpeg/hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)、[`src/yacut/platform/vulkan/vulkan_gpu_context.hpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.hpp)
+- **问题描述**：
+  - 当前 `IGpuContext::export_platform_buffer()` 与 `IVideoEncoder::accepts_platform_buffer()` 仅在 macOS 落地（Metal → IOSurface `CVPixelBuffer` → VideoToolbox 零拷贝硬编）；
+  - Windows（Vulkan → D3D11 / NVENC / QSV / AMF / MF）与 Linux（Vulkan → DMA-BUF / VA-API / NVENC）导出仍需经历 `GPU → CPU Staging Readback (NV12/P010) → 重新上传至硬件编码器`，在 4K 60fps 导出时带来额外的 PCIe 往返带宽与延迟。
+- **建议方向**：在 `VulkanGpuContext` 补齐 `export_platform_buffer()`（Windows 走 `VK_KHR_external_memory_win32` 导出 `ID3D11Texture2D`，Linux 走 `VK_KHR_external_memory_fd` 导出 DMA-BUF）并接入 `FFmpegHwVideoEncoder` 的 `AV_HWFRAME` 直通。
+
+---
+
+### `KI-03`（🟡 P1）：缺少基于输出约束的反向分辨率推导（多轨 4K / 8K 显存压力）
+
+- **涉及文件**：[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)、[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp)
+- **问题描述**：
+  - 当前上游 `ColorNormalizeOp` 始终按源素材原生分辨率产出 `RGBA16F` 工作空间纹理，再在 `CompositorOp` 阶段缩放合成至画布；
+  - 当 1080p 画布叠放多轨 4K 画中画、或引入 5.7K/8K 全景（Equirectangular）源素材时，单帧 8K `RGBA16F` 中间纹理即占用 ~256 MB 显存，极易推高显存池水位。
+- **建议方向**：在 `RenderPlan` 构建期根据画布分辨率与图层 `LayerTransform` 缩放比，自底向上推导每轨所需的上限分辨率并传递给 `ColorNormalizeOp`（及未来的 Reframe 投影节点）。
+
+---
+
+### `KI-04`（🟡 P1）：`SequenceSpec` 仍持有非拥有裸指针，启用复合片段缓存前须收口
+
+- **涉及文件**：[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L163-L175)、[`src/yacut/core/runtime/render_plan.cpp`](../src/yacut/core/runtime/render_plan.cpp#L508)
+- **问题描述**：
+  - `SequenceSpec::compound_clips` 已使用 `std::shared_ptr<const SequenceSpec>`，但 `SequenceSpec` 内部的 `timeline`（`const Timeline*`）与 `effect_params`（`const EffectParams*`）仍为非拥有裸指针；
+  - 目前因草稿层尚未产生 `compound_clips` 且 `CachedRenderPlanBuilder` 在 `!spec.compound_clips.empty()` 时绕过缓存，暂未触发悬垂；一旦复合片段接入产品路径并开启跨帧缓存，存在明确的生命周期悬垂风险。
+- **建议方向**：启用复合片段产品路径前，将 `SequenceSpec` 内的 `timeline` 与 `effect_params` 升级为 `std::shared_ptr<const ...>`（或改为只读值快照所有权）。
+
+---
+
+### `KI-05`（🟡 P1）：Linux 全链路与 Windows 物理 HDR 显示器待实机回归验收
+
+- **涉及文件**：[`src/yacut/ffmpeg/linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp)、[`src/yacut/platform/linux/alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)、[`src/yacut/platform/vulkan/vulkan_swapchain.cpp`](../src/yacut/platform/vulkan/vulkan_swapchain.cpp)
+- **问题描述**：
+  1. Linux 已合入硬解（NVDEC / VA-API 含 DMA-BUF→Vulkan / V4L2 M2M）、硬编与 ALSA/PipeWire 音频输出，但尚未在真实 Linux（含 NVIDIA / Intel VA-API / 嵌入式 V4L2）宿主机跑完完整单测、压测与基准回归；
+  2. Windows 端 Vulkan HDR10（`A2B10G10R10 + ST.2084`）与 scRGB SwapChain 协商已通过无头单测，但尚未接入真实物理 HDR 监视器完成视觉点亮验收；Windows 端新版基准测试也尚未复跑以补全内存与呈现遥测基线。
+
+---
+
+### `KI-06`（🟡 P1）：移动端与鸿蒙平台后端仅为目录与构建占位
+
+- **涉及文件**：`src/yacut/platform/ios/CMakeLists.txt`、`src/yacut/platform/android/CMakeLists.txt`、`src/yacut/platform/ohos/CMakeLists.txt`
+- **问题描述**：
+  - 三个平台目录目前仅包含占位 `CMakeLists.txt`，尚未落地原生音频输出（AudioUnit / AAudio / OHAudio）、原生渲染 Surface（iOS Metal / Android Vulkan·GLES / OHOS XComponent）及平台硬编硬解（iOS VT 实机适配、Android `AMediaCodec` + `AHardwareBuffer`、鸿蒙 AVCodec Kit + `OH_NativeBuffer`）。
+
+---
+
+### `KI-07`（🟡 P1）：特效/遮罩算子为透传占位，NLE 表现力与草稿入口待补齐
+
+- **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp#L9-L29)、[`src/yacut/editor/ops/transition_op.cpp`](../src/yacut/editor/ops/transition_op.cpp#L15-L75)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
+- **问题描述**：
+  1. `eval_effect()` 与 `eval_mask_apply()` 目前为纯直通占位，未接入真实独立 Effect 组件、动态 Shader 反射或多 Pass 渲染；
+  2. `eval_transition()` 目前仅硬编码实现双层 `dissolve` 叠化；
+  3. `draft_loader.cpp` 尚未支持产出 `clip_effects` / `track_modifiers` / `compound_clips`，且缺少单片段构图（Crop / Flip / 片段级 `FillMode`）、通用关键帧与贝塞尔缓动动画、文字与 SRT/ASS 字幕轨。
+
+---
+
+### `KI-08`（🟡 P1）：缺少片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线
+
+- **涉及文件**：[`src/yacut/core/runtime/effect_params.hpp`](../src/yacut/core/runtime/effect_params.hpp#L34-L40)、[`src/yacut/hal/renderer.hpp`](../src/yacut/hal/renderer.hpp#L339-L340)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
+- **问题描述**：
+  - 底层 `hal::ColorConvertRequest::color_lut` 已支持按帧传入 3D LUT，但上层 `EffectParams` 与草稿层仅支持全局 `EditorConfig::color_management`，无法按 `(track, clip)` 指定 `src_color_override` 或片段级 `.cube` 输入还原 LUT；
+  - 导致时间线混剪 DJI `D-Log M`、Insta360 `I-Log`、GoPro `GP-Log` 等非 ACES 厂商素材时，无法逐片段独立还原并融合 BT.1886 EOTF + 色域矩阵进入 `RGBA16F` 线性工作空间（详见 [specialty_devices_research.md](specialty_devices_research.md)）。
+
+---
+
+### `KI-09`（🟢 P2）：移动端缺少无 OCIO 依赖的内置相机 Log 曲线与精简 RRT/ODT
+
+- **涉及文件**：[`src/yacut/core/color_management.hpp`](../src/yacut/core/color_management.hpp#L6-L11)、[`src/yacut/core/color_management.cpp`](../src/yacut/core/color_management.cpp)
+- **问题描述**：
+  - 桌面端通过 OpenColorIO v2（BSD-3）获得完整 ACES 2.0 Studio/CG 相机 Log IDT 与 ODT；移动端跳过 OCIO 走 `BuiltinColorBackend`，当前仅覆盖 Bradford CAT 色域矩阵与外部 `.cube` 3D LUT，尚未内置不依赖 OCIO 的主流相机 Log 数学曲线与精简版 RRT/ODT。
+
+---
+
+### `KI-10`（🟢 P2）：音频变速变调，且缺少响度归一化（LUFS）与自动闪避
+
+- **涉及文件**：[`src/yacut/editor/audio_pipeline.cpp`](../src/yacut/editor/audio_pipeline.cpp)、[`src/yacut/core/runtime/audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp)、[`src/yacut/editor/exporter.hpp`](../src/yacut/editor/exporter.hpp#L115-L124)
+- **问题描述**：
+  1. 音频变速目前采用线性插值重采样，变速会同步改变音高（无 WSOLA / Phase Vocoder 变速不变调算法与片段开关）；
+  2. 混音与导出链路仅具备主增益与 Soft Limiter，缺少 **ITU-R BS.1770 / EBU R128 响度测算、离线响度归一化（LUFS / True Peak Limiter）** 与背景音乐自动闪避（Audio Ducking），制约 YouTube / TikTok（`-14 LUFS`）与广电（`-23/-24 LUFS`）导出规范的 100% 达标；
+  3. 混音热路径尚未做 SIMD / `vDSP` 向量化加速。
+
+---
+
+### `KI-11`（🟢 P2）：WAV 导出仅支持 32-bit RIFF 头，超过 4 GB 溢出
+
+- **涉及文件**：[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp#L207)、[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp#L273-L277)
+- **问题描述**：
+  - `build_wav_header()` 使用标准 32-bit `data_u32` 长度字段；导出超长高采样率多声道（如 48kHz 5.1 `f32le`）音频且总字节超过 4 GiB 时会发生 32-bit 长度溢出截断，尚未支持 RF64 扩展头或前置超限报错。
+
+---
+
+### `KI-12`（🟢 P2）：`yacut-cli` 命令行目标与 Workflow / Export Preset 体系尚未落地
+
+- **涉及文件**：`apps/`、[`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp)、[`src/yacut/editor/exporter.hpp`](../src/yacut/editor/exporter.hpp)
+- **问题描述**：
+  1. 仓库目前仅有 `macos_preview` / `windows_preview` 桌面预览程序，独立的无头 `yacut-cli`（`probe` / `inspect-video` / `extract-audio` / `validate` / `export` / `audio analyze` + `--json` 协议 + 版本化 `draft.schema.json`）尚未实现；
+  2. 尚未收口面向创作与平台交付的 **Workflow Preset + Export Preset + Preflight 跨层校验**（设计详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）。
+
+---
+
+### `KI-13`（🟢 P2）：高阶 NLE 工程能力待补齐（断点续导 / 代理剪辑 / 增量编辑）
+
+- **涉及文件**：[`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp)、[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)
+- **问题描述**：
+  1. 导出仅支持整段原子落盘，尚未实现基于 fMP4 / 关键帧分段合并的断点续导；
+  2. `YACutEditor` 当前仅支持全量 `load(json)` 替换草稿，缺少面向交互式 UI 宿主的增量编辑命令 API 与 Undo/Redo 历史栈；
+  3. 缺少 4K / 长 GOP 素材自动生成与切换代理媒体（Proxy Media）的机制；
+  4. 真实极端脏素材（手机录屏剧烈 VFR、损坏帧恢复、超长多段 Edit List）仍需持续扩充回归测试集。

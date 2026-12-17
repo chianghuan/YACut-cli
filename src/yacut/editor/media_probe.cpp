@@ -1,20 +1,20 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/editor/media_probe.hpp"
-#include "yacut/editor/svg_image_decoder.hpp"
 
 #include <utility>
 
 #include "yacut/ffmpeg/file_probe.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
+#include "yacut/pipeline/svg_image_decoder.hpp"
 
 namespace yacut::editor {
 
 using core::Expected;
 
 Expected<MediaProbe> probe_media(std::string_view path) {
-  if (const std::optional<SvgProbeInfo> svg = probe_svg_file(path); svg.has_value()) {
+  if (const std::optional<pipeline::SvgProbeInfo> svg = pipeline::probe_svg_file(path); svg.has_value()) {
     MediaProbe out;
     out.kind = MediaKind::image;
     out.container_format = "svg";
@@ -38,7 +38,7 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     return out;
   }
 
-  if (const std::optional<LottieProbeInfo> lottie = probe_lottie_file(path); lottie.has_value()) {
+  if (const std::optional<pipeline::LottieProbeInfo> lottie = pipeline::probe_lottie_file(path); lottie.has_value()) {
     MediaProbe out;
     out.kind = MediaKind::video;
     out.container_format = "lottie";

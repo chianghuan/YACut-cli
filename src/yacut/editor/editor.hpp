@@ -25,12 +25,12 @@
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
 #include "yacut/draft/draft_asset.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
@@ -47,7 +47,7 @@ struct EditorRuntime;
 class YACutExporter;
 class YACutGrabber;
 class YACutPlayer;
-class PlayerGraph;
+class EditorPipeline;
 
 enum class EditorTarget : std::uint8_t {
   none = 0,
@@ -197,7 +197,7 @@ class YACutEditor {
  private:
   explicit YACutEditor(EditorConfig config);
   void ensure_renderer();
-  core::Status ensure_shared_graph(bool need_audio);
+  core::Status ensure_shared_pipeline(bool need_audio);
   core::Status attach_player_impl(std::shared_ptr<hal::VideoSurface> surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output,
                                   PlayerConfig config, bool restore_bookmark);
@@ -207,9 +207,9 @@ class YACutEditor {
   std::shared_ptr<EditorRuntime> runtime_;
   // 编辑器独占持有的离屏渲染器（GPU 优先，失败或 prefer_gpu=false 时回落 DesktopCpuRenderer）。
   std::shared_ptr<hal::IRenderer> renderer_;
-  std::shared_ptr<PlayerGraph> shared_graph_;
-  bool shared_graph_has_audio_ = false;
-  PlayerContent content_;
+  std::shared_ptr<EditorPipeline> shared_pipeline_;
+  bool shared_pipeline_has_audio_ = false;
+  EditorContent content_;
   std::vector<std::string> warnings_;
   std::vector<core::TrackId> track_order_;
   bool loaded_ = false;

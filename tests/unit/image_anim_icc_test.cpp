@@ -55,7 +55,6 @@ using yacut::ffmpeg::is_animated_webp_file;
 using yacut::hal::ColorPrimaries;
 using yacut::hal::DecodedFrame;
 using yacut::hal::DecodedImage;
-using yacut::hal::DecodedPixelFormat;
 using yacut::hal::DecoderConfig;
 using yacut::hal::PixelFormat;
 using yacut::hal::TransferFunction;
@@ -1027,7 +1026,7 @@ TEST(AnimatedApngAndWebPTest, ProbesDecodesAndSeeksMultiFrameApng) {
 
   const std::vector<DecodedFrame> frames = decode_all_frames(reader, decoder);
   ASSERT_EQ(frames.size(), 3U);
-  EXPECT_EQ(frames[0].pixel_format, DecodedPixelFormat::rgba8);
+  EXPECT_EQ(frames[0].pixel_format, PixelFormat::rgba8);
   EXPECT_TRUE(frames[0].pts < frames[1].pts);
   EXPECT_TRUE(frames[1].pts < frames[2].pts);
 
@@ -1102,7 +1101,7 @@ TEST(AnimatedApngAndWebPTest, ProbesDecodesCompositesAndSeeksAnimatedWebP) {
   EXPECT_EQ(frames[0].pts, std::chrono::milliseconds(0));
   EXPECT_EQ(frames[1].pts, std::chrono::milliseconds(100));
   EXPECT_EQ(frames[2].pts, std::chrono::milliseconds(200));
-  EXPECT_EQ(frames[0].pixel_format, DecodedPixelFormat::rgba8);
+  EXPECT_EQ(frames[0].pixel_format, PixelFormat::rgba8);
 
   auto px_at = [](const DecodedFrame& fr, std::uint32_t x, std::uint32_t y) -> const std::uint8_t* {
     return fr.frame.as<std::uint8_t>() + (static_cast<std::size_t>(y) * fr.width + x) * 4U;

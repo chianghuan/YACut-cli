@@ -51,7 +51,7 @@ using yacut::ffmpeg::EncodedPacket;
 using yacut::ffmpeg::MediaStreamReader;
 using yacut::ffmpeg::StreamInfo;
 using yacut::ffmpeg::StreamKind;
-using yacut::hal::DecodedPixelFormat;
+using yacut::hal::PixelFormat;
 using yacut::hal::DecoderCapabilities;
 using yacut::hal::DecoderConfig;
 using yacut::platform::apple::VideoToolboxOptions;
@@ -202,7 +202,7 @@ TEST(VideoToolboxDecoder, DecodesRealH264WithEosDrainMonotonicPtsAndFlush) {
         return;
       }
       ASSERT_TRUE(frame.value().frame.valid());
-      EXPECT_TRUE(frame.value().pixel_format == DecodedPixelFormat::nv12);
+      EXPECT_TRUE(frame.value().pixel_format == PixelFormat::nv12);
       EXPECT_EQ(frame.value().width, video->video.width);
       EXPECT_EQ(frame.value().height, video->video.height);
       const std::size_t expected_bytes =

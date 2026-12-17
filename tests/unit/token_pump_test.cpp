@@ -25,7 +25,7 @@ namespace {
 using yacut::core::byte_buffer_traits;
 using yacut::core::CancelView;
 using yacut::core::Executor;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
 using yacut::core::InlineExecutor;
@@ -115,7 +115,7 @@ TEST(VideoToken, SeparatesSharedContextFromVideoPayload) {
 
 TEST(TokenPump, WarmupPreRollsCapacityMinusOne) {
   TokenAdmission admission(3);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
 
   std::vector<VideoToken> tokens;
   std::vector<TokenAdmission::Slot> slots;
@@ -148,7 +148,7 @@ TEST(TokenPump, WarmupPreRollsCapacityMinusOne) {
 
 TEST(TokenPump, SkipToJumpsFrameIndexAndCountsDropped) {
   TokenAdmission admission(2);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
   std::vector<TokenId> ids;
   std::vector<std::uint64_t> epochs;
   TokenPump pump(admission, clock, [&](VideoToken token, TokenAdmission::Slot slot) {
@@ -189,7 +189,7 @@ TEST(TokenPump, SkipToJumpsFrameIndexAndCountsDropped) {
 
 TEST(TokenPump, SlotBackpressureDropsFramesWithoutBlocking) {
   TokenAdmission admission(2);
-  FixedIntervalClock clock(20);  // 20fps = 50ms
+  RationalFps clock(20);  // 20fps = 50ms
 
   std::size_t peak_in_flight = 0;
   std::vector<VideoToken> tokens;
@@ -222,7 +222,7 @@ TEST(TokenPump, SlotBackpressureDropsFramesWithoutBlocking) {
 
 TEST(TokenPump, SingleSlotSkipsWarmup) {
   TokenAdmission admission(1);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
   std::vector<TokenAdmission::Slot> slots;
   TokenPump pump(admission, clock, [&](VideoToken, TokenAdmission::Slot slot) {
     slots.push_back(std::move(slot));
@@ -237,7 +237,7 @@ TEST(TokenPump, SingleSlotSkipsWarmup) {
 
 TEST(TokenPump, ClosedAdmissionStopsPumping) {
   TokenAdmission admission(2);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
   std::size_t issued = 0;
   TokenPump pump(admission, clock,
                  [&](VideoToken, TokenAdmission::Slot) { ++issued; });
@@ -252,7 +252,7 @@ TEST(TokenPump, ClosedAdmissionStopsPumping) {
 
 TEST(TokenPump, StopHaltsFurtherTokens) {
   TokenAdmission admission(2);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
   std::size_t issued = 0;
   TokenPump pump(admission, clock,
                  [&](VideoToken, TokenAdmission::Slot) { ++issued; });
@@ -268,7 +268,7 @@ TEST(TokenPump, RestartRebasesFrameIndexAndKeepsCadence) {
   using namespace std::chrono;
 
   TokenAdmission admission(3);
-  FixedIntervalClock clock(25);  // 40ms/帧
+  RationalFps clock(25);  // 40ms/帧
 
   std::vector<VideoToken> tokens;
   std::vector<TokenAdmission::Slot> slots;
@@ -316,7 +316,7 @@ TEST(TokenPump, RestartRebasesFrameIndexAndKeepsCadence) {
 
 TEST(TokenPump, RestartFromSameIndexStartsNewSession) {
   TokenAdmission admission(1);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
   std::vector<VideoToken> tokens;
   std::vector<TokenAdmission::Slot> slots;
   TokenPump pump(admission, clock, [&](VideoToken token, TokenAdmission::Slot slot) {
@@ -337,10 +337,10 @@ TEST(TokenPump, RestartFromSameIndexStartsNewSession) {
   EXPECT_EQ(tokens[1].timeline_ts, std::chrono::nanoseconds::zero());
 }
 
-TEST(FixedIntervalClock, RationalFrameTimesDoNotDrift) {
+TEST(RationalFps, RationalFrameTimesDoNotDrift) {
   using namespace std::chrono;
 
-  FixedIntervalClock clock30(30);
+  RationalFps clock30(30);
   EXPECT_EQ(clock30.timestamp(0), nanoseconds::zero());
   EXPECT_EQ(clock30.timestamp(1), nanoseconds(33'333'333));
   EXPECT_EQ(clock30.timestamp(300), seconds(10));
@@ -348,12 +348,12 @@ TEST(FixedIntervalClock, RationalFrameTimesDoNotDrift) {
   EXPECT_EQ(clock30.frame_interval(), nanoseconds(33'333'333));
 
   // NTSC 29.97fps：按帧独立取整，30'000 帧恰好是 1001 秒。
-  FixedIntervalClock ntsc(30000, 1001);
+  RationalFps ntsc(30000, 1001);
   EXPECT_EQ(ntsc.timestamp(1), nanoseconds(33'366'666));
   EXPECT_EQ(ntsc.timestamp(30000), seconds(1001));
 }
 
-TEST(FixedIntervalClock, AdjacentTokenTimesUseExactRationalCadence) {
+TEST(RationalFps, AdjacentTokenTimesUseExactRationalCadence) {
   using namespace std::chrono;
 
   constexpr struct Rate {
@@ -362,7 +362,7 @@ TEST(FixedIntervalClock, AdjacentTokenTimesUseExactRationalCadence) {
   } rates[] = {{1, 1}, {24, 1}, {24000, 1001}, {30000, 1001}, {60000, 1001}, {1000, 1}};
 
   for (const Rate rate : rates) {
-    FixedIntervalClock clock(rate.numerator, rate.denominator);
+    RationalFps clock(rate.numerator, rate.denominator);
     for (std::uint64_t index = 0; index < 256; ++index) {
       const auto expected = [](std::uint64_t frame, Rate value) {
         return nanoseconds(static_cast<nanoseconds::rep>(
@@ -376,7 +376,7 @@ TEST(FixedIntervalClock, AdjacentTokenTimesUseExactRationalCadence) {
   }
 }
 
-TEST(FixedIntervalClock, BoundarySelectsNewFrame) {
+TEST(RationalFps, BoundarySelectsNewFrame) {
   using namespace std::chrono;
 
   const std::vector<yacut::core::FrameEntry> frames{
@@ -384,7 +384,7 @@ TEST(FixedIntervalClock, BoundarySelectsNewFrame) {
       {seconds(10), nanoseconds(33'333'333)},
   };
 
-  FixedIntervalClock clock(30);
+  RationalFps clock(30);
   EXPECT_EQ(yacut::core::select_frame(frames, clock.timestamp(300)),
             static_cast<std::size_t>(1));
 
@@ -398,7 +398,7 @@ TEST(TokenPump, InFlightFramesBoundedBySlotCapacity) {
   FrameBufferPool pool(byte_buffer_traits(sizeof(int)), 8);
 
   TokenAdmission admission(3);
-  FixedIntervalClock clock(25);
+  RationalFps clock(25);
 
   std::vector<FrameRef> frames;
   std::vector<TokenAdmission::Slot> slots;

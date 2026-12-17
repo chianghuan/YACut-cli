@@ -26,7 +26,7 @@
 #include "yacut/core/runtime/audio_request.hpp"
 #include "yacut/core/runtime/audio_sink.hpp"
 #include "yacut/core/runtime/spsc_audio_ring.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/epoch_barrier.hpp"
 
@@ -63,7 +63,7 @@ class AudioPipeline final : public EpochParticipant {
   AudioPipeline& operator=(const AudioPipeline&) = delete;
 
   // 首次构建或按内容结构增量重建；仅装配音频轨道。
-  AudioCompileResult compile(const PlayerContent& content);
+  AudioCompileResult compile(const EditorContent& content);
 
   // 执行单块音频：AudioTrackDecoder(并行) -> AudioMixer -> RealtimeAudioSink/OfflineAudioSink。
   core::Task<core::AudioResult> execute(const core::AudioRequest& request);
@@ -108,7 +108,7 @@ class AudioPipeline final : public EpochParticipant {
   AudioPipelineConfig config_;
   core::IAudioCommitter* offline_committer_ = nullptr;
   std::unique_ptr<core::SpscAudioRingBuffer> ring_;
-  PlayerContent content_snapshot_;
+  EditorContent content_snapshot_;
   std::shared_ptr<const SourceTable> sources_snapshot_;
   std::vector<core::TrackId> track_order_;
   std::map<core::TrackId, std::unique_ptr<AudioTrackDecoder>> tracks_;

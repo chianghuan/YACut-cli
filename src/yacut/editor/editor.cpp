@@ -19,7 +19,7 @@
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
@@ -168,7 +168,7 @@ Status YACutEditor::load(std::string_view json) {
   }
 
   draft::LoadResult& result = loaded.value();
-  PlayerContent next;
+  EditorContent next;
   next.timeline = std::move(result.timeline);
   next.sources = opener.take_sources();
   next.track_kinds.reserve(result.track_kinds.size());
@@ -190,9 +190,9 @@ Status YACutEditor::load(std::string_view json) {
       return rebuilt;
     }
   } else {
-    if (shared_graph_) {
+    if (shared_pipeline_) {
       // 处于空闲或已停导出态但保留了热图：增量编译更新共享图。
-      if (!shared_graph_->compile(next).ok()) {
+      if (!shared_pipeline_->compile(next).ok()) {
         return ErrorCode::invalid_argument;
       }
     }
@@ -210,7 +210,7 @@ Status YACutEditor::load(std::string_view json) {
   return {};
 }
 
-core::RationalFps YACutEditor::fps() const noexcept { return runtime_->clock.fps(); }
+core::RationalFps YACutEditor::fps() const noexcept { return runtime_->fps; }
 
 core::EffectParamsVersion& YACutEditor::effect_params() noexcept { return runtime_->params; }
 
@@ -226,8 +226,8 @@ void YACutEditor::set_metrics(std::shared_ptr<core::Metrics> metrics) noexcept {
   std::shared_ptr<core::Metrics> old_owner = std::move(runtime_->metrics_owner);
   runtime_->metrics_owner = std::move(metrics);
   runtime_->metrics = runtime_->metrics_owner.get();
-  if (shared_graph_) {
-    shared_graph_->sync_metrics();
+  if (shared_pipeline_) {
+    shared_pipeline_->sync_metrics();
   }
 }
 
@@ -278,30 +278,30 @@ void YACutEditor::ensure_renderer() {
   }
 }
 
-Status YACutEditor::ensure_shared_graph(bool need_audio) {
+Status YACutEditor::ensure_shared_pipeline(bool need_audio) {
   ensure_renderer();
 
   const bool has_audio_clips = !content_.audio_timeline().clips().empty();
   const bool want_audio = need_audio || has_audio_clips;
 
-  if (shared_graph_ && want_audio && !shared_graph_has_audio_) {
+  if (shared_pipeline_ && want_audio && !shared_pipeline_has_audio_) {
     // 之前以无音频方式建图，但新形态需要音频图：先拆旧图释放各阶段缓存纹理，再清理渲染器纹理池。
-    shared_graph_->shutdown();
-    shared_graph_.reset();
+    shared_pipeline_->shutdown();
+    shared_pipeline_.reset();
     if (renderer_) {
       renderer_->reset_pools();
     }
-    shared_graph_has_audio_ = false;
+    shared_pipeline_has_audio_ = false;
   }
 
-  if (!shared_graph_) {
-    shared_graph_ = std::make_shared<PlayerGraph>(*runtime_, *renderer_, nullptr, want_audio,
+  if (!shared_pipeline_) {
+    shared_pipeline_ = std::make_shared<EditorPipeline>(*runtime_, *renderer_, nullptr, want_audio,
                                                   AudioPipelineConfig{}, renderer_);
-    shared_graph_has_audio_ = want_audio;
-    if (!shared_graph_->compile(content_).ok()) {
-      shared_graph_->shutdown();
-      shared_graph_.reset();
-      shared_graph_has_audio_ = false;
+    shared_pipeline_has_audio_ = want_audio;
+    if (!shared_pipeline_->compile(content_).ok()) {
+      shared_pipeline_->shutdown();
+      shared_pipeline_.reset();
+      shared_pipeline_has_audio_ = false;
       return ErrorCode::invalid_argument;
     }
   }
@@ -319,17 +319,17 @@ Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surfac
     return ErrorCode::invalid_argument;
   }
 
-  runtime_->clock.set_fps(target_fps);
+  runtime_->fps = target_fps;
   surface->set_fill_mode(config.fill_mode);
 
   const bool need_audio = (audio_output != nullptr);
-  if (const Status graph_ok = ensure_shared_graph(need_audio); !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_pipeline(need_audio); !graph_ok.ok()) {
     return graph_ok;
   }
 
   const bool direct_gpu = surface->attach_renderer(renderer_);
   const Status activated =
-      player_->activate(runtime_, surface, content_, shared_graph_, std::move(audio_output),
+      player_->activate(runtime_, surface, content_, shared_pipeline_, std::move(audio_output),
                         config_.drain_timeout, config_.refresh_timeout, direct_gpu,
                         config.allow_silent_audio_fallback);
   if (!activated.ok()) {
@@ -370,17 +370,17 @@ Status YACutEditor::attach_exporter(ExportConfig config) {
       return ErrorCode::invalid_argument;
     }
     config.video.fps = target_fps;
-    runtime_->clock.set_fps(target_fps);
+    runtime_->fps = target_fps;
   }
 
   const bool need_audio = config.audio.enabled && !content_.audio_timeline().clips().empty();
-  if (const Status graph_ok = ensure_shared_graph(need_audio); !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_pipeline(need_audio); !graph_ok.ok()) {
     return graph_ok;
   }
 
   ++retarget_epoch_;
   const Status activated =
-      exporter_->activate(runtime_, shared_graph_, content_, std::move(config), retarget_epoch_);
+      exporter_->activate(runtime_, shared_pipeline_, content_, std::move(config), retarget_epoch_);
   if (!activated.ok()) {
     return activated;
   }
@@ -396,13 +396,13 @@ Status YACutEditor::attach_grabber(GrabberConfig config) {
     return ErrorCode::invalid_argument;
   }
 
-  if (const Status graph_ok = ensure_shared_graph(/*need_audio=*/false); !graph_ok.ok()) {
+  if (const Status graph_ok = ensure_shared_pipeline(/*need_audio=*/false); !graph_ok.ok()) {
     return graph_ok;
   }
 
   ++retarget_epoch_;
   const Status activated =
-      grabber_->activate(runtime_, shared_graph_, content_, std::move(config), retarget_epoch_);
+      grabber_->activate(runtime_, shared_pipeline_, content_, std::move(config), retarget_epoch_);
   if (!activated.ok()) {
     return activated;
   }
@@ -417,13 +417,13 @@ Status YACutEditor::detach_target() {
   if (target_ == EditorTarget::player) {
     preview_bookmark_playhead_ = player_->snapshot().playhead;
     has_preview_bookmark_ = true;
-    // 热卸下：仅排空播控、卸下预览汇点并解绑 Surface 呈现资源；100% 保留热 shared_graph_ 与离屏 renderer_。
-    const Status st = player_->shutdown(/*preserve_shared_graph=*/true);
+    // 热卸下：仅排空播控、卸下预览汇点并解绑 Surface 呈现资源；100% 保留热 shared_pipeline_ 与离屏 renderer_。
+    const Status st = player_->shutdown(/*preserve_shared_pipeline=*/true);
     if (st.error() == ErrorCode::timeout) {
       // 在途协程转交后台收尸线程：隔离本侧共享图与渲染器句柄。
-      shared_graph_.reset();
+      shared_pipeline_.reset();
       renderer_.reset();
-      shared_graph_has_audio_ = false;
+      shared_pipeline_has_audio_ = false;
     }
     target_ = EditorTarget::none;
     return st;
@@ -448,7 +448,7 @@ Status YACutEditor::detach_target() {
 Status YACutEditor::release_resources() {
   Status status{};
   if (target_ == EditorTarget::player) {
-    status = player_->shutdown(/*preserve_shared_graph=*/false);
+    status = player_->shutdown(/*preserve_shared_pipeline=*/false);
     target_ = EditorTarget::none;
   } else if (target_ == EditorTarget::exporter) {
     if (exporter_->running()) {
@@ -462,22 +462,22 @@ Status YACutEditor::release_resources() {
   }
   if (status.error() == ErrorCode::timeout) {
     // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享图或重置渲染器，仅交出本侧引用。
-    shared_graph_.reset();
+    shared_pipeline_.reset();
     renderer_.reset();
-    shared_graph_has_audio_ = false;
+    shared_pipeline_has_audio_ = false;
     return status;
   }
   // 先拆共享图，使图内阶段（如 ImageSourceStage 缓存）先把纹理句柄归还给存活的渲染器池，
   // 随后再清理并释放离屏渲染器。
-  if (shared_graph_) {
-    shared_graph_->shutdown();
-    shared_graph_.reset();
+  if (shared_pipeline_) {
+    shared_pipeline_->shutdown();
+    shared_pipeline_.reset();
   }
   if (renderer_) {
     renderer_->reset_pools();
     renderer_.reset();
   }
-  shared_graph_has_audio_ = false;
+  shared_pipeline_has_audio_ = false;
   return status;
 }
 

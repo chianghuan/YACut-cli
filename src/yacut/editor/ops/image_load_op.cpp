@@ -64,7 +64,7 @@ core::Task<core::NodeOutputs> eval_image_load(OpContext& ctx, const core::ImageL
   auto* pkt = pkt_h.as<DynamicDecodedPacket>();
   pkt->raw_frame = std::move(decoded_img->frame);
   pkt->kind = hal::TextureKind::cpu_buffer;
-  pkt->layout = pixel_layout_from_hal(decoded_img->format);
+  pkt->layout = decoded_img->format;
   pkt->width = decoded_img->width;
   pkt->height = decoded_img->height;
   pkt->color = decoded_img->color;

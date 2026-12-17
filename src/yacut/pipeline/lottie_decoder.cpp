@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "yacut/editor/lottie_decoder.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,7 +18,7 @@
 
 #include "yacut/core/runtime/buffer_pool.hpp"
 
-namespace yacut::editor {
+namespace yacut::pipeline {
 namespace {
 
 constexpr std::uintmax_t kMaxLottieFileBytes = 32ULL * 1024ULL * 1024ULL;
@@ -366,4 +366,4 @@ core::Expected<hal::DecodedImage> LottieImageDecoder::decode_file(
   return out;
 }
 
-}  // namespace yacut::editor
+}  // namespace yacut::pipeline

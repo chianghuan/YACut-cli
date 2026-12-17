@@ -61,7 +61,6 @@ using yacut::editor::EditorTarget;
 using yacut::editor::ExportConfig;
 using yacut::editor::ExportState;
 using yacut::editor::GrabOptions;
-using yacut::editor::PlayerProgress;
 using yacut::editor::PrepareOptions;
 using yacut::editor::ScrubAccuracy;
 using yacut::editor::ScrubOptions;
@@ -437,7 +436,7 @@ TEST(EngineSmokeThreading, ExternalMutexSerializedMultiThreadControlPlane) {
   std::atomic<std::int64_t> last_progress_ns{-1};
   std::atomic<std::size_t> present_hook_calls{0};
 
-  editor->player().set_progress_callback([&](const PlayerProgress& p) {
+  editor->player().set_progress_callback([&](const TransportSnapshot& p) {
     progress_calls.fetch_add(1, std::memory_order_relaxed);
     last_progress_ns.store(p.playhead.count(), std::memory_order_relaxed);
   });
@@ -825,7 +824,7 @@ TEST(EngineSmokeThreading, CallbackLifetimeAndNoFireAfterShutdown) {
     std::atomic<std::size_t> present_before{0};
     std::atomic<std::size_t> present_after{0};
 
-    editor->player().set_progress_callback([&](const PlayerProgress& /*p*/) {
+    editor->player().set_progress_callback([&](const TransportSnapshot& /*p*/) {
       if (after_shutdown.load(std::memory_order_acquire)) {
         progress_after.fetch_add(1, std::memory_order_relaxed);
       } else {

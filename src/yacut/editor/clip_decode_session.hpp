@@ -40,16 +40,16 @@ namespace yacut::ffmpeg {
 class MediaStreamReader;
 }  // namespace yacut::ffmpeg
 
+namespace yacut::pipeline {
+class LottieAnimationDecoder;
+}  // namespace yacut::pipeline
+
 namespace yacut::editor {
 
 struct DynamicDecodedPacket;
-class LottieAnimationDecoder;
 
 hal::ColorInfo resolve_source_color(const hal::ColorInfo& container, const hal::ColorInfo& decoded,
                                     std::uint32_t width, std::uint32_t height) noexcept;
-
-std::optional<pipeline::PixelLayout> pixel_layout_from_decoded(
-    hal::DecodedPixelFormat fmt) noexcept;
 
 std::unique_ptr<hal::IVideoDecoder> create_video_decoder(const core::BackendRegistry& backends,
                                                          const std::string& name,
@@ -87,7 +87,7 @@ struct SourceProbeMeta {
   std::string decoder_backend;
   std::uint32_t decoded_width = 0;
   std::uint32_t decoded_height = 0;
-  pipeline::PixelLayout layout = pipeline::PixelLayout::yuv420p;
+  hal::PixelFormat layout = hal::PixelFormat::yuv420p;
   hal::TextureKind texture_kind = hal::TextureKind::cpu_buffer;
   hal::ColorInfo source_color{};
   std::optional<hal::HdrStaticMetadata> hdr_metadata;
@@ -144,7 +144,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   const core::KeyframeIndex* video_keyframes() const noexcept;
 
   std::chrono::nanoseconds duration() const noexcept { return duration_; }
-  pipeline::PixelLayout layout() const noexcept { return layout_; }
+  hal::PixelFormat layout() const noexcept { return layout_; }
   std::string_view active_decoder_backend() const noexcept { return decoder_backend_; }
 
  private:
@@ -170,7 +170,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::unique_ptr<SessionPacketSource> packets_;
   std::unique_ptr<pipeline::ClipDemuxer> demux_;
   std::unique_ptr<pipeline::ClipDecoder> clip_decoder_;
-  std::shared_ptr<LottieAnimationDecoder> lottie_;
+  std::shared_ptr<pipeline::LottieAnimationDecoder> lottie_;
 
   std::vector<std::vector<std::uint8_t>> parameter_sets_;
   std::vector<std::uint8_t> extradata_;
@@ -184,7 +184,7 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::uint32_t height_ = 0;
   std::uint32_t decoded_width_ = 0;
   std::uint32_t decoded_height_ = 0;
-  pipeline::PixelLayout layout_ = pipeline::PixelLayout::yuv420p;
+  hal::PixelFormat layout_ = hal::PixelFormat::yuv420p;
   hal::TextureKind texture_kind_ = hal::TextureKind::cpu_buffer;
   hal::ColorInfo source_color_{};
   std::optional<hal::HdrStaticMetadata> hdr_metadata_;

@@ -439,7 +439,7 @@ TEST(ProResDecode, ProRes422AndProRes4444AlphaEndToEndCpuAndVulkan) {
     SerialExecutor dec_exec(pool);
     RealClipDecodeSession session(f422.string(), registry, io_exec, dec_exec, 30, false, nullptr);
     ASSERT_TRUE(session.open_container().ok());
-    EXPECT_EQ(session.layout(), PixelLayout::yuv422p10le);
+    EXPECT_EQ(session.layout(), PixelFormat::yuv422p10le);
   }
 
   // 2. ProRes 4444 Alpha (yuva444p10le)
@@ -457,14 +457,14 @@ TEST(ProResDecode, ProRes422AndProRes4444AlphaEndToEndCpuAndVulkan) {
   auto df_exp = decode_first_frame_with(f4444, soft_dec);
   ASSERT_TRUE(df_exp.has_value());
   const DecodedFrame& df = df_exp.value();
-  EXPECT_EQ(df.pixel_format, DecodedPixelFormat::yuva444p10le);
+  EXPECT_EQ(df.pixel_format, PixelFormat::yuva444p10le);
   EXPECT_EQ(df.color.bit_depth, BitDepth::bit10);
   EXPECT_EQ(df.color.alpha, AlphaMode::straight);
 
   DynamicDecodedPacket pkt;
   pkt.raw_frame = df.frame;
   pkt.kind = TextureKind::cpu_buffer;
-  pkt.layout = PixelLayout::yuva444p10le;
+  pkt.layout = PixelFormat::yuva444p10le;
   pkt.width = df.width;
   pkt.height = df.height;
   pkt.color = df.color;
@@ -568,19 +568,19 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
                                     nullptr);
       ASSERT_TRUE(session.open_container().ok());
       EXPECT_EQ(session.active_decoder_backend(), kD3D11VAVideoDecoderName);
-      EXPECT_EQ(session.layout(), PixelLayout::p010);
+      EXPECT_EQ(session.layout(), PixelFormat::p010);
 
       FFmpegD3D11VAVideoDecoder hw_dec;
       auto hw_fr = decode_first_frame_with(hdr10_mp4, hw_dec);
       ASSERT_TRUE(hw_fr.has_value());
-      EXPECT_EQ(hw_fr.value().pixel_format, DecodedPixelFormat::p010);
+      EXPECT_EQ(hw_fr.value().pixel_format, PixelFormat::p010);
       EXPECT_EQ(hw_fr.value().color.bit_depth, BitDepth::bit10);
       EXPECT_EQ(hw_fr.value().color.transfer, TransferFunction::pq);
 
       DynamicDecodedPacket hw_pkt;
       hw_pkt.raw_frame = hw_fr.value().frame;
       hw_pkt.kind = TextureKind::cpu_buffer;
-      hw_pkt.layout = PixelLayout::p010;
+      hw_pkt.layout = PixelFormat::p010;
       hw_pkt.width = hw_fr.value().width;
       hw_pkt.height = hw_fr.value().height;
       hw_pkt.color = hw_fr.value().color;
@@ -670,13 +670,13 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
     FFmpegSoftVideoDecoder soft_hlg;
     auto hlg_fr = decode_first_frame_with(hlg_mp4, soft_hlg);
     ASSERT_TRUE(hlg_fr.has_value());
-    EXPECT_EQ(hlg_fr.value().pixel_format, DecodedPixelFormat::yuv420p10le);
+    EXPECT_EQ(hlg_fr.value().pixel_format, PixelFormat::yuv420p10le);
     EXPECT_EQ(hlg_fr.value().color.transfer, TransferFunction::hlg);
 
     DynamicDecodedPacket hlg_pkt;
     hlg_pkt.raw_frame = hlg_fr.value().frame;
     hlg_pkt.kind = TextureKind::cpu_buffer;
-    hlg_pkt.layout = PixelLayout::yuv420p10le;
+    hlg_pkt.layout = PixelFormat::yuv420p10le;
     hlg_pkt.width = hlg_fr.value().width;
     hlg_pkt.height = hlg_fr.value().height;
     hlg_pkt.color = hlg_fr.value().color;
@@ -701,13 +701,13 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
     FFmpegSoftVideoDecoder soft_av1;
     auto av1_fr = decode_first_frame_with(av1_10, soft_av1);
     ASSERT_TRUE(av1_fr.has_value());
-    EXPECT_EQ(av1_fr.value().pixel_format, DecodedPixelFormat::yuv420p10le);
+    EXPECT_EQ(av1_fr.value().pixel_format, PixelFormat::yuv420p10le);
 #if defined(_WIN32)
     if (probe_d3d11va_capabilities().supports_10bit("av1")) {
       FFmpegD3D11VAVideoDecoder hw_av1;
       auto hw_fr = decode_first_frame_with(av1_10, hw_av1);
       ASSERT_TRUE(hw_fr.has_value());
-      EXPECT_EQ(hw_fr.value().pixel_format, DecodedPixelFormat::p010);
+      EXPECT_EQ(hw_fr.value().pixel_format, PixelFormat::p010);
     }
 #endif
   }
@@ -722,13 +722,13 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
     FFmpegSoftVideoDecoder soft_vp9;
     auto vp9_fr = decode_first_frame_with(vp9_10, soft_vp9);
     ASSERT_TRUE(vp9_fr.has_value());
-    EXPECT_EQ(vp9_fr.value().pixel_format, DecodedPixelFormat::yuv420p10le);
+    EXPECT_EQ(vp9_fr.value().pixel_format, PixelFormat::yuv420p10le);
 #if defined(_WIN32)
     if (probe_d3d11va_capabilities().supports_10bit("vp9")) {
       FFmpegD3D11VAVideoDecoder hw_vp9;
       auto hw_fr = decode_first_frame_with(vp9_10, hw_vp9);
       ASSERT_TRUE(hw_fr.has_value());
-      EXPECT_EQ(hw_fr.value().pixel_format, DecodedPixelFormat::p010);
+      EXPECT_EQ(hw_fr.value().pixel_format, PixelFormat::p010);
     }
 #endif
   }
@@ -747,7 +747,7 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
     FFmpegSoftVideoDecoder soft_12;
     auto fr_12 = decode_first_frame_with(ffv1_12, soft_12);
     ASSERT_TRUE(fr_12.has_value());
-    EXPECT_EQ(fr_12.value().pixel_format, DecodedPixelFormat::yuv420p10le);
+    EXPECT_EQ(fr_12.value().pixel_format, PixelFormat::yuv420p10le);
     EXPECT_EQ(fr_12.value().color.bit_depth, BitDepth::bit10);
   }
 }

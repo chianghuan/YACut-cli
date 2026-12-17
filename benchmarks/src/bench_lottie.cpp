@@ -10,8 +10,8 @@
 #include <sstream>
 #include <string>
 
-#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
 
 namespace yacut::bench {
 namespace {
@@ -50,7 +50,7 @@ void run_lottie_benchmarks(BenchContext& ctx) {
     std::ofstream out(lottie_640, std::ios::binary);
     out << make_bench_lottie_json(640, 360);
   }
-  editor::LottieAnimationDecoder dec640;
+  pipeline::LottieAnimationDecoder dec640;
   if (dec640.open(lottie_640, 640U).ok()) {
     std::uint64_t frame_idx = 0;
     ctx.run(
@@ -73,7 +73,7 @@ void run_lottie_benchmarks(BenchContext& ctx) {
     std::ofstream out(lottie_1080, std::ios::binary);
     out << make_bench_lottie_json(1920, 1080);
   }
-  editor::LottieAnimationDecoder dec1080;
+  pipeline::LottieAnimationDecoder dec1080;
   if (dec1080.open(lottie_1080, 1920U).ok()) {
     std::uint64_t frame_idx = 0;
     ctx.run(

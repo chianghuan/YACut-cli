@@ -29,6 +29,8 @@ struct TransportSnapshot {
   double speed = 1.0;
   std::uint64_t epoch = 0;
   TransportState state = TransportState::stopped;
+  std::chrono::nanoseconds duration{0};
+  double progress = 0.0;
 };
 
 class Transport {

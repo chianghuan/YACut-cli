@@ -22,7 +22,7 @@ bool trace_pts_enabled() noexcept {
   return enabled;
 }
 
-// 与 preview_sink / frame_graph_executor 同一时基的墙钟毫秒。
+// 与 preview_sink / render_plan_executor 同一时基的墙钟毫秒。
 double dbg_ms() noexcept {
   static const auto origin = std::chrono::steady_clock::now();
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin)

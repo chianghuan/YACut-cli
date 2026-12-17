@@ -58,7 +58,6 @@ using yacut::core::ThreadPoolExecutor;
 using yacut::core::VideoToken;
 using yacut::editor::MediaProbe;
 using yacut::editor::RealClipDecodeSession;
-using yacut::editor::pixel_layout_from_decoded;
 using yacut::editor::probe_media;
 using yacut::ffmpeg::ContainerInfo;
 using yacut::ffmpeg::D3D11VACapabilityReport;
@@ -77,7 +76,6 @@ using yacut::hal::ColorInfo;
 using yacut::hal::ColorPrimaries;
 using yacut::hal::ColorRange;
 using yacut::hal::DecodedFrame;
-using yacut::hal::DecodedPixelFormat;
 using yacut::hal::DecoderConfig;
 using yacut::hal::DolbyVisionInfo;
 using yacut::hal::ExternalTexture;
@@ -86,7 +84,6 @@ using yacut::hal::PixelFormat;
 using yacut::hal::ReadbackTarget;
 using yacut::hal::TextureKind;
 using yacut::hal::TransferFunction;
-using yacut::pipeline::PixelLayout;
 using yacut::pipeline::VideoFrameFormat;
 
 std::filesystem::path make_temp_dir(std::string_view tag) {
@@ -662,20 +659,20 @@ Expected<DecodedFrame> decode_first_frame(const std::filesystem::path& file,
 
 }  // namespace
 
-TEST(VideoPixelFormat, PixelLayoutGeometryCoversAllNine8BitLayouts) {
-  const VideoFrameFormat f420{PixelLayout::yuv420p, 64, 48, {}};
+TEST(VideoPixelFormat, PixelFormatGeometryCoversAllNine8BitLayouts) {
+  const VideoFrameFormat f420{PixelFormat::yuv420p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(f420.layout), 3U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(f420), 64U * 48U + 32U * 24U * 2U);
 
-  const VideoFrameFormat f422{PixelLayout::yuv422p, 64, 48, {}};
+  const VideoFrameFormat f422{PixelFormat::yuv422p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(f422.layout), 3U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(f422), 64U * 48U + 32U * 48U * 2U);
 
-  const VideoFrameFormat f444{PixelLayout::yuv444p, 64, 48, {}};
+  const VideoFrameFormat f444{PixelFormat::yuv444p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(f444.layout), 3U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(f444), 64U * 48U * 3U);
 
-  const VideoFrameFormat fa420{PixelLayout::yuva420p, 64, 48, {}};
+  const VideoFrameFormat fa420{PixelFormat::yuva420p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(fa420.layout), 4U);
   EXPECT_TRUE(yacut::pipeline::is_yuva_layout(fa420.layout));
   EXPECT_TRUE(yacut::pipeline::has_alpha_layout(fa420.layout));
@@ -683,26 +680,13 @@ TEST(VideoPixelFormat, PixelLayoutGeometryCoversAllNine8BitLayouts) {
   EXPECT_EQ(yacut::pipeline::plane_height(fa420, 3), 48U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(fa420), 64U * 48U * 2U + 32U * 24U * 2U);
 
-  const VideoFrameFormat fa422{PixelLayout::yuva422p, 64, 48, {}};
+  const VideoFrameFormat fa422{PixelFormat::yuva422p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(fa422.layout), 4U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(fa422), 64U * 48U * 2U + 32U * 48U * 2U);
 
-  const VideoFrameFormat fa444{PixelLayout::yuva444p, 64, 48, {}};
+  const VideoFrameFormat fa444{PixelFormat::yuva444p, 64, 48, {}};
   EXPECT_EQ(yacut::pipeline::plane_count(fa444.layout), 4U);
   EXPECT_EQ(yacut::pipeline::frame_byte_size(fa444), 64U * 48U * 4U);
-
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva420p), PixelLayout::yuva420p);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva422p), PixelLayout::yuva422p);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva444p), PixelLayout::yuva444p);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::rgba8), PixelLayout::rgba8);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::bgra8), PixelLayout::bgra8);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::p010), PixelLayout::p010);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv420p10le), PixelLayout::yuv420p10le);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv422p10le), PixelLayout::yuv422p10le);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuv444p10le), PixelLayout::yuv444p10le);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva420p10le), PixelLayout::yuva420p10le);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva422p10le), PixelLayout::yuva422p10le);
-  EXPECT_EQ(pixel_layout_from_decoded(DecodedPixelFormat::yuva444p10le), PixelLayout::yuva444p10le);
 }
 
 TEST(ContainerDemuxProbe, MultiAudioTrackSelectionAndSubtitleDemuxWork) {
@@ -789,22 +773,22 @@ TEST(VideoCodecs, DecodesAv1Vp9Vp9AlphaVp8MjpegMpeg4Mpeg2WmvGifAndObservationalV
     const char* encoder;
     AVPixelFormat pix_fmt;
     bool alpha_mode;
-    DecodedPixelFormat expected_fmt;
+    PixelFormat expected_fmt;
   };
 
   const CodecCase cases[] = {
-      {"test_av1.mp4", "mp4", "libsvtav1", AV_PIX_FMT_YUV420P, false, DecodedPixelFormat::yuv420p},
+      {"test_av1.mp4", "mp4", "libsvtav1", AV_PIX_FMT_YUV420P, false, PixelFormat::yuv420p},
       {"test_vp9.webm", "webm", "libvpx-vp9", AV_PIX_FMT_YUV420P, false,
-       DecodedPixelFormat::yuv420p},
+       PixelFormat::yuv420p},
       {"test_vp9_alpha.webm", "webm", "libvpx-vp9", AV_PIX_FMT_YUVA420P, true,
-       DecodedPixelFormat::yuva420p},
-      {"test_vp8.webm", "webm", "libvpx", AV_PIX_FMT_YUV420P, false, DecodedPixelFormat::yuv420p},
-      {"test_mjpeg.avi", "avi", "mjpeg", AV_PIX_FMT_YUVJ420P, false, DecodedPixelFormat::yuv420p},
-      {"test_mpeg4.avi", "avi", "mpeg4", AV_PIX_FMT_YUV420P, false, DecodedPixelFormat::yuv420p},
+       PixelFormat::yuva420p},
+      {"test_vp8.webm", "webm", "libvpx", AV_PIX_FMT_YUV420P, false, PixelFormat::yuv420p},
+      {"test_mjpeg.avi", "avi", "mjpeg", AV_PIX_FMT_YUVJ420P, false, PixelFormat::yuv420p},
+      {"test_mpeg4.avi", "avi", "mpeg4", AV_PIX_FMT_YUV420P, false, PixelFormat::yuv420p},
       {"test_mpeg2.ts", "mpegts", "mpeg2video", AV_PIX_FMT_YUV420P, false,
-       DecodedPixelFormat::yuv420p},
-      {"test_wmv2.wmv", "asf", "wmv2", AV_PIX_FMT_YUV420P, false, DecodedPixelFormat::yuv420p},
-      {"test_anim.gif", "gif", "gif", AV_PIX_FMT_PAL8, false, DecodedPixelFormat::bgra8},
+       PixelFormat::yuv420p},
+      {"test_wmv2.wmv", "asf", "wmv2", AV_PIX_FMT_YUV420P, false, PixelFormat::yuv420p},
+      {"test_anim.gif", "gif", "gif", AV_PIX_FMT_PAL8, false, PixelFormat::bgra8},
   };
 
   for (const CodecCase& c : cases) {
@@ -860,32 +844,32 @@ TEST(VideoPixelFormat, DecodesAllNon10BitPixelFormatsAndRejects10BitStrictly) {
     const char* encoder;
     const char* container;
     AVPixelFormat src_fmt;
-    DecodedPixelFormat expected_fmt;
+    PixelFormat expected_fmt;
   };
 
   const PixCase cases[] = {
-      {"yuv422p", "ffv1", "matroska", AV_PIX_FMT_YUV422P, DecodedPixelFormat::yuv422p},
-      {"yuv444p", "ffv1", "matroska", AV_PIX_FMT_YUV444P, DecodedPixelFormat::yuv444p},
-      {"yuva420p", "ffv1", "matroska", AV_PIX_FMT_YUVA420P, DecodedPixelFormat::yuva420p},
-      {"yuva422p", "ffv1", "matroska", AV_PIX_FMT_YUVA422P, DecodedPixelFormat::yuva422p},
-      {"yuva444p", "ffv1", "matroska", AV_PIX_FMT_YUVA444P, DecodedPixelFormat::yuva444p},
-      {"yuvj422p", "mjpeg", "avi", AV_PIX_FMT_YUVJ422P, DecodedPixelFormat::yuv422p},
-      {"yuv440p", "ffv1", "matroska", AV_PIX_FMT_YUV440P, DecodedPixelFormat::yuv444p},
-      {"yuv410p", "ffv1", "matroska", AV_PIX_FMT_YUV410P, DecodedPixelFormat::yuv420p},
-      {"yuv411p", "ffv1", "matroska", AV_PIX_FMT_YUV411P, DecodedPixelFormat::yuv422p},
-      {"nv12", "rawvideo", "nut", AV_PIX_FMT_NV12, DecodedPixelFormat::nv12},
-      {"nv21", "rawvideo", "nut", AV_PIX_FMT_NV21, DecodedPixelFormat::nv12},
-      {"yuyv422", "rawvideo", "nut", AV_PIX_FMT_YUYV422, DecodedPixelFormat::yuv422p},
-      {"uyvy422", "rawvideo", "nut", AV_PIX_FMT_UYVY422, DecodedPixelFormat::yuv422p},
-      {"gray8", "ffv1", "matroska", AV_PIX_FMT_GRAY8, DecodedPixelFormat::rgba8},
-      {"ya8", "ffv1", "matroska", AV_PIX_FMT_YA8, DecodedPixelFormat::rgba8},
-      {"rgb24", "rawvideo", "nut", AV_PIX_FMT_RGB24, DecodedPixelFormat::rgba8},
-      {"bgr24", "rawvideo", "nut", AV_PIX_FMT_BGR24, DecodedPixelFormat::bgra8},
-      {"gbrp", "rawvideo", "nut", AV_PIX_FMT_GBRP, DecodedPixelFormat::rgba8},
-      {"gbrap", "rawvideo", "nut", AV_PIX_FMT_GBRAP, DecodedPixelFormat::rgba8},
-      {"rgba", "rawvideo", "nut", AV_PIX_FMT_RGBA, DecodedPixelFormat::rgba8},
-      {"bgra", "rawvideo", "nut", AV_PIX_FMT_BGRA, DecodedPixelFormat::bgra8},
-      {"pal8", "rawvideo", "nut", AV_PIX_FMT_PAL8, DecodedPixelFormat::rgba8},
+      {"yuv422p", "ffv1", "matroska", AV_PIX_FMT_YUV422P, PixelFormat::yuv422p},
+      {"yuv444p", "ffv1", "matroska", AV_PIX_FMT_YUV444P, PixelFormat::yuv444p},
+      {"yuva420p", "ffv1", "matroska", AV_PIX_FMT_YUVA420P, PixelFormat::yuva420p},
+      {"yuva422p", "ffv1", "matroska", AV_PIX_FMT_YUVA422P, PixelFormat::yuva422p},
+      {"yuva444p", "ffv1", "matroska", AV_PIX_FMT_YUVA444P, PixelFormat::yuva444p},
+      {"yuvj422p", "mjpeg", "avi", AV_PIX_FMT_YUVJ422P, PixelFormat::yuv422p},
+      {"yuv440p", "ffv1", "matroska", AV_PIX_FMT_YUV440P, PixelFormat::yuv444p},
+      {"yuv410p", "ffv1", "matroska", AV_PIX_FMT_YUV410P, PixelFormat::yuv420p},
+      {"yuv411p", "ffv1", "matroska", AV_PIX_FMT_YUV411P, PixelFormat::yuv422p},
+      {"nv12", "rawvideo", "nut", AV_PIX_FMT_NV12, PixelFormat::nv12},
+      {"nv21", "rawvideo", "nut", AV_PIX_FMT_NV21, PixelFormat::nv12},
+      {"yuyv422", "rawvideo", "nut", AV_PIX_FMT_YUYV422, PixelFormat::yuv422p},
+      {"uyvy422", "rawvideo", "nut", AV_PIX_FMT_UYVY422, PixelFormat::yuv422p},
+      {"gray8", "ffv1", "matroska", AV_PIX_FMT_GRAY8, PixelFormat::rgba8},
+      {"ya8", "ffv1", "matroska", AV_PIX_FMT_YA8, PixelFormat::rgba8},
+      {"rgb24", "rawvideo", "nut", AV_PIX_FMT_RGB24, PixelFormat::rgba8},
+      {"bgr24", "rawvideo", "nut", AV_PIX_FMT_BGR24, PixelFormat::bgra8},
+      {"gbrp", "rawvideo", "nut", AV_PIX_FMT_GBRP, PixelFormat::rgba8},
+      {"gbrap", "rawvideo", "nut", AV_PIX_FMT_GBRAP, PixelFormat::rgba8},
+      {"rgba", "rawvideo", "nut", AV_PIX_FMT_RGBA, PixelFormat::rgba8},
+      {"bgra", "rawvideo", "nut", AV_PIX_FMT_BGRA, PixelFormat::bgra8},
+      {"pal8", "rawvideo", "nut", AV_PIX_FMT_PAL8, PixelFormat::rgba8},
   };
 
   for (const PixCase& c : cases) {
@@ -898,10 +882,10 @@ TEST(VideoPixelFormat, DecodesAllNon10BitPixelFormatsAndRejects10BitStrictly) {
     EXPECT_EQ(df.pixel_format, c.expected_fmt);
     EXPECT_EQ(df.width, 32U);
     EXPECT_EQ(df.height, 32U);
-    EXPECT_TRUE(pixel_layout_from_decoded(df.pixel_format).has_value());
+    EXPECT_NE(df.pixel_format, PixelFormat::unknown);
   }
 
-  // 10-bit 原生解码契约：RealClipDecodeSession 原生打开并保留 PixelLayout::yuv420p10le（绝不静默降精度）。
+  // 10-bit 原生解码契约：RealClipDecodeSession 原生打开并保留 PixelFormat::yuv420p10le（绝不静默降精度）。
   const std::filesystem::path f10 = dir.path / "hevc_10bit.mkv";
   if (encode_video_fixture(f10, "matroska", "ffv1", AV_PIX_FMT_YUV420P10LE, 32, 32, 2)) {
     BackendRegistry registry;
@@ -911,7 +895,7 @@ TEST(VideoPixelFormat, DecodesAllNon10BitPixelFormatsAndRejects10BitStrictly) {
     RealClipDecodeSession session(f10.string(), registry, io_exec, dec_exec, 30, false, nullptr);
     const Status st = session.open_container();
     EXPECT_TRUE(st.ok());
-    EXPECT_EQ(session.layout(), PixelLayout::yuv420p10le);
+    EXPECT_EQ(session.layout(), PixelFormat::yuv420p10le);
   }
 }
 
@@ -973,7 +957,7 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
       FFmpegD3D11VAVideoDecoder dec;
       auto fr = decode_first_frame(file, dec);
       ASSERT_TRUE(fr.has_value());
-      EXPECT_EQ(fr.value().pixel_format, DecodedPixelFormat::nv12);
+      EXPECT_EQ(fr.value().pixel_format, PixelFormat::nv12);
       EXPECT_EQ(fr.value().width, 256U);
       EXPECT_EQ(fr.value().height, 256U);
     }
@@ -992,7 +976,7 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
   RealClipDecodeSession alpha_session(alpha_webm.string(), registry, io_exec, dec_exec, 30, false,
                                       nullptr);
   ASSERT_TRUE(alpha_session.open_container().ok());
-  EXPECT_EQ(alpha_session.layout(), PixelLayout::yuva420p);
+  EXPECT_EQ(alpha_session.layout(), PixelFormat::yuva420p);
   EXPECT_TRUE(alpha_session.active_decoder_backend().empty());  // 已自动回落软解
 
   const std::filesystem::path wmv_file = dir.path / "session_wmv2.wmv";
@@ -1000,7 +984,7 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
   RealClipDecodeSession wmv_session(wmv_file.string(), registry, io_exec, dec_exec, 30, false,
                                     nullptr);
   ASSERT_TRUE(wmv_session.open_container().ok());
-  EXPECT_EQ(wmv_session.layout(), PixelLayout::yuv420p);
+  EXPECT_EQ(wmv_session.layout(), PixelFormat::yuv420p);
   EXPECT_TRUE(wmv_session.active_decoder_backend().empty());  // 已自动回落软解
 
   // 常规分辨率 H.264 在有 D3D11VA 硬件时优先选中硬解后端；极小分辨率（低于 NVDEC 下限）自动回落软解。
@@ -1011,7 +995,7 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
                                      nullptr);
     ASSERT_TRUE(hw_session.open_container().ok());
     EXPECT_EQ(hw_session.active_decoder_backend(), yacut::ffmpeg::kD3D11VAVideoDecoderName);
-    EXPECT_EQ(hw_session.layout(), PixelLayout::nv12);
+    EXPECT_EQ(hw_session.layout(), PixelFormat::nv12);
   }
   if (avcodec_find_encoder_by_name("libx265") != nullptr) {
     const std::filesystem::path tiny_hevc = dir.path / "session_tiny_hevc.mp4";
@@ -1019,8 +1003,8 @@ TEST(WindowsD3D11VA, CapabilityQueryHardwareDecodeAndFallbackToSoft) {
     RealClipDecodeSession tiny_session(tiny_hevc.string(), registry, io_exec, dec_exec, 30, false,
                                        nullptr);
     ASSERT_TRUE(tiny_session.open_container().ok());
-    EXPECT_TRUE(tiny_session.layout() == PixelLayout::yuv420p ||
-                tiny_session.layout() == PixelLayout::nv12);
+    EXPECT_TRUE(tiny_session.layout() == PixelFormat::yuv420p ||
+                tiny_session.layout() == PixelFormat::nv12);
   }
 }
 

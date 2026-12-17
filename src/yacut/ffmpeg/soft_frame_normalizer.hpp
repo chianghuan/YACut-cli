@@ -30,7 +30,7 @@ bool is_10bit_output_format(YuvFormat format) noexcept;
 bool is_alpha_av_format(int format) noexcept;
 
 AVPixelFormat av_format_of(YuvFormat format) noexcept;
-hal::DecodedPixelFormat decoded_pixel_format_of(YuvFormat format) noexcept;
+hal::PixelFormat decoded_pixel_format_of(YuvFormat format) noexcept;
 
 // AVCodecContext::get_format 回调：优先零转换软解格式，其次支持高精度归一化的格式，跳过 HWACCEL。
 AVPixelFormat select_supported_pixel_format(AVCodecContext* context, const AVPixelFormat* formats);

@@ -2,15 +2,15 @@
 
 **已落地架构：统一基于 `core::run_on` 协程执行治理，分离音视频的 typed 执行契约，音视频与各轨道各自独占独立容器读取器。**
 
-> **当前架构总览**：`PlayerGraph` 作为音视频双管线的统一协调根（统一 `EpochBarrier`、时钟与生命周期管理）：
-> - **视频管线 `editor::VideoPipeline`**（[video_pipeline.hpp](../src/yacut/editor/video_pipeline.hpp)）：采用 [render_plan_architecture.md](render_plan_architecture.md) 中的 `RenderPlan + FrameGraphExecutor + ClipSessionManager + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink` 架构；
+> **当前架构总览**：`EditorPipeline` 作为音视频双管线的统一协调根（统一 `EpochBarrier`、时钟与生命周期管理）：
+> - **视频管线 `editor::VideoPipeline`**（[video_pipeline.hpp](../src/yacut/editor/video_pipeline.hpp)）：采用 [render_plan_architecture.md](render_plan_architecture.md) 中的 `RenderPlan + render_plan_executor + ClipSessionManager + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink` 架构；
 > - **音频管线 `editor::AudioPipeline`**（[audio_pipeline.hpp](../src/yacut/editor/audio_pipeline.hpp)）：由 `AudioTrackDecoder` + `AudioMixer` + `RealtimeAudioSink / OfflineAudioSink` 经 `core::run_on` 组合执行。
 
-> 本文同步反映当前已落地的 `VideoPipeline`、`AudioPipeline`、`PlayerGraph`、`PlaybackClock` 与 Windows WASAPI / macOS AudioQueue 音频后端实现。
+> 本文同步反映当前已落地的 `VideoPipeline`、`AudioPipeline`、`EditorPipeline`、`PlaybackClock` 与 Windows WASAPI / macOS AudioQueue 音频后端实现。
 
 ## 1. 方案选择
 
-音频和视频可以放进同一条管线，也可以由 `PlayerGraph` 统一装配两条独立管线：
+音频和视频可以放进同一条管线，也可以由 `EditorPipeline` 统一装配两条独立管线：
 
 | 方案 | 必要改造 | 主要问题 |
 | --- | --- | --- |
@@ -19,13 +19,13 @@
 
 这里的独立不是复制两套调度实现：执行器切换、三道硬取消门、耗时打点（`Metrics` / `PhaseTimer`）、代次协调（`EpochBarrier`）与时钟同步全部复用公共核心原语；分离的是媒体载荷、执行粒度、线程池资源与终端 Sink 语义。
 
-## 2. `PlayerGraph` 的含义
+## 2. `EditorPipeline` 的含义
 
-`PlayerGraph`（[player_graph.hpp](../src/yacut/editor/player_graph.hpp)）表示“一次 player 会话的管线组合与控制协调根”，负责：
+`EditorPipeline`（[editor_pipeline.hpp](../src/yacut/editor/editor_pipeline.hpp)）表示“一次编辑器会话的管线组合与控制协调根”，负责：
 
 - 持有 `VideoPipeline` 与可选的 `AudioPipeline` 及其编译产物；
 - 持有统一的 `EpochBarrier`，在每次代次突变时按固定阶段编排双管线复位；
-- 透传 `compile(PlayerContent)`、`abort_in_flight(bool permanent)` 与 `shutdown()`，按轨道类型把统一 `Timeline` 分发给视频管线和音频管线。
+- 透传 `compile(EditorContent)`、`abort_in_flight(bool permanent)` 与 `shutdown()`，按轨道类型把统一 `Timeline` 分发给视频管线和音频管线。
 
 ## 3. 复用治理原语，分离 typed 契约
 
@@ -68,7 +68,7 @@ struct TokenContext {
 
 `VideoToken`（[video_token.hpp](../src/yacut/core/runtime/video_token.hpp)）是纯值类型（不持有堆资源），表达一个帧时刻，包含 `TokenContext`、`timeline_ts`、`scrub`、`keyframe_only` 以及播放态迟到早停判断 `expired_for_playback()`。`VideoResult`（[video_result.hpp](../src/yacut/core/runtime/video_result.hpp)）只携带视频所需的 `ExecStatus`、`FrameRef` 与 `ExecError`。
 
-视频由空槽背压驱动（`TokenAdmission` + `TokenPump`），经 `RenderPlan + FrameGraphExecutor + RenderGraphEvaluator` 求值后：预览消费端在 `PreviewSink` 按 `TokenId` 保序并由 `TimerExecutor` 对齐主时钟节律上屏；离线导出在 `ExportSink` 按序提交给 `YACutExporter` 的编码/封装器。
+视频由空槽背压驱动（`TokenAdmission` + `TokenPump`），经 `RenderPlan + execute_render_plan + RenderNodeEvaluator` 求值后：预览消费端在 `PreviewSink` 按 `TokenId` 保序并由 `TimerExecutor` 对齐主时钟节律上屏；离线导出在 `ExportSink` 按序提交给 `YACutExporter` 的编码/封装器。
 
 ### 3.3 音频契约
 
@@ -108,7 +108,7 @@ graph TD
   TR[Transport<br/>epoch 唯一权威] --> EB[EpochBarrier]
   PC[PlaybackClock<br/>Wall + Audio 自适应主时钟] -. 节律与早停基准 .-> VS
 
-  subgraph PG[PlayerGraph：组合与协调根]
+  subgraph PG[EditorPipeline：组合与协调根]
     EB
     VP[VideoPipeline<br/>pool 线程池]
     AP[AudioPipeline<br/>独立 audio_pool 线程池]
@@ -130,7 +130,7 @@ graph TD
 当前视频执行路径（[video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp)）：
 
 ```text
-RenderPlan(纯数据微 DAG) → FrameGraphExecutor(协程并发拉取) → RenderGraphEvaluator(ClipSessionManager + ClipDemuxer + ClipDecoder + IRenderer) → PreviewSink / ExportSink
+RenderPlan(纯数据微 DAG) → execute_render_plan(协程并发拉取) → RenderNodeEvaluator(ClipSessionManager + ClipDemuxer + ClipDecoder + IRenderer) → PreviewSink / ExportSink
 ```
 
 当前音频执行路径（[audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp)）：
@@ -157,7 +157,7 @@ AudioTrackDecoder(独占音频 Reader + SoftAudioDecoder + SampleConverter, run_
 Seek、Stop 或重建触发时，播放器按以下顺序推进：
 
 1. **停设备与停泵**：停止音频硬件回调，停止视频 `TokenPump`；
-2. **发布新代次并全链路主动打断**：`transport_.stop/seek` 递增 `epoch` 使旧 `CancelView` 失效；触发 `PreviewSink` 唤醒与 `PlayerGraph::abort_in_flight()`（同时打断所有视频/音频 `MediaStreamReader::set_abort(true)` 与 `PacketPrefetcher::abort()`）；
+2. **发布新代次并全链路主动打断**：`transport_.stop/seek` 递增 `epoch` 使旧 `CancelView` 失效；触发 `PreviewSink` 唤醒与 `EditorPipeline::abort_in_flight()`（同时打断所有视频/音频 `MediaStreamReader::set_abort(true)` 与 `PacketPrefetcher::abort()`）；
 3. **排空在途协程**：通过统一 RAII `InFlightGuard`（覆盖 `run_token`、`run_refresh`、`run_audio_block`）等待所有在途协程归零；运行期 Seek/Rebuild 排空超时直接返回 `ErrorCode::timeout`，绝不带病操作底层 Reader 或改图；停机拆除遇到极端驱动卡死超时时，转交独立后台回收线程等待归零后再安全拆除；
 4. **`EpochBarrier` 四阶段复位**：`quiesce` → `position_sources`（各会话/轨道独立定位独占 Reader）→ `reset_local`（重置预取器、音频窗与环缓）→ `resume`（解除所有打断状态）；
 5. **重新预热并恢复**：同步预填 160ms（8 块 × 20ms）音频环缓、重锚 `PlaybackClock`、启动音频设备与视频空槽泵。
@@ -183,7 +183,7 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 - **工作采样率**：音频引擎默认统一重采样到 `48000 Hz, 2ch`（通过 `AudioPipelineConfig::output_format` 可配置；素材本身同格式时跳过重采样）。
 - **静音保时钟**：`set_mute(true)` 不断开音频设备，由 `AudioMixer` 输出等长全 `0.0f` 静音块，声卡晶振继续驱动 `AudioMediaClock`，取消静音时音画零跳变。
 - **有界滑窗倒放（Chunked Reverse Window）**：音频倒放采用 **2 秒正向解码滑窗**（`kReverseWindowDuration = 2s`，48kHz stereo float32 约 768 KB，恒定内存 `< 2 MB`）+ **100ms AAC MDCT 预热**（`kDecoderPrerollMargin = 100ms`），支持任意时长素材流畅倒放且消除切窗/seek 爆音，不再依赖停播期全量预解大缓存。
-- **变速现状**：当前变速采用线性插值重采样（变速会变调），WSOLA 等变速不变调（`TimeStretch`）作为后续增强项记录在 [known_issues.md](known_issues.md) `ISSUE-10`。
+- **变速现状**：当前变速采用线性插值重采样（变速会变调），WSOLA 等变速不变调（`TimeStretch`）作为后续增强项记录在 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-10`。
 
 ## 9. 平台边界与当前落地状态
 
@@ -193,7 +193,7 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 
 ## 10. 相关文档
 
-- [视频渲染图架构](render_plan_architecture.md)：`RenderPlan`、`FrameGraphExecutor`、`run_on` 与 `ClipSessionManager`。
+- [视频渲染图架构](render_plan_architecture.md)：`RenderPlan`、`render_plan_executor`、`run_on` 与 `ClipSessionManager`。
 - [离线导出架构](export.md)：共享前端、`ExportSink`、编码与 `ffmpeg::Muxer`。
 - [协程与执行器](coroutine_executor.md)：`Task<T>`、`Executor` 与 `run_on` 治理模型。
-- [已知问题与演进记录](known_issues.md)：P0/P1/P2 问题清单与落地状态。
+- [已知问题与工程缺口审计](known_issues_2026-12-17.md)：当前 P1/P2 性能瓶颈、潜伏隐患与工程缺口清单。

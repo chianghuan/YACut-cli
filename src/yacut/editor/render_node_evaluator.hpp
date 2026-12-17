@@ -3,7 +3,7 @@
 
 #pragma once
 
-// RenderGraphEvaluator：RenderPlan 架构的真实音视频执行后端。
+// RenderNodeEvaluator：RenderPlan 架构的真实音视频执行后端。
 //
 // 职责：
 // 1. 实现 core::IRenderNodeEvaluator，将纯数据 RenderPlan 节点映射到真实解码、
@@ -25,30 +25,30 @@
 #include <vector>
 
 #include "yacut/core/runtime/cancel_view.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
 
 namespace yacut::editor {
 
-struct RenderGraphConfig {
+struct RenderNodeEvaluatorConfig {
   pipeline::ClipSessionManagerConfig session_config{};
   // 常速（1x）前瞻预热窗口（默认 1 秒）；倍速预览时按 |speed| 线性放大至 max_prewarm_lookahead。
   std::chrono::milliseconds prewarm_lookahead{1000};
   std::chrono::milliseconds max_prewarm_lookahead{4000};
 };
 
-class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
+class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
  public:
-  RenderGraphEvaluator(EditorRuntime& runtime, hal::IRenderer& renderer,
-                       RenderGraphConfig config = {});
-  ~RenderGraphEvaluator() override;
+  RenderNodeEvaluator(EditorRuntime& runtime, hal::IRenderer& renderer,
+                      RenderNodeEvaluatorConfig config = {});
+  ~RenderNodeEvaluator() override;
 
-  RenderGraphEvaluator(const RenderGraphEvaluator&) = delete;
-  RenderGraphEvaluator& operator=(const RenderGraphEvaluator&) = delete;
+  RenderNodeEvaluator(const RenderNodeEvaluator&) = delete;
+  RenderNodeEvaluator& operator=(const RenderNodeEvaluator&) = delete;
 
   // 更新当前草稿素材表（用于解析 SourceId -> 文件路径）；轻量操作，不触发重资源打开。
   void set_sources(std::unordered_map<core::SourceId, SourceEntry> sources);
@@ -80,10 +80,10 @@ class RenderGraphEvaluator final : public core::IRenderNodeEvaluator {
   // ---- EpochBarrier / 播放控制面协同 ------------------------------------
   void abort_in_flight(bool permanent = false) noexcept;
   void quiesce(std::uint64_t epoch, std::chrono::nanoseconds target);
-  core::Status position_sources(const PlayerContent& content, std::uint64_t epoch,
+  core::Status position_sources(const EditorContent& content, std::uint64_t epoch,
                                 std::chrono::nanoseconds target, const core::ScrubHint& hint,
                                 bool force_reposition = false);
-  core::Status reset_local(const PlayerContent& content, std::uint64_t epoch,
+  core::Status reset_local(const EditorContent& content, std::uint64_t epoch,
                            std::chrono::nanoseconds target);
   void resume(std::uint64_t epoch);
 

@@ -6,7 +6,7 @@
 // 轻量单视频抽帧器（MediaGrabber）：
 //
 // - 面向“单个视频文件快速抽帧 / 缩略图 / 网格拼图 / 关键帧导出”的独立门面，无需构造草稿 JSON、
-//   YACutEditor、EditorRuntime、PlayerGraph、CompositorOp 或音频管线；
+//   YACutEditor、EditorRuntime、EditorPipeline、CompositorOp 或音频管线；
 // - 直接复用底层最小子集：MediaStreamReader + ClipDemuxer + ClipDecoder（RealClipDecodeSession）
 //   + ColorNormalize SSOT（默认纯 CPU SIMD，可选 GPU IColorConvertRenderer）+ 图片编码器链；
 // - 支持单视频专属的时间容差 GrabTolerance（exact / within / keyframe_before / nearest_keyframe）：

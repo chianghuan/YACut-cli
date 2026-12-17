@@ -396,7 +396,7 @@ TEST(EngineSmokeExportGrab, ExporterMultiScenarioMatrixAndErrorPathRaiiCleanup) 
   ASSERT_TRUE(editor->detach_target().ok());
 
   // (d) 故障注入：用常规文件阻断父目录创建，确保跨平台必败且不污染宿主盘符；
-  //     随后在同一 editor 复用热 shared_graph_ 再次合法导出，验证无悬空 Sink 指针。
+  //     随后在同一 editor 复用热 shared_pipeline_ 再次合法导出，验证无悬空 Sink 指针。
   session.step("scenario_d.error_injection_and_raii_recovery");
   const std::filesystem::path blocker_file = tmp.path() / "not_a_directory_blocker";
   {

@@ -15,30 +15,12 @@
 #include <cstdint>
 
 #include "yacut/hal/media_info.hpp"
+#include "yacut/hal/renderer.hpp"
 
 namespace yacut::pipeline {
 
-enum class PixelLayout : std::uint8_t {
-  rgba8 = 0,     // 1 平面，4 字节/像素（R, G, B, A）
-  bgra8,         // 1 平面，4 字节/像素（B, G, R, A）
-  yuv420p,       // Y + U + V，8-bit，色度水平/垂直各半
-  yuv422p,       // Y + U + V，8-bit，色度仅水平减半
-  yuv444p,       // Y + U + V，8-bit，全采样
-  nv12,          // Y + 交错 UV，8-bit
-  yuva420p,      // Y + U + V + A，8-bit，色度水平/垂直各半，Alpha 全分辨率
-  yuva422p,      // Y + U + V + A，8-bit，色度仅水平减半，Alpha 全分辨率
-  yuva444p,      // Y + U + V + A，8-bit，全采样
-  p010,          // Y + 交错 UV，10-bit MSB 对齐（每分量 uint16 LE）
-  yuv420p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:2:0
-  yuv422p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:2:2
-  yuv444p10le,   // Y + U + V，10-bit LSB 对齐（每分量 uint16 LE），4:4:4
-  yuva420p10le,  // Y + U + V + A，10-bit LSB 对齐，4:2:0
-  yuva422p10le,  // Y + U + V + A，10-bit LSB 对齐，4:2:2
-  yuva444p10le,  // Y + U + V + A，10-bit LSB 对齐，4:4:4（ProRes 4444 等）
-};
-
 struct VideoFrameFormat {
-  PixelLayout layout = PixelLayout::rgba8;
+  hal::PixelFormat layout = hal::PixelFormat::rgba8;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   hal::ColorInfo color;
@@ -46,16 +28,16 @@ struct VideoFrameFormat {
   bool operator==(const VideoFrameFormat&) const noexcept = default;
 };
 
-bool is_rgb_layout(PixelLayout layout) noexcept;
-bool is_yuva_layout(PixelLayout layout) noexcept;
-bool has_alpha_layout(PixelLayout layout) noexcept;
-bool is_10bit_layout(PixelLayout layout) noexcept;
-std::size_t bytes_per_sample(PixelLayout layout) noexcept;
+bool is_rgb_layout(hal::PixelFormat layout) noexcept;
+bool is_yuva_layout(hal::PixelFormat layout) noexcept;
+bool has_alpha_layout(hal::PixelFormat layout) noexcept;
+bool is_10bit_layout(hal::PixelFormat layout) noexcept;
+std::size_t bytes_per_sample(hal::PixelFormat layout) noexcept;
 
 // 8bit 或未声明位深判定辅助。
 bool is_8bit_layout(const hal::ColorInfo& color) noexcept;
 
-std::size_t plane_count(PixelLayout layout) noexcept;
+std::size_t plane_count(hal::PixelFormat layout) noexcept;
 std::size_t plane_width(const VideoFrameFormat& format, std::size_t plane) noexcept;
 std::size_t plane_height(const VideoFrameFormat& format, std::size_t plane) noexcept;
 // 单行像素字节数（含交错分量，如 nv12 的 UV）。

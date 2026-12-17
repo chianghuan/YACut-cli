@@ -732,7 +732,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
     decoded.width = w;
     decoded.height = h;
-    decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    decoded.pixel_format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
     decoded.texture_kind = hal::TextureKind::platform_buffer;
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started);
@@ -800,7 +800,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         is_p010 ? hal::BitDepth::bit10 : hal::BitDepth::bit8);
     decoded.width = w;
     decoded.height = h;
-    decoded.pixel_format = is_p010 ? hal::DecodedPixelFormat::p010 : hal::DecodedPixelFormat::nv12;
+    decoded.pixel_format = is_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
     decoded.texture_kind = hal::TextureKind::cpu_buffer;
     decoded.decode_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - started);

@@ -37,11 +37,10 @@ add_library(yacut_core STATIC
   runtime/buffer_pool.cpp
   runtime/epoch_source.cpp
   runtime/export_sink.cpp
-  runtime/frame_graph_executor.cpp
   runtime/preview_sink.cpp
   runtime/render_plan.cpp
+  runtime/render_plan_executor.cpp
   runtime/keyframe_index.cpp
-  runtime/lifecycle.cpp
   runtime/media_clock.cpp
   runtime/playback_clock.cpp
   runtime/spsc_audio_ring.cpp

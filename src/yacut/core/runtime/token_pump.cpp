@@ -9,8 +9,10 @@
 
 namespace yacut::core {
 
-TokenPump::TokenPump(TokenAdmission& admission, const ClockSource& clock, TokenIssuer issuer)
-    : admission_(admission), clock_(clock), issuer_(std::move(issuer)) {}
+TokenPump::TokenPump(TokenAdmission& admission, RationalFps fps, TokenIssuer issuer)
+    : admission_(admission), fps_(fps), issuer_(std::move(issuer)) {
+  assert(fps_.valid());
+}
 
 std::size_t TokenPump::start(const TokenPumpConfig& config) {
   if (started_ || !issuer_) {
@@ -80,7 +82,7 @@ VideoToken TokenPump::make_token() const {
   VideoToken token;
   token.context.id = next_index_;
   token.context.epoch = config_.epoch;
-  token.timeline_ts = clock_.timestamp(next_index_);
+  token.timeline_ts = fps_.timestamp(next_index_);
   token.context.speed = config_.speed;
   token.context.output_kind = config_.output_kind;
 
@@ -89,7 +91,7 @@ VideoToken TokenPump::make_token() const {
     token.context.deadline = {};
   } else {
     const std::chrono::nanoseconds budget =
-        config_.deadline_budget.count() > 0 ? config_.deadline_budget : clock_.frame_interval();
+        config_.deadline_budget.count() > 0 ? config_.deadline_budget : fps_.frame_interval();
     token.context.deadline = std::chrono::steady_clock::now() + budget;
   }
   token.context.cancel = config_.cancel;

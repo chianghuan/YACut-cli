@@ -17,7 +17,7 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/hal/media_info.hpp"
 
 namespace yacut::editor {

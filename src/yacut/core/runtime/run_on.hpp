@@ -13,7 +13,7 @@
 //   5. co_await await_on(executor, fn())（内部异步飘线程后自动兜底拉回目标 strand）；
 //   6. 出站前第 3 道硬取消门（防止旧代次结果泄露）。
 //
-// 适用对象：ClipDecoder、FrameGraphExecutor、PreviewSink/ExportSink、AudioTrackDecoder、AudioMixer、AudioSink。
+// 适用对象：ClipDecoder、render_plan_executor、PreviewSink/ExportSink、AudioTrackDecoder、AudioMixer、AudioSink。
 
 #include <string_view>
 #include <utility>

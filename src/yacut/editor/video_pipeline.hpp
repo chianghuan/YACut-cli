@@ -3,7 +3,7 @@
 
 #pragma once
 
-// 视频渲染与输出直通管线（RenderPlan + FrameGraphExecutor + ClipSessionManager + FrameSink）：
+// 视频渲染与输出直通管线（RenderPlan + execute_render_plan + ClipSessionManager + FrameSink）：
 //
 // execute(token) 直接串联三步：
 //   1. CachedRenderPlanBuilder::build(spec, token.timeline_ts) 声明式生成本帧纯数据微 DAG；
@@ -24,13 +24,13 @@
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/export_sink.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/preview_sink.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/epoch_barrier.hpp"
-#include "yacut/editor/render_graph_evaluator.hpp"
+#include "yacut/editor/render_node_evaluator.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
 
@@ -63,12 +63,12 @@ class VideoPipeline final : public EpochParticipant {
   VideoPipeline& operator=(const VideoPipeline&) = delete;
 
   // 更新时间线与素材表并校验源可用性；末端 Sink 与热 ClipSession 均跨 compile 保留复用。
-  VideoCompileResult compile(const PlayerContent& content);
+  VideoCompileResult compile(const EditorContent& content);
 
-  // 执行单帧：RenderPlan -> FrameGraphExecutor -> PreviewSink/ExportSink::consume。
+  // 执行单帧：RenderPlan -> execute_render_plan -> PreviewSink/ExportSink::consume。
   core::Task<core::VideoResult> execute(const core::VideoToken& token);
 
-  // 末端 Sink 原位热替换（不销毁任何热 ClipSession 与 RenderGraphEvaluator）。
+  // 末端 Sink 原位热替换（不销毁任何热 ClipSession 与 RenderNodeEvaluator）。
   // direct_gpu_passthrough=false 且当前为 GPU 渲染器时，自动在末端套 ReadbackPresenterAdapter 回读为 cpu_buffer。
   core::Status attach_preview_sink(core::IFramePresenter& presenter,
                                    bool direct_gpu_passthrough = true);
@@ -126,10 +126,10 @@ class VideoPipeline final : public EpochParticipant {
   core::IFramePresenter* preview_presenter_ = nullptr;
   core::IFrameCommitter* export_committer_ = nullptr;
 
-  std::unique_ptr<RenderGraphEvaluator> evaluator_;
+  std::unique_ptr<RenderNodeEvaluator> evaluator_;
 
   mutable std::mutex plan_mutex_;
-  PlayerContent content_snapshot_;
+  EditorContent content_snapshot_;
   core::Timeline video_timeline_;
   std::shared_ptr<const core::Timeline> video_timeline_snapshot_;
   std::vector<core::TrackId> active_tracks_;

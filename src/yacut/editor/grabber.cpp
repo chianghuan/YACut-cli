@@ -25,7 +25,7 @@
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/grab_common.hpp"
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/hal/renderer.hpp"
 
 namespace yacut::editor {
@@ -39,13 +39,13 @@ using detail::GrabBatchSignal;
 
 constexpr std::size_t kGrabBatchAdmissionCapacity = 4;
 
-core::Task<void> run_grab_video_token(std::shared_ptr<PlayerGraph> graph,
+core::Task<void> run_grab_video_token(std::shared_ptr<EditorPipeline> graph,
                                       std::shared_ptr<GrabBatchSignal> signal,
                                       core::VideoToken token,
                                       core::TokenAdmission::Slot slot) {
   const core::VideoResult result = co_await graph->video().execute(token);
   slot.release();
-  // 在唤醒调用线程前释放 PlayerGraph，避免 ~PlayerGraph() 在工作线程晚于 ~EditorRuntime() 运行。
+  // 在唤醒调用线程前释放 EditorPipeline，避免 ~EditorPipeline() 在工作线程晚于 ~EditorRuntime() 运行。
   graph.reset();
   {
     std::lock_guard<std::mutex> lock(signal->mutex);
@@ -167,7 +167,7 @@ class YACutGrabber::Impl {
 
   Status cancel_batch() noexcept {
     std::shared_ptr<GrabBatchSignal> sig;
-    std::shared_ptr<PlayerGraph> graph;
+    std::shared_ptr<EditorPipeline> graph;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       sig = active_batch_signal_;
@@ -202,8 +202,8 @@ class YACutGrabber::Impl {
     return {};
   }
 
-  Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<PlayerGraph> graph,
-                  PlayerContent content, GrabberConfig config, std::uint64_t epoch) {
+  Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
+                  EditorContent content, GrabberConfig config, std::uint64_t epoch) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!runtime || !graph || content.canvas_width == 0 || content.canvas_height == 0) {
       return ErrorCode::invalid_argument;
@@ -242,7 +242,7 @@ class YACutGrabber::Impl {
     return {};
   }
 
-  void update_content(PlayerContent content) {
+  void update_content(EditorContent content) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!active_) {
       return;
@@ -418,7 +418,7 @@ class YACutGrabber::Impl {
   // - ClipDecoder 内部依据 pts 与 KeyframeIndex 自动选择同 GOP 续解或跨 GOP 关键帧跳转；
   // - ExportSink 在 present Strand 上按 TokenId 保序回调 on_group_frame，实现解码/合成与回读/消费并行重叠。
   Status execute_batch_pipeline(
-      const std::shared_ptr<EditorRuntime>& runtime, const std::shared_ptr<PlayerGraph>& graph,
+      const std::shared_ptr<EditorRuntime>& runtime, const std::shared_ptr<EditorPipeline>& graph,
       const std::vector<TimestampGroup>& groups, const GrabSize& target_size,
       const GrabOptions& options, bool initial_force_reposition, std::uint64_t batch_epoch,
       core::TokenId first_token_id, const std::shared_ptr<GrabBatchSignal>& signal,
@@ -622,7 +622,7 @@ class YACutGrabber::Impl {
                           const GrabOptions& options) {
     std::thread prev_thread;
     std::shared_ptr<EditorRuntime> runtime;
-    std::shared_ptr<PlayerGraph> graph;
+    std::shared_ptr<EditorPipeline> graph;
     std::shared_ptr<GrabBatchSignal> signal;
     std::vector<TimestampGroup> groups;
     GrabSize target_size{};
@@ -793,8 +793,8 @@ class YACutGrabber::Impl {
   mutable std::mutex mutex_;
   bool active_ = false;
   std::shared_ptr<EditorRuntime> runtime_;
-  std::shared_ptr<PlayerGraph> graph_;
-  PlayerContent content_;
+  std::shared_ptr<EditorPipeline> graph_;
+  EditorContent content_;
   GrabberConfig config_;
   std::vector<std::unique_ptr<hal::IImageEncoder>> encoders_;
   std::unique_ptr<core::FrameBufferPool> black_pool_;
@@ -848,13 +848,13 @@ Status YACutGrabber::save_contact_sheet(std::string_view output_path,
 }
 
 Status YACutGrabber::activate(std::shared_ptr<EditorRuntime> runtime,
-                              std::shared_ptr<PlayerGraph> graph, PlayerContent content,
+                              std::shared_ptr<EditorPipeline> graph, EditorContent content,
                               GrabberConfig config, std::uint64_t epoch) {
   return impl_->activate(std::move(runtime), std::move(graph), std::move(content),
                          std::move(config), epoch);
 }
 
-void YACutGrabber::update_content(PlayerContent content) {
+void YACutGrabber::update_content(EditorContent content) {
   impl_->update_content(std::move(content));
 }
 

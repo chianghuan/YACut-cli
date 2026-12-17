@@ -8,6 +8,7 @@
 // 生命周期：编辑器拥有本结构，且必须比播放器存活更久；播放器只持有引用。
 
 #include <atomic>
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -18,7 +19,7 @@
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/executor/thread_pool_executor.hpp"
 #include "yacut/core/executor/timer_executor.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
@@ -27,8 +28,13 @@
 namespace yacut::editor {
 
 struct EditorRuntime {
-  explicit EditorRuntime(core::RationalFps fps = core::RationalFps{30, 1}) : clock(fps) {}
-  explicit EditorRuntime(std::uint32_t fps) : clock(core::RationalFps{fps, 1}) {}
+  explicit EditorRuntime(core::RationalFps initial_fps = core::RationalFps{30, 1})
+      : fps(initial_fps) {
+    assert(fps.valid());
+  }
+  explicit EditorRuntime(std::uint32_t initial_fps) : fps(core::RationalFps{initial_fps, 1}) {
+    assert(fps.valid());
+  }
 
   core::ThreadPoolExecutor pool;
   // 专属音频线程池：与视频重算力软解/倒放/色转物理隔离，杜绝音频预渲染被视频饿死导致欠载破音。
@@ -58,7 +64,8 @@ struct EditorRuntime {
     }
     return *it->second;
   }
-  core::FixedIntervalClock clock;
+  // 当前生效帧率；仅在静默屏障期（无在途 TokenPump / 导出线程时）切换，供 Player / Exporter retarget 使用。
+  core::RationalFps fps{30, 1};
   core::EffectParamsVersion params;
   // 平台能力工厂：宿主在 attach_surface 前注册硬解/渲染等平台后端，未注册时回落 FFmpeg 软解。
   core::BackendRegistry backends;

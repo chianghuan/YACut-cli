@@ -25,7 +25,7 @@
 #include "yacut/core/runtime/token_admission.hpp"
 #include "yacut/core/runtime/token_pump.hpp"
 #include "yacut/editor/editor_runtime.hpp"
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/hal/surface.hpp"
 #include "yacut/hal/audio_output.hpp"
 
@@ -66,7 +66,7 @@ struct PlayerCommand {
   Kind kind = Kind::play;
   std::chrono::nanoseconds position{0};
   bool flag = false;
-  PlayerContent content;
+  EditorContent content;
   core::EffectParamsVersion::Snapshot params;
   Status status{};
   std::mutex mutex;
@@ -135,10 +135,10 @@ struct RefreshCompletion {
 // 绝不会在自己的工作线程上析构（避免 worker.join() 自死锁）。
 struct PlayerSession {
   PlayerSession(EditorRuntime& rt, hal::VideoSurface& surf, std::weak_ptr<ControlChannel> ctrl,
-                std::shared_ptr<PlayerGraph> shared_graph)
+                std::shared_ptr<EditorPipeline> shared_pipeline)
       : surface(&surf),
         transport(rt.control),
-        graph(std::move(shared_graph)),
+        graph(std::move(shared_pipeline)),
         control(std::move(ctrl)) {}
 
   hal::VideoSurface* surface = nullptr;
@@ -147,7 +147,7 @@ struct PlayerSession {
   core::Transport transport;
   // 统一自适应主时钟：有真实硬件音频回调时自动由声卡主时钟接管，断流/无音频无缝回落墙钟。
   core::PlaybackClock clock;
-  std::shared_ptr<PlayerGraph> graph;
+  std::shared_ptr<EditorPipeline> graph;
   std::weak_ptr<ControlChannel> control;
 
   struct PendingPrewarm {
@@ -189,9 +189,9 @@ struct PlayerSession {
 
   // 只能在 total_in_flight == 0 之后调用：先按模式拆图或仅卸下预览汇点，再通知输出面解绑呈现资源。
   void teardown_after_drain(bool call_surface_detach,
-                            bool preserve_shared_graph = false) noexcept {
+                            bool preserve_shared_pipeline = false) noexcept {
     if (graph != nullptr) {
-      if (preserve_shared_graph) {
+      if (preserve_shared_pipeline) {
         graph->video().detach_sink();
         if (graph->audio() != nullptr) {
           graph->audio()->detach_sink();
@@ -397,7 +397,7 @@ core::Task<void> run_audio_block(std::shared_ptr<PlayerSession> session, InFligh
 class YACutPlayer::Impl {
  public:
   Impl(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<hal::VideoSurface> surface,
-       PlayerContent content, std::shared_ptr<PlayerGraph> shared_graph,
+       EditorContent content, std::shared_ptr<EditorPipeline> shared_pipeline,
        std::shared_ptr<hal::IAudioOutput> audio_output,
        std::chrono::milliseconds drain_timeout, std::chrono::milliseconds refresh_timeout,
        bool direct_gpu_passthrough, bool allow_silent_audio_fallback)
@@ -412,19 +412,20 @@ class YACutPlayer::Impl {
         content_(std::move(content)),
         control_(std::make_shared<ControlChannel>()),
         session_(std::make_shared<PlayerSession>(*runtime_, *surface_owner_, control_,
-                                                 std::move(shared_graph))),
+                                                 std::move(shared_pipeline))),
         admission_(kAdmissionCapacity),
         transport_(session_->transport),
-        pump_(admission_, runtime_->clock,
+        pump_(admission_, runtime_->fps,
               [this](VideoToken token, core::TokenAdmission::Slot slot) {
                 issue(std::move(token), std::move(slot));
               }) {
     {
       std::lock_guard<std::mutex> lock(snapshot_mutex_);
       duration_ns_ = content_.duration.count();
+      published_.duration = content_.duration;
     }
     // 严重迟到早停阈值：超过 2 帧间隔时后半段 Stage（色转/上传/合成）与预览汇点短路跳过。
-    normal_drop_threshold_ = runtime_->clock.frame_interval() * 2;
+    normal_drop_threshold_ = runtime_->fps.frame_interval() * 2;
   }
 
   ~Impl() { static_cast<void>(shutdown(false)); }
@@ -602,7 +603,7 @@ class YACutPlayer::Impl {
                   final_position.has_value());
   }
 
-  Status rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params = {}) {
+  Status rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params = {}) {
     return submit(PlayerCommand::Kind::rebuild, {}, false, std::move(content), std::move(params));
   }
 
@@ -644,7 +645,7 @@ class YACutPlayer::Impl {
     return silent_audio_fallback_;
   }
 
-  Status shutdown(bool preserve_shared_graph = false) {
+  Status shutdown(bool preserve_shared_pipeline = false) {
     if (shut_down_) {
       return shutdown_status_;
     }
@@ -697,7 +698,7 @@ class YACutPlayer::Impl {
     if (drained) {
       static_cast<void>(admission_.wait_for_drain(drain_timeout_));
       if (session_) {
-        session_->teardown_after_drain(/*call_surface_detach=*/true, preserve_shared_graph);
+        session_->teardown_after_drain(/*call_surface_detach=*/true, preserve_shared_pipeline);
         session_.reset();
       }
       surface_owner_.reset();
@@ -762,7 +763,7 @@ class YACutPlayer::Impl {
   // ---- 跨线程命令入口 --------------------------------------------------
 
   Status submit(PlayerCommand::Kind kind, std::chrono::nanoseconds position = {},
-                bool flag = false, PlayerContent content = {},
+                bool flag = false, EditorContent content = {},
                 core::EffectParamsVersion::Snapshot params = {}) {
     auto command = std::make_shared<PlayerCommand>();
     command->kind = kind;
@@ -932,7 +933,7 @@ class YACutPlayer::Impl {
 
     // 视频空槽驱动：只要有空槽且下一帧仍在时间线范围内，立即填满流水线槽位。
     while (playing_ && admission_.available() > 0) {
-      if (runtime_->clock.timestamp(pump_.next_index()) >= content_.duration) {
+      if (runtime_->fps.timestamp(pump_.next_index()) >= content_.duration) {
         break;
       }
       bool force_present = false;
@@ -958,7 +959,7 @@ class YACutPlayer::Impl {
     const double speed = state.speed > 0.0 ? state.speed : 1.0;
     const auto remaining_wall = std::chrono::nanoseconds{static_cast<std::chrono::nanoseconds::rep>(
         static_cast<long double>(remaining.count()) / speed)};
-    std::chrono::nanoseconds max_interval = runtime_->clock.frame_interval();
+    std::chrono::nanoseconds max_interval = runtime_->fps.frame_interval();
     if (audio_enabled()) {
       max_interval = std::min<std::chrono::nanoseconds>(max_interval, kAudioPollInterval);
     }
@@ -1138,7 +1139,7 @@ class YACutPlayer::Impl {
       }
       pump_.resume();
       playing_ = true;
-      next_tick_ = now + runtime_->clock.frame_interval();
+      next_tick_ = now + runtime_->fps.frame_interval();
       notify_sink_clock_changed();
       control_->request_refill();
       return {};
@@ -1193,7 +1194,7 @@ class YACutPlayer::Impl {
     }
     const core::TransportSnapshot state = seeked.value();
     const std::chrono::nanoseconds landing =
-        was_playing ? runtime_->clock.timestamp(frame_index(target)) : target;
+        was_playing ? runtime_->fps.timestamp(frame_index(target)) : target;
     if (const Status synced = drain_and_sync_epoch(state, landing, now); !synced.ok()) {
       return synced;
     }
@@ -1382,7 +1383,7 @@ class YACutPlayer::Impl {
     return synced;
   }
 
-  Status do_rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params) {
+  Status do_rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params) {
     clear_scrub_state();
     if (playing_) {
       return core::ErrorCode::invalid_argument;
@@ -1443,8 +1444,8 @@ class YACutPlayer::Impl {
     pump_.restart(config, start_index);
     playing_ = true;
     next_tick_ = now + (audio_enabled() ? std::min<std::chrono::nanoseconds>(
-                                              runtime_->clock.frame_interval(), kAudioPollInterval)
-                                        : runtime_->clock.frame_interval());
+                                              runtime_->fps.frame_interval(), kAudioPollInterval)
+                                        : runtime_->fps.frame_interval());
   }
 
   void finish_session(bool resume_loop, bool from_failure) {
@@ -1601,7 +1602,7 @@ class YACutPlayer::Impl {
   }
 
   std::uint64_t frame_index(std::chrono::nanoseconds timeline_ts) const {
-    const std::chrono::nanoseconds interval = runtime_->clock.frame_interval();
+    const std::chrono::nanoseconds interval = runtime_->fps.frame_interval();
     return static_cast<std::uint64_t>(timeline_ts.count() / interval.count());
   }
 
@@ -1610,14 +1611,14 @@ class YACutPlayer::Impl {
       return 0;
     }
     std::uint64_t idx = frame_index(timeline_ts);
-    while (runtime_->clock.timestamp(idx) < timeline_ts) {
+    while (runtime_->fps.timestamp(idx) < timeline_ts) {
       ++idx;
     }
     return idx;
   }
 
   std::uint64_t playback_index(std::chrono::nanoseconds position) const {
-    const std::chrono::nanoseconds interval = runtime_->clock.frame_interval();
+    const std::chrono::nanoseconds interval = runtime_->fps.frame_interval();
     if (position <= std::chrono::nanoseconds::zero() ||
         interval <= std::chrono::nanoseconds::zero()) {
       return 0;
@@ -1629,19 +1630,17 @@ class YACutPlayer::Impl {
 
   void publish() {
     core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
-    state.playhead = effective_playhead(state);
-    const std::chrono::nanoseconds clamped_playhead =
-        std::clamp(state.playhead, std::chrono::nanoseconds::zero(), content_.duration);
-    PlayerProgress progress;
-    progress.playhead = clamped_playhead;
-    progress.duration = content_.duration;
-    progress.state = state.state;
+    state.playhead = std::clamp(effective_playhead(state), std::chrono::nanoseconds::zero(),
+                                content_.duration);
+    state.duration = content_.duration;
     if (content_.duration > std::chrono::nanoseconds::zero()) {
-      progress.progress = (clamped_playhead >= content_.duration)
-                              ? 1.0
-                              : std::clamp(static_cast<double>(clamped_playhead.count()) /
-                                               static_cast<double>(content_.duration.count()),
-                                           0.0, 1.0);
+      state.progress = (state.playhead >= content_.duration)
+                           ? 1.0
+                           : std::clamp(static_cast<double>(state.playhead.count()) /
+                                            static_cast<double>(content_.duration.count()),
+                                        0.0, 1.0);
+    } else {
+      state.progress = 0.0;
     }
 
     YACutPlayer::ProgressCallback callback;
@@ -1651,11 +1650,11 @@ class YACutPlayer::Impl {
       published_ = state;
       if (progress_callback_) {
         const bool changed = !has_last_progress_ ||
-                             last_progress_.playhead != progress.playhead ||
-                             last_progress_.duration != progress.duration ||
-                             last_progress_.state != progress.state;
+                             last_progress_.playhead != state.playhead ||
+                             last_progress_.duration != state.duration ||
+                             last_progress_.state != state.state;
         if (changed) {
-          last_progress_ = progress;
+          last_progress_ = state;
           has_last_progress_ = true;
           callback = progress_callback_;
           should_notify = true;
@@ -1663,7 +1662,7 @@ class YACutPlayer::Impl {
       }
     }
     if (should_notify && callback) {
-      callback(progress);
+      callback(state);
     }
   }
 
@@ -1685,7 +1684,7 @@ class YACutPlayer::Impl {
   bool shut_down_ = false;
   Status shutdown_status_{};
 
-  PlayerContent content_;
+  EditorContent content_;
   std::shared_ptr<ControlChannel> control_;
   std::shared_ptr<PlayerSession> session_;
   core::TokenAdmission admission_;
@@ -1706,7 +1705,7 @@ class YACutPlayer::Impl {
   std::int64_t duration_ns_ = 0;
   core::TransportSnapshot published_;
   YACutPlayer::ProgressCallback progress_callback_;
-  PlayerProgress last_progress_{};
+  core::TransportSnapshot last_progress_{};
   bool has_last_progress_ = false;
 };
 
@@ -1830,7 +1829,7 @@ bool YACutPlayer::silent_audio_fallback() const noexcept {
   return impl_ != nullptr && impl_->silent_audio_fallback();
 }
 
-core::Status YACutPlayer::rebuild(PlayerContent content,
+core::Status YACutPlayer::rebuild(EditorContent content,
                                   core::EffectParamsVersion::Snapshot params) {
   if (!impl_) {
     return core::ErrorCode::not_ready;
@@ -1838,32 +1837,32 @@ core::Status YACutPlayer::rebuild(PlayerContent content,
   return impl_->rebuild(std::move(content), std::move(params));
 }
 
-core::Status YACutPlayer::shutdown(bool preserve_shared_graph) {
+core::Status YACutPlayer::shutdown(bool preserve_shared_pipeline) {
   if (!impl_) {
     return {};
   }
   frozen_snapshot_ = impl_->snapshot();
   frozen_snapshot_.state = core::TransportState::stopped;
   frozen_duration_ = impl_->duration();
-  const core::Status st = impl_->shutdown(preserve_shared_graph);
+  const core::Status st = impl_->shutdown(preserve_shared_pipeline);
   impl_.reset();
   return st;
 }
 
 core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
                                        std::shared_ptr<hal::VideoSurface> surface,
-                                       PlayerContent content,
-                                       std::shared_ptr<PlayerGraph> shared_graph,
+                                       EditorContent content,
+                                       std::shared_ptr<EditorPipeline> shared_pipeline,
                                        std::shared_ptr<hal::IAudioOutput> audio_output,
                                        std::chrono::milliseconds drain_timeout,
                                        std::chrono::milliseconds refresh_timeout,
                                        bool direct_gpu_passthrough,
                                        bool allow_silent_audio_fallback) {
-  if (impl_ || surface == nullptr || shared_graph == nullptr) {
+  if (impl_ || surface == nullptr || shared_pipeline == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
   auto next = std::make_unique<Impl>(std::move(runtime), std::move(surface), std::move(content),
-                                     std::move(shared_graph), std::move(audio_output),
+                                     std::move(shared_pipeline), std::move(audio_output),
                                      drain_timeout, refresh_timeout, direct_gpu_passthrough,
                                      allow_silent_audio_fallback);
   static_cast<void>(next->set_volume(saved_volume_));
@@ -1872,7 +1871,7 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
     next->set_progress_callback(saved_progress_callback_);
   }
   if (const core::Status initialized = next->initialize(); !initialized.ok()) {
-    static_cast<void>(next->shutdown(/*preserve_shared_graph=*/true));
+    static_cast<void>(next->shutdown(/*preserve_shared_pipeline=*/true));
     return initialized;
   }
   next->start();

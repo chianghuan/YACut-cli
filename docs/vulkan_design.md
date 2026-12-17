@@ -13,7 +13,7 @@
 | 层次 | 路径 | 职责与隔离边界 |
 |---|---|---|
 | **HAL 抽象层** | `src/yacut/hal/renderer.hpp` | 零改动：复用已有的 `IGpuContext`、`IColorConvertRenderer`、`ICompositorRenderer`、`IRenderer` 与 `PixelFormat::yuv420p` |
-| **渲染求值层** | `src/yacut/editor/render_graph_evaluator.{hpp,cpp}` | 按 `RenderPlan` 节点执行 `ColorNormalizeOp`（GPU 色转/朝向归一化）与 `CompositorOp`（多轨合成），两者严格分离 |
+| **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` | 按 `RenderPlan` 节点执行 `ColorNormalizeOp`（GPU 色转/朝向归一化）与 `CompositorOp`（多轨合成），两者严格分离 |
 | **Editor 管线层** | `src/yacut/editor/video_pipeline.cpp` | 运行时按 `renderer_.color_convert_renderer()` 自动选择 GPU 直出路径或 CPU 兜底路径 |
 | **Apple 共享层** | `src/yacut/platform/apple/` & `macos/` | **零改动**：macOS / iOS 继续独享 Metal + `CAMetalLayer` + VideoToolbox，绝不引入 Vulkan 依赖 |
 | **Vulkan 共享层（新增）** | `src/yacut/platform/vulkan/` | **非 Apple 平台共用**（Windows / Linux / Android / 鸿蒙），**零 OS SDK 头文件、零 `#ifdef _WIN32`**：<br>- `shaders/*.vert, *.frag`：GLSL 450 源码，构建期由 `glslangValidator` 编译为 SPIR-V C 头文件；<br>- `vulkan_gpu_context.{hpp,cpp}`：实现 `hal::IGpuContext`（`VkInstance`、`VkPhysicalDevice`、`VkDevice`、`VkQueue`、专属 1 线程 GPU 提交 `SerialExecutor`、纹理池、Staging 上传/回读缓冲、同步 Fence）；<br>- `vulkan_renderer.{hpp,cpp}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` 两个渲染能力接口，具体 GPU 工作分在 `vulkan_compositor_renderer.cpp` 与 `vulkan_color_convert_renderer.cpp`；<br>- `vulkan_swapchain.{hpp,cpp}`：平台无关 SwapChain 呈现器，接收外部平台壳创建的不透明 `VkSurfaceKHR` 句柄，完成黑边等比缩放、显示器色域矩阵映射与透明 UI 叠层混合。 |

@@ -70,7 +70,7 @@ struct DecodedAlphaSample {
   std::uint8_t left_alpha = 0;
   std::uint8_t mid_alpha = 0;
   std::uint8_t right_alpha = 255;
-  yacut::hal::DecodedPixelFormat pix_fmt = yacut::hal::DecodedPixelFormat::yuv420p;
+  yacut::hal::PixelFormat pix_fmt = yacut::hal::PixelFormat::yuv420p;
 };
 
 // 从导出的透明视频文件解出首帧并直接读取 Alpha 平面验证三区（不透明 / 半透明 / 全透明）。
@@ -127,7 +127,7 @@ yacut::core::Expected<DecodedAlphaSample> decode_first_frame_alpha(
       const std::uint32_t h = df.height;
       DecodedAlphaSample out;
       out.pix_fmt = df.pixel_format;
-      if (df.pixel_format == yacut::hal::DecodedPixelFormat::yuva444p10le) {
+      if (df.pixel_format == yacut::hal::PixelFormat::yuva444p10le) {
         const auto* u16 = reinterpret_cast<const std::uint16_t*>(bytes);
         const std::size_t plane_samples = static_cast<std::size_t>(w) * h;
         const std::uint16_t* a_plane = u16 + plane_samples * 3U;
@@ -140,7 +140,7 @@ yacut::core::Expected<DecodedAlphaSample> decode_first_frame_alpha(
         out.right_alpha = sample_u8(100, 30);
         return out;
       }
-      if (df.pixel_format == yacut::hal::DecodedPixelFormat::yuva420p) {
+      if (df.pixel_format == yacut::hal::PixelFormat::yuva420p) {
         const std::size_t y_bytes = static_cast<std::size_t>(w) * h;
         const std::size_t c_bytes =
             static_cast<std::size_t>((w + 1U) / 2U) * ((h + 1U) / 2U);
@@ -249,7 +249,7 @@ TEST(AlphaVideoExport, ExportProRes4444And4444XqPreservesAlphaRoundTrip) {
 
     auto sample = decode_first_frame_alpha(out_mov);
     ASSERT_TRUE(sample.has_value());
-    EXPECT_EQ(sample.value().pix_fmt, yacut::hal::DecodedPixelFormat::yuva444p10le);
+    EXPECT_EQ(sample.value().pix_fmt, yacut::hal::PixelFormat::yuva444p10le);
     EXPECT_TRUE(sample.value().left_alpha >= 245U);
     EXPECT_TRUE(sample.value().mid_alpha >= 115U && sample.value().mid_alpha <= 140U);
     EXPECT_TRUE(sample.value().right_alpha <= 10U);
@@ -272,7 +272,7 @@ TEST(AlphaVideoExport, ExportWebmVp9AlphaPreservesAlphaRoundTrip) {
 
   auto sample = decode_first_frame_alpha(out_webm);
   ASSERT_TRUE(sample.has_value());
-  EXPECT_EQ(sample.value().pix_fmt, yacut::hal::DecodedPixelFormat::yuva420p);
+  EXPECT_EQ(sample.value().pix_fmt, yacut::hal::PixelFormat::yuva420p);
   EXPECT_TRUE(sample.value().left_alpha >= 245U);
   EXPECT_TRUE(sample.value().mid_alpha >= 110U && sample.value().mid_alpha <= 145U);
   EXPECT_TRUE(sample.value().right_alpha <= 12U);

@@ -108,9 +108,9 @@ std::vector<core::TrackId> collect_video_tracks(const core::Timeline& video_time
 VideoPipeline::VideoPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
                              core::IFramePresenter* preview_presenter)
     : runtime_(runtime), renderer_(renderer), preview_presenter_(preview_presenter) {
-  RenderGraphConfig cfg;
+  RenderNodeEvaluatorConfig cfg;
   cfg.session_config.soft_max_decoders = runtime_.decode_session_soft_limit;
-  evaluator_ = std::make_unique<RenderGraphEvaluator>(runtime_, renderer_, cfg);
+  evaluator_ = std::make_unique<RenderNodeEvaluator>(runtime_, renderer_, cfg);
 }
 
 VideoPipeline::~VideoPipeline() { shutdown(); }
@@ -186,7 +186,7 @@ core::Task<core::VideoResult> VideoPipeline::execute(const core::VideoToken& tok
   co_return frame;
 }
 
-VideoCompileResult VideoPipeline::compile(const PlayerContent& content) {
+VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
   VideoCompileResult result;
   const core::Timeline next_video_timeline = content.video_timeline();
   const std::vector<core::TrackId> next_tracks = collect_video_tracks(next_video_timeline);
@@ -435,7 +435,7 @@ core::Status VideoPipeline::reset_local(std::uint64_t epoch, std::chrono::nanose
   if (evaluator_ == nullptr) {
     return {};
   }
-  PlayerContent snap;
+  EditorContent snap;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     snap = content_snapshot_;
@@ -455,7 +455,7 @@ core::Status VideoPipeline::position_sources(std::uint64_t epoch, std::chrono::n
   if (evaluator_ == nullptr) {
     return {};
   }
-  PlayerContent snap;
+  EditorContent snap;
   {
     std::lock_guard<std::mutex> lock(plan_mutex_);
     snap = content_snapshot_;

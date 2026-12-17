@@ -19,7 +19,7 @@
            ┐
            ├──► TransitionOp / CompositorOp（多路工作空间纹理 Transform + Opacity + Blend / 交叠转场）
            ┘
-[片段 B] ...（同上，由 FrameGraphExecutor 并行求值）
+[片段 B] ...（同上，由 execute_render_plan 并行求值）
            │
            ▼
      PreviewSink → CAMetalLayer（kCGColorSpaceSRGB，GPU 直接上屏，避免 CPU 回读）
@@ -40,7 +40,7 @@
 | 层次 | 路径 | 职责与隔离约束 |
 |---|---|---|
 | **HAL 抽象层** | `src/yacut/hal/renderer.hpp` | 纯跨平台、零平台 SDK 头文件：<br>1. `PixelFormat` 补齐 `yuv420p`（与现有 `nv12 / bgra8 / rgba8` 对齐）；<br>2. 渲染能力按接口族拆分：`hal::ICompositorRenderer`（多轨合成，必需）与 `hal::IColorConvertRenderer`（单轨色转与可选朝向/SAR 归一化，可选，CPU / Mock 返回 `nullptr`），两者动作统一为 `render()`；<br>3. `hal::IRenderer` 退化为能力入口：`context()` / `compositor_renderer()` / `color_convert_renderer()`，本身不承载具体渲染语义。 |
-| **渲染求值层** | `src/yacut/editor/render_graph_evaluator.{hpp,cpp}` | 纯跨平台算子求值：`ColorNormalizeOp` 运行在 `IGpuContext::executor()` 上，调用 `hal::IColorConvertRenderer::render()` 异步产出工作空间 `native_texture`；同时服务 Apple Metal 与 Vulkan 后端。 |
+| **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` | 纯跨平台算子求值：`ColorNormalizeOp` 运行在 `IGpuContext::executor()` 上，调用 `hal::IColorConvertRenderer::render()` 异步产出工作空间 `native_texture`；同时服务 Apple Metal 与 Vulkan 后端。 |
 | **Apple 共享层** | `src/yacut/platform/apple/` | **macOS 与 iOS 共用**（与 `VideoToolbox` / `ImageIO` 同级）：<br>- `metal_gpu_context.{hpp,mm}`：实现 `hal::IGpuContext`（`MTLDevice`、`MTLCommandQueue`、`CVMetalTextureCacheRef`、纹理池、`MTLSharedEvent`）；<br>- `metal_renderer.{hpp,mm}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer`（MSL 着色器编译与 PSO 缓存；合成与色转分别落在 `metal_compositor_renderer.mm` / `metal_color_convert_renderer.mm`）；<br>- 在 `apple_backends.cpp` 注册 `BackendKind::renderer`（`"apple_metal"`）。 |
 | **macOS 窗口层** | `src/yacut/platform/macos/` | 仅负责 AppKit 窗口与 `CAMetalLayer` 上屏对接（`kCGColorSpaceSRGB`、`nextDrawable` + `presentDrawable` 零 CPU 回读）；保留 `cpu_buffer` → `CGImage` 兼容兜底路径。未来 iOS 仅需换 UIKit 壳即可复用全部 `platform/apple/` 代码。 |
 | **Editor 管线层** | `src/yacut/editor/video_pipeline.cpp` | 运行时通过 `renderer_.color_convert_renderer()` 能力查询自动决定 `ColorNormalizeOp` 路径：<br>- **GPU 路径**：直接上传/导入原生纹理并走 `IColorConvertRenderer::render()` → `ICompositorRenderer::render()`；<br>- **CPU 兜底路径**（无 GPU 环境 / Mock / 特殊格式）：自动回落 CPU SIMD 色彩转换与几何变换。 |
@@ -53,7 +53,7 @@
 
 | 角色 | 执行器 | 承载节点 / 操作 | 设计考量 |
 |---|---|---|---|
-| **GPU 编码与提交执行器** | `MetalGpuContext` 内持有的专属单线程 `SerialExecutor`（独立 1 线程，与 `EditorRuntime::pool` 物理隔离） | `ColorNormalizeOp`、`EffectOp`、`TransitionOp`、`CompositorOp` 的纹理池借还、外部纹理导入、`MTLCommandBuffer` 编码与 `commit` | 1. 满足 `IGpuContext` 单线程亲和契约（零锁，兼容 Vulkan/OpenGL）；<br>2. **避免被 CPU 重算力饿死**（类似 `audio_pool` 物理隔离）：CPU 软解/倒放塞满通用 `pool` 时，轻量 GPU 编码（~0.1–0.2ms/帧）仍可即时提交；<br>3. 渲染算子与 GPU 编码不拆分两个 CPU 线程，避免无意义的线程切换，同时 `FrameGraphExecutor` 通过 `when_all` 并行拉取各解码片段。 |
+| **GPU 编码与提交执行器** | `MetalGpuContext` 内持有的专属单线程 `SerialExecutor`（独立 1 线程，与 `EditorRuntime::pool` 物理隔离） | `ColorNormalizeOp`、`EffectOp`、`TransitionOp`、`CompositorOp` 的纹理池借还、外部纹理导入、`MTLCommandBuffer` 编码与 `commit` | 1. 满足 `IGpuContext` 单线程亲和契约（零锁，兼容 Vulkan/OpenGL）；<br>2. **避免被 CPU 重算力饿死**（类似 `audio_pool` 物理隔离）：CPU 软解/倒放塞满通用 `pool` 时，轻量 GPU 编码（~0.1–0.2ms/帧）仍可即时提交；<br>3. 渲染算子与 GPU 编码不拆分两个 CPU 线程，避免无意义的线程切换，同时 `execute_render_plan` 通过 `when_all` 并行拉取各解码片段。 |
 | **GPU 硬件异步执行** | `id<MTLCommandQueue>` + `addCompletedHandler` | Shader 计算、色转、合成渲染 | **严禁 `waitUntilCompleted` 阻塞 CPU 线程**：`commit` 后注册 `addCompletedHandler` 唤醒 `CallbackAwaiter` 并立即让出 `gpu` 线程，实现 CPU 编码下一帧/下一轨与 GPU 硬件执行的完全流水线重叠。 |
 | **节律上屏执行器** | 现有 `EditorRuntime::present` (`SerialExecutor` + `present_timer`) | `PreviewSink` 按主时钟节律触发 `CAMetalLayer` 绘制上屏 | 节律等待不阻塞 GPU 编码线程；`CAMetalLayer` 支持非主线程 `nextDrawable` / `presentDrawable`，不阻塞 AppKit 主线程。 |
 
@@ -93,14 +93,14 @@
 ### Milestone 1：HAL 扩展 + GPU 色转算子 + Apple Metal 核心后端 + 单测
 - **交付物**：
   1. `hal/renderer.hpp`：新增 `PixelFormat::yuv420p`、`ColorConvertRequest`、`hal::IColorConvertRenderer` 与 `IRenderer::color_convert_renderer()` 默认接口；
-  2. `RenderGraphEvaluator`：`ColorNormalizeOp` GPU 色彩转换与方向归一化实现；
+  2. `RenderNodeEvaluator`：`ColorNormalizeOp` GPU 色彩转换与方向归一化实现；
   3. `platform/apple/metal_gpu_context.{hpp,mm}` + `metal_renderer.{hpp,mm}`（含 MSL 着色器与 PSO 缓存，实现 `IGpuContext`、`ICompositorRenderer`、`IColorConvertRenderer`、`IRenderer`，并注册到 `apple_backends.cpp`）；
   4. `tests/unit/metal_renderer_test.cpp`（Apple 专属）：验证 `nv12 / yuv420p / bgra8`、full/limited range、BT.601/709/2020、Display P3→BT.709、旋转/翻转、`source_over/add/multiply`、多轨叠加，与 CPU 参考实现逐像素误差 ≤ 2 LSB；验证快速 Cancel / 连续析构零泄漏。
 - **验收标准**：全量单测在 Release + `-Werror` 下 100% 通过。
 
 ### Milestone 2：接入 `VideoPipeline` + macOS `CAMetalLayer` GPU 直接上屏
 - **交付物**：
-  1. `editor/video_pipeline.cpp` & `render_graph_evaluator.cpp`：按 `renderer_.color_convert_renderer()` 自动走 GPU `ColorNormalizeOp → CompositorOp` 直出路径；
+  1. `editor/video_pipeline.cpp` & `render_node_evaluator.cpp`：按 `renderer_.color_convert_renderer()` 自动走 GPU `ColorNormalizeOp → CompositorOp` 直出路径；
   2. `platform/macos/cocoa_window.mm` & `cocoa_surface.{hpp,cpp}`：支持 `MetalRenderer` + `CAMetalLayer`（`kCGColorSpaceSRGB`、避免 CPU 回读上屏），保留 CPU 渲染器兼容切换；
   3. 实测 `yacut_macos_preview` 播放草稿 01（1080p60）与多轨/旋转草稿、大幅度连续 Scrub 的帧耗时与色彩一致性。
 - **验收标准**：`macos_preview` 走 GPU 直出时播放与 Scrub 流畅，色彩与 QuickTime 一致，退出排空无泄漏。

@@ -50,6 +50,8 @@ TEST(Transport, PlayPauseResumePreservesEpochAndInFlightTokens) {
   EXPECT_EQ(initial.state, TransportState::stopped);
   EXPECT_EQ(initial.playhead, nanoseconds::zero());
   EXPECT_EQ(initial.epoch, std::uint64_t{0});
+  EXPECT_EQ(initial.duration, nanoseconds::zero());
+  EXPECT_EQ(initial.progress, 0.0);
 
   const TransportSnapshot playing = yacut::core::sync_wait(fixture.transport.play(t0));
   EXPECT_EQ(playing.state, TransportState::playing);

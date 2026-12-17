@@ -32,7 +32,6 @@ add_executable(yacut_unit_tests
   unit/frame_allocator_test.cpp
   unit/frame_ref_test.cpp
   unit/keyframe_index_test.cpp
-  unit/lifecycle_test.cpp
   unit/observability_test.cpp
   unit/platform_queue_executor_test.cpp
   unit/render_plan_test.cpp

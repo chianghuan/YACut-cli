@@ -10,10 +10,10 @@
 
 #include "yacut/core/executor/inline_executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/epoch_source.hpp"
 #include "yacut/core/runtime/export_sink.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/preview_sink.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/runtime/run_on.hpp"
@@ -32,7 +32,7 @@ using yacut::core::EpochSource;
 using yacut::core::EvaluatedInput;
 using yacut::core::Executor;
 using yacut::core::ExportSink;
-using yacut::core::FixedIntervalClock;
+using yacut::core::RationalFps;
 using yacut::core::FrameBufferPool;
 using yacut::core::FrameRef;
 using yacut::core::IFrameCommitter;
@@ -117,7 +117,7 @@ struct PreviewPipeline {
   std::size_t source_calls = 0;
 };
 
-// 在第一个 decode 节点执行期间触发硬 seek，验证 FrameGraphExecutor 汇合后不进入合成。
+// 在第一个 decode 节点执行期间触发硬 seek，验证 execute_render_plan 汇合后不进入合成。
 class CancellingEvaluator final : public IRenderNodeEvaluator {
  public:
   CancellingEvaluator(InlineExecutor& executor, EpochSource& epochs, TokenAdmission& admission)
@@ -368,7 +368,7 @@ TEST(Cancellation, SeekCancelsInFlightTokensAndReleasesSlots) {
 TEST(Cancellation, TokenPumpDropsOneTickDuringSeekRaceInsteadOfStopping) {
   TokenAdmission admission(2);
   EpochSource epochs(3);
-  FixedIntervalClock clock(30);
+  RationalFps clock(30);
 
   std::vector<VideoToken> tokens;
   TokenPump pump(admission, clock, [&](VideoToken token, TokenAdmission::Slot slot) {

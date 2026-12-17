@@ -14,18 +14,18 @@
 
 namespace yacut::editor {
 
-class PlayerGraph {
+class EditorPipeline {
  public:
-  PlayerGraph(EditorRuntime& runtime, hal::IRenderer& renderer,
-              core::IFramePresenter* preview_presenter = nullptr, bool enable_audio = false,
-              AudioPipelineConfig audio_config = {},
-              std::shared_ptr<hal::IRenderer> renderer_owner = {});
-  ~PlayerGraph();
+  EditorPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,
+                 core::IFramePresenter* preview_presenter = nullptr, bool enable_audio = false,
+                 AudioPipelineConfig audio_config = {},
+                 std::shared_ptr<hal::IRenderer> renderer_owner = {});
+  ~EditorPipeline();
 
-  PlayerGraph(const PlayerGraph&) = delete;
-  PlayerGraph& operator=(const PlayerGraph&) = delete;
+  EditorPipeline(const EditorPipeline&) = delete;
+  EditorPipeline& operator=(const EditorPipeline&) = delete;
 
-  VideoCompileResult compile(const PlayerContent& content);
+  VideoCompileResult compile(const EditorContent& content);
   void sync_metrics() noexcept;
   void abort_in_flight(bool permanent = false) noexcept;
   void shutdown() noexcept;

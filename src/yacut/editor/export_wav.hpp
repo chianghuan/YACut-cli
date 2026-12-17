@@ -19,7 +19,7 @@
 #include "yacut/core/runtime/audio_request.hpp"
 #include "yacut/core/runtime/cancel_view.hpp"
 #include "yacut/editor/exporter.hpp"
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 
 namespace yacut::editor::detail {
 
@@ -52,7 +52,7 @@ class StagedFileGuard {
 
 class AudioSinkDetachGuard {
  public:
-  explicit AudioSinkDetachGuard(PlayerGraph* graph = nullptr, bool armed = false) noexcept
+  explicit AudioSinkDetachGuard(EditorPipeline* graph = nullptr, bool armed = false) noexcept
       : graph_(graph), armed_(armed) {}
   ~AudioSinkDetachGuard() { detach(); }
 
@@ -69,7 +69,7 @@ class AudioSinkDetachGuard {
   }
 
  private:
-  PlayerGraph* graph_ = nullptr;
+  EditorPipeline* graph_ = nullptr;
   bool armed_ = false;
 };
 
@@ -110,7 +110,7 @@ WavHeaderBuffer build_wav_header(std::uint32_t sample_rate, std::uint32_t channe
                                  std::uint64_t data_bytes) noexcept;
 
 struct WavExportContext {
-  PlayerGraph& graph;
+  EditorPipeline& graph;
   const ExportConfig& config;
   const std::filesystem::path& output_path;
   const std::filesystem::path& staged_path;

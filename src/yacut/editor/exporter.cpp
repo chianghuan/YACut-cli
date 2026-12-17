@@ -30,7 +30,7 @@
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/export_wav.hpp"
-#include "yacut/editor/player_graph.hpp"
+#include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
@@ -165,13 +165,13 @@ struct ExportTokenSignal {
   core::Status failure_status{};
 };
 
-core::Task<void> run_export_video_token(std::shared_ptr<PlayerGraph> graph,
+core::Task<void> run_export_video_token(std::shared_ptr<EditorPipeline> graph,
                                         std::shared_ptr<ExportTokenSignal> signal,
                                         core::VideoToken token,
                                         core::TokenAdmission::Slot slot) {
   const core::VideoResult result = co_await graph->video().execute(token);
   slot.release();
-  // 在递减 in_flight 唤醒导出线程之前释放 PlayerGraph，避免 ~PlayerGraph() 在工作线程晚于
+  // 在递减 in_flight 唤醒导出线程之前释放 EditorPipeline，避免 ~EditorPipeline() 在工作线程晚于
   // ~EditorRuntime() 析构成员运行。
   graph.reset();
   {
@@ -589,7 +589,7 @@ class VideoCommitter final : public core::IFrameCommitter {
 };
 
 struct VideoSinkDetachGuard {
-  PlayerGraph* graph = nullptr;
+  EditorPipeline* graph = nullptr;
   ~VideoSinkDetachGuard() {
     if (graph != nullptr) {
       graph->video().detach_sink();
@@ -663,8 +663,8 @@ class YACutExporter::Impl {
     return snapshot_;
   }
 
-  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<PlayerGraph> graph,
-                        PlayerContent content, ExportConfig config, std::uint64_t epoch) {
+  core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
+                        EditorContent content, ExportConfig config, std::uint64_t epoch) {
     if (!runtime || !graph) {
       return core::ErrorCode::invalid_argument;
     }
@@ -675,7 +675,7 @@ class YACutExporter::Impl {
       return core::ErrorCode::invalid_argument;
     }
     if (config.video.enabled) {
-      const core::RationalFps video_fps = config.video.fps.value_or(runtime->clock.fps());
+      const core::RationalFps video_fps = config.video.fps.value_or(runtime->fps);
       if (!video_fps.valid()) {
         return core::ErrorCode::invalid_argument;
       }
@@ -735,7 +735,7 @@ class YACutExporter::Impl {
       }
     }
     join_worker();
-    std::shared_ptr<PlayerGraph> graph;
+    std::shared_ptr<EditorPipeline> graph;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       active_ = false;
@@ -777,7 +777,7 @@ class YACutExporter::Impl {
   }
 
   core::Status cancel() {
-    std::shared_ptr<PlayerGraph> graph;
+    std::shared_ptr<EditorPipeline> graph;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (snapshot_.state != ExportState::running) {
@@ -811,8 +811,8 @@ class YACutExporter::Impl {
  private:
   struct RunContext {
     std::shared_ptr<EditorRuntime> runtime;
-    std::shared_ptr<PlayerGraph> graph;
-    PlayerContent content;
+    std::shared_ptr<EditorPipeline> graph;
+    EditorContent content;
     ExportConfig config;
     std::chrono::nanoseconds export_in{0};
     std::chrono::nanoseconds export_out{0};
@@ -916,7 +916,7 @@ class YACutExporter::Impl {
     enc_cfg.codec = run.config.video.codec;
     enc_cfg.width = target_w;
     enc_cfg.height = target_h;
-    const core::RationalFps video_fps = run.config.video.fps.value_or(run.runtime->clock.fps());
+    const core::RationalFps video_fps = run.config.video.fps.value_or(run.runtime->fps);
     enc_cfg.fps_numerator = video_fps.num;
     enc_cfg.fps_denominator = video_fps.den;
     enc_cfg.bitrate = run.config.video.rate_control.target_bitrate_bps;
@@ -1024,8 +1024,7 @@ class YACutExporter::Impl {
   core::Status run_video_export_phase(
       const RunContext& run, hal::IVideoEncoder& video_encoder, ffmpeg::Muxer& muxer,
       std::mutex& mux_mutex, std::uint32_t target_w, std::uint32_t target_h,
-      std::uint8_t video_stream_idx, const core::FixedIntervalClock& export_clock,
-      core::RationalFps export_fps, std::uint64_t total_frames,
+      std::uint8_t video_stream_idx, core::RationalFps export_fps, std::uint64_t total_frames,
       std::uint64_t& committed_video_frames,
       const std::function<core::Status(std::chrono::nanoseconds)>& pump_audio_interleaved) {
     // 编码前重采样缓冲池、GPU YUV（NV12 / 10-bit P010）直出回读缓冲池与 CFR 空隙帧池。
@@ -1156,7 +1155,7 @@ class YACutExporter::Impl {
       token.context.cancel = epochs_.view();
       token.context.clock = nullptr;
       token.context.late_drop_threshold = std::chrono::nanoseconds::zero();
-      token.timeline_ts = run.export_in + export_clock.timestamp(issued);
+      token.timeline_ts = run.export_in + export_fps.timestamp(issued);
 
       core::Expected<core::TokenAdmission::Slot> acquired = admission.try_acquire(token);
       if (!acquired) {
@@ -1231,11 +1230,10 @@ class YACutExporter::Impl {
     // 5. 计算总帧数、上报初始后端快照，并挂载音频提交器。
     std::mutex mux_mutex;
     std::uint64_t committed_video_frames = 0;
-    const core::RationalFps export_fps = run.config.video.fps.value_or(run.runtime->clock.fps());
-    core::FixedIntervalClock export_clock(export_fps);
+    const core::RationalFps export_fps = run.config.video.fps.value_or(run.runtime->fps);
     std::uint64_t total_frames = 0;
     if (run.has_video) {
-      while (export_clock.timestamp(total_frames) < run.export_duration) {
+      while (export_fps.timestamp(total_frames) < run.export_duration) {
         ++total_frames;
       }
       if (total_frames == 0) {
@@ -1293,7 +1291,7 @@ class YACutExporter::Impl {
     if (run.has_video) {
       run_error = run_video_export_phase(
           run, *video_encoder, muxer, mux_mutex, target_w, target_h, video_stream_idx,
-          export_clock, export_fps, total_frames, committed_video_frames,
+          export_fps, total_frames, committed_video_frames,
           [&](std::chrono::nanoseconds target_ts) {
             return pump_audio_until(target_ts, /*flush_tail=*/false);
           });
@@ -1415,8 +1413,8 @@ class YACutExporter::Impl {
 
   mutable std::mutex mutex_;
   std::shared_ptr<EditorRuntime> runtime_;
-  std::shared_ptr<PlayerGraph> graph_;
-  PlayerContent content_;
+  std::shared_ptr<EditorPipeline> graph_;
+  EditorContent content_;
   ExportConfig config_;
   std::chrono::nanoseconds export_in_{0};
   std::chrono::nanoseconds export_out_{0};
@@ -1452,7 +1450,7 @@ bool YACutExporter::active() const noexcept { return impl_->active(); }
 bool YACutExporter::running() const noexcept { return impl_->running(); }
 
 core::Status YACutExporter::activate(std::shared_ptr<EditorRuntime> runtime,
-                                     std::shared_ptr<PlayerGraph> graph, PlayerContent content,
+                                     std::shared_ptr<EditorPipeline> graph, EditorContent content,
                                      ExportConfig config, std::uint64_t epoch) {
   return impl_->activate(std::move(runtime), std::move(graph), std::move(content),
                          std::move(config), epoch);

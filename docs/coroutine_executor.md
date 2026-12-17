@@ -1097,11 +1097,11 @@ Task<Result> run_on(Executor& executor, const Request& request,
 }
 ```
 
-音视频各异步执行单元（`FrameGraphExecutor`、`ClipDecoder`、`PreviewSink`、`ExportSink`、`AudioTrackDecoder`、`AudioMixer`、`RealtimeAudioSink` / `OfflineAudioSink`）都统一经 `run_on` 包装内部逻辑，无需在业务函数开头重复切 executor 或担心 `co_await` 漂移后忘记恢复所属 strand。
+音视频各异步执行单元（`execute_render_plan`、`ClipDecoder`、`PreviewSink`、`ExportSink`、`AudioTrackDecoder`、`AudioMixer`、`RealtimeAudioSink` / `OfflineAudioSink`）都统一经 `run_on` 包装内部逻辑，无需在业务函数开头重复切 executor 或担心 `co_await` 漂移后忘记恢复所属 strand。
 
 ### 11.2 多路并行拉取、有序合成
 
-`FrameGraphExecutor` 与 `AudioMixer` 通过 `when_all_on` 并行拉取多个上游节点/轨道，再按确定性顺序消费结果：
+`execute_render_plan` 与 `AudioMixer` 通过 `when_all_on` 并行拉取多个上游节点/轨道，再按确定性顺序消费结果：
 
 ```cpp
 Task<std::vector<VideoResult>> load_two_layers(

@@ -22,7 +22,7 @@ extern "C" {
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/timeline/timeline.hpp"
 #include "yacut/editor/audio_pipeline.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
@@ -51,7 +51,7 @@ using yacut::core::VideoToken;
 using yacut::editor::AudioPipeline;
 using yacut::editor::AudioPipelineConfig;
 using yacut::editor::EditorRuntime;
-using yacut::editor::PlayerContent;
+using yacut::editor::EditorContent;
 using yacut::editor::SourceEntry;
 using yacut::editor::TrackKind;
 using yacut::ffmpeg::ContainerInfo;
@@ -865,7 +865,7 @@ TEST(MediaTimestamp, AudioPipelinePadsMidStreamGapAndPreventsDrift) {
   EditorRuntime runtime;
   AudioPipeline pipeline(runtime, committer, AudioPipelineConfig{});
 
-  PlayerContent content;
+  EditorContent content;
   Clip c;
   c.id = ClipId{1};
   c.track = TrackId{1};

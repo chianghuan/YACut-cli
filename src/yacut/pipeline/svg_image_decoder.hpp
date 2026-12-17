@@ -15,7 +15,7 @@
 #include "yacut/core/error.hpp"
 #include "yacut/hal/image_decoder.hpp"
 
-namespace yacut::editor {
+namespace yacut::pipeline {
 
 inline constexpr std::string_view kSvgImageDecoderName = "lunasvg_image_decoder";
 
@@ -39,4 +39,4 @@ class SvgImageDecoder final : public hal::IImageDecoder {
       std::string_view path, const hal::ImageDecodeOptions& options = {}) override;
 };
 
-}  // namespace yacut::editor
+}  // namespace yacut::pipeline

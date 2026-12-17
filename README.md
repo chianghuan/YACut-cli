@@ -4,7 +4,7 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS 桌面后端与预览程序；独立的 `yacut-cli` 命令行目标尚未提供（见 [roadmap](docs/roadmap.md) Milestone 2）。当前能力以 C++ API 与桌面预览形式使用。
 >
-> **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、全平台能力矩阵、合规方案与性能演进基线详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
+> **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、全平台能力矩阵、色彩管理设计、合规方案与性能演进基线详见 [docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/color_management.md](docs/color_management.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
 
 ---
 
@@ -28,7 +28,7 @@
 
 ### 3. 多轨编排、播控与音画同步
 - **声明式草稿与多轨时间线**：支持 JSON 草稿加载与增量热重建，覆盖多视频轨、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT 源码引入的 **LunaSVG + PlutoVG 跨平台 SVG 矢量图解码**，含 10-bit HEIC/AVIF 主图挑选与纯 C++ 零依赖无头 ICC v2/v4 色彩管理）、动图与矢量动效多帧时间轴（GIF / APNG / Animated WebP + 内置 MIT **ThorVG v1.0.0 Lottie 矢量动画解码**，支持精确 Seek/变速/倒放/透明叠加）、片段变速、倒放（`"reversed": true`）、画中画（变换/透明叠加）、同轨交叠叠化转场（`dissolve`）、音频淡入淡出、离线占位片段与 `EffectParamsVersion` 参数热更新。
-- **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`PlayerProgress` 进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
+- **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`core::TransportSnapshot`（含 `duration` / `progress`）进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
 - **硬件主时钟 AV Sync 与无声卡降级**：`PlaybackClock` 在实时播放期由音频硬件回调接管主时钟（自动扣除声卡/蓝牙延迟、静音期保持晶振锁定、断流平滑回落墙钟、片尾排空硬件缓冲），无声卡环境下自动静音播放降级；音频解码窗对 ±2ms 外的正向空洞自动补静音、负向重叠自动截断，防止静默漂移。
 
 ### 4. 严格专业色彩管理与 GPU 渲染管线
@@ -49,7 +49,7 @@
 
 ## 未完成与规划中
 
-以下列出尚未落地、以及上述大模块中**尚未 100% 完成**的缺口（完整阶段规划见 [docs/roadmap.md](docs/roadmap.md)，音视频/图形/色彩支持盘点与合规评估见 [docs/media_support_audit.md](docs/media_support_audit.md)，历史问题追踪见 [docs/known_issues.md](docs/known_issues.md)）：
+以下列出尚未落地、以及上述大模块中**尚未 100% 完成**的缺口（完整阶段规划见 [docs/roadmap.md](docs/roadmap.md)，音视频/图形/色彩支持盘点与合规评估见 [docs/media_support_audit.md](docs/media_support_audit.md)，当前已知问题与缺口审计见 [docs/known_issues_2026-12-17.md](docs/known_issues_2026-12-17.md)）：
 
 ### 1. `yacut-cli` 命令行与 Agent 协议（未开始）
 - 独立 `yacut-cli` 可执行目标与核心子命令：`probe`、`inspect-video`、`extract-audio`、`validate`、`export`。

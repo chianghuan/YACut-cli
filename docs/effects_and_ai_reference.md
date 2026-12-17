@@ -10,8 +10,8 @@
 
 | 组件 | 路径 | 当前状态 | 能力 |
 |---|---|---|---|
-| `RenderPlan` / `FrameGraphExecutor` | `src/yacut/core/runtime/render_plan.hpp` | 已接入 `VideoPipeline`（基础路径） | 多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）与交叠 dissolve 转场（`TransitionOp`）；`EffectOp`、`MatteApplyOp`、调节层与复合片段为 IR 预留，尚未接入草稿入口，算子当前为透传 |
-| `RenderGraphEvaluator` + `IRenderer` | `src/yacut/editor/render_graph_evaluator.hpp` | 已接入 `VideoPipeline`（支持 CPU / Metal / Vulkan） | 节点求值后端、纹理上传/色转/旋转翻转、混合模式（`source_over` / `add` / `multiply`） |
+| `RenderPlan` / `execute_render_plan` | `src/yacut/core/runtime/render_plan.hpp` / `render_plan_executor.hpp` | 已接入 `VideoPipeline`（基础路径） | 多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）与交叠 dissolve 转场（`TransitionOp`）；`EffectOp`、`MatteApplyOp`、调节层与复合片段为 IR 预留，尚未接入草稿入口，算子当前为透传 |
+| `RenderNodeEvaluator` + `IRenderer` | `src/yacut/editor/render_node_evaluator.hpp` | 已接入 `VideoPipeline`（支持 CPU / Metal / Vulkan） | 节点求值后端、纹理上传/色转/旋转翻转、混合模式（`source_over` / `add` / `multiply`） |
 | `IAudioEffect` | `src/yacut/hal/audio_effect.hpp` | HAL 抽象与 Mock | 音频效果器接口 |
 
 ---
@@ -256,7 +256,7 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 ## 9. 推荐演进路线摘要
 
 1. **近期（CPU 阶段即可出效果）**：
-   - 在 `RenderGraphEvaluator` 中补齐 `.cube` 3D LUT 解析与内置基础滤镜/转场算子；
+   - 在 `RenderNodeEvaluator` 中补齐 `.cube` 3D LUT 解析与内置基础滤镜/转场算子；
    - 实现跨平台 CPU SIMD **Chroma Key（绿幕抠像）**，跑通全链路 Alpha 合成与参数快照；
    - 音频侧可率先通过 `hal::IAudioEffect` 接入 `Signalsmith Stretch`（变声/变速）与 `RNNoise` / `DeepFilterNet`（降噪）；
    - （可选）接入 `MediaStreamReader` 离线分析通道 + `NanoTrack` / Apple `Vision` 落地目标追踪，或 `sherpa-onnx` 落地离线 STT 自动字幕与 VAD 剪气口。

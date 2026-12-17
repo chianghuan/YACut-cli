@@ -8,11 +8,11 @@
 #include <unordered_map>
 
 #include "yacut/core/coroutine/sync_wait.hpp"
-#include "yacut/core/runtime/frame_graph_executor.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/ops/ops.hpp"
-#include "yacut/editor/render_graph_evaluator.hpp"
+#include "yacut/editor/render_node_evaluator.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
 #if defined(YACUT_HAS_VULKAN)
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
@@ -23,8 +23,8 @@ namespace {
 
 using namespace yacut::core;
 using yacut::editor::EditorRuntime;
-using yacut::editor::RenderGraphConfig;
-using yacut::editor::RenderGraphEvaluator;
+using yacut::editor::RenderNodeEvaluatorConfig;
+using yacut::editor::RenderNodeEvaluator;
 using yacut::editor::SourceEntry;
 using yacut::pipeline::ClipSessionState;
 
@@ -64,9 +64,9 @@ TEST(RenderGraphE2E, TwentyNonOverlappingTracksOnlyActivateCurrentClip) {
 
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
-  RenderGraphConfig cfg;
+  RenderNodeEvaluatorConfig cfg;
   cfg.session_config.soft_max_decoders = 12;
-  RenderGraphEvaluator eval(runtime, renderer, cfg);
+  RenderNodeEvaluator eval(runtime, renderer, cfg);
   eval.set_sources(sources);
 
   SequenceSpec spec;
@@ -112,9 +112,9 @@ TEST(RenderGraphE2E, SameSourceOverlapAndDiffSourceDryRunPrewarmOnRealMp4s) {
 
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
-  RenderGraphConfig cfg;
+  RenderNodeEvaluatorConfig cfg;
   cfg.prewarm_lookahead = std::chrono::milliseconds(2000);
-  RenderGraphEvaluator eval(runtime, renderer, cfg);
+  RenderNodeEvaluator eval(runtime, renderer, cfg);
   eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
 
   SequenceSpec spec;
@@ -174,7 +174,7 @@ TEST(RenderGraphE2E, PrewarmWindowFindsShortClipInsideLookaheadAndShortCircuitsW
 
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
-  RenderGraphEvaluator eval(runtime, renderer);
+  RenderNodeEvaluator eval(runtime, renderer);
   eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
 
   // 1. t=0 前瞻 2s：区间扫描必须发现并预热 [500ms, 1000ms) 的短片段 Clip 2！
@@ -208,7 +208,7 @@ TEST(RenderGraphE2E, PrewarmWindowCapsOnePerTrackAndScalesWithSpeed) {
 
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
-  RenderGraphEvaluator eval(runtime, renderer);  // 默认 1x 窗口 = 1000ms
+  RenderNodeEvaluator eval(runtime, renderer);  // 默认 1x 窗口 = 1000ms
   eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
 
   // 1x 播放：Track 0 只预热最近的 Clip 2，不预热 Clip 3；Track 1 的 Clip 4 在 1s 窗口外保持 cold。
@@ -246,8 +246,8 @@ TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) 
   ASSERT_TRUE(tl.add_clip(make_video_clip(2, 0, 2, 2000, 0, 3000)).ok());  // BBB + Sintel 交叠转场
 
   EditorRuntime runtime;
-  RenderGraphConfig cfg;
-  RenderGraphEvaluator eval(runtime, vk_renderer, cfg);
+  RenderNodeEvaluatorConfig cfg;
+  RenderNodeEvaluator eval(runtime, vk_renderer, cfg);
   eval.set_sources({{1, SourceEntry{bbb.string()}}, {2, SourceEntry{sintel.string()}}});
 
   SequenceSpec spec;
@@ -278,7 +278,7 @@ TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) 
 TEST(RenderGraphE2E, ImageLoadOpDispatchesOffRenderExecutor) {
   EditorRuntime runtime;
   yacut::platform::common::DesktopCpuRenderer renderer;
-  RenderGraphEvaluator eval(runtime, renderer);
+  RenderNodeEvaluator eval(runtime, renderer);
 
   RenderNode img_a;
   img_a.op = ImageLoadOp{7, 1, 101, 0};
@@ -393,7 +393,7 @@ TEST(RenderGraphE2E, ColorNormalizeFallsBackToCpuOnGpuImportFailureAndRejectsNon
   auto* pkt = pkt_h.as<yacut::editor::DynamicDecodedPacket>();
   pkt->raw_frame = FrameRef(std::move(raw_h));
   pkt->kind = yacut::hal::TextureKind::cpu_buffer;
-  pkt->layout = yacut::pipeline::PixelLayout::bgra8;
+  pkt->layout = yacut::hal::PixelFormat::bgra8;
   pkt->width = 4;
   pkt->height = 4;
   EvaluatedInput in_cpu;
@@ -418,7 +418,7 @@ TEST(RenderGraphE2E, ColorNormalizeFallsBackToCpuOnGpuImportFailureAndRejectsNon
   auto* plat_pkt = plat_pkt_h.as<yacut::editor::DynamicDecodedPacket>();
   plat_pkt->raw_frame = FrameRef(raw_pool.acquire());
   plat_pkt->kind = yacut::hal::TextureKind::platform_buffer;
-  plat_pkt->layout = yacut::pipeline::PixelLayout::nv12;
+  plat_pkt->layout = yacut::hal::PixelFormat::nv12;
   plat_pkt->width = 4;
   plat_pkt->height = 4;
   EvaluatedInput in_plat;

@@ -17,7 +17,7 @@
 #include <cstdint>
 #include <functional>
 
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/core/runtime/token_admission.hpp"
 
@@ -46,7 +46,7 @@ class TokenPump {
   // 下游接收 token 及其槽位租约；租约所有权随参数转移，由接收方负责释放。
   using TokenIssuer = std::function<void(VideoToken request, TokenAdmission::Slot slot)>;
 
-  TokenPump(TokenAdmission& admission, const ClockSource& clock, TokenIssuer issuer);
+  TokenPump(TokenAdmission& admission, RationalFps fps, TokenIssuer issuer);
 
   TokenPump(const TokenPump&) = delete;
   TokenPump& operator=(const TokenPump&) = delete;
@@ -82,6 +82,13 @@ class TokenPump {
     config_.late_drop_threshold = threshold;
   }
 
+  // 切换目标帧率（静默屏障期使用）。
+  void set_fps(RationalFps fps) noexcept {
+    assert(fps.valid());
+    fps_ = fps;
+  }
+  RationalFps fps() const noexcept { return fps_; }
+
   void stop() noexcept;
   bool running() const noexcept { return running_; }
 
@@ -96,7 +103,7 @@ class TokenPump {
   bool issue_one();
 
   TokenAdmission& admission_;
-  const ClockSource& clock_;
+  RationalFps fps_{30, 1};
   TokenIssuer issuer_;
   TokenPumpConfig config_;
   TokenId next_index_ = 0;

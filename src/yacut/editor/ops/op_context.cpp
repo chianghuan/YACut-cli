@@ -7,10 +7,10 @@
 #include <utility>
 
 #include "yacut/editor/clip_decode_session.hpp"
-#include "yacut/editor/lottie_decoder.hpp"
-#include "yacut/editor/svg_image_decoder.hpp"
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
 #include "yacut/hal/video_decoder.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
+#include "yacut/pipeline/svg_image_decoder.hpp"
 
 namespace yacut::editor {
 namespace {
@@ -28,8 +28,8 @@ std::vector<std::unique_ptr<hal::IImageDecoder>> create_image_decoders(
     }
   }
   // 内置跨平台 SVG / Lottie 矢量解码器（非对应扩展名/文件头微秒级短路，不影响位图解码路径）。
-  decoders.push_back(std::make_unique<SvgImageDecoder>());
-  decoders.push_back(std::make_unique<LottieImageDecoder>());
+  decoders.push_back(std::make_unique<pipeline::SvgImageDecoder>());
+  decoders.push_back(std::make_unique<pipeline::LottieImageDecoder>());
   decoders.push_back(std::make_unique<ffmpeg::FFmpegSoftImageDecoder>());
   return decoders;
 }
@@ -63,83 +63,6 @@ core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height)
   };
   traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<CpuTextureStorage>(ptr); };
   return traits;
-}
-
-std::optional<hal::PixelFormat> hal_pixel_format_from_layout(
-    pipeline::PixelLayout layout) noexcept {
-  switch (layout) {
-    case pipeline::PixelLayout::nv12:
-      return hal::PixelFormat::nv12;
-    case pipeline::PixelLayout::p010:
-      return hal::PixelFormat::p010;
-    case pipeline::PixelLayout::yuv420p:
-      return hal::PixelFormat::yuv420p;
-    case pipeline::PixelLayout::yuv420p10le:
-      return hal::PixelFormat::yuv420p10le;
-    case pipeline::PixelLayout::yuv422p:
-      return hal::PixelFormat::yuv422p;
-    case pipeline::PixelLayout::yuv422p10le:
-      return hal::PixelFormat::yuv422p10le;
-    case pipeline::PixelLayout::yuv444p:
-      return hal::PixelFormat::yuv444p;
-    case pipeline::PixelLayout::yuv444p10le:
-      return hal::PixelFormat::yuv444p10le;
-    case pipeline::PixelLayout::yuva420p:
-      return hal::PixelFormat::yuva420p;
-    case pipeline::PixelLayout::yuva420p10le:
-      return hal::PixelFormat::yuva420p10le;
-    case pipeline::PixelLayout::yuva422p:
-      return hal::PixelFormat::yuva422p;
-    case pipeline::PixelLayout::yuva422p10le:
-      return hal::PixelFormat::yuva422p10le;
-    case pipeline::PixelLayout::yuva444p:
-      return hal::PixelFormat::yuva444p;
-    case pipeline::PixelLayout::yuva444p10le:
-      return hal::PixelFormat::yuva444p10le;
-    case pipeline::PixelLayout::bgra8:
-      return hal::PixelFormat::bgra8;
-    case pipeline::PixelLayout::rgba8:
-      return hal::PixelFormat::rgba8;
-  }
-  return std::nullopt;
-}
-
-pipeline::PixelLayout pixel_layout_from_hal(hal::PixelFormat fmt) noexcept {
-  switch (fmt) {
-    case hal::PixelFormat::nv12:
-      return pipeline::PixelLayout::nv12;
-    case hal::PixelFormat::p010:
-      return pipeline::PixelLayout::p010;
-    case hal::PixelFormat::yuv420p:
-      return pipeline::PixelLayout::yuv420p;
-    case hal::PixelFormat::yuv420p10le:
-      return pipeline::PixelLayout::yuv420p10le;
-    case hal::PixelFormat::yuv422p:
-      return pipeline::PixelLayout::yuv422p;
-    case hal::PixelFormat::yuv422p10le:
-      return pipeline::PixelLayout::yuv422p10le;
-    case hal::PixelFormat::yuv444p:
-      return pipeline::PixelLayout::yuv444p;
-    case hal::PixelFormat::yuv444p10le:
-      return pipeline::PixelLayout::yuv444p10le;
-    case hal::PixelFormat::yuva420p:
-      return pipeline::PixelLayout::yuva420p;
-    case hal::PixelFormat::yuva420p10le:
-      return pipeline::PixelLayout::yuva420p10le;
-    case hal::PixelFormat::yuva422p:
-      return pipeline::PixelLayout::yuva422p;
-    case hal::PixelFormat::yuva422p10le:
-      return pipeline::PixelLayout::yuva422p10le;
-    case hal::PixelFormat::yuva444p:
-      return pipeline::PixelLayout::yuva444p;
-    case hal::PixelFormat::yuva444p10le:
-      return pipeline::PixelLayout::yuva444p10le;
-    case hal::PixelFormat::rgba8:
-      return pipeline::PixelLayout::rgba8;
-    case hal::PixelFormat::bgra8:
-    default:
-      return pipeline::PixelLayout::bgra8;
-  }
 }
 
 std::array<float, 16> transform_matrix(const core::LayerTransform& transform) noexcept {
@@ -193,7 +116,7 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
             renderer.context().supports_platform_buffer_import();
         return std::make_unique<RealClipDecodeSession>(
             *path, runtime.backends, clip_io_exec(clip_id), clip_decode_exec(clip_id),
-            runtime.clock.fps_numerator(), prefer_hw_zero_copy, probe_cache_.get());
+            runtime.fps.num, prefer_hw_zero_copy, probe_cache_.get());
       });
 }
 

@@ -18,10 +18,10 @@
 #include <optional>
 
 #include "yacut/core/error.hpp"
-#include "yacut/core/runtime/clock_source.hpp"
+#include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/transport.hpp"
-#include "yacut/editor/content.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
 
 namespace yacut::hal {
@@ -33,7 +33,7 @@ namespace yacut::editor {
 
 struct EditorRuntime;
 class YACutEditor;
-class PlayerGraph;
+class EditorPipeline;
 
 // 预览目标配置：fps 为空时沿用 EditorConfig::fps（默认 30/1），设置时可按需覆写本次预览帧率。
 struct PlayerConfig {
@@ -42,14 +42,6 @@ struct PlayerConfig {
   // true（默认）：声卡缺失或音频设备打开/启动失败时自动降级为纯墙钟静音播放，不阻断画面预览；
   // false：音频设备打开失败时显式返回错误码。
   bool allow_silent_audio_fallback = true;
-};
-
-// 预览进度快照：由引擎在状态或播头变化时于内部锁外推送；自然播到片尾保证发出 progress == 1.0。
-struct PlayerProgress {
-  std::chrono::nanoseconds playhead{0};
-  std::chrono::nanoseconds duration{0};
-  double progress = 0.0;
-  core::TransportState state = core::TransportState::stopped;
 };
 
 // Scrub 拖动精度策略。
@@ -75,7 +67,8 @@ struct PrepareOptions {
 
 class YACutPlayer {
  public:
-  using ProgressCallback = std::function<void(const PlayerProgress&)>;
+  // 预览进度回调：在状态或播头变化时于内部锁外去重推送；自然播到片尾保证发出 progress == 1.0。
+  using ProgressCallback = std::function<void(const core::TransportSnapshot&)>;
 
   ~YACutPlayer();
 
@@ -104,7 +97,7 @@ class YACutPlayer {
   // 注册或清除进度回调（在内部锁外去重触发，播到片尾自然结束保证发出 progress == 1.0）。
   void set_progress_callback(ProgressCallback callback);
 
-  // 最近一次发布的状态快照（播放头/速率/代次/状态）；由宿主线程读取（非激活态返回冻结快照，永不悬空）。
+  // 最近一次发布的状态快照（播放头/速率/代次/状态/总时长/归一化进度）；由宿主线程读取（非激活态返回冻结快照，永不悬空）。
   core::TransportSnapshot snapshot() const;
   bool loop_enabled() const noexcept;
   std::chrono::nanoseconds duration() const noexcept;
@@ -122,8 +115,8 @@ class YACutPlayer {
   // 由编辑器在附着/切回预览时激活：复用共享图并启动驱动线程，自动恢复门面持久参数与回调。
   // direct_gpu_passthrough=false 且底层为 GPU 渲染器时，预览汇点自动经 IGpuContext::readback() 回读为 cpu_buffer。
   core::Status activate(std::shared_ptr<EditorRuntime> runtime,
-                        std::shared_ptr<hal::VideoSurface> surface, PlayerContent content,
-                        std::shared_ptr<PlayerGraph> shared_graph,
+                        std::shared_ptr<hal::VideoSurface> surface, EditorContent content,
+                        std::shared_ptr<EditorPipeline> shared_pipeline,
                         std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                         std::chrono::milliseconds drain_timeout = std::chrono::milliseconds{2000},
                         std::chrono::milliseconds refresh_timeout = std::chrono::milliseconds{2000},
@@ -132,11 +125,11 @@ class YACutPlayer {
 
   // 由编辑器在停止态下按新草稿增量重建；新 EffectParams 会在图编译成功后、
   // 触发首帧同步与预热前原子发布，失败时保持旧内容与旧参数不变。
-  core::Status rebuild(PlayerContent content, core::EffectParamsVersion::Snapshot params = {});
+  core::Status rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params = {});
 
   // 由编辑器在 detach_target / retarget / detach_surface 时调用；
-  // preserve_shared_graph=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 图供导出复用。
-  core::Status shutdown(bool preserve_shared_graph = false);
+  // preserve_shared_pipeline=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 图供导出复用。
+  core::Status shutdown(bool preserve_shared_pipeline = false);
 
   std::unique_ptr<Impl> impl_;
   core::TransportSnapshot frozen_snapshot_{};

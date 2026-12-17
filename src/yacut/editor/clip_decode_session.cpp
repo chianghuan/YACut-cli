@@ -12,12 +12,12 @@
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
-#include "yacut/editor/lottie_decoder.hpp"
 #include "yacut/editor/ops/ops.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
 #include "yacut/pipeline/clip_demuxer.hpp"
+#include "yacut/pipeline/lottie_decoder.hpp"
 
 namespace yacut::editor {
 namespace {
@@ -83,47 +83,6 @@ hal::ColorInfo resolve_source_color(const hal::ColorInfo& container, const hal::
     out.bit_depth = hal::BitDepth::bit8;
   }
   return out;
-}
-
-std::optional<pipeline::PixelLayout> pixel_layout_from_decoded(
-    hal::DecodedPixelFormat fmt) noexcept {
-  switch (fmt) {
-    case hal::DecodedPixelFormat::nv12:
-      return pipeline::PixelLayout::nv12;
-    case hal::DecodedPixelFormat::p010:
-      return pipeline::PixelLayout::p010;
-    case hal::DecodedPixelFormat::yuv420p:
-      return pipeline::PixelLayout::yuv420p;
-    case hal::DecodedPixelFormat::yuv420p10le:
-      return pipeline::PixelLayout::yuv420p10le;
-    case hal::DecodedPixelFormat::yuv422p:
-      return pipeline::PixelLayout::yuv422p;
-    case hal::DecodedPixelFormat::yuv422p10le:
-      return pipeline::PixelLayout::yuv422p10le;
-    case hal::DecodedPixelFormat::yuv444p:
-      return pipeline::PixelLayout::yuv444p;
-    case hal::DecodedPixelFormat::yuv444p10le:
-      return pipeline::PixelLayout::yuv444p10le;
-    case hal::DecodedPixelFormat::yuva420p:
-      return pipeline::PixelLayout::yuva420p;
-    case hal::DecodedPixelFormat::yuva420p10le:
-      return pipeline::PixelLayout::yuva420p10le;
-    case hal::DecodedPixelFormat::yuva422p:
-      return pipeline::PixelLayout::yuva422p;
-    case hal::DecodedPixelFormat::yuva422p10le:
-      return pipeline::PixelLayout::yuva422p10le;
-    case hal::DecodedPixelFormat::yuva444p:
-      return pipeline::PixelLayout::yuva444p;
-    case hal::DecodedPixelFormat::yuva444p10le:
-      return pipeline::PixelLayout::yuva444p10le;
-    case hal::DecodedPixelFormat::rgba8:
-      return pipeline::PixelLayout::rgba8;
-    case hal::DecodedPixelFormat::bgra8:
-      return pipeline::PixelLayout::bgra8;
-    case hal::DecodedPixelFormat::unknown:
-      return std::nullopt;
-  }
-  return std::nullopt;
 }
 
 std::unique_ptr<hal::IVideoDecoder> create_video_decoder(const core::BackendRegistry& backends,
@@ -309,15 +268,14 @@ core::Status RealClipDecodeSession::probe_first_frame(ffmpeg::MediaStreamReader&
       }
     }
     if (first.has_value() && first->width > 0 && first->height > 0) {
-      const auto mapped = pixel_layout_from_decoded(first->pixel_format);
-      if (!mapped.has_value()) {
+      if (first->pixel_format == hal::PixelFormat::unknown) {
         last_err = core::ErrorCode::unsupported_format;
         continue;
       }
       decoder_backend_ = candidate;
       decoded_width_ = first->width;
       decoded_height_ = first->height;
-      layout_ = *mapped;
+      layout_ = first->pixel_format;
       texture_kind_ = first->texture_kind;
       source_color_ = resolve_source_color(container_color, first->color, first->width,
                                            first->height);
@@ -337,8 +295,8 @@ core::Status RealClipDecodeSession::open_container() {
     return {};
   }
   // 优先识别 Lottie 矢量动画 JSON（微秒级非 JSON/非 Lottie 短路，不影响普通视频打开）。
-  if (probe_lottie_file(path_).has_value()) {
-    auto lottie = std::make_shared<LottieAnimationDecoder>();
+  if (pipeline::probe_lottie_file(path_).has_value()) {
+    auto lottie = std::make_shared<pipeline::LottieAnimationDecoder>();
     if (const core::Status st = lottie->open(path_); !st.ok()) {
       return st;
     }
@@ -355,13 +313,13 @@ core::Status RealClipDecodeSession::open_container() {
     pixel_format_name_ = "bgra";
     codec_tag_ = 0;
     has_alpha_ = true;
-    layout_ = pipeline::PixelLayout::bgra8;
+    layout_ = hal::PixelFormat::bgra8;
     texture_kind_ = hal::TextureKind::cpu_buffer;
     source_color_ = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
                                    hal::MatrixCoefficients::identity, hal::ColorRange::full,
                                    hal::BitDepth::bit8, hal::AlphaMode::straight};
     hdr_metadata_.reset();
-    decoder_backend_ = std::string(kLottieClipBackendName);
+    decoder_backend_ = std::string(pipeline::kLottieClipBackendName);
     {
       std::lock_guard<std::mutex> lock(lifecycle_mutex_);
       if (closing_) {
@@ -546,7 +504,7 @@ void RealClipDecodeSession::close() noexcept {
   std::unique_ptr<pipeline::ClipDemuxer> demux;
   std::unique_ptr<SessionPacketSource> packets;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader;
-  std::shared_ptr<LottieAnimationDecoder> lottie;
+  std::shared_ptr<pipeline::LottieAnimationDecoder> lottie;
   {
     std::unique_lock<std::mutex> lock(lifecycle_mutex_);
     lifecycle_cv_.wait(lock, [this] { return active_epoch_ops_ == 0; });
@@ -566,7 +524,7 @@ void RealClipDecodeSession::close() noexcept {
 core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDecodeOp& op,
                                                             const core::VideoToken& parent_token,
                                                             const core::Metrics* metrics) {
-  std::shared_ptr<LottieAnimationDecoder> lottie;
+  std::shared_ptr<pipeline::LottieAnimationDecoder> lottie;
   {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     lottie = lottie_;
