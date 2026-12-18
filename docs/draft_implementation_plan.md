@@ -59,7 +59,8 @@
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **三段式顶层 JSON**（`canvas` / `assets{}` / `tracks[]` / `params{}`） | ✅ | ✅ | ✅ | ✅ | ✅ | 统一三段式解析与紧凑序列化（`parse_draft` / `serialize_draft`） |
 | **L3 / L2 / L1 自动降级与防假 Diff** | ✅ | ✅ | ✅ | ✅ | ✅ | `diff_draft_level` + 默认值 canonical 归一化 + `assets` Map + `clips` 排序；`Exporter` 非运行态自动 `detach→attach` |
-| **L1 热更入口 `update_params`**（C++ API + JSON Patch） | ✅ | ✅ | ✅ | ✅ | ✅ (视频) | 支持 `update_params(DraftParams / lambda / params_patch_json)`，播放态纯视频参数 60Hz 热更、暂停态自动刷静帧 |
+| **L1 热更入口 `update_params`**（C++ API + JSON Patch） | ✅ | ✅ | ✅ | ✅ | ✅ | 支持 `update_params(DraftParams / lambda / params_patch_json)`，视频+音频均支持播放态无感热更、暂停态自动刷静帧 |
+| **图层包围盒与画布点击拾取**（`query_clip_bounds` / `hit_test` / `query_layer_bounds`） | — | — | ✅ | — | ✅ | 独立实现于 `editor_bounds.cpp` + `core/layer_geometry.{hpp,cpp}`，与 `CompositorOp` 共享 `fit_transform_matrix`、双快照全线程安全 |
 | **稳定整数 ID 映射（`DraftIdRegistry`）** | — | — | 🟡 | ✅ | ✅ | `AssetId` / `TrackId` / `ClipId` 已落地；`EffectId`（`intern_effect`）待接入特效链时扩展 |
 | **资源包 / 字体资产（`.fxpkg` / `.ttf`）** | 🟡 | 🟡 | ❌ | ❌ | ❌ | `assets{}` 已可存路径，尚未接入字体与特效资源包加载器 |
 

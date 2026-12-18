@@ -572,4 +572,4 @@ flowchart LR
    - 将当前仅含 `LayerTransform` 的 `EffectParams` 扩展为同时承载 `ClipParams`（变换、裁剪、不透明度、音频增益/静音/淡入淡出）与 `EffectNodeParams`（含 `bypass` 与键值 `AnimatedFloat` 表）；
    - `AudioPipeline` 同步从 `EffectParamsVersion` 读取 `volume / mute / fade`，实现音频参数的纯 L1 播放态热更。
 3. **增量加载自动降级**：在 `YACutEditor::load()` 内部按 `canvas+assets`、`tracks`、`params` 分块比对，自动选择 L1 / L2 / L3 最小代价路径；同时暴露 `YACutEditor::update_params(std::string_view params_json)` 供 Agent/UI 高频热更。
-4. **v1 → v2 兼容**：加载器按顶层 `"version"` 分发——`version == 1` 保持现有扁平草稿兼容解析，`version == 2` 走本规范的顶层三段式解析与分层热更。
+4. **格式策略与实现进展**：项目处于预发布开发期，**已直接统一采用本规范的三段式 JSON 格式，不保留旧版 `version == 1` 内联数组/attachments 兼容分支**；关键帧已升级为泛型 `core::AnimTrack<T>` + 显式 `AnimValueType` / `ParamSchema`（含比例缓动、Value Graph 相对手柄与 `Vec2/3` 空间路径），详细逐项实现进展见 [draft_implementation_plan.md](draft_implementation_plan.md)。
