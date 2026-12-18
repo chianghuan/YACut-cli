@@ -33,6 +33,7 @@ include(StaticAnalysis)
 add_subdirectory(third_party/lunasvg)
 add_subdirectory(third_party/thorvg)
 add_subdirectory(third_party/miniz)
+add_subdirectory(third_party/lua54)
 add_subdirectory(src/yacut)
 
 if(YACUT_BUILD_DESKTOP_PREVIEW)

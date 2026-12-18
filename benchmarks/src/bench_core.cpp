@@ -13,6 +13,8 @@
 #include "yacut/effect/effect_evaluator.hpp"
 #include "yacut/effect/effect_manifest.hpp"
 #include "yacut/effect/effect_package.hpp"
+#include "yacut/effect/lua_effect_evaluator.hpp"
+#include "yacut/effect/sha256.hpp"
 
 namespace yacut::bench {
 
@@ -142,6 +144,94 @@ void run_core_benchmarks(BenchContext& ctx) {
             auto plan = evaluator.evaluate(pkg, sys, args, /*working_color_is_linear=*/true);
             if (!plan || plan.value().passes.empty()) {
               std::cerr << "effect_direct_uniform_eval failed\n";
+              std::exit(1);
+            }
+            acc += static_cast<std::uint64_t>(
+                std::to_integer<std::uint8_t>(plan.value().passes[0].uniform_bytes[32]));
+          }
+          BenchContext::sink = BenchContext::sink + static_cast<double>(acc);
+        },
+        100000.0, "frames/s");
+  }
+
+  // B3c. LuaEffectParamEvaluator 每帧 Lua 5.4 沙箱求值 + std140 UBO 打包吞吐基准
+  {
+    constexpr std::string_view kLuaBenchManifest = R"json({
+      "schema_version": 1,
+      "id": "com.yacut.transition.burn_wipe_lua_bench",
+      "version": "1.0.0",
+      "kind": "transition",
+      "entry_shader": { "metal_msl": "shaders/main.metal", "entry_point": "frag_main" },
+      "script": { "engine": "lua54", "entry": "scripts/eval.lua", "function": "eval" },
+      "params": [
+        { "name": "intensity",  "type": "f64",  "default": 1.0 },
+        { "name": "edge_color", "type": "rgba", "default": [1.0, 0.45, 0.1, 1.0] }
+      ],
+      "textures": [
+        { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+        { "binding": 2, "name": "u_tex_b", "source": "input_b" },
+        { "binding": 3, "name": "u_noise", "source": "package_asset", "path": "assets/noise_mask.png" }
+      ],
+      "uniform_buffer": {
+        "binding": 0,
+        "size_bytes": 48,
+        "fields": [
+          { "name": "u_progress",       "type": "f32",  "offset": 0,  "size": 4,  "system": true },
+          { "name": "u_duration_sec",   "type": "f32",  "offset": 4,  "size": 4,  "system": true },
+          { "name": "u_resolution",     "type": "vec2", "offset": 8,  "size": 8,  "system": true },
+          { "name": "u_burn_threshold", "type": "f32",  "offset": 16, "size": 4 },
+          { "name": "u_edge_width",     "type": "f32",  "offset": 20, "size": 4 },
+          { "name": "u_glow_gain",      "type": "f32",  "offset": 24, "size": 4 },
+          { "name": "u_edge_color",     "type": "vec4", "offset": 32, "size": 16, "param": "edge_color" }
+        ]
+      }
+    })json";
+
+    constexpr std::string_view kLuaBenchScript = R"lua(
+      function eval(sys, params)
+        local p = sys.progress
+        local k = params.intensity
+        local c = params.edge_color
+        local s = math.sin(p * math.pi)
+        return {
+          u_burn_threshold = p * p * (3.0 - 2.0 * p),
+          u_edge_width     = (0.07 + 0.03 * math.min(sys.aspect, 2.0) * 0.5) * k * s,
+          u_glow_gain      = 1.6 * k * (0.4 + 0.6 * s),
+          u_edge_color     = { c[1], c[2], c[3], c[4] }
+        }
+      end
+    )lua";
+
+    auto parsed = effect::parse_effect_manifest(kLuaBenchManifest);
+    if (!parsed) {
+      std::cerr << "effect_lua_uniform_eval manifest parse failed\n";
+      std::exit(1);
+    }
+    effect::EffectPackage pkg;
+    pkg.manifest = std::move(parsed.value());
+    pkg.script_source = std::string(kLuaBenchScript);
+    pkg.sha256 = effect::sha256_hex(pkg.script_source);
+
+    effect::LuaEffectParamEvaluator evaluator;
+    const effect::EvaluatedArgs args{
+        effect::NamedEvaluatedArg{"intensity", 1.25},
+        effect::NamedEvaluatedArg{"edge_color", core::ColorRGBA{1.0F, 0.45F, 0.1F, 1.0F}},
+    };
+
+    ctx.run(
+        "effect_lua_uniform_eval_100k", "core", 2, 10,
+        [&]() {
+          std::uint64_t acc = 0;
+          effect::SystemUniforms sys{.progress = 0.0F,
+                                     .duration_sec = 1.2F,
+                                     .width = 1920.0F,
+                                     .height = 1080.0F};
+          for (int i = 0; i < 100000; ++i) {
+            sys.progress = static_cast<float>(i & 1023) * (1.0F / 1023.0F);
+            auto plan = evaluator.evaluate(pkg, sys, args, /*working_color_is_linear=*/true);
+            if (!plan || plan.value().passes.empty()) {
+              std::cerr << "effect_lua_uniform_eval failed: " << evaluator.last_error_message()
+                        << "\n";
               std::exit(1);
             }
             acc += static_cast<std::uint64_t>(

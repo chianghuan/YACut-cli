@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "yacut/editor/clip_decode_session.hpp"
+#include "yacut/effect/lua_effect_evaluator.hpp"
 #include "yacut/ffmpeg/soft_image_decoder.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/pipeline/lottie_decoder.hpp"
@@ -130,7 +131,7 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
       image_decoders(create_image_decoders(rt.backends)),
       effect_packages(rt.effect_packages ? rt.effect_packages
                                          : std::make_shared<effect::EffectPackageRegistry>()),
-      effect_evaluator(std::make_shared<effect::DirectUniformEvaluator>()),
+      effect_evaluator(std::make_shared<effect::LuaEffectParamEvaluator>()),
       effect_gpu_cache_(renderer, image_decoders),
       probe_cache_(std::make_unique<SourceProbeCache>()) {
   session_manager_ = std::make_unique<pipeline::ClipSessionManager>(

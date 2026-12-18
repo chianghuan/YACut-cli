@@ -20,6 +20,10 @@
 
 namespace yacut::effect {
 
+// 单次特效求值允许调度的最大 Pass 数量上限（Phase 5 Multi-Pass 显存安全红线，跨 evaluator 与
+// TransitionOp 共享同一事实源）。
+inline constexpr std::size_t kMaxPassesPerEffect = 16U;
+
 struct SystemUniforms {
   float progress = 0.0F;
   float duration_sec = 0.0F;

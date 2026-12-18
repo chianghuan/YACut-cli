@@ -620,3 +620,91 @@ TEST(TransitionYafxE2E, BypassHardCutWithTransparentOverflowUsesValidAlternateOn
   EXPECT_TRUE(st.mean_alpha > 250.0);
   EXPECT_TRUE(st.mean_luma > 5.0);
 }
+
+TEST(TransitionYafxE2E, Draft18LuaBurnWipeRendersUpdatesL1AndScrubsDeterministically) {
+  const std::filesystem::path draft_path = drafts_dir() / "18-preview-yafx-lua-burn-wipe-720p.json";
+  const std::string json = read_text_file(draft_path);
+  ASSERT_FALSE(json.empty());
+
+  auto editor = make_editor(drafts_dir(), /*prefer_gpu=*/true);
+  ASSERT_TRUE(editor != nullptr);
+  ASSERT_TRUE(editor->load(json).ok());
+  EXPECT_EQ(editor->duration(), 9000ms);
+  ASSERT_TRUE(editor->attach_grabber().ok());
+
+  const std::uint64_t rebuilds_after_load = editor->rebuild_count();
+  const GrabOptions grab_opts{.width = 320, .height = 180};
+  // tr_lua_burn 位于 [2400ms, 3600ms)：progress = 0.0 / 0.25 / 0.5 / 0.75 / 1.0
+  const std::vector<std::chrono::nanoseconds> ts = {2400ms, 2700ms, 3000ms, 3300ms, 3600ms};
+  std::vector<GrabbedFrame> forward_frames;
+  forward_frames.reserve(ts.size());
+  for (std::chrono::nanoseconds t : ts) {
+    auto f = editor->grabber().grab(t, grab_opts);
+    ASSERT_TRUE(f.has_value());
+    EXPECT_EQ(f.value().width, 320U);
+    EXPECT_EQ(f.value().height, 180U);
+    const FrameStats st = analyze_frame(f.value());
+    EXPECT_TRUE(st.mean_luma > 5.0);
+    EXPECT_TRUE(st.mean_alpha > 250.0);
+    forward_frames.push_back(std::move(f.value()));
+  }
+
+  // 两端素材显著不同，中间转场帧既不同于 A 也不同于 B。
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[0], forward_frames[4]) > 10.0);
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], forward_frames[0]) > 8.0);
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], forward_frames[4]) > 8.0);
+
+  const FrameStats mid_stats = analyze_frame(forward_frames[2]);
+  if (editor->using_gpu_renderer()) {
+    const FrameStats start_stats = analyze_frame(forward_frames[0]);
+    const FrameStats end_stats = analyze_frame(forward_frames[4]);
+    // Lua 派生 u_edge_width / u_glow_gain / warm-shifted u_edge_color 应在 progress=0.5 处产生明显橙色辉光边缘。
+    EXPECT_TRUE(mid_stats.warm_orange_pixels >
+                std::max(start_stats.warm_orange_pixels, end_stats.warm_orange_pixels) + 50U);
+  }
+
+  // 可选导出 5 帧横向 Contact Sheet PNG，供视觉审查。
+  if (const char* out_env = std::getenv("YACUT_YAFX_LUA_CONTACT_SHEET_OUT");
+      out_env != nullptr && out_env[0] != '\0') {
+    ContactSheetOptions sheet;
+    sheet.timestamps = ts;
+    sheet.columns = 5;
+    sheet.rows = 1;
+    sheet.cell_width = 320;
+    sheet.cell_height = 180;
+    sheet.padding = 6;
+    sheet.draw_timecode = true;
+    sheet.format = yacut::hal::ImageEncodeFormat::png;
+    ASSERT_TRUE(editor->grabber().save_contact_sheet(out_env, sheet).ok());
+    EXPECT_TRUE(std::filesystem::exists(out_env));
+  }
+
+  // 倒序 Scrub 同一批时间戳：Lua 纯函数沙箱无帧间状态泄漏，像素必须与正序完全一致。
+  for (std::size_t idx = ts.size(); idx > 0U; --idx) {
+    const std::size_t i = idx - 1U;
+    auto rev = editor->grabber().grab(ts[i], grab_opts);
+    ASSERT_TRUE(rev.has_value());
+    EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[i], rev.value()) < 1.0);
+  }
+
+  // L1 零 rebuild 热更 intensity -> 0.0：Lua 派生出的 u_edge_width / u_glow_gain 同步归零，画面辉光消失。
+  const Status low_st = editor->update_params(R"({
+    "effects": {
+      "tr_lua_burn": {
+        "args": {
+          "intensity": { "type": "f64", "value": 0.0 }
+        }
+      }
+    }
+  })");
+  ASSERT_TRUE(low_st.ok());
+  EXPECT_EQ(editor->last_change_level(), DraftChangeLevel::l1_params);
+  EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+
+  auto mid_zero = editor->grabber().grab(3000ms, grab_opts);
+  ASSERT_TRUE(mid_zero.has_value());
+  if (editor->using_gpu_renderer()) {
+    EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], mid_zero.value()) > 2.0);
+    EXPECT_TRUE(analyze_frame(mid_zero.value()).warm_orange_pixels < mid_stats.warm_orange_pixels);
+  }
+}

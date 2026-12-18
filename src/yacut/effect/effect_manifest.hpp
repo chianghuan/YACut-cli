@@ -70,12 +70,23 @@ enum class UniformFieldType : std::uint8_t {
   mat4 = 15,
 };
 
+// Uniform 字段可选色彩空间标注（用于 vec3/vec4 颜色在 linear 工作空间下的 sRGB->Linear 转换）：
+// - unspecified: 若关联到 AnimValueType::color_rgba 参数则按 srgb 转换，否则保持原值；
+// - linear: 显式声明为线性数据，不做 sRGB 转换；
+// - srgb: 显式声明为 UI sRGB 颜色，在 working_color_is_linear 时对 RGB 执行 srgb_to_linear（Alpha 保持线性）。
+enum class UniformColorSpace : std::uint8_t {
+  unspecified = 0,
+  linear = 1,
+  srgb = 2,
+};
+
 std::optional<EffectKind> parse_effect_kind(std::string_view name) noexcept;
 std::optional<TextureSource> parse_texture_source(std::string_view name) noexcept;
 std::optional<TextureColorMode> parse_texture_color_mode(std::string_view name) noexcept;
 std::optional<SamplerFilter> parse_sampler_filter(std::string_view name) noexcept;
 std::optional<SamplerAddress> parse_sampler_address(std::string_view name) noexcept;
 std::optional<UniformFieldType> parse_uniform_field_type(std::string_view name) noexcept;
+std::optional<UniformColorSpace> parse_uniform_color_space(std::string_view name) noexcept;
 
 // 返回 Uniform 字段在 std140 布局下至少占用的字节数。
 std::uint32_t uniform_field_std140_size(UniformFieldType type) noexcept;
@@ -113,6 +124,7 @@ struct UniformFieldLayout {
   std::uint32_t size = 0;
   bool is_system = false;
   std::string param;  // 非空时映射到草稿 params.effects[id].args[param]；为空时默认等于 name
+  UniformColorSpace color_space = UniformColorSpace::unspecified;
 
   std::string_view effective_param_name() const noexcept {
     return param.empty() ? std::string_view(name) : std::string_view(param);
@@ -144,7 +156,7 @@ struct EffectShaderEntry {
   bool operator==(const EffectShaderEntry&) const noexcept = default;
 };
 
-// Phase 4 预留的可选脚本声明块（解析并原样保留）。
+// 可选 Lua 5.4 参数脚本声明块。
 struct EffectScriptDecl {
   std::string engine;
   std::string entry;
@@ -161,7 +173,7 @@ struct EffectManifest {
   EffectShaderEntry entry_shader;
   // Phase 5 多 Pass 预留：按命名索引多个着色器。
   std::unordered_map<std::string, EffectShaderEntry> shaders;
-  // Phase 4 Lua 沙箱预留：可选脚本声明。
+  // 可选 Lua 5.4 参数脚本声明。
   std::optional<EffectScriptDecl> script;
   std::vector<EffectParamDecl> params;
   std::vector<EffectTextureSlot> textures;

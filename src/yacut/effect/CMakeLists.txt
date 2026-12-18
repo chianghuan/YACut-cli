@@ -4,6 +4,7 @@ add_library(yacut_effect STATIC
   effect_manifest.cpp
   effect_package.cpp
   effect_evaluator.cpp
+  lua_effect_evaluator.cpp
 )
 
 add_library(yacut::effect ALIAS yacut_effect)
@@ -16,6 +17,7 @@ target_link_libraries(yacut_effect
     yacut::core
   PRIVATE
     yacut_miniz
+    yacut_lua54
 )
 
 yacut_set_project_options(yacut_effect)

@@ -22,6 +22,7 @@ namespace {
 using core::ErrorCode;
 
 constexpr std::uint64_t kMaxSingleFileBytes = 64ULL * 1024ULL * 1024ULL;          // 64 MB
+constexpr std::uint64_t kMaxScriptFileBytes = 1ULL * 1024ULL * 1024ULL;           // 1 MiB
 constexpr std::uint64_t kMaxTotalUncompressedBytes = 128ULL * 1024ULL * 1024ULL;  // 128 MB
 
 std::string bytes_to_string(std::span<const std::byte> bytes) {
@@ -280,6 +281,9 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
     auto script_bytes = reader.read_file(pkg.manifest.script->entry);
     if (!script_bytes) {
       return script_bytes.error();
+    }
+    if (script_bytes.value().size() > kMaxScriptFileBytes) {
+      return ErrorCode::container_read_failed;
     }
     pkg.script_source = bytes_to_string(script_bytes.value());
   }

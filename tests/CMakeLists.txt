@@ -41,6 +41,7 @@ add_executable(yacut_unit_tests
   unit/renderer_test.cpp
   unit/effect_params_test.cpp
   unit/effect_package_test.cpp
+  unit/lua_effect_evaluator_test.cpp
   unit/scrub_planner_test.cpp
   unit/timer_executor_test.cpp
   unit/token_admission_test.cpp

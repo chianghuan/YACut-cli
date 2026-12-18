@@ -254,6 +254,12 @@ std::optional<UniformFieldType> parse_uniform_field_type(std::string_view name) 
   return std::nullopt;
 }
 
+std::optional<UniformColorSpace> parse_uniform_color_space(std::string_view name) noexcept {
+  if (name == "linear") return UniformColorSpace::linear;
+  if (name == "srgb") return UniformColorSpace::srgb;
+  return std::nullopt;
+}
+
 std::uint32_t uniform_field_std140_size(UniformFieldType type) noexcept {
   switch (type) {
     case UniformFieldType::f32:
@@ -544,6 +550,12 @@ core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
           if (!param->is_string()) return ErrorCode::invalid_argument;
           layout.param = param->get<std::string>();
         }
+        if (const json* cs = find_field(f, "color_space"); cs != nullptr && !cs->is_null()) {
+          if (!cs->is_string()) return ErrorCode::invalid_argument;
+          const auto parsed_cs = parse_uniform_color_space(cs->get<std::string>());
+          if (!parsed_cs.has_value()) return ErrorCode::unsupported_format;
+          layout.color_space = *parsed_cs;
+        }
 
         manifest.uniform_buffer.fields.push_back(std::move(layout));
       }
@@ -631,9 +643,9 @@ core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
     }
   }
 
-  if (warnings != nullptr && manifest.script.has_value()) {
-    warnings->push_back("manifest declares optional script (" + manifest.script->engine + ": " +
-                        manifest.script->entry + "); preserved for Phase 4 Lua evaluator");
+  if (warnings != nullptr && manifest.script.has_value() && manifest.script->engine != "lua54") {
+    warnings->push_back("manifest declares unsupported script engine '" + manifest.script->engine +
+                        "' (" + manifest.script->entry + ")");
   }
 
   return manifest;

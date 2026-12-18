@@ -14,7 +14,7 @@ benchmarks/
 │   ├── bench_harness.{hpp,cpp}  # 计时器、warmup、统计、表格/CSV/JSON 输出
 │   ├── bench_memory.{hpp,cpp}   # 跨平台内存水位采集（VSS / RSS / PSS-Footprint / Peak RSS）
 │   ├── bench_memory_apple.mm    # macOS Metal GPU 分配量与 GPU 型号采集
-│   ├── bench_core.cpp           # probe_media / editor_load / color_math / OCIO
+│   ├── bench_core.cpp           # probe_media / editor_load / color_math / effect_direct & lua_uniform_eval / OCIO
 │   ├── bench_gpu.cpp            # Metal / Vulkan 1080p 色转、Readback、65³ 3D LUT
 │   ├── bench_lottie.cpp         # ThorVG Lottie 640×360 / 1080p 矢量渲染
 │   ├── bench_playback_scrub.cpp # Headless GPU 直通播放（TTFF / Seek / 多轨实时播放）与 Scrub（快拖 / 精拖 / 高频合并）

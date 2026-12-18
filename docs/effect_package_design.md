@@ -393,9 +393,9 @@ void main() {
   ```
   - 严禁依赖帧间全局状态，仅由 `(sys, params)` 确定性算出结果，天然保证 **Scrub、倒放、跳帧、多线程导出** 100% 一致。
 - **安全与资源隔离**：
-  - 仅开放 `math`、`string`、`table` 与基础库，禁用 `io`、`os`、`package`、`debug`、`dofile`、`loadfile`；
-  - `lua_sethook(L, hook, LUA_MASKCOUNT, 10000)` 防止死循环；
-  - 自定义 `lua_Alloc` 限制单 VM 内存上限（如 2 MB）。
+  - 严格白名单裁剪标准库：仅开放基础库安全子集（`assert`、`error`、`ipairs`、`next`、`pairs`、`pcall`、`select`、`tonumber`、`tostring`、`type`、`xpcall`）及只读代理包装的纯函数子集 `math`（禁用 `random` / `randomseed`，避免跨包状态与 ASLR/时钟泄漏）、`string`（仅保留线性/有界函数 `byte` / `char` / `format` / `len` / `lower` / `reverse` / `sub` / `upper`，彻底禁用 `find` / `match` / `gsub` / `gmatch` 灾难回溯与 `rep` / `dump` / `pack` / `unpack`）、`table`（仅保留 `concat` / `insert` / `pack` / `remove` / `sort` / `unpack`，禁用 `move` 大跨度 C 循环 DoS）；同时在编译期排除 `liolib.c`/`loslib.c`/`loadlib.c`/`ldblib.c`/`lcorolib.c`/`linit.c`，从二进制层面隔离 `io`、`os`、`package`、`debug`、`dofile`、`loadfile`、`load`、`require`、`collectgarbage`、`raw*`、`*metatable`、`_G`，并锁死全局 string 元表防篡改；
+  - `lua_sethook(L, hook, LUA_MASKCOUNT, 10000)` 防止死循环（触发后重武装为步长 1 防止 `pcall`/`xpcall` 吞错逃逸）；
+  - 自定义 `lua_Alloc` 限制单 VM 内存上限（默认 2 MiB），并在 OOM 后自动全量 GC 与高水位 VM 重置；包内脚本源码大小硬限 1 MiB。
 - **并发与实例隔离模型（多线程多实例）**：
   - **字节码全局只读共享**：预编译的 Lua bytecode 存于不可变 `EffectPackage` 中，跨 Player / Exporter / Grabber 与多特效实例零拷贝共享。
   - **`lua_State` 按执行上下文隔离（严禁跨线程共享）**：每个 `OpContext` 独立持有轻量 `LuaScriptRunner` / `lua_State` 池（空沙箱仅 ~30–60 KB）。Player / Exporter / Grabber 物理隔离、100% 无锁并发；单 `OpContext` 在 `gpu_or_render_exec()` 串行执行下仅懒创建 1 个 `lua_State`（不随 Clip 数量膨胀）。
@@ -601,13 +601,21 @@ class ICustomShaderRenderer {
 
 ---
 
-### 阶段 4（后续扩展）：挂载 Lua 5.4 纯函数沙箱
+### 阶段 4（✅ 已完成）：挂载 Lua 5.4 纯函数沙箱
 
 > 得益于阶段 1 预留的 `IEffectParamEvaluator` 接口，本阶段**不改动 HAL、不改动草稿模型、不改动 `RenderPlan`**，属于纯增量插件式接入。
 
-- **Step 4.1**：通过 `third_party/lua54`（或 FetchContent）静态集成标准 Lua 5.4（~30 个 C99 文件，无外部依赖）。
-- **Step 4.2**：实现 `LuaEffectParamEvaluator`（挂在 `OpContext` 侧，多线程多 `lua_State` 隔离 + 跨包 `_ENV` 沙箱 + `LUA_MASKCOUNT` 步数限制 + 自定义 `lua_Alloc` 2MB 上限 + 增量 GC）。
-- **Step 4.3**：升级样板包 `burn_wipe.yafx` 加入 `scripts/eval.lua`（草稿只保留 1 个 `intensity` 参数，由 Lua 派生 3 个 Shader uniform），验证播放/Scrub/导出一致性与死循环/超内存拦截单测。
+- **Step 4.1（✅ 静态集成标准 Lua 5.4.7）**：
+  - 在 `third_party/lua54/` 静态集成官方标准 **Lua 5.4.7**（MIT，纯 C99，独立目标 `yacut_lua54`，以 `-w`/`/W0` 隔离告警、`PRIVATE` 链接入 `yacut_effect`；编译期排除 `lua.c`/`luac.c`/`onelua.c` 及 `liolib.c`/`loslib.c`/`loadlib.c`/`ldblib.c`/`lcorolib.c`/`lutf8lib.c`/`linit.c` 兼顾沙箱纵深防御与 iOS 兼容）。
+- **Step 4.2（✅ `LuaEffectParamEvaluator` 沙箱与共享打包 SSOT）**：
+  - 新增 `src/yacut/effect/lua_effect_evaluator.{hpp,cpp}` 并接入 `OpContext::effect_evaluator` 默认实现；抽取 `src/yacut/effect/uniform_packing_internal.hpp` 与 `kMaxPassesPerEffect` 与 `DirectUniformEvaluator` / `TransitionOp` 共享 std140 打包与 `UniformColorSpace`（`"srgb"` / `"linear"` / 关联 `color_rgba` 自动推断）单一事实源；
+  - 无脚本包零开销直通 `DirectUniformEvaluator`（不创建 `lua_State`、无锁）；有脚本包按 `sha256` 缓存已编译 chunk、每帧注入全新隔离 `_ENV` + 冻结只读白名单标准库（拦截 `math.random`/`randomseed`、`string.find`/`match`/`gsub`/`gmatch`/`rep`/`dump`、`table.move`、`pcall`/`xpcall` 死循环与 2 MiB 内存炸弹）+ 帧末清栈与增量 GC，并预留 `return { passes = { ... } }` 解析入口。
+- **Step 4.3（✅ Lua 样板包与端到端实测闭环）**：
+  - 新增 Lua 脚本化样板转场包 `tests/data/packages/burn_wipe_lua.yafx`（源码位于 `tests/data/packages/burn_wipe_lua_src/`：草稿仅传 2 参数 `intensity` + `edge_color`，由 `scripts/eval.lua` 派生 4 个 Shader uniform：`u_burn_threshold` / `u_edge_width` / `u_glow_gain` / `u_edge_color`）及预览草稿 `tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json`；
+- **验收状态**：
+  - `build/preview` 全量 `ctest`（含 `lua_effect_evaluator` 8 项安全/并发单测 + `TransitionYafxE2E` 8 项含 Draft 18 GPU 渲染/L1 零 rebuild 热更/正倒序 Scrub 像素一致性 + `yacut_engine_smoke_tests`）、`build/asan`（零内存/UB 异常）与 `build/tsan`（8 线程并发零竞态）全通；
+  - `build/bench`（Apple M1 Max, Release）实测 `effect_lua_uniform_eval_100k` Median `~193 ms`（**`~1.93 µs/frame`**，`~518k frames/s`）、`effect_direct_uniform_eval_100k` Median `~14.5 ms`（`~6.90M frames/s`）；
+  - `yacut_macos_preview tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[fg.transition]` 稳态 `p50 ≈ 0.318 ms`。
 
 ---
 

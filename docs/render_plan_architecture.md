@@ -201,5 +201,5 @@ stateDiagram-v2
 ## 6. 已知未实现项与演进约束（2026-12-18）
 
 1. **占位算子**：`EffectOp` 与 `MaskApplyOp` 在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中仍为单输入透传实现，单片段 `.yafx` 滤镜链与跨轨遮罩 Shader 尚未接入。
-2. **转场高级扩展**：`.yafx` 单 Pass GPU 转场管线、`bypass`、`overflow`（`freeze_edge`/`loop`/`transparent`）与多 Pass `"rt_*"` 调度骨架均已就绪；Phase 4 Lua 5.4 参数脚本沙箱、Phase 5 多 Pass 声明式脚本编排及外部第 3/4 视频轨 Matte 输入（`transition_extra_clips`）待按需扩展。
+2. **转场高级扩展**：`.yafx` 单 Pass GPU 转场管线、Phase 4 Lua 5.4 参数脚本沙箱、`bypass`、`overflow`（`freeze_edge`/`loop`/`transparent`）与多 Pass `"rt_*"` 调度骨架均已就绪；Phase 5 多 Pass 声明式脚本编排及外部第 3/4 视频轨 Matte 输入（`transition_extra_clips`）待按需扩展。
 3. **草稿高阶拓扑接入**：`VideoPipeline::build_plan_for_token()` 已完整接入 `SequenceSpec::track_modifiers` 中的 `transitions`（`TransitionBindingSpec`），但 `clip_effects`、调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与 `compound_clips` 仍待后续草稿阶段开放。

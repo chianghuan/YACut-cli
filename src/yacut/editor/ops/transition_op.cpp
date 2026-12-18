@@ -19,8 +19,6 @@
 namespace yacut::editor {
 namespace {
 
-constexpr std::size_t kMaxPassesPerEffect = 16U;
-
 // 交叠转场的双层叠化：A 满不透明铺底，B 按 progress 淡入，全程停留在 GPU 零回读路径。
 // 画布尺寸由 TransitionOp 携带（与 CompositorOp 同源），不用素材尺寸兜底。
 core::Task<core::NodeOutputs> dissolve(OpContext& ctx, std::span<const core::EvaluatedInput> inputs,
@@ -283,11 +281,11 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
   }
 
   const effect::EffectEvalPlan& eval_plan = plan_res.value();
-  if (eval_plan.passes.size() > kMaxPassesPerEffect) {
+  if (eval_plan.passes.size() > effect::kMaxPassesPerEffect) {
     std::fprintf(stderr,
                  "[transition] warning: pass count %zu exceeds limit %zu for package='%s'; "
                  "falling back to cross_dissolve\n",
-                 eval_plan.passes.size(), kMaxPassesPerEffect, pkg->manifest.id.c_str());
+                 eval_plan.passes.size(), effect::kMaxPassesPerEffect, pkg->manifest.id.c_str());
     co_return core::ErrorCode::invalid_argument;
   }
 

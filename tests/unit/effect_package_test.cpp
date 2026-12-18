@@ -410,7 +410,7 @@ TEST(effect_package, ManifestParsingScriptlessScriptReservedAndErrors) {
   warnings.clear();
   const auto mp = yacut::effect::parse_effect_manifest(kScriptAndMultiPassJson, &warnings);
   ASSERT_TRUE(mp.has_value());
-  EXPECT_FALSE(warnings.empty());
+  EXPECT_TRUE(warnings.empty());
   EXPECT_EQ(mp.value().kind, EffectKind::filter);
   ASSERT_TRUE(mp.value().script.has_value());
   EXPECT_EQ(mp.value().script->engine, std::string("lua54"));
