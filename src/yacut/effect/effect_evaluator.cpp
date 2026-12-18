@@ -28,7 +28,7 @@ core::Expected<EffectEvalPlan> DirectUniformEvaluator::evaluate(
     const EffectPackage& package, const SystemUniforms& sys, const EvaluatedArgs& args,
     bool working_color_is_linear) const {
   const EffectManifest& manifest = package.manifest;
-  const UniformBufferLayout& ubo = manifest.uniform_buffer;
+  const UniformBufferLayout& ubo = manifest.shader_uniform_buffer("");
 
   EffectEvalPlan plan;
   if (manifest.script.has_value()) {
@@ -88,7 +88,7 @@ core::Expected<EffectEvalPlan> DirectUniformEvaluator::evaluate(
     }
   }
 
-  detail::copy_manifest_textures(manifest, pass.textures);
+  detail::copy_manifest_textures(manifest, pass.textures, "");
 
   plan.passes.push_back(std::move(pass));
   return plan;

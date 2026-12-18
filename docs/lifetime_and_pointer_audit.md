@@ -36,7 +36,7 @@
 | 编号 | 级别 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
 | `LA-01` | 🟡 P1 | GPU/编码数据竞争 | `platform/apple` / `editor` | Apple 零拷贝导出 `VTCompressionSessionEncodeFrame` 未保活 `FrameRef`，`CVPixelBuffer` 提前归还 `export_cv_pool` 被下一帧覆写 |
-| `LA-02` | 🟡 P1 | 裸指针生命周期 | `core/runtime/render_plan` | `SequenceSpec` 仍持非拥有裸指针 `const Timeline*` / `const EffectParams*`，启用复合片段缓存前须升级（对应 `KI-04`） |
+| `LA-02` | ✅ 已解决 | 裸指针生命周期 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `LA-03` | 🟡 P1 | 线程发布竞态/自死锁 | `editor/grabber` / `media_grabber` | `grab_batch_async()` 在锁外启动 `std::thread` 再回填 `batch_thread_` 存在关闭竞态；`on_finish` 在工作线程执行，回调内销毁/等待会自 join 死锁 |
 | `LA-04` | 🟢 P2 | 资源池污染 | `platform/apple/metal` | `export_cv_traits` 在 `CVPixelBufferCreate` 失败时仍返回空指针槽位，导致损坏槽位回收到 `export_cv_pool` |
 | `LA-05` | 🟢 P2 | 析构排空契约 | `pipeline/packet_prefetch` | `~PacketPrefetcher()` 不等待 `in_flight == 0`，独立复用时若未先排空 `io_executor` 即销毁 `IEncodedPacketSource` 会触发 UAF |
@@ -150,17 +150,15 @@
 
 ---
 
-### `LA-02`（🟡 P1）：`SequenceSpec` 仍持有非拥有裸指针 `const Timeline*` / `const EffectParams*`
+### `LA-02`（✅ 已解决 · 2026-12-18）：`SequenceSpec` 裸指针生命周期已收口
 
 - **涉及文件**：
-  - [`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L163-L175)
-  - [`src/yacut/core/runtime/render_plan.cpp`](../src/yacut/core/runtime/render_plan.cpp#L503-L558)
-- **问题分析**：
-  - `SequenceSpec::compound_clips` 已升级为 `std::shared_ptr<const SequenceSpec>`，但 `SequenceSpec::timeline`（`const Timeline*`）与 `SequenceSpec::effect_params`（`const EffectParams*`）仍是非拥有裸指针；
-  - `CachedRenderPlanBuilder` 同样以裸指针 `cached_timeline_` 参与缓存键比对（`render_plan.cpp:505`），目前仅因草稿层尚未产出 `compound_clips` 且 `CachedRenderPlanBuilder` 在 `!spec.compound_clips.empty()` 时绕过缓存，暂未触发悬垂；一旦复合片段进入产品路径或 `SequenceSpec` 跨帧/跨线程传递，原 `Timeline`/`EffectParams` 析构或同地址重建将引发 UAF 或 ABA 缓存误命中（与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-04` 一致）。
-- **修复建议**：
-  - 将 `SequenceSpec::timeline` 与 `SequenceSpec::effect_params` 升级为 `std::shared_ptr<const Timeline>` 与 `std::shared_ptr<const EffectParams>`；
-  - `CachedRenderPlanBuilder` 改用单调递增 `timeline_id` / `version`（配合 `std::weak_ptr`）替代裸指针相等判断。
+  - [`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L185-L195)
+  - [`src/yacut/core/runtime/render_plan.cpp`](../src/yacut/core/runtime/render_plan.cpp)
+- **收口结论（2026-12-18）**：
+  - `SequenceSpec::timeline` 已升级为不可变共享所有权 `std::shared_ptr<const Timeline>`，整个 `SequenceSpec` 通过 `SequenceSpecSnapshot = std::shared_ptr<const SequenceSpec>` 跨线程共享；
+  - 快变 `EffectParams` 不再以裸指针保存在 `SequenceSpec` 中，改为每帧随 `EffectParamsVersion::acquire()` 快照独立传入；
+  - `CachedRenderPlanBuilder` 已改用 `std::weak_ptr<const SequenceSpec>` 识别不可变快照同代复用，彻底消除裸指针悬空与 ABA 地址复用隐患。
 
 ---
 
@@ -224,3 +222,21 @@
 2. **D3D11VA → Vulkan 外部共享纹理跨 API 同步边界**（[`src/yacut/ffmpeg/d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp#L689-L697)）：当前 `CopySubresourceRegion` 后仅调用 `device_context->Flush()` 即交付 NT Handle 给 Vulkan 采样，依赖同适配器 WDDM 隐式同步；多 GPU 或高并发调度场景下建议补齐 `IDXGIKeyedMutex` 或 D3D11/Vulkan 外部 Timeline Semaphore。
 3. **`YACutExporter::Impl::start()` 线程成员写保护**（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L774-L775)）：`join_worker()` 与 `worker_ = std::thread([this] { run_export(); })` 在 `mutex_` 外执行，符合 `YACutEditor` 的 Thread-Compatible 外部串行契约（[`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp#L12-L15)），建议在 `mutex_` 内直接构造 `worker_`（仅锁外 `join` 旧线程），进一步降低误用风险。
 4. **OCIO LUT 缓存无淘汰上限**（[`src/yacut/core/ocio_color_backend.cpp`](../src/yacut/core/ocio_color_backend.cpp#L646-L652)）：`OcioColorBackend` 自身所有权与线程安全（`cache_mutex_` + `std::shared_ptr<const BakedColorLut3D>`）均无缺陷，但 `lut_cache_` 无容量上限；若长会话频繁切换动态 `display/view` 组合，建议增加轻量 LRU 上限（例如 16~32 条）。
+
+---
+
+## 4. 2026-12-18 增量审计补充（`.yafx` 特效包、Lua 5.4 沙箱与 Phase 5 Multi-Pass）
+
+针对 2026-12-18 落地的 `.yafx` Phase 1–5 全链路（[`src/yacut/effect/`](../src/yacut/effect/)、[`src/yacut/editor/effect_gpu_cache.hpp`](../src/yacut/editor/effect_gpu_cache.hpp)、[`src/yacut/editor/ops/transition_op.cpp`](../src/yacut/editor/ops/transition_op.cpp)、[`src/yacut/hal/renderer.hpp`](../src/yacut/hal/renderer.hpp) 及 Metal/Vulkan 自定义着色器后端），完成了独立所有权、协程/GPU 异步生命周期与 ASan/UBSan/TSan 回归审计（**0 项 Critical 缺陷**）：
+
+1. **Lua 5.4.7 `longjmp` 安全边界（`EvalCallContext`）**（[`src/yacut/effect/lua_effect_evaluator.cpp`](../src/yacut/effect/lua_effect_evaluator.cpp)）：
+   - 所有可能触发 Lua 内部 `longjmp`（如 OOM、指令超限 hook、脚本 `error()`）的求值流程统一收口于 `lua_pcall` 保护的 `protected_eval_entry` 中；
+   - 全部 C++ RAII 对象（`EffectEvalPlan`、`produced_rts`、临时字符串缓冲 `scratch` 与 `detail_error`）均托管在调用方栈帧的 `EvalCallContext` 中经 lightuserdata 传入，避免 Lua `longjmp` 跳过 C++ 局部析构造成内存泄漏或 UB；同时以 C++ `try/catch(...)` 拦截宿主异常防穿透 C 边界，显式调用 `lua_checkstack` 保障多 Pass 嵌套表（`passes → inputs / uniforms`）栈安全，并在每次调用结束立即 `lua_settop(L, 0)` + 增量 GC；
+   - 每个 `OpContext` 独立持有 `LuaEffectParamEvaluator` 实例（不跨线程共享 `lua_State`），配合 `sandbox_alloc`（2 MiB 内存硬限与高水位重置）和可重武装 `instruction_limit_hook`（触限后切为步长 1，防 `pcall`/`xpcall` 吞错逃逸），8 线程 TSan 压测与 ASan/UBSan 均零告警。
+2. **`EffectGpuCache` 与 `ICustomShaderRenderer` 句柄所有权与析构序**（[`src/yacut/editor/effect_gpu_cache.hpp`](../src/yacut/editor/effect_gpu_cache.hpp)、[`src/yacut/editor/effect_gpu_cache.cpp`](../src/yacut/editor/effect_gpu_cache.cpp)）：
+   - `hal::ShaderProgramHandle` 为值类型单调整数 ID，底层 `MTLRenderPipelineState` / `VkPipeline` + `VkDescriptorSetLayout` 全部由 `ICustomShaderRenderer` 内部表持有并在渲染器析构（早于 `MTLDevice` / `VkDevice`）时统一释放；
+   - `EffectGpuCache` 按 `(package_sha256, shader_name, output_format)` 缓存程序句柄，按有界 LRU（默认上限 64 条 / 64 MiB）管理静态素材纹理 `FrameRef`，并在 `OpContext::shutdown()` / 析构期显式调用 `clear()` 早于 `IRenderer` 卸载释放，杜绝悬空句柄或跨上下文析构倒置。
+3. **Phase 5 Multi-Pass 中间 RT 生命周期、死 RT 提前释放与空闲池裁剪**（[`src/yacut/editor/ops/transition_op.cpp`](../src/yacut/editor/ops/transition_op.cpp)、[`src/yacut/platform/apple/metal_custom_shader_renderer.mm`](../src/yacut/platform/apple/metal_custom_shader_renderer.mm)、[`src/yacut/platform/vulkan/vulkan_custom_shader_renderer.cpp`](../src/yacut/platform/vulkan/vulkan_custom_shader_renderer.cpp)）：
+   - **乒乓覆写与异步 GPU 保活安全**：每个 Pass 输出均先从 `IGpuContext::texture_pool()` 借出全新 `FrameRef`，提交渲染期间 Metal 后端在 `CommandBuffer` 完成回调 `held` 列表中、Vulkan 后端在 `CommandSlot::held_frames` 中持续保活全部输入与输出 `FrameRef` 直至 GPU 执行完成；因此即使 `intermediate_rts["rt_ping"] = new_frame` 覆写同名键（含同 Pass 自引用读取旧 `"rt_ping"` 并写入新 `"rt_ping"`），旧纹理引用计数绝不会早于 GPU 完成归零，无读写竞争或 UAF；
+   - **死 RT 提前释放（Early Dead-RT Release）**：`TransitionOp` 在循环前预计算每个 `"rt_*"` 的最后消费 Pass 索引，单 Pass 完成后立即擦除 `last_use <= pass_idx` 的中间 RT 并归还纹理池（异常/早退同样由局部 `intermediate_rts` 析构兜底归还），显著压缩多 Pass（上限 16 Pass）峰值显存；
+   - **动态 `pass.scale` 下的空闲池裁剪（Idle Pool Trimming）**：为防止脚本每帧连续改变 `scale` 导致 `MetalGpuContext::texture_pool()` / `VulkanGpuContext::texture_pool()` 按 `(format, width, height)` 累积过多闲置纹理缓冲，池列表通过上限治理（`kMaxTexturePools = 64`）在超限时清空最久未用池的已保留空闲缓冲而不销毁 `FrameBufferPool` 对象本身，在控制 VRAM 水位的同时保持所有 `FrameBufferPool&` 引用的完整生命周期安全。

@@ -1,6 +1,6 @@
 # YACut 转场与特效资源包（`.yafx`）MVP 架构设计
 
-> **状态**：已定稿（Ready for Implementation）  
+> **状态**：Phase 1–5 全部完成（已全链路落地并验收）  
 > **日期**：2026-12-18  
 > **关联文档**：[draft_v2_design.md](draft_v2_design.md) · [draft_implementation_plan.md](draft_implementation_plan.md) · [render_plan_architecture.md](render_plan_architecture.md) · [color_management.md](color_management.md)
 
@@ -274,7 +274,7 @@ burn_wipe.yafx (ZIP 归档，开发期允许裸目录)
   - `data`（噪声图、置换图、灰度遮罩）：解码后直接按原始数值上传（线性/无色域变换），避免 sRGB Gamma 扭曲数学值。
   - `working_color`（光斑、纸张纹理、叠加图）：按源色彩空间（默认 sRGB）转换到当前工作空间（`rgba16f` 线性光或 `bgra8`）后缓存。
 - **内置系统 Uniform（`system: true`）**：由引擎自动注入 `u_progress`（`[0, 1]`）、`u_duration_sec`、`u_resolution`、`u_aspect` 等，脚本与草稿无需重复声明。
-- **预留多 Pass 扩展**：MVP 为单 Pass Fragment Shader；后续可在 `manifest.json` 升级为 `passes[]` 数组并引入 `source: "prev_pass"`，兼容单 Pass 写法。
+- **多 Pass 扩展（Phase 5 已落地）**：`manifest.json` 支持多命名 `shaders{}`（每个命名 Shader 可独立声明 `textures[]` 与 `uniform_buffer`，省略时自动回退顶层声明），配合 `source: "prev_pass"` / `"builtin"` 与 Lua 5.4 `return { passes = { ... } }`（支持 `scale ∈ [0.0625, 1.0]`、`"rt_*"` 临时 RT 乒乓与 `"builtin:black|white|transparent"` 条件短路），同时 100% 向下兼容单 Pass 写法。
 
 ### 4.3 GLSL ↔ SPIRV-Cross ↔ Metal 跨端硬契约（防偏差必守）
 
@@ -473,7 +473,7 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
   1. **L3 `assets{}` 路径自动加载**：草稿中 `assets["fx_burn"] = { "path": "packages/burn_wipe.yafx" }`（支持相对 `resource_root` 与绝对路径），在 `load()` 时按 `.yafx` 后缀自动经 `EffectPackageRegistry` 加载；
   2. **按逻辑 ID 动态注册解耦本地路径**：`Status YACutEditor::register_effect_package(std::string package_id, std::filesystem::path local_path)`（及对应 `unregister_effect_package(package_id)`），允许 App 下载资源包落盘后直接注册，草稿只需引用逻辑 `package_id`（如 `"com.yacut.transition.burn_wipe"`）而无需绑定本机文件路径。
 - **`EffectGpuCache`**（挂在 `OpContext` / `IGpuContext` 侧）：
-  - 缓存已加载的 `ShaderProgramHandle`（按 `package_hash + output_format`）；
+  - 缓存已加载的 `ShaderProgramHandle`（按 `(package_sha256, shader_name, output_format)`）；
   - 懒解码并上传包内 `package_asset` 为只读 GPU 纹理（遵守 `color_mode: data | working_color`），LRU 淘汰并在 `IGpuContext` 析构前释放。
 
 ### 6.3 HAL 自定义 Shader 渲染接口（[renderer.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/hal/renderer.hpp)）
@@ -619,8 +619,19 @@ class ICustomShaderRenderer {
 
 ---
 
-### 阶段 5（按需演进）：声明式 Multi-Pass 脚本编排
+### 阶段 5（✅ 已完成）：声明式 Multi-Pass 脚本编排
 
-- 扩展 `manifest.json` 支持多命名 `shaders{}`；
-- `LuaEffectParamEvaluator` 识别 `return { passes = { ... } }` 声明式命令表；
-- `eval_transition()` / `eval_effect()` 按 `PassDispatch` 顺序循环从 `IGpuContext::texture_pool()` 借还 `"rt_*"` 临时纹理并调用 `custom_shader_renderer()->render()`，实现 Kawase Blur / 辉光 / 分时段复合转场。
+- **Step 5.1（✅ 多着色器离线打包与 `EffectManifest` 每 Shader 布局 SSOT）**：
+  - 升级 `tools/pack_yafx.py`：支持多命名 `shaders{}` 独立编译与反射、16 字节 std140 / Metal 结构体尾部对齐填充（如 `blur_v` 28 → 32 B 对齐 MSL `sizeof(Params)`）、`source: "builtin"` / `"clamp_to_edge"` 校验、重复纹理名与 Shader stem 拦截，以及当 `entry_shader` 指向 `shaders{}` 中某命名项时自动镜像顶层 `textures` / `uniform_buffer`（验证 `burn_wipe.yafx` 与 `burn_wipe_lua.yafx` 字节级确定性不变）；
+  - 扩展 `EffectShaderEntry` 支持可选独立 `textures` 与 `uniform_buffer`，并在 `EffectManifest` 提供 `find_shader()` / `shader_uniform_buffer()` / `shader_textures()` 单一事实源查询（省略时回退顶层布局），逐 Shader 校验绑定冲突、UBO ≤ 16 KB 与纹理槽 ≤ 8；`assemble_package()` 逐 Shader 校验 SPIR-V 并加载/SHA-256 哈希所有 per-shader `package_asset`。
+- **Step 5.2（✅ 严格 Lua Multi-Pass 校验与每 Pass 分辨率缩放）**：
+  - 在 `LuaEffectParamEvaluator` 中强化 `return { passes = { ... } }` 校验：`1 <= passes.size() <= 16`、Shader 名存在性、`scale` 有限且属于 `[0.0625, 1.0]`（默认 `1.0`，末 Pass 归一化为 `1.0`）、非末 Pass 输出必须为 `"rt_<name>"`、末 Pass 输出严格为 `"final"`、`inputs` 仅允许 `"input_a"` / `"input_b"` / `"pkg:<rel_path_or_slot>"` / `"builtin:black|white|transparent"` 或已产出的 `"rt_<name>"`（严格拦截未写先读）；
+  - 按 `pass_w = max(1u, lround(sys.width * scale))`、`pass_h = max(1u, lround(sys.height * scale))` 计算每 Pass 分辨率，使用该 Pass 专属 `shader_uniform_buffer(pass.shader_name)` 打包 UBO 并注入对应 Pass 的 `u_resolution` / `u_aspect`。
+- **Step 5.3（✅ `EffectGpuCache` / `TransitionOp` 乒乓执行、`glow_burn_wipe.yafx` 与 Draft 19）**：
+  - `EffectGpuCache::get_or_load_program()` 按 `(package_sha256, shader_name, output_format)` 绑定每个命名 Shader 自身的 UBO 与纹理槽；`TransitionOp` 支持跨 Shader/顶层 `pkg:` 槽位确定性解析（遵守 `color_mode`）、`"rt_*"` 临时 RT 借用与早释放（消费结束后立即归还 `texture_pool()`）以及 `builtin:*` 条件短路；
+  - 新增多 Pass 样板转场包 `tests/data/packages/glow_burn_wipe.yafx`（源码位于 `tests/data/packages/glow_burn_wipe_src/`，15 文件、103,006 B、确定性 SHA-256 `5165de73...`，含 `glow_extract_h` / `blur_v` / `combine` 3 个预编译 Shader；`glow <= 0.01` 自动 1-Pass 短路，`glow > 0.01` 按 `blur_passes = 1..4` 动态编排 3/5/7/9 Pass 半/四分之一分辨率高斯光晕乒乓链）与预览草稿 `tests/data/drafts/19-preview-yafx-multipass-glow-720p.json`。
+- **验收状态**：
+  - `build/preview` 全量 `ctest` 100% 通过（2/2：`yacut_unit_tests` 含 `effect_package` 8/8、`effect_gpu_cache` 5/5、`lua_effect_evaluator` 10/10 覆盖 1-Pass 短路/5-Pass 乒乓与全部异常拦截、`TransitionYafxE2E` 9/9 覆盖 Draft 19 5-Pass & 7-Pass GPU 渲染、L1 零 rebuild `glow=0.0` 短路、正倒序 Scrub 像素一致性与 20 帧池复用 + `yacut_engine_smoke_tests`）；
+  - `build/asan` 32/32 通过（零 ASan/UBSan 异常）；`build/tsan` 全通（`lua_effect_evaluator` 10/10 含 8 线程压测、`effect_package` 8/8、`effect_gpu_cache` 5/5、`TransitionYafxE2E` 9/9 零项目代码竞态）；
+  - `build/bench`（Apple M1 Max, Release, 1080p `rgba16f`）：`effect_direct_uniform_eval_100k` Median `16.35 ms`（`~0.16 µs/frame`）、`effect_lua_uniform_eval_100k` Median `192.75 ms`（`~1.93 µs/frame`）、`metal_custom_shader_burn_wipe_1080p` Median `0.267–0.286 ms`（`3491–3748 fps`）、`metal_custom_shader_multipass_glow_1080p`（5 Pass）Median `0.458–0.523 ms`（`1910–2184 fps`，End GPU Alloc `0.7 MB`）；
+  - `yacut_macos_preview tests/data/drafts/19-preview-yafx-multipass-glow-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps（`editor.sink present p50 ≈ 0.07–0.08 ms`），5-Pass `tr_glow_burn` 稳态 `[fg.transition] p50 = 0.330 ms`，7-Pass `tr_glow_burn_2` 稳态 `p50 = 0.295–0.319 ms`，视觉逐帧抽检通过。

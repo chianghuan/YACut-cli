@@ -294,9 +294,12 @@ id<MTLDevice> shared_metal_device() noexcept {
 }  // namespace
 
 struct MetalGpuContext::Impl {
+  static constexpr std::size_t kMaxTexturePools = 64U;
+
   struct PoolEntry {
     hal::TextureDescriptor descriptor;
     std::unique_ptr<core::FrameBufferPool> pool;
+    std::uint64_t last_used_seq = 0;
   };
 
   Impl() : gpu_pool(1, "yacut-metal-gpu"), strand(gpu_pool) {
@@ -410,15 +413,41 @@ struct MetalGpuContext::Impl {
     }
   }
 
+  void trim_lru_pools_locked() noexcept {
+    if (pools.size() <= kMaxTexturePools) {
+      return;
+    }
+    // 找出第 kMaxTexturePools 个最新访问序号阈值，释放更旧空闲池的保留纹理；
+    // 绝不销毁 FrameBufferPool 对象本身，确保外部持有的 FrameBufferPool& 引用 100% 生命周期安全。
+    std::vector<std::uint64_t> seqs;
+    seqs.reserve(pools.size());
+    for (const PoolEntry& entry : pools) {
+      seqs.push_back(entry.last_used_seq);
+    }
+    const auto nth = seqs.begin() + static_cast<std::ptrdiff_t>(pools.size() - kMaxTexturePools);
+    std::nth_element(seqs.begin(), nth, seqs.end());
+    const std::uint64_t cutoff = *nth;
+    for (PoolEntry& entry : pools) {
+      if (entry.last_used_seq < cutoff && entry.pool && entry.pool->retained_count() > 0U) {
+        entry.pool->clear_retained();
+      }
+    }
+  }
+
   core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor) {
     std::lock_guard<std::mutex> lock(pools_mutex);
+    const std::uint64_t seq = ++pool_access_seq;
     for (PoolEntry& entry : pools) {
       if (entry.descriptor == descriptor) {
+        entry.last_used_seq = seq;
         return *entry.pool;
       }
     }
-    pools.push_back(PoolEntry{descriptor, std::make_unique<core::FrameBufferPool>(
-                                              pool_texture_traits(device, descriptor, false), 16)});
+    pools.push_back(PoolEntry{descriptor,
+                              std::make_unique<core::FrameBufferPool>(
+                                  pool_texture_traits(device, descriptor, false), 16),
+                              seq});
+    trim_lru_pools_locked();
     return *pools.back().pool;
   }
 
@@ -431,7 +460,8 @@ struct MetalGpuContext::Impl {
     }
     upload_pools.push_back(PoolEntry{
         descriptor,
-        std::make_unique<core::FrameBufferPool>(pool_texture_traits(device, descriptor, true), 16)});
+        std::make_unique<core::FrameBufferPool>(pool_texture_traits(device, descriptor, true), 16),
+        0});
     return *upload_pools.back().pool;
   }
 
@@ -594,6 +624,7 @@ struct MetalGpuContext::Impl {
   // 保护 pools / upload_pools / export_cv_pools / imported_cv_pool 与 readback PSO 一次性初始化。
   std::mutex pools_mutex;
   std::vector<PoolEntry> pools;
+  std::uint64_t pool_access_seq = 0;
   std::vector<PoolEntry> upload_pools;
   std::vector<ExportCvPoolEntry> export_cv_pools;
   std::unique_ptr<core::FrameBufferPool> imported_cv_pool;

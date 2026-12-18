@@ -628,9 +628,9 @@ bool pack_lua_value(lua_State* L, int val_idx, const EffectManifest& manifest,
 }
 
 ErrorCode pack_uniform_table(lua_State* L, int table_idx, const EffectManifest& manifest,
-                             const SystemUniforms& sys, bool working_color_is_linear,
-                             std::vector<std::byte>& dst, std::vector<std::string>& warnings) {
-  const UniformBufferLayout& ubo = manifest.uniform_buffer;
+                             const UniformBufferLayout& ubo, const SystemUniforms& sys,
+                             bool working_color_is_linear, std::vector<std::byte>& dst,
+                             std::vector<std::string>& warnings) {
   dst.assign(ubo.size_bytes, std::byte{0});
 
   const int abs_table_idx = (table_idx != 0) ? lua_absindex(L, table_idx) : 0;
@@ -691,36 +691,129 @@ ErrorCode pack_uniform_table(lua_State* L, int table_idx, const EffectManifest& 
   return ErrorCode::none;
 }
 
-void apply_pass_input_overrides(lua_State* L, int inputs_idx, const EffectManifest& manifest,
-                                std::vector<PassTextureBinding>& out_textures) {
-  detail::copy_manifest_textures(manifest, out_textures);
-  const int abs_inputs = lua_absindex(L, inputs_idx);
-  for (PassTextureBinding& binding : out_textures) {
-    lua_pushlstring(L, binding.name.data(), binding.name.size());
-    lua_rawget(L, abs_inputs);
-    if (lua_type(L, -1) == LUA_TSTRING) {
-      std::size_t len = 0U;
-      const char* s = lua_tolstring(L, -1, &len);
-      const std::string_view ref(s != nullptr ? s : "", len);
+bool is_valid_rt_name(std::string_view name) noexcept {
+  return name.starts_with("rt_") && name.size() > 3U;
+}
+
+bool is_valid_builtin_ref(std::string_view ref) noexcept {
+  return ref == "builtin:black" || ref == "builtin:white" || ref == "builtin:transparent";
+}
+
+bool is_valid_builtin_name_or_ref(std::string_view ref) noexcept {
+  return is_valid_builtin_ref(ref) || ref == "black" || ref == "white" || ref == "transparent";
+}
+
+bool has_produced_rt(const std::vector<std::string>& produced_rts, std::string_view name) noexcept {
+  for (const std::string& rt : produced_rts) {
+    if (rt == name) {
+      return true;
+    }
+  }
+  return false;
+}
+
+ErrorCode apply_pass_input_overrides(lua_State* L, int inputs_idx, const EffectManifest& manifest,
+                                     std::string_view shader_name,
+                                     const std::vector<std::string>& produced_rts,
+                                     std::vector<PassTextureBinding>& out_textures,
+                                     std::vector<std::string>& warnings,
+                                     std::string& detail_error) {
+  detail::copy_manifest_textures(manifest, out_textures, shader_name);
+
+  if (inputs_idx != 0) {
+    const int abs_inputs = lua_absindex(L, inputs_idx);
+    lua_pushnil(L);
+    while (lua_next(L, abs_inputs) != 0) {
+      if (lua_type(L, -2) != LUA_TSTRING || lua_type(L, -1) != LUA_TSTRING) {
+        lua_pop(L, 2);
+        detail_error = "pass inputs table must map string slot names to string source refs";
+        return ErrorCode::invalid_argument;
+      }
+      std::size_t key_len = 0U;
+      const char* key_ptr = lua_tolstring(L, -2, &key_len);
+      const std::string_view slot_name(key_ptr != nullptr ? key_ptr : "", key_len);
+
+      std::size_t val_len = 0U;
+      const char* val_ptr = lua_tolstring(L, -1, &val_len);
+      const std::string_view ref(val_ptr != nullptr ? val_ptr : "", val_len);
+
+      TextureSource parsed_source = TextureSource::input_a;
+      std::string_view parsed_ref;
       if (ref == "input_a") {
-        binding.source = TextureSource::input_a;
-        binding.resource_ref.clear();
+        parsed_source = TextureSource::input_a;
       } else if (ref == "input_b") {
-        binding.source = TextureSource::input_b;
-        binding.resource_ref.clear();
+        parsed_source = TextureSource::input_b;
       } else if (ref.starts_with("pkg:")) {
-        binding.source = TextureSource::package_asset;
-        binding.resource_ref.assign(ref.data(), ref.size());
-      } else if (ref.starts_with("builtin:")) {
-        binding.source = TextureSource::builtin;
-        binding.resource_ref.assign(ref.data(), ref.size());
-      } else if (!ref.empty()) {
-        binding.source = TextureSource::prev_pass;
-        binding.resource_ref.assign(ref.data(), ref.size());
+        const std::string_view rest = ref.substr(4U);
+        if (!is_safe_relative_package_path(rest)) {
+          lua_pop(L, 2);
+          detail_error = "invalid package asset input ref '";
+          detail_error.append(ref);
+          detail_error.push_back('\'');
+          return ErrorCode::invalid_argument;
+        }
+        parsed_source = TextureSource::package_asset;
+        parsed_ref = ref;
+      } else if (is_valid_builtin_ref(ref)) {
+        parsed_source = TextureSource::builtin;
+        parsed_ref = ref;
+      } else if (is_valid_rt_name(ref)) {
+        if (!has_produced_rt(produced_rts, ref)) {
+          lua_pop(L, 2);
+          detail_error = "read-before-write intermediate RT '";
+          detail_error.append(ref);
+          detail_error.push_back('\'');
+          return ErrorCode::invalid_argument;
+        }
+        parsed_source = TextureSource::prev_pass;
+        parsed_ref = ref;
+      } else {
+        lua_pop(L, 2);
+        detail_error = "invalid pass input reference '";
+        detail_error.append(ref);
+        detail_error.push_back('\'');
+        return ErrorCode::invalid_argument;
+      }
+
+      bool matched = false;
+      for (PassTextureBinding& binding : out_textures) {
+        if (binding.name == slot_name) {
+          binding.source = parsed_source;
+          binding.resource_ref.assign(parsed_ref.data(), parsed_ref.size());
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        warnings.emplace_back("LuaEffectParamEvaluator: pass input '" + std::string(slot_name) +
+                              "' does not match any declared texture slot");
+      }
+      lua_pop(L, 1);  // pop value, keep key for lua_next
+    }
+  }
+
+  for (const PassTextureBinding& binding : out_textures) {
+    if (binding.source == TextureSource::prev_pass) {
+      if (binding.resource_ref.empty()) {
+        if (produced_rts.empty()) {
+          detail_error = "prev_pass texture slot '" + binding.name +
+                         "' referenced before any intermediate pass";
+          return ErrorCode::invalid_argument;
+        }
+      } else if (!is_valid_rt_name(binding.resource_ref) ||
+                 !has_produced_rt(produced_rts, binding.resource_ref)) {
+        detail_error = "read-before-write intermediate RT '" + binding.resource_ref + "'";
+        return ErrorCode::invalid_argument;
+      }
+    } else if (binding.source == TextureSource::builtin) {
+      if (!is_valid_builtin_name_or_ref(binding.resource_ref)) {
+        detail_error = "invalid builtin texture '" + binding.resource_ref + "'";
+        return ErrorCode::invalid_argument;
       }
     }
-    lua_pop(L, 1);
   }
+
+  return ErrorCode::none;
 }
 
 }  // namespace
@@ -794,6 +887,7 @@ struct LuaEffectParamEvaluator::Impl {
     std::string chunk_name;
     std::string fn_name;
     std::string scratch;
+    std::vector<std::string> produced_rts;
     int active_chunk_ref = LUA_NOREF;
     ErrorCode status = ErrorCode::none;
     std::string detail_error;
@@ -804,6 +898,12 @@ struct LuaEffectParamEvaluator::Impl {
     auto* ctx = static_cast<EvalCallContext*>(lua_touserdata(L, 1));
     Impl* self = ctx->impl;
     const EffectPackage& pkg = *ctx->package;
+
+    if (lua_checkstack(L, 16) == 0) {
+      ctx->status = ErrorCode::render_failed;
+      ctx->detail_error = "Lua stack overflow";
+      return 0;
+    }
 
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
     try {
@@ -906,7 +1006,13 @@ struct LuaEffectParamEvaluator::Impl {
 
       lua_pushliteral(L, "passes");
       lua_rawget(L, result_idx);
-      if (lua_type(L, -1) == LUA_TTABLE) {
+      const int passes_type = lua_type(L, -1);
+      if (passes_type != LUA_TNIL) {
+        if (passes_type != LUA_TTABLE) {
+          ctx->status = ErrorCode::invalid_argument;
+          ctx->detail_error = "'passes' field must be a table";
+          return 0;
+        }
         const int passes_idx = lua_gettop(L);
         const std::size_t n_passes = lua_rawlen(L, passes_idx);
         if (n_passes == 0U || n_passes > kMaxPassesPerEffect) {
@@ -914,8 +1020,11 @@ struct LuaEffectParamEvaluator::Impl {
           ctx->detail_error = "script returned invalid passes count";
           return 0;
         }
+        ctx->produced_rts.clear();
+        ctx->produced_rts.reserve(n_passes);
         ctx->plan.passes.reserve(n_passes);
         for (std::size_t i = 1U; i <= n_passes; ++i) {
+          const bool is_last_pass = (i == n_passes);
           lua_rawgeti(L, passes_idx, static_cast<lua_Integer>(i));
           if (lua_type(L, -1) != LUA_TTABLE) {
             ctx->status = ErrorCode::invalid_argument;
@@ -925,40 +1034,118 @@ struct LuaEffectParamEvaluator::Impl {
           const int pass_tbl_idx = lua_gettop(L);
           PassDispatch& pass = ctx->plan.passes.emplace_back();
           pass.scale = 1.0F;
-          pass.output = "final";
+          pass.output.clear();
 
           lua_pushliteral(L, "shader");
           lua_rawget(L, pass_tbl_idx);
-          if (lua_type(L, -1) == LUA_TSTRING) {
+          const int shader_type = lua_type(L, -1);
+          if (shader_type == LUA_TSTRING) {
             std::size_t len = 0U;
             const char* s = lua_tolstring(L, -1, &len);
             pass.shader_name.assign(s != nullptr ? s : "", len);
+          } else if (shader_type != LUA_TNIL) {
+            lua_pop(L, 1);
+            ctx->status = ErrorCode::invalid_argument;
+            ctx->detail_error = "pass 'shader' must be a string";
+            return 0;
           }
           lua_pop(L, 1);
 
+          if (pkg.manifest.find_shader(pass.shader_name) == nullptr) {
+            ctx->status = ErrorCode::invalid_argument;
+            ctx->detail_error = pass.shader_name.empty()
+                                    ? "pass omitted shader name but manifest has no entry_shader"
+                                    : ("unknown shader '" + pass.shader_name + "'");
+            return 0;
+          }
+
           lua_pushliteral(L, "scale");
           lua_rawget(L, pass_tbl_idx);
-          double scale_d = 1.0;
-          if (read_strict_number(L, -1, scale_d)) {
-            pass.scale = std::clamp(static_cast<float>(scale_d), 0.0625F, 1.0F);
+          if (lua_type(L, -1) != LUA_TNIL) {
+            double scale_d = 1.0;
+            if (!read_strict_number(L, -1, scale_d) || scale_d < 0.0625 || scale_d > 1.0) {
+              lua_pop(L, 1);
+              ctx->status = ErrorCode::invalid_argument;
+              ctx->detail_error = "pass 'scale' must be a finite number in [0.0625, 1.0]";
+              return 0;
+            }
+            // 中间 Pass 缩放按 1/16 阶梯量化（保留 0.0625/0.125/0.25/0.5/0.75/1.0 精确值），
+            // 防止脚本按 progress 连续变化 scale 导致 GPU 纹理池按分辨率无限分裂；final Pass 归一为 1.0。
+            if (is_last_pass) {
+              pass.scale = 1.0F;
+            } else {
+              const double quantized = std::round(scale_d * 16.0) / 16.0;
+              pass.scale = static_cast<float>(std::clamp(quantized, 0.0625, 1.0));
+            }
           }
           lua_pop(L, 1);
 
           lua_pushliteral(L, "output");
           lua_rawget(L, pass_tbl_idx);
-          if (lua_type(L, -1) == LUA_TSTRING) {
+          const int out_type = lua_type(L, -1);
+          if (out_type == LUA_TNIL) {
+            if (is_last_pass) {
+              pass.output = "final";
+            } else {
+              lua_pop(L, 1);
+              ctx->status = ErrorCode::invalid_argument;
+              ctx->detail_error = "non-final pass must declare intermediate output 'rt_<name>'";
+              return 0;
+            }
+          } else if (out_type == LUA_TSTRING) {
             std::size_t len = 0U;
             const char* s = lua_tolstring(L, -1, &len);
             pass.output.assign(s != nullptr ? s : "", len);
+            if (is_last_pass) {
+              if (pass.output != "final") {
+                lua_pop(L, 1);
+                ctx->status = ErrorCode::invalid_argument;
+                ctx->detail_error = "final pass must output 'final'";
+                return 0;
+              }
+            } else {
+              if (pass.output == "final" || !is_valid_rt_name(pass.output)) {
+                lua_pop(L, 1);
+                ctx->status = ErrorCode::invalid_argument;
+                ctx->detail_error = "non-final pass output must be 'rt_<name>' (not 'final')";
+                return 0;
+              }
+            }
+          } else {
+            lua_pop(L, 1);
+            ctx->status = ErrorCode::invalid_argument;
+            ctx->detail_error = "pass 'output' must be a string";
+            return 0;
           }
           lua_pop(L, 1);
 
+          SystemUniforms pass_sys = *ctx->sys;
+          if (ctx->sys->width > 0.0F) {
+            const auto base_w =
+                static_cast<std::uint32_t>(std::lround(static_cast<double>(ctx->sys->width)));
+            pass_sys.width = static_cast<float>(scale_pass_dimension(base_w, pass.scale));
+          }
+          if (ctx->sys->height > 0.0F) {
+            const auto base_h =
+                static_cast<std::uint32_t>(std::lround(static_cast<double>(ctx->sys->height)));
+            pass_sys.height = static_cast<float>(scale_pass_dimension(base_h, pass.scale));
+          }
+
           lua_pushliteral(L, "uniforms");
           lua_rawget(L, pass_tbl_idx);
-          const int uniforms_idx = (lua_type(L, -1) == LUA_TTABLE) ? lua_gettop(L) : 0;
-          const ErrorCode pack_err = pack_uniform_table(L, uniforms_idx, pkg.manifest, *ctx->sys,
-                                                        ctx->working_color_is_linear,
-                                                        pass.uniform_bytes, ctx->plan.warnings);
+          const int u_type = lua_type(L, -1);
+          if (u_type != LUA_TNIL && u_type != LUA_TTABLE) {
+            lua_pop(L, 1);
+            ctx->status = ErrorCode::invalid_argument;
+            ctx->detail_error = "pass 'uniforms' must be a table";
+            return 0;
+          }
+          const int uniforms_idx = (u_type == LUA_TTABLE) ? lua_gettop(L) : 0;
+          const UniformBufferLayout& pass_ubo =
+              pkg.manifest.shader_uniform_buffer(pass.shader_name);
+          const ErrorCode pack_err = pack_uniform_table(
+              L, uniforms_idx, pkg.manifest, pass_ubo, pass_sys, ctx->working_color_is_linear,
+              pass.uniform_bytes, ctx->plan.warnings);
           lua_pop(L, 1);
           if (pack_err != ErrorCode::none) {
             ctx->status = pack_err;
@@ -967,31 +1154,52 @@ struct LuaEffectParamEvaluator::Impl {
 
           lua_pushliteral(L, "inputs");
           lua_rawget(L, pass_tbl_idx);
-          if (lua_type(L, -1) == LUA_TTABLE) {
-            apply_pass_input_overrides(L, -1, pkg.manifest, pass.textures);
-          } else {
-            detail::copy_manifest_textures(pkg.manifest, pass.textures);
+          const int in_type = lua_type(L, -1);
+          if (in_type != LUA_TNIL && in_type != LUA_TTABLE) {
+            lua_pop(L, 1);
+            ctx->status = ErrorCode::invalid_argument;
+            ctx->detail_error = "pass 'inputs' must be a table";
+            return 0;
           }
+          const int inputs_idx = (in_type == LUA_TTABLE) ? lua_gettop(L) : 0;
+          const ErrorCode in_err = apply_pass_input_overrides(
+              L, inputs_idx, pkg.manifest, pass.shader_name, ctx->produced_rts, pass.textures,
+              ctx->plan.warnings, ctx->detail_error);
           lua_pop(L, 1);  // inputs
+          if (in_err != ErrorCode::none) {
+            ctx->status = in_err;
+            return 0;
+          }
+
+          if (!is_last_pass && !has_produced_rt(ctx->produced_rts, pass.output)) {
+            ctx->produced_rts.push_back(pass.output);
+          }
+
           lua_pop(L, 1);  // pass_tbl
         }
         return 0;
       }
-      lua_pop(L, 1);  // pop nil/non-table passes
+      lua_pop(L, 1);  // pop nil passes
 
       // Single-pass return `{ u_xxx = ... }`.
+      if (pkg.manifest.find_shader("") == nullptr) {
+        ctx->status = ErrorCode::invalid_argument;
+        ctx->detail_error = "single-pass return requires manifest entry_shader";
+        return 0;
+      }
       PassDispatch& pass = ctx->plan.passes.emplace_back();
       pass.shader_name.clear();
       pass.scale = 1.0F;
       pass.output = "final";
-      const ErrorCode pack_err =
-          pack_uniform_table(L, result_idx, pkg.manifest, *ctx->sys, ctx->working_color_is_linear,
-                             pass.uniform_bytes, ctx->plan.warnings);
+      const UniformBufferLayout& entry_ubo = pkg.manifest.shader_uniform_buffer("");
+      const ErrorCode pack_err = pack_uniform_table(
+          L, result_idx, pkg.manifest, entry_ubo, *ctx->sys, ctx->working_color_is_linear,
+          pass.uniform_bytes, ctx->plan.warnings);
       if (pack_err != ErrorCode::none) {
         ctx->status = pack_err;
         return 0;
       }
-      detail::copy_manifest_textures(pkg.manifest, pass.textures);
+      detail::copy_manifest_textures(pkg.manifest, pass.textures, "");
       return 0;
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
     } catch (...) {

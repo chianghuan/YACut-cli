@@ -145,9 +145,17 @@ PARAM_TYPE_ALIASES: dict[str, str] = {
 }
 
 VALID_KINDS = {"transition", "filter", "generator"}
-VALID_TEX_SOURCES = {"input_a", "input_b", "package_asset", "prev_pass"}
+VALID_TEX_SOURCES = {"input_a", "input_b", "package_asset", "prev_pass", "builtin"}
+VALID_BUILTIN_TEXTURE_PATHS = {
+    "black",
+    "white",
+    "transparent",
+    "builtin:black",
+    "builtin:white",
+    "builtin:transparent",
+}
 VALID_TEX_FILTERS = {"linear", "nearest"}
-VALID_TEX_ADDRESSES = {"clamp", "repeat", "mirrored_repeat"}
+VALID_TEX_ADDRESSES = {"clamp", "clamp_to_edge", "repeat", "mirrored_repeat"}
 VALID_TEX_COLOR_MODES = {"data", "working_color"}
 
 DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
@@ -297,7 +305,9 @@ def build_uniform_buffer_from_reflection(
     ubo = ubos[0]
     ubo_set = int(ubo.get("set", 0))
     ubo_binding = int(ubo.get("binding", 0))
-    block_size = int(ubo.get("block_size", 0))
+    raw_block_size = int(ubo.get("block_size", 0))
+    # Round UBO size up to 16-byte std140 / Metal constant-struct tail-padding alignment.
+    block_size = (raw_block_size + 15) & ~15 if raw_block_size > 0 else 0
 
     if ubo_set != 0 or ubo_binding != 0:
         raise PackError(
@@ -736,6 +746,7 @@ def normalize_textures(raw_textures: Any, src_dir: Path) -> list[dict[str, Any]]
 
     normalized: list[dict[str, Any]] = []
     seen_bindings: set[int] = set()
+    seen_names: set[str] = set()
     for item in raw_textures:
         if not isinstance(item, dict):
             raise PackError("Each entry in 'textures' must be a JSON object")
@@ -751,6 +762,9 @@ def normalize_textures(raw_textures: Any, src_dir: Path) -> list[dict[str, Any]]
         name = item.get("name")
         if not isinstance(name, str) or not name.strip():
             raise PackError(f"Texture binding {binding} missing non-empty 'name'")
+        if name in seen_names:
+            raise PackError(f"Duplicate texture name '{name}'")
+        seen_names.add(name)
 
         source = item.get("source")
         if source not in VALID_TEX_SOURCES:
@@ -782,6 +796,17 @@ def normalize_textures(raw_textures: Any, src_dir: Path) -> list[dict[str, Any]]
                 raise PackError(f"Texture '{name}' has invalid color_mode '{color_mode}'")
             out_tex["path"] = rel_path
             out_tex["color_mode"] = color_mode
+        elif source == "builtin":
+            if "path" in item and item["path"] is not None:
+                if not isinstance(item["path"], str) or not item["path"].strip():
+                    raise PackError(f"Texture '{name}' builtin path must be a non-empty string")
+                builtin_path = item["path"].strip()
+                if builtin_path not in VALID_BUILTIN_TEXTURE_PATHS:
+                    raise PackError(
+                        f"Texture '{name}' has invalid builtin path '{builtin_path}'; "
+                        f"expected one of {sorted(VALID_BUILTIN_TEXTURE_PATHS)}"
+                    )
+                out_tex["path"] = builtin_path
 
         out_tex["filter"] = tex_filter
         out_tex["address"] = tex_address
@@ -944,20 +969,35 @@ def pack_package(
             raw_shaders = pkg_cfg["shaders"]
             if not isinstance(raw_shaders, dict) or not raw_shaders:
                 raise PackError("'shaders' must be a non-empty JSON object mapping shader names to specs")
+            seen_shader_stems: set[str] = set()
             for shader_name, spec in raw_shaders.items():
                 if not re.match(r"^[A-Za-z_][A-Za-z0-9_\-]*$", shader_name):
                     raise PackError(f"Invalid shader name '{shader_name}'")
                 glsl_rel, ep, s_umap, s_raw_tex = parse_shader_spec(spec, f"shaders/{shader_name}.frag")
+                stem = str(Path(glsl_rel).with_suffix("")).replace("\\", "/")
+                if stem in seen_shader_stems:
+                    raise PackError(
+                        f"Duplicate shader output stem '{stem}' (shader '{shader_name}' conflicts with another shader)"
+                    )
+                seen_shader_stems.add(stem)
                 s_textures = (
                     normalize_textures(s_raw_tex, src_dir) if s_raw_tex is not None else None
                 )
-                s_entry, s_ubo, s_files, s_diag = run_compile(
-                    glsl_rel, ep, s_umap, s_textures, shader_name
+                effective_textures = (
+                    s_textures if s_textures is not None else (textures if textures else None)
                 )
+                s_entry, s_ubo, s_files, s_diag = run_compile(
+                    glsl_rel, ep, s_umap, effective_textures, shader_name
+                )
+                if s_textures is None and not textures and s_diag["textures"] > 0:
+                    raise PackError(
+                        f"Shader '{shader_name}' uses {s_diag['textures']} texture(s) in GLSL "
+                        f"but declares neither per-shader nor top-level 'textures'"
+                    )
                 s_entry_full = dict(s_entry)
-                s_entry_full["uniform_buffer"] = s_ubo
                 if s_textures is not None:
                     s_entry_full["textures"] = s_textures
+                s_entry_full["uniform_buffer"] = s_ubo
                 shaders_manifest[shader_name] = s_entry_full
                 packed_files.update(s_files)
                 diagnostics.append(s_diag)
@@ -972,6 +1012,10 @@ def pack_package(
                     if k in ref
                 }
                 entry_uniform_buffer = ref["uniform_buffer"]
+                if pkg_cfg.get("textures") is None and "textures" in ref:
+                    textures = list(ref["textures"])
+                elif "textures" in ref and ref["textures"] != textures:
+                    entry_shader_manifest["textures"] = list(ref["textures"])
             elif raw_entry is not None:
                 glsl_rel, ep, s_umap, _ = parse_shader_spec(raw_entry)
                 entry_shader_manifest, entry_uniform_buffer, s_files, s_diag = run_compile(

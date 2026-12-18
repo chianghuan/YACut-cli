@@ -955,14 +955,31 @@ bool VulkanGpuContext::Impl::upload_planes_locked(VulkanTextureStorage& storage,
 core::FrameBufferPool& VulkanGpuContext::Impl::texture_pool(
     const hal::TextureDescriptor& descriptor) {
   std::lock_guard<std::mutex> lock(queue_mutex);
+  const std::uint64_t seq = ++pool_access_seq;
   for (PoolEntry& entry : pools) {
     if (entry.descriptor == descriptor) {
+      entry.last_used_seq = seq;
       return *entry.pool;
     }
   }
   pools.push_back(PoolEntry{
       descriptor,
-      std::make_unique<core::FrameBufferPool>(pool_texture_traits(this, descriptor), 16)});
+      std::make_unique<core::FrameBufferPool>(pool_texture_traits(this, descriptor), 16), seq});
+  if (pools.size() > kMaxTexturePools) {
+    std::vector<std::uint64_t> seqs;
+    seqs.reserve(pools.size());
+    for (const PoolEntry& entry : pools) {
+      seqs.push_back(entry.last_used_seq);
+    }
+    const auto nth = seqs.begin() + static_cast<std::ptrdiff_t>(pools.size() - kMaxTexturePools);
+    std::nth_element(seqs.begin(), nth, seqs.end());
+    const std::uint64_t cutoff = *nth;
+    for (PoolEntry& entry : pools) {
+      if (entry.last_used_seq < cutoff && entry.pool && entry.pool->retained_count() > 0U) {
+        entry.pool->clear_retained();
+      }
+    }
+  }
   return *pools.back().pool;
 }
 

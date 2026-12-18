@@ -68,6 +68,17 @@ struct PoolState {
     }
   }
 
+  void clear_retained() noexcept {
+    BufferSlot* to_destroy = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      to_destroy = std::exchange(free_head, nullptr);
+      retained = 0;
+    }
+    // 锁外销毁空闲槽位，避免 traits.destroy 触发嵌套回调死锁。
+    destroy_free_list(to_destroy);
+  }
+
   void close() noexcept {
     BufferSlot* to_destroy = nullptr;
     {
@@ -260,6 +271,12 @@ BufferHandle FrameBufferPool::acquire() {
     ++state_->live;
   }
   return BufferHandle(new_slot);
+}
+
+void FrameBufferPool::clear_retained() noexcept {
+  if (state_ != nullptr) {
+    state_->clear_retained();
+  }
 }
 
 std::size_t FrameBufferPool::retained_count() const noexcept {

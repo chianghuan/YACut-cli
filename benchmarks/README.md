@@ -15,7 +15,7 @@ benchmarks/
 │   ├── bench_memory.{hpp,cpp}   # 跨平台内存水位采集（VSS / RSS / PSS-Footprint / Peak RSS）
 │   ├── bench_memory_apple.mm    # macOS Metal GPU 分配量与 GPU 型号采集
 │   ├── bench_core.cpp           # probe_media / editor_load / color_math / effect_direct & lua_uniform_eval / OCIO
-│   ├── bench_gpu.cpp            # Metal / Vulkan 1080p 色转、Readback、65³ 3D LUT
+│   ├── bench_gpu.cpp            # Metal / Vulkan 1080p 色转、Readback、65³ 3D LUT、单 Pass & 5-Pass Multi-Pass 自定义 Shader（burn_wipe / glow_burn_wipe）
 │   ├── bench_lottie.cpp         # ThorVG Lottie 640×360 / 1080p 矢量渲染
 │   ├── bench_playback_scrub.cpp # Headless GPU 直通播放（TTFF / Seek / 多轨实时播放）与 Scrub（快拖 / 精拖 / 高频合并）
 │   ├── bench_e2e.cpp            # 端到端抽帧（Grabber）与导出（单轨 MP4 / 多轨 MP4 / 透明 Alpha）
@@ -61,10 +61,12 @@ python3 benchmarks/scripts/generate_report.py \
   --output benchmarks/reports/$(date +%Y-%m-%d)_<tag>_macos-arm64-m1max-metal.md
 
 # 6. 常用过滤参数
-./build/bench/benchmarks/yacut_benchmark --list                 # 列出所有基准项
-./build/bench/benchmarks/yacut_benchmark --filter=scrub         # 仅运行 Scrub 相关基准
-./build/bench/benchmarks/yacut_benchmark --filter=export        # 仅运行导出相关基准
-./build/bench/benchmarks/yacut_benchmark --cpu-only             # 强制禁用 GPU/硬编解测纯 CPU 兜底
+./build/bench/benchmarks/yacut_benchmark --list                  # 列出所有基准项
+./build/bench/benchmarks/yacut_benchmark --filter=effect_        # 仅运行 .yafx 直通 / Lua 5.4 参数求值微基准
+./build/bench/benchmarks/yacut_benchmark --filter=custom_shader  # 仅运行单 Pass / Multi-Pass 1080p 自定义 Shader GPU 基准
+./build/bench/benchmarks/yacut_benchmark --filter=scrub          # 仅运行 Scrub 相关基准
+./build/bench/benchmarks/yacut_benchmark --filter=export         # 仅运行导出相关基准
+./build/bench/benchmarks/yacut_benchmark --cpu-only              # 强制禁用 GPU/硬编解测纯 CPU 兜底
 ```
 
 ---

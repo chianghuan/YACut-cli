@@ -163,6 +163,10 @@ core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& ent
                                                     const IPackageFileReader& reader,
                                                     std::uint32_t ubo_size_bytes,
                                                     std::uint32_t texture_count) {
+  if (ubo_size_bytes > kMaxUboSizeBytes || texture_count > kMaxTextureBindings) {
+    return ErrorCode::unsupported_format;
+  }
+
   ShaderArtifact artifact;
   artifact.entry_point = entry.entry_point;
 
@@ -248,11 +252,12 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
   pkg.manifest = std::move(parsed_manifest.value());
   pkg.warnings = std::move(warnings);
 
-  const std::uint32_t ubo_size = pkg.manifest.uniform_buffer.size_bytes;
-  const auto tex_count = static_cast<std::uint32_t>(pkg.manifest.textures.size());
-
   if (!pkg.manifest.entry_shader.empty()) {
-    auto entry_art = load_shader_artifact(pkg.manifest.entry_shader, reader, ubo_size, tex_count);
+    const std::uint32_t entry_ubo_size = pkg.manifest.shader_uniform_buffer("").size_bytes;
+    const auto entry_tex_count =
+        static_cast<std::uint32_t>(pkg.manifest.shader_textures("").size());
+    auto entry_art =
+        load_shader_artifact(pkg.manifest.entry_shader, reader, entry_ubo_size, entry_tex_count);
     if (!entry_art) {
       return entry_art.error();
     }
@@ -260,20 +265,48 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
   }
 
   for (const auto& [shader_name, shader_entry] : pkg.manifest.shaders) {
-    auto art = load_shader_artifact(shader_entry, reader, ubo_size, tex_count);
+    const std::uint32_t shader_ubo_size =
+        pkg.manifest.shader_uniform_buffer(shader_name).size_bytes;
+    const auto shader_tex_count =
+        static_cast<std::uint32_t>(pkg.manifest.shader_textures(shader_name).size());
+    auto art =
+        load_shader_artifact(shader_entry, reader, shader_ubo_size, shader_tex_count);
     if (!art) {
       return art.error();
     }
     pkg.shaders.emplace(shader_name, std::move(art.value()));
   }
 
-  for (const auto& tex : pkg.manifest.textures) {
-    if (tex.source == TextureSource::package_asset && !pkg.assets.contains(tex.path)) {
-      auto asset_bytes = reader.read_file(tex.path);
-      if (!asset_bytes) {
-        return asset_bytes.error();
+  auto load_package_assets_from_slots =
+      [&](const std::vector<EffectTextureSlot>& slots) -> core::Status {
+    for (const auto& tex : slots) {
+      if (tex.source == TextureSource::package_asset && !pkg.assets.contains(tex.path)) {
+        auto asset_bytes = reader.read_file(tex.path);
+        if (!asset_bytes) {
+          return asset_bytes.error();
+        }
+        pkg.assets.emplace(tex.path, std::move(asset_bytes.value()));
       }
-      pkg.assets.emplace(tex.path, std::move(asset_bytes.value()));
+    }
+    return {};
+  };
+
+  if (const core::Status st = load_package_assets_from_slots(pkg.manifest.textures); !st.ok()) {
+    return st.error();
+  }
+  if (pkg.manifest.entry_shader.textures.has_value()) {
+    if (const core::Status st =
+            load_package_assets_from_slots(*pkg.manifest.entry_shader.textures);
+        !st.ok()) {
+      return st.error();
+    }
+  }
+  for (const auto& [_, shader_entry] : pkg.manifest.shaders) {
+    if (shader_entry.textures.has_value()) {
+      if (const core::Status st = load_package_assets_from_slots(*shader_entry.textures);
+          !st.ok()) {
+        return st.error();
+      }
     }
   }
 

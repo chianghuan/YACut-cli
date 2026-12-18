@@ -232,10 +232,12 @@ core::Expected<hal::ShaderProgramHandle> EffectGpuCache::get_or_load_program(
   desc.metal_msl = artifact->metal_msl;
   desc.entry_point = artifact->entry_point.empty() ? std::string_view("frag_main")
                                                    : std::string_view(artifact->entry_point);
-  desc.ubo_binding = pkg.manifest.uniform_buffer.binding;
-  desc.ubo_size_bytes = pkg.manifest.uniform_buffer.size_bytes;
-  desc.texture_bindings.reserve(pkg.manifest.textures.size());
-  for (const effect::EffectTextureSlot& slot : pkg.manifest.textures) {
+  const effect::UniformBufferLayout& ubo = pkg.manifest.shader_uniform_buffer(shader_name);
+  const auto& tex_slots = pkg.manifest.shader_textures(shader_name);
+  desc.ubo_binding = ubo.binding;
+  desc.ubo_size_bytes = ubo.size_bytes;
+  desc.texture_bindings.reserve(tex_slots.size());
+  for (const effect::EffectTextureSlot& slot : tex_slots) {
     desc.texture_bindings.push_back(slot.binding);
   }
   std::sort(desc.texture_bindings.begin(), desc.texture_bindings.end());

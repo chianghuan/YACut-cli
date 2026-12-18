@@ -177,10 +177,11 @@ inline bool pack_evaluated_value(const EffectManifest& manifest, const UniformFi
   return false;
 }
 
-inline void copy_manifest_textures(const EffectManifest& manifest,
-                                   std::vector<PassTextureBinding>& out_textures) {
-  out_textures.reserve(manifest.textures.size());
-  for (const EffectTextureSlot& slot : manifest.textures) {
+inline void copy_texture_slots(const std::vector<EffectTextureSlot>& slots,
+                               std::vector<PassTextureBinding>& out_textures) {
+  out_textures.clear();
+  out_textures.reserve(slots.size());
+  for (const EffectTextureSlot& slot : slots) {
     PassTextureBinding binding;
     binding.binding = slot.binding;
     binding.name = slot.name;
@@ -190,6 +191,12 @@ inline void copy_manifest_textures(const EffectManifest& manifest,
     binding.address = slot.address;
     out_textures.push_back(std::move(binding));
   }
+}
+
+inline void copy_manifest_textures(const EffectManifest& manifest,
+                                   std::vector<PassTextureBinding>& out_textures,
+                                   std::string_view shader_name = {}) {
+  copy_texture_slots(manifest.shader_textures(shader_name), out_textures);
 }
 
 }  // namespace yacut::effect::detail

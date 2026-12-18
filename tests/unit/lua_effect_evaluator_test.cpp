@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -679,4 +680,376 @@ TEST(lua_effect_evaluator, EightThreadConcurrentEvaluationStress) {
     }
   }
   EXPECT_EQ(failures.load(), 0);
+}
+
+TEST(lua_effect_evaluator, MultiPassStrictValidationAndPerPassResolutionScaling) {
+  constexpr std::string_view kPerShaderMultiPassManifest = R"json({
+    "schema_version": 1,
+    "id": "com.yacut.transition.multipass_strict_test",
+    "version": "1.0.0",
+    "kind": "transition",
+    "entry_shader": { "metal_msl": "shaders/combine.metal", "entry_point": "frag_main" },
+    "shaders": {
+      "extract": {
+        "metal_msl": "shaders/extract.metal",
+        "textures": [
+          { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+          { "binding": 2, "name": "u_tex_b", "source": "input_b" }
+        ],
+        "uniform_buffer": {
+          "binding": 0,
+          "size_bytes": 32,
+          "fields": [
+            { "name": "u_progress",   "type": "f32",  "offset": 0,  "size": 4, "system": true },
+            { "name": "u_aspect",     "type": "f32",  "offset": 4,  "size": 4, "system": true },
+            { "name": "u_resolution", "type": "vec2", "offset": 8,  "size": 8, "system": true },
+            { "name": "u_gain",       "type": "f32",  "offset": 16, "size": 4 }
+          ]
+        }
+      },
+      "blur": {
+        "metal_msl": "shaders/blur.metal",
+        "textures": [
+          { "binding": 1, "name": "u_src", "source": "prev_pass" }
+        ],
+        "uniform_buffer": {
+          "binding": 0,
+          "size_bytes": 32,
+          "fields": [
+            { "name": "u_resolution",  "type": "vec2", "offset": 0,  "size": 8, "system": true },
+            { "name": "u_blur_dir",    "type": "vec2", "offset": 8,  "size": 8 },
+            { "name": "u_blur_radius", "type": "f32",  "offset": 16, "size": 4 }
+          ]
+        }
+      },
+      "combine": {
+        "metal_msl": "shaders/combine.metal",
+        "textures": [
+          { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+          { "binding": 2, "name": "u_tex_b", "source": "input_b" },
+          { "binding": 3, "name": "u_glow",  "source": "prev_pass" }
+        ],
+        "uniform_buffer": {
+          "binding": 0,
+          "size_bytes": 16,
+          "fields": [
+            { "name": "u_resolution", "type": "vec2", "offset": 0, "size": 8, "system": true },
+            { "name": "u_glow_gain",  "type": "f32",  "offset": 8, "size": 4 }
+          ]
+        }
+      }
+    },
+    "script": { "engine": "lua54", "entry": "scripts/eval.lua", "function": "eval" }
+  })json";
+
+  LuaEffectParamEvaluator evaluator;
+  const SystemUniforms sys{
+      .progress = 0.5F,
+      .duration_sec = 1.2F,
+      .width = 1280.0F,
+      .height = 720.0F,
+  };
+
+  // 1. Valid 3-pass chain with distinct per-shader UBOs, texture slots, and exact u_resolution scaling.
+  {
+    const EffectPackage ok_pkg = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        return {
+          passes = {
+            {
+              shader = "extract",
+              scale = 0.5,
+              output = "rt_ping",
+              inputs = { u_tex_a = "input_a", u_tex_b = "input_b" },
+              uniforms = { u_gain = 1.5 }
+            },
+            {
+              shader = "blur",
+              scale = 0.25,
+              output = "rt_glow",
+              inputs = { u_src = "rt_ping" },
+              uniforms = { u_blur_dir = { 0.0, 1.0 }, u_blur_radius = 3.0 }
+            },
+            {
+              shader = "combine",
+              scale = 1.0,
+              output = "final",
+              inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "rt_glow" },
+              uniforms = { u_glow_gain = 1.2 }
+            }
+          }
+        }
+      end
+    )lua");
+    const auto plan = evaluator.evaluate(ok_pkg, sys, {}, true);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan.value().warnings.empty());
+    ASSERT_EQ(plan.value().passes.size(), std::size_t{3});
+
+    // Pass 0: extract at 0.5x -> 640x360, UBO 32B, 2 textures.
+    const auto& p0 = plan.value().passes[0];
+    ASSERT_EQ(p0.uniform_bytes.size(), std::size_t{32});
+    ASSERT_EQ(p0.textures.size(), std::size_t{2});
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 4), 640.0F / 360.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 8), 640.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 12), 360.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 16), 1.5F, 1e-6F);
+
+    // Pass 1: blur at 0.25x -> 320x180, UBO 32B, 1 texture (rt_ping).
+    const auto& p1 = plan.value().passes[1];
+    ASSERT_EQ(p1.uniform_bytes.size(), std::size_t{32});
+    ASSERT_EQ(p1.textures.size(), std::size_t{1});
+    EXPECT_EQ(p1.textures[0].source, TextureSource::prev_pass);
+    EXPECT_EQ(p1.textures[0].resource_ref, std::string("rt_ping"));
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 0), 320.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 4), 180.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 8), 0.0F, 1e-6F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 12), 1.0F, 1e-6F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 16), 3.0F, 1e-6F);
+
+    // Pass 2: combine at 1.0x -> 1280x720, UBO 16B, 3 textures.
+    const auto& p2 = plan.value().passes[2];
+    ASSERT_EQ(p2.uniform_bytes.size(), std::size_t{16});
+    ASSERT_EQ(p2.textures.size(), std::size_t{3});
+    EXPECT_EQ(p2.textures[2].source, TextureSource::prev_pass);
+    EXPECT_EQ(p2.textures[2].resource_ref, std::string("rt_glow"));
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 0), 1280.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 4), 720.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 8), 1.2F, 1e-6F);
+  }
+
+  // 2. Reject > 16 passes (17 passes).
+  {
+    const EffectPackage too_many = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        local passes = {}
+        for i = 1, 16 do
+          passes[i] = {
+            shader = "extract", scale = 0.5, output = "rt_p",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b" },
+            uniforms = { u_gain = 1.0 }
+          }
+        end
+        passes[17] = {
+          shader = "combine", output = "final",
+          inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "rt_p" },
+          uniforms = { u_glow_gain = 1.0 }
+        }
+        return { passes = passes }
+      end
+    )lua");
+    EXPECT_EQ(evaluator.evaluate(too_many, sys, {}, true).error(), ErrorCode::invalid_argument);
+  }
+
+  // 3. Reject out-of-range scale (0.0 and 2.0).
+  for (const char* bad_scale_script : {
+           R"lua(
+             function eval(sys, params)
+               return { passes = {
+                 { shader = "extract", scale = 0.0, output = "rt_a",
+                   inputs = { u_tex_a = "input_a", u_tex_b = "input_b" }, uniforms = { u_gain = 1.0 } },
+                 { shader = "combine", output = "final",
+                   inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "rt_a" }, uniforms = { u_glow_gain = 1.0 } }
+               } }
+             end
+           )lua",
+           R"lua(
+             function eval(sys, params)
+               return { passes = {
+                 { shader = "extract", scale = 2.0, output = "rt_a",
+                   inputs = { u_tex_a = "input_a", u_tex_b = "input_b" }, uniforms = { u_gain = 1.0 } },
+                 { shader = "combine", output = "final",
+                   inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "rt_a" }, uniforms = { u_glow_gain = 1.0 } }
+               } }
+             end
+           )lua",
+       }) {
+    const EffectPackage bad_scale = make_scripted_package(kPerShaderMultiPassManifest, bad_scale_script);
+    EXPECT_EQ(evaluator.evaluate(bad_scale, sys, {}, true).error(), ErrorCode::invalid_argument);
+  }
+
+  // 4. Reject read-before-write "rt_missing" (including reading an RT before it is produced).
+  {
+    const EffectPackage rbw_pkg = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        return { passes = {
+          { shader = "blur", scale = 0.5, output = "rt_ping",
+            inputs = { u_src = "rt_missing" },
+            uniforms = { u_blur_dir = { 1.0, 0.0 }, u_blur_radius = 1.0 } },
+          { shader = "combine", output = "final",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "rt_ping" },
+            uniforms = { u_glow_gain = 1.0 } }
+        } }
+      end
+    )lua");
+    EXPECT_EQ(evaluator.evaluate(rbw_pkg, sys, {}, true).error(), ErrorCode::invalid_argument);
+  }
+
+  // 5. Reject unknown shader name.
+  {
+    const EffectPackage unknown_shader = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        return { passes = {
+          { shader = "nonexistent_shader", output = "final",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "builtin:black" },
+            uniforms = { u_glow_gain = 0.0 } }
+        } }
+      end
+    )lua");
+    EXPECT_EQ(evaluator.evaluate(unknown_shader, sys, {}, true).error(), ErrorCode::invalid_argument);
+  }
+
+  // 6. Reject non-"final" last pass AND "final" on non-final pass.
+  {
+    const EffectPackage non_final_last = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        return { passes = {
+          { shader = "extract", scale = 0.5, output = "rt_orphan",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b" },
+            uniforms = { u_gain = 1.0 } }
+        } }
+      end
+    )lua");
+    EXPECT_EQ(evaluator.evaluate(non_final_last, sys, {}, true).error(), ErrorCode::invalid_argument);
+
+    const EffectPackage early_final = make_scripted_package(kPerShaderMultiPassManifest, R"lua(
+      function eval(sys, params)
+        return { passes = {
+          { shader = "extract", scale = 0.5, output = "final",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b" },
+            uniforms = { u_gain = 1.0 } },
+          { shader = "combine", output = "final",
+            inputs = { u_tex_a = "input_a", u_tex_b = "input_b", u_glow = "builtin:black" },
+            uniforms = { u_glow_gain = 0.0 } }
+        } }
+      end
+    )lua");
+    EXPECT_EQ(evaluator.evaluate(early_final, sys, {}, true).error(), ErrorCode::invalid_argument);
+  }
+}
+
+TEST(lua_effect_evaluator, GlowBurnWipePackageShortCircuitAndFivePassPingPong) {
+  const std::filesystem::path pkg_path =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "packages" /
+      "glow_burn_wipe.yafx";
+  ASSERT_TRUE(std::filesystem::exists(pkg_path));
+
+  yacut::effect::EffectPackageRegistry registry;
+  const auto loaded = registry.load_from_path(pkg_path);
+  ASSERT_TRUE(loaded.has_value());
+  const EffectPackage& pkg = *loaded.value();
+  EXPECT_EQ(pkg.manifest.id, std::string("com.yacut.transition.glow_burn_wipe"));
+  EXPECT_EQ(pkg.shaders.size(), std::size_t{3});
+  EXPECT_TRUE(pkg.assets.contains("assets/noise_mask.png"));
+
+  LuaEffectParamEvaluator evaluator;
+  const SystemUniforms sys{
+      .progress = 0.5F,
+      .duration_sec = 1.2F,
+      .width = 1280.0F,
+      .height = 720.0F,
+  };
+
+  // 1. Conditional short-circuit: glow = 0.0 -> 1 pass (combine with builtin:black).
+  {
+    const EvaluatedArgs args{
+        NamedEvaluatedArg{"intensity", 1.2},
+        NamedEvaluatedArg{"glow", 0.0},
+        NamedEvaluatedArg{"blur_passes", std::int64_t{2}},
+    };
+    const auto plan = evaluator.evaluate(pkg, sys, args, /*working_color_is_linear=*/true);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan.value().warnings.empty());
+    ASSERT_EQ(plan.value().passes.size(), std::size_t{1});
+
+    const auto& p = plan.value().passes[0];
+    EXPECT_EQ(p.shader_name, std::string("combine"));
+    EXPECT_EQ(p.output, std::string("final"));
+    EXPECT_NEAR(p.scale, 1.0F, 1e-6F);
+    ASSERT_EQ(p.uniform_bytes.size(), std::size_t{48});
+    EXPECT_NEAR(read_packed<float>(p.uniform_bytes, 8), 1280.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p.uniform_bytes, 12), 720.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p.uniform_bytes, 24), 0.0F, 1e-6F);  // u_glow_gain == 0
+    ASSERT_EQ(p.textures.size(), std::size_t{4});
+    EXPECT_EQ(p.textures[3].name, std::string("u_glow"));
+    EXPECT_EQ(p.textures[3].source, TextureSource::builtin);
+    EXPECT_EQ(p.textures[3].resource_ref, std::string("builtin:black"));
+  }
+
+  // 2. Multi-pass bloom chain: glow = 1.2, blur_passes = 2 -> 5 passes with ping-pong RTs and
+  //    exact per-pass u_resolution scaling (0.5x = 640x360, 0.25x = 320x180, 1.0x = 1280x720).
+  {
+    const EvaluatedArgs args{
+        NamedEvaluatedArg{"intensity", 1.2},
+        NamedEvaluatedArg{"glow", 1.2},
+        NamedEvaluatedArg{"blur_passes", std::int64_t{2}},
+    };
+    const auto plan = evaluator.evaluate(pkg, sys, args, /*working_color_is_linear=*/true);
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan.value().warnings.empty());
+    ASSERT_EQ(plan.value().passes.size(), std::size_t{5});
+
+    // Pass 0: glow_extract_h @ 0.5x -> rt_ping
+    const auto& p0 = plan.value().passes[0];
+    EXPECT_EQ(p0.shader_name, std::string("glow_extract_h"));
+    EXPECT_NEAR(p0.scale, 0.5F, 1e-6F);
+    EXPECT_EQ(p0.output, std::string("rt_ping"));
+    ASSERT_EQ(p0.uniform_bytes.size(), std::size_t{48});
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 8), 640.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p0.uniform_bytes, 12), 360.0F, 1e-5F);
+    ASSERT_EQ(p0.textures.size(), std::size_t{3});
+
+    // Pass 1: blur_v @ 0.5x (rt_ping -> rt_glow)
+    const auto& p1 = plan.value().passes[1];
+    EXPECT_EQ(p1.shader_name, std::string("blur_v"));
+    EXPECT_NEAR(p1.scale, 0.5F, 1e-6F);
+    EXPECT_EQ(p1.output, std::string("rt_glow"));
+    ASSERT_EQ(p1.uniform_bytes.size(), std::size_t{32});
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 8), 640.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 12), 360.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 16), 0.0F, 1e-6F);
+    EXPECT_NEAR(read_packed<float>(p1.uniform_bytes, 20), 1.0F, 1e-6F);
+    ASSERT_EQ(p1.textures.size(), std::size_t{1});
+    EXPECT_EQ(p1.textures[0].source, TextureSource::prev_pass);
+    EXPECT_EQ(p1.textures[0].resource_ref, std::string("rt_ping"));
+
+    // Pass 2: blur_v @ 0.25x H (rt_glow -> rt_ping)
+    const auto& p2 = plan.value().passes[2];
+    EXPECT_EQ(p2.shader_name, std::string("blur_v"));
+    EXPECT_NEAR(p2.scale, 0.25F, 1e-6F);
+    EXPECT_EQ(p2.output, std::string("rt_ping"));
+    ASSERT_EQ(p2.uniform_bytes.size(), std::size_t{32});
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 8), 320.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 12), 180.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 16), 1.0F, 1e-6F);
+    EXPECT_NEAR(read_packed<float>(p2.uniform_bytes, 20), 0.0F, 1e-6F);
+    ASSERT_EQ(p2.textures.size(), std::size_t{1});
+    EXPECT_EQ(p2.textures[0].resource_ref, std::string("rt_glow"));
+
+    // Pass 3: blur_v @ 0.25x V (rt_ping -> rt_glow)
+    const auto& p3 = plan.value().passes[3];
+    EXPECT_EQ(p3.shader_name, std::string("blur_v"));
+    EXPECT_NEAR(p3.scale, 0.25F, 1e-6F);
+    EXPECT_EQ(p3.output, std::string("rt_glow"));
+    ASSERT_EQ(p3.uniform_bytes.size(), std::size_t{32});
+    EXPECT_NEAR(read_packed<float>(p3.uniform_bytes, 8), 320.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p3.uniform_bytes, 12), 180.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p3.uniform_bytes, 16), 0.0F, 1e-6F);
+    EXPECT_NEAR(read_packed<float>(p3.uniform_bytes, 20), 1.0F, 1e-6F);
+    ASSERT_EQ(p3.textures.size(), std::size_t{1});
+    EXPECT_EQ(p3.textures[0].resource_ref, std::string("rt_ping"));
+
+    // Pass 4: combine @ 1.0x (u_glow = rt_glow -> final)
+    const auto& p4 = plan.value().passes[4];
+    EXPECT_EQ(p4.shader_name, std::string("combine"));
+    EXPECT_NEAR(p4.scale, 1.0F, 1e-6F);
+    EXPECT_EQ(p4.output, std::string("final"));
+    ASSERT_EQ(p4.uniform_bytes.size(), std::size_t{48});
+    EXPECT_NEAR(read_packed<float>(p4.uniform_bytes, 8), 1280.0F, 1e-5F);
+    EXPECT_NEAR(read_packed<float>(p4.uniform_bytes, 12), 720.0F, 1e-5F);
+    EXPECT_TRUE(read_packed<float>(p4.uniform_bytes, 24) > 1.0F);  // u_glow_gain > 0
+    ASSERT_EQ(p4.textures.size(), std::size_t{4});
+    EXPECT_EQ(p4.textures[3].source, TextureSource::prev_pass);
+    EXPECT_EQ(p4.textures[3].resource_ref, std::string("rt_glow"));
+  }
 }

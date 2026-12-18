@@ -708,3 +708,124 @@ TEST(TransitionYafxE2E, Draft18LuaBurnWipeRendersUpdatesL1AndScrubsDeterministic
     EXPECT_TRUE(analyze_frame(mid_zero.value()).warm_orange_pixels < mid_stats.warm_orange_pixels);
   }
 }
+
+TEST(TransitionYafxE2E, Draft19MultiPassGlowBurnWipeRendersShortCircuitsAndReusesPool) {
+  const std::filesystem::path draft_path =
+      drafts_dir() / "19-preview-yafx-multipass-glow-720p.json";
+  const std::string json = read_text_file(draft_path);
+  ASSERT_FALSE(json.empty());
+
+  auto editor = make_editor(drafts_dir(), /*prefer_gpu=*/true);
+  ASSERT_TRUE(editor != nullptr);
+  ASSERT_TRUE(editor->load(json).ok());
+  EXPECT_EQ(editor->duration(), 9000ms);
+  ASSERT_TRUE(editor->attach_grabber().ok());
+
+  const std::uint64_t rebuilds_after_load = editor->rebuild_count();
+  const GrabOptions grab_opts{.width = 320, .height = 180};
+  // tr_glow_burn 位于 [2400ms, 3600ms)：progress = 0.0 / 0.25 / 0.5 / 0.75 / 1.0
+  const std::vector<std::chrono::nanoseconds> ts = {2400ms, 2700ms, 3000ms, 3300ms, 3600ms};
+  std::vector<GrabbedFrame> forward_frames;
+  forward_frames.reserve(ts.size());
+  for (std::chrono::nanoseconds t : ts) {
+    auto f = editor->grabber().grab(t, grab_opts);
+    ASSERT_TRUE(f.has_value());
+    EXPECT_EQ(f.value().width, 320U);
+    EXPECT_EQ(f.value().height, 180U);
+    const FrameStats st = analyze_frame(f.value());
+    EXPECT_TRUE(st.mean_luma > 5.0);
+    EXPECT_TRUE(st.mean_alpha > 250.0);
+    forward_frames.push_back(std::move(f.value()));
+  }
+
+  // 两端素材显著不同，中间转场帧既不同于 A 也不同于 B。
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[0], forward_frames[4]) > 10.0);
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], forward_frames[0]) > 8.0);
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], forward_frames[4]) > 8.0);
+
+  const FrameStats mid_glow_stats = analyze_frame(forward_frames[2]);
+  if (editor->using_gpu_renderer()) {
+    const FrameStats start_stats = analyze_frame(forward_frames[0]);
+    const FrameStats end_stats = analyze_frame(forward_frames[4]);
+    EXPECT_TRUE(mid_glow_stats.warm_orange_pixels >
+                std::max(start_stats.warm_orange_pixels, end_stats.warm_orange_pixels) + 50U);
+  }
+
+  // 同时覆盖第 2 段 7-pass (blur_passes=3, cyan edge) 转场窗口中点 6000ms。
+  {
+    auto tr2_mid = editor->grabber().grab(6000ms, grab_opts);
+    ASSERT_TRUE(tr2_mid.has_value());
+    const FrameStats tr2_st = analyze_frame(tr2_mid.value());
+    EXPECT_TRUE(tr2_st.mean_luma > 5.0);
+    EXPECT_TRUE(tr2_st.mean_alpha > 250.0);
+  }
+
+  // 可选导出 5 帧横向 Contact Sheet PNG，供 Phase 5 视觉审查。
+  if (const char* out_env = std::getenv("YACUT_YAFX_MULTIPASS_CONTACT_SHEET_OUT");
+      out_env != nullptr && out_env[0] != '\0') {
+    ContactSheetOptions sheet;
+    sheet.timestamps = ts;
+    sheet.columns = 5;
+    sheet.rows = 1;
+    sheet.cell_width = 320;
+    sheet.cell_height = 180;
+    sheet.padding = 6;
+    sheet.draw_timecode = true;
+    sheet.format = yacut::hal::ImageEncodeFormat::png;
+    ASSERT_TRUE(editor->grabber().save_contact_sheet(out_env, sheet).ok());
+    EXPECT_TRUE(std::filesystem::exists(out_env));
+  }
+
+  // 倒序 Scrub 同一批时间戳：多 Pass 链路无帧间状态泄漏，像素必须与正序完全一致。
+  for (std::size_t idx = ts.size(); idx > 0U; --idx) {
+    const std::size_t i = idx - 1U;
+    auto rev = editor->grabber().grab(ts[i], grab_opts);
+    ASSERT_TRUE(rev.has_value());
+    EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[i], rev.value()) < 1.0);
+  }
+
+  // L1 零 rebuild 热更 glow -> 0.0 触发条件短路（5-pass -> 1-pass with builtin:black）：
+  // 画面软辉光光晕消失（平均亮度降低且与开辉光帧存在明显 RGB 差异）。
+  const Status short_circuit_st = editor->update_params(R"({
+    "effects": {
+      "tr_glow_burn": {
+        "args": {
+          "glow": { "type": "f64", "value": 0.0 }
+        }
+      }
+    }
+  })");
+  ASSERT_TRUE(short_circuit_st.ok());
+  EXPECT_EQ(editor->last_change_level(), DraftChangeLevel::l1_params);
+  EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+
+  auto mid_no_glow = editor->grabber().grab(3000ms, grab_opts);
+  ASSERT_TRUE(mid_no_glow.has_value());
+  if (editor->using_gpu_renderer()) {
+    const FrameStats no_glow_stats = analyze_frame(mid_no_glow.value());
+    EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], mid_no_glow.value()) > 1.5);
+    EXPECT_TRUE(mid_glow_stats.mean_luma > no_glow_stats.mean_luma + 1.0);
+  }
+
+  // 恢复 glow = 1.8，连续重复抓取 20 帧多 Pass 转场验证中间 RT 纹理池复用稳定（零泄漏、零退化）。
+  ASSERT_TRUE(editor->update_params(R"({
+    "effects": {
+      "tr_glow_burn": {
+        "args": {
+          "glow": { "type": "f64", "value": 1.8 }
+        }
+      }
+    }
+  })").ok());
+  EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+
+  for (int iter = 0; iter < 20; ++iter) {
+    const auto t = 2500ms + std::chrono::milliseconds((iter % 10) * 100);
+    auto f = editor->grabber().grab(t, grab_opts);
+    ASSERT_TRUE(f.has_value());
+    EXPECT_TRUE(analyze_frame(f.value()).mean_alpha > 250.0);
+  }
+  auto mid_after_stress = editor->grabber().grab(3000ms, grab_opts);
+  ASSERT_TRUE(mid_after_stress.has_value());
+  EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], mid_after_stress.value()) < 1.0);
+}

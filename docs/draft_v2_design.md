@@ -176,7 +176,7 @@ flowchart LR
   - `layout`：`"handle"`（默认，借用余量向剪辑点前后展开，不改变总时长）或 `"ripple"`（后继片段整体左移 `duration`，缩短总时长）；
   - `overflow`：`"freeze_edge"`（默认）/ `"transparent"` / `"loop"`。
 - **向下兼容与缺省兜底**：同轨两片段未写 `transitions[]` 但已物理交叠时，仍保持隐式 `"cross_dissolve"`；伴随音频自动按展开窗口同步并施加不低于 `duration` 的交叉淡化底线。
-- 转场参数统一放在 `params.effects[tr_id]`（`bypass` + `args`，时间域为归一化进度 `t ∈ [0.0, 1.0]`）。
+- **单 Pass 与 Multi-Pass `.yafx` 统一支持**：同一声明格式无缝覆盖无脚本单 Pass（如 `burn_wipe.yafx` / Draft 17）、Lua 5.4 脚本单 Pass（如 `burn_wipe_lua.yafx` / Draft 18）以及 Phase 5 多 Pass 声明式编排资源包（如 `glow_burn_wipe.yafx` / Draft 19，支持 `shaders{}` 多着色器、`"rt_*"` 临时 RT 乒乓与 `builtin:*` 条件短路）；转场参数（如 `intensity`、`edge_color`、`glow`、`blur_passes` 等）统一放在 `params.effects[tr_id]`（`bypass` + `args`，时间域为归一化进度 `t ∈ [0.0, 1.0]`），支持播放态 L1 零 rebuild 热更。
 
 ---
 
@@ -595,8 +595,8 @@ flowchart LR
 ## 8. 与运行时架构的对接与迁移路线
 
 1. **ID 稳定映射（`DraftIdRegistry`）**：扩展 `intern_effect(scoped_key) -> EffectId`，与现有 `AssetId / TrackId / ClipId` 统一管理；`params` 中所有字符串键在加载/patch 阶段一次性解析为整数 ID，渲染热路径零字符串查找。
-2. **参数版本化（`EffectParamsVersion`）**：
-   - 将当前仅含 `LayerTransform` 的 `EffectParams` 扩展为同时承载 `ClipParams`（变换、裁剪、不透明度、音频增益/静音/淡入淡出）与 `EffectNodeParams`（含 `bypass` 与键值 `AnimatedFloat` 表）；
-   - `AudioPipeline` 同步从 `EffectParamsVersion` 读取 `volume / mute / fade`，实现音频参数的纯 L1 播放态热更。
+2. **参数版本化（`EffectParamsVersion` · 已落地）**：
+   - `EffectParams` 已基于泛型 `core::AnimTrack<T>` 与 `AnimatedEffectParams`（支持全部 9 种 `AnimValueType`、`bypass` 与关键帧曲线）全面落地，统一承载 `ClipParams`（变换、旋转、锚点、裁剪、不透明度、音频增益/静音/淡入淡出）与 `EffectNodeParams`（`params.effects[id]`）；
+   - `AudioPipeline` 已同步从 `EffectParamsVersion` 读取 `volume / mute / fade`（含 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping），实现音视频与特效/转场参数的纯 L1 播放态热更。
 3. **增量加载自动降级**：在 `YACutEditor::load()` 内部按 `canvas+assets`、`tracks`、`params` 分块比对，自动选择 L1 / L2 / L3 最小代价路径；同时暴露 `YACutEditor::update_params(std::string_view params_json)` 供 Agent/UI 高频热更。
 4. **格式策略与实现进展**：项目处于预发布开发期，**已直接统一采用本规范的三段式 JSON 格式，不保留旧版 `version == 1` 内联数组/attachments 兼容分支**；关键帧已升级为泛型 `core::AnimTrack<T>` + 显式 `AnimValueType` / `ParamSchema`（含比例缓动、Value Graph 相对手柄与 `Vec2/3` 空间路径），详细逐项实现进展见 [draft_implementation_plan.md](draft_implementation_plan.md)。

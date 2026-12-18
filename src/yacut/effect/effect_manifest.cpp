@@ -157,6 +157,189 @@ std::optional<EvaluatedValue> parse_default_value(const json& v, AnimValueType t
   return std::nullopt;
 }
 
+core::Expected<UniformBufferLayout> parse_uniform_buffer_layout(const json& ubo_obj) {
+  if (!ubo_obj.is_object()) {
+    return ErrorCode::invalid_argument;
+  }
+  const auto binding = read_u32(ubo_obj, "binding");
+  const auto size_bytes = read_u32(ubo_obj, "size_bytes");
+  if (!size_bytes.has_value()) {
+    return ErrorCode::invalid_argument;
+  }
+  if (*size_bytes > kMaxUboSizeBytes) {
+    return ErrorCode::unsupported_format;
+  }
+
+  UniformBufferLayout ubo;
+  ubo.binding = binding.value_or(0U);
+  ubo.size_bytes = *size_bytes;
+
+  if (const json* fields_arr = find_field(ubo_obj, "fields");
+      fields_arr != nullptr && !fields_arr->is_null()) {
+    if (!fields_arr->is_array()) {
+      return ErrorCode::invalid_argument;
+    }
+    std::unordered_set<std::string> seen_field_names;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> field_ranges;
+    field_ranges.reserve(fields_arr->size());
+    ubo.fields.reserve(fields_arr->size());
+    for (const json& f : *fields_arr) {
+      if (!f.is_object()) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto fname = read_string(f, "name");
+      const auto ftype_str = read_string(f, "type");
+      const auto offset = read_u32(f, "offset");
+      const auto size = read_u32(f, "size");
+      if (!fname.has_value() || fname->empty() || !ftype_str.has_value() || !offset.has_value() ||
+          !size.has_value()) {
+        return ErrorCode::invalid_argument;
+      }
+      if (!seen_field_names.insert(*fname).second) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto ftype = parse_uniform_field_type(*ftype_str);
+      if (!ftype.has_value()) {
+        return ErrorCode::unsupported_format;
+      }
+      const std::uint32_t min_size = uniform_field_std140_size(*ftype);
+      if (*size < min_size) {
+        return ErrorCode::invalid_argument;
+      }
+      const std::uint64_t start = static_cast<std::uint64_t>(*offset);
+      const std::uint64_t end = start + static_cast<std::uint64_t>(*size);
+      if (end > static_cast<std::uint64_t>(ubo.size_bytes)) {
+        return ErrorCode::invalid_argument;
+      }
+      field_ranges.emplace_back(start, end);
+
+      UniformFieldLayout layout;
+      layout.name = *fname;
+      layout.type = *ftype;
+      layout.offset = *offset;
+      layout.size = *size;
+
+      if (const json* sys = find_field(f, "system"); sys != nullptr && !sys->is_null()) {
+        if (!sys->is_boolean()) return ErrorCode::invalid_argument;
+        layout.is_system = sys->get<bool>();
+      }
+      if (const json* param = find_field(f, "param"); param != nullptr && !param->is_null()) {
+        if (!param->is_string()) return ErrorCode::invalid_argument;
+        layout.param = param->get<std::string>();
+      }
+      if (const json* cs = find_field(f, "color_space"); cs != nullptr && !cs->is_null()) {
+        if (!cs->is_string()) return ErrorCode::invalid_argument;
+        const auto parsed_cs = parse_uniform_color_space(cs->get<std::string>());
+        if (!parsed_cs.has_value()) return ErrorCode::unsupported_format;
+        layout.color_space = *parsed_cs;
+      }
+
+      ubo.fields.push_back(std::move(layout));
+    }
+    std::sort(field_ranges.begin(), field_ranges.end());
+    for (std::size_t i = 1U; i < field_ranges.size(); ++i) {
+      if (field_ranges[i].first < field_ranges[i - 1U].second) {
+        return ErrorCode::invalid_argument;
+      }
+    }
+  }
+
+  return ubo;
+}
+
+core::Expected<std::vector<EffectTextureSlot>> parse_texture_slots(
+    const json& tex_arr, const UniformBufferLayout* ubo) {
+  if (!tex_arr.is_array()) {
+    return ErrorCode::invalid_argument;
+  }
+  if (tex_arr.size() > kMaxTextureBindings) {
+    return ErrorCode::unsupported_format;
+  }
+  std::unordered_set<std::uint32_t> seen_bindings;
+  std::unordered_set<std::string> seen_names;
+  std::vector<EffectTextureSlot> slots;
+  slots.reserve(tex_arr.size());
+  for (const json& item : tex_arr) {
+    if (!item.is_object()) {
+      return ErrorCode::invalid_argument;
+    }
+    const auto binding = read_u32(item, "binding");
+    const auto tname = read_string(item, "name");
+    const auto src_str = read_string(item, "source");
+    if (!binding.has_value() || !tname.has_value() || tname->empty() || !src_str.has_value()) {
+      return ErrorCode::invalid_argument;
+    }
+    if (*binding == 0U) {
+      // Section 4.3 契约：binding 0 永久保留给 UBO，纹理绑定从 1 开始。
+      return ErrorCode::invalid_argument;
+    }
+    if (!seen_bindings.insert(*binding).second) {
+      return ErrorCode::invalid_argument;
+    }
+    if (!seen_names.insert(*tname).second) {
+      return ErrorCode::invalid_argument;
+    }
+    if (ubo != nullptr && ubo->size_bytes > 0U && *binding == ubo->binding) {
+      return ErrorCode::invalid_argument;
+    }
+    const auto src = parse_texture_source(*src_str);
+    if (!src.has_value()) {
+      return ErrorCode::unsupported_format;
+    }
+
+    EffectTextureSlot slot;
+    slot.binding = *binding;
+    slot.name = *tname;
+    slot.source = *src;
+
+    if (const json* path_val = find_field(item, "path");
+        path_val != nullptr && !path_val->is_null()) {
+      if (!path_val->is_string()) return ErrorCode::invalid_argument;
+      slot.path = path_val->get<std::string>();
+    }
+    if (slot.source == TextureSource::package_asset) {
+      if (!is_safe_relative_package_path(slot.path)) {
+        return ErrorCode::invalid_argument;
+      }
+    }
+
+    if (const json* cm = find_field(item, "color_mode"); cm != nullptr && !cm->is_null()) {
+      if (!cm->is_string()) return ErrorCode::invalid_argument;
+      const auto parsed_cm = parse_texture_color_mode(cm->get<std::string>());
+      if (!parsed_cm.has_value()) return ErrorCode::unsupported_format;
+      slot.color_mode = *parsed_cm;
+    }
+    if (const json* flt = find_field(item, "filter"); flt != nullptr && !flt->is_null()) {
+      if (!flt->is_string()) return ErrorCode::invalid_argument;
+      const auto parsed_flt = parse_sampler_filter(flt->get<std::string>());
+      if (!parsed_flt.has_value()) return ErrorCode::unsupported_format;
+      slot.filter = *parsed_flt;
+    }
+    if (const json* addr = find_field(item, "address"); addr != nullptr && !addr->is_null()) {
+      if (!addr->is_string()) return ErrorCode::invalid_argument;
+      const auto parsed_addr = parse_sampler_address(addr->get<std::string>());
+      if (!parsed_addr.has_value()) return ErrorCode::unsupported_format;
+      slot.address = *parsed_addr;
+    }
+
+    slots.push_back(std::move(slot));
+  }
+  return slots;
+}
+
+bool has_ubo_texture_binding_collision(const UniformBufferLayout& ubo,
+                                       const std::vector<EffectTextureSlot>& slots) noexcept {
+  if (ubo.size_bytes == 0U) {
+    return false;
+  }
+  for (const EffectTextureSlot& slot : slots) {
+    if (slot.binding == ubo.binding) {
+      return true;
+    }
+  }
+  return false;
+}
+
 core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj) {
   if (!obj.is_object()) {
     return ErrorCode::invalid_argument;
@@ -189,6 +372,26 @@ core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj) {
       return ErrorCode::invalid_argument;
     }
     entry.entry_point = ep->get<std::string>();
+  }
+
+  if (const json* ubo_obj = find_field(obj, "uniform_buffer");
+      ubo_obj != nullptr && !ubo_obj->is_null()) {
+    auto parsed_ubo = parse_uniform_buffer_layout(*ubo_obj);
+    if (!parsed_ubo) {
+      return parsed_ubo.error();
+    }
+    entry.uniform_buffer = std::move(parsed_ubo.value());
+  }
+
+  if (const json* tex_arr = find_field(obj, "textures");
+      tex_arr != nullptr && !tex_arr->is_null()) {
+    const UniformBufferLayout* own_ubo =
+        entry.uniform_buffer.has_value() ? &(*entry.uniform_buffer) : nullptr;
+    auto parsed_tex = parse_texture_slots(*tex_arr, own_ubo);
+    if (!parsed_tex) {
+      return parsed_tex.error();
+    }
+    entry.textures = std::move(parsed_tex.value());
   }
 
   if (entry.empty()) {
@@ -321,6 +524,36 @@ const EffectParamDecl* EffectManifest::find_param(std::string_view name) const n
     }
   }
   return nullptr;
+}
+
+const EffectShaderEntry* EffectManifest::find_shader(std::string_view shader_name) const noexcept {
+  if (shader_name.empty()) {
+    return entry_shader.empty() ? nullptr : &entry_shader;
+  }
+  for (const auto& [name, entry] : shaders) {
+    if (name == shader_name) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
+const UniformBufferLayout& EffectManifest::shader_uniform_buffer(
+    std::string_view shader_name) const noexcept {
+  if (const EffectShaderEntry* entry = find_shader(shader_name);
+      entry != nullptr && entry->uniform_buffer.has_value()) {
+    return *entry->uniform_buffer;
+  }
+  return uniform_buffer;
+}
+
+const std::vector<EffectTextureSlot>& EffectManifest::shader_textures(
+    std::string_view shader_name) const noexcept {
+  if (const EffectShaderEntry* entry = find_shader(shader_name);
+      entry != nullptr && entry->textures.has_value()) {
+    return *entry->textures;
+  }
+  return textures;
 }
 
 core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
@@ -483,163 +716,34 @@ core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
   // uniform_buffer
   if (const json* ubo_obj = find_field(root, "uniform_buffer");
       ubo_obj != nullptr && !ubo_obj->is_null()) {
-    if (!ubo_obj->is_object()) {
-      return ErrorCode::invalid_argument;
+    auto parsed_ubo = parse_uniform_buffer_layout(*ubo_obj);
+    if (!parsed_ubo) {
+      return parsed_ubo.error();
     }
-    const auto binding = read_u32(*ubo_obj, "binding");
-    const auto size_bytes = read_u32(*ubo_obj, "size_bytes");
-    if (!size_bytes.has_value()) {
-      return ErrorCode::invalid_argument;
-    }
-    if (*size_bytes > kMaxUboSizeBytes) {
-      return ErrorCode::unsupported_format;
-    }
-    manifest.uniform_buffer.binding = binding.value_or(0U);
-    manifest.uniform_buffer.size_bytes = *size_bytes;
-
-    if (const json* fields_arr = find_field(*ubo_obj, "fields");
-        fields_arr != nullptr && !fields_arr->is_null()) {
-      if (!fields_arr->is_array()) {
-        return ErrorCode::invalid_argument;
-      }
-      std::unordered_set<std::string> seen_field_names;
-      std::vector<std::pair<std::uint64_t, std::uint64_t>> field_ranges;
-      field_ranges.reserve(fields_arr->size());
-      manifest.uniform_buffer.fields.reserve(fields_arr->size());
-      for (const json& f : *fields_arr) {
-        if (!f.is_object()) {
-          return ErrorCode::invalid_argument;
-        }
-        const auto fname = read_string(f, "name");
-        const auto ftype_str = read_string(f, "type");
-        const auto offset = read_u32(f, "offset");
-        const auto size = read_u32(f, "size");
-        if (!fname.has_value() || fname->empty() || !ftype_str.has_value() || !offset.has_value() ||
-            !size.has_value()) {
-          return ErrorCode::invalid_argument;
-        }
-        if (!seen_field_names.insert(*fname).second) {
-          return ErrorCode::invalid_argument;
-        }
-        const auto ftype = parse_uniform_field_type(*ftype_str);
-        if (!ftype.has_value()) {
-          return ErrorCode::unsupported_format;
-        }
-        const std::uint32_t min_size = uniform_field_std140_size(*ftype);
-        if (*size < min_size) {
-          return ErrorCode::invalid_argument;
-        }
-        const std::uint64_t start = static_cast<std::uint64_t>(*offset);
-        const std::uint64_t end = start + static_cast<std::uint64_t>(*size);
-        if (end > static_cast<std::uint64_t>(manifest.uniform_buffer.size_bytes)) {
-          return ErrorCode::invalid_argument;
-        }
-        field_ranges.emplace_back(start, end);
-
-        UniformFieldLayout layout;
-        layout.name = *fname;
-        layout.type = *ftype;
-        layout.offset = *offset;
-        layout.size = *size;
-
-        if (const json* sys = find_field(f, "system"); sys != nullptr && !sys->is_null()) {
-          if (!sys->is_boolean()) return ErrorCode::invalid_argument;
-          layout.is_system = sys->get<bool>();
-        }
-        if (const json* param = find_field(f, "param"); param != nullptr && !param->is_null()) {
-          if (!param->is_string()) return ErrorCode::invalid_argument;
-          layout.param = param->get<std::string>();
-        }
-        if (const json* cs = find_field(f, "color_space"); cs != nullptr && !cs->is_null()) {
-          if (!cs->is_string()) return ErrorCode::invalid_argument;
-          const auto parsed_cs = parse_uniform_color_space(cs->get<std::string>());
-          if (!parsed_cs.has_value()) return ErrorCode::unsupported_format;
-          layout.color_space = *parsed_cs;
-        }
-
-        manifest.uniform_buffer.fields.push_back(std::move(layout));
-      }
-      std::sort(field_ranges.begin(), field_ranges.end());
-      for (std::size_t i = 1U; i < field_ranges.size(); ++i) {
-        if (field_ranges[i].first < field_ranges[i - 1U].second) {
-          return ErrorCode::invalid_argument;
-        }
-      }
-    }
+    manifest.uniform_buffer = std::move(parsed_ubo.value());
   }
 
   // textures
   if (const json* tex_arr = find_field(root, "textures");
       tex_arr != nullptr && !tex_arr->is_null()) {
-    if (!tex_arr->is_array()) {
+    auto parsed_tex = parse_texture_slots(*tex_arr, &manifest.uniform_buffer);
+    if (!parsed_tex) {
+      return parsed_tex.error();
+    }
+    manifest.textures = std::move(parsed_tex.value());
+  }
+
+  // 校验所有着色器的有效 (uniform_buffer, textures) 组合不存在 binding 冲突（包含回退顶层时的交叉场景）。
+  if (!manifest.entry_shader.empty()) {
+    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(""),
+                                          manifest.shader_textures(""))) {
       return ErrorCode::invalid_argument;
     }
-    if (tex_arr->size() > kMaxTextureBindings) {
-      return ErrorCode::unsupported_format;
-    }
-    std::unordered_set<std::uint32_t> seen_bindings;
-    manifest.textures.reserve(tex_arr->size());
-    for (const json& item : *tex_arr) {
-      if (!item.is_object()) {
-        return ErrorCode::invalid_argument;
-      }
-      const auto binding = read_u32(item, "binding");
-      const auto tname = read_string(item, "name");
-      const auto src_str = read_string(item, "source");
-      if (!binding.has_value() || !tname.has_value() || tname->empty() || !src_str.has_value()) {
-        return ErrorCode::invalid_argument;
-      }
-      if (*binding == 0U) {
-        // Section 4.3 契约：binding 0 永久保留给 UBO，纹理绑定从 1 开始。
-        return ErrorCode::invalid_argument;
-      }
-      if (!seen_bindings.insert(*binding).second) {
-        return ErrorCode::invalid_argument;
-      }
-      if (manifest.uniform_buffer.size_bytes > 0U && *binding == manifest.uniform_buffer.binding) {
-        return ErrorCode::invalid_argument;
-      }
-      const auto src = parse_texture_source(*src_str);
-      if (!src.has_value()) {
-        return ErrorCode::unsupported_format;
-      }
-
-      EffectTextureSlot slot;
-      slot.binding = *binding;
-      slot.name = *tname;
-      slot.source = *src;
-
-      if (const json* path_val = find_field(item, "path");
-          path_val != nullptr && !path_val->is_null()) {
-        if (!path_val->is_string()) return ErrorCode::invalid_argument;
-        slot.path = path_val->get<std::string>();
-      }
-      if (slot.source == TextureSource::package_asset) {
-        if (!is_safe_relative_package_path(slot.path)) {
-          return ErrorCode::invalid_argument;
-        }
-      }
-
-      if (const json* cm = find_field(item, "color_mode"); cm != nullptr && !cm->is_null()) {
-        if (!cm->is_string()) return ErrorCode::invalid_argument;
-        const auto parsed_cm = parse_texture_color_mode(cm->get<std::string>());
-        if (!parsed_cm.has_value()) return ErrorCode::unsupported_format;
-        slot.color_mode = *parsed_cm;
-      }
-      if (const json* flt = find_field(item, "filter"); flt != nullptr && !flt->is_null()) {
-        if (!flt->is_string()) return ErrorCode::invalid_argument;
-        const auto parsed_flt = parse_sampler_filter(flt->get<std::string>());
-        if (!parsed_flt.has_value()) return ErrorCode::unsupported_format;
-        slot.filter = *parsed_flt;
-      }
-      if (const json* addr = find_field(item, "address"); addr != nullptr && !addr->is_null()) {
-        if (!addr->is_string()) return ErrorCode::invalid_argument;
-        const auto parsed_addr = parse_sampler_address(addr->get<std::string>());
-        if (!parsed_addr.has_value()) return ErrorCode::unsupported_format;
-        slot.address = *parsed_addr;
-      }
-
-      manifest.textures.push_back(std::move(slot));
+  }
+  for (const auto& [shader_name, _] : manifest.shaders) {
+    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(shader_name),
+                                          manifest.shader_textures(shader_name))) {
+      return ErrorCode::invalid_argument;
     }
   }
 

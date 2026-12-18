@@ -83,9 +83,12 @@ struct VulkanTextureStorage : hal::GpuTexture {
 };
 
 struct VulkanGpuContext::Impl {
+  static constexpr std::size_t kMaxTexturePools = 64U;
+
   struct PoolEntry {
     hal::TextureDescriptor descriptor;
     std::unique_ptr<core::FrameBufferPool> pool;
+    std::uint64_t last_used_seq = 0;
   };
 
   struct PendingFence {
@@ -193,6 +196,7 @@ struct VulkanGpuContext::Impl {
   std::size_t readback_cursor = 0;
 
   std::vector<PoolEntry> pools;
+  std::uint64_t pool_access_seq = 0;
   std::unique_ptr<core::FrameBufferPool> imported_external_pool;
 
   // 独立 FIFO Fence 监控线程：零轮询等待 GPU 完成后唤醒协程并回收命令槽与源帧引用。

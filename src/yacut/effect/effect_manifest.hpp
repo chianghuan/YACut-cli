@@ -147,6 +147,10 @@ struct EffectShaderEntry {
   std::string metal_ios_lib;
   std::string metal_msl;
   std::string entry_point = "frag_main";
+  // Phase 5 多 Pass：命名着色器可独立声明各自的 textures[] 与 uniform_buffer；
+  // 缺省（std::nullopt）时回退顶层 manifest.textures / manifest.uniform_buffer。
+  std::optional<std::vector<EffectTextureSlot>> textures;
+  std::optional<UniformBufferLayout> uniform_buffer;
 
   bool empty() const noexcept {
     return vulkan_spv.empty() && metal_macos_lib.empty() && metal_ios_lib.empty() &&
@@ -171,7 +175,7 @@ struct EffectManifest {
   std::string version;
   EffectKind kind = EffectKind::transition;
   EffectShaderEntry entry_shader;
-  // Phase 5 多 Pass 预留：按命名索引多个着色器。
+  // Phase 5 多 Pass：按命名索引多个着色器。
   std::unordered_map<std::string, EffectShaderEntry> shaders;
   // 可选 Lua 5.4 参数脚本声明。
   std::optional<EffectScriptDecl> script;
@@ -180,6 +184,13 @@ struct EffectManifest {
   UniformBufferLayout uniform_buffer;
 
   const EffectParamDecl* find_param(std::string_view name) const noexcept;
+  // 按名称查找着色器条目：shader_name 为空返回 entry_shader（若非空），否则查 shaders[name]。
+  const EffectShaderEntry* find_shader(std::string_view shader_name) const noexcept;
+  // 返回指定着色器的有效 UBO 布局（优先着色器私有 uniform_buffer，缺省回退顶层 manifest.uniform_buffer）。
+  const UniformBufferLayout& shader_uniform_buffer(std::string_view shader_name) const noexcept;
+  // 返回指定着色器的有效纹理槽位表（优先着色器私有 textures，缺省回退顶层 manifest.textures）。
+  const std::vector<EffectTextureSlot>& shader_textures(
+      std::string_view shader_name) const noexcept;
 };
 
 // 解析并校验 manifest.json；warnings 可选，用于收集非致命提示。

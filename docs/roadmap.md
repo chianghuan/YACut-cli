@@ -2,7 +2,7 @@
 
 > **愿景**：打造一套 **视频 + 音频 + 特效** 三位一体的 **Agent-Native 跨平台 NLE 引擎与 CLI 工具链**——不仅让 AI Agent 能看、能听、能编排剪辑和导出成片，还能基于用户素材自主创作、校验并生产可跨端复用的特效与转场资产。
 >
-> **基线日期**：2026-12-17（严格对照当前仓库真实源码与实测结果维护；当前未收口问题与缺口明细见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
+> **基线日期**：2026-12-18（严格对照当前仓库真实源码与实测结果维护；当前未收口问题与缺口明细见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
 
 ---
 
@@ -17,9 +17,9 @@
 
 ---
 
-## 2. 现有能力盘点（2026-12-17 Real Baseline）
+## 2. 现有能力盘点（2026-12-18 Real Baseline）
 
-截至 2026-12-17，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux 硬件加速管线及基准回归体系均已落地并通过实机全量单测与对抗压测（macOS arm64：623/623 单测 + 35/35 压测；Windows x64 RTX 3060 Ti：642/642 单测 + 35/35 压测；详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
+截至 2026-12-18，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux 硬件加速管线、统一三段式草稿与泛型关键帧、`.yafx` 动态特效/转场资源包全链路（Phase 1–5，含 Lua 5.4.7 沙箱与 Multi-Pass 声明式 GPU 编排）及基准回归体系均已落地并通过实机全量单测与对抗压测（详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md)、[effect_package_design.md](effect_package_design.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
 
 - **核心运行时与多轨架构**：
   - C++20 无栈协程（`Task` / `when_all`）、分层执行器（通用线程池、轨道独立 Strand、独立音频线程池 `audio_pool`、预热线程池 `prewarm_pool`、`TimerExecutor`）、`TokenAdmission` 背压、`EpochSource` / `CancelView` 代次全链路毫秒级取消与超时后台安全回收。
@@ -99,19 +99,24 @@ flowchart LR
 
 ---
 
-### Milestone 3：独立 Effect 组件、动态 Shader 管线与特效生产 CLI（⏳ 核心差异化）
+### Milestone 3：独立 Effect 组件、动态 Shader 管线与特效生产 CLI（🟡 `.yafx` 转场与 Multi-Pass 核心已落地）
 
-目标：替换当前透传占位的特效与遮罩算子，解耦出独立的 **Effect 组件** 与 **AI 特效生产工具链**，实现“用户提供素材 → AI 创作/自检特效与转场 → 打包下发全端复用”（架构参考详见 [effects_and_ai_reference.md](effects_and_ai_reference.md)）。
+目标：基于已落地的 `.yafx` 动态 Shader 与 Lua 5.4.7 沙箱底座，进一步替换透传占位的特效与遮罩算子，补齐独立 **Effect 组件** 与 **AI 特效生产工具链**，实现“用户提供素材 → AI 创作/自检特效与转场 → 打包下发全端复用”（详见 [effect_package_design.md](effect_package_design.md) 与 [effects_and_ai_reference.md](effects_and_ai_reference.md)）。
 
-- [ ] **独立 Effect 组件与脚本化动态 Shader 管线（`KI-07`）**：
-  - 替换 `EffectOp` / `MaskApplyOp` 透传占位，接入 `RenderNodeEvaluator`（同流水线共享 `IGpuContext`，跨 `clone()` 独立，兼容 `retarget` 原位复用）；
-  - 三层解耦契约：声明式 Render Graph JSON + 轻量脚本编排（Lua 5.4 / Luau 沙箱与指令数熔断）+ 运行时动态 Shader 元数据反射（Uniform / 纹理槽位）与多 Pass 渲染图编排；
-  - 补齐混合模式（Blend Mode）、跨轨遮罩（Track Matte）、滤镜、调色原语、扩充转场库（当前 `TransitionOp` 仅实现 `dissolve` 叠化）与内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
+**已完成项**：
+- [x] **`.yafx` 动态特效/转场包底座、Lua 5.4.7 纯函数沙箱与 Phase 5 Multi-Pass GPU 编排（Phase 1–5 全链路）**：
+  - 落地 `src/yacut/effect/`（`.yafx` ZIP/目录加载器、SHA-256 注册表、纯 C++ SPIR-V 能力白名单与配额门禁、`DirectUniformEvaluator` 与 `LuaEffectParamEvaluator` Lua 5.4.7 沙箱含指令熔断/2 MiB 内存限额/冻结白名单 stdlib）、`tools/pack_yafx.py` 跨平台 SPIR-V/MSL/metallib 打包工具、`hal::ICustomShaderRenderer`（Metal + Vulkan）与 `EffectGpuCache`；
+  - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` 与 `TransitionOp` 单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 及 Draft 17/18/19 实测验收。
+
+**当前剩余项**：
+- [ ] **独立 Effect 组件、单片段滤镜链与高级渲染节点（`KI-07`）**：
+  - 复用 `.yafx` 与 `ICustomShaderRenderer` 替换 `EffectOp` / `MaskApplyOp` 透传占位，开放草稿 `clip.effects[]`、`adjustment` 调节层与跨轨遮罩（Track Matte）；
+  - 补齐混合模式（Blend Mode）、滤镜与调色原语、持续扩充 `.yafx` 转场/滤镜资产库，并内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
 - [ ] **AI 特效生产 CLI（`yacut-effect`）**：
-  - 定义标准化 **特效资产包规范（`.mfx`）**：`manifest.json`（含 `required_capabilities` 能力协商与降级 Variant）+ 通用贴图/LUT/素材 + 多目标 Shader（单包内含 `spv` / `msl` / `gles3` Fat Bundle，全端共用）；
-  - `effect compile / validate`：离线编译与语法/契约校验（GLSL/ISF/WGSL → SPIR-V / MSL / GLSL ES），返回精确报错行号供 AI 迭代修复；
+  - 基于已定稿的 **`.yafx` 特效资产包规范**（含 `manifest.json`、跨平台 SPIR-V / MSL / `.metallib` 及按需扩展的 GLES3 产物与能力协商降级），封装面向 AI Agent 的 `yacut-effect` 命令行闭环：
+  - `effect compile / validate`：封装 `tools/pack_yafx.py` 与 SPIR-V 校验能力，返回精确报错行号供 AI 迭代修复；
   - `effect preview`：输入用户素材或标准测试图，无头渲染特效/转场预览 Contact Sheet 或短片，供 AI Agent 视觉验收；
-  - `effect pack`：一键打包为可下发、跨端即插即用的标准特效包。
+  - `effect pack`：一键打包为可下发、跨端即插即用的标准 `.yafx` 特效包。
 - [ ] **视觉抠像与运动跟踪（VFX & CV 延伸）**：
   - 色度抠像（Chroma Key，含溢色抑制 Spill Suppression 与边缘羽化）与基于视觉模型的人像/主体智能抠图（Alpha Matting）；
   - 点跟踪与平面跟踪（Motion Tracking），支撑贴纸、字幕、马赛克或局部特效随画面主体绑定。
@@ -146,7 +151,7 @@ flowchart LR
   - **鸿蒙 NEXT（OHOS）**：落地 AVCodec Kit 硬编硬解 + `OH_NativeBuffer` 外部纹理、XComponent + Vulkan/GLES3 渲染、Image Kit 与 `OHAudio` 音频输出；
   - **移动端精简色彩后端**：在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
 - [ ] **高阶 NLE 工程能力（`KI-04`、`KI-13`）**：
-  - **复合片段（Compound Clip）产品化与生命周期收口**：启用前将 `SequenceSpec` 内的 `timeline` / `effect_params` 裸指针升级为 `std::shared_ptr<const ...>`，并打通草稿入口与跨帧 `RenderPlan` 缓存；
+  - **复合片段（Compound Clip）产品化**：`SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>` 且 `CachedRenderPlanBuilder` 已切至 `std::weak_ptr<const SequenceSpec>`；剩余打通草稿入口与跨帧 `RenderPlan` 缓存；
   - **增量编辑命令 API 与 Undo/Redo 历史栈**（面向重度交互式 UI 宿主）；
   - **4K / 长 GOP 自动代理剪辑（Proxy Media）**与缓存管理（支持关联无人机/运动相机 `.LRF`/`.LRV` 机内代理）；
   - **导出断点续导**（基于 fMP4 / 关键帧分段合并）、球面元数据 `sv3d`/`st3d` 透传，以及调色节点级 `ACEScg ↔ ACEScct` 实时调色原语。
@@ -157,7 +162,7 @@ flowchart LR
 
 ## 4. 当前真实缺口与里程碑映射总览
 
-> 下表仅列出截至 2026-12-17 **尚未完成**的缺口，并与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) 保持一一对应。
+> 下表仅列出截至 2026-12-18 **尚未完成**的缺口，并与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) 保持对应。
 
 | 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
 | --- | --- | :---: | --- |
@@ -166,15 +171,15 @@ flowchart LR
 | 性能与显存 | 基于输出画布与图层缩放的反向分辨率推导（控制 4K/8K 显存） | `KI-03` | Milestone 1 |
 | 色彩管线 | 片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT（`D-Log M` / `I-Log` / `GP-Log`） | `KI-08` | Milestone 1 |
 | 跨平台验证与边界 | Linux 全链路实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 1 |
-| 基础构图 | 单片段 Crop / Flip / 片段级 `FillMode` | `KI-07` | Milestone 1 |
+| 基础构图 | 单片段 Flip（水平/垂直镜像）/ 片段级 `FillMode` | `KI-07` | Milestone 1 |
 | Agent 闭环与交付 | Workflow / Export Preset + Preflight 跨层校验 | `KI-12` | Milestone 2 |
 | Agent 闭环与交付 | `yacut-cli` MVP（`probe` / `inspect-video` / `extract-audio` / `validate` / `export`）+ Draft Validator | `KI-12` | Milestone 2 |
 | Agent 闭环与交付 | 音频感知 `audio analyze`（波形峰值 / LUFS 响度 / 静音段检测） | `KI-12` | Milestone 2 |
-| 渲染与特效 | 独立 Effect 组件（替换 `EffectOp`/`MaskApplyOp` 透传）、脚本化动态 Shader、多转场与 360° Reframe | `KI-07` | Milestone 3 |
-| 渲染与特效 | 特效生产 CLI（`yacut-effect`：多目标编译校验 / 无头预览 / `.mfx` Fat Bundle） | `KI-07` | Milestone 3 |
+| 渲染与特效 | 独立 Effect 组件（替换 `EffectOp`/`MaskApplyOp` 透传、接入 `clip.effects[]`/调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
+| 渲染与特效 | 特效生产 CLI（`yacut-effect`：基于 `.yafx` 规范的多目标编译校验 / 无头预览 / 一键打包） | `KI-07` | Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | — | Milestone 3 |
 | 专业音频与语音 | 变速不变调（Time-Stretch）、LUFS 响度归一化、Audio Ducking、SIMD/`vDSP` 混音与音频 CLI | `KI-10` | Milestone 4 |
 | 专业音频与语音 | 语音识别（STT / 词级时间戳）与语音合成（TTS） | — | Milestone 4 |
-| 编辑表现力 | 字幕与文字轨（SRT/ASS、CJK 排版/描边/阴影/背景框）与通用关键帧/贝塞尔缓动系统 | `KI-07` | Milestone 4 |
+| 编辑表现力 | 字幕与文字轨（SRT/ASS、CJK 排版/描边/阴影/背景框） | `KI-07` | Milestone 4 |
 | 跨平台原生落地 | iOS / Android / 鸿蒙 OHOS 原生音频、渲染、硬编硬解与移动端精简内置 Log/ODT | `KI-06` · `KI-09` | Milestone 5 |
-| 高阶 NLE 工程 | 复合片段产品化（收口 `SequenceSpec` 裸指针）、增量编辑/Undo-Redo、代理剪辑、断点续导 | `KI-04` · `KI-13` | Milestone 5 |
+| 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑、断点续导 | `KI-04` · `KI-13` | Milestone 5 |

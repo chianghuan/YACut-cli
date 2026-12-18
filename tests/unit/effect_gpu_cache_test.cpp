@@ -307,14 +307,29 @@ TEST(effect_gpu_cache, ProgramCachingDeduplicationAndMultiPassSelection) {
   EXPECT_EQ(renderer.custom().recorded_loads.size(), 2U);
   EXPECT_EQ(cache.program_cache_size(), 2U);
 
-  // 3. Phase 5 多 Pass 命名着色器查找与不存在着色器报错。
+  // 3. Phase 5 多 Pass 命名着色器查找、私有 UBO/纹理绑定传递与不存在着色器报错。
   EffectPackage multi_pkg = pkg;
   multi_pkg.shaders.emplace("blur_h", pkg.entry_shader);
+  {
+    yacut::effect::EffectShaderEntry blur_manifest_entry = pkg.manifest.entry_shader;
+    yacut::effect::UniformBufferLayout blur_ubo;
+    blur_ubo.binding = 0U;
+    blur_ubo.size_bytes = 32U;
+    blur_manifest_entry.uniform_buffer = blur_ubo;
+    blur_manifest_entry.textures = std::vector<yacut::effect::EffectTextureSlot>{
+        yacut::effect::EffectTextureSlot{
+            .binding = 1U, .name = "u_src", .source = yacut::effect::TextureSource::prev_pass},
+    };
+    multi_pkg.manifest.shaders.emplace("blur_h", std::move(blur_manifest_entry));
+  }
   auto h3 = cache.get_or_load_program(multi_pkg, "blur_h", PixelFormat::rgba16f);
   ASSERT_TRUE(h3.has_value());
   EXPECT_NE(h3.value(), h1.value());
   EXPECT_EQ(renderer.custom().recorded_loads.size(), 3U);
   EXPECT_EQ(renderer.custom().recorded_loads[2].cache_key, pkg.sha256 + ":blur_h");
+  EXPECT_EQ(renderer.custom().recorded_loads[2].ubo_size_bytes, 32U);
+  ASSERT_EQ(renderer.custom().recorded_loads[2].texture_bindings.size(), 1U);
+  EXPECT_EQ(renderer.custom().recorded_loads[2].texture_bindings[0], 1U);
 
   auto missing = cache.get_or_load_program(multi_pkg, "nonexistent_pass", PixelFormat::rgba16f);
   EXPECT_FALSE(missing.has_value());

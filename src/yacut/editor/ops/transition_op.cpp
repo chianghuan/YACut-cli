@@ -169,30 +169,125 @@ struct ResolvedPackageAssetSlot {
   effect::TextureColorMode color_mode = effect::TextureColorMode::data;
 };
 
+bool matches_filename_or_stem(std::string_view rel_path, std::string_view ref) noexcept {
+  const std::size_t slash = rel_path.find_last_of('/');
+  const std::string_view filename =
+      (slash == std::string_view::npos) ? rel_path : rel_path.substr(slash + 1U);
+  if (filename == ref) {
+    return true;
+  }
+  const std::size_t dot = filename.find_last_of('.');
+  return dot != std::string_view::npos && filename.substr(0U, dot) == ref;
+}
+
+std::optional<ResolvedPackageAssetSlot> find_asset_in_slots(
+    const std::vector<effect::EffectTextureSlot>& slots, std::string_view ref,
+    const effect::PassTextureBinding& tb, bool exact_slot_first) noexcept {
+  if (exact_slot_first) {
+    for (const effect::EffectTextureSlot& slot : slots) {
+      if (slot.source == effect::TextureSource::package_asset && slot.path == ref &&
+          (slot.binding == tb.binding || slot.name == tb.name)) {
+        return ResolvedPackageAssetSlot{slot.path, slot.color_mode};
+      }
+    }
+  }
+  for (const effect::EffectTextureSlot& slot : slots) {
+    if (slot.source == effect::TextureSource::package_asset &&
+        (slot.path == ref || slot.name == ref)) {
+      return ResolvedPackageAssetSlot{slot.path, slot.color_mode};
+    }
+  }
+  return std::nullopt;
+}
+
+template <typename MatcherFn>
+std::optional<ResolvedPackageAssetSlot> find_asset_across_shaders_deterministic(
+    const std::unordered_map<std::string, effect::EffectShaderEntry>& shaders,
+    const MatcherFn& matcher) noexcept {
+  const std::string* best_key = nullptr;
+  std::optional<ResolvedPackageAssetSlot> best_hit;
+  for (const auto& [shader_key, entry] : shaders) {
+    if (!entry.textures.has_value()) {
+      continue;
+    }
+    if (best_key != nullptr && shader_key >= *best_key) {
+      continue;
+    }
+    if (auto hit = matcher(*entry.textures); hit.has_value()) {
+      best_key = &shader_key;
+      best_hit = *hit;
+    }
+  }
+  return best_hit;
+}
+
 ResolvedPackageAssetSlot resolve_package_asset_slot(
-    const effect::EffectPackage& pkg, const effect::PassTextureBinding& tb) noexcept {
+    const effect::EffectPackage& pkg, std::string_view shader_name,
+    const effect::PassTextureBinding& tb) noexcept {
   std::string_view ref = tb.resource_ref;
   constexpr std::string_view kPkgPrefix = "pkg:";
   if (ref.starts_with(kPkgPrefix)) {
     ref.remove_prefix(kPkgPrefix.size());
   }
-  for (const effect::EffectTextureSlot& slot : pkg.manifest.textures) {
-    if (slot.source != effect::TextureSource::package_asset) {
-      continue;
-    }
-    if (slot.path == ref && (slot.binding == tb.binding || slot.name == tb.name)) {
-      return {slot.path, slot.color_mode};
-    }
+
+  // 1. 优先查当前 Pass 着色器的 textures[]（同时匹配 path 与 binding/name，兼容多 Pass 私有槽位）。
+  if (auto hit = find_asset_in_slots(pkg.manifest.shader_textures(shader_name), ref, tb, true);
+      hit.has_value()) {
+    return *hit;
   }
-  for (const effect::EffectTextureSlot& slot : pkg.manifest.textures) {
-    if (slot.source != effect::TextureSource::package_asset) {
-      continue;
-    }
-    if (slot.path == ref || slot.name == ref) {
-      return {slot.path, slot.color_mode};
-    }
+  // 2. 回退查顶层 manifest.textures[]。
+  if (auto hit = find_asset_in_slots(pkg.manifest.textures, ref, tb, false); hit.has_value()) {
+    return *hit;
   }
+  // 3. 回退查其它命名着色器的 textures[]（按字典序最小 shader 名确定性选择，避免哈希桶序漂移）。
+  if (auto hit = find_asset_across_shaders_deterministic(
+          pkg.manifest.shaders,
+          [&](const std::vector<effect::EffectTextureSlot>& slots) noexcept {
+            return find_asset_in_slots(slots, ref, tb, false);
+          });
+      hit.has_value()) {
+    return *hit;
+  }
+  // 4. 若 ref 为短名（如 "noise_mask"），按文件名/去扩展名回退匹配声明的 package_asset 槽位。
+  auto find_by_stem = [&](const std::vector<effect::EffectTextureSlot>& slots) noexcept
+      -> std::optional<ResolvedPackageAssetSlot> {
+    for (const effect::EffectTextureSlot& slot : slots) {
+      if (slot.source == effect::TextureSource::package_asset &&
+          matches_filename_or_stem(slot.path, ref)) {
+        return ResolvedPackageAssetSlot{slot.path, slot.color_mode};
+      }
+    }
+    return std::nullopt;
+  };
+  if (auto hit = find_by_stem(pkg.manifest.shader_textures(shader_name)); hit.has_value()) {
+    return *hit;
+  }
+  if (auto hit = find_by_stem(pkg.manifest.textures); hit.has_value()) {
+    return *hit;
+  }
+  if (auto hit = find_asset_across_shaders_deterministic(pkg.manifest.shaders, find_by_stem);
+      hit.has_value()) {
+    return *hit;
+  }
+
   return {ref, effect::TextureColorMode::data};
+}
+
+// 精确活性分析：判断 rt_name 在 after_pass_idx 之后、下一次被覆写前是否仍会被读取。
+// 用于死 RT 提前释放，使 16-pass 复杂特效的峰值中间显存保持在最小活跃集。
+bool rt_read_before_overwrite(const std::vector<effect::PassDispatch>& passes,
+                              std::size_t after_pass_idx, std::string_view rt_name) noexcept {
+  for (std::size_t j = after_pass_idx + 1U; j < passes.size(); ++j) {
+    for (const effect::PassTextureBinding& tb : passes[j].textures) {
+      if (tb.source == effect::TextureSource::prev_pass && tb.resource_ref == rt_name) {
+        return true;
+      }
+    }
+    if (passes[j].output == rt_name) {
+      return false;
+    }
+  }
+  return false;
 }
 
 // 执行 .yafx 自定义转场（支持 Phase 3 单 Pass 与 Phase 5 声明式 Multi-Pass）。
@@ -292,19 +387,25 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
   std::unordered_map<std::string, core::FrameRef> intermediate_rts;
   core::FrameRef last_output;
 
-  for (const effect::PassDispatch& pass : eval_plan.passes) {
+  const std::size_t pass_count = eval_plan.passes.size();
+  for (std::size_t pass_idx = 0U; pass_idx < pass_count; ++pass_idx) {
     if (token.cancelled()) {
       co_return core::ErrorCode::cancelled;
     }
 
+    const effect::PassDispatch& pass = eval_plan.passes[pass_idx];
+    const bool is_last_pass = (pass_idx + 1U == pass_count);
     const bool is_final = pass.output.empty() || pass.output == "final";
+    if (is_last_pass != is_final) {
+      std::fprintf(stderr,
+                   "[transition] warning: invalid pass output '%s' at pass %zu/%zu for "
+                   "package='%s'; falling back to cross_dissolve\n",
+                   pass.output.c_str(), pass_idx + 1U, pass_count, pkg->manifest.id.c_str());
+      co_return core::ErrorCode::invalid_argument;
+    }
     const float clamped_scale = is_final ? 1.0F : std::clamp(pass.scale, 0.0625F, 1.0F);
-    const std::uint32_t pass_w = std::max<std::uint32_t>(
-        1U, static_cast<std::uint32_t>(std::lround(static_cast<double>(op.canvas_width) *
-                                                   static_cast<double>(clamped_scale))));
-    const std::uint32_t pass_h = std::max<std::uint32_t>(
-        1U, static_cast<std::uint32_t>(std::lround(static_cast<double>(op.canvas_height) *
-                                                   static_cast<double>(clamped_scale))));
+    const std::uint32_t pass_w = effect::scale_pass_dimension(op.canvas_width, clamped_scale);
+    const std::uint32_t pass_h = effect::scale_pass_dimension(op.canvas_height, clamped_scale);
     const hal::TextureDescriptor out_desc = ctx.output_descriptor(pass_w, pass_h);
 
     auto prog = ctx.effect_gpu_cache().get_or_load_program(*pkg, pass.shader_name, out_desc.format);
@@ -328,7 +429,8 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
           tex_frame = norm_b.value();
           break;
         case effect::TextureSource::package_asset: {
-          const ResolvedPackageAssetSlot resolved = resolve_package_asset_slot(*pkg, tb);
+          const ResolvedPackageAssetSlot resolved =
+              resolve_package_asset_slot(*pkg, pass.shader_name, tb);
           auto loaded_tex = ctx.effect_gpu_cache().get_or_load_asset_texture(
               *pkg, resolved.rel_path, resolved.color_mode, working_color);
           if (!loaded_tex || !loaded_tex.value().valid()) {
@@ -421,10 +523,23 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
 
     last_output = std::move(rendered.value().frame);
     if (!is_final) {
-      intermediate_rts.insert_or_assign(pass.output, last_output);
+      if (rt_read_before_overwrite(eval_plan.passes, pass_idx, pass.output)) {
+        intermediate_rts.insert_or_assign(pass.output, last_output);
+      } else {
+        intermediate_rts.erase(pass.output);
+      }
+    }
+    // 立即回收不再被后续 Pass 消费的死中间 RT（GPU 侧由后端 command completion handler 保活至执行完毕）。
+    for (auto it = intermediate_rts.begin(); it != intermediate_rts.end();) {
+      if (!rt_read_before_overwrite(eval_plan.passes, pass_idx, it->first)) {
+        it = intermediate_rts.erase(it);
+      } else {
+        ++it;
+      }
     }
   }
 
+  intermediate_rts.clear();
   if (!last_output.valid()) {
     co_return core::ErrorCode::render_failed;
   }

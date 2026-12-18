@@ -24,6 +24,20 @@ namespace yacut::effect {
 // TransitionOp 共享同一事实源）。
 inline constexpr std::size_t kMaxPassesPerEffect = 16U;
 
+// 按 Pass 缩放比例计算实际渲染目标维度（四舍五入且保底 >= 1），
+// 由 LuaEffectParamEvaluator、TransitionOp 与基准测试共用单一事实源（SSOT）。
+inline constexpr std::uint32_t scale_pass_dimension(std::uint32_t dim, float scale) noexcept {
+  if (dim == 0U) {
+    return 0U;
+  }
+  const double scaled = static_cast<double>(dim) * static_cast<double>(scale);
+  if (!(scaled > 0.0)) {
+    return 1U;
+  }
+  const auto rounded = static_cast<std::uint32_t>(scaled + 0.5);
+  return rounded < 1U ? 1U : rounded;
+}
+
 struct SystemUniforms {
   float progress = 0.0F;
   float duration_sec = 0.0F;

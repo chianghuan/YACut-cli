@@ -99,6 +99,9 @@ class FrameBufferPool {
   // 取出一个缓冲：空闲则复用（零堆分配），否则走 traits.create。
   BufferHandle acquire();
 
+  // 立即销毁当前滞留在空闲链表中的所有保留缓冲（不影响已借出缓冲与后续 acquire）。
+  void clear_retained() noexcept;
+
   // 统计（测试与诊断用）。
   std::size_t retained_count() const noexcept;    // 池中待复用槽位数
   std::size_t live_count() const noexcept;        // 在外被引用的缓冲数

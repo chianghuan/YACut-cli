@@ -866,3 +866,148 @@ TEST(effect_package, AuditRegressionEdgeCases) {
     EXPECT_EQ(v2->assets.at("assets/noise.bin"), to_bytes("v2_updated"));
   }
 }
+
+TEST(effect_package, MultiShaderPerPassLayoutFallbackAndPackageLoadValidation) {
+  constexpr std::string_view kMultiShaderManifest = R"json({
+    "schema_version": 1,
+    "id": "com.yacut.transition.multi_shader_layout_test",
+    "version": "1.0.0",
+    "kind": "transition",
+    "entry_shader": {
+      "vulkan_spv": "shaders/combine.spv",
+      "metal_msl": "shaders/combine.metal",
+      "entry_point": "frag_main"
+    },
+    "shaders": {
+      "extract": {
+        "vulkan_spv": "shaders/extract.spv",
+        "metal_msl": "shaders/extract.metal",
+        "entry_point": "frag_main",
+        "textures": [
+          { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+          { "binding": 2, "name": "u_noise", "source": "package_asset", "path": "assets/shader_only_noise.png", "color_mode": "data", "address": "repeat" }
+        ],
+        "uniform_buffer": {
+          "binding": 0,
+          "size_bytes": 32,
+          "fields": [
+            { "name": "u_progress",   "type": "f32",  "offset": 0, "size": 4, "system": true },
+            { "name": "u_resolution", "type": "vec2", "offset": 8, "size": 8, "system": true },
+            { "name": "u_gain",       "type": "f32",  "offset": 16, "size": 4 }
+          ]
+        }
+      },
+      "fallback_pass": {
+        "vulkan_spv": "shaders/fallback.spv",
+        "metal_msl": "shaders/fallback.metal"
+      },
+      "combine": {
+        "vulkan_spv": "shaders/combine.spv",
+        "metal_msl": "shaders/combine.metal",
+        "textures": [
+          { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+          { "binding": 2, "name": "u_tex_b", "source": "input_b" },
+          { "binding": 3, "name": "u_glow",  "source": "prev_pass" }
+        ],
+        "uniform_buffer": {
+          "binding": 0,
+          "size_bytes": 16,
+          "fields": [
+            { "name": "u_progress", "type": "f32", "offset": 0, "size": 4, "system": true }
+          ]
+        }
+      }
+    },
+    "textures": [
+      { "binding": 1, "name": "u_top_a", "source": "input_a" }
+    ],
+    "uniform_buffer": {
+      "binding": 0,
+      "size_bytes": 48,
+      "fields": [
+        { "name": "u_progress", "type": "f32", "offset": 0, "size": 4, "system": true }
+      ]
+    }
+  })json";
+
+  const auto spv_ok = make_spirv(0x00010300U, {1U});
+  const auto spv_bad_cap = make_spirv(0x00010300U, {1U, 10U /*Float64*/});
+  const auto msl = to_bytes("fragment float4 frag_main() { return float4(1.0); }");
+  const auto noise = to_bytes("SHADER_ONLY_NOISE");
+
+  // 1. Valid multi-shader package: per-shader UBO/textures override top-level, omitted shader falls back,
+  //    and assets declared only in shaders[name].textures[] are loaded & included in sha256.
+  const auto valid_zip = build_store_zip({
+      {"manifest.json", to_bytes(kMultiShaderManifest)},
+      {"shaders/extract.spv", spv_ok},
+      {"shaders/extract.metal", msl},
+      {"shaders/fallback.spv", spv_ok},
+      {"shaders/fallback.metal", msl},
+      {"shaders/combine.spv", spv_ok},
+      {"shaders/combine.metal", msl},
+      {"assets/shader_only_noise.png", noise},
+  });
+  const auto loaded = yacut::effect::load_effect_package_from_zip_bytes(valid_zip);
+  ASSERT_TRUE(loaded.has_value());
+  const EffectPackage& pkg = loaded.value();
+  EXPECT_EQ(pkg.shaders.size(), std::size_t{3});
+  EXPECT_EQ(pkg.manifest.shader_uniform_buffer("extract").size_bytes, std::uint32_t{32});
+  EXPECT_EQ(pkg.manifest.shader_textures("extract").size(), std::size_t{2});
+  EXPECT_EQ(pkg.manifest.shader_uniform_buffer("combine").size_bytes, std::uint32_t{16});
+  EXPECT_EQ(pkg.manifest.shader_textures("combine").size(), std::size_t{3});
+  // Omitted per-shader UBO/textures fall back to top-level manifest values.
+  EXPECT_EQ(pkg.manifest.shader_uniform_buffer("fallback_pass").size_bytes, std::uint32_t{48});
+  ASSERT_EQ(pkg.manifest.shader_textures("fallback_pass").size(), std::size_t{1});
+  EXPECT_EQ(pkg.manifest.shader_textures("fallback_pass")[0].name, std::string("u_top_a"));
+  ASSERT_TRUE(pkg.assets.contains("assets/shader_only_noise.png"));
+  EXPECT_EQ(pkg.assets.at("assets/shader_only_noise.png"), noise);
+
+  // 2. Invalid SPIR-V in a named shader MUST fail package load.
+  const auto bad_named_spv_zip = build_store_zip({
+      {"manifest.json", to_bytes(kMultiShaderManifest)},
+      {"shaders/extract.spv", spv_bad_cap},
+      {"shaders/extract.metal", msl},
+      {"shaders/fallback.spv", spv_ok},
+      {"shaders/fallback.metal", msl},
+      {"shaders/combine.spv", spv_ok},
+      {"shaders/combine.metal", msl},
+      {"assets/shader_only_noise.png", noise},
+  });
+  EXPECT_EQ(yacut::effect::load_effect_package_from_zip_bytes(bad_named_spv_zip).error(),
+            ErrorCode::unsupported_format);
+
+  // 3. Per-shader UBO > 16KB and per-shader textures > 8 rejected at manifest parse.
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "transition",
+    "shaders": {
+      "huge_ubo": {
+        "metal_msl": "shaders/a.metal",
+        "uniform_buffer": { "binding": 0, "size_bytes": 16400, "fields": [] }
+      }
+    }
+  })")
+                .error(),
+            ErrorCode::unsupported_format);
+
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "transition",
+    "shaders": {
+      "too_many_tex": {
+        "metal_msl": "shaders/a.metal",
+        "textures": [
+          {"binding": 1, "name": "t1", "source": "input_a"},
+          {"binding": 2, "name": "t2", "source": "input_a"},
+          {"binding": 3, "name": "t3", "source": "input_a"},
+          {"binding": 4, "name": "t4", "source": "input_a"},
+          {"binding": 5, "name": "t5", "source": "input_a"},
+          {"binding": 6, "name": "t6", "source": "input_a"},
+          {"binding": 7, "name": "t7", "source": "input_a"},
+          {"binding": 8, "name": "t8", "source": "input_a"},
+          {"binding": 9, "name": "t9", "source": "input_a"}
+        ]
+      }
+    }
+  })")
+                .error(),
+            ErrorCode::unsupported_format);
+}

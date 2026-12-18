@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.transition.glow_burn_wipe",
+  "version": "1.0.0",
+  "kind": "transition",
+  "entry_shader": "combine",
+  "shaders": {
+    "glow_extract_h": {
+      "glsl": "shaders/glow_extract_h.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_tex_a",
+          "source": "input_a",
+          "filter": "linear",
+          "address": "clamp"
+        },
+        {
+          "binding": 2,
+          "name": "u_tex_b",
+          "source": "input_b",
+          "filter": "linear",
+          "address": "clamp"
+        },
+        {
+          "binding": 3,
+          "name": "u_noise",
+          "source": "package_asset",
+          "path": "assets/noise_mask.png",
+          "color_mode": "data",
+          "filter": "linear",
+          "address": "repeat"
+        }
+      ]
+    },
+    "blur_v": {
+      "glsl": "shaders/blur_v.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_src",
+          "source": "prev_pass",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    },
+    "combine": {
+      "glsl": "shaders/combine.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_tex_a",
+          "source": "input_a",
+          "filter": "linear",
+          "address": "clamp"
+        },
+        {
+          "binding": 2,
+          "name": "u_tex_b",
+          "source": "input_b",
+          "filter": "linear",
+          "address": "clamp"
+        },
+        {
+          "binding": 3,
+          "name": "u_noise",
+          "source": "package_asset",
+          "path": "assets/noise_mask.png",
+          "color_mode": "data",
+          "filter": "linear",
+          "address": "repeat"
+        },
+        {
+          "binding": 4,
+          "name": "u_glow",
+          "source": "prev_pass",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    }
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "scripts/eval.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "intensity",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "animatable": true
+    },
+    {
+      "name": "glow",
+      "type": "f64",
+      "default": 1.2,
+      "min": 0.0,
+      "max": 3.0,
+      "animatable": true
+    },
+    {
+      "name": "blur_passes",
+      "type": "i64",
+      "default": 2,
+      "min": 1,
+      "max": 4,
+      "animatable": true
+    },
+    {
+      "name": "edge_color",
+      "type": "rgba",
+      "default": [1.0, 0.45, 0.1, 1.0],
+      "animatable": true
+    }
+  ]
+}
