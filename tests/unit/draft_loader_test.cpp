@@ -50,9 +50,9 @@ struct Fixture {
 };
 
 constexpr std::string_view kMinimalDraft = R"json({
-  "version": 1,
+  "version": 2,
   "canvas": {"width": 1280, "height": 720},
-  "assets": [{"id": "a1", "path": "media/a.mp4"}],
+  "assets": {"a1": "media/a.mp4"},
   "tracks": [
     {"id": "t1", "kind": "video", "clips": [
       {"id": "c1", "type": "video", "asset": "a1", "layer": 2,
@@ -119,7 +119,7 @@ TEST(DraftLoader, IgnoresMistypedOptionalFields) {
   constexpr std::string_view draft = R"json({
     "version": "one",
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": {"path": "media/a.mp4"}},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "layer": "top", "speed": "fast",
@@ -145,9 +145,9 @@ TEST(DraftLoader, IgnoresMistypedOptionalFields) {
 TEST(DraftLoader, SkipsInvalidSourceInAndZeroLengthWindows) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1",
@@ -178,9 +178,9 @@ TEST(DraftLoader, SkipsInvalidSourceInAndZeroLengthWindows) {
 TEST(DraftLoader, NormalizesSpeedAndIgnoresLegacySourceOut) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "speed": 0,
@@ -209,9 +209,9 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 
   // 正向：窗口 1000ms、速度 2.0 —— 源区间终点被推导为 2000ms。
   constexpr std::string_view forward = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "speed": 2,
@@ -233,9 +233,9 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 
   // 倒放（语义 A）：从 source.in=3000ms 起反向播放，窗口 1000ms、速度 2.0 —— 终点推导为 1000ms。
   constexpr std::string_view reverse = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "speed": 2, "reversed": true,
@@ -260,9 +260,9 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1", "reversed": true,
@@ -288,9 +288,9 @@ TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
 TEST(DraftLoader, PreservesTrackOrderAndAssignsStableIds) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [],
+    "assets": {},
     "tracks": [
       {"id": "t2", "kind": "video"},
       {"id": "t1", "kind": "video"},
@@ -316,24 +316,24 @@ TEST(DraftLoader, PreservesTrackOrderAndAssignsStableIds) {
   }
 }
 
-TEST(DraftLoader, TranslatesTransformAttachment) {
+TEST(DraftLoader, TranslatesTransformParams) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 1000},
-         "attachments": [
-           {"type": "transform",
-            "scale": {"x": 0.5, "y": 0.5},
-            "translate": {"x": 0.5, "y": 0}}
-         ]}
+         "source": {"in": 0, "out": 1000}}
       ]}
-    ]
+    ],
+    "params": {
+      "clips": {
+        "c1": {"scale": 0.5, "x": 0.5, "y": 0}
+      }
+    }
   })json";
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
@@ -351,35 +351,38 @@ TEST(DraftLoader, TranslatesTransformAttachment) {
   EXPECT_NEAR(transform->scale_y, 0.5, 1e-9);
 }
 
-TEST(DraftLoader, IgnoresUnknownAttachmentAndKeepsClip) {
+TEST(DraftLoader, IgnoresOrphanParamsAndKeepsClip) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1",
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 1000},
-         "attachments": [{"type": "blur"}]}
+         "source": {"in": 0, "out": 1000}}
       ]}
-    ]
+    ],
+    "params": {
+      "tracks": {"no_such_track": {"volume": 0.5}},
+      "clips": {"no_such_clip": {"scale": 0.5, "x": 0.2}}
+    }
   })json";
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
   ASSERT_TRUE(loaded.has_value());
   EXPECT_EQ(loaded.value().timeline.clips().size(), static_cast<std::size_t>(1));
-  EXPECT_TRUE(has_warning(loaded.value(), "unknown attachment 'blur'"));
+  EXPECT_TRUE(loaded.value().warnings.empty());
   EXPECT_EQ(loaded.value().effect_params.size(), static_cast<std::size_t>(0));
 }
 
 TEST(DraftLoader, KeepsClipOfflineWhenAssetCannotBeOpened) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a9", "path": "media/missing.mp4"}],
+    "assets": {"a9": "media/missing.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a9",
@@ -407,12 +410,12 @@ TEST(DraftLoader, KeepsClipOfflineWhenAssetCannotBeOpened) {
 TEST(DraftLoader, SkipsClipTypeMismatchAndRejectsInvalidPaths) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [
-      {"id": "a1", "path": "C:\\media\\a.mp4"},
-      {"id": "a2", "path": "media/a.mp4"}
-    ],
+    "assets": {
+      "a1": "C:\\media\\a.mp4",
+      "a2": "media/a.mp4"
+    },
     "tracks": [
       {"id": "t1", "kind": "audio", "clips": [
         {"id": "c1", "type": "video", "asset": "a2",
@@ -433,9 +436,9 @@ TEST(DraftLoader, SkipsClipTypeMismatchAndRejectsInvalidPaths) {
 TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}, {"id": "a2", "path": "media/b.m4a"}],
+    "assets": {"a1": "media/a.mp4", "a2": "media/b.m4a"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "v1", "type": "video", "asset": "a1",
@@ -445,10 +448,14 @@ TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
       {"id": "t2", "kind": "audio", "clips": [
         {"id": "a1", "type": "audio", "asset": "a2",
          "timeline": {"start": 0, "end": 1000},
-         "source": {"in": 0, "out": 1000},
-         "attachments": [{"type": "transform", "scale": {"x": 2, "y": 2}}]}
+         "source": {"in": 0, "out": 1000}}
       ]}
-    ]
+    ],
+    "params": {
+      "clips": {
+        "a1": {"scale": 2}
+      }
+    }
   })json";
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
@@ -464,9 +471,9 @@ TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
 TEST(DraftLoader, KeepsHalfOpenClipBoundaries) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "a1",
@@ -499,21 +506,18 @@ TEST(DraftLoader, KeepsHalfOpenClipBoundaries) {
 TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [
-      {"id": "a1", "path": "media/main.mp4"},
-      {"id": "a2", "path": "media/pip.mp4"},
-      {"id": "a3", "path": "media/music.m4a"}
-    ],
+    "assets": {
+      "a1": "media/main.mp4",
+      "a2": "media/pip.mp4",
+      "a3": "media/music.m4a"
+    },
     "tracks": [
       {"id": "v-overlay", "kind": "video", "clips": [
         {"id": "clip-overlay", "type": "video", "asset": "a2", "layer": 1, "reversed": true,
          "timeline": {"start": 0, "end": 3000},
-         "source": {"in": 3000},
-         "attachments": [{"type": "transform",
-                          "scale": {"x": 0.5, "y": 0.5},
-                          "translate": {"x": 0.5, "y": 0}}]}
+         "source": {"in": 3000}}
       ]},
       {"id": "v-main", "kind": "video", "clips": [
         {"id": "clip-main", "type": "video", "asset": "a1", "layer": 0,
@@ -525,7 +529,12 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
          "timeline": {"start": 0, "end": 3000},
          "source": {"in": 0, "out": 3000}}
       ]}
-    ]
+    ],
+    "params": {
+      "clips": {
+        "clip-overlay": {"scale": 0.5, "x": 0.5, "y": 0}
+      }
+    }
   })json";
 
   const auto loaded = yacut::draft::load_draft(draft, fixture.paths, fixture.opener);
@@ -568,9 +577,9 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
 TEST(DraftLoader, RequiresUniqueClipIdPerTrackAndAllowsSameClipIdAcrossTracks) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"type": "video", "asset": "a1",
@@ -611,9 +620,9 @@ TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
   Fixture fixture;
   DraftIdRegistry registry;
   constexpr std::string_view before = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [{"id": "a1", "path": "media/a.mp4"}],
+    "assets": {"a1": "media/a.mp4"},
     "tracks": [
       {"id": "a", "kind": "video", "clips": [
         {"id": "b_c", "type": "video", "asset": "a1",
@@ -625,12 +634,12 @@ TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
 
   // 前方插入新素材、新轨道与新片段，并加入易撞 '_' 拼接键的 track="a_b", clip="c"。
   constexpr std::string_view after = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 1280, "height": 720},
-    "assets": [
-      {"id": "bgm", "path": "media/bgm.m4a"},
-      {"id": "a1", "path": "media/a.mp4"}
-    ],
+    "assets": {
+      "bgm": "media/bgm.m4a",
+      "a1": "media/a.mp4"
+    },
     "tracks": [
       {"id": "a_b", "kind": "video", "clips": [
         {"id": "c", "type": "video", "asset": "a1",

@@ -21,7 +21,9 @@ add_executable(yacut_unit_tests
   unit/clip_demuxer_test.cpp
   unit/draft_asset_test.cpp
   unit/draft_loader_test.cpp
+  unit/draft_model_test.cpp
   unit/draft_path_test.cpp
+  unit/anim_track_test.cpp
   unit/packet_prefetch_test.cpp
   unit/epoch_cancel_test.cpp
   unit/error_trace_test.cpp
@@ -108,6 +110,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/audio_pipeline_test.cpp
     unit/display_orientation_test.cpp
     unit/editor_test.cpp
+    unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
     unit/grabber_and_extract_test.cpp
     unit/media_grabber_test.cpp

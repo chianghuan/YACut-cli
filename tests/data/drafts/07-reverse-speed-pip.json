@@ -1,23 +1,20 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 960,
     "height": 540
   },
-  "assets": [
-    {
-      "id": "a",
+  "assets": {
+    "a": {
       "path": "../media/clip-a.mp4"
     },
-    {
-      "id": "b",
+    "b": {
       "path": "../media/clip-b.mp4"
     },
-    {
-      "id": "c",
+    "c": {
       "path": "../media/clip-c.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v-bg",
@@ -34,20 +31,7 @@
           },
           "source": {
             "in": 0
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 2.25,
-                "y": 2.25
-              },
-              "translate": {
-                "x": 0.125,
-                "y": 0.0
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -68,20 +52,7 @@
           },
           "source": {
             "in": 8000
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 1.2,
-                "y": 1.2
-              },
-              "translate": {
-                "x": 0.05,
-                "y": 0.06
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -100,22 +71,27 @@
           },
           "source": {
             "in": 0
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 0.55,
-                "y": 0.55
-              },
-              "translate": {
-                "x": 0.62,
-                "y": 0.42
-              }
-            }
-          ]
+          }
         }
       ]
     }
-  ]
+  ],
+  "params": {
+    "clips": {
+      "v-bg-c1": {
+        "x": 0.125,
+        "scale": 2.25
+      },
+      "v-pip-reverse-half-c1": {
+        "x": 0.05,
+        "y": 0.06,
+        "scale": 1.2
+      },
+      "v-pip-corner-c1": {
+        "x": 0.62,
+        "y": 0.42,
+        "scale": 0.55
+      }
+    }
+  }
 }

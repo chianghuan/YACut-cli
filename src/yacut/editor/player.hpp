@@ -127,6 +127,10 @@ class YACutPlayer {
   // 触发首帧同步与预热前原子发布，失败时保持旧内容与旧参数不变。
   core::Status rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params = {});
 
+  // 由编辑器在纯 L1 参数热更后调用：非播放态下以当前播头重绘一帧上屏（不重建管线、不 flush 解码器）；
+  // 播放中或 Scrub 会话中为无操作直接返回成功（下一拍自动读取新 EffectParamsVersion）。
+  core::Status refresh_current_frame();
+
   // 由编辑器在 detach_target / retarget / detach_surface 时调用；
   // preserve_shared_pipeline=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 管线供导出复用。
   core::Status shutdown(bool preserve_shared_pipeline = false);

@@ -1,23 +1,20 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 1280,
     "height": 720
   },
-  "assets": [
-    {
-      "id": "bbb",
+  "assets": {
+    "bbb": {
       "path": "../media-720p/BigBuckBunny-720p.mp4"
     },
-    {
-      "id": "sintel",
+    "sintel": {
       "path": "../media-720p/Sintel-720p.mp4"
     },
-    {
-      "id": "bgm",
+    "bgm": {
       "path": "../media-720p/bgm-11s.m4a"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v-bg",
@@ -69,20 +66,7 @@
           },
           "source": {
             "in": 7000
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 0.4,
-                "y": 0.4
-              },
-              "translate": {
-                "x": 0.58,
-                "y": 0.04
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -102,34 +86,19 @@
           },
           "source": {
             "in": 5000
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 0.4,
-                "y": 0.4
-              },
-              "translate": {
-                "x": 0.58,
-                "y": 0.56
-              }
-            }
-          ]
+          }
         }
       ]
     },
     {
       "id": "a-bgm",
       "kind": "audio",
-      "volume": 0.85,
       "clips": [
         {
           "id": "a-bgm-c1",
           "type": "audio",
           "asset": "bgm",
           "reversed": false,
-          "fade_in": 200,
           "timeline": {
             "start": 0,
             "end": 5000
@@ -143,7 +112,6 @@
           "type": "audio",
           "asset": "bgm",
           "reversed": true,
-          "fade_out": 300,
           "timeline": {
             "start": 5000,
             "end": 10500
@@ -154,5 +122,30 @@
         }
       ]
     }
-  ]
+  ],
+  "params": {
+    "tracks": {
+      "a-bgm": {
+        "volume": 0.85
+      }
+    },
+    "clips": {
+      "v-pip-sintel-reverse-c1": {
+        "x": 0.58,
+        "y": 0.04,
+        "scale": 0.4
+      },
+      "v-pip-bbb-cut-c1": {
+        "x": 0.58,
+        "y": 0.56,
+        "scale": 0.4
+      },
+      "a-bgm-c1": {
+        "fade_in": 200
+      },
+      "a-bgm-c2": {
+        "fade_out": 300
+      }
+    }
+  }
 }

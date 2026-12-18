@@ -144,9 +144,9 @@ void run_e2e_benchmarks(BenchContext& ctx) {
   {
     const std::string resource_root = data_path("media-720p").string();
     const std::string alpha_draft = R"json({
-      "version": 1,
+      "version": 2,
       "canvas": {"width": 1280, "height": 720},
-      "assets": [{"id": "badge", "path": "badge-overlay.png"}],
+      "assets": {"badge": {"path": "badge-overlay.png"}},
       "tracks": [
         {
           "id": "v-alpha",
@@ -157,14 +157,16 @@ void run_e2e_benchmarks(BenchContext& ctx) {
               "type": "image",
               "asset": "badge",
               "layer": 0,
-              "timeline": {"start": 0, "end": 1000},
-              "attachments": [
-                {"type": "transform", "scale": {"x": 0.6, "y": 0.6}, "translate": {"x": 0.2, "y": 0.2}}
-              ]
+              "timeline": {"start": 0, "end": 1000}
             }
           ]
         }
-      ]
+      ],
+      "params": {
+        "clips": {
+          "c-alpha": {"scale": 0.6, "x": 0.2, "y": 0.2}
+        }
+      }
     })json";
 
 #if defined(__APPLE__)

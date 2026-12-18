@@ -112,10 +112,10 @@ Expected<std::unique_ptr<YACutEditor>> open_reference_editor_grabber(
       1, std::chrono::duration_cast<std::chrono::milliseconds>(info.duration).count());
 
   const std::string draft_json =
-      std::string(R"json({"version":1,"canvas":{"width":)json") + std::to_string(info.width) +
+      std::string(R"json({"version":2,"canvas":{"width":)json") + std::to_string(info.width) +
       R"json(,"height":)json" + std::to_string(info.height) +
-      R"json(},"assets":[{"id":"a","path":")json" + json_escape(video_path.filename().string()) +
-      R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
+      R"json(},"assets":{"a":")json" + json_escape(video_path.filename().string()) +
+      R"json("},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
       R"json("asset":"a","timeline":{"start":0,"end":)json" +
       std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
       std::to_string(duration_ms) + R"json(}}]}]})json";

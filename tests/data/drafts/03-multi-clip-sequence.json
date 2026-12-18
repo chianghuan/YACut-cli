@@ -1,19 +1,17 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 640,
     "height": 360
   },
-  "assets": [
-    {
-      "id": "a",
+  "assets": {
+    "a": {
       "path": "../media/clip-a.mp4"
     },
-    {
-      "id": "c",
+    "c": {
       "path": "../media/clip-c.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v1",

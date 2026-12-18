@@ -1,15 +1,14 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 640,
     "height": 360
   },
-  "assets": [
-    {
-      "id": "a",
+  "assets": {
+    "a": {
       "path": "../media/not-found.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v1",

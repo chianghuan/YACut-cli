@@ -79,7 +79,8 @@ YACutEditor::YACutEditor(EditorConfig config)
       runtime_(std::make_shared<EditorRuntime>(config_.fps)),
       player_(std::unique_ptr<YACutPlayer>(new YACutPlayer())),
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
-      grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())) {
+      grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())),
+      bounds_index_(make_bounds_index()) {
   runtime_->decode_session_soft_limit = config_.decode_session_soft_limit;
   runtime_->prefer_float16_working_space =
       resolve_prefer_float16(config_.working_precision, config_.working_color_space);
@@ -115,6 +116,8 @@ const core::IColorManagementBackend* YACutEditor::color_management() const noexc
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   auto copy = std::unique_ptr<YACutEditor>(new YACutEditor(config_));
   copy->content_ = content_;
+  copy->document_ = document_;
+  copy->last_change_level_ = last_change_level_;
   copy->id_registry_ = id_registry_;
   copy->warnings_ = warnings_;
   copy->track_order_ = track_order_;
@@ -128,6 +131,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
     auto cloned_params = std::make_shared<core::EffectParams>(*snap);
     copy->runtime_->params.publish(std::move(cloned_params));
   }
+  copy->publish_bounds_snapshot();
   return copy;
 }
 
@@ -137,10 +141,136 @@ Status YACutEditor::load(std::string_view json) {
     return ErrorCode::invalid_argument;
   }
 
+  Expected<draft::ParseResult> parsed = draft::parse_draft(json);
+  if (!parsed) {
+    // 结构错误：此前加载的画布、时间线与参数一律保持原状。
+    return parsed.error();
+  }
+  return load_document_impl(parsed.value().document, std::move(parsed.value().warnings));
+}
+
+Status YACutEditor::load(const draft::DraftDocument& document) {
+  if ((target_ == EditorTarget::exporter && exporter_->running()) ||
+      (target_ == EditorTarget::grabber && grabber_->batch_running())) {
+    return ErrorCode::invalid_argument;
+  }
+  if (!document.media || !document.topology || document.media->canvas.width == 0U ||
+      document.media->canvas.height == 0U) {
+    return ErrorCode::invalid_argument;
+  }
+  return load_document_impl(document, {});
+}
+
+Status YACutEditor::update_params(const draft::DraftParams& next_params) {
+  if (!loaded_) {
+    return ErrorCode::not_ready;
+  }
+  if ((target_ == EditorTarget::exporter && exporter_->running()) ||
+      (target_ == EditorTarget::grabber && grabber_->batch_running())) {
+    return ErrorCode::invalid_argument;
+  }
+
+  draft::DraftDocument next_doc = document_;
+  next_doc.params = std::make_shared<draft::DraftParams>(next_params);
+
+  if (draft::diff_draft_level(document_, next_doc) == draft::DraftChangeLevel::none) {
+    last_change_level_ = draft::DraftChangeLevel::none;
+    return {};
+  }
+
+  // 纯视频 L1 参数变更：允许播放中实时原子发布；暂停/停止态自动重绘当前静帧上屏。
+  if (draft::draft_audio_params_equal(document_, next_doc)) {
+    auto compiled_params =
+        std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
+    runtime_->params.publish(std::move(compiled_params));
+    document_ = std::move(next_doc);
+    last_change_level_ = draft::DraftChangeLevel::l1_params;
+    if (target_ == EditorTarget::player) {
+      static_cast<void>(player_->refresh_current_frame());
+    }
+    return {};
+  }
+
+  // 含音频参数变更（当前音频音量/淡入淡出存于 Timeline::Clip）：走常规编译与重建路径。
+  return load_document_impl(next_doc, {});
+}
+
+Status YACutEditor::update_params(const std::function<void(draft::DraftParams&)>& mutator) {
+  if (!mutator) {
+    return ErrorCode::invalid_argument;
+  }
+  if (!loaded_) {
+    return ErrorCode::not_ready;
+  }
+  draft::DraftParams next_params =
+      document_.params ? *document_.params : draft::DraftParams{};
+  mutator(next_params);
+  return update_params(next_params);
+}
+
+Status YACutEditor::update_params(std::string_view params_patch_json) {
+  if (!loaded_ || !document_.topology) {
+    return ErrorCode::not_ready;
+  }
+  if ((target_ == EditorTarget::exporter && exporter_->running()) ||
+      (target_ == EditorTarget::grabber && grabber_->batch_running())) {
+    return ErrorCode::invalid_argument;
+  }
+  draft::DraftParams next_params =
+      document_.params ? *document_.params : draft::DraftParams{};
+  std::vector<std::string> patch_warnings;
+  if (const Status patched = draft::apply_params_patch(next_params, *document_.topology,
+                                                       params_patch_json, &patch_warnings);
+      !patched.ok()) {
+    return patched;
+  }
+  const Status updated = update_params(next_params);
+  if (updated.ok() && !patch_warnings.empty()) {
+    warnings_ = std::move(patch_warnings);
+  }
+  return updated;
+}
+
+Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
+                                       std::vector<std::string> parse_warnings) {
+  const bool was_loaded = loaded_;
+  const draft::DraftChangeLevel level =
+      was_loaded ? draft::diff_draft_level(document_, next_doc) : draft::DraftChangeLevel::l3_media;
+
+  if (was_loaded && level == draft::DraftChangeLevel::none) {
+    // 播放中不接受 load() 重载（播放态调参请使用 update_params()）。
+    if (target_ == EditorTarget::player &&
+        player_->snapshot().state == core::TransportState::playing) {
+      return ErrorCode::invalid_argument;
+    }
+    warnings_ = std::move(parse_warnings);
+    last_change_level_ = draft::DraftChangeLevel::none;
+    return {};
+  }
+
+  if (was_loaded && level == draft::DraftChangeLevel::l1_params &&
+      draft::draft_audio_params_equal(document_, next_doc)) {
+    // 播放中不接受 load() 重载（播放态调参请使用 update_params()）。
+    if (target_ == EditorTarget::player &&
+        player_->snapshot().state == core::TransportState::playing) {
+      return ErrorCode::invalid_argument;
+    }
+    auto compiled_params =
+        std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
+    runtime_->params.publish(std::move(compiled_params));
+    document_ = next_doc;
+    warnings_ = std::move(parse_warnings);
+    last_change_level_ = draft::DraftChangeLevel::l1_params;
+    if (target_ == EditorTarget::player) {
+      static_cast<void>(player_->refresh_current_frame());
+    }
+    return {};
+  }
+
   draft::PathResolver paths(config_.resource_root);
   draft::DraftIdRegistry next_id_registry = id_registry_;
   Expected<draft::LoadResult> loaded =
-      draft::load_draft(json, paths, *config_.asset_opener, &next_id_registry);
+      draft::compile_draft(next_doc, paths, *config_.asset_opener, &next_id_registry);
   if (!loaded) {
     // 结构错误：此前加载的画布、时间线与参数一律保持原状。
     return loaded.error();
@@ -164,16 +294,45 @@ Status YACutEditor::load(std::string_view json) {
 
   auto params = std::make_shared<core::EffectParams>(std::move(result.effect_params));
 
-  // 播放中不接受新内容；rebuild 自身也会拒绝并保持旧管线与旧参数。
   // 播放器激活态由 rebuild 在管线编译成功后、首帧同步/预热前原子发布新参数，
   // 消除发布晚于 rebuild 的首帧竞态，同时避免 rebuild 失败时污染在播参数。
   if (target_ == EditorTarget::player) {
     if (const Status rebuilt = player_->rebuild(next, std::move(params)); !rebuilt.ok()) {
       return rebuilt;
     }
+  } else if (target_ == EditorTarget::exporter) {
+    // Exporter 已挂载但未在运行：自动封装 detach -> 更新共享管线与内容 -> 按原 ExportConfig 重新 attach 校验。
+    // 若新草稿与原 ExportConfig 不兼容则完整回滚至旧草稿与旧导出会话。
+    const std::optional<ExportConfig> saved_cfg = active_exporter_config_;
+    const EditorContent prev_content = content_;
+    const auto prev_params = runtime_->params.acquire();
+    if (const Status detached = detach_target(); !detached.ok()) {
+      return detached;
+    }
+    if (shared_pipeline_ && !shared_pipeline_->compile(next).ok()) {
+      static_cast<void>(shared_pipeline_->compile(prev_content));
+      if (saved_cfg.has_value()) {
+        static_cast<void>(attach_exporter(*saved_cfg));
+      }
+      return ErrorCode::invalid_argument;
+    }
+    content_ = std::move(next);
+    runtime_->params.publish(std::move(params));
+    if (saved_cfg.has_value()) {
+      const Status reattached = attach_exporter(*saved_cfg);
+      if (!reattached.ok()) {
+        content_ = prev_content;
+        runtime_->params.publish(prev_params);
+        if (shared_pipeline_) {
+          static_cast<void>(shared_pipeline_->compile(content_));
+        }
+        static_cast<void>(attach_exporter(*saved_cfg));
+        return reattached;
+      }
+    }
   } else {
     if (shared_pipeline_) {
-      // 处于空闲或已停导出态但保留了热管线：增量编译更新共享管线。
+      // 处于空闲或 Grabber 空闲态但保留了热管线：增量编译更新共享管线。
       if (!shared_pipeline_->compile(next).ok()) {
         return ErrorCode::invalid_argument;
       }
@@ -181,11 +340,21 @@ Status YACutEditor::load(std::string_view json) {
     runtime_->params.publish(std::move(params));
   }
 
-  content_ = std::move(next);
+  std::vector<std::string> merged_warnings = std::move(parse_warnings);
+  merged_warnings.insert(merged_warnings.end(),
+                         std::make_move_iterator(result.warnings.begin()),
+                         std::make_move_iterator(result.warnings.end()));
+
+  if (target_ != EditorTarget::exporter) {
+    content_ = std::move(next);
+  }
+  document_ = std::move(result.document);
+  last_change_level_ = level;
   id_registry_ = std::move(next_id_registry);
   track_order_ = std::move(result.track_order);
-  warnings_ = std::move(result.warnings);
+  warnings_ = std::move(merged_warnings);
   loaded_ = true;
+  publish_bounds_snapshot();
 
   if (target_ == EditorTarget::grabber) {
     grabber_->update_content(content_);
@@ -362,11 +531,13 @@ Status YACutEditor::attach_exporter(ExportConfig config) {
   }
 
   ++retarget_epoch_;
+  ExportConfig stored_cfg = config;
   const Status activated =
       exporter_->activate(runtime_, shared_pipeline_, content_, std::move(config), retarget_epoch_);
   if (!activated.ok()) {
     return activated;
   }
+  active_exporter_config_ = std::move(stored_cfg);
   target_ = EditorTarget::exporter;
   return {};
 }
@@ -424,6 +595,7 @@ Status YACutEditor::detach_target() {
   if (!st.ok()) {
     return st;
   }
+  active_exporter_config_.reset();
   target_ = EditorTarget::none;
   return {};
 }

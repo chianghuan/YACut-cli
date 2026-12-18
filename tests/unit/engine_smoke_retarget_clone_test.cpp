@@ -631,8 +631,17 @@ TEST(EngineSmokeRetargetClone, ClonesOutliveOriginalEditorAndExternalOwners) {
 
   session.step("drive c1 (load+play+seek+retarget grab) and c2 (export) concurrently");
   std::thread t1([&]() {
-    // Re-loading exercises the shared AssetOpener after original editor & local shared_ptr died.
-    if (!c1->load(draft.json).ok()) {
+    // Re-loading with an L3 media change exercises the shared AssetOpener after original editor &
+    // local shared_ptr died (an identical draft intentionally short-circuits at level `none`).
+    yacut::draft::DraftDocument l3_doc = c1->document();
+    auto next_media = std::make_shared<yacut::draft::DraftMediaSpec>(*l3_doc.media);
+    if (!next_media->assets.empty()) {
+      const std::string sample_path = next_media->assets.begin()->second.path;
+      next_media->assets.emplace("__clone_l3_probe__",
+                                 yacut::draft::DraftAsset{"__clone_l3_probe__", sample_path});
+    }
+    l3_doc.media = next_media;
+    if (!c1->load(l3_doc).ok()) {
       res1.fail("c1 load failed");
       return;
     }

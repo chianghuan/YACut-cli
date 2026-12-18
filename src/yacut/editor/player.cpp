@@ -61,6 +61,7 @@ struct PlayerCommand {
     stop,
     set_loop,
     rebuild,
+    refresh_current_frame,
   };
 
   Kind kind = Kind::play;
@@ -607,6 +608,10 @@ class YACutPlayer::Impl {
     return submit(PlayerCommand::Kind::rebuild, {}, false, std::move(content), std::move(params));
   }
 
+  Status refresh_current_frame() {
+    return submit(PlayerCommand::Kind::refresh_current_frame, {}, false);
+  }
+
   Status set_volume(float volume) noexcept {
     std::lock_guard<std::mutex> lock(snapshot_mutex_);
     master_volume_ = volume < 0.0F ? 0.0F : volume;
@@ -882,6 +887,9 @@ class YACutPlayer::Impl {
         break;
       case PlayerCommand::Kind::rebuild:
         command.status = do_rebuild(std::move(command.content), std::move(command.params));
+        break;
+      case PlayerCommand::Kind::refresh_current_frame:
+        command.status = do_refresh_current_frame();
         break;
     }
 
@@ -1418,6 +1426,14 @@ class YACutPlayer::Impl {
     return synced;
   }
 
+  Status do_refresh_current_frame() {
+    if (playing_ || scrubbing_) {
+      return {};
+    }
+    const core::TransportSnapshot state = core::sync_wait(transport_.snapshot());
+    return refresh_frame(state, state.playhead);
+  }
+
   void start_session(std::uint64_t start_index, const core::TransportSnapshot& state,
                      Clock::time_point now) {
     {
@@ -1835,6 +1851,13 @@ core::Status YACutPlayer::rebuild(EditorContent content,
     return core::ErrorCode::not_ready;
   }
   return impl_->rebuild(std::move(content), std::move(params));
+}
+
+core::Status YACutPlayer::refresh_current_frame() {
+  if (!impl_) {
+    return core::ErrorCode::not_ready;
+  }
+  return impl_->refresh_current_frame();
 }
 
 core::Status YACutPlayer::shutdown(bool preserve_shared_pipeline) {

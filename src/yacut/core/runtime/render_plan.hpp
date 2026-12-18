@@ -102,6 +102,7 @@ struct CompositorLayerDesc {
   TrackId track = 0;
   ClipId clip = 0;
   std::uint32_t layer = 0;
+  Timestamp clip_timeline_start{0};
   LayerTransform transform{};
   double opacity = 1.0;
 };

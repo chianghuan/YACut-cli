@@ -17,6 +17,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -25,6 +26,7 @@
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/core/layer_geometry.hpp"
 #include "yacut/core/platform_profile.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
@@ -46,10 +48,21 @@ class VideoSurface;
 namespace yacut::editor {
 
 struct EditorRuntime;
+struct BoundsIndex;
 class YACutExporter;
 class YACutGrabber;
 class YACutPlayer;
 class EditorPipeline;
+
+// 某时刻单个视频/图片片段在画布上的几何包围盒（供 UI 选框、拖拽与点击拾取使用）。
+struct ClipBounds {
+  std::string track_id;
+  std::string clip_id;
+  core::TrackId runtime_track_id = 0;
+  core::ClipId runtime_clip_id = 0;
+  std::uint32_t layer = 0;
+  core::LayerBounds bounds{};
+};
 
 enum class EditorTarget : std::uint8_t {
   none = 0,
@@ -120,10 +133,24 @@ class YACutEditor {
 
   // 加载或更新草稿：编辑器是草稿操作的主体。
   // 失败（含语法错误、已绑定播放器正在播放）时不改变已加载内容与参数。
-  // 已绑定播放器且处于非播放态时，按新内容增量重建管线。
+  // 已加载草稿再次调用时自动按 DraftDocument 的 L1/L2/L3 差异降级：
+  // - none：零 IO、零重建直接短路；
+  // - l1_params（仅视频变换变化）：零素材重开、零管线重建，直接原子发布 EffectParamsVersion；
+  // - l2_topology / l3_media：按新内容增量重建管线。
   core::Status load(std::string_view json);
+  // 直接从内存结构化 DraftDocument 加载（零 JSON 解析，走同一套 L1/L2/L3 降级逻辑）。
+  core::Status load(const draft::DraftDocument& document);
+
+  // L1 参数热更入口：仅修改参数层；纯视频参数（如 x/y/scale）支持播放中 60Hz 零重建原子生效。
+  core::Status update_params(const draft::DraftParams& next_params);
+  core::Status update_params(const std::function<void(draft::DraftParams&)>& mutator);
+  core::Status update_params(std::string_view params_patch_json);
 
   bool loaded() const noexcept { return loaded_; }
+  // 当前生效的结构化草稿文档快照（L3 media / L2 topology / L1 params）。
+  const draft::DraftDocument& document() const noexcept { return document_; }
+  // 最近一次成功 load / update_params 实际触发的变更层级（供诊断与单测观测）。
+  draft::DraftChangeLevel last_change_level() const noexcept { return last_change_level_; }
   // 当前生效帧率：初始为 EditorConfig::fps，切换 Player / Exporter 时按目标配置更新（Grabber 不改变）。
   core::RationalFps fps() const noexcept;
   std::uint32_t canvas_width() const noexcept { return content_.canvas_width; }
@@ -142,6 +169,18 @@ class YACutEditor {
   // 渲染参数版本：合成阶段每拍取用一次，替换版本不重建管线。
   core::EffectParamsVersion& effect_params() noexcept;
   const core::EffectParamsVersion& effect_params() const noexcept;
+
+  // ---- 几何包围盒与点击拾取（纯 CPU 计算，独立实现于 editor_bounds.cpp，全线程安全）----
+  // 1) 高频单查（O(1) 定位 + 零多余分配）：刷新已选中图层的选框；
+  //    clip 不存在、非视频轨、离线或 pts 不在其窗口内时返回 std::nullopt。
+  std::optional<ClipBounds> query_clip_bounds(std::string_view track_id, std::string_view clip_id,
+                                              core::Timestamp pts) const;
+  //    便捷重载：全草稿 clip_id 唯一时可直接传 clip_id，也支持 "track_id/clip_id"。
+  std::optional<ClipBounds> query_clip_bounds(std::string_view clip_id, core::Timestamp pts) const;
+  // 2) 画布点击拾取（norm_x/norm_y ∈ [0, 1]，按 layer 从顶到底早停返回首个命中的层）。
+  std::optional<ClipBounds> hit_test(core::Timestamp pts, double norm_x, double norm_y) const;
+  // 3) 全层包围盒枚举（按 layer 从顶到底排序，供多选框选与对齐吸附线使用）。
+  std::vector<ClipBounds> query_layer_bounds(core::Timestamp pts) const;
 
   // 轻量克隆：仅复制草稿拓扑、当前 EffectParams 快照与 BackendRegistry，
   // 返回处于 EditorTarget::none 且零重资源的新实例（供桌面端边播边后台导出）。
@@ -201,6 +240,10 @@ class YACutEditor {
 
  private:
   explicit YACutEditor(EditorConfig config);
+  static std::shared_ptr<BoundsIndex> make_bounds_index();
+  void publish_bounds_snapshot();
+  core::Status load_document_impl(const draft::DraftDocument& next_doc,
+                                  std::vector<std::string> parse_warnings);
   void ensure_renderer();
   core::Status ensure_shared_pipeline(bool need_audio);
   core::Status attach_player_impl(std::shared_ptr<hal::VideoSurface> surface,
@@ -215,6 +258,8 @@ class YACutEditor {
   std::shared_ptr<EditorPipeline> shared_pipeline_;
   bool shared_pipeline_has_audio_ = false;
   EditorContent content_;
+  draft::DraftDocument document_;
+  draft::DraftChangeLevel last_change_level_ = draft::DraftChangeLevel::none;
   draft::DraftIdRegistry id_registry_;
   std::vector<std::string> warnings_;
   std::vector<core::TrackId> track_order_;
@@ -226,6 +271,8 @@ class YACutEditor {
   std::unique_ptr<YACutPlayer> player_;
   std::unique_ptr<YACutExporter> exporter_;
   std::unique_ptr<YACutGrabber> grabber_;
+  std::optional<ExportConfig> active_exporter_config_;
+  std::shared_ptr<BoundsIndex> bounds_index_;
 };
 
 }  // namespace yacut::editor

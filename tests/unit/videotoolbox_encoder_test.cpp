@@ -380,7 +380,7 @@ TEST(VideoToolboxEncoder, ExporterAutoSelectsHardwareAndFallsBackForAv1) {
   ASSERT_TRUE(yacut::platform::apple::register_apple_backends(editor.backends()).ok());
 
   const std::string draft =
-      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":300},"source":{"in":0,"out":300}}]}]})json";
+      R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":300},"source":{"in":0,"out":300}}]}]})json";
   ASSERT_TRUE(editor.load(draft).ok());
 
   std::error_code ec;

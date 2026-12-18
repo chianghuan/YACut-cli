@@ -648,11 +648,12 @@ inline DraftBundle make_short_av_draft(std::int64_t duration_ms = 1800) {
     return {};
   }
   std::ostringstream js;
-  js << R"json({"version":1,"canvas":{"width":320,"height":180},)json"
-     << R"json("assets":[{"id":"c","path":"media/clip-c.mp4"}],)json"
+  js << R"json({"version":2,"canvas":{"width":320,"height":180},)json"
+     << R"json("assets":{"c":{"path":"media/clip-c.mp4"}},)json"
      << R"json("tracks":[{"id":"v1","kind":"video","clips":[)json"
-     << R"json({"id":"v-c1","type":"video","asset":"c","layer":0,"volume":0.8,"timeline":{"start":0,"end":)json"
-     << duration_ms << R"json(},"source":{"in":0,"out":)json" << duration_ms << R"json(}}]}]})json";
+     << R"json({"id":"v-c1","type":"video","asset":"c","layer":0,"timeline":{"start":0,"end":)json"
+     << duration_ms << R"json(},"source":{"in":0}}]}],)json"
+     << R"json("params":{"clips":{"v-c1":{"volume":0.8}}}})json";
   return DraftBundle{data_dir.string(), js.str()};
 }
 
@@ -663,22 +664,22 @@ inline DraftBundle make_rich_multiclip_draft() {
     return {};
   }
   std::string js = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 480, "height": 270},
-    "assets": [
-      {"id": "a", "path": "media/clip-a.mp4"},
-      {"id": "b", "path": "media/clip-b.mp4"},
-      {"id": "c", "path": "media/clip-c.mp4"},
-      {"id": "bgm", "path": "media-720p/bgm-11s.m4a"},
-      {"id": "img", "path": "media-720p/badge-overlay.png"}
-    ],
+    "assets": {
+      "a": {"path": "media/clip-a.mp4"},
+      "b": {"path": "media/clip-b.mp4"},
+      "c": {"path": "media/clip-c.mp4"},
+      "bgm": {"path": "media-720p/bgm-11s.m4a"},
+      "img": {"path": "media-720p/badge-overlay.png"}
+    },
     "tracks": [
       {"id": "v1", "kind": "video", "clips": [
-        {"id": "v1-a", "type": "video", "asset": "a", "layer": 0, "volume": 0.5,
-         "timeline": {"start": 0, "end": 1800}, "source": {"in": 0, "out": 1800}},
-        {"id": "v1-b", "type": "video", "asset": "b", "layer": 0, "volume": 0.5,
-         "timeline": {"start": 1400, "end": 3200}, "source": {"in": 0, "out": 1800}},
-        {"id": "v1-c", "type": "video", "asset": "c", "layer": 0, "volume": 0.5,
+        {"id": "v1-a", "type": "video", "asset": "a", "layer": 0,
+         "timeline": {"start": 0, "end": 1800}, "source": {"in": 0}},
+        {"id": "v1-b", "type": "video", "asset": "b", "layer": 0,
+         "timeline": {"start": 1400, "end": 3200}, "source": {"in": 0}},
+        {"id": "v1-c", "type": "video", "asset": "c", "layer": 0,
          "reversed": true, "speed": 1.25,
          "timeline": {"start": 3200, "end": 5000}, "source": {"in": 2450}}
       ]},
@@ -687,10 +688,18 @@ inline DraftBundle make_rich_multiclip_draft() {
          "timeline": {"start": 500, "end": 4500}}
       ]},
       {"id": "a1", "kind": "audio", "clips": [
-        {"id": "a1-bgm", "type": "audio", "asset": "bgm", "volume": 0.6, "fade_in": 150, "fade_out": 200,
-         "timeline": {"start": 0, "end": 5000}, "source": {"in": 0, "out": 5000}}
+        {"id": "a1-bgm", "type": "audio", "asset": "bgm",
+         "timeline": {"start": 0, "end": 5000}, "source": {"in": 0}}
       ]}
-    ]
+    ],
+    "params": {
+      "clips": {
+        "v1-a": {"volume": 0.5},
+        "v1-b": {"volume": 0.5},
+        "v1-c": {"volume": 0.5},
+        "a1-bgm": {"volume": 0.6, "fade_in": 150, "fade_out": 200}
+      }
+    }
   })json";
   return DraftBundle{data_dir.string(), std::move(js)};
 }
@@ -702,11 +711,12 @@ inline DraftBundle make_audio_only_draft(std::int64_t duration_ms = 1800) {
     return {};
   }
   std::ostringstream js;
-  js << R"json({"version":1,"canvas":{"width":320,"height":180},)json"
-     << R"json("assets":[{"id":"bgm","path":"media-720p/bgm-11s.m4a"}],)json"
+  js << R"json({"version":2,"canvas":{"width":320,"height":180},)json"
+     << R"json("assets":{"bgm":{"path":"media-720p/bgm-11s.m4a"}},)json"
      << R"json("tracks":[{"id":"a1","kind":"audio","clips":[)json"
-     << R"json({"id":"a-bgm1","type":"audio","asset":"bgm","volume":0.7,"timeline":{"start":0,"end":)json"
-     << duration_ms << R"json(},"source":{"in":0,"out":)json" << duration_ms << R"json(}}]}]})json";
+     << R"json({"id":"a-bgm1","type":"audio","asset":"bgm","timeline":{"start":0,"end":)json"
+     << duration_ms << R"json(},"source":{"in":0}}]}],)json"
+     << R"json("params":{"clips":{"a-bgm1":{"volume":0.7}}}})json";
   return DraftBundle{data_dir.string(), js.str()};
 }
 

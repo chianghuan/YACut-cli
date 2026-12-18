@@ -711,7 +711,7 @@ TEST(YACutGrabber, PipelinedBatchHandlesUnsortedDuplicateAndKeyframeModes) {
   YACutEditor& editor = *created.value();
 
   const std::string draft =
-      R"({"version":1,"canvas":{"width":640,"height":360},"assets":[{"id":"a1","path":"BigBuckBunny-720p.mp4"}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
+      R"({"version":2,"canvas":{"width":640,"height":360},"assets":{"a1":"BigBuckBunny-720p.mp4"},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
   ASSERT_TRUE(editor.load(draft).ok());
   ASSERT_TRUE(editor.attach_grabber().ok());
 
@@ -808,7 +808,7 @@ TEST(YACutGrabber, GrabBatchAsyncDeliversAllRequestsDedupedAndCallsFinishAfterIt
   YACutEditor& editor = *created.value();
 
   const std::string draft =
-      R"({"version":1,"canvas":{"width":640,"height":360},"assets":[{"id":"a1","path":"BigBuckBunny-720p.mp4"}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
+      R"({"version":2,"canvas":{"width":640,"height":360},"assets":{"a1":"BigBuckBunny-720p.mp4"},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
   ASSERT_TRUE(editor.load(draft).ok());
   ASSERT_TRUE(editor.attach_grabber().ok());
 

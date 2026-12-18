@@ -1,15 +1,14 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 640,
     "height": 480
   },
-  "assets": [
-    {
-      "id": "c",
+  "assets": {
+    "c": {
       "path": "../media/clip-c.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v-main",
@@ -20,10 +19,8 @@
           "type": "video",
           "asset": "c",
           "layer": 0,
-          "volume": 0.9,
-          "speed": 1.0,
           "reversed": false,
-          "fade_in": 100,
+          "speed": 1.0,
           "timeline": {
             "start": 0,
             "end": 3000
@@ -37,9 +34,8 @@
           "type": "video",
           "asset": "c",
           "layer": 0,
-          "volume": 0.9,
-          "speed": 1.5,
           "reversed": false,
+          "speed": 1.5,
           "timeline": {
             "start": 3000,
             "end": 5000
@@ -53,9 +49,8 @@
           "type": "video",
           "asset": "c",
           "layer": 0,
-          "volume": 0.85,
-          "speed": 0.75,
           "reversed": true,
+          "speed": 0.75,
           "timeline": {
             "start": 5000,
             "end": 8000
@@ -69,10 +64,8 @@
           "type": "video",
           "asset": "c",
           "layer": 0,
-          "volume": 0.9,
-          "speed": 1.5,
           "reversed": true,
-          "fade_out": 250,
+          "speed": 1.5,
           "timeline": {
             "start": 8000,
             "end": 10000
@@ -83,5 +76,23 @@
         }
       ]
     }
-  ]
+  ],
+  "params": {
+    "clips": {
+      "v-main-c1": {
+        "volume": 0.9,
+        "fade_in": 100
+      },
+      "v-main-c2": {
+        "volume": 0.9
+      },
+      "v-main-c3": {
+        "volume": 0.85
+      },
+      "v-main-c4": {
+        "volume": 0.9,
+        "fade_out": 250
+      }
+    }
+  }
 }

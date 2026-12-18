@@ -442,9 +442,9 @@ TEST(VideoToolboxDecoder, ScrubKeyframeAndExactOn720pStreamPresentsFrames) {
   const std::u8string file_u8 = media.filename().u8string();
   const std::string file(file_u8.begin(), file_u8.end());
   const std::string draft =
-      std::string(R"json({"canvas":{"width":1280,"height":720},"assets":[{"id":"a","path":")json") +
+      std::string(R"json({"canvas":{"width":1280,"height":720},"assets":{"a":")json") +
       file +
-      R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]}]})json";
+      R"json("},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]}]})json";
 
   auto opener = std::make_shared<FileOpener>();
   auto surface = std::make_shared<CountingSurface>();
@@ -495,9 +495,9 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
   const std::u8string file_u8 = media.filename().u8string();
   const std::string file(file_u8.begin(), file_u8.end());
   const std::string draft =
-      std::string(R"json({"canvas":{"width":1280,"height":720},"assets":[{"id":"a","path":")json") +
+      std::string(R"json({"canvas":{"width":1280,"height":720},"assets":{"a":")json") +
       file +
-      R"json("}],"tracks":[)json" +
+      R"json("},"tracks":[)json" +
       R"json({"id":"v1","kind":"video","clips":[{"id":"v1-c1","type":"video","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]},)json" +
       R"json({"id":"a1","kind":"audio","clips":[{"id":"a1-c1","type":"audio","asset":"a","timeline":{"start":0,"end":10000},"source":{"in":0,"out":10000}}]})json" +
       R"json(]})json";

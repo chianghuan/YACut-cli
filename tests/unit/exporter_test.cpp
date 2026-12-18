@@ -109,10 +109,10 @@ std::optional<std::filesystem::path> find_clip_a() {
 
 std::string make_draft(const std::string& filename, std::uint32_t canvas_w, std::uint32_t canvas_h,
                        std::int64_t duration_ms) {
-  return R"json({"version":1,"canvas":{"width":)json" + std::to_string(canvas_w) +
+  return R"json({"version":2,"canvas":{"width":)json" + std::to_string(canvas_w) +
          R"json(,"height":)json" + std::to_string(canvas_h) +
-         R"json(},"assets":[{"id":"a1","path":")json" + filename +
-         R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a1","layer":0,"timeline":{"start":0,"end":)json" +
+         R"json(},"assets":{"a1":")json" + filename +
+         R"json("},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a1","layer":0,"timeline":{"start":0,"end":)json" +
          std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
          std::to_string(duration_ms) + R"json(}}]}]})json";
 }
@@ -559,10 +559,10 @@ ExportedMp4Timing inspect_exported_timing(const std::filesystem::path& mp4) {
 
 std::string make_av_draft(const std::string& filename, std::uint32_t canvas_w,
                           std::uint32_t canvas_h, std::int64_t duration_ms) {
-  return R"json({"version":1,"canvas":{"width":)json" + std::to_string(canvas_w) +
+  return R"json({"version":2,"canvas":{"width":)json" + std::to_string(canvas_w) +
          R"json(,"height":)json" + std::to_string(canvas_h) +
-         R"json(},"assets":[{"id":"a1","path":")json" + filename +
-         R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a1","layer":0,"timeline":{"start":0,"end":)json" +
+         R"json(},"assets":{"a1":")json" + filename +
+         R"json("},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a1","layer":0,"timeline":{"start":0,"end":)json" +
          std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
          std::to_string(duration_ms) +
          R"json(}}]},{"id":"au1","kind":"audio","clips":[{"id":"ca1","type":"audio","asset":"a1","timeline":{"start":0,"end":)json" +
@@ -675,7 +675,7 @@ TEST(YACutExporter, MultiChannel51WavExtensibleFlacOpusAndAlacExportPreserveLayo
   YACutEditor& editor = *created.value();
 
   const std::string draft =
-      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
+      R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
   ASSERT_TRUE(editor.load(draft).ok());
 
   std::error_code ec;
@@ -832,7 +832,7 @@ TEST(YACutExporter, WindowsMfBackendEncodesAacAndFallsBackToFfmpegForOpus) {
   ASSERT_TRUE(yacut::platform::windows::register_windows_backends(editor.backends()).ok());
 
   const std::string draft =
-      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
+      R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
   ASSERT_TRUE(editor.load(draft).ok());
 
   std::error_code ec;
@@ -945,7 +945,7 @@ TEST(YACutExporter, ExportsMp3AudioAndAv1VideoEndToEnd) {
   YACutEditor& editor = *created.value();
 
   const std::string draft =
-      R"json({"version":1,"canvas":{"width":160,"height":120},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":400},"source":{"in":0,"out":400}}]}]})json";
+      R"json({"version":2,"canvas":{"width":160,"height":120},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":400},"source":{"in":0,"out":400}}]}]})json";
   ASSERT_TRUE(editor.load(draft).ok());
 
   std::error_code ec;

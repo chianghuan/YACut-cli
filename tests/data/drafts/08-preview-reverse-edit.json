@@ -1,19 +1,17 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 1920,
     "height": 1080
   },
-  "assets": [
-    {
-      "id": "bbb",
+  "assets": {
+    "bbb": {
       "path": "../media/BigBuckBunny.mp4"
     },
-    {
-      "id": "sintel",
+    "sintel": {
       "path": "../media/Sintel.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v-bg",
@@ -65,20 +63,7 @@
           },
           "source": {
             "in": 7000
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 0.4,
-                "y": 0.4
-              },
-              "translate": {
-                "x": 0.58,
-                "y": 0.04
-              }
-            }
-          ]
+          }
         }
       ]
     },
@@ -98,22 +83,23 @@
           },
           "source": {
             "in": 5000
-          },
-          "attachments": [
-            {
-              "type": "transform",
-              "scale": {
-                "x": 0.4,
-                "y": 0.4
-              },
-              "translate": {
-                "x": 0.58,
-                "y": 0.56
-              }
-            }
-          ]
+          }
         }
       ]
     }
-  ]
+  ],
+  "params": {
+    "clips": {
+      "v-pip-sintel-reverse-c1": {
+        "x": 0.58,
+        "y": 0.04,
+        "scale": 0.4
+      },
+      "v-pip-bbb-cut-c1": {
+        "x": 0.58,
+        "y": 0.56,
+        "scale": 0.4
+      }
+    }
+  }
 }

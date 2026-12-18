@@ -296,9 +296,9 @@ TEST(AcesOcioColor, EditorAcesCgWorkingSpaceEndToEnd) {
 #endif
 
   const std::string draft = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 64, "height": 64},
-    "assets": [{"id": "img1", "path": "patch.svg"}],
+    "assets": {"img1": "patch.svg"},
     "tracks": [
       {
         "id": "v1",

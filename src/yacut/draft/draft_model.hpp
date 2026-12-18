@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#pragma once
+
+// 草稿结构化内存文档模型（纯 C++ 值语义，零 JSON / FFmpeg / OS SDK 依赖）。
+//
+// 设计原则：
+// 1. 按触发代价物理分为三段不可变值块：
+//    - L3 DraftMediaSpec（canvas / assets）：重资源层；
+//    - L2 DraftTopology（tracks / clips）：时间线拓扑骨架层；
+//    - L1 DraftParams（轨道与片段参数）：热更参数层；
+// 2. 常驻模型永远保存「已归一化的确定值」，不用 optional 表达“未指定”：
+//    - DraftParams 仅保存非默认条目（set_* 自动 canonical 裁剪默认值），确保
+//      “省略字段”与“显式写默认值”在 operator== 下严格等价，零假 diff；
+//    - 只读查询 track_params() / clip_params() 永远返回确定引用，下游零判空。
+// 3. DraftDocument 持有三段 shared_ptr<const ...> 快照，支持 O(1) 指针短路判级与
+//    低开销结构共享（为后续增量热更新与 Undo/Redo 提供基础）。
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "yacut/core/animation/anim_track.hpp"
+
+namespace yacut::draft {
+
+enum class TrackKind : std::uint8_t { video = 0, audio };
+
+enum class ClipKind : std::uint8_t { video = 0, image, audio };
+
+// ---- L3：画布与素材表（重资源层） ----------------------------------------
+
+struct DraftCanvas {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+
+  bool operator==(const DraftCanvas&) const noexcept = default;
+};
+
+struct DraftAsset {
+  std::string id;
+  // 草稿内相对 POSIX 路径（不绑定本机 resource_root，便于跨机序列化与精确比对）。
+  std::string path;
+
+  bool operator==(const DraftAsset&) const noexcept = default;
+};
+
+struct DraftMediaSpec {
+  DraftCanvas canvas;
+  // 按 asset_id 有序的素材字典（与输入顺序无关，消除乱序导致的 L3 假 diff）。
+  std::map<std::string, DraftAsset> assets;
+
+  bool operator==(const DraftMediaSpec&) const noexcept = default;
+};
+
+// ---- L2：轨道与片段拓扑骨架 ----------------------------------------------
+
+struct DraftClip {
+  std::string id;
+  ClipKind kind = ClipKind::video;
+  std::string asset_id;
+  std::uint32_t layer = 0;
+  // 绝对时间线窗口 [timeline_start_ms, timeline_end_ms)（毫秒）。
+  std::int64_t timeline_start_ms = 0;
+  std::int64_t timeline_end_ms = 0;
+  // 方案 B：仅保存源起点（毫秒），image 恒为 0；源另一端由 (end - start) * speed 推导。
+  std::int64_t source_in_ms = 0;
+  double speed = 1.0;
+  bool reversed = false;
+
+  bool operator==(const DraftClip&) const noexcept = default;
+};
+
+struct DraftTrack {
+  std::string id;
+  TrackKind kind = TrackKind::video;
+  // 按 (timeline_start_ms, timeline_end_ms, id) 规范排序，消除同轨片段乱序导致的 L2 假 diff。
+  std::vector<DraftClip> clips;
+
+  void normalize_clips() {
+    std::sort(clips.begin(), clips.end(), [](const DraftClip& lhs, const DraftClip& rhs) {
+      if (lhs.timeline_start_ms != rhs.timeline_start_ms) {
+        return lhs.timeline_start_ms < rhs.timeline_start_ms;
+      }
+      if (lhs.timeline_end_ms != rhs.timeline_end_ms) {
+        return lhs.timeline_end_ms < rhs.timeline_end_ms;
+      }
+      return lhs.id < rhs.id;
+    });
+  }
+
+  bool operator==(const DraftTrack&) const noexcept = default;
+};
+
+struct DraftTopology {
+  // tracks[] 原顺序即界面回显顺序。
+  std::vector<DraftTrack> tracks;
+
+  bool operator==(const DraftTopology&) const noexcept = default;
+};
+
+// ---- L1：归一化热更参数表 ------------------------------------------------
+
+struct DraftTransform {
+  core::AnimTrack<double> scale_x{1.0};
+  core::AnimTrack<double> scale_y{1.0};
+  // 归一化画布坐标（编译期乘以 canvas.width / canvas.height 转为像素制 AnimatedLayerTransform）。
+  core::AnimTrack<double> translate_x{0.0};
+  core::AnimTrack<double> translate_y{0.0};
+
+  bool operator==(const DraftTransform&) const noexcept = default;
+};
+
+struct DraftTrackParams {
+  core::AnimTrack<double> volume{1.0};
+  bool mute = false;
+
+  bool operator==(const DraftTrackParams&) const noexcept = default;
+};
+
+struct DraftClipParams {
+  DraftTransform transform{};
+  core::AnimTrack<double> volume{1.0};
+  bool mute = false;
+  std::int64_t fade_in_ms = 0;
+  std::int64_t fade_out_ms = 0;
+
+  bool operator==(const DraftClipParams&) const noexcept = default;
+};
+
+struct DraftParams {
+  // 键为 track_id；仅保存与默认值不同的条目（canonical 规范化）。
+  std::map<std::string, DraftTrackParams> tracks;
+  // 键为 (track_id, clip_id)，与 DraftIdRegistry 的同轨唯一、跨轨隔离约定一致。
+  std::map<std::pair<std::string, std::string>, DraftClipParams> clips;
+
+  const DraftTrackParams& track_params(const std::string& track_id) const noexcept {
+    static const DraftTrackParams kDefault{};
+    const auto it = tracks.find(track_id);
+    return it == tracks.end() ? kDefault : it->second;
+  }
+
+  const DraftClipParams& clip_params(const std::string& track_id,
+                                     const std::string& clip_id) const noexcept {
+    static const DraftClipParams kDefault{};
+    const auto it = clips.find(std::make_pair(track_id, clip_id));
+    return it == clips.end() ? kDefault : it->second;
+  }
+
+  // Canonical 写入：若值等于默认参数则移除该键，避免假 diff。
+  void set_track_params(std::string track_id, const DraftTrackParams& value) {
+    if (value == DraftTrackParams{}) {
+      tracks.erase(track_id);
+      return;
+    }
+    tracks.insert_or_assign(std::move(track_id), value);
+  }
+
+  void set_clip_params(std::string track_id, std::string clip_id, const DraftClipParams& value) {
+    auto key = std::make_pair(std::move(track_id), std::move(clip_id));
+    if (value == DraftClipParams{}) {
+      clips.erase(key);
+      return;
+    }
+    clips.insert_or_assign(std::move(key), value);
+  }
+
+  bool operator==(const DraftParams&) const noexcept = default;
+};
+
+// ---- 不可变三段式根文档与变更层级判定 ------------------------------------
+
+enum class DraftChangeLevel : std::uint8_t {
+  none = 0,
+  l1_params,    // 仅 params 变化
+  l2_topology,  // tracks 拓扑变化（media 未变）
+  l3_media,     // canvas 或 assets 变化
+};
+
+struct DraftDocument {
+  std::uint32_t version = 2;
+  std::shared_ptr<const DraftMediaSpec> media = std::make_shared<DraftMediaSpec>();
+  std::shared_ptr<const DraftTopology> topology = std::make_shared<DraftTopology>();
+  std::shared_ptr<const DraftParams> params = std::make_shared<DraftParams>();
+
+  bool operator==(const DraftDocument& other) const noexcept {
+    const auto equal_block = [](const auto& lhs, const auto& rhs) noexcept {
+      if (lhs == rhs) {
+        return true;
+      }
+      if (!lhs || !rhs) {
+        return false;
+      }
+      return *lhs == *rhs;
+    };
+    return version == other.version && equal_block(media, other.media) &&
+           equal_block(topology, other.topology) && equal_block(params, other.params);
+  }
+};
+
+// 精确语义判级：先比较 shared_ptr 指针相等（O(1) 短路），再做归一化值比较。
+inline DraftChangeLevel diff_draft_level(const DraftDocument& prev,
+                                         const DraftDocument& next) noexcept {
+  const auto block_changed = [](const auto& lhs, const auto& rhs) noexcept {
+    if (lhs == rhs) {
+      return false;
+    }
+    if (!lhs || !rhs) {
+      return true;
+    }
+    return !(*lhs == *rhs);
+  };
+
+  if (block_changed(prev.media, next.media)) {
+    return DraftChangeLevel::l3_media;
+  }
+  if (block_changed(prev.topology, next.topology)) {
+    return DraftChangeLevel::l2_topology;
+  }
+  if (block_changed(prev.params, next.params)) {
+    return DraftChangeLevel::l1_params;
+  }
+  return DraftChangeLevel::none;
+}
+
+struct ParseResult {
+  DraftDocument document;
+  std::vector<std::string> warnings;
+};
+
+}  // namespace yacut::draft

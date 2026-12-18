@@ -514,11 +514,11 @@ TEST(HdrZeroCopy, EditorBt2020HdrWorkingSpaceExportLoop) {
   platform::apple::register_apple_backends(ed.backends());
 
   const std::string draft_json = R"({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 64, "height": 64},
-    "assets": [
-      {"id": "hdr_clip", "path": "src_hdr10.mp4"}
-    ],
+    "assets": {
+      "hdr_clip": "src_hdr10.mp4"
+    },
     "tracks": [
       {
         "id": "v1",

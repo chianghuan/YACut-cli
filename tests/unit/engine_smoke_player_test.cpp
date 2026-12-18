@@ -688,9 +688,9 @@ TEST(EngineSmokePlayer, LiveDraftReloadMatrixAndFailureRollback) {
   ASSERT_TRUE(audio_draft.valid());
 
   const std::string missing_asset_json = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 640, "height": 360},
-    "assets": [{"id": "missing", "path": "media/does-not-exist-98.mp4"}],
+    "assets": {"missing": "media/does-not-exist-98.mp4"},
     "tracks": [
       {"id": "v1", "kind": "video", "clips": [
         {"id": "c-missing", "type": "video", "asset": "missing", "layer": 0,

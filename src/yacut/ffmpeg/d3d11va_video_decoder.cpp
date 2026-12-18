@@ -913,8 +913,8 @@ class FFmpegD3D11VAVideoDecoder::Impl {
   std::chrono::nanoseconds last_submitted_pts_{0};
   std::optional<std::chrono::nanoseconds> discard_before_pts_;
   bool defer_export_flush_ = false;
-  bool has_pending_export_flush_ = false;
 #if defined(_WIN32)
+  bool has_pending_export_flush_ = false;
   AVBufferRef* hw_device_ctx_ = nullptr;
   AVCodecContext* context_ = nullptr;
   AVFrame* hw_frame_ = nullptr;

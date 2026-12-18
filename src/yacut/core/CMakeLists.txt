@@ -22,6 +22,7 @@ elseif(yacut_arch MATCHES "^(x86_64|amd64)$")
 endif()
 
 add_library(yacut_core STATIC
+  animation/anim_track.cpp
   backend/backend_registry.cpp
   coroutine/frame_allocator.cpp
   ../draft/draft_loader.cpp
@@ -56,6 +57,7 @@ add_library(yacut_core STATIC
   color_management.cpp
   cube_lut.cpp
   icc_profile.cpp
+  layer_geometry.cpp
   present_geometry.cpp
   language.cpp
   version.cpp

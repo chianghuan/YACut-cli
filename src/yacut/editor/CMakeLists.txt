@@ -13,6 +13,7 @@ add_library(yacut_editor STATIC
   bgra_utils.cpp
   clip_decode_session.cpp
   editor.cpp
+  editor_bounds.cpp
   editor_pipeline.cpp
   epoch_barrier.cpp
   export_wav.cpp

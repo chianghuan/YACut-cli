@@ -84,8 +84,8 @@ std::string make_video_draft(const std::string& filename, std::uint32_t canvas_w
                              std::uint32_t canvas_h, std::int64_t duration_ms) {
   return std::string(R"json({"canvas":{"width":)json") + std::to_string(canvas_w) +
          R"json(,"height":)json" + std::to_string(canvas_h) +
-         R"json(},"assets":[{"id":"a","path":")json" + filename +
-         R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
+         R"json(},"assets":{"a":")json" + filename +
+         R"json("},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
          R"json("asset":"a","timeline":{"start":0,"end":)json" +
          std::to_string(duration_ms) + R"json(},"source":{"in":0,"out":)json" +
          std::to_string(duration_ms) + R"json(}}]}]})json";

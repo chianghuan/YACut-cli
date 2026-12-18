@@ -1,15 +1,14 @@
 {
-  "version": 1,
+  "version": 2,
   "canvas": {
     "width": 1920,
     "height": 1080
   },
-  "assets": [
-    {
-      "id": "bbb",
+  "assets": {
+    "bbb": {
       "path": "../media/BigBuckBunny.mp4"
     }
-  ],
+  },
   "tracks": [
     {
       "id": "v1",

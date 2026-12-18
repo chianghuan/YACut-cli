@@ -279,11 +279,11 @@ TEST(SoftImageDecoder, EndToEndImageDraftExportsToMp4) {
   ASSERT_TRUE(write_rgba_png(png_path, 64, 64, rgba));
 
   const std::string draft_json = R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 160, "height": 120},
-    "assets": [
-      {"id": "img1", "path": "cover.png"}
-    ],
+    "assets": {
+      "img1": "cover.png"
+    },
     "tracks": [
       {
         "id": "v-img",
@@ -294,14 +294,16 @@ TEST(SoftImageDecoder, EndToEndImageDraftExportsToMp4) {
             "type": "image",
             "asset": "img1",
             "layer": 0,
-            "timeline": {"start": 0, "end": 500},
-            "attachments": [
-              {"type": "transform", "scale": {"x": 1.0, "y": 1.0}, "translate": {"x": 0.1, "y": 0.1}}
-            ]
+            "timeline": {"start": 0, "end": 500}
           }
         ]
       }
-    ]
+    ],
+    "params": {
+      "clips": {
+        "img1": {"scale": 1.0, "x": 0.1, "y": 0.1}
+      }
+    }
   })json";
 
   auto opener = std::make_shared<FileAssetOpener>();

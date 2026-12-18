@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -33,11 +34,6 @@ using core::ErrorCode;
 using core::LayerTransform;
 using core::Timestamp;
 using nlohmann::json;
-
-struct Canvas {
-  std::int64_t width = 0;
-  std::int64_t height = 0;
-};
 
 // ---------- 字段助手：先检查类型再取值，禁止未检查的 get/at ----------
 
@@ -95,174 +91,146 @@ Timestamp ms_to_ns(std::int64_t ms) noexcept {
   return Timestamp{static_cast<std::int64_t>(ms * 1'000'000)};
 }
 
-// ---------- transform 附件 ----------
+void push_warning(std::vector<std::string>* warnings, std::string msg) {
+  if (warnings != nullptr) {
+    warnings->push_back(std::move(msg));
+  }
+}
 
-void read_xy(const json& object, const char* key, double fallback, std::string_view label,
-             std::vector<std::string>& warnings, double& x, double& y) {
-  const json* value = find_field(object, key);
-  if (value == nullptr) {
-    x = fallback;
-    y = fallback;
+// ---------- 三段式 JSON -> DraftDocument 解析 ----------
+
+std::uint32_t parse_version(const json& root, std::vector<std::string>& warnings) {
+  if (find_field(root, "version") == nullptr) {
+    return 2U;
+  }
+  const auto version = read_int(root, "version");
+  if (!version) {
+    warnings.push_back("version must be an integer; assuming 2");
+    return 2U;
+  }
+  if (*version < 1) {
+    warnings.push_back("draft version " + std::to_string(*version) + " is invalid; assuming 2");
+    return 2U;
+  }
+  const std::int64_t capped =
+      std::min<std::int64_t>(*version, std::numeric_limits<std::uint32_t>::max());
+  return static_cast<std::uint32_t>(capped);
+}
+
+// L3：assets 对象 Map（支持 "a1": "media/a.mp4" 简写与 "a1": {"path": "media/a.mp4"} 对象写法）。
+void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::string>& warnings) {
+  const json* assets = find_field(root, "assets");
+  if (assets == nullptr) {
+    warnings.push_back("assets missing; treated as empty");
     return;
   }
-  if (!value->is_object()) {
-    warnings.push_back(std::string(label) + ": transform." + key + " must be an object; ignored");
-    x = fallback;
-    y = fallback;
+  if (!assets->is_object()) {
+    warnings.push_back("assets must be an object; treated as empty");
     return;
   }
-  const auto read_component = [&](const char* component, double& out) {
-    const json* field = find_field(*value, component);
-    if (field == nullptr) {
-      out = fallback;
-    } else if (field->is_number()) {
-      out = field->get<double>();
-    } else {
-      warnings.push_back(std::string(label) + ": transform." + key + "." + component +
-                         " must be a number; using default");
-      out = fallback;
+
+  for (auto it = assets->begin(); it != assets->end(); ++it) {
+    const std::string& id = it.key();
+    const json& val = it.value();
+    if (id.empty()) {
+      warnings.push_back("asset: empty id; skipped");
+      continue;
     }
-  };
-  read_component("x", x);
-  read_component("y", y);
+    if (val.is_string()) {
+      media.assets.emplace(id, DraftAsset{id, val.get<std::string>()});
+      continue;
+    }
+    if (val.is_object()) {
+      const auto path = read_string(val, "path");
+      if (!path) {
+        warnings.push_back("asset '" + id + "': missing or invalid path; skipped");
+        continue;
+      }
+      media.assets.emplace(id, DraftAsset{id, *path});
+      continue;
+    }
+    warnings.push_back("asset '" + id + "': must be a string path or object; skipped");
+  }
 }
 
-// 把 transform 附件翻译为像素制 LayerTransform：translate 按画布换算，scale 原样。
-LayerTransform read_transform(const json& attachment, const Canvas& canvas,
-                              std::string_view label, std::vector<std::string>& warnings) {
-  LayerTransform transform;
-  double translate_x = 0.0;
-  double translate_y = 0.0;
-  read_xy(attachment, "scale", 1.0, label, warnings, transform.scale_x, transform.scale_y);
-  read_xy(attachment, "translate", 0.0, label, warnings, translate_x, translate_y);
-  transform.translate_x = translate_x * static_cast<double>(canvas.width);
-  transform.translate_y = translate_y * static_cast<double>(canvas.height);
-  return transform;
-}
-
-// 返回片段唯一一个 transform 附件（没有则 nullopt）。音频片段上的 transform 被忽略。
-std::optional<LayerTransform> read_transform_attachment(
-    const json& clip_object, TrackKind kind, const Canvas& canvas, std::string_view label,
-    std::vector<std::string>& warnings) {
-  const json* attachments = find_field(clip_object, "attachments");
-  if (attachments == nullptr) {
-    return std::nullopt;
-  }
-  if (!attachments->is_array()) {
-    warnings.push_back(std::string(label) + ": attachments must be an array; ignored");
-    return std::nullopt;
-  }
-
-  std::optional<LayerTransform> result;
-  for (std::size_t index = 0; index < attachments->size(); ++index) {
-    const json& attachment = (*attachments)[index];
-    const auto type = attachment.is_object() ? read_string(attachment, "type") : std::nullopt;
-    if (!type) {
-      warnings.push_back(std::string(label) + ": attachment #" + std::to_string(index) +
-                         " has no type; ignored");
-      continue;
-    }
-    if (*type != "transform") {
-      warnings.push_back(std::string(label) + ": unknown attachment '" + *type + "' ignored");
-      continue;
-    }
-    if (kind == TrackKind::audio) {
-      warnings.push_back(std::string(label) + ": transform on audio clip ignored");
-      continue;
-    }
-    if (result) {
-      warnings.push_back(std::string(label) + ": duplicate transform attachment ignored");
-      continue;
-    }
-    result = read_transform(attachment, canvas, label, warnings);
-  }
-  return result;
-}
-
-// ---------- 片段翻译 ----------
-
-void load_clip(const json& clip_object, std::size_t index, TrackId track,
-               std::string_view track_id, TrackKind kind, float track_volume, bool track_muted,
-               const Canvas& canvas, const std::unordered_map<std::string, AssetId>& assets,
-               DraftIdRegistry& id_registry, std::unordered_set<std::string>& seen_clip_ids,
-               LoadResult& result) {
-  const std::string label =
-      "track '" + std::string(track_id) + "' clip #" + std::to_string(index);
+// L2：纯拓扑片段解析（不含参数）。
+void parse_clip(const json& clip_object, std::size_t index, const std::string& track_id,
+                TrackKind track_kind, std::unordered_set<std::string>& seen_clip_ids,
+                DraftTrack& out_track, std::vector<std::string>& warnings) {
+  const std::string label = "track '" + track_id + "' clip #" + std::to_string(index);
 
   if (!clip_object.is_object()) {
-    result.warnings.push_back(label + ": not an object; skipped");
+    warnings.push_back(label + ": not an object; skipped");
     return;
   }
 
-  // 片段必须提供非空且全草稿唯一的字符串 id，用于跨增量编辑稳定标识与解码会话复用。
   const auto clip_str_id = read_string(clip_object, "id");
   if (!clip_str_id || clip_str_id->empty()) {
-    result.warnings.push_back(label + ": missing or empty id; skipped");
+    warnings.push_back(label + ": missing or empty id; skipped");
     return;
   }
   if (!seen_clip_ids.insert(*clip_str_id).second) {
-    result.warnings.push_back(label + ": duplicate id '" + *clip_str_id + "'; skipped");
+    warnings.push_back(label + ": duplicate id '" + *clip_str_id + "'; skipped");
     return;
   }
 
-  // type 必须与所属轨道一致；视频轨同时允许 "video" 与 "image" 静态图片片段。
   const auto type = read_string(clip_object, "type");
-  const bool is_image = (kind == TrackKind::video && type && std::string_view(*type) == "image");
-  const bool valid_type =
-      type && ((kind == TrackKind::video &&
-                (std::string_view(*type) == "video" || std::string_view(*type) == "image")) ||
-               (kind == TrackKind::audio && std::string_view(*type) == "audio"));
+  ClipKind clip_kind = ClipKind::video;
+  bool valid_type = false;
+  if (type) {
+    if (track_kind == TrackKind::video && *type == "video") {
+      clip_kind = ClipKind::video;
+      valid_type = true;
+    } else if (track_kind == TrackKind::video && *type == "image") {
+      clip_kind = ClipKind::image;
+      valid_type = true;
+    } else if (track_kind == TrackKind::audio && *type == "audio") {
+      clip_kind = ClipKind::audio;
+      valid_type = true;
+    }
+  }
   if (!valid_type) {
-    result.warnings.push_back(label + ": missing or mismatched type; skipped");
+    warnings.push_back(label + ": missing or mismatched type; skipped");
     return;
   }
+  const bool is_image = (clip_kind == ClipKind::image);
 
-  // 素材引用必须在成功打开的素材表中；打不开不丢片段，标记离线保留时间线窗口。
   const auto asset_id = read_string(clip_object, "asset");
   if (!asset_id) {
-    result.warnings.push_back(label + ": missing asset; skipped");
+    warnings.push_back(label + ": missing asset; skipped");
     return;
   }
-  const auto asset_it = assets.find(*asset_id);
-  const bool offline = asset_it == assets.end();
-  if (offline) {
-    result.warnings.push_back(label + ": asset '" + *asset_id +
-                              "' is unavailable; clip kept offline");
-  }
 
-  // 时间线窗口：[start, end)。
   const json* timeline_object = find_field(clip_object, "timeline");
   if (timeline_object == nullptr || !timeline_object->is_object()) {
-    result.warnings.push_back(label + ": timeline must be an object; skipped");
+    warnings.push_back(label + ": timeline must be an object; skipped");
     return;
   }
   const auto start = read_int(*timeline_object, "start");
   const auto end = read_int(*timeline_object, "end");
   if (!start || !end) {
-    result.warnings.push_back(label + ": timeline.start/end must be integers; skipped");
+    warnings.push_back(label + ": timeline.start/end must be integers; skipped");
     return;
   }
   if (*start < 0) {
-    result.warnings.push_back(label + ": timeline.start < 0; skipped");
+    warnings.push_back(label + ": timeline.start < 0; skipped");
     return;
   }
   if (*end <= *start) {
-    result.warnings.push_back(label + ": timeline.end <= timeline.start; skipped");
+    warnings.push_back(label + ": timeline.end <= timeline.start; skipped");
     return;
   }
 
-  // 源起点：静态图片无需 source 字段，直接以时间线窗口作为区间；音视频必须提供非负整数 source.in。
-  // 方案 B（时间线窗口 + 源起点 + 速度）：忽略草稿中可能残留的冗余 source.out 字段。
   std::int64_t source_begin = 0;
   if (!is_image) {
     const json* source_object = find_field(clip_object, "source");
     if (source_object == nullptr || !source_object->is_object()) {
-      result.warnings.push_back(label + ": source must be an object; skipped");
+      warnings.push_back(label + ": source must be an object; skipped");
       return;
     }
     const auto in = read_int(*source_object, "in");
     if (!in || *in < 0) {
-      result.warnings.push_back(label + ": source.in must be a non-negative integer; skipped");
+      warnings.push_back(label + ": source.in must be a non-negative integer; skipped");
       return;
     }
     source_begin = *in;
@@ -274,7 +242,7 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
     if (value) {
       reversed = *value;
     } else {
-      result.warnings.push_back(label + ": reversed must be boolean; using false");
+      warnings.push_back(label + ": reversed must be boolean; using false");
     }
   }
 
@@ -282,9 +250,9 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
   if (!is_image && find_field(clip_object, "speed") != nullptr) {
     const auto value = read_number(clip_object, "speed");
     if (!value) {
-      result.warnings.push_back(label + ": speed must be a number; using 1.0");
+      warnings.push_back(label + ": speed must be a number; using 1.0");
     } else if (*value <= 0.0) {
-      result.warnings.push_back(label + ": speed <= 0; using 1.0");
+      warnings.push_back(label + ": speed <= 0; using 1.0");
     } else {
       speed = *value;
     }
@@ -295,266 +263,446 @@ void load_clip(const json& clip_object, std::size_t index, TrackId track,
     const auto value = read_int(clip_object, "layer");
     if (!value || *value < 0 ||
         static_cast<std::uint64_t>(*value) > std::numeric_limits<std::uint32_t>::max()) {
-      result.warnings.push_back(label + ": layer must be a non-negative integer; using 0");
+      warnings.push_back(label + ": layer must be a non-negative integer; using 0");
     } else {
       layer = static_cast<std::uint32_t>(*value);
     }
   }
 
-  const auto transform =
-      read_transform_attachment(clip_object, kind, canvas, label, result.warnings);
-
-  // 速度优先：草稿 speed 原样保留；片段时长取时间线窗口，源区间另一端按
-  // 「窗口 × 速度」推导。窗口与源区间不一致时，实际播多播少由解码层按素材边界收敛。
   const Timestamp window_ns = ms_to_ns(*end - *start);
   const double span_value = static_cast<double>(window_ns.count()) * speed;
   if (!(span_value >= 1.0) ||
       span_value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
-    result.warnings.push_back(label + ": timeline window is too short for the given speed; skipped");
+    warnings.push_back(label + ": timeline window is too short for the given speed; skipped");
     return;
   }
-  const auto span_ns = static_cast<std::int64_t>(std::llround(span_value));
 
-  // 方案 B（语义 A）：source.in 始终是时间线起点对应的源时刻；
-  // 正放向后延伸 [in, in + span)，倒放向前延伸 [in, in - span)，超出素材边界由解码层返回透明。
-  const Timestamp source_in = ms_to_ns(source_begin);
-  const Timestamp source_out =
-      Timestamp{source_in.count() + (reversed ? -span_ns : span_ns)};
-
-  float volume = 1.0F;
-  if (const json* vol_field = find_field(clip_object, "volume"); vol_field != nullptr) {
-    if (vol_field->is_number()) {
-      const double raw = vol_field->get<double>();
-      if (!std::isfinite(raw) || raw <= 0.0) {
-        volume = 0.0F;
-      } else {
-        volume = static_cast<float>(raw);
-      }
-    } else {
-      result.warnings.push_back(label + ": volume must be a number; using default 1.0");
-    }
-  }
-  if (const json* mute_field = find_field(clip_object, "mute"); mute_field != nullptr) {
-    if (mute_field->is_boolean()) {
-      if (mute_field->get<bool>()) {
-        volume = 0.0F;
-      }
-    } else {
-      result.warnings.push_back(label + ": mute must be a boolean; ignored");
-    }
-  }
-
-  if (track_muted) {
-    volume = 0.0F;
-  } else {
-    volume *= track_volume;
-  }
-
-  Timestamp fade_in{0};
-  if (const json* field = find_field(clip_object, "fade_in"); field != nullptr) {
-    const auto ms = read_int(clip_object, "fade_in");
-    if (ms && *ms >= 0) {
-      fade_in = ms_to_ns(*ms);
-    } else {
-      result.warnings.push_back(label + ": fade_in must be a non-negative integer; ignored");
-    }
-  }
-  Timestamp fade_out{0};
-  if (const json* field = find_field(clip_object, "fade_out"); field != nullptr) {
-    const auto ms = read_int(clip_object, "fade_out");
-    if (ms && *ms >= 0) {
-      fade_out = ms_to_ns(*ms);
-    } else {
-      result.warnings.push_back(label + ": fade_out must be a non-negative integer; ignored");
-    }
-  }
-
-  Clip clip;
-  clip.id = id_registry.intern_clip(DraftIdRegistry::make_clip_key({}, track_id, *clip_str_id));
-  clip.track = track;
-  clip.asset_id = offline ? AssetId{0} : asset_it->second;
+  DraftClip clip;
+  clip.id = *clip_str_id;
+  clip.kind = clip_kind;
+  clip.asset_id = *asset_id;
   clip.layer = layer;
-  clip.timeline_start = ms_to_ns(*start);
-  clip.source_in = source_in;
-  clip.source_out = source_out;
+  clip.timeline_start_ms = *start;
+  clip.timeline_end_ms = *end;
+  clip.source_in_ms = source_begin;
   clip.speed = speed;
   clip.reversed = reversed;
-  clip.volume = is_image ? 0.0F : volume;
-  clip.fade_in = is_image ? Timestamp{0} : fade_in;
-  clip.fade_out = is_image ? Timestamp{0} : fade_out;
-  clip.offline = offline;
-  clip.is_image = is_image;
 
-  const core::Status added = result.timeline.add_clip(clip);
-  if (!added.ok()) {
-    result.warnings.push_back(label + ": timeline rejected clip; skipped");
-    return;
-  }
-
-  if (transform) {
-    result.effect_params.set(track, clip.id, *transform);
-  }
+  out_track.clips.push_back(std::move(clip));
 }
 
-// ---------- 素材与轨道 ----------
-
-void load_assets(const json& root, const PathResolver& paths, AssetOpener& opener,
-                 DraftIdRegistry& id_registry, LoadResult& result) {
-  const json* assets = find_field(root, "assets");
-  if (assets == nullptr) {
-    result.warnings.push_back("assets missing; treated as empty");
-    return;
-  }
-  if (!assets->is_array()) {
-    result.warnings.push_back("assets must be an array; treated as empty");
-    return;
-  }
-
-  std::unordered_set<std::string> seen_asset_ids;
-  for (std::size_t index = 0; index < assets->size(); ++index) {
-    const json& asset = (*assets)[index];
-    const std::string label = "asset #" + std::to_string(index);
-    if (!asset.is_object()) {
-      result.warnings.push_back(label + ": not an object; skipped");
-      continue;
-    }
-    const auto id = read_string(asset, "id");
-    if (!id || id->empty()) {
-      result.warnings.push_back(label + ": missing or empty id; skipped");
-      continue;
-    }
-    if (!seen_asset_ids.insert(*id).second) {
-      result.warnings.push_back("asset '" + *id + "': duplicate id; skipped");
-      continue;
-    }
-    const auto path = read_string(asset, "path");
-    if (!path) {
-      result.warnings.push_back("asset '" + *id + "': missing or invalid path; skipped");
-      continue;
-    }
-    const auto resolved = paths.resolve(*path);
-    if (!resolved) {
-      result.warnings.push_back("asset '" + *id + "': path must be a relative POSIX path");
-      continue;
-    }
-    const core::Status opened = opener.open(*id, resolved.value());
-    if (!opened.ok()) {
-      result.warnings.push_back("asset '" + *id + "': cannot open '" + resolved.value() + "'");
-      continue;
-    }
-    const AssetId runtime_id = id_registry.intern_asset(*id);
-    result.assets.emplace(*id, runtime_id);
-    result.asset_paths.emplace(runtime_id, resolved.value());
-  }
-}
-
-struct TrackSpec {
-  std::string id;
-  TrackKind kind = TrackKind::video;
-  float volume = 1.0F;
-  bool muted = false;
-  const json* clips = nullptr;
-};
-
-void load_tracks(const json& root, const Canvas& canvas, DraftIdRegistry& id_registry,
-                 LoadResult& result) {
+void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::string>& warnings) {
   const json* tracks = find_field(root, "tracks");
   if (tracks == nullptr || !tracks->is_array()) {
-    return;  // 调用方已在结构检查中拒绝。
+    return;
   }
 
-  std::vector<TrackSpec> specs;
-  specs.reserve(tracks->size());
-  std::unordered_set<std::string> seen;
+  topology.tracks.reserve(tracks->size());
+  std::unordered_set<std::string> seen_track_ids;
   for (std::size_t index = 0; index < tracks->size(); ++index) {
-    const json& track = (*tracks)[index];
+    const json& track_obj = (*tracks)[index];
     const std::string label = "track #" + std::to_string(index);
-    if (!track.is_object()) {
-      result.warnings.push_back(label + ": not an object; skipped");
+    if (!track_obj.is_object()) {
+      warnings.push_back(label + ": not an object; skipped");
       continue;
     }
-    const auto id = read_string(track, "id");
+    const auto id = read_string(track_obj, "id");
     if (!id || id->empty()) {
-      result.warnings.push_back(label + ": missing or empty id; skipped");
+      warnings.push_back(label + ": missing or empty id; skipped");
       continue;
     }
-    if (!seen.insert(*id).second) {
-      result.warnings.push_back("track '" + *id + "': duplicate id; skipped");
+    if (!seen_track_ids.insert(*id).second) {
+      warnings.push_back("track '" + *id + "': duplicate id; skipped");
       continue;
     }
-    const auto kind = read_string(track, "kind");
-    TrackSpec spec;
-    spec.id = *id;
+    const auto kind = read_string(track_obj, "kind");
+    DraftTrack track;
+    track.id = *id;
     if (kind && *kind == "video") {
-      spec.kind = TrackKind::video;
+      track.kind = TrackKind::video;
     } else if (kind && *kind == "audio") {
-      spec.kind = TrackKind::audio;
+      track.kind = TrackKind::audio;
     } else {
-      result.warnings.push_back("track '" + *id + "': unknown kind; skipped");
+      warnings.push_back("track '" + *id + "': unknown kind; skipped");
       continue;
     }
-    if (const json* vol_field = find_field(track, "volume"); vol_field != nullptr) {
-      if (vol_field->is_number()) {
-        const double raw = vol_field->get<double>();
-        spec.volume = (!std::isfinite(raw) || raw <= 0.0) ? 0.0F : static_cast<float>(raw);
+
+    const json* clips = find_field(track_obj, "clips");
+    if (clips != nullptr) {
+      if (!clips->is_array()) {
+        warnings.push_back("track '" + *id + "': clips must be an array; ignored");
       } else {
-        result.warnings.push_back("track '" + *id + "': volume must be a number; using 1.0");
+        std::unordered_set<std::string> seen_clip_ids;
+        track.clips.reserve(clips->size());
+        for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
+          parse_clip((*clips)[c_idx], c_idx, *id, track.kind, seen_clip_ids, track, warnings);
+        }
+        track.normalize_clips();
       }
     }
-    if (const json* mute_field = find_field(track, "mute"); mute_field != nullptr) {
-      if (mute_field->is_boolean()) {
-        spec.muted = mute_field->get<bool>();
-      } else {
-        result.warnings.push_back("track '" + *id + "': mute must be a boolean; ignored");
-      }
+    topology.tracks.push_back(std::move(track));
+  }
+}
+
+// ---------- L1：顶层 params 对象解析与 RFC 7396 Merge Patch ----------
+
+std::optional<core::AnimTrack<double>> parse_anim_double(const json& field, double default_val,
+                                                         bool clamp_non_negative,
+                                                         const std::string& label,
+                                                         std::vector<std::string>* warnings) {
+  if (field.is_null()) {
+    return core::AnimTrack<double>(default_val);
+  }
+  if (field.is_number()) {
+    const double raw = field.get<double>();
+    if (!std::isfinite(raw)) {
+      push_warning(warnings, label + ": non-finite number ignored");
+      return std::nullopt;
     }
-    spec.clips = find_field(track, "clips");
-    specs.push_back(std::move(spec));
+    const double v = (clamp_non_negative && raw < 0.0) ? 0.0 : raw;
+    return core::AnimTrack<double>(v);
+  }
+  if (field.is_object()) {
+    const json* kfs = find_field(field, "keyframes");
+    if (kfs == nullptr || !kfs->is_array()) {
+      push_warning(warnings, label + ": keyframe object must contain a keyframes array; ignored");
+      return std::nullopt;
+    }
+    std::vector<core::AnimKeyframe<double>> frames;
+    frames.reserve(kfs->size());
+    for (std::size_t i = 0; i < kfs->size(); ++i) {
+      const json& item = (*kfs)[i];
+      if (!item.is_object()) {
+        push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: must be an object; skipped");
+        continue;
+      }
+      const json* t_field = find_field(item, "t");
+      const json* v_field = find_field(item, "v");
+      if (t_field == nullptr || !t_field->is_number() || v_field == nullptr || !v_field->is_number()) {
+        push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: missing numeric t/v; skipped");
+        continue;
+      }
+      const double t_val = t_field->get<double>();
+      const double v_raw = v_field->get<double>();
+      if (!std::isfinite(t_val) || !std::isfinite(v_raw)) {
+        push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: non-finite t/v; skipped");
+        continue;
+      }
+      core::AnimKeyframe<double> kf;
+      kf.t = t_val;
+      kf.value = (clamp_non_negative && v_raw < 0.0) ? 0.0 : v_raw;
+
+      const json* easing_field = find_field(item, "easing");
+      if (easing_field == nullptr) {
+        easing_field = find_field(item, "interp");
+      }
+      if (easing_field != nullptr) {
+        if (easing_field->is_string()) {
+          if (const auto parsed = core::parse_easing_kind(easing_field->get<std::string>());
+              parsed.has_value()) {
+            kf.easing = *parsed;
+          } else {
+            push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: unknown easing; using linear");
+          }
+        } else {
+          push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: easing must be a string; ignored");
+        }
+      }
+      if (const json* ease_field = find_field(item, "ease"); ease_field != nullptr) {
+        if (ease_field->is_array() && ease_field->size() == 4U &&
+            (*ease_field)[0].is_number() && (*ease_field)[1].is_number() &&
+            (*ease_field)[2].is_number() && (*ease_field)[3].is_number()) {
+          kf.ease = {
+              (*ease_field)[0].get<float>(),
+              (*ease_field)[1].get<float>(),
+              (*ease_field)[2].get<float>(),
+              (*ease_field)[3].get<float>(),
+          };
+        } else {
+          push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]: ease must be [x1,y1,x2,y2]; ignored");
+        }
+      }
+      const auto read_handle = [&](const char* key, double& dt, double& dv) {
+        const json* h = find_field(item, key);
+        if (h == nullptr) {
+          return;
+        }
+        if (h->is_array() && h->size() == 2U && (*h)[0].is_number() && (*h)[1].is_number()) {
+          const double hdt = (*h)[0].get<double>();
+          const double hdv = (*h)[1].get<double>();
+          if (std::isfinite(hdt) && std::isfinite(hdv)) {
+            dt = hdt;
+            dv = hdv;
+          }
+        } else {
+          push_warning(warnings, label + ".keyframes[" + std::to_string(i) + "]." + key +
+                                     ": must be [dt, dv]; ignored");
+        }
+      };
+      read_handle("in_handle", kf.in_dt, kf.in_dv);
+      read_handle("out_handle", kf.out_dt, kf.out_dv);
+      frames.push_back(std::move(kf));
+    }
+    if (frames.empty()) {
+      return core::AnimTrack<double>(default_val);
+    }
+    return core::AnimTrack<double>::from_keyframes(std::move(frames));
+  }
+  push_warning(warnings, label + ": must be a number or keyframe object; ignored");
+  return std::nullopt;
+}
+
+json serialize_anim_double(const core::AnimTrack<double>& track) {
+  if (track.is_constant()) {
+    return json(track.constant);
+  }
+  json arr = json::array();
+  for (const core::AnimKeyframe<double>& kf : track.keyframes) {
+    json item = json{{"t", kf.t}, {"v", kf.value}};
+    if (kf.easing != core::EasingKind::linear) {
+      item["easing"] = std::string(core::easing_kind_name(kf.easing));
+    }
+    if (kf.easing == core::EasingKind::bezier) {
+      item["ease"] = json::array({kf.ease[0], kf.ease[1], kf.ease[2], kf.ease[3]});
+    }
+    if (kf.in_dt != 0.0 || kf.in_dv != 0.0) {
+      item["in_handle"] = json::array({kf.in_dt, kf.in_dv});
+    }
+    if (kf.out_dt != 0.0 || kf.out_dv != 0.0) {
+      item["out_handle"] = json::array({kf.out_dt, kf.out_dv});
+    }
+    arr.push_back(std::move(item));
+  }
+  return json{{"keyframes", std::move(arr)}};
+}
+
+core::AnimTrack<double> scale_anim_track(const core::AnimTrack<double>& track, double factor) {
+  core::AnimTrack<double> out = track;
+  out.constant *= factor;
+  for (core::AnimKeyframe<double>& kf : out.keyframes) {
+    kf.value *= factor;
+    kf.in_dv *= factor;
+    kf.out_dv *= factor;
+  }
+  return out;
+}
+
+core::AnimatedLayerTransform compile_animated_transform(const DraftTransform& xf,
+                                                        const DraftCanvas& canvas) {
+  core::AnimatedLayerTransform out;
+  out.scale_x = xf.scale_x;
+  out.scale_y = xf.scale_y;
+  out.translate_x = scale_anim_track(xf.translate_x, static_cast<double>(canvas.width));
+  out.translate_y = scale_anim_track(xf.translate_y, static_cast<double>(canvas.height));
+  return out;
+}
+
+void apply_track_params_obj(const std::string& track_id, const json& obj, DraftParams& target,
+                            std::vector<std::string>* warnings) {
+  if (obj.is_null()) {
+    target.set_track_params(track_id, DraftTrackParams{});
+    return;
+  }
+  if (!obj.is_object()) {
+    push_warning(warnings, "params.tracks['" + track_id + "']: must be an object; ignored");
+    return;
   }
 
-  for (const TrackSpec& spec : specs) {
-    const TrackId track = id_registry.intern_track(DraftIdRegistry::make_track_key({}, spec.id));
-    result.track_ids.emplace(spec.id, track);
-    result.track_kinds.emplace(track, spec.kind);
-    // tracks[] 原顺序即界面回显顺序，不排序。
-    result.track_order.push_back(track);
+  DraftTrackParams tp = target.track_params(track_id);
+  if (const json* vol = find_field(obj, "volume"); vol != nullptr) {
+    if (auto parsed = parse_anim_double(*vol, 1.0, /*clamp_non_negative=*/true,
+                                        "params.tracks['" + track_id + "'].volume", warnings);
+        parsed.has_value()) {
+      tp.volume = std::move(*parsed);
+    }
+  }
+  if (const json* mute = find_field(obj, "mute"); mute != nullptr) {
+    if (mute->is_null()) {
+      tp.mute = false;
+    } else if (mute->is_boolean()) {
+      tp.mute = mute->get<bool>();
+    } else {
+      push_warning(warnings, "params.tracks['" + track_id + "'].mute: must be a boolean; ignored");
+    }
+  }
+  target.set_track_params(track_id, tp);
+}
 
-    if (spec.clips == nullptr) {
-      continue;
+void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
+                           const std::string& clip_id, ClipKind clip_kind, const json& obj,
+                           DraftParams& target, std::vector<std::string>* warnings) {
+  const std::string label = "params.clips['" + clip_id + "']";
+  if (obj.is_null()) {
+    target.set_clip_params(track_id, clip_id, DraftClipParams{});
+    return;
+  }
+  if (!obj.is_object()) {
+    push_warning(warnings, label + ": must be an object; ignored");
+    return;
+  }
+
+  DraftClipParams cp = target.clip_params(track_id, clip_id);
+  const bool is_video_track = (track_kind == TrackKind::video);
+  const bool is_image = (clip_kind == ClipKind::image);
+
+  // 扁平几何变换字段（支持标量或关键帧曲线）：仅视频轨生效。
+  const auto read_anim_field = [&](const char* key, double default_val,
+                                   core::AnimTrack<double>& dst) {
+    const json* field = find_field(obj, key);
+    if (field == nullptr) {
+      return;
     }
-    if (!spec.clips->is_array()) {
-      result.warnings.push_back("track '" + spec.id + "': clips must be an array; ignored");
-      continue;
+    if (!is_video_track) {
+      push_warning(warnings, label + "." + key + ": transform on audio clip ignored");
+      return;
     }
-    // 同一轨道下 clip_id 不允许重复；不同轨道允许使用相同的字符串 clip_id（嵌套键隔离）。
-    std::unordered_set<std::string> seen_clip_ids;
-    for (std::size_t index = 0; index < spec.clips->size(); ++index) {
-      load_clip((*spec.clips)[index], index, track, spec.id, spec.kind, spec.volume, spec.muted,
-                canvas, result.assets, id_registry, seen_clip_ids, result);
+    if (auto parsed = parse_anim_double(*field, default_val, /*clamp_non_negative=*/false,
+                                        label + "." + key, warnings);
+        parsed.has_value()) {
+      dst = std::move(*parsed);
+    }
+  };
+
+  // scale 等比语法糖（标量或关键帧）先展开到 scale_x / scale_y，显式单轴随后可覆盖。
+  if (const json* scale = find_field(obj, "scale"); scale != nullptr) {
+    if (!is_video_track) {
+      push_warning(warnings, label + ".scale: transform on audio clip ignored");
+    } else if (auto parsed = parse_anim_double(*scale, 1.0, /*clamp_non_negative=*/false,
+                                               label + ".scale", warnings);
+               parsed.has_value()) {
+      cp.transform.scale_x = *parsed;
+      cp.transform.scale_y = std::move(*parsed);
+    }
+  }
+  read_anim_field("scale_x", 1.0, cp.transform.scale_x);
+  read_anim_field("scale_y", 1.0, cp.transform.scale_y);
+  read_anim_field("x", 0.0, cp.transform.translate_x);
+  read_anim_field("y", 0.0, cp.transform.translate_y);
+
+  // 音频参数：仅非静态图片生效。
+  if (!is_image) {
+    if (const json* vol = find_field(obj, "volume"); vol != nullptr) {
+      if (auto parsed = parse_anim_double(*vol, 1.0, /*clamp_non_negative=*/true,
+                                          label + ".volume", warnings);
+          parsed.has_value()) {
+        cp.volume = std::move(*parsed);
+      }
+    }
+    if (const json* mute = find_field(obj, "mute"); mute != nullptr) {
+      if (mute->is_null()) {
+        cp.mute = false;
+      } else if (mute->is_boolean()) {
+        cp.mute = mute->get<bool>();
+      } else {
+        push_warning(warnings, label + ".mute: must be a boolean; ignored");
+      }
+    }
+    if (const json* fi = find_field(obj, "fade_in"); fi != nullptr) {
+      if (fi->is_null()) {
+        cp.fade_in_ms = 0;
+      } else if (const auto ms = read_int(obj, "fade_in"); ms && *ms >= 0) {
+        cp.fade_in_ms = *ms;
+      } else {
+        push_warning(warnings, label + ".fade_in: must be a non-negative integer; ignored");
+      }
+    }
+    if (const json* fo = find_field(obj, "fade_out"); fo != nullptr) {
+      if (fo->is_null()) {
+        cp.fade_out_ms = 0;
+      } else if (const auto ms = read_int(obj, "fade_out"); ms && *ms >= 0) {
+        cp.fade_out_ms = *ms;
+      } else {
+        push_warning(warnings, label + ".fade_out: must be a non-negative integer; ignored");
+      }
+    }
+  }
+
+  target.set_clip_params(track_id, clip_id, cp);
+}
+
+void apply_params_object(const json& params_obj, const DraftTopology& topology,
+                         DraftParams& target, std::vector<std::string>* warnings) {
+  // 预建轨道与片段查找表（孤儿 key 静默忽略）。
+  std::unordered_set<std::string> valid_tracks;
+  struct ClipTarget {
+    std::string track_id;
+    TrackKind track_kind = TrackKind::video;
+    std::string clip_id;
+    ClipKind clip_kind = ClipKind::video;
+  };
+  std::unordered_map<std::string, std::vector<ClipTarget>> by_clip_id;
+  std::unordered_map<std::string, ClipTarget> by_scoped_key;
+
+  for (const DraftTrack& track : topology.tracks) {
+    valid_tracks.insert(track.id);
+    for (const DraftClip& clip : track.clips) {
+      ClipTarget t{track.id, track.kind, clip.id, clip.kind};
+      by_clip_id[clip.id].push_back(t);
+      by_scoped_key.emplace(track.id + "/" + clip.id, std::move(t));
+    }
+  }
+
+  if (const json* tracks_params = find_field(params_obj, "tracks"); tracks_params != nullptr) {
+    if (tracks_params->is_null()) {
+      target.tracks.clear();
+    } else if (!tracks_params->is_object()) {
+      push_warning(warnings, "params.tracks: must be an object; ignored");
+    } else {
+      for (auto it = tracks_params->begin(); it != tracks_params->end(); ++it) {
+        if (valid_tracks.count(it.key()) == 0U) {
+          continue;  // 孤儿 key 静默忽略
+        }
+        apply_track_params_obj(it.key(), it.value(), target, warnings);
+      }
+    }
+  }
+
+  if (const json* clips_params = find_field(params_obj, "clips"); clips_params != nullptr) {
+    if (clips_params->is_null()) {
+      target.clips.clear();
+    } else if (!clips_params->is_object()) {
+      push_warning(warnings, "params.clips: must be an object; ignored");
+    } else {
+      for (auto it = clips_params->begin(); it != clips_params->end(); ++it) {
+        const std::string& key = it.key();
+        // 优先匹配显式 "track_id/clip_id" 作用域键，其次匹配扁平 "clip_id"。
+        if (const auto scoped_it = by_scoped_key.find(key); scoped_it != by_scoped_key.end()) {
+          const ClipTarget& ct = scoped_it->second;
+          apply_clip_params_obj(ct.track_id, ct.track_kind, ct.clip_id, ct.clip_kind, it.value(),
+                                target, warnings);
+          continue;
+        }
+        if (const auto clip_it = by_clip_id.find(key); clip_it != by_clip_id.end()) {
+          for (const ClipTarget& ct : clip_it->second) {
+            apply_clip_params_obj(ct.track_id, ct.track_kind, ct.clip_id, ct.clip_kind, it.value(),
+                                  target, warnings);
+          }
+        }
+        // 孤儿 key 静默忽略
+      }
     }
   }
 }
 
-void check_version(const json& root, LoadResult& result) {
-  if (find_field(root, "version") == nullptr) {
-    result.warnings.push_back("version missing; assuming 1");
-    return;
+const char* track_kind_name(TrackKind kind) noexcept {
+  return kind == TrackKind::audio ? "audio" : "video";
+}
+
+const char* clip_kind_name(ClipKind kind) noexcept {
+  switch (kind) {
+    case ClipKind::video:
+      return "video";
+    case ClipKind::image:
+      return "image";
+    case ClipKind::audio:
+      return "audio";
   }
-  const auto version = read_int(root, "version");
-  if (!version) {
-    result.warnings.push_back("version must be an integer; assuming 1");
-    return;
-  }
-  if (*version > 1) {
-    result.warnings.push_back("draft version " + std::to_string(*version) +
-                              " is newer than supported version 1; loading anyway");
-  } else if (*version < 1) {
-    result.warnings.push_back("draft version " + std::to_string(*version) +
-                              " is invalid; assuming 1");
-  }
+  return "video";
 }
 
 }  // namespace
+
+// ---------- DraftIdRegistry ----------
 
 AssetId DraftIdRegistry::intern_asset(std::string_view asset_id) {
   std::string key(asset_id);
@@ -627,8 +775,9 @@ std::string DraftIdRegistry::make_clip_key(std::string_view scope, std::string_v
   return key;
 }
 
-Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths,
-                                AssetOpener& opener, DraftIdRegistry* id_registry) {
+// ---------- parse_draft / serialize_draft / apply_params_patch / compile_draft / load_draft ----------
+
+Expected<ParseResult> parse_draft(std::string_view text) {
   const json root = json::parse(text.begin(), text.end(), nullptr, false);
   if (root.is_discarded() || !root.is_object()) {
     return ErrorCode::invalid_argument;
@@ -640,7 +789,9 @@ Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths
   }
   const auto width = read_int(*canvas_object, "width");
   const auto height = read_int(*canvas_object, "height");
-  if (!width || !height || *width <= 0 || *height <= 0) {
+  if (!width || !height || *width <= 0 || *height <= 0 ||
+      static_cast<std::uint64_t>(*width) > std::numeric_limits<std::uint32_t>::max() ||
+      static_cast<std::uint64_t>(*height) > std::numeric_limits<std::uint32_t>::max()) {
     return ErrorCode::invalid_argument;
   }
 
@@ -649,21 +800,420 @@ Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths
     return ErrorCode::invalid_argument;
   }
 
-  LoadResult result;
-  check_version(root, result);
-  result.canvas_width = static_cast<std::uint32_t>(*width);
-  result.canvas_height = static_cast<std::uint32_t>(*height);
+  ParseResult out;
+  auto media = std::make_shared<DraftMediaSpec>();
+  auto topology = std::make_shared<DraftTopology>();
+  auto params = std::make_shared<DraftParams>();
 
-  Canvas canvas;
-  canvas.width = *width;
-  canvas.height = *height;
+  out.document.version = parse_version(root, out.warnings);
+  media->canvas.width = static_cast<std::uint32_t>(*width);
+  media->canvas.height = static_cast<std::uint32_t>(*height);
+
+  parse_assets(root, *media, out.warnings);
+  parse_tracks(root, *topology, out.warnings);
+
+  if (const json* params_obj = find_field(root, "params"); params_obj != nullptr) {
+    if (!params_obj->is_object()) {
+      out.warnings.push_back("params: must be an object; ignored");
+    } else {
+      apply_params_object(*params_obj, *topology, *params, &out.warnings);
+    }
+  }
+
+  out.document.media = std::move(media);
+  out.document.topology = std::move(topology);
+  out.document.params = std::move(params);
+  return Expected<ParseResult>(std::move(out));
+}
+
+core::Status apply_params_patch(DraftParams& target, const DraftTopology& topology,
+                                std::string_view params_json,
+                                std::vector<std::string>* warnings) {
+  const json patch = json::parse(params_json.begin(), params_json.end(), nullptr, false);
+  if (patch.is_discarded() || !patch.is_object()) {
+    return ErrorCode::invalid_argument;
+  }
+  apply_params_object(patch, topology, target, warnings);
+  return {};
+}
+
+std::string serialize_draft(const DraftDocument& document, int indent) {
+  const DraftMediaSpec empty_media{};
+  const DraftTopology empty_topology{};
+  const DraftParams empty_params{};
+  const DraftMediaSpec& media = document.media ? *document.media : empty_media;
+  const DraftTopology& topology = document.topology ? *document.topology : empty_topology;
+  const DraftParams& params = document.params ? *document.params : empty_params;
+
+  json root = json::object();
+  root["version"] = document.version;
+  root["canvas"] = json{{"width", media.canvas.width}, {"height", media.canvas.height}};
+
+  json assets_obj = json::object();
+  for (const auto& [asset_key, asset] : media.assets) {
+    const std::string& id = asset.id.empty() ? asset_key : asset.id;
+    assets_obj[id] = json{{"path", asset.path}};
+  }
+  root["assets"] = std::move(assets_obj);
+
+  // 统计全草稿 clip_id 出现次数：唯一时输出扁平 "clip_id"，跨轨重名时输出 "track_id/clip_id"。
+  std::unordered_map<std::string, std::size_t> clip_id_counts;
+  json tracks_arr = json::array();
+  for (const DraftTrack& track : topology.tracks) {
+    json track_obj = json::object();
+    track_obj["id"] = track.id;
+    track_obj["kind"] = track_kind_name(track.kind);
+
+    json clips_arr = json::array();
+    for (const DraftClip& clip : track.clips) {
+      ++clip_id_counts[clip.id];
+      json clip_obj = json::object();
+      clip_obj["id"] = clip.id;
+      clip_obj["type"] = clip_kind_name(clip.kind);
+      clip_obj["asset"] = clip.asset_id;
+      if (clip.layer != 0U) {
+        clip_obj["layer"] = clip.layer;
+      }
+      clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
+      if (clip.kind != ClipKind::image) {
+        clip_obj["source"] = json{{"in", clip.source_in_ms}};
+        if (clip.speed != 1.0) {
+          clip_obj["speed"] = clip.speed;
+        }
+        if (clip.reversed) {
+          clip_obj["reversed"] = true;
+        }
+      }
+      clips_arr.push_back(std::move(clip_obj));
+    }
+    track_obj["clips"] = std::move(clips_arr);
+    tracks_arr.push_back(std::move(track_obj));
+  }
+  root["tracks"] = std::move(tracks_arr);
+
+  if (!params.tracks.empty() || !params.clips.empty()) {
+    json params_obj = json::object();
+    if (!params.tracks.empty()) {
+      json tp_map = json::object();
+      for (const auto& [track_id, tp] : params.tracks) {
+        json entry = json::object();
+        if (tp.volume != core::AnimTrack<double>(1.0)) {
+          entry["volume"] = serialize_anim_double(tp.volume);
+        }
+        if (tp.mute) {
+          entry["mute"] = true;
+        }
+        if (!entry.empty()) {
+          tp_map[track_id] = std::move(entry);
+        }
+      }
+      if (!tp_map.empty()) {
+        params_obj["tracks"] = std::move(tp_map);
+      }
+    }
+    if (!params.clips.empty()) {
+      json cp_map = json::object();
+      for (const auto& [key, cp] : params.clips) {
+        const std::string& track_id = key.first;
+        const std::string& clip_id = key.second;
+        json entry = json::object();
+        if (cp.transform.translate_x != core::AnimTrack<double>(0.0)) {
+          entry["x"] = serialize_anim_double(cp.transform.translate_x);
+        }
+        if (cp.transform.translate_y != core::AnimTrack<double>(0.0)) {
+          entry["y"] = serialize_anim_double(cp.transform.translate_y);
+        }
+        const core::AnimTrack<double> kUnitScale{1.0};
+        if (cp.transform.scale_x != kUnitScale || cp.transform.scale_y != kUnitScale) {
+          if (cp.transform.scale_x == cp.transform.scale_y) {
+            entry["scale"] = serialize_anim_double(cp.transform.scale_x);
+          } else {
+            if (cp.transform.scale_x != kUnitScale) {
+              entry["scale_x"] = serialize_anim_double(cp.transform.scale_x);
+            }
+            if (cp.transform.scale_y != kUnitScale) {
+              entry["scale_y"] = serialize_anim_double(cp.transform.scale_y);
+            }
+          }
+        }
+        if (cp.volume != core::AnimTrack<double>(1.0)) {
+          entry["volume"] = serialize_anim_double(cp.volume);
+        }
+        if (cp.mute) {
+          entry["mute"] = true;
+        }
+        if (cp.fade_in_ms != 0) {
+          entry["fade_in"] = cp.fade_in_ms;
+        }
+        if (cp.fade_out_ms != 0) {
+          entry["fade_out"] = cp.fade_out_ms;
+        }
+        if (!entry.empty()) {
+          const bool unique_id = clip_id_counts[clip_id] <= 1U;
+          const std::string out_key = unique_id ? clip_id : (track_id + "/" + clip_id);
+          cp_map[out_key] = std::move(entry);
+        }
+      }
+      if (!cp_map.empty()) {
+        params_obj["clips"] = std::move(cp_map);
+      }
+    }
+    if (!params_obj.empty()) {
+      root["params"] = std::move(params_obj);
+    }
+  }
+
+  return indent < 0 ? root.dump() : root.dump(indent);
+}
+
+Expected<LoadResult> compile_draft(const DraftDocument& document, const PathResolver& paths,
+                                   AssetOpener& opener, DraftIdRegistry* id_registry) {
+  if (!document.media || !document.topology) {
+    return ErrorCode::invalid_argument;
+  }
+  const DraftMediaSpec& media = *document.media;
+  const DraftTopology& topology = *document.topology;
+  const DraftParams empty_params{};
+  const DraftParams& params = document.params ? *document.params : empty_params;
+
+  if (media.canvas.width == 0U || media.canvas.height == 0U) {
+    return ErrorCode::invalid_argument;
+  }
+
+  LoadResult result;
+  result.document = document;
+  result.canvas_width = media.canvas.width;
+  result.canvas_height = media.canvas.height;
 
   DraftIdRegistry local_registry;
   DraftIdRegistry& registry = id_registry != nullptr ? *id_registry : local_registry;
 
-  load_assets(root, paths, opener, registry, result);
-  load_tracks(root, canvas, registry, result);
+  // L3：解析素材相对路径并打开素材。
+  std::unordered_set<std::string> seen_asset_ids;
+  for (const auto& [asset_key, asset] : media.assets) {
+    const std::string& id = asset.id.empty() ? asset_key : asset.id;
+    if (id.empty()) {
+      result.warnings.push_back("asset: empty id; skipped");
+      continue;
+    }
+    if (!seen_asset_ids.insert(id).second) {
+      result.warnings.push_back("asset '" + id + "': duplicate id; skipped");
+      continue;
+    }
+    const auto resolved = paths.resolve(asset.path);
+    if (!resolved) {
+      result.warnings.push_back("asset '" + id + "': path must be a relative POSIX path");
+      continue;
+    }
+    const core::Status opened = opener.open(id, resolved.value());
+    if (!opened.ok()) {
+      result.warnings.push_back("asset '" + id + "': cannot open '" + resolved.value() + "'");
+      continue;
+    }
+    const AssetId runtime_id = registry.intern_asset(id);
+    result.assets.emplace(id, runtime_id);
+    result.asset_paths.emplace(runtime_id, resolved.value());
+  }
+
+  // L2 + L1：编译轨道、片段与参数快照。
+  std::unordered_set<std::string> seen_track_ids;
+  for (const DraftTrack& track_spec : topology.tracks) {
+    if (track_spec.id.empty()) {
+      result.warnings.push_back("track: empty id; skipped");
+      continue;
+    }
+    if (!seen_track_ids.insert(track_spec.id).second) {
+      result.warnings.push_back("track '" + track_spec.id + "': duplicate id; skipped");
+      continue;
+    }
+
+    const TrackId track =
+        registry.intern_track(DraftIdRegistry::make_track_key({}, track_spec.id));
+    result.track_ids.emplace(track_spec.id, track);
+    result.track_kinds.emplace(track, track_spec.kind);
+    result.track_order.push_back(track);
+
+    const DraftTrackParams& tp = params.track_params(track_spec.id);
+    const double raw_track_vol = tp.volume.eval(0.0);
+    const float track_volume =
+        (!std::isfinite(raw_track_vol) || raw_track_vol <= 0.0) ? 0.0F : static_cast<float>(raw_track_vol);
+    const bool track_muted = tp.mute;
+
+    std::unordered_set<std::string> seen_clip_ids;
+    for (std::size_t index = 0; index < track_spec.clips.size(); ++index) {
+      const DraftClip& clip_spec = track_spec.clips[index];
+      const std::string label = "track '" + track_spec.id + "' clip #" + std::to_string(index);
+
+      if (clip_spec.id.empty()) {
+        result.warnings.push_back(label + ": missing or empty id; skipped");
+        continue;
+      }
+      if (!seen_clip_ids.insert(clip_spec.id).second) {
+        result.warnings.push_back(label + ": duplicate id '" + clip_spec.id + "'; skipped");
+        continue;
+      }
+
+      const bool is_image = (clip_spec.kind == ClipKind::image);
+      const bool valid_kind =
+          (track_spec.kind == TrackKind::video &&
+           (clip_spec.kind == ClipKind::video || clip_spec.kind == ClipKind::image)) ||
+          (track_spec.kind == TrackKind::audio && clip_spec.kind == ClipKind::audio);
+      if (!valid_kind) {
+        result.warnings.push_back(label + ": mismatched clip kind; skipped");
+        continue;
+      }
+      if (clip_spec.timeline_start_ms < 0 ||
+          clip_spec.timeline_end_ms <= clip_spec.timeline_start_ms) {
+        result.warnings.push_back(label + ": invalid timeline window; skipped");
+        continue;
+      }
+
+      const double speed = is_image ? 1.0 : (clip_spec.speed > 0.0 ? clip_spec.speed : 1.0);
+      const bool reversed = is_image ? false : clip_spec.reversed;
+      const std::int64_t source_begin = is_image ? 0 : clip_spec.source_in_ms;
+      if (!is_image && source_begin < 0) {
+        result.warnings.push_back(label + ": source.in < 0; skipped");
+        continue;
+      }
+
+      const Timestamp window_ns = ms_to_ns(clip_spec.timeline_end_ms - clip_spec.timeline_start_ms);
+      const double span_value = static_cast<double>(window_ns.count()) * speed;
+      if (!(span_value >= 1.0) ||
+          span_value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        result.warnings.push_back(label +
+                                  ": timeline window is too short for the given speed; skipped");
+        continue;
+      }
+      const auto span_ns = static_cast<std::int64_t>(std::llround(span_value));
+      const Timestamp source_in = ms_to_ns(source_begin);
+      const Timestamp source_out = Timestamp{source_in.count() + (reversed ? -span_ns : span_ns)};
+
+      const auto asset_it = result.assets.find(clip_spec.asset_id);
+      const bool offline = (asset_it == result.assets.end());
+      if (offline) {
+        result.warnings.push_back(label + ": asset '" + clip_spec.asset_id +
+                                  "' is unavailable; clip kept offline");
+      }
+
+      const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
+      const double raw_clip_vol = cp.volume.eval(0.0);
+      float volume =
+          (!std::isfinite(raw_clip_vol) || raw_clip_vol <= 0.0) ? 0.0F : static_cast<float>(raw_clip_vol);
+      if (cp.mute || track_muted) {
+        volume = 0.0F;
+      } else {
+        volume *= track_volume;
+      }
+      const Timestamp fade_in = cp.fade_in_ms > 0 ? ms_to_ns(cp.fade_in_ms) : Timestamp{0};
+      const Timestamp fade_out = cp.fade_out_ms > 0 ? ms_to_ns(cp.fade_out_ms) : Timestamp{0};
+
+      Clip clip;
+      clip.id = registry.intern_clip(
+          DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
+      clip.track = track;
+      clip.asset_id = offline ? AssetId{0} : asset_it->second;
+      clip.layer = clip_spec.layer;
+      clip.timeline_start = ms_to_ns(clip_spec.timeline_start_ms);
+      clip.source_in = source_in;
+      clip.source_out = source_out;
+      clip.speed = speed;
+      clip.reversed = reversed;
+      clip.volume = is_image ? 0.0F : volume;
+      clip.fade_in = is_image ? Timestamp{0} : fade_in;
+      clip.fade_out = is_image ? Timestamp{0} : fade_out;
+      clip.offline = offline;
+      clip.is_image = is_image;
+
+      const core::Status added = result.timeline.add_clip(clip);
+      if (!added.ok()) {
+        result.warnings.push_back(label + ": timeline rejected clip; skipped");
+        continue;
+      }
+
+      if (track_spec.kind == TrackKind::video && cp.transform != DraftTransform{}) {
+        result.effect_params.set(track, clip.id,
+                                 compile_animated_transform(cp.transform, media.canvas));
+      }
+    }
+  }
+
   return Expected<LoadResult>(std::move(result));
+}
+
+EffectParams build_effect_params(const DraftDocument& document,
+                                 const DraftIdRegistry& id_registry) {
+  EffectParams out;
+  if (!document.media || !document.topology || !document.params) {
+    return out;
+  }
+  const DraftCanvas& canvas = document.media->canvas;
+  const DraftTopology& topology = *document.topology;
+  const DraftParams& params = *document.params;
+
+  for (const DraftTrack& track_spec : topology.tracks) {
+    if (track_spec.kind != TrackKind::video) {
+      continue;
+    }
+    const auto track_id = id_registry.find_track(DraftIdRegistry::make_track_key({}, track_spec.id));
+    if (!track_id) {
+      continue;
+    }
+    for (const DraftClip& clip_spec : track_spec.clips) {
+      const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
+      if (cp.transform == DraftTransform{}) {
+        continue;
+      }
+      const auto clip_id =
+          id_registry.find_clip(DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
+      if (!clip_id) {
+        continue;
+      }
+      out.set(*track_id, *clip_id, compile_animated_transform(cp.transform, canvas));
+    }
+  }
+  return out;
+}
+
+bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& next) noexcept {
+  const DraftParams empty_params{};
+  const DraftParams& p = prev.params ? *prev.params : empty_params;
+  const DraftParams& n = next.params ? *next.params : empty_params;
+  if (p.tracks != n.tracks) {
+    return false;
+  }
+  const auto clip_audio_eq = [](const DraftClipParams& a, const DraftClipParams& b) noexcept {
+    return a.volume == b.volume && a.mute == b.mute && a.fade_in_ms == b.fade_in_ms &&
+           a.fade_out_ms == b.fade_out_ms;
+  };
+  for (const auto& [key, a] : p.clips) {
+    if (!clip_audio_eq(a, n.clip_params(key.first, key.second))) {
+      return false;
+    }
+  }
+  for (const auto& [key, b] : n.clips) {
+    if (!clip_audio_eq(p.clip_params(key.first, key.second), b)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths,
+                                AssetOpener& opener, DraftIdRegistry* id_registry) {
+  auto parsed = parse_draft(text);
+  if (!parsed) {
+    return parsed.error();
+  }
+  auto compiled = compile_draft(parsed.value().document, paths, opener, id_registry);
+  if (!compiled) {
+    return compiled.error();
+  }
+  std::vector<std::string> merged_warnings = std::move(parsed.value().warnings);
+  merged_warnings.insert(merged_warnings.end(),
+                         std::make_move_iterator(compiled.value().warnings.begin()),
+                         std::make_move_iterator(compiled.value().warnings.end()));
+  compiled.value().warnings = std::move(merged_warnings);
+  return compiled;
 }
 
 }  // namespace yacut::draft

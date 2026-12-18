@@ -160,21 +160,21 @@ struct Fixture {
 };
 
 constexpr std::string_view kDraft = R"json({
-  "version": 1,
+  "version": 2,
   "canvas": {"width": 1280, "height": 720},
-  "assets": [{"id": "a1", "path": "media/a.mp4"}],
+  "assets": {"a1": "media/a.mp4"},
   "tracks": [
     {"id": "t1", "kind": "video", "clips": [
       {"id": "c1", "type": "video", "asset": "a1", "layer": 0,
        "timeline": {"start": 0, "end": 3000},
-       "source": {"in": 0, "out": 3000},
-       "attachments": [
-         {"type": "transform",
-          "scale": {"x": 1.0, "y": 1.0},
-          "translate": {"x": 0.5, "y": 0.5}}
-       ]}
+       "source": {"in": 0, "out": 3000}}
     ]}
-  ]
+  ],
+  "params": {
+    "clips": {
+      "c1": {"scale": 1.0, "x": 0.5, "y": 0.5}
+    }
+  }
 })json";
 
 constexpr std::string_view kEmptyDraft = R"json({
@@ -189,7 +189,7 @@ constexpr std::string_view kEmptyDraftWide = R"json({
 
 constexpr std::string_view kAudioOnlyDraft = R"json({
   "canvas": {"width": 640, "height": 360},
-  "assets": [{"id": "a1", "path": "media/audio.mp4"}],
+  "assets": {"a1": "media/audio.mp4"},
   "tracks": [
     {"id": "a1", "kind": "audio", "clips": [
       {"id": "a1-c1", "type": "audio", "asset": "a1",
@@ -248,14 +248,14 @@ std::string clip_json(std::string_view clip_id, std::string_view asset, int dura
 }
 
 std::string media_draft(const std::string& file, int duration_ms) {
-  return std::string(R"json({"canvas":{"width":320,"height":180},"assets":[{"id":"a","path":")json") +
-         file + R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[)json" +
+  return std::string(R"json({"canvas":{"width":320,"height":180},"assets":{"a":")json") +
+         file + R"json("},"tracks":[{"id":"t1","kind":"video","clips":[)json" +
          clip_json("t1-c1", "a", duration_ms) + R"json(]}]})json";
 }
 
 std::string two_track_draft(const std::string& file, int duration_ms) {
-  return std::string(R"json({"canvas":{"width":320,"height":180},"assets":[{"id":"a","path":")json") +
-         file + R"json("}],"tracks":[)json" +
+  return std::string(R"json({"canvas":{"width":320,"height":180},"assets":{"a":")json") +
+         file + R"json("},"tracks":[)json" +
          R"json({"id":"t1","kind":"video","clips":[)json" +
          clip_json("t1-c1", "a", duration_ms) +
          R"json(]},{"id":"t2","kind":"video","clips":[)json" +
@@ -343,7 +343,7 @@ TEST(Editor, MissingAssetKeepsClipOffline) {
 
   constexpr std::string_view draft = R"json({
     "canvas": {"width": 640, "height": 360},
-    "assets": [{"id": "a1", "path": "missing.mp4"}],
+    "assets": {"a1": "missing.mp4"},
     "tracks": [
       {"id": "t1", "kind": "video", "clips": [
         {"id": "c-missing", "type": "video", "asset": "a1",
@@ -527,13 +527,13 @@ TEST(EditorPlayer, ReloadPublishesEffectParamsDuringRebuildAndPreservesOnFailure
   YACutEditor& editor = *created.value();
 
   auto make_draft = [&](double sx, double sy, double tx, double ty) {
-    return std::string(R"json({"canvas":{"width":640,"height":360},"assets":[{"id":"a","path":")json") +
+    return std::string(R"json({"canvas":{"width":640,"height":360},"assets":{"a":")json") +
            file +
-           R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a",)json" +
-           R"json("timeline":{"start":0,"end":1000},"source":{"in":0,"out":1000},)json" +
-           R"json("attachments":[{"type":"transform","scale":{"x":)json" + std::to_string(sx) +
-           R"json(,"y":)json" + std::to_string(sy) + R"json(},"translate":{"x":)json" +
-           std::to_string(tx) + R"json(,"y":)json" + std::to_string(ty) + R"json(}}]}]}]})json";
+           R"json("},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a",)json" +
+           R"json("timeline":{"start":0,"end":1000},"source":{"in":0,"out":1000}}]}],)json" +
+           R"json("params":{"clips":{"c1":{"scale_x":)json" + std::to_string(sx) +
+           R"json(,"scale_y":)json" + std::to_string(sy) + R"json(,"x":)json" +
+           std::to_string(tx) + R"json(,"y":)json" + std::to_string(ty) + R"json(}}}})json";
   };
 
   ASSERT_TRUE(editor.load(make_draft(1.0, 1.0, 0.1, 0.2)).ok());
@@ -1862,11 +1862,11 @@ TEST(EditorPlayer, SingleTrackVideoEosPresentsClearedFrameInPreviewAndRecoversOn
   // clip-a.mp4 约 3s，放进 6000ms 时间线窗口（方案 B：仅传 source.in=0）。
   const std::string draft =
       std::string(R"json({
-        "version": 1,
+        "version": 2,
         "canvas": {"width": 320, "height": 180},
-        "assets": [{"id": "a1", "path": ")json") +
+        "assets": {"a1": ")json") +
       std::string(file_utf8.begin(), file_utf8.end()) +
-      R"json("}],
+      R"json("},
         "tracks": [{"id": "v1", "kind": "video", "clips": [
           {"id": "c1", "type": "video", "asset": "a1", "layer": 0,
            "timeline": {"start": 0, "end": 6000},
@@ -1896,4 +1896,188 @@ TEST(EditorPlayer, SingleTrackVideoEosPresentsClearedFrameInPreviewAndRecoversOn
   EXPECT_EQ(surface->last_presented_ts().count(), static_cast<std::int64_t>(600'000'000));
 
   ASSERT_TRUE(editor.detach_surface().ok());
+}
+
+TEST(Editor, LoadDocumentDirectlyAndAutoDowngradeLevels) {
+  struct CountingOpener final : public yacut::draft::AssetOpener {
+    Status open(std::string_view /*asset_id*/, std::string_view /*path*/) override {
+      ++open_calls;
+      return {};
+    }
+    int open_calls = 0;
+  };
+
+  auto opener = std::make_shared<CountingOpener>();
+  EditorConfig config;
+  config.resource_root = "/project";
+  config.asset_opener = opener;
+  config.prefer_gpu = false;
+
+  auto created = YACutEditor::create(config);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  // 1. 直接从内存 DraftDocument 加载（零 JSON），首次加载为 l3_media。
+  yacut::draft::DraftDocument doc;
+  auto media = std::make_shared<yacut::draft::DraftMediaSpec>();
+  media->canvas = {1000, 500};
+  media->assets.emplace("a1", yacut::draft::DraftAsset{"a1", "media/a.mp4"});
+  auto topo = std::make_shared<yacut::draft::DraftTopology>();
+  topo->tracks.push_back(yacut::draft::DraftTrack{
+      .id = "v1",
+      .kind = yacut::draft::TrackKind::video,
+      .clips = {yacut::draft::DraftClip{.id = "c1",
+                                        .kind = yacut::draft::ClipKind::video,
+                                        .asset_id = "a1",
+                                        .timeline_start_ms = 0,
+                                        .timeline_end_ms = 2000}},
+  });
+  doc.media = media;
+  doc.topology = topo;
+
+  ASSERT_TRUE(editor.load(doc).ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l3_media);
+  EXPECT_EQ(opener->open_calls, 1);
+  EXPECT_TRUE(editor.document() == doc);
+
+  // clone() 继承结构化 DraftDocument 快照。
+  auto cloned = editor.clone();
+  ASSERT_TRUE(cloned.has_value());
+  EXPECT_TRUE(cloned.value()->document() == doc);
+
+  // 2. 相同语义草稿再次 load -> none 短路，零 AssetOpener 调用。
+  ASSERT_TRUE(editor.load(yacut::draft::serialize_draft(doc)).ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::none);
+  EXPECT_EQ(opener->open_calls, 1);
+
+  // 3. 仅改视频 transform -> 自动降级 L1，零 AssetOpener 调用且 EffectParams 立即更新。
+  yacut::draft::DraftDocument l1_doc = doc;
+  auto next_params = std::make_shared<yacut::draft::DraftParams>();
+  next_params->set_clip_params(
+      "v1", "c1",
+      yacut::draft::DraftClipParams{.transform = yacut::draft::DraftTransform{0.5, 0.5, 0.2, 0.1}});
+  l1_doc.params = next_params;
+
+  ASSERT_TRUE(editor.load(l1_doc).ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l1_params);
+  EXPECT_EQ(opener->open_calls, 1);
+  EXPECT_TRUE(editor.document() == l1_doc);
+  const auto snap = editor.effect_params().acquire();
+  ASSERT_TRUE(snap != nullptr);
+  const auto track_id = editor.id_registry().find_track("v1");
+  const auto clip_id =
+      editor.id_registry().find_clip(yacut::draft::DraftIdRegistry::make_clip_key({}, "v1", "c1"));
+  ASSERT_TRUE(track_id.has_value());
+  ASSERT_TRUE(clip_id.has_value());
+  const auto* lt = snap->find(*track_id, *clip_id);
+  ASSERT_TRUE(lt != nullptr);
+  EXPECT_NEAR(lt->scale_x, 0.5, 1e-6);
+  EXPECT_NEAR(lt->translate_x, 200.0, 1e-6);
+  EXPECT_NEAR(lt->translate_y, 50.0, 1e-6);
+
+  // 4. 改拓扑（timeline_end_ms）-> l2_topology。
+  yacut::draft::DraftDocument l2_doc = l1_doc;
+  auto next_topo = std::make_shared<yacut::draft::DraftTopology>(*l1_doc.topology);
+  next_topo->tracks[0].clips[0].timeline_end_ms = 3000;
+  l2_doc.topology = next_topo;
+  ASSERT_TRUE(editor.load(l2_doc).ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l2_topology);
+  EXPECT_EQ(editor.duration().count(), static_cast<std::int64_t>(3'000'000'000));
+
+  // 5. 改画布 -> l3_media。
+  yacut::draft::DraftDocument l3_doc = l2_doc;
+  auto next_media = std::make_shared<yacut::draft::DraftMediaSpec>(*l2_doc.media);
+  next_media->canvas.width = 1920;
+  l3_doc.media = next_media;
+  ASSERT_TRUE(editor.load(l3_doc).ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l3_media);
+  EXPECT_EQ(editor.canvas_width(), static_cast<std::uint32_t>(1920));
+}
+
+TEST(Editor, UpdateParamsHotUpdatesTransformWhilePlaying) {
+  const char* media = media_path();
+  if (media == nullptr) {
+    std::fprintf(stderr, "    skipped: YACUT_TEST_MEDIA not set\n");
+    return;
+  }
+  const std::filesystem::path full(media);
+  const auto root_u8 = full.parent_path().u8string();
+  const auto file_u8 = full.filename().u8string();
+
+  auto created = YACutEditor::create(
+      EditorConfig{std::string(root_u8.begin(), root_u8.end()), std::make_shared<FakeOpener>()});
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      std::string(R"json({"version":2,"canvas":{"width":640,"height":360},"assets":{"a":")json") +
+      std::string(file_u8.begin(), file_u8.end()) +
+      R"json("},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video","asset":"a",)json"
+      R"json("timeline":{"start":0,"end":2000},"source":{"in":0}}]}]})json";
+
+  ASSERT_TRUE(editor.load(draft).ok());
+  auto surface = std::make_shared<FakeSurface>();
+  ASSERT_TRUE(editor.attach_surface(surface).ok());
+  ASSERT_TRUE(editor.player().play().ok());
+
+  // 播放态直接热更 L1 transform：不中断播放，原子发布新 EffectParams 并同步 document()。
+  ASSERT_TRUE(editor
+                  .update_params([](yacut::draft::DraftParams& p) {
+                    p.set_clip_params("t1", "c1",
+                                      yacut::draft::DraftClipParams{
+                                          .transform = yacut::draft::DraftTransform{0.5, 0.5, 0.25, 0.5},
+                                      });
+                  })
+                  .ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l1_params);
+  EXPECT_EQ(editor.player().snapshot().state, yacut::core::TransportState::playing);
+
+  const auto snap = editor.effect_params().acquire();
+  ASSERT_TRUE(snap != nullptr);
+  const auto* lt = snap->find(editor.track_order().front(), yacut::core::ClipId{1});
+  ASSERT_TRUE(lt != nullptr);
+  EXPECT_NEAR(lt->scale_x, 0.5, 1e-6);
+  EXPECT_NEAR(lt->translate_x, 160.0, 1e-6);
+  EXPECT_NEAR(lt->translate_y, 180.0, 1e-6);
+  EXPECT_NEAR(editor.document().params->clip_params("t1", "c1").transform.translate_x.constant,
+              0.25, 1e-6);
+
+  // 暂停态 L1 热更（直接传 JSON Merge Patch）自动刷新当前静帧上屏。
+  ASSERT_TRUE(editor.player().pause().ok());
+  const std::size_t presented_before = surface->presented();
+  ASSERT_TRUE(editor
+                  .update_params(R"json({"clips":{"c1":{"scale":0.8,"x":0.1,"y":0.1}}})json")
+                  .ok());
+  EXPECT_TRUE(surface->presented() > presented_before);
+  EXPECT_NEAR(editor.document().params->clip_params("t1", "c1").transform.scale_x.constant, 0.8,
+              1e-6);
+
+  ASSERT_TRUE(editor.detach_surface().ok());
+
+  // Exporter 挂载但未运行（idle 态）：支持自动 detach -> 更新 -> 重新 attach，同步刷新 draft_duration。
+  yacut::editor::ExportConfig exp_cfg;
+  exp_cfg.output_path =
+      (std::filesystem::temp_directory_path() / "yacut_editor_exporter_reattach_test.mp4").string();
+  ASSERT_TRUE(editor.attach_exporter(exp_cfg).ok());
+  EXPECT_EQ(editor.exporter().snapshot().draft_duration.count(),
+            static_cast<std::int64_t>(2'000'000'000));
+
+  // L1 热更直接生效。
+  ASSERT_TRUE(editor
+                  .update_params([](yacut::draft::DraftParams& p) {
+                    p.set_clip_params("t1", "c1", yacut::draft::DraftClipParams{});
+                  })
+                  .ok());
+  EXPECT_EQ(editor.current_target(), yacut::editor::EditorTarget::exporter);
+
+  // L2 改长草稿时长：自动重新 attach exporter，snapshot().draft_duration 同步刷新为 3000ms。
+  yacut::draft::DraftDocument longer_doc = editor.document();
+  auto next_topo = std::make_shared<yacut::draft::DraftTopology>(*longer_doc.topology);
+  next_topo->tracks[0].clips[0].timeline_end_ms = 3000;
+  longer_doc.topology = next_topo;
+  ASSERT_TRUE(editor.load(longer_doc).ok());
+  EXPECT_EQ(editor.current_target(), yacut::editor::EditorTarget::exporter);
+  EXPECT_EQ(editor.exporter().snapshot().draft_duration.count(),
+            static_cast<std::int64_t>(3'000'000'000));
+  ASSERT_TRUE(editor.detach_target().ok());
 }

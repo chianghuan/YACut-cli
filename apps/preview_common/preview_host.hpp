@@ -381,13 +381,12 @@ inline std::string media_draft(const std::string& file, std::uint32_t width, std
                                std::chrono::nanoseconds duration) {
   const auto end_ms = std::max<std::int64_t>(
       1, std::chrono::duration_cast<std::chrono::milliseconds>(duration).count());
-  return std::string(R"json({"canvas":{"width":)json") + std::to_string(width) +
+  return std::string(R"json({"version":2,"canvas":{"width":)json") + std::to_string(width) +
          R"json(,"height":)json" + std::to_string(height) +
-         R"json(},"assets":[{"id":"a","path":")json" + file +
-         R"json("}],"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
+         R"json(},"assets":{"a":{"path":")json" + file +
+         R"json("}},"tracks":[{"id":"t1","kind":"video","clips":[{"id":"c1","type":"video",)json"
          R"json("asset":"a","timeline":{"start":0,"end":)json" +
-         std::to_string(end_ms) + R"json(},"source":{"in":0,"out":)json" +
-         std::to_string(end_ms) + R"json(}}]}]})json";
+         std::to_string(end_ms) + R"json(},"source":{"in":0}}]}]})json";
 }
 
 inline bool has_json_suffix(const std::filesystem::path& path) {

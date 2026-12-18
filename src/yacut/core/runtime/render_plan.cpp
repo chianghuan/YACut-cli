@@ -147,6 +147,7 @@ class PlanCompiler {
     PortRef output;
     ClipId primary_clip = 0;
     std::uint32_t layer = 0;
+    Timestamp clip_timeline_start{0};
   };
 
   struct TrackMemoKey {
@@ -190,7 +191,7 @@ class PlanCompiler {
       if (!out.has_value()) {
         return std::nullopt;
       }
-      const TrackCompiled compiled{*out, clip.id, clip.layer};
+      const TrackCompiled compiled{*out, clip.id, clip.layer, clip.timeline_start};
       track_memo_.emplace(memo_key, compiled);
       return compiled;
     }
@@ -243,7 +244,8 @@ class PlanCompiler {
     trans.canvas_width = spec.canvas_width;
     trans.canvas_height = spec.canvas_height;
     const NodeId trans_node = add_node(std::move(transition_inputs), std::move(trans), 1);
-    const TrackCompiled compiled{PortRef{trans_node, 0}, second.id, second.layer};
+    const TrackCompiled compiled{PortRef{trans_node, 0}, second.id, second.layer,
+                                 second.timeline_start};
     track_memo_.emplace(memo_key, compiled);
     return compiled;
   }
@@ -335,9 +337,13 @@ class PlanCompiler {
       desc.track = q.track;
       desc.clip = compiled->primary_clip;
       desc.layer = compiled->layer;
+      desc.clip_timeline_start = compiled->clip_timeline_start;
       if (effect_params_ != nullptr && &spec == &root_spec_) {
-        if (const LayerTransform* xf = effect_params_->find(q.track, compiled->primary_clip);
-            xf != nullptr) {
+        const double local_ms =
+            static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
+        if (const std::optional<LayerTransform> xf =
+                effect_params_->eval(q.track, compiled->primary_clip, local_ms);
+            xf.has_value()) {
           desc.transform = *xf;
         }
       }
@@ -501,15 +507,18 @@ std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effe
   return std::nullopt;
 }
 
-void apply_effect_params(RenderPlan& plan, const EffectParams* effect_params) {
+void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* effect_params) {
   if (effect_params == nullptr) {
     return;
   }
   for (RenderNode& node : plan.nodes) {
     if (auto* comp = std::get_if<CompositorOp>(&node.op)) {
       for (CompositorLayerDesc& layer : comp->layers) {
-        if (const LayerTransform* xf = effect_params->find(layer.track, layer.clip);
-            xf != nullptr) {
+        const double local_ms =
+            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
+        if (const std::optional<LayerTransform> xf =
+                effect_params->eval(layer.track, layer.clip, local_ms);
+            xf.has_value()) {
           layer.transform = *xf;
         }
       }
@@ -550,7 +559,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
       auto& fx = std::get<EffectOp>(out.nodes[binding.node_id].op);
       fx.local_ts = binding.clip.has_value() ? warp(*binding.clip, pts) : pts;
     }
-    apply_effect_params(out, effect_params);
+    apply_effect_params(out, pts, effect_params);
     return out;
   }
 
@@ -592,7 +601,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
     has_cache_ = false;
   }
 
-  apply_effect_params(fresh, effect_params);
+  apply_effect_params(fresh, pts, effect_params);
   return fresh;
 }
 

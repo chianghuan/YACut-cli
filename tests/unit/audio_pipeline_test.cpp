@@ -351,9 +351,9 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   const std::string file(file_u8.begin(), file_u8.end());
 
   const std::string draft =
-      std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
+      std::string(R"json({"canvas":{"width":320,"height":240},"assets":{"a":")json") +
       file +
-      R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[{"id":"v1-c1","type":"video","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]},)json" +
+      R"json("},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"v1-c1","type":"video","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]},)json" +
       R"json({"id":"a1","kind":"audio","clips":[{"id":"a1-c1","type":"audio","asset":"a","timeline":{"start":0,"end":800},"source":{"in":0,"out":800}}]}]})json";
 
   auto opener = std::make_shared<SimpleOpener>();
@@ -402,9 +402,9 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
 
   // 1. 仅声明视频轨（不写任何 audio 轨），带 2 倍速与倒放，默认应自动产生伴随音频。
   const std::string video_only_draft =
-      std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
+      std::string(R"json({"canvas":{"width":320,"height":240},"assets":{"a":")json") +
       file +
-      R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
+      R"json("},"tracks":[{"id":"v1","kind":"video","clips":[)json" +
       R"json({"id":"c1","type":"video","asset":"a","speed":2.0,"reversed":true,"timeline":{"start":0,"end":600},"source":{"in":1200}})json" +
       R"json(]}]})json";
 
@@ -432,11 +432,11 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
 
   // 2. 视频片段显式 volume=0 时，不产生伴随音频（音频设备不启动）。
   const std::string muted_video_draft =
-      std::string(R"json({"canvas":{"width":320,"height":240},"assets":[{"id":"a","path":")json") +
+      std::string(R"json({"canvas":{"width":320,"height":240},"assets":{"a":")json") +
       file +
-      R"json("}],"tracks":[{"id":"v1","kind":"video","clips":[)json" +
-      R"json({"id":"c1","type":"video","asset":"a","volume":0,"timeline":{"start":0,"end":600},"source":{"in":0,"out":600}})json" +
-      R"json(]}]})json";
+      R"json("},"tracks":[{"id":"v1","kind":"video","clips":[)json" +
+      R"json({"id":"c1","type":"video","asset":"a","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}})json" +
+      R"json(]}],"params":{"clips":{"c1":{"volume":0}}}})json";
 
   auto silent_output = std::make_shared<MockAudioOutput>(std::chrono::milliseconds(10));
   ASSERT_TRUE(editor.load(muted_video_draft).ok());
@@ -751,10 +751,10 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
   // 2. 音频预渲染到达 400ms 后（audio_eos_），播头仍扣除 200ms 延迟停在 ~200ms 不提前截断；
   // 3. 继续拉走最后 200ms 硬件排空静音后，播头精确抵达 400ms 并正常停在片尾。
   const std::string draft = std::string(R"json({
-    "version": 1,
+    "version": 2,
     "canvas": {"width": 320, "height": 180},
-    "assets": [{"id": "c", "path": ")json") +
-                            file + R"json("}],
+    "assets": {"c": ")json") +
+                            file + R"json("},
     "tracks": [
       {"id": "v1", "kind": "video", "clips": [
         {"id": "c1", "type": "video", "asset": "c", "layer": 0,
@@ -1066,7 +1066,7 @@ TEST(AudioPipeline, ReimportsAndPlaysExportedWavFlacAndOpusAndFallsBackGracefull
   YACutEditor& editor = *created.value();
 
   const std::string draft =
-      R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
+      R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":600},"source":{"in":0,"out":600}}]}]})json";
   ASSERT_TRUE(editor.load(draft).ok());
 
   struct Case {
@@ -1215,7 +1215,7 @@ TEST(AudioPipeline, WindowsMfBackendDecodesAacAndFallsBackForUnsupportedCodecs) 
     ASSERT_TRUE(created.has_value());
     YACutEditor& editor = *created.value();
     const std::string draft =
-        R"json({"version":1,"canvas":{"width":320,"height":180},"assets":[{"id":"a1","path":"bgm-11s.m4a"}],"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
+        R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"a1":"bgm-11s.m4a"},"tracks":[{"id":"au1","kind":"audio","clips":[{"id":"c1","type":"audio","asset":"a1","timeline":{"start":0,"end":500},"source":{"in":0,"out":500}}]}]})json";
     ASSERT_TRUE(editor.load(draft).ok());
     yacut::editor::ExportConfig cfg{};
     cfg.output_path = opus_file.string();
