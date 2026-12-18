@@ -259,7 +259,9 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
       }
       first_active = i;
       const auto* source = layer.texture.as<hal::GpuTexture>();
-      if (layer.blend == hal::BlendMode::source_over && layer.opacity >= 1.0F &&
+      const bool full_crop = (layer.crop_rect[0] <= 0.0F && layer.crop_rect[1] <= 0.0F &&
+                              layer.crop_rect[2] >= 1.0F && layer.crop_rect[3] >= 1.0F);
+      if (full_crop && layer.blend == hal::BlendMode::source_over && layer.opacity >= 1.0F &&
           layer.transform[0] == 1.0F && layer.transform[1] == 0.0F &&
           layer.transform[4] == 0.0F && layer.transform[5] == 1.0F &&
           layer.transform[12] == 0.0F && layer.transform[13] == 0.0F &&
@@ -297,12 +299,26 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
     const std::size_t source_width = source->width;
     const std::size_t source_height = source->height;
 
+    const float crop_u0 = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
+    const float crop_v0 = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
+    const float crop_u1 = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
+    const float crop_v1 = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
+    if (crop_u1 <= crop_u0 || crop_v1 <= crop_v0) {
+      continue;
+    }
+    const float crop_x0 = crop_u0 * static_cast<float>(source_width);
+    const float crop_y0 = crop_v0 * static_cast<float>(source_height);
+    const float crop_x1 = crop_u1 * static_cast<float>(source_width);
+    const float crop_y1 = crop_v1 * static_cast<float>(source_height);
+    const bool is_cropped = (crop_u0 > 0.0F || crop_v0 > 0.0F || crop_u1 < 1.0F || crop_v1 < 1.0F);
+
     const bool is_identity_linear =
         (m00 == 1.0F && m10 == 0.0F && m01 == 0.0F && m11 == 1.0F);
 
-    // A) 单位缩放 + 整数平移 + 不透明 source_over：快速路径。
-    if (layer.blend == hal::BlendMode::source_over && opacity_u8 == 255U && is_identity_linear &&
-        tx == std::floor(tx) && ty == std::floor(ty) && !request.clear_transparent) {
+    // A) 单位缩放 + 整数平移 + 无裁剪 + 不透明 source_over：快速路径。
+    if (!is_cropped && layer.blend == hal::BlendMode::source_over && opacity_u8 == 255U &&
+        is_identity_linear && tx == std::floor(tx) && ty == std::floor(ty) &&
+        !request.clear_transparent) {
       const auto offset_x = static_cast<std::int64_t>(tx);
       const auto offset_y = static_cast<std::int64_t>(ty);
       const std::int64_t x_begin = std::max<std::int64_t>(0, offset_x);
@@ -381,19 +397,17 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
       const float inv_sy = 1.0F / m11;
       const auto sw_max = static_cast<std::int32_t>(source_width - 1U);
       const auto sh_max = static_cast<std::int32_t>(source_height - 1U);
-      const float sw = static_cast<float>(source_width);
-      const float sh = static_cast<float>(source_height);
 
       const std::int64_t x_begin =
-          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(tx)));
+          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(m00 * crop_x0 + tx)));
       const std::int64_t x_end = std::min<std::int64_t>(
           static_cast<std::int64_t>(output_width),
-          static_cast<std::int64_t>(std::ceil(m00 * sw + tx)));
+          static_cast<std::int64_t>(std::ceil(m00 * crop_x1 + tx)));
       const std::int64_t y_begin =
-          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(ty)));
+          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(m11 * crop_y0 + ty)));
       const std::int64_t y_end = std::min<std::int64_t>(
           static_cast<std::int64_t>(output_height),
-          static_cast<std::int64_t>(std::ceil(m11 * sh + ty)));
+          static_cast<std::int64_t>(std::ceil(m11 * crop_y1 + ty)));
       if (x_begin >= x_end || y_begin >= y_end) {
         continue;
       }
@@ -410,7 +424,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
       for (std::size_t i = 0; i < span_w; ++i) {
         const float sx = (static_cast<float>(x_begin + static_cast<std::int64_t>(i)) + 0.5F - tx) *
                          inv_sx;
-        if (sx < 0.0F || sx >= sw) {
+        if (sx < crop_x0 || sx >= crop_x1) {
           x_samples[i] = {0U, 0U, 257U};
           continue;
         }
@@ -432,7 +446,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
 
       for (std::int64_t y = y_begin; y < y_end; ++y) {
         const float sy = (static_cast<float>(y) + 0.5F - ty) * inv_sy;
-        if (sy < 0.0F || sy >= sh) {
+        if (sy < crop_y0 || sy >= crop_y1) {
           continue;
         }
         const float v = std::clamp(sy - 0.5F, 0.0F, static_cast<float>(sh_max));
@@ -563,7 +577,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
         const float dx = static_cast<float>(x) + 0.5F - tx;
         const float sx = ia * dx + ib * dy;
         const float sy = ic * dx + id * dy;
-        if (sx < 0.0F || sx >= sw || sy < 0.0F || sy >= sh) {
+        if (sx < crop_x0 || sx >= crop_x1 || sy < crop_y0 || sy >= crop_y1) {
           continue;
         }
         // 双线性采样（中心对齐 sx - 0.5, sy - 0.5，ClampToEdge）。

@@ -16,6 +16,7 @@ layout(push_constant) uniform ComposePC {
   uint multiply_mode;
   uint src_is_straight;
   uint pad1;
+  vec4 crop_rect;
 } pc;
 
 void main() {

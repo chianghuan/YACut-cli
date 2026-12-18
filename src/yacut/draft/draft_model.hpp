@@ -72,6 +72,8 @@ struct DraftClip {
   std::int64_t source_in_ms = 0;
   double speed = 1.0;
   bool reversed = false;
+  // 音画分离开关（仅 video 片段有效）：置 false 时视频片段不产生伴随音频。
+  bool has_audio = true;
 
   bool operator==(const DraftClip&) const noexcept = default;
 };
@@ -112,6 +114,10 @@ struct DraftTransform {
   // 归一化画布坐标（编译期乘以 canvas.width / canvas.height 转为像素制 AnimatedLayerTransform）。
   core::AnimTrack<double> translate_x{0.0};
   core::AnimTrack<double> translate_y{0.0};
+  // 顺时针旋转角度（度）与归一化源画面锚点 [0, 1]（默认中心 0.5）。
+  core::AnimTrack<double> rotation_deg{0.0};
+  core::AnimTrack<double> anchor_x{0.5};
+  core::AnimTrack<double> anchor_y{0.5};
 
   bool operator==(const DraftTransform&) const noexcept = default;
 };
@@ -125,6 +131,11 @@ struct DraftTrackParams {
 
 struct DraftClipParams {
   DraftTransform transform{};
+  core::AnimTrack<double> opacity{1.0};
+  core::AnimTrack<double> crop_left{0.0};
+  core::AnimTrack<double> crop_top{0.0};
+  core::AnimTrack<double> crop_right{0.0};
+  core::AnimTrack<double> crop_bottom{0.0};
   core::AnimTrack<double> volume{1.0};
   bool mute = false;
   std::int64_t fade_in_ms = 0;

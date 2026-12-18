@@ -105,6 +105,7 @@ struct CompositorLayerDesc {
   Timestamp clip_timeline_start{0};
   LayerTransform transform{};
   double opacity = 1.0;
+  LayerCrop crop{};
 };
 
 struct CompositorOp {

@@ -140,6 +140,13 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       u.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
       u.src_is_straight = (src_meta->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
       u.pad1 = 0U;
+      u.crop_rect[0] = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
+      u.crop_rect[1] = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
+      u.crop_rect[2] = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
+      u.crop_rect[3] = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
+      if (u.crop_rect[2] <= u.crop_rect[0] || u.crop_rect[3] <= u.crop_rect[1]) {
+        continue;
+      }
 
       [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
       [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];

@@ -78,8 +78,9 @@ struct ComposePushConstants {
   std::uint32_t multiply_mode;
   std::uint32_t src_is_straight;
   std::uint32_t pad1;
+  float crop_rect[4];
 };
-static_assert(sizeof(ComposePushConstants) == 96);
+static_assert(sizeof(ComposePushConstants) == 112);
 
 // 一次提交所需的 Vulkan 对象组；由 Impl 池化复用，GPU 完成后才归还空闲表。
 struct CommandSlot {

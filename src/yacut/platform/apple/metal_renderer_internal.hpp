@@ -89,6 +89,7 @@ struct ComposeUniformsCpu {
   std::uint32_t multiply_mode;
   std::uint32_t src_is_straight;
   std::uint32_t pad1;
+  float crop_rect[4];  // [u0, v0, u1, v1]
 };
 
 struct MetalLut3DEntry {

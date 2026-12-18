@@ -341,10 +341,12 @@ class PlanCompiler {
       if (effect_params_ != nullptr && &spec == &root_spec_) {
         const double local_ms =
             static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<LayerTransform> xf =
-                effect_params_->eval(q.track, compiled->primary_clip, local_ms);
-            xf.has_value()) {
-          desc.transform = *xf;
+        if (const std::optional<EvaluatedLayerParams> lp =
+                effect_params_->eval_layer(q.track, compiled->primary_clip, local_ms);
+            lp.has_value()) {
+          desc.transform = lp->transform;
+          desc.opacity = lp->opacity;
+          desc.crop = lp->crop;
         }
       }
       pending.push_back(PendingLayer{layer_out, desc});
@@ -516,10 +518,12 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
       for (CompositorLayerDesc& layer : comp->layers) {
         const double local_ms =
             static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<LayerTransform> xf =
-                effect_params->eval(layer.track, layer.clip, local_ms);
-            xf.has_value()) {
-          layer.transform = *xf;
+        if (const std::optional<EvaluatedLayerParams> lp =
+                effect_params->eval_layer(layer.track, layer.clip, local_ms);
+            lp.has_value()) {
+          layer.transform = lp->transform;
+          layer.opacity = lp->opacity;
+          layer.crop = lp->crop;
         }
       }
     }

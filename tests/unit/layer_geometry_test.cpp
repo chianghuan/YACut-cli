@@ -4,6 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -155,4 +158,113 @@ TEST(LayerGeometry, EditorQueryClipBoundsHitTestAndAllLayersWithKeyframes) {
   }
   stop.store(true, std::memory_order_relaxed);
   reader.join();
+}
+
+TEST(LayerGeometry, PhaseBFieldsRoundTripDefaultLayerHasAudioAndPreviewDrafts) {
+  // 1) 验证 has_audio=false、默认轨道下标 layer 继承、rotation/anchor/opacity/crop 往返与 L1 音频热更。
+  constexpr std::string_view kPhaseBDraft = R"json({
+    "version": 2,
+    "canvas": {"width": 640, "height": 360},
+    "assets": {"a1": "media/a.mp4", "a2": "media/b.mp4", "bgm": "media/bgm.m4a"},
+    "tracks": [
+      {"id": "v0", "kind": "video", "clips": [
+        {"id": "c0", "type": "video", "asset": "a1", "has_audio": false,
+         "timeline": {"start": 0, "end": 3000}, "source": {"in": 0}}
+      ]},
+      {"id": "v1", "kind": "video", "clips": [
+        {"id": "c1", "type": "video", "asset": "a2",
+         "timeline": {"start": 0, "end": 3000}, "source": {"in": 0}}
+      ]},
+      {"id": "au", "kind": "audio", "clips": [
+        {"id": "m1", "type": "audio", "asset": "bgm",
+         "timeline": {"start": 0, "end": 3000}, "source": {"in": 0}}
+      ]}
+    ],
+    "params": {
+      "tracks": {
+        "au": {"volume": {"keyframes": [{"t": 0, "v": 1.0}, {"t": 2000, "v": 0.2}]}}
+      },
+      "clips": {
+        "c1": {
+          "scale": 0.5,
+          "rotation": {"keyframes": [{"t": 0, "v": 0.0}, {"t": 1000, "v": 90.0}]},
+          "anchor_x": 0.25,
+          "anchor_y": 0.75,
+          "opacity": {"keyframes": [{"t": 0, "v": 0.2}, {"t": 1000, "v": 1.0}]},
+          "crop_left": 0.1,
+          "crop_right": 0.2,
+          "crop_top": 0.05,
+          "crop_bottom": 0.15
+        }
+      }
+    }
+  })json";
+
+  const auto parsed = yacut::draft::parse_draft(kPhaseBDraft);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_TRUE(parsed.value().warnings.empty());
+  const auto& tracks = parsed.value().document.topology->tracks;
+  ASSERT_EQ(tracks.size(), std::size_t{3});
+  // 默认 layer 继承轨道下标：v0 -> 0, v1 -> 1
+  EXPECT_EQ(tracks[0].clips[0].layer, std::uint32_t{0});
+  EXPECT_FALSE(tracks[0].clips[0].has_audio);
+  EXPECT_EQ(tracks[1].clips[0].layer, std::uint32_t{1});
+  EXPECT_TRUE(tracks[1].clips[0].has_audio);
+
+  // 序列化往返无损
+  const std::string encoded = yacut::draft::serialize_draft(parsed.value().document);
+  const auto reparsed = yacut::draft::parse_draft(encoded);
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_TRUE(reparsed.value().document == parsed.value().document);
+
+  // 加载到 Editor：验证 L1 音频音量/静音热更直接命中 l1_params（不重建），且 EffectParams 求值精确。
+  auto opener = std::make_shared<StubOpener>();
+  EditorConfig cfg;
+  cfg.resource_root = "/project";
+  cfg.asset_opener = opener;
+  cfg.prefer_gpu = false;
+  auto created = YACutEditor::create(cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.load(kPhaseBDraft).ok());
+
+  const auto ep = editor.effect_params().acquire();
+  ASSERT_TRUE(ep != nullptr);
+  const auto au_track = editor.id_registry().find_track("au");
+  const auto m1_clip = editor.id_registry().find_clip(
+      yacut::draft::DraftIdRegistry::make_clip_key({}, "au", "m1"));
+  ASSERT_TRUE(au_track.has_value() && m1_clip.has_value());
+  EXPECT_TRUE(ep->is_audio_animated(*au_track, *m1_clip));
+  const auto g_mid = ep->eval_audio_gain(*au_track, *m1_clip, 1000.0, 1000.0);
+  ASSERT_TRUE(g_mid.has_value());
+  EXPECT_NEAR(*g_mid, 0.6F, 1e-4F);
+
+  // 音频 mute 热更：走 l1_params 快路径，gain 立即归零。
+  ASSERT_TRUE(editor.update_params(R"json({"tracks":{"au":{"mute":true}}})json").ok());
+  EXPECT_EQ(editor.last_change_level(), yacut::draft::DraftChangeLevel::l1_params);
+  const auto ep2 = editor.effect_params().acquire();
+  ASSERT_TRUE(ep2 != nullptr);
+  const auto g_muted = ep2->eval_audio_gain(*au_track, *m1_clip, 1000.0, 1000.0);
+  ASSERT_TRUE(g_muted.has_value());
+  EXPECT_NEAR(*g_muted, 0.0F, 1e-6F);
+
+  // 2) 验证基于草稿 9 生成的 3 份 Phase B 预览草稿（14/15/16）全部零警告解析与往返无损。
+  const char* kDraftFiles[] = {
+      "tests/data/drafts/14-preview-phase-b-transform-rotation-720p.json",
+      "tests/data/drafts/15-preview-phase-b-crop-opacity-720p.json",
+      "tests/data/drafts/16-preview-phase-b-audio-ducking-720p.json",
+  };
+  for (const char* rel : kDraftFiles) {
+    const std::filesystem::path p = std::filesystem::path(YACUT_SOURCE_DIR) / rel;
+    ASSERT_TRUE(std::filesystem::exists(p));
+    std::ifstream in(p, std::ios::binary);
+    ASSERT_TRUE(in.good());
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const auto d = yacut::draft::parse_draft(text);
+    ASSERT_TRUE(d.has_value());
+    EXPECT_TRUE(d.value().warnings.empty());
+    const auto rt = yacut::draft::parse_draft(yacut::draft::serialize_draft(d.value().document));
+    ASSERT_TRUE(rt.has_value());
+    EXPECT_TRUE(rt.value().document == d.value().document);
+  }
 }

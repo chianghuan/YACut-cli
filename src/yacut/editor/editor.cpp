@@ -72,6 +72,38 @@ bool wants_color_management(const EditorConfig& cfg) noexcept {
          !cfg.color_management.creative_lut_cube_path.empty();
 }
 
+bool audio_track_membership_equal(const draft::DraftDocument& prev,
+                                  const draft::DraftDocument& next) noexcept {
+  if (!prev.topology || !next.topology) {
+    return prev.topology == next.topology;
+  }
+  const draft::DraftParams empty_params{};
+  const draft::DraftParams& p = prev.params ? *prev.params : empty_params;
+  const draft::DraftParams& n = next.params ? *next.params : empty_params;
+  auto is_static_zero = [](const core::AnimTrack<double>& v) noexcept {
+    return v.is_constant() && v.constant <= 0.0;
+  };
+  for (const draft::DraftTrack& track : prev.topology->tracks) {
+    const bool prev_t_zero = is_static_zero(p.track_params(track.id).volume);
+    const bool next_t_zero = is_static_zero(n.track_params(track.id).volume);
+    for (const draft::DraftClip& clip : track.clips) {
+      if (clip.kind == draft::ClipKind::image) {
+        continue;
+      }
+      const bool prev_off =
+          (clip.kind == draft::ClipKind::video && !clip.has_audio) || prev_t_zero ||
+          is_static_zero(p.clip_params(track.id, clip.id).volume);
+      const bool next_off =
+          (clip.kind == draft::ClipKind::video && !clip.has_audio) || next_t_zero ||
+          is_static_zero(n.clip_params(track.id, clip.id).volume);
+      if (prev_off != next_off) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 YACutEditor::YACutEditor(EditorConfig config)
@@ -178,8 +210,9 @@ Status YACutEditor::update_params(const draft::DraftParams& next_params) {
     return {};
   }
 
-  // 纯视频 L1 参数变更：允许播放中实时原子发布；暂停/停止态自动重绘当前静帧上屏。
-  if (draft::draft_audio_params_equal(document_, next_doc)) {
+  // L1 参数变更（视频变换/旋转/锚点/透明度/裁剪 + 音频音量/静音/淡入淡出）：
+  // 只要未改变音频轨启停归属，均允许播放中实时原子发布，零 rebuild；暂停/停止态自动刷静帧上屏。
+  if (audio_track_membership_equal(document_, next_doc)) {
     auto compiled_params =
         std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
     runtime_->params.publish(std::move(compiled_params));
@@ -191,7 +224,7 @@ Status YACutEditor::update_params(const draft::DraftParams& next_params) {
     return {};
   }
 
-  // 含音频参数变更（当前音频音量/淡入淡出存于 Timeline::Clip）：走常规编译与重建路径。
+  // 静态 volume 0 <-> >0 切换了音频轨启停归属：走常规编译与重建路径。
   return load_document_impl(next_doc, {});
 }
 
@@ -249,7 +282,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   }
 
   if (was_loaded && level == draft::DraftChangeLevel::l1_params &&
-      draft::draft_audio_params_equal(document_, next_doc)) {
+      audio_track_membership_equal(document_, next_doc)) {
     // 播放中不接受 load() 重载（播放态调参请使用 update_params()）。
     if (target_ == EditorTarget::player &&
         player_->snapshot().state == core::TransportState::playing) {

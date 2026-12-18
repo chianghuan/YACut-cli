@@ -119,14 +119,14 @@ ClipBounds evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
                           const core::EffectParams* params) {
   const auto [src_w, src_h] =
       index.resolve_dimensions(entry.asset_path, snap.canvas_width, snap.canvas_height);
-  core::LayerTransform xf{};
+  core::EvaluatedLayerParams lp{};
   if (params != nullptr) {
     const double local_ms =
         static_cast<double>((pts - entry.timeline_start).count()) / 1'000'000.0;
-    if (const std::optional<core::LayerTransform> evaluated =
-            params->eval(entry.runtime_track_id, entry.runtime_clip_id, local_ms);
+    if (const std::optional<core::EvaluatedLayerParams> evaluated =
+            params->eval_layer(entry.runtime_track_id, entry.runtime_clip_id, local_ms);
         evaluated.has_value()) {
-      xf = *evaluated;
+      lp = *evaluated;
     }
   }
   ClipBounds out;
@@ -135,8 +135,8 @@ ClipBounds evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
   out.runtime_track_id = entry.runtime_track_id;
   out.runtime_clip_id = entry.runtime_clip_id;
   out.layer = entry.layer;
-  out.bounds =
-      core::compute_layer_bounds(src_w, src_h, snap.canvas_width, snap.canvas_height, xf);
+  out.bounds = core::compute_layer_bounds(src_w, src_h, snap.canvas_width, snap.canvas_height,
+                                          lp.transform, lp.crop);
   return out;
 }
 

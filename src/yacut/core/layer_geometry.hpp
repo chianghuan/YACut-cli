@@ -13,21 +13,10 @@
 #include <array>
 #include <cstdint>
 
-#include "yacut/core/animation/anim_track.hpp"  // Vec2
-#include "yacut/core/runtime/effect_params.hpp"  // LayerTransform
+#include "yacut/core/animation/anim_track.hpp"   // Vec2
+#include "yacut/core/runtime/effect_params.hpp"  // LayerTransform, LayerCrop
 
 namespace yacut::core {
-
-// 源画面四边归一化内缩裁剪比例 [0.0, 1.0)（为阶段 B crop 预留）。
-struct LayerCrop {
-  double left = 0.0;
-  double top = 0.0;
-  double right = 0.0;
-  double bottom = 0.0;
-
-  bool empty_area() const noexcept { return (left + right) >= 1.0 || (top + bottom) >= 1.0; }
-  bool operator==(const LayerCrop&) const noexcept = default;
-};
 
 // 某时刻图层在画布像素坐标系下的几何包围盒。
 struct LayerBounds {
@@ -48,23 +37,27 @@ struct LayerBounds {
   double height() const noexcept { return max_y - min_y; }
 };
 
-// 将像素制 LayerTransform 转为 4x4 列主序仿射矩阵。
+// 将像素制 LayerTransform（不含旋转）转为 4x4 列主序仿射矩阵。
 std::array<float, 16> transform_matrix(const LayerTransform& transform) noexcept;
 
-// 将源图等比 letterbox 适配到画布后再叠加 LayerTransform 的 4x4 列主序矩阵。
-// CompositorOp 与 compute_layer_bounds 共用同一份实现。
+// 将源图等比 letterbox 适配到画布后再叠加 LayerTransform（含围绕 anchor 的顺时针旋转）的
+// 4x4 列主序矩阵。CompositorOp 与 compute_layer_bounds 共用同一份实现。
 std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
                                            std::uint32_t src_width, std::uint32_t src_height,
                                            std::uint32_t canvas_width,
                                            std::uint32_t canvas_height) noexcept;
 
 // 纯 CPU 计算某时刻图层在画布像素空间下的 OBB / AABB / 锚点。
-// rotation_deg 为顺时针旋转角（度），anchor_norm 为归一化源画面锚点（默认中心 {0.5, 0.5}）。
+// 当 transform 中已含 rotation_deg / anchor_x / anchor_y 时直接使用；也可通过可选参数覆盖。
 LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
                                  std::uint32_t canvas_width, std::uint32_t canvas_height,
-                                 const LayerTransform& transform, const LayerCrop& crop = {},
-                                 double rotation_deg = 0.0,
-                                 Vec2 anchor_norm = Vec2{0.5, 0.5}) noexcept;
+                                 const LayerTransform& transform, const LayerCrop& crop = {}) noexcept;
+
+// 便捷重载（显式覆盖旋转角与锚点）。
+LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
+                                 std::uint32_t canvas_width, std::uint32_t canvas_height,
+                                 const LayerTransform& transform, const LayerCrop& crop,
+                                 double rotation_deg, Vec2 anchor_norm) noexcept;
 
 // 判断画布像素点 canvas_pt 是否落在 LayerBounds 的 OBB 凸四边形内（兼容负缩放镜像翻转）。
 bool point_in_obb(const LayerBounds& bounds, Vec2 canvas_pt) noexcept;

@@ -241,12 +241,14 @@ class AudioTrackDecoder final {
  public:
   AudioTrackDecoder(std::string name, core::Executor& executor, core::TrackId track,
                     const core::BackendRegistry& backends,
-                    std::shared_ptr<const AssetTable> sources)
+                    std::shared_ptr<const AssetTable> sources,
+                    const core::EffectParamsVersion* params_version = nullptr)
       : name_(std::move(name)),
         executor_(executor),
         track_(track),
         backends_(backends),
-        sources_(std::move(sources)) {}
+        sources_(std::move(sources)),
+        params_version_(params_version) {}
 
   std::string active_decoder_backend() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -329,12 +331,34 @@ class AudioTrackDecoder final {
       return AudioResult::success(std::move(output), request.range);
     }
 
+    const core::EffectParamsVersion::Snapshot params_snap =
+        (params_version_ != nullptr) ? params_version_->acquire() : nullptr;
+
     for (const AudioClipRequest& clip : request.clips) {
       if (request.cancelled()) {
         return AudioResult::cancelled();
       }
-      if (clip.muted || clip.gain <= 0.0F || clip.output_frames <= 0) {
+      if (clip.muted || clip.output_frames <= 0) {
         continue;
+      }
+      const bool has_prev_gain = last_clip_gain_.count(clip.clip_id) > 0U;
+      const float prev_gain = has_prev_gain ? last_clip_gain_[clip.clip_id] : -1.0F;
+      const bool animated_gain =
+          (params_snap != nullptr) && params_snap->is_audio_animated(clip.track, clip.clip_id);
+      if (!animated_gain) {
+        const double t_ms = static_cast<double>(clip.slice_timeline_start.count()) / 1'000'000.0;
+        const double local_ms =
+            static_cast<double>((clip.slice_timeline_start - clip.clip_timeline_start).count()) /
+            1'000'000.0;
+        const float live_gain =
+            (params_snap != nullptr)
+                ? params_snap->eval_audio_gain(clip.track, clip.clip_id, t_ms, local_ms)
+                      .value_or(clip.gain)
+                : clip.gain;
+        if (live_gain <= 0.0F && (!has_prev_gain || prev_gain <= 0.0F)) {
+          last_clip_gain_[clip.clip_id] = 0.0F;
+          continue;
+        }
       }
       if (const Status prepared = ensure_source_open(clip.asset_id, request.output_format);
           !prepared.ok()) {
@@ -348,15 +372,15 @@ class AudioTrackDecoder final {
       }
 
       Status rendered =
-          clip.reversed ? render_reverse_slice(request, clip, output)
-                        : render_forward_slice(request, clip, output);
+          clip.reversed ? render_reverse_slice(request, clip, output, params_snap.get())
+                        : render_forward_slice(request, clip, output, params_snap.get());
       if (!rendered.ok() && rendered.error() != ErrorCode::cancelled && !using_software_fallback_) {
         // 平台硬/系统音频解码器（如 Windows MF MFT）可能 configure 成功但首包解码失败：
         // 自动切回 FFmpeg 软解并重试一次当前音频块。
         if (ensure_source_open(clip.asset_id, request.output_format, /*force_software=*/true).ok() &&
             !source_has_no_audio_) {
-          rendered = clip.reversed ? render_reverse_slice(request, clip, output)
-                                   : render_forward_slice(request, clip, output);
+          rendered = clip.reversed ? render_reverse_slice(request, clip, output, params_snap.get())
+                                   : render_forward_slice(request, clip, output, params_snap.get());
         }
       }
       if (!rendered.ok()) {
@@ -375,6 +399,7 @@ class AudioTrackDecoder final {
   void reset_local_state() {
     forward_window_.clear();
     reverse_window_.clear();
+    last_clip_gain_.clear();
     eof_ = false;
     if (decoder_ != nullptr && decoder_configured_) {
       static_cast<void>(decoder_->flush());
@@ -605,7 +630,7 @@ class AudioTrackDecoder final {
   }
 
   Status render_forward_slice(const AudioRequest& request, const AudioClipRequest& clip,
-                              AudioBlock& output) {
+                              AudioBlock& output, const core::EffectParams* params) {
     if (std::max(clip.source_start, clip.source_end) <= std::chrono::nanoseconds::zero()) {
       return {};
     }
@@ -638,7 +663,7 @@ class AudioTrackDecoder final {
       return dec;
     }
 
-    sample_slice_into(forward_window_, clip, output);
+    sample_slice_into(forward_window_, clip, output, params, last_clip_gain_);
     if (need_end > kForwardRetainMargin) {
       forward_window_.trim_before(need_end - kForwardRetainMargin);
     }
@@ -647,7 +672,7 @@ class AudioTrackDecoder final {
 
   // 分段反向窗口倒放：把 [win_start, win_end) 正向解码入 2 秒有界缓存，再反向采样。
   Status render_reverse_slice(const AudioRequest& request, const AudioClipRequest& clip,
-                              AudioBlock& output) {
+                              AudioBlock& output, const core::EffectParams* params) {
     if (std::max(clip.source_start, clip.source_end) <= std::chrono::nanoseconds::zero()) {
       return {};
     }
@@ -692,58 +717,126 @@ class AudioTrackDecoder final {
       }
     }
 
-    sample_slice_into(reverse_window_, clip, output);
+    sample_slice_into(reverse_window_, clip, output, params, last_clip_gain_);
     return {};
   }
 
   static void sample_slice_into(const DecodedPcmWindow& window, const AudioClipRequest& clip,
-                                AudioBlock& output) {
+                                AudioBlock& output, const core::EffectParams* params,
+                                std::unordered_map<core::ClipId, float>& last_clip_gain) {
     const std::uint32_t channels = output.format.channel_count;
     const std::int64_t frames = clip.output_frames;
+    if (frames <= 0) {
+      return;
+    }
     const std::int64_t offset = clip.output_offset;
     const long double start_ns = static_cast<long double>(clip.source_start.count());
     const long double span_ns =
         static_cast<long double>((clip.source_end - clip.source_start).count());
-    const long double step_ns =
-        frames > 0 ? (span_ns / static_cast<long double>(frames)) : 0.0L;
+    const long double step_ns = span_ns / static_cast<long double>(frames);
     const long double out_sample_ns =
         output.format.sample_rate > 0
             ? (1'000'000'000.0L / static_cast<long double>(output.format.sample_rate))
             : 0.0L;
-    const bool has_fade =
-        clip.fade_in.count() > 0 || clip.fade_out.count() > 0;
 
-    for (std::int64_t i = 0; i < frames; ++i) {
-      float env = clip.gain;
-      if (has_fade) {
-        const std::int64_t t_ns =
-            clip.slice_timeline_start.count() +
-            static_cast<std::int64_t>(out_sample_ns * static_cast<long double>(i));
-        if (clip.fade_in.count() > 0) {
-          const std::int64_t from_start = t_ns - clip.clip_timeline_start.count();
-          if (from_start < clip.fade_in.count()) {
-            const float factor = std::clamp(
-                static_cast<float>(from_start) / static_cast<float>(clip.fade_in.count()),
-                0.0F, 1.0F);
-            env *= factor;
-          }
-        }
-        if (clip.fade_out.count() > 0) {
-          const std::int64_t to_end = clip.clip_timeline_end.count() - t_ns;
-          if (to_end < clip.fade_out.count()) {
-            const float factor = std::clamp(
-                static_cast<float>(to_end) / static_cast<float>(clip.fade_out.count()),
-                0.0F, 1.0F);
-            env *= factor;
-          }
-        }
-      }
-      const std::chrono::nanoseconds src_ts{
-          static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
-      for (std::uint32_t c = 0; c < channels; ++c) {
-        output.channel_data(c)[offset + i] += window.sample_at(c, src_ts) * env;
+    // 优先从 EffectParams 读取实时淡入/淡出时长（支持 L1 热更），未覆盖时回落 Clip 静态值。
+    std::int64_t fade_in_ns = clip.fade_in.count();
+    std::int64_t fade_out_ns = clip.fade_out.count();
+    if (params != nullptr) {
+      if (const auto* ca = params->find_clip_audio(clip.track, clip.clip_id); ca != nullptr) {
+        fade_in_ns = ca->fade_in_ms > 0 ? ca->fade_in_ms * 1'000'000LL : 0LL;
+        fade_out_ns = ca->fade_out_ms > 0 ? ca->fade_out_ms * 1'000'000LL : 0LL;
       }
     }
+    const bool has_fade = (fade_in_ns > 0 || fade_out_ns > 0);
+    const bool animated = (params != nullptr) && params->is_audio_animated(clip.track, clip.clip_id);
+
+    auto eval_gain_at = [&](std::int64_t sample_index) -> float {
+      if (params == nullptr) {
+        return clip.gain;
+      }
+      const std::int64_t t_ns =
+          clip.slice_timeline_start.count() +
+          static_cast<std::int64_t>(out_sample_ns * static_cast<long double>(sample_index));
+      const double t_ms = static_cast<double>(t_ns) / 1'000'000.0;
+      const double local_ms =
+          static_cast<double>(t_ns - clip.clip_timeline_start.count()) / 1'000'000.0;
+      return params->eval_audio_gain(clip.track, clip.clip_id, t_ms, local_ms).value_or(clip.gain);
+    };
+
+    auto apply_fade = [&](std::int64_t sample_index, float g) -> float {
+      if (!has_fade) {
+        return g;
+      }
+      const std::int64_t t_ns =
+          clip.slice_timeline_start.count() +
+          static_cast<std::int64_t>(out_sample_ns * static_cast<long double>(sample_index));
+      if (fade_in_ns > 0) {
+        const std::int64_t from_start = t_ns - clip.clip_timeline_start.count();
+        if (from_start < fade_in_ns) {
+          g *= std::clamp(static_cast<float>(from_start) / static_cast<float>(fade_in_ns), 0.0F,
+                          1.0F);
+        }
+      }
+      if (fade_out_ns > 0) {
+        const std::int64_t to_end = clip.clip_timeline_end.count() - t_ns;
+        if (to_end < fade_out_ns) {
+          g *= std::clamp(static_cast<float>(to_end) / static_cast<float>(fade_out_ns), 0.0F, 1.0F);
+        }
+      }
+      return g;
+    };
+
+    const auto prev_it = last_clip_gain.find(clip.clip_id);
+    float cur_gain = (prev_it != last_clip_gain.end()) ? prev_it->second : eval_gain_at(0);
+
+    if (!animated) {
+      // 静态/热更路径：相邻 Block 增益无跳变走常数快速路径；发生热更跳变或 mute 切换时做 ~5ms 线性爬坡防爆音。
+      const float target_gain = eval_gain_at(0);
+      const bool need_ramp = std::fabs(target_gain - cur_gain) > 1e-5F;
+      const std::int64_t ramp_frames =
+          need_ramp ? std::min<std::int64_t>(
+                          frames, std::max<std::int64_t>(
+                                      64, static_cast<std::int64_t>(output.format.sample_rate) / 200))
+                    : 0;
+      const float ramp_step =
+          (ramp_frames > 0) ? ((target_gain - cur_gain) / static_cast<float>(ramp_frames)) : 0.0F;
+      for (std::int64_t i = 0; i < frames; ++i) {
+        const float g = (i < ramp_frames) ? (cur_gain + ramp_step * static_cast<float>(i + 1))
+                                          : target_gain;
+        const float env = apply_fade(i, g);
+        const std::chrono::nanoseconds src_ts{
+            static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
+        for (std::uint32_t c = 0; c < channels; ++c) {
+          output.channel_data(c)[offset + i] += window.sample_at(c, src_ts) * env;
+        }
+      }
+      last_clip_gain[clip.clip_id] =
+          (ramp_frames >= frames && ramp_frames > 0)
+              ? (cur_gain + ramp_step * static_cast<float>(frames))
+              : target_gain;
+      return;
+    }
+
+    // 关键帧动画路径：每 64 samples（≈1.33ms @ 48kHz）求值一次目标增益，子块内逐样本线性插值，消除 50Hz zipper noise。
+    constexpr std::int64_t kSubBlock = 64;
+    for (std::int64_t sb_start = 0; sb_start < frames; sb_start += kSubBlock) {
+      const std::int64_t sb_len = std::min<std::int64_t>(kSubBlock, frames - sb_start);
+      const float target_gain = eval_gain_at(sb_start + sb_len - 1);
+      const float step = (target_gain - cur_gain) / static_cast<float>(sb_len);
+      for (std::int64_t k = 0; k < sb_len; ++k) {
+        const std::int64_t i = sb_start + k;
+        const float g = cur_gain + step * static_cast<float>(k + 1);
+        const float env = apply_fade(i, g);
+        const std::chrono::nanoseconds src_ts{
+            static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
+        for (std::uint32_t c = 0; c < channels; ++c) {
+          output.channel_data(c)[offset + i] += window.sample_at(c, src_ts) * env;
+        }
+      }
+      cur_gain = target_gain;
+    }
+    last_clip_gain[clip.clip_id] = cur_gain;
   }
 
   std::string name_;
@@ -754,6 +847,8 @@ class AudioTrackDecoder final {
   mutable std::mutex mutex_;
   core::Metrics* metrics_ = nullptr;
   std::shared_ptr<const AssetTable> sources_;
+  const core::EffectParamsVersion* params_version_ = nullptr;
+  std::unordered_map<core::ClipId, float> last_clip_gain_;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
   std::string active_decoder_name_;
   std::uint64_t epoch_ = 0;
@@ -918,7 +1013,7 @@ AudioCompileResult AudioPipeline::compile(const EditorContent& content) {
     }
     auto decoder = std::make_unique<AudioTrackDecoder>(
         "audio.track." + std::to_string(track), runtime_.audio_track_executor(track), track,
-        runtime_.backends, sources_snapshot_);
+        runtime_.backends, sources_snapshot_, &runtime_.params);
     tracks_.emplace(track, std::move(decoder));
     ++result.created_tracks;
   }

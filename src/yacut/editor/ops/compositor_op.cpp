@@ -32,9 +32,20 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
     const std::uint32_t src_w = src_tex != nullptr ? src_tex->width : 0U;
     const std::uint32_t src_h = src_tex != nullptr ? src_tex->height : 0U;
     if (i < op.layers.size()) {
-      layer.transform = fit_transform_matrix(op.layers[i].transform, src_w, src_h, op.canvas_width,
+      const core::CompositorLayerDesc& desc = op.layers[i];
+      if (desc.opacity <= 0.0 || desc.crop.empty_area()) {
+        // 全透明或全裁空视为确定性透明输出，不触发缺帧保底，直接跳过绘制。
+        continue;
+      }
+      layer.transform = fit_transform_matrix(desc.transform, src_w, src_h, op.canvas_width,
                                              op.canvas_height);
-      layer.opacity = static_cast<float>(op.layers[i].opacity);
+      layer.opacity = static_cast<float>(desc.opacity);
+      layer.crop_rect = {
+          static_cast<float>(desc.crop.left),
+          static_cast<float>(desc.crop.top),
+          static_cast<float>(1.0 - desc.crop.right),
+          static_cast<float>(1.0 - desc.crop.bottom),
+      };
     } else {
       layer.transform = fit_transform_matrix(core::LayerTransform{}, src_w, src_h, op.canvas_width,
                                              op.canvas_height);

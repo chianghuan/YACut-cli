@@ -347,6 +347,7 @@ struct ComposeUniforms {
   uint32_t multiply_mode;
   uint32_t src_is_straight;
   uint32_t pad1;
+  float4 crop_rect;
 };
 
 struct ComposeVertexOut {
@@ -362,7 +363,9 @@ vertex ComposeVertexOut mf_compose_vertex(uint vid [[vertex_id]],
       float2(0.0, 1.0),
       float2(1.0, 1.0),
   };
-  float2 local = unit[vid] * u.src_size;
+  float2 uv = float2(mix(u.crop_rect.x, u.crop_rect.z, unit[vid].x),
+                     mix(u.crop_rect.y, u.crop_rect.w, unit[vid].y));
+  float2 local = uv * u.src_size;
   float4x4 m = float4x4(u.col0, u.col1, u.col2, u.col3);
   float4 dst = m * float4(local.x, local.y, 0.0, 1.0);
   float ndc_x = (dst.x / u.dst_size.x) * 2.0 - 1.0;
@@ -370,7 +373,7 @@ vertex ComposeVertexOut mf_compose_vertex(uint vid [[vertex_id]],
 
   ComposeVertexOut out;
   out.position = float4(ndc_x, ndc_y, 0.0, 1.0);
-  out.uv = unit[vid];
+  out.uv = uv;
   return out;
 }
 

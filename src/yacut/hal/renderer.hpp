@@ -268,6 +268,9 @@ struct RenderLayer {
                                      0.0F, 0.0F, 0.0F, 1.0F};
   float opacity = 1.0F;
   BlendMode blend = BlendMode::source_over;
+  // 源纹理归一化可见 UV 矩形 [u0, v0, u1, v1] = [crop_left, crop_top, 1 - crop_right, 1 - crop_bottom]。
+  // 默认 {0, 0, 1, 1} 全画幅不裁剪；裁切仅限定源纹理可见区域，不自动重拉伸。
+  std::array<float, 4> crop_rect = {0.0F, 0.0F, 1.0F, 1.0F};
 };
 
 // 一次合成请求：图层按数组顺序从下到上叠加。

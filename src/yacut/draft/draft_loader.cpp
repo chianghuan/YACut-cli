@@ -155,8 +155,9 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
 
 // L2：纯拓扑片段解析（不含参数）。
 void parse_clip(const json& clip_object, std::size_t index, const std::string& track_id,
-                TrackKind track_kind, std::unordered_set<std::string>& seen_clip_ids,
-                DraftTrack& out_track, std::vector<std::string>& warnings) {
+                TrackKind track_kind, std::uint32_t default_layer,
+                std::unordered_set<std::string>& seen_clip_ids, DraftTrack& out_track,
+                std::vector<std::string>& warnings) {
   const std::string label = "track '" + track_id + "' clip #" + std::to_string(index);
 
   if (!clip_object.is_object()) {
@@ -258,14 +259,24 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     }
   }
 
-  std::uint32_t layer = 0;
+  std::uint32_t layer = default_layer;
   if (find_field(clip_object, "layer") != nullptr) {
     const auto value = read_int(clip_object, "layer");
     if (!value || *value < 0 ||
         static_cast<std::uint64_t>(*value) > std::numeric_limits<std::uint32_t>::max()) {
-      warnings.push_back(label + ": layer must be a non-negative integer; using 0");
+      warnings.push_back(label + ": layer must be a non-negative integer; using default");
     } else {
       layer = static_cast<std::uint32_t>(*value);
+    }
+  }
+
+  bool has_audio = true;
+  if (clip_kind == ClipKind::video && find_field(clip_object, "has_audio") != nullptr) {
+    const auto value = read_bool(clip_object, "has_audio");
+    if (value) {
+      has_audio = *value;
+    } else {
+      warnings.push_back(label + ": has_audio must be boolean; using true");
     }
   }
 
@@ -287,6 +298,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   clip.source_in_ms = source_begin;
   clip.speed = speed;
   clip.reversed = reversed;
+  clip.has_audio = has_audio;
 
   out_track.clips.push_back(std::move(clip));
 }
@@ -334,8 +346,11 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
       } else {
         std::unordered_set<std::string> seen_clip_ids;
         track.clips.reserve(clips->size());
+        const std::uint32_t default_layer =
+            (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(index) : 0U;
         for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
-          parse_clip((*clips)[c_idx], c_idx, *id, track.kind, seen_clip_ids, track, warnings);
+          parse_clip((*clips)[c_idx], c_idx, *id, track.kind, default_layer, seen_clip_ids, track,
+                     warnings);
         }
         track.normalize_clips();
       }
@@ -487,14 +502,35 @@ core::AnimTrack<double> scale_anim_track(const core::AnimTrack<double>& track, d
   return out;
 }
 
-core::AnimatedLayerTransform compile_animated_transform(const DraftTransform& xf,
-                                                        const DraftCanvas& canvas) {
+core::AnimatedLayerTransform compile_animated_layer_params(const DraftClipParams& cp,
+                                                           const DraftCanvas& canvas) {
   core::AnimatedLayerTransform out;
-  out.scale_x = xf.scale_x;
-  out.scale_y = xf.scale_y;
-  out.translate_x = scale_anim_track(xf.translate_x, static_cast<double>(canvas.width));
-  out.translate_y = scale_anim_track(xf.translate_y, static_cast<double>(canvas.height));
+  out.scale_x = cp.transform.scale_x;
+  out.scale_y = cp.transform.scale_y;
+  out.translate_x = scale_anim_track(cp.transform.translate_x, static_cast<double>(canvas.width));
+  out.translate_y = scale_anim_track(cp.transform.translate_y, static_cast<double>(canvas.height));
+  out.rotation_deg = cp.transform.rotation_deg;
+  out.anchor_x = cp.transform.anchor_x;
+  out.anchor_y = cp.transform.anchor_y;
+  out.opacity = cp.opacity;
+  out.crop_left = cp.crop_left;
+  out.crop_top = cp.crop_top;
+  out.crop_right = cp.crop_right;
+  out.crop_bottom = cp.crop_bottom;
   return out;
+}
+
+bool clip_has_visual_override(const DraftClipParams& cp) noexcept {
+  const DraftClipParams def{};
+  return cp.transform != def.transform || cp.opacity != def.opacity ||
+         cp.crop_left != def.crop_left || cp.crop_top != def.crop_top ||
+         cp.crop_right != def.crop_right || cp.crop_bottom != def.crop_bottom;
+}
+
+bool clip_has_audio_override(const DraftClipParams& cp) noexcept {
+  const DraftClipParams def{};
+  return cp.volume != def.volume || cp.mute != def.mute || cp.fade_in_ms != def.fade_in_ms ||
+         cp.fade_out_ms != def.fade_out_ms;
 }
 
 void apply_track_params_obj(const std::string& track_id, const json& obj, DraftParams& target,
@@ -578,6 +614,14 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
   read_anim_field("scale_y", 1.0, cp.transform.scale_y);
   read_anim_field("x", 0.0, cp.transform.translate_x);
   read_anim_field("y", 0.0, cp.transform.translate_y);
+  read_anim_field("rotation", 0.0, cp.transform.rotation_deg);
+  read_anim_field("anchor_x", 0.5, cp.transform.anchor_x);
+  read_anim_field("anchor_y", 0.5, cp.transform.anchor_y);
+  read_anim_field("opacity", 1.0, cp.opacity);
+  read_anim_field("crop_left", 0.0, cp.crop_left);
+  read_anim_field("crop_top", 0.0, cp.crop_top);
+  read_anim_field("crop_right", 0.0, cp.crop_right);
+  read_anim_field("crop_bottom", 0.0, cp.crop_bottom);
 
   // 音频参数：仅非静态图片生效。
   if (!is_image) {
@@ -859,11 +903,14 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
   // 统计全草稿 clip_id 出现次数：唯一时输出扁平 "clip_id"，跨轨重名时输出 "track_id/clip_id"。
   std::unordered_map<std::string, std::size_t> clip_id_counts;
   json tracks_arr = json::array();
-  for (const DraftTrack& track : topology.tracks) {
+  for (std::size_t track_idx = 0; track_idx < topology.tracks.size(); ++track_idx) {
+    const DraftTrack& track = topology.tracks[track_idx];
     json track_obj = json::object();
     track_obj["id"] = track.id;
     track_obj["kind"] = track_kind_name(track.kind);
 
+    const std::uint32_t default_layer =
+        (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(track_idx) : 0U;
     json clips_arr = json::array();
     for (const DraftClip& clip : track.clips) {
       ++clip_id_counts[clip.id];
@@ -871,7 +918,7 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       clip_obj["id"] = clip.id;
       clip_obj["type"] = clip_kind_name(clip.kind);
       clip_obj["asset"] = clip.asset_id;
-      if (clip.layer != 0U) {
+      if (clip.layer != default_layer) {
         clip_obj["layer"] = clip.layer;
       }
       clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
@@ -882,6 +929,9 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (clip.reversed) {
           clip_obj["reversed"] = true;
+        }
+        if (clip.kind == ClipKind::video && !clip.has_audio) {
+          clip_obj["has_audio"] = false;
         }
       }
       clips_arr.push_back(std::move(clip_obj));
@@ -935,6 +985,30 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
               entry["scale_y"] = serialize_anim_double(cp.transform.scale_y);
             }
           }
+        }
+        if (cp.transform.rotation_deg != core::AnimTrack<double>(0.0)) {
+          entry["rotation"] = serialize_anim_double(cp.transform.rotation_deg);
+        }
+        if (cp.transform.anchor_x != core::AnimTrack<double>(0.5)) {
+          entry["anchor_x"] = serialize_anim_double(cp.transform.anchor_x);
+        }
+        if (cp.transform.anchor_y != core::AnimTrack<double>(0.5)) {
+          entry["anchor_y"] = serialize_anim_double(cp.transform.anchor_y);
+        }
+        if (cp.opacity != core::AnimTrack<double>(1.0)) {
+          entry["opacity"] = serialize_anim_double(cp.opacity);
+        }
+        if (cp.crop_left != core::AnimTrack<double>(0.0)) {
+          entry["crop_left"] = serialize_anim_double(cp.crop_left);
+        }
+        if (cp.crop_top != core::AnimTrack<double>(0.0)) {
+          entry["crop_top"] = serialize_anim_double(cp.crop_top);
+        }
+        if (cp.crop_right != core::AnimTrack<double>(0.0)) {
+          entry["crop_right"] = serialize_anim_double(cp.crop_right);
+        }
+        if (cp.crop_bottom != core::AnimTrack<double>(0.0)) {
+          entry["crop_bottom"] = serialize_anim_double(cp.crop_bottom);
         }
         if (cp.volume != core::AnimTrack<double>(1.0)) {
           entry["volume"] = serialize_anim_double(cp.volume);
@@ -1034,10 +1108,14 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     result.track_order.push_back(track);
 
     const DraftTrackParams& tp = params.track_params(track_spec.id);
-    const double raw_track_vol = tp.volume.eval(0.0);
+    if (tp != DraftTrackParams{}) {
+      result.effect_params.set_track_audio(
+          track, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
+    }
+    const bool track_static_zero = (tp.volume.is_constant() && tp.volume.constant <= 0.0);
+    const double raw_track_vol = tp.volume.is_constant() ? tp.volume.constant : 1.0;
     const float track_volume =
         (!std::isfinite(raw_track_vol) || raw_track_vol <= 0.0) ? 0.0F : static_cast<float>(raw_track_vol);
-    const bool track_muted = tp.mute;
 
     std::unordered_set<std::string> seen_clip_ids;
     for (std::size_t index = 0; index < track_spec.clips.size(); ++index) {
@@ -1096,13 +1174,16 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       }
 
       const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
-      const double raw_clip_vol = cp.volume.eval(0.0);
-      float volume =
-          (!std::isfinite(raw_clip_vol) || raw_clip_vol <= 0.0) ? 0.0F : static_cast<float>(raw_clip_vol);
-      if (cp.mute || track_muted) {
-        volume = 0.0F;
-      } else {
-        volume *= track_volume;
+      const bool clip_static_zero = (cp.volume.is_constant() && cp.volume.constant <= 0.0);
+      const bool strip_audio =
+          is_image || (clip_spec.kind == ClipKind::video && !clip_spec.has_audio) ||
+          track_static_zero || clip_static_zero;
+      float volume = 0.0F;
+      if (!strip_audio) {
+        const double raw_clip_vol = cp.volume.is_constant() ? cp.volume.constant : 1.0;
+        volume = (!std::isfinite(raw_clip_vol) || raw_clip_vol <= 0.0)
+                     ? 0.0F
+                     : static_cast<float>(raw_clip_vol) * track_volume;
       }
       const Timestamp fade_in = cp.fade_in_ms > 0 ? ms_to_ns(cp.fade_in_ms) : Timestamp{0};
       const Timestamp fade_out = cp.fade_out_ms > 0 ? ms_to_ns(cp.fade_out_ms) : Timestamp{0};
@@ -1130,9 +1211,13 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         continue;
       }
 
-      if (track_spec.kind == TrackKind::video && cp.transform != DraftTransform{}) {
-        result.effect_params.set(track, clip.id,
-                                 compile_animated_transform(cp.transform, media.canvas));
+      if (track_spec.kind == TrackKind::video && clip_has_visual_override(cp)) {
+        result.effect_params.set(track, clip.id, compile_animated_layer_params(cp, media.canvas));
+      }
+      if (!is_image && clip_has_audio_override(cp)) {
+        result.effect_params.set_clip_audio(
+            track, clip.id,
+            core::AnimatedClipAudioParams{cp.volume, cp.mute, cp.fade_in_ms, cp.fade_out_ms});
       }
     }
   }
@@ -1151,24 +1236,29 @@ EffectParams build_effect_params(const DraftDocument& document,
   const DraftParams& params = *document.params;
 
   for (const DraftTrack& track_spec : topology.tracks) {
-    if (track_spec.kind != TrackKind::video) {
-      continue;
-    }
     const auto track_id = id_registry.find_track(DraftIdRegistry::make_track_key({}, track_spec.id));
     if (!track_id) {
       continue;
     }
+    const DraftTrackParams& tp = params.track_params(track_spec.id);
+    if (tp != DraftTrackParams{}) {
+      out.set_track_audio(*track_id, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
+    }
     for (const DraftClip& clip_spec : track_spec.clips) {
       const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
-      if (cp.transform == DraftTransform{}) {
-        continue;
-      }
       const auto clip_id =
           id_registry.find_clip(DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
       if (!clip_id) {
         continue;
       }
-      out.set(*track_id, *clip_id, compile_animated_transform(cp.transform, canvas));
+      if (track_spec.kind == TrackKind::video && clip_has_visual_override(cp)) {
+        out.set(*track_id, *clip_id, compile_animated_layer_params(cp, canvas));
+      }
+      if (clip_spec.kind != ClipKind::image && clip_has_audio_override(cp)) {
+        out.set_clip_audio(
+            *track_id, *clip_id,
+            core::AnimatedClipAudioParams{cp.volume, cp.mute, cp.fade_in_ms, cp.fade_out_ms});
+      }
     }
   }
   return out;

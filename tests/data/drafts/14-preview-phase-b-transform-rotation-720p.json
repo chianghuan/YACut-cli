@@ -1,0 +1,133 @@
+{
+  "version": 2,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": "../media-720p/BigBuckBunny-720p.mp4",
+    "sintel": "../media-720p/Sintel-720p.mp4",
+    "bgm": "../media-720p/bgm-11s.m4a"
+  },
+  "tracks": [
+    {
+      "id": "v-bg",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "v-bg-c1",
+          "type": "video",
+          "asset": "bbb",
+          "timeline": { "start": 0, "end": 5000 },
+          "source": { "in": 1000 }
+        },
+        {
+          "id": "v-bg-c2",
+          "type": "video",
+          "asset": "bbb",
+          "reversed": true,
+          "timeline": { "start": 5000, "end": 10000 },
+          "source": { "in": 6000 }
+        }
+      ]
+    },
+    {
+      "id": "v-pip-sintel-reverse",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "v-pip-sintel-reverse-c1",
+          "type": "video",
+          "asset": "sintel",
+          "reversed": true,
+          "has_audio": false,
+          "timeline": { "start": 500, "end": 6500 },
+          "source": { "in": 7000 }
+        }
+      ]
+    },
+    {
+      "id": "v-pip-bbb-cut",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "v-pip-bbb-cut-c1",
+          "type": "video",
+          "asset": "bbb",
+          "has_audio": false,
+          "timeline": { "start": 4500, "end": 10500 },
+          "source": { "in": 5000 }
+        }
+      ]
+    },
+    {
+      "id": "a-bgm",
+      "kind": "audio",
+      "clips": [
+        {
+          "id": "a-bgm-c1",
+          "type": "audio",
+          "asset": "bgm",
+          "timeline": { "start": 0, "end": 5000 },
+          "source": { "in": 0 }
+        },
+        {
+          "id": "a-bgm-c2",
+          "type": "audio",
+          "asset": "bgm",
+          "reversed": true,
+          "timeline": { "start": 5000, "end": 10500 },
+          "source": { "in": 5500 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "tracks": {
+      "a-bgm": { "volume": 0.85 }
+    },
+    "clips": {
+      "v-pip-sintel-reverse-c1": {
+        "x": {
+          "keyframes": [
+            { "t": 0,    "v": 0.05, "easing": "ease_in_out" },
+            { "t": 3000, "v": 0.56, "easing": "ease_in_out" },
+            { "t": 6000, "v": 0.10 }
+          ]
+        },
+        "y": {
+          "keyframes": [
+            { "t": 0,    "v": 0.06, "easing": "handles", "out_handle": [1800, 0.35] },
+            { "t": 6000, "v": 0.06, "in_handle": [-1800, 0.35] }
+          ]
+        },
+        "scale": {
+          "keyframes": [
+            { "t": 0,    "v": 0.32, "easing": "handles", "out_handle": [1800, 0.22] },
+            { "t": 6000, "v": 0.32, "in_handle": [-1800, 0.22] }
+          ]
+        },
+        "rotation": {
+          "keyframes": [
+            { "t": 0,    "v": 0.0,   "easing": "ease_in_out" },
+            { "t": 3000, "v": 360.0, "easing": "ease_in_out" },
+            { "t": 6000, "v": 348.0 }
+          ]
+        },
+        "anchor_x": 0.5,
+        "anchor_y": 0.5
+      },
+      "v-pip-bbb-cut-c1": {
+        "x": 0.58,
+        "y": 0.54,
+        "scale": 0.36,
+        "rotation": -12.0,
+        "anchor_x": 0.25,
+        "anchor_y": 0.25,
+        "opacity": 0.92
+      },
+      "a-bgm-c1": { "fade_in": 200 },
+      "a-bgm-c2": { "fade_out": 300 }
+    }
+  }
+}

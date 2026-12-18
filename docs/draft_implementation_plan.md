@@ -71,8 +71,8 @@
 | **方案 B 时间与越界语义**（无 `source.out`、`speed`、`reversed`、EOS 透明/静音） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环 |
 | **同轨交叠默认 `cross_dissolve` 转场** | ✅ | ✅ | ✅ | ✅ | ✅ | `Timeline::query` → `TransitionOp` → GPU 双层 `dissolve` 全通 |
 | **显式 `track.transitions[]`**（`wipe` / `.fxpkg` 资源包转场） | ❌ | ❌ | ❌ | 🟡 | 🟡 | `RenderPlan` 已有 `TransitionOp::mode` / `transition_extra_clips`，草稿未接入，`transition_op.cpp` 仍仅 `dissolve` |
-| **默认叠放顺序**（`tracks[]` 下标继承默认 `layer`） | ❌ | ❌ | ❌ | — | — | 待切换（当前未显式指定 `layer` 时仍默认 `0`） |
-| **音画分离开关 `clip.has_audio`** | ❌ | ❌ | ❌ | — | 🟡 | 当前视频片段默认伴随音频，仅在 `volume <= 0` 时不入 `audio_timeline()` |
+| **默认叠放顺序**（`tracks[]` 下标继承默认 `layer`） | ✅ | ✅ | ✅ | ✅ | ✅ | 省略 `layer` 时自动继承视频轨道在 `tracks[]` 中的下标 |
+| **音画分离开关 `clip.has_audio`** | ✅ | ✅ | ✅ | — | ✅ | 置 `false` 时视频片段不进入 `audio_timeline()` |
 | **视觉算子链 `clip.effects[]`**（命名特效 / `.fxpkg` / `mask_from` / `track_matte`） | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `EffectOp`/`MaskApplyOp`/`NodeEvalSlot` 1-to-N 扇出；草稿未接入，`effect_op.cpp` 为透传占位 |
 | **调节层 `type: "adjustment"`** | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `TrackModifierSpec::is_adjustment_layer`；草稿未接入，`EffectOp` 为透传占位 |
 | **文字/字幕轨 `type: "text"`**（静态标题 / `cues[]` / `.srt`·`.ass`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
@@ -84,11 +84,11 @@
 | 规范项 | ① JSON | ② Model | ③ Editor | ④ Plan | ⑤ 执行 | 说明与待办 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **平移与缩放**（`x`, `y`, `scale`, `scale_x`, `scale_y`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含播放态 L1 热更 + 暂停态静帧刷新） |
-| **旋转、锚点、不透明度**（`rotation`, `anchor_x/y`, `opacity`） | ❌ | ❌ | ❌ | 🟡 | 🟡 | `CompositorLayerDesc` / `hal::RenderLayer` 与 GPU/CPU 合成器已具备 `opacity` 与 4×4 矩阵，待从草稿与 `EffectParams` 贯通 |
-| **四边归一化裁剪**（`crop_left/top/right/bottom`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
-| **音频参数**（`volume`, `mute`, `fade_in`, `fade_out`） | ✅ | ✅ | 🟡 | — | ✅ | 静态加载与播放/导出全通；但存于 `Timeline::Clip`，**待迁入 `EffectParamsVersion` 实现播放态 L1 热更**（并补 5–10ms Gain Ramping） |
+| **旋转、锚点、不透明度**（`rotation`, `anchor_x/y`, `opacity`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含关键帧、`fit_transform_matrix` 与包围盒 OBB 同源、CPU/Metal/Vulkan 合成器全通） |
+| **四边归一化裁剪**（`crop_left/top/right/bottom`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含关键帧、CPU/Metal/Vulkan UV 裁切不拉伸、全裁空自动跳过） |
+| **音频参数**（`volume`, `mute`, `fade_in`, `fade_out`） | ✅ | ✅ | ✅ | — | ✅ | 已迁入 `EffectParamsVersion`；支持播放态 L1 热更、`volume` 关键帧 64-sample Sub-block 求值与 ~5ms Linear Gain Ramping 防爆音（`mute` 保持静态开关） |
 | **特效/转场参数**（`params.effects[id]`：`bypass` + 动态 `args`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
-| **关键帧动画 `AnimTrack<T>`**（泛型曲线 + 类型特化插值器） | ✅ | ✅ | ✅ | ✅ | ✅ (视频) | 核心 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string` + `ease`/`handles`/`Spatial Path`）与 `DraftDocument` / `EffectParams` / `RenderPlan` 视频变换关键帧全通；音频音量关键帧执行待阶段 B 迁入 `EffectParamsVersion` |
+| **关键帧动画 `AnimTrack<T>`**（泛型曲线 + 类型特化插值器） | ✅ | ✅ | ✅ | ✅ | ✅ | 核心 `core::AnimTrack<T>` 与视频（变换/旋转/锚点/透明度/裁剪）+ 音频（`volume` Sub-block 爬坡）全通 |
 
 ---
 
@@ -96,7 +96,7 @@
 
 1. **阶段 A（✅ 已完成）**：统一三段式 JSON 解析/序列化 + `update_params(params_patch_json)` + 全量测试草稿迁移；
 2. **阶段 C（✅ 核心已完成）**：泛型 `AnimTrack<T>` + `ValueInterpolator<T>`（覆盖 `double`/`int64`/`BigNumber`/`Vec2·3·4`/`ColorRGBA`/`bool`/`string`，显式 `AnimValueType`、比例缓动 + Value Graph 相对手柄 + `Vec2/3` 空间路径）已落地并接通视频变换关键帧；
-3. **阶段 B（待做 · 极高性价比）**：打通 `rotation` / `anchor_x·y` / `opacity` + `crop_left/top/right/bottom` + 音频参数迁入 `EffectParamsVersion`（含 Sub-block 音量关键帧与 5–10ms Gain Ramping）+ `clip.has_audio` + 默认 `tracks[]` 下标叠放顺序；
+3. **阶段 B（✅ 已完成）**：打通 `rotation` / `anchor_x·y` / `opacity` + `crop_left/top/right/bottom`（CPU/Metal/Vulkan）+ 音频参数迁入 `EffectParamsVersion`（含 Sub-block 音量关键帧与 ~5ms Gain Ramping）+ `clip.has_audio` + 默认 `tracks[]` 下标叠放顺序；
 4. **阶段 D（待做 · 特效/转场/调节层）**：接入 `DraftIdRegistry::intern_effect`、`clip.effects[]`、`params.effects[id]`（`bypass` + 动态 `args` 显式类型与 `ParamSchema` 绑定）、`track.transitions[]`、`adjustment` 调节层与独立 Effect 渲染组件 + `clip.audio_effects[]`；
 5. **阶段 E（待做 · 文字与字幕）**：落地 `text` 轨、字体资产加载、`cues[]` / `.srt`·`.ass` 字幕解析与排版光栅化；
 6. **阶段 F（待做 · 曲线变速）**：`speed_curve` L2 编译期积分 LUT + 视频/音频变比率执行（含可选保调 WSOLA）。

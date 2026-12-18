@@ -33,31 +33,64 @@ std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
                                            std::uint32_t src_width, std::uint32_t src_height,
                                            std::uint32_t canvas_width,
                                            std::uint32_t canvas_height) noexcept {
-  if (src_width == 0U || src_height == 0U || canvas_width == 0U || canvas_height == 0U ||
-      (src_width == canvas_width && src_height == canvas_height)) {
-    return transform_matrix(transform);
+  double sx = transform.scale_x;
+  double sy = transform.scale_y;
+  double tx = transform.translate_x;
+  double ty = transform.translate_y;
+
+  const std::uint32_t eff_w = src_width > 0U ? src_width : canvas_width;
+  const std::uint32_t eff_h = src_height > 0U ? src_height : canvas_height;
+
+  if (src_width > 0U && src_height > 0U && canvas_width > 0U && canvas_height > 0U &&
+      (src_width != canvas_width || src_height != canvas_height)) {
+    const double rx = static_cast<double>(canvas_width) / static_cast<double>(src_width);
+    const double ry = static_cast<double>(canvas_height) / static_cast<double>(src_height);
+    const double fit = std::min(rx, ry);
+    const double fit_x =
+        (static_cast<double>(canvas_width) - static_cast<double>(src_width) * fit) * 0.5;
+    const double fit_y =
+        (static_cast<double>(canvas_height) - static_cast<double>(src_height) * fit) * 0.5;
+    sx = fit * transform.scale_x;
+    sy = fit * transform.scale_y;
+    tx = fit_x * transform.scale_x + transform.translate_x;
+    ty = fit_y * transform.scale_y + transform.translate_y;
   }
-  const double sx = static_cast<double>(canvas_width) / static_cast<double>(src_width);
-  const double sy = static_cast<double>(canvas_height) / static_cast<double>(src_height);
-  const double fit = std::min(sx, sy);
-  const double fit_x =
-      (static_cast<double>(canvas_width) - static_cast<double>(src_width) * fit) * 0.5;
-  const double fit_y =
-      (static_cast<double>(canvas_height) - static_cast<double>(src_height) * fit) * 0.5;
-  LayerTransform combined;
-  combined.scale_x = fit * transform.scale_x;
-  combined.scale_y = fit * transform.scale_y;
-  combined.translate_x = fit_x * transform.scale_x + transform.translate_x;
-  combined.translate_y = fit_y * transform.scale_y + transform.translate_y;
-  return transform_matrix(combined);
+
+  if (std::fabs(transform.rotation_deg) <= 1e-9 || eff_w == 0U || eff_h == 0U) {
+    return {static_cast<float>(sx), 0.0F, 0.0F, 0.0F,
+            0.0F, static_cast<float>(sy), 0.0F, 0.0F,
+            0.0F, 0.0F, 1.0F, 0.0F,
+            static_cast<float>(tx), static_cast<float>(ty), 0.0F, 1.0F};
+  }
+
+  // 围绕画布空间锚点 A = base * (anchor_x * eff_w, anchor_y * eff_h) 顺时针旋转：
+  // M = T(A) * R(theta) * T(-A) * Base
+  const double ax = sx * (transform.anchor_x * static_cast<double>(eff_w)) + tx;
+  const double ay = sy * (transform.anchor_y * static_cast<double>(eff_h)) + ty;
+  const double rad = transform.rotation_deg * kDegToRad;
+  const double cs = std::cos(rad);
+  const double sn = std::sin(rad);
+
+  const double m00 = cs * sx;
+  const double m10 = sn * sx;
+  const double m01 = -sn * sy;
+  const double m11 = cs * sy;
+  const double dx = tx - ax;
+  const double dy = ty - ay;
+  const double m03 = ax + cs * dx - sn * dy;
+  const double m13 = ay + sn * dx + cs * dy;
+
+  return {static_cast<float>(m00), static_cast<float>(m10), 0.0F, 0.0F,
+          static_cast<float>(m01), static_cast<float>(m11), 0.0F, 0.0F,
+          0.0F, 0.0F, 1.0F, 0.0F,
+          static_cast<float>(m03), static_cast<float>(m13), 0.0F, 1.0F};
 }
 
 LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
                                  std::uint32_t canvas_width, std::uint32_t canvas_height,
-                                 const LayerTransform& transform, const LayerCrop& crop,
-                                 double rotation_deg, Vec2 anchor_norm) noexcept {
+                                 const LayerTransform& transform, const LayerCrop& crop) noexcept {
   LayerBounds out;
-  out.rotation_deg = rotation_deg;
+  out.rotation_deg = transform.rotation_deg;
 
   const std::uint32_t eff_w = src_width > 0U ? src_width : canvas_width;
   const std::uint32_t eff_h = src_height > 0U ? src_height : canvas_height;
@@ -82,33 +115,19 @@ LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_heig
   const double y0 = ct * static_cast<double>(eff_h);
   const double y1 = (1.0 - cb) * static_cast<double>(eff_h);
 
+  // 直接复用与 CompositorOp 完全同源的 4x4 矩阵（已含围绕锚点的旋转）。
   const std::array<float, 16> m =
       fit_transform_matrix(transform, eff_w, eff_h, canvas_width, canvas_height);
 
-  out.anchor = apply_col_major_affine(m, anchor_norm.x * static_cast<double>(eff_w),
-                                      anchor_norm.y * static_cast<double>(eff_h));
-
-  std::array<Vec2, 4> pts = {
+  out.anchor = apply_col_major_affine(m, transform.anchor_x * static_cast<double>(eff_w),
+                                      transform.anchor_y * static_cast<double>(eff_h));
+  out.corners = {
       apply_col_major_affine(m, x0, y0),  // TL
       apply_col_major_affine(m, x1, y0),  // TR
       apply_col_major_affine(m, x1, y1),  // BR
       apply_col_major_affine(m, x0, y1),  // BL
   };
 
-  // 若存在旋转角（阶段 B 启用），围绕画布锚点顺时针旋转四角。
-  if (std::fabs(rotation_deg) > 1e-9) {
-    const double rad = rotation_deg * kDegToRad;
-    const double cs = std::cos(rad);
-    const double sn = std::sin(rad);
-    for (Vec2& pt : pts) {
-      const double dx = pt.x - out.anchor.x;
-      const double dy = pt.y - out.anchor.y;
-      pt.x = out.anchor.x + dx * cs - dy * sn;
-      pt.y = out.anchor.y + dx * sn + dy * cs;
-    }
-  }
-
-  out.corners = pts;
   out.min_x = std::numeric_limits<double>::infinity();
   out.min_y = std::numeric_limits<double>::infinity();
   out.max_x = -std::numeric_limits<double>::infinity();
@@ -122,16 +141,25 @@ LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_heig
   return out;
 }
 
+LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
+                                 std::uint32_t canvas_width, std::uint32_t canvas_height,
+                                 const LayerTransform& transform, const LayerCrop& crop,
+                                 double rotation_deg, Vec2 anchor_norm) noexcept {
+  LayerTransform xf = transform;
+  xf.rotation_deg = rotation_deg;
+  xf.anchor_x = anchor_norm.x;
+  xf.anchor_y = anchor_norm.y;
+  return compute_layer_bounds(src_width, src_height, canvas_width, canvas_height, xf, crop);
+}
+
 bool point_in_obb(const LayerBounds& bounds, Vec2 canvas_pt) noexcept {
   if (bounds.clipped_empty) {
     return false;
   }
-  // 先用 AABB O(1) 快速剔除
   if (canvas_pt.x < bounds.min_x || canvas_pt.x > bounds.max_x || canvas_pt.y < bounds.min_y ||
       canvas_pt.y > bounds.max_y) {
     return false;
   }
-  // 凸四边形同侧叉积判定（自动兼容 CW / CCW 以及负缩放镜像翻转）
   bool has_pos = false;
   bool has_neg = false;
   for (std::size_t i = 0; i < 4U; ++i) {

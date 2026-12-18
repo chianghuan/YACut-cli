@@ -189,6 +189,13 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     pc.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
     pc.src_is_straight = (src_storage->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
     pc.pad1 = 0U;
+    pc.crop_rect[0] = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
+    pc.crop_rect[1] = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
+    pc.crop_rect[2] = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
+    pc.crop_rect[3] = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
+    if (pc.crop_rect[2] <= pc.crop_rect[0] || pc.crop_rect[3] <= pc.crop_rect[1]) {
+      continue;
+    }
 
     vkCmdPushConstants(slot->cmd, impl_->layout_compose,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
