@@ -64,8 +64,8 @@ flowchart LR
   "assets": {
     "a1": { "path": "media/person.mp4" },
     "a2": "media/bg.mp4",
-    "fx_vhs_pkg": { "path": "effects/retro_vhs.fxpkg" },
-    "tr_glitch_pkg": { "path": "transitions/glitch_wipe.fxpkg" }
+    "fx_vhs_pkg": { "path": "effects/retro_vhs.yafx" },
+    "tr_glitch_pkg": { "path": "transitions/glitch_wipe.yafx" }
   }
   ```
   - 路径均为相对 `resource_root` 的 POSIX 路径；媒体打开失败时不会拒绝整份草稿，引用该素材的 clip 标记为 `offline` 占位保留总时长；特效资源包加载失败时该算子降级为直通并产出 warning。
@@ -122,7 +122,7 @@ flowchart LR
 草稿拓扑**不单独拆分 `masks[]`**，所有视觉算子统一表达为有序链 `effects[]`，并且**不按特效类型做 case-by-case Schema 定制**，而是统一抽象为两种来源：
 
 1. **命名特效（Built-in / Named Effect）**：通过 `"kind": "<name>"` 指定引擎内置算子（如 `"gaussian_blur"`、`"ai_matting"`、`"chroma_key"`、`"mask_rect"`、`"track_matte"`）。
-2. **资源包特效（Resource-Package Effect）**：通过 `"asset": "<asset_id>"` 引用顶层 `assets` 中的特效资源包（如 EffectSDK `.fxpkg` / `.bundle` / `.cube` LUT / Shader 包），可选 `"entry"` 指定包内子算子入口名；资源包自身声明其接受的参数列表，草稿侧在 `params.effects[id].args` 中传入任意个参数，**新增任意资源包特效无需修改草稿 Schema 或解析器**。
+2. **资源包特效（Resource-Package Effect）**：通过 `"asset": "<asset_id>"` 引用顶层 `assets` 中的特效资源包（如 EffectSDK `.yafx` / `.bundle` / `.cube` LUT / Shader 包），可选 `"entry"` 指定包内子算子入口名；资源包自身声明其接受的参数列表，草稿侧在 `params.effects[id].args` 中传入任意个参数，**新增任意资源包特效无需修改草稿 Schema 或解析器**。
 
 按 DAG 端口形态，视觉算子分为 3 类（命名特效与资源包特效均适用）：
 
@@ -278,11 +278,11 @@ flowchart LR
     "badge": { "path": "media/badge.png" },
     "bgm": { "path": "media/bgm.m4a" },
     "font_sans": { "path": "fonts/NotoSansSC-Bold.ttf" },
-    "pkg_vhs": { "path": "effects/retro_vhs.fxpkg" },
+    "pkg_vhs": { "path": "effects/retro_vhs.yafx" },
     "pkg_cinema_lut": { "path": "luts/teal_orange.cube" },
-    "pkg_glitch_tr": { "path": "transitions/glitch_wipe.fxpkg" },
-    "pkg_title_anim": { "path": "effects/title_pop_in.fxpkg" },
-    "pkg_reverb": { "path": "audio_fx/concert_hall.fxpkg" }
+    "pkg_glitch_tr": { "path": "transitions/glitch_wipe.yafx" },
+    "pkg_title_anim": { "path": "effects/title_pop_in.yafx" },
+    "pkg_reverb": { "path": "audio_fx/concert_hall.yafx" }
   },
   "tracks": [
     {

@@ -62,7 +62,7 @@
 | **L1 热更入口 `update_params`**（C++ API + JSON Patch） | ✅ | ✅ | ✅ | ✅ | ✅ | 支持 `update_params(DraftParams / lambda / params_patch_json)`，视频+音频均支持播放态无感热更、暂停态自动刷静帧 |
 | **图层包围盒与画布点击拾取**（`query_clip_bounds` / `hit_test` / `query_layer_bounds`） | — | — | ✅ | — | ✅ | 独立实现于 `editor_bounds.cpp` + `core/layer_geometry.{hpp,cpp}`，与 `CompositorOp` 共享 `fit_transform_matrix`、双快照全线程安全 |
 | **稳定整数 ID 映射（`DraftIdRegistry`）** | — | — | 🟡 | ✅ | ✅ | `AssetId` / `TrackId` / `ClipId` 已落地；`EffectId`（`intern_effect`）待接入特效链时扩展 |
-| **资源包 / 字体资产（`.fxpkg` / `.ttf`）** | 🟡 | 🟡 | ❌ | ❌ | ❌ | `assets{}` 已可存路径，尚未接入字体与特效资源包加载器 |
+| **资源包 / 字体资产（`.yafx` / `.ttf`）** | 🟡 | 🟡 | ❌ | ❌ | ❌ | `assets{}` 已可存路径，尚未接入字体与特效资源包加载器 |
 
 ### 2.2 L2 拓扑骨架（`tracks` / `clips` / `effects` / `transitions`）
 
@@ -71,10 +71,10 @@
 | **`video` / `audio` 轨与 `video` / `image` / `audio` 片段** | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含 Lottie / SVG / 动图 / 10-bit HDR / Alpha） |
 | **方案 B 时间与越界语义**（无 `source.out`、`speed`、`reversed`、EOS 透明/静音） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环 |
 | **同轨交叠默认 `cross_dissolve` 转场** | ✅ | ✅ | ✅ | ✅ | ✅ | `Timeline::query` → `TransitionOp` → GPU 双层 `dissolve` 全通 |
-| **显式 `track.transitions[]`**（`wipe` / `.fxpkg` 资源包转场） | ❌ | ❌ | ❌ | 🟡 | 🟡 | `RenderPlan` 已有 `TransitionOp::mode` / `transition_extra_clips`，草稿未接入，`transition_op.cpp` 仍仅 `dissolve` |
+| **显式 `track.transitions[]`**（`wipe` / `.yafx` 资源包转场） | ❌ | ❌ | ❌ | 🟡 | 🟡 | `RenderPlan` 已有 `TransitionOp::mode` / `transition_extra_clips`，草稿未接入，`transition_op.cpp` 仍仅 `dissolve` |
 | **默认叠放顺序**（`tracks[]` 下标继承默认 `layer`） | ✅ | ✅ | ✅ | ✅ | ✅ | 省略 `layer` 时自动继承视频轨道在 `tracks[]` 中的下标 |
 | **音画分离开关 `clip.has_audio`** | ✅ | ✅ | ✅ | — | ✅ | 置 `false` 时视频片段不进入 `audio_timeline()` |
-| **视觉算子链 `clip.effects[]`**（命名特效 / `.fxpkg` / `mask_from` / `track_matte`） | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `EffectOp`/`MaskApplyOp`/`NodeEvalSlot` 1-to-N 扇出；草稿未接入，`effect_op.cpp` 为透传占位 |
+| **视觉算子链 `clip.effects[]`**（命名特效 / `.yafx` / `mask_from` / `track_matte`） | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `EffectOp`/`MaskApplyOp`/`NodeEvalSlot` 1-to-N 扇出；草稿未接入，`effect_op.cpp` 为透传占位 |
 | **调节层 `type: "adjustment"`** | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `TrackModifierSpec::is_adjustment_layer`；草稿未接入，`EffectOp` 为透传占位 |
 | **文字/字幕轨 `type: "text"`**（静态标题 / `cues[]` / `.srt`·`.ass`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
 | **音频算子链 `clip.audio_effects[]`** | ❌ | ❌ | ❌ | ❌ | 🟡 | `hal::IAudioEffect` 接口已定义，未接入草稿与 `AudioPipeline` |

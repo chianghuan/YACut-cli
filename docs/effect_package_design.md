@@ -1,6 +1,6 @@
-# YACut 转场与特效资源包（`.fxpkg`）MVP 架构设计
+# YACut 转场与特效资源包（`.yafx`）MVP 架构设计
 
-> **状态**：设计评审中（Design Draft）  
+> **状态**：已定稿（Ready for Implementation）  
 > **日期**：2026-12-18  
 > **关联文档**：[draft_v2_design.md](draft_v2_design.md) · [draft_implementation_plan.md](draft_implementation_plan.md) · [render_plan.md](render_plan.md) · [color_management.md](color_management.md)
 
@@ -8,9 +8,9 @@
 
 ## 1. MVP 目标与核心需求
 
-以一个**特定交叠转场特效包**（例如「噪声燃烧/光斑擦除转场 `burn_wipe.fxpkg`」：2 路视频输入 + 1 张包内噪声图 + 1 段 Lua 转换脚本）为 MVP，搭建 YACut 动态特效/转场的基础设施，满足以下 9 项核心约束：
+以一个**特定交叠转场特效包**（例如「噪声燃烧/光斑擦除转场 `burn_wipe.yafx`」：2 路视频输入 + 1 张包内噪声图 + 1 段 Lua 转换脚本）为 MVP，搭建 YACut 动态特效/转场的基础设施，满足以下 9 项核心约束：
 
-1. **可下载、可动态加载**：标准单文件归档（`.fxpkg`），支持远程下载落盘后热注册使用，开发期支持裸目录直读。
+1. **可下载、可动态加载**：标准单文件归档（`.yafx`），支持远程下载落盘后热注册使用，开发期支持裸目录直读。
 2. **交叠转场（L2）**：两片段在时间线交叠触发双路解码与转场合成。
 3. **任意可调转场时长（L2）**：支持配置总交叠时长 `duration` 与剪辑点对齐比例 `alignment`（确定前后各占多少），并通过越界策略在理论上支持任意时长。
 4. **参数由包定义且支持关键帧**：草稿可配置参数来自特效包声明，凡 `core::AnimValueType` 支持的类型均支持关键帧曲线。
@@ -27,7 +27,7 @@
 ```mermaid
 flowchart LR
     subgraph L3["L3 重资源层 (assets{})"]
-        PKG[".fxpkg 资源包<br/>manifest + shaders + assets + lua"]
+        PKG[".yafx 资源包<br/>manifest + shaders + assets + lua"]
         REG["EffectPackageRegistry<br/>校验 / 缓存不可变快照"]
         PKG --> REG
     end
@@ -122,7 +122,20 @@ flowchart LR
   - **向下兼容**：若草稿未写 `transitions[]` 但同轨两片段已物理交叠，仍保持现有隐式默认 `cross_dissolve`。
 - **运行时 `Timeline`（面向渲染/音频管线）保持「物理交叠」**：
   - `compile_draft()` 将声明式转场确定性展开为 `Timeline` 中的物理交叠 `Clip` 与 `TransitionSpec`；
+  - **伴随音频同步规则**：视频轨 `handle` / `ripple` 展开后，伴随音频（`clip.has_audio == true`）**必须使用同一份展开后的 `Clip` 时间窗**，并在交叠区间自动为 A 施加 `fade_out = max(clip_a.fade_out, duration)`、为 B 施加 `fade_in = max(clip_b.fade_in, duration)`，保证音画严格对齐、零爆音；
+  - **`overflow` 底层传递路径（防偏差红线）**：`DraftTransition::overflow` 映射到 `core::EdgeOverflowPolicy { transparent, freeze_edge, loop }`，经 `Timeline::Clip` → `ClipDecodeOp` 传递到 `eval_clip_decode()`，由解码算子按 `media_duration` 对 `source_ts` 做 `clamp`（`freeze_edge`）或取模（`loop`）。**严禁**在 `TransitionOp` 中缓存上一帧来模拟定格（会破坏 Scrub 与随机跳帧确定性）。
   - 下游 `Timeline::query()`、音频交叉淡化、Scrub、预热、导出全部复用既有成熟机制，零架构破坏。
+
+#### 输入变速与时间伸缩转场边界
+
+1. **输入片段本身带变速（`speed` / `reversed` / 未来 `speed_curve`）——MVP 原生支持**：
+   - 设片段有符号速率 $\text{rate} = \text{reversed} \ ? \ -\text{speed} : +\text{speed}$；
+   - **`ripple` 模式**：A 保持原样；B 及后续片段仅 `timeline_start` 整体左移 `duration`，`source_in`/`source_out`/`speed`/`reversed` 不变，交叠期按各自 `warp()` 自然播放；
+   - **`handle` 模式**：A 源终点外推 $\text{source\_out}' = \text{source\_out} + \text{post} \times \text{rate}_A$，B 源起点外推 $\text{source\_in}' = \text{source\_in} - \text{pre} \times \text{rate}_B$；越界时统一落入 `overflow` 策略（对正放/变速/倒放一致）；未来接入 `speed_curve` 时按边界瞬时速率 $v_A(1)$ / $v_B(0)$ 线性外延保证速度连续。
+2. **时间伸缩转场（转场自身改变 A/B 播放速度）——与视觉层正交解耦**：
+   - `.yafx` Shader/脚本专注**像素/空间层**，**严禁**在渲染期拉取任意历史/未来帧（破坏 `RenderPlan` 单帧确定性与预热预算）；
+   - **MVP 策略**：通过「片段自身变速（及 Phase F `speed_curve`）+ 剪辑点 `.yafx` 视觉转场」正交组合表达；
+   - **未来扩展**：Phase F 后可在 `manifest.json` 预留可选 L2 声明 `time_remap`（`AnimTrack<double>`），由 `compile_draft()` 在编译期复合进 `Timeline::warp()`，全管线零破坏。
 
 ---
 
@@ -158,9 +171,9 @@ flowchart LR
 
 #### 跨平台版本基线与四道门禁约束
 
-引擎运行时 C++ 侧（[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp)）保持**向下兼容 Vulkan 1.1/1.0、设备支持 1.2 时自动开启可选 `timelineSemaphore`**；而 **Shader 产物与 `.fxpkg` 资源包** 通过以下四道硬门禁强制锁死在全端通用子集内：
+引擎运行时 C++ 侧（[vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp)）保持**向下兼容 Vulkan 1.1/1.0、设备支持 1.2 时自动开启可选 `timelineSemaphore`**；而 **Shader 产物与 `.yafx` 资源包** 通过以下四道硬门禁强制锁死在全端通用子集内：
 
-1. **编译期目标版本锁定**（CMake 与 `.fxpkg` 打包脚本）：
+1. **编译期目标版本锁定**（CMake 与 `.yafx` 打包脚本）：
    - Vulkan：`glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3`（需兼容最老 Vulkan 1.0 设备时可收紧为 `--target-env vulkan1.0`）。
    - Metal：`spirv-cross --msl --msl-version 20300`（MSL 2.3，覆盖 iOS 14+ / macOS 11+）；离线编译 `.metallib` 时显式指定 `-std=macos-metal2.3 -mmacosx-version-min=11.0` 与 `-std=ios-metal2.3 -mios-version-min=14.0`。
 2. **打包期静态校验与能力白名单**：
@@ -168,18 +181,18 @@ flowchart LR
    - 扫描 SPIR-V 的 `OpCapability` / `OpExtension`：仅允许基础 `Shader`（及基础采样）能力，**禁止** `Float64`、`Int64`、`Geometry`、`Tessellation`、`Bindless / RuntimeDescriptorArray`、`Subgroup*` 等非全端通用扩展；
    - 校验资源配额：单 Pass UBO ≤ 16 KB、纹理绑定数 ≤ 8（留足移动端 `maxPerStageDescriptorSampledImages` 最低保底 16 的安全余量）。
 3. **端侧加载期运行时校验（防非法第三方包）**：
-   - `EffectPackageRegistry` 加载外部 `.fxpkg` 时，用纯 C++ 解析 `.spv` 头部（Magic `0x07230203`、Version ≤ `0x00010300`）并扫一遍 `OpCapability` (opcode 17) / `OpExtension` (opcode 10) 白名单；不合规则返回 `unsupported_format` 并优雅降级为内置 `cross_dissolve`，防止劣质包触发移动端驱动崩溃。
+   - `EffectPackageRegistry` 加载外部 `.yafx` 时，用纯 C++ 解析 `.spv` 头部（Magic `0x07230203`、Version ≤ `0x00010300`）并扫一遍 `OpCapability` (opcode 17) / `OpExtension` (opcode 10) 白名单；不合规则返回 `unsupported_format` 并优雅降级为内置 `cross_dissolve`，防止劣质包触发移动端驱动崩溃。
 4. **CI 自动化验证**：
    - CI 启用 `VK_LAYER_KHRONOS_validation` 配合软光栅 Vulkan 驱动（Lavapipe / SwiftShader）执行测试，自动拦截越界版本特性与描述符绑定错误。
 
 ---
 
-## 4. `.fxpkg` 资源包规范
+## 4. `.yafx` 资源包规范
 
 ### 4.1 目录结构
 
 ```text
-burn_wipe.fxpkg (ZIP 归档，开发期允许裸目录)
+burn_wipe.yafx (ZIP 归档，开发期允许裸目录)
 ├── manifest.json             # 包元信息、参数 Schema、Shader 接头、脚本入口
 ├── shaders/
 │   ├── main.spv              # Vulkan SPIR-V 预编译片段着色器
@@ -263,6 +276,57 @@ burn_wipe.fxpkg (ZIP 归档，开发期允许裸目录)
 - **内置系统 Uniform（`system: true`）**：由引擎自动注入 `u_progress`（`[0, 1]`）、`u_duration_sec`、`u_resolution`、`u_aspect` 等，脚本与草稿无需重复声明。
 - **预留多 Pass 扩展**：MVP 为单 Pass Fragment Shader；后续可在 `manifest.json` 升级为 `passes[]` 数组并引入 `source: "prev_pass"`，兼容单 Pass 写法。
 
+### 4.3 GLSL ↔ SPIRV-Cross ↔ Metal 跨端硬契约（防偏差必守）
+
+为防止 Vulkan / Metal 两端出现黑屏、上下颠倒或槽位错位，所有 `.yafx` 着色器与 `tools/pack_yafx.py` 必须严格遵守以下约定：
+
+1. **统一入口函数名**：
+   - GLSL 源码写标准 `void main()`；
+   - `tools/pack_yafx.py` 调用 `spirv-cross` 时**必须**加 `--rename-entry-point main frag_main frag`（避免 SPIRV-Cross 默认输出 `main0`），Metal 侧统一加载 `entry_point`（默认 `"frag_main"`），Vulkan SPIR-V 入口为 `"main"`。
+2. **统一资源 Binding 映射**：
+   - GLSL 中 UBO 固定 `layout(set = 0, binding = 0, std140) uniform Params { ... };`，纹理固定 `layout(set = 0, binding = 1..N) uniform sampler2D u_xxx;`；
+   - SPIRV-Cross 转译到 MSL 时保持编号一一对应：UBO 绑定到 Metal `[[buffer(0)]]`，纹理 `binding = k` 绑定到 Metal `[[texture(k)]]` **与** `[[sampler(k)]]`（注意不是从 0 重排！）。Metal 后端调用 `setFragmentTexture:atIndex:k` 与 `setFragmentSamplerState:atIndex:k`。
+3. **Full-screen Triangle 顶点输入/输出与 UV 原点**：
+   - 引擎内置全屏三角形顶点着色器（3 顶点，无 Vertex Buffer），向片段着色器输出唯一插值量 `layout(location = 0) in vec2 v_uv;`（MSL 对应 `[[stage_in]]` 的 `float2 v_uv [[user(locn0)]]`）；
+   - **UV 原点统一为左上角 `(0, 0)`、右下角 `(1, 1)`**（与现有 Metal/Vulkan 合成器一致），Metal 与 Vulkan 采样结果完全同向，无需在片段着色器里手工翻 Y。
+
+### 4.4 无脚本 MVP 样板包对照（`tests/data/packages/burn_wipe.yafx`）
+
+阶段 1–3（无脚本闭环）中，`DirectUniformEvaluator` 按 `uniform_buffer.fields[].param`（省略时默认等于 `name`）直接从草稿 `params.effects[id].args` 取值打包进 UBO。无脚本版样板 GLSL 与 `manifest.json` 精确约定如下：
+
+```glsl
+// shaders/main.frag (GLSL 450, Vulkan 1.1 Core)
+#version 450
+layout(location = 0) in vec2 v_uv;
+layout(location = 0) out vec4 out_color;
+
+layout(set = 0, binding = 0, std140) uniform Params {
+  float u_progress;       // system
+  float u_duration_sec;   // system
+  vec2  u_resolution;     // system
+  float u_intensity;      // param: "intensity"
+  float u_edge_width;     // param: "edge_width"
+  vec4  u_edge_color;     // param: "edge_color" (线性光 RGBA)
+};
+
+layout(set = 0, binding = 1) uniform sampler2D u_tex_a;
+layout(set = 0, binding = 2) uniform sampler2D u_tex_b;
+layout(set = 0, binding = 3) uniform sampler2D u_noise;
+
+void main() {
+  vec4 col_a = texture(u_tex_a, v_uv);
+  vec4 col_b = texture(u_tex_b, v_uv);
+  float n = texture(u_noise, v_uv).r;
+  float edge = max(u_edge_width, 0.001) * sin(u_progress * 3.14159265);
+  float mask = smoothstep(u_progress - edge, u_progress + edge, n);
+  float glow = (1.0 - abs(mask * 2.0 - 1.0)) * u_intensity * step(0.001, edge);
+  vec4 base = mix(col_b, col_a, mask);
+  out_color = vec4(base.rgb + u_edge_color.rgb * glow * u_edge_color.a, max(base.a, glow * u_edge_color.a));
+}
+```
+
+> 无脚本版 `manifest.json` 的 `params[]` 声明 `intensity`、`edge_width`、`edge_color`，`uniform_buffer.fields[]` 通过 `"param": "intensity"` 等显式映射到草稿参数名；进入阶段 4 挂载 Lua 后，即可精简为 4.2 节的“草稿 2 参数 → Lua 派生 4 Uniform”形态。
+
 ---
 
 ## 5. L1 参数、关键帧与 Lua 5.4 脚本沙箱
@@ -292,7 +356,10 @@ burn_wipe.fxpkg (ZIP 归档，开发期允许裸目录)
 
 - 复用现有 [anim_track.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/animation/anim_track.hpp) 的 `core::AnimValue` / `core::EvaluatedValue` / `core::ParamSchema`。
 - **转场时间域**：`t ∈ [0.0, 1.0]`（归一化进度），在 L2 调整转场总时长时关键帧曲线自动等比缩放，无需修改 L1。
-- **类型绑定与容错**：草稿未填的参数自动回退 `manifest.params[].default`；类型不匹配时记录 warning 并回退默认值，绝不破坏 Uniform Buffer 内存布局。
+- **类型绑定、色彩空间与 `bypass` 语义（已定稿）**：
+  - 草稿未填的参数自动回退 `manifest.params[].default`；类型不匹配时记录 warning 并回退默认值，绝不破坏 Uniform Buffer 内存布局；
+  - **`color_rgba` 色彩空间转换**：草稿中的 `color_rgba` 视为 UI sRGB 颜色；打包进 UBO 时，若当前渲染工作空间为线性光（`working_color().transfer == TransferFunction::linear`，即 GPU `rgba16f`），`DirectUniformEvaluator`（及 Lua 输出的 `vec4` 颜色槽）自动对 RGB 通道执行 `srgb_to_linear`（Alpha 保持线性），防止高亮/光斑发白过曝；
+  - **`bypass == true` 语义**：转场窗口内彻底关闭转场特效，直接输出**硬切**（`progress < 0.5F` 输出 A，`progress >= 0.5F` 输出 B），零自定义 Shader 开销。
 
 ### 5.2 Lua 5.4 沙箱与可选插槽策略
 
@@ -332,7 +399,7 @@ burn_wipe.fxpkg (ZIP 归档，开发期允许裸目录)
 - **并发与实例隔离模型（多线程多实例）**：
   - **字节码全局只读共享**：预编译的 Lua bytecode 存于不可变 `EffectPackage` 中，跨 Player / Exporter / Grabber 与多特效实例零拷贝共享。
   - **`lua_State` 按执行上下文隔离（严禁跨线程共享）**：每个 `OpContext` 独立持有轻量 `LuaScriptRunner` / `lua_State` 池（空沙箱仅 ~30–60 KB）。Player / Exporter / Grabber 物理隔离、100% 无锁并发；单 `OpContext` 在 `gpu_or_render_exec()` 串行执行下仅懒创建 1 个 `lua_State`（不随 Clip 数量膨胀）。
-  - **跨特效包 `_ENV` 隔离**：同一 `lua_State` 加载不同 `.fxpkg` 时各自绑定独立沙箱 `_ENV` 表（只读共享基础库、禁止写全局 `_G`）；每次 `eval()` 结束后清空栈（`lua_settop(L, 0)`）并按帧执行增量 GC（`lua_gc(L, LUA_GCSTEP, ...)`），防止状态串台与内存爬升。
+  - **跨特效包 `_ENV` 隔离**：同一 `lua_State` 加载不同 `.yafx` 时各自绑定独立沙箱 `_ENV` 表（只读共享基础库、禁止写全局 `_G`）；每次 `eval()` 结束后清空栈（`lua_settop(L, 0)`）并按帧执行增量 GC（`lua_gc(L, LUA_GCSTEP, ...)`），防止状态串台与内存爬升。
 
 ### 5.3 声明式 Multi-Pass 脚本编排（平滑演进设计）
 
@@ -391,12 +458,20 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 
 1. **`DraftIdRegistry::intern_effect(std::string_view id) -> core::EffectId`**（[draft_loader.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/draft/draft_loader.hpp)）：为每个转场/特效实例分配单调稳定整数 ID。
 2. **`EffectParams`**（[effect_params.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/effect_params.hpp)）：新增 `effects` 表（`EffectId → AnimatedEffectParams { bool bypass; std::vector<NamedAnimParam>; }`），随 `EffectParamsVersion` 原子快照发布。
-3. **`TransitionOp`**（[render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp)）：扩展携带 `EffectId instance_id`、`AssetId package_asset_id`、`bool bypass`、`double duration_sec`、`std::vector<NamedEvaluatedParam> evaluated_args`（每帧 `build_render_plan()` / `CachedRenderPlanBuilder` 求值后的静态定值，保持 `RenderPlan` 纯值无锁）。
+3. **`TrackModifierSpec` 多转场表升级**（[render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp)）：
+   - 将现有单轨道单 `transition_mode` 升级为 `std::vector<TransitionBindingSpec> transitions`（每条绑定 `{ ClipId from_clip; ClipId to_clip; EffectId instance_id; AssetId package_asset_id; std::string mode; }`），`build_render_plan()` 按交叠的两片段 `(clip_a.id, clip_b.id)` 精确匹配，支持同一视频轨存在多个不同转场；未命中时回退默认 `cross_dissolve`。
+4. **`TransitionOp`**（[render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp)）：扩展携带 `EffectId instance_id`、`AssetId package_asset_id`、`bool bypass`、`double duration_sec`、`std::vector<NamedEvaluatedParam> evaluated_args`（每帧 `build_render_plan()` / `CachedRenderPlanBuilder` 求值后的静态定值，保持 `RenderPlan` 纯值无锁）。
 
 ### 6.2 资源包与缓存层（新增 `src/yacut/effect/`）
 
+- **零外部系统依赖策略（已定稿）**：
+  - ZIP 归档读取采用单文件 **`miniz`**（MIT / Public Domain，随仓库置于 `third_party/miniz/`，全平台零外部包依赖）；
+  - 内容指纹采用内置 40 行纯 C++ **SHA-256** 实现（不引入 OpenSSL）。
 - **`EffectPackage`**（不可变值对象）：持有解析后的 `Manifest`、预编译 Shader 字节流、包内素材原始字节或路径、预编译 Lua bytecode、内容 `sha256`。
-- **`EffectPackageRegistry`**：支持从 ZIP（`.fxpkg`）或裸目录加载、Schema 校验、按 `asset_id` / `sha256` 缓存共享。
+- **`EffectPackageRegistry`**：支持从 ZIP（`.yafx`）或裸目录加载、Schema 校验、按 `asset_id` / `package_id` / `sha256` 缓存共享。
+- **`YACutEditor` 动态加载公开 API（已定稿）**：
+  1. **L3 `assets{}` 路径自动加载**：草稿中 `assets["fx_burn"] = { "path": "packages/burn_wipe.yafx" }`（支持相对 `resource_root` 与绝对路径），在 `load()` 时按 `.yafx` 后缀自动经 `EffectPackageRegistry` 加载；
+  2. **按逻辑 ID 动态注册解耦本地路径**：`Status YACutEditor::register_effect_package(std::string package_id, std::filesystem::path local_path)`（及对应 `unregister_effect_package(package_id)`），允许 App 下载资源包落盘后直接注册，草稿只需引用逻辑 `package_id`（如 `"com.yacut.transition.burn_wipe"`）而无需绑定本机文件路径。
 - **`EffectGpuCache`**（挂在 `OpContext` / `IGpuContext` 侧）：
   - 缓存已加载的 `ShaderProgramHandle`（按 `package_hash + output_format`）；
   - 懒解码并上传包内 `package_asset` 为只读 GPU 纹理（遵守 `color_mode: data | working_color`），LRU 淘汰并在 `IGpuContext` 析构前释放。
@@ -406,20 +481,44 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 在 `hal::IRenderer` 上仿照 `color_convert_renderer()` 增加可选能力 `custom_shader_renderer()`：
 
 ```cpp
+using ShaderProgramHandle = std::uint64_t;
+inline constexpr ShaderProgramHandle kInvalidShaderProgram = 0;
+
 enum class SamplerFilter : std::uint8_t { linear = 0, nearest };
 enum class SamplerAddress : std::uint8_t { clamp_to_edge = 0, repeat, mirrored_repeat };
+enum class StaticTextureColorMode : std::uint8_t { data = 0, working_color };
+
+struct ShaderProgramDesc {
+  std::string cache_key;                          // 通常为 "<package_sha256>:<pass_name>"
+  std::span<const std::byte> vulkan_spv;          // Vulkan 必填
+  std::span<const std::byte> metal_lib;           // Apple 优先（匹配当前 SDK 的 .metallib）
+  std::string_view metal_msl;                     // Apple 回退（离线转译的 MSL 源码）
+  std::string_view entry_point = "frag_main";     // Metal 入口名（Vulkan 固定 "main"）
+  std::uint32_t ubo_binding = 0;
+  std::uint32_t ubo_size_bytes = 0;
+  std::vector<std::uint32_t> texture_bindings;    // 用于 Vulkan 动态构建 VkDescriptorSetLayout
+  PixelFormat output_format = PixelFormat::rgba16f;
+};
+
+struct StaticTextureDesc {
+  std::span<const std::uint8_t> rgba8_pixels;     // 解码后的紧密 RGBA8 像素
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  StaticTextureColorMode color_mode = StaticTextureColorMode::data;
+  ColorInfo target_working_color;                 // color_mode == working_color 时生效
+};
 
 struct ShaderTextureBinding {
   std::uint32_t binding = 0;
-  core::FrameRef texture;      // payload 为 hal::GpuTexture
+  core::FrameRef texture;                         // payload 为 hal::GpuTexture
   SamplerFilter filter = SamplerFilter::linear;
   SamplerAddress address = SamplerAddress::clamp_to_edge;
 };
 
 struct CustomShaderRequest {
-  ShaderProgramHandle program;
+  ShaderProgramHandle program = kInvalidShaderProgram;
   std::span<const ShaderTextureBinding> textures;
-  std::span<const std::byte> uniform_bytes;   // 按 manifest.uniform_buffer 打包好的 std140 字节块
+  std::span<const std::byte> uniform_bytes;       // 按 manifest.uniform_buffer 打包好的 std140 字节块
   TextureDescriptor output;
   ColorInfo output_color;
   std::chrono::nanoseconds pts{0};
@@ -430,11 +529,14 @@ class ICustomShaderRenderer {
  public:
   virtual ~ICustomShaderRenderer() = default;
   virtual core::Expected<ShaderProgramHandle> load_program(const ShaderProgramDesc& desc) = 0;
+  virtual void unload_program(ShaderProgramHandle handle) noexcept = 0;
   virtual core::Expected<core::FrameRef> upload_static_texture(const StaticTextureDesc& desc) = 0;
   virtual core::Task<core::Expected<RenderResult>> render(const CustomShaderRequest& request,
                                                           const core::VideoToken& token) = 0;
 };
 ```
+
+- **句柄所有权与析构安全**：`ShaderProgramHandle` 为值类型单调整数 ID，底层 `MTLRenderPipelineState` / `VkPipeline` + `VkDescriptorSetLayout` 全部由 `ICustomShaderRenderer` 内部表持有，并在渲染器析构（早于 `VkDevice` / `MTLDevice` 释放）时统一清理，杜绝悬空指针或析构顺序崩溃；`IRenderer::reset_pools()` 仅清空纹理池、不销毁已编译的管线缓存。
 
 - **多分辨率 A/B 适配**：`eval_transition()` 在进入 Custom Shader 前检查 A、B 纹理尺寸；若与 `canvas_width × canvas_height` 不一致，先用 `compositor_renderer()` 做一次等比 `fit_transform` 归一化到画布尺寸，确保 Shader 中 `uv ∈ [0, 1]` 严格对齐画布，零几何畸变。
 - **色彩空间边界**：输入 A/B 均已经过 `ColorNormalizeOp` 处于统一工作空间（GPU 默认 `rgba16f` 线性光 + Premultiplied Alpha，或 `bgra8` SDR）；Shader 输出同样保持工作空间契约。
@@ -446,17 +548,17 @@ class ICustomShaderRenderer {
 
 整体采用 **「先无脚本打通 MVP 全链路 → 再插拔挂载 Lua 5.4 → 按需演进 Multi-Pass」** 的节奏：每个阶段都可独立编译、独立单测、独立验证，且从第一天起就把脚本插槽与 Multi-Pass 契约预留在接口层，避免返工。
 
-### 阶段 1：`.fxpkg` 包规范、离线打包工具与运行时加载器（无脚本）
+### 阶段 1：`.yafx` 包规范、离线打包工具与运行时加载器（无脚本）
 
 - **Step 1.1（核心数据模型与 Schema）**：
   - 新增 `src/yacut/effect/` 目录，定义 `EffectManifest`、`EffectParamDecl`（复用 `core::AnimValueType`）、`EffectTextureSlot`、`UniformBufferLayout`、`EffectScriptDecl`（**预留字段**：解析并保存，MVP 阶段允许为空；若非空且尚未启用脚本引擎则打 warning 走直通）；
   - 定义 `IEffectParamEvaluator` 抽象接口（输入 `(SystemUniforms, EvaluatedArgs)` → 输出 `EffectEvalPlan { std::vector<PassDispatch> }`），MVP 提供默认实现 `DirectUniformEvaluator`（直接按 `uniform_buffer.fields` 打包 `std140` 字节流，单 Pass）。
-- **Step 1.2（`.fxpkg` 动态加载器与 SPIR-V 门禁校验）**：
-  - 实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.fxpkg`，轻量 miniz/libzip）或裸目录动态加载、SHA-256 缓存、热注册；
+- **Step 1.2（`.yafx` 动态加载器与 SPIR-V 门禁校验）**：
+  - 集成单文件 `third_party/miniz/` 与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 缓存，以及 `YACutEditor::register_effect_package(package_id, local_path)` 逻辑 ID 注册；
   - 落地 50 行纯 C++ SPIR-V 运行期门禁校验（Magic `0x07230203`、Version ≤ `1.3`、`OpCapability` / `OpExtension` 白名单、UBO/纹理槽上限校验）。
 - **Step 1.3（离线打包脚本 + 样板转场包）**：
-  - 编写 `tools/pack_fxpkg.py`：调用 `glslangValidator -V --target-env vulkan1.1` → `spirv-val` → `spirv-cross --msl --msl-version 20300 --reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包 `.fxpkg`；
-  - 制作无脚本样板转场包 `tests/data/packages/burn_wipe.fxpkg`（2 路视频输入 + 1 张 `noise_mask.png` 数据纹理 + `intensity`/`edge_color`/`edge_width` 参数）。
+  - 编写 `tools/pack_yafx.py`：调用 `glslangValidator -V --target-env vulkan1.1` → `spirv-val` → `spirv-cross --msl --msl-version 20300 --reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包 `.yafx`；
+  - 制作无脚本样板转场包 `tests/data/packages/burn_wipe.yafx`（2 路视频输入 + 1 张 `noise_mask.png` 数据纹理 + `intensity`/`edge_color`/`edge_width` 参数）。
 - **验收标准**：单元测试验证裸目录 & ZIP 双形态加载、非法 SPIR-V Capability 拦截、UBO `std140` 打包字节布局精确匹配反射偏移。
 
 ---
@@ -471,7 +573,7 @@ class ICustomShaderRenderer {
   - 在 `src/yacut/platform/vulkan/` 实现 `VulkanCustomShaderRenderer`：按 `manifest` 动态构建 `VkDescriptorSetLayout`（UBO binding 0 + N 个 `COMBINED_IMAGE_SAMPLER`）与 `VkPipeline`；从环形 `VkDescriptorPool` 分配描述符集提交全屏三角形绘制；同步将现有 [src/yacut/platform/vulkan/CMakeLists.txt](file:///Users/guangnian/extra/YACut-cli/src/yacut/platform/vulkan/CMakeLists.txt) 的着色器编译参数显式锁定 `--target-env vulkan1.1`。
 - **Step 2.4（`EffectGpuCache`）**：
   - 在 `OpContext` 侧新增 `EffectGpuCache`：按 `(package_hash, output_format)` 缓存 `ShaderProgramHandle`，按 `(package_hash, asset_rel_path)` 懒解码并上传包内素材（严格区分 `color_mode: data` 与 `working_color`），在 `IGpuContext` 销毁前安全释放。
-- **验收标准**：离屏渲染单测加载 `burn_wipe.fxpkg` 对 A/B 纯色/渐变纹理在 `progress = 0.0 / 0.5 / 1.0` 做像素断言（Metal 实测 + Vulkan 编译/Validation Layers 通过）。
+- **验收标准**：离屏渲染单测加载 `burn_wipe.yafx` 对 A/B 纯色/渐变纹理在 `progress = 0.0 / 0.5 / 1.0` 做像素断言（Metal 实测 + Vulkan 编译/Validation Layers 通过）。
 
 ---
 
@@ -498,7 +600,7 @@ class ICustomShaderRenderer {
 
 - **Step 4.1**：通过 `third_party/lua54`（或 FetchContent）静态集成标准 Lua 5.4（~30 个 C99 文件，无外部依赖）。
 - **Step 4.2**：实现 `LuaEffectParamEvaluator`（挂在 `OpContext` 侧，多线程多 `lua_State` 隔离 + 跨包 `_ENV` 沙箱 + `LUA_MASKCOUNT` 步数限制 + 自定义 `lua_Alloc` 2MB 上限 + 增量 GC）。
-- **Step 4.3**：升级样板包 `burn_wipe.fxpkg` 加入 `scripts/eval.lua`（草稿只保留 1 个 `intensity` 参数，由 Lua 派生 3 个 Shader uniform），验证播放/Scrub/导出一致性与死循环/超内存拦截单测。
+- **Step 4.3**：升级样板包 `burn_wipe.yafx` 加入 `scripts/eval.lua`（草稿只保留 1 个 `intensity` 参数，由 Lua 派生 3 个 Shader uniform），验证播放/Scrub/导出一致性与死循环/超内存拦截单测。
 
 ---
 
