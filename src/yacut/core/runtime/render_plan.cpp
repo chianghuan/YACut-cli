@@ -133,6 +133,7 @@ class PlanCompiler {
       dec.speed = clip.speed;
       dec.reversed = clip.reversed;
       dec.is_overlap_transition = in_overlap;
+      dec.overflow_policy = clip.overflow_policy;
       const NodeId dec_node = add_node({}, std::move(dec), 1);
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
@@ -196,14 +197,42 @@ class PlanCompiler {
       return compiled;
     }
 
+    // 计算交叠区匹配与顺序：若两片段 timeline_start 相同（如满时长 ripple 或 alignment==1.0
+    // 满前置 handle），Timeline 按 ClipId 升序打破平局；若 from_clip 的持久 ID 大于 to_clip，
+    // 需按绑定反转 (first, second) 与前两路输入节点，确保 A/B 顺序与 .yafx 绑定绝不倒置。
+    const Clip* first = query.clips.front().clip;
+    const Clip* second = query.clips[1].clip;
+    bool swapped_pair = false;
+
+    const TransitionBindingSpec* matched = nullptr;
+    if (modifier != nullptr) {
+      for (const TransitionBindingSpec& binding : modifier->transitions) {
+        if (binding.from_clip == first->id && binding.to_clip == second->id) {
+          matched = &binding;
+          break;
+        }
+      }
+      if (matched == nullptr && first->timeline_start == second->timeline_start) {
+        for (const TransitionBindingSpec& binding : modifier->transitions) {
+          if (binding.from_clip == second->id && binding.to_clip == first->id) {
+            matched = &binding;
+            std::swap(first, second);
+            swapped_pair = true;
+            break;
+          }
+        }
+      }
+    }
+
     // 多片段交叠转场（2 / 3 / 4 输入）：每个参与片段各自完成解码与 ColorNormalize + 滤镜，
     // 若轨道声明了额外的转场素材（如 Matte 灰度遮罩 / 前景闪白），一并作为额外输入接入。
     std::vector<PortRef> transition_inputs;
     transition_inputs.reserve(query.clips.size() +
                               (modifier != nullptr ? modifier->transition_extra_clips.size() : 0U));
-    for (const ActiveClip& active : query.clips) {
+    for (std::size_t idx = 0; idx < query.clips.size(); ++idx) {
+      const std::size_t src_idx = (swapped_pair && idx < 2U) ? (1U - idx) : idx;
       const std::optional<PortRef> compiled_clip =
-          compile_clip(spec, *active.clip, pts, /*in_overlap=*/true);
+          compile_clip(spec, *query.clips[src_idx].clip, pts, /*in_overlap=*/true);
       if (compiled_clip.has_value()) {
         transition_inputs.push_back(*compiled_clip);
       }
@@ -223,29 +252,50 @@ class PlanCompiler {
       return std::nullopt;
     }
 
-    // 计算交叠区进度：首个片段终点与第二个片段起点界定重叠区间。
-    const Clip& first = *query.clips.front().clip;
-    const Clip& second = *query.clips[1].clip;
-    const Timestamp overlap_start = second.timeline_start;
-    const Timestamp overlap_end = std::min(clip_end(first), clip_end(second));
+    const Timestamp overlap_start = std::max(first->timeline_start, second->timeline_start);
+    const Timestamp overlap_end = std::min(clip_end(*first), clip_end(*second));
     float progress = 0.0F;
+    double duration_sec = 0.0;
     if (overlap_end > overlap_start) {
-      const double ratio = static_cast<double>((pts - overlap_start).count()) /
-                           static_cast<double>((overlap_end - overlap_start).count());
+      const auto overlap_ns = (overlap_end - overlap_start).count();
+      duration_sec = static_cast<double>(overlap_ns) / 1'000'000'000.0;
+      const double ratio =
+          static_cast<double>((pts - overlap_start).count()) / static_cast<double>(overlap_ns);
       progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
     }
 
     TransitionOp trans;
-    trans.mode = (modifier != nullptr && !modifier->transition_mode.empty())
-                     ? modifier->transition_mode
-                     : std::string("cross_dissolve");
+    if (matched != nullptr) {
+      trans.instance_id = matched->instance_id;
+      trans.package_asset_id = matched->package_asset_id;
+      if (!matched->mode.empty()) {
+        trans.mode = matched->mode;
+      } else if (!modifier->transition_mode.empty()) {
+        trans.mode = modifier->transition_mode;
+      } else {
+        trans.mode = "cross_dissolve";
+      }
+    } else {
+      trans.mode = (modifier != nullptr && !modifier->transition_mode.empty())
+                       ? modifier->transition_mode
+                       : std::string("cross_dissolve");
+    }
     trans.progress = progress;
     trans.track_id = track;
     trans.canvas_width = spec.canvas_width;
     trans.canvas_height = spec.canvas_height;
+    trans.duration_sec = duration_sec;
+    if (effect_params_ != nullptr && trans.instance_id != 0) {
+      if (std::optional<EvaluatedEffectParams> evaluated =
+              effect_params_->eval_effect(trans.instance_id, static_cast<double>(trans.progress));
+          evaluated.has_value()) {
+        trans.bypass = evaluated->bypass;
+        trans.evaluated_args = std::move(evaluated->args);
+      }
+    }
     const NodeId trans_node = add_node(std::move(transition_inputs), std::move(trans), 1);
-    const TrackCompiled compiled{PortRef{trans_node, 0}, second.id, second.layer,
-                                 second.timeline_start};
+    const TrackCompiled compiled{PortRef{trans_node, 0}, second->id, second->layer,
+                                 second->timeline_start};
     track_memo_.emplace(memo_key, compiled);
     return compiled;
   }
@@ -434,9 +484,19 @@ std::string dump_render_plan(const RenderPlan& plan) {
             oss << "Effect(" << op.kind << " out=" << static_cast<unsigned>(node.output_count)
                 << ")";
           } else if constexpr (std::is_same_v<T, TransitionOp>) {
-            char buf[96];
-            std::snprintf(buf, sizeof(buf), "Transition(%s progress=%.3f)", op.mode.c_str(),
-                          static_cast<double>(op.progress));
+            char buf[160];
+            if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
+              std::snprintf(
+                  buf, sizeof(buf),
+                  "Transition(%s progress=%.3f dur=%.3fs fx=%llu pkg=%llu bypass=%d args=%zu)",
+                  op.mode.c_str(), static_cast<double>(op.progress), op.duration_sec,
+                  static_cast<unsigned long long>(op.instance_id),
+                  static_cast<unsigned long long>(op.package_asset_id), op.bypass ? 1 : 0,
+                  op.evaluated_args.size());
+            } else {
+              std::snprintf(buf, sizeof(buf), "Transition(%s progress=%.3f)", op.mode.c_str(),
+                            static_cast<double>(op.progress));
+            }
             oss << buf;
           } else if constexpr (std::is_same_v<T, MaskApplyOp>) {
             oss << "MaskApply(invert=" << (op.invert ? 1 : 0) << ")";
@@ -526,6 +586,15 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           layer.crop = lp->crop;
         }
       }
+    } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {
+      if (trans->instance_id != 0) {
+        if (std::optional<EvaluatedEffectParams> evaluated =
+                effect_params->eval_effect(trans->instance_id, static_cast<double>(trans->progress));
+            evaluated.has_value()) {
+          trans->bypass = evaluated->bypass;
+          trans->evaluated_args = std::move(evaluated->args);
+        }
+      }
     }
   }
 }
@@ -586,7 +655,8 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
       } else if (const auto* trans = std::get_if<TransitionOp>(&node.op)) {
         const TrackQuery q = spec->timeline->query_track(trans->track_id, pts);
         if (q.clips.size() >= 2) {
-          const Timestamp start = q.clips[1].clip->timeline_start;
+          const Timestamp start =
+              std::max(q.clips[0].clip->timeline_start, q.clips[1].clip->timeline_start);
           const Timestamp end =
               std::min(clip_end(*q.clips[0].clip), clip_end(*q.clips[1].clip));
           transition_bindings_.push_back(CachedTransitionBinding{node.id, start, end});

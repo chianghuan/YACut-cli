@@ -23,6 +23,16 @@ namespace yacut::core {
 
 using Timestamp = std::chrono::nanoseconds;
 
+// 源素材越界采样策略（交叠转场 handle 模式借用余量超出源片边界 [0, media_duration) 时生效）：
+// - transparent: 越界返回透明 EOS（默认，保持既有语义）；
+// - freeze_edge: 越界时将采样时刻 clamp 至首/尾帧定格；
+// - loop: 对源时长取模循环采样。
+enum class EdgeOverflowPolicy : std::uint8_t {
+  transparent = 0,
+  freeze_edge,
+  loop,
+};
+
 // 时间线上的一个片段。
 //
 // source_in / source_out 是「时间线起点 / 终点对应的源时刻」，终点不含。
@@ -50,6 +60,8 @@ struct Clip {
   bool offline = false;
   // 静态图片片段：跳过 Demux/Decode/Reorder，走 ImageLoadOp 单次解码与纹理缓存。
   bool is_image = false;
+  // 源素材越界采样策略（handle 模式转场外推超出源片边界时由解码算子消费）。
+  EdgeOverflowPolicy overflow_policy = EdgeOverflowPolicy::transparent;
 };
 
 // 有符号源速率：正向为 +speed，倒放为 -speed。

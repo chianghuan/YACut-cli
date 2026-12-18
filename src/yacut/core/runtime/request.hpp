@@ -15,6 +15,7 @@ using TokenId = std::uint64_t;
 using TrackId = std::uint32_t;
 using ClipId = std::uint64_t;
 using AssetId = std::uint64_t;
+using EffectId = std::uint64_t;
 
 enum class OutputKind {
   playback,

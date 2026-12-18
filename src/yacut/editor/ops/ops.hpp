@@ -20,6 +20,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
@@ -28,6 +29,7 @@
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/effect_gpu_cache.hpp"
+#include "yacut/effect/effect_evaluator.hpp"
 #include "yacut/effect/effect_package.hpp"
 #include "yacut/hal/image_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -108,6 +110,14 @@ std::array<float, 16> fit_transform_matrix(const core::LayerTransform& transform
                                            std::uint32_t canvas_width,
                                            std::uint32_t canvas_height) noexcept;
 
+// 算子共享辅助：帧步长、欧几里得取模与越界采样时刻归一化（供 ClipDecodeOp 与 RenderNodeEvaluator 共用）。
+std::chrono::nanoseconds nominal_frame_step(const core::RationalFps& fps) noexcept;
+std::chrono::nanoseconds wrap_euclidean_ns(std::chrono::nanoseconds ts,
+                                           std::chrono::nanoseconds period) noexcept;
+std::chrono::nanoseconds normalize_overflow_source_ts(
+    std::chrono::nanoseconds source_ts, core::EdgeOverflowPolicy policy,
+    std::chrono::nanoseconds media_dur, const core::RationalFps& fps) noexcept;
+
 // 算子共享上下文：所有 op 实现的服务入口，内部持有解码会话表、缓冲池与渲染器配置状态。
 class OpContext {
  public:
@@ -142,6 +152,19 @@ class OpContext {
   // 解析 AssetId 对应的素材文件路径（未登记返回 std::nullopt）。
   std::optional<std::string> asset_path(core::AssetId asset_id);
 
+  // AssetId → .yafx 特效包引用绑定（直接复用 EffectPackageAssetBinding，零重复结构体）。
+  void bind_effect_package(core::AssetId asset_id, std::string package_ref,
+                           bool is_logical_id = false);
+  void set_effect_package_bindings(EffectPackageBindingTable bindings);
+  void unbind_effect_package(core::AssetId asset_id);
+  void clear_effect_package_bindings();
+
+  // 按 AssetId 解析不可变 EffectPackage 快照：
+  // 1. 优先查显式绑定（is_logical_id 为真时仅查 effect_packages->find_by_id，否则先 find_by_id 再 load_from_path）；
+  // 2. 未显式绑定时回退查 assets[asset_id].path（兼容 L3 assets{} 声明的 .yafx 路径）。
+  // 未找到或加载失败返回 nullptr。
+  std::shared_ptr<const effect::EffectPackage> resolve_effect_package(core::AssetId asset_id);
+
   // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
   static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;
   static constexpr std::size_t kDefaultImageCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
@@ -163,6 +186,7 @@ class OpContext {
   core::FrameBufferPool packet_pool;
   std::vector<std::unique_ptr<hal::IImageDecoder>> image_decoders;
   std::shared_ptr<effect::EffectPackageRegistry> effect_packages;
+  std::shared_ptr<effect::IEffectParamEvaluator> effect_evaluator;
 
   mutable std::mutex mutex;
   std::unordered_map<core::AssetId, AssetEntry> assets;
@@ -175,6 +199,8 @@ class OpContext {
   };
 
   EffectGpuCache effect_gpu_cache_;
+  EffectPackageBindingTable effect_package_bindings_;
+  std::unordered_set<core::AssetId> failed_effect_packages_;
   std::list<ImageCacheEntry> image_cache_lru_;
   std::unordered_map<core::AssetId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
   std::size_t image_cache_bytes_ = 0;

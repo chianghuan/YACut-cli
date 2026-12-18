@@ -17,6 +17,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -151,6 +152,12 @@ class YACutEditor {
   const draft::DraftDocument& document() const noexcept { return document_; }
   // 最近一次成功 load / update_params 实际触发的变更层级（供诊断与单测观测）。
   draft::DraftChangeLevel last_change_level() const noexcept { return last_change_level_; }
+  // L2/L3 拓扑编译与管线重建累计次数（L1 update_params 热更不递增，供诊断与单测观测）。
+  std::uint64_t rebuild_count() const noexcept { return rebuild_count_; }
+
+  // 动态注册 / 注销逻辑 .yafx 特效资源包（按 package_id 解耦本地路径；跨 Player / Exporter / Grabber / clone 共享）。
+  core::Status register_effect_package(std::string package_id, std::filesystem::path local_path);
+  void unregister_effect_package(std::string_view package_id);
   // 当前生效帧率：初始为 EditorConfig::fps，切换 Player / Exporter 时按目标配置更新（Grabber 不改变）。
   core::RationalFps fps() const noexcept;
   std::uint32_t canvas_width() const noexcept { return content_.canvas_width; }
@@ -260,6 +267,7 @@ class YACutEditor {
   EditorContent content_;
   draft::DraftDocument document_;
   draft::DraftChangeLevel last_change_level_ = draft::DraftChangeLevel::none;
+  std::uint64_t rebuild_count_ = 0;
   draft::DraftIdRegistry id_registry_;
   std::vector<std::string> warnings_;
   std::vector<core::TrackId> track_order_;

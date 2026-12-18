@@ -17,7 +17,7 @@
 - 编辑器求值器与视频管线：[render_node_evaluator.hpp](../src/yacut/editor/render_node_evaluator.hpp) / [render_node_evaluator.cpp](../src/yacut/editor/render_node_evaluator.cpp)、[video_pipeline.hpp](../src/yacut/editor/video_pipeline.hpp) / [video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp)、[editor_runtime.hpp](../src/yacut/editor/editor_runtime.hpp)
 - 渲染算子实现（`src/yacut/editor/ops/`）：[ops.hpp](../src/yacut/editor/ops/ops.hpp)、[op_context.cpp](../src/yacut/editor/ops/op_context.cpp)、[clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp)、[image_load_op.cpp](../src/yacut/editor/ops/image_load_op.cpp)、[color_normalize_op.cpp](../src/yacut/editor/ops/color_normalize_op.cpp)、[effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp)、[transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp)、[compositor_op.cpp](../src/yacut/editor/ops/compositor_op.cpp)
 
-> **实现边界（2026-12-17）**：`RenderPlan` IR 预留了 `EffectOp`、`MaskApplyOp`、调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与复合片段（`SequenceSpec::compound_clips`）等拓扑能力；当前草稿入口与 `VideoPipeline::build_plan_for_token()` 尚未填充 `clip_effects` / `track_modifiers` / `compound_clips`。在算子实现层，`EffectOp` 与 `MaskApplyOp` 目前为单输入透传占位（[effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp)），`TransitionOp` 仅实现双输入 `dissolve`（未消费第 3/4 额外输入与其它转场模式）。另需注意：`SequenceSpec::compound_clips` 虽已使用 `std::shared_ptr<const SequenceSpec>`，但其内部 `timeline`（`const Timeline*`）与 `effect_params`（`const EffectParams*`）仍为非拥有裸指针（详见第 6 节与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)）。下文的“支持”指 IR / 单测层或已落地的算子能力，不代表草稿端到端已全部开放。
+> **实现边界（2026-12-18）**：`RenderPlan` IR 已全量升级为不可变快照共享所有权（`SequenceSpecSnapshot = std::shared_ptr<const SequenceSpec>`、`SequenceSpec::timeline = std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入），并已端到端接通 `track.transitions[]` → `TrackModifierSpec::transitions`（`TransitionBindingSpec`）→ `TransitionOp`（`.yafx` 自定义 Shader GPU 渲染 + `bypass` 硬切 + `cross_dissolve` 降级）以及 `ClipDecodeOp::overflow_policy`（`transparent`/`freeze_edge`/`loop`）。当前 `EffectOp`、`MaskApplyOp`、调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与复合片段（`SequenceSpec::compound_clips`）仍为 IR 预留能力，尚未开放草稿入口；算子层 `EffectOp` 与 `MaskApplyOp` 目前为单输入透传占位（[effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp)）。下文的“支持”指 IR / 单测层或已落地的算子能力。
 
 ---
 
@@ -68,17 +68,17 @@ flowchart LR
 - 节点由紧凑数组 `std::vector<RenderNode>` 存储，`NodeId`（`std::uint32_t`，无效值 `kInvalidNodeId`）即数组下标（`O(1)` 索引），`validate_render_plan()` 强制校验严格拓扑序（所有上游 `in.node < node.id`）与端口不越界；
 - 节点间依赖通过 `PortRef{NodeId node, PortIndex port}`（`PortIndex = std::uint8_t`）显式连接，天然支持**多输出口（Multi-Outlet，`output_count >= 1`）**与**任意 1-to-N 扇出**；
 - 算子集合 `RenderOp` 为闭合 `std::variant`（7 个算子）：
-  - `ClipDecodeOp`：单个视频片段在指定 `source_ts` 的解码求值（携带 `clip_id / track_id / source_id / layer / source_ts / source_in / source_out / speed / reversed / is_overlap_transition`）；
-  - `ImageLoadOp`：静态图片源加载（携带 `clip_id / track_id / source_id / layer`）；
+  - `ClipDecodeOp`：单个视频片段在指定 `source_ts` 的解码求值（携带 `clip_id / track_id / asset_id / layer / source_ts / source_in / source_out / speed / reversed / is_overlap_transition / overflow_policy`）；
+  - `ImageLoadOp`：静态图片源加载（携带 `clip_id / track_id / asset_id / layer`）；
   - `ColorNormalizeOp`：解码包/图片包上传、色彩与色域归一化、方向与 SAR 校正（每帧读取动态 `DynamicDecodedPacket`，不依赖建图期尺寸）；
   - `EffectOp`：片段级或调节层效果（IR 预留；当前在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中为单输入透传占位）；
-  - `TransitionOp`：多输入交叠转场节点（携带 `mode` 默认 `"cross_dissolve"`、`progress`、`track_id`、`canvas_width`、`canvas_height`；每个输入各自先完成 `ColorNormalizeOp` 与单片段滤镜；当前仅实现双输入 `dissolve`）；
+  - `TransitionOp`：多输入交叠转场节点（携带 `mode`、`progress`、`track_id`、`canvas_width`、`canvas_height`、`instance_id`、`package_asset_id`、`bypass`、`duration_sec` 与每帧求值定值 `evaluated_args`；由 `TrackModifierSpec::transitions` 按 `(from_clip, to_clip)` 精确匹配 `TransitionBindingSpec`，未命中时回退 `transition_mode` / `"cross_dissolve"`；每个输入各自先完成 `ColorNormalizeOp` 与单片段滤镜，运行期支持 `.yafx` GPU 自定义 Shader、`bypass` 硬切与 `dissolve` 降级）；
   - `MaskApplyOp`：跨轨遮罩合成（`struct MaskApplyOp { bool invert = false; }`，IR 预留；当前在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中为单输入透传占位）；
-  - `CompositorOp`：多图层最终合成（携带 `canvas_width / canvas_height` 与按 `layer / track / clip` 稳定排序的 `std::vector<CompositorLayerDesc> layers`，每层含 `LayerTransform` 与 `opacity`）。
+  - `CompositorOp`：多图层最终合成（携带 `canvas_width / canvas_height` 与按 `layer / track / clip` 稳定排序的 `std::vector<CompositorLayerDesc> layers`，每层含 `LayerTransform`、`opacity` 与 `LayerCrop`）。
 - **区间模板缓存（`CachedRenderPlanBuilder`）**（[render_plan.cpp](../src/yacut/core/runtime/render_plan.cpp)）：
   - `PlanCompiler` 会把相邻切点/转场边界之间的不变拓扑区间记入 `RenderPlan::valid_start` / `valid_end`；
-  - 复用条件：`has_cache_ && !cached_has_compound_ && cached_timeline_ == spec.timeline && cached_version_ == spec.version && cached_canvas_width_ == spec.canvas_width && cached_canvas_height_ == spec.canvas_height && spec.compound_clips.empty() && pts >= valid_start && pts < valid_end`；
-  - 命中时拷贝缓存模板并原地刷新：`timeline_ts`、各 `ClipDecodeOp::source_ts`（`warp(clip, pts)`）、各 `TransitionOp::progress`、各 `EffectOp::local_ts`（单片段滤镜用 `warp(clip, pts)`，调节层滤镜用 `pts`），以及从 `spec.effect_params` 刷新 `CompositorOp::layers[*].transform`；
+  - 复用条件：`has_cache_ && !cached_has_compound_ && locked && locked == spec && spec->compound_clips.empty() && pts >= valid_start && pts < valid_end`（以 `std::weak_ptr<const SequenceSpec>` 识别不可变快照同代复用，彻底消除裸指针悬空与 ABA 地址复用）；
+  - 命中时拷贝纯净模板（不烘焙旧帧参数）并原地刷新：`timeline_ts`、各 `ClipDecodeOp::source_ts`（`warp(clip, pts)`）、各 `TransitionOp::progress` / `bypass` / `evaluated_args`（按 `effect_params->eval_effect(instance_id, progress)` 求值并保持 `instance_id` / `package_asset_id` / `duration_sec` 不变）、各 `EffectOp::local_ts`（单片段滤镜用 `warp(clip, pts)`，调节层滤镜用 `pts`），以及从 `effect_params` 刷新 `CompositorOp::layers[*]`（`transform` / `opacity` / `crop`）；
   - 当 `!spec.compound_clips.empty()` 时**主动绕过缓存**（`has_cache_ = false`），每次完整重新编译。
 - **Dry-Run 目标提取与诊断**：`extract_decode_targets(const RenderPlan&)` 零副作用提取 `RenderPlan` 中的全部 `ClipDecodeOp`（供 Dry-Run 与单测使用）；`dump_render_plan()` 输出可读微图文本用于日志排查。
 
@@ -163,10 +163,10 @@ stateDiagram-v2
 
 | 算子 | 源码 | 执行器 | 运行时行为 |
 | --- | --- | --- | --- |
-| `ClipDecodeOp` | [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) | `clip_decode_exec(clip_id)` | `acquire_active()` 取热会话解码一帧，填充 `DynamicDecodedPacket` |
+| `ClipDecodeOp` | [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) | `clip_decode_exec(clip_id)` | `acquire_active()` 取热会话并按 `overflow_policy`（`transparent` / `freeze_edge` / `loop`）确定性映射源时刻后解码一帧，填充 `DynamicDecodedPacket` |
 | `ImageLoadOp` | [image_load_op.cpp](../src/yacut/editor/ops/image_load_op.cpp) | `clip_io_exec(clip_id)` | 按平台解码器 → `SvgImageDecoder` → `LottieImageDecoder` → `FFmpegSoftImageDecoder` 顺序解码（上限 `4096×4096`），命中/写入 `OpContext` 有界 LRU 缓存（默认 32 条 / 128 MB） |
 | `ColorNormalizeOp` | [color_normalize_op.cpp](../src/yacut/editor/ops/color_normalize_op.cpp) | `gpu_or_render_exec()` | 见 4.2：GPU 一步完成格式解包、色彩/HDR/3D LUT IDT 与旋转/镜像/SAR；不支持或无 GPU 时回落 CPU SIMD/标量并按需上传 GPU |
-| `TransitionOp` | [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) | `gpu_or_render_exec()` | `progress <= 0` 或单输入透传输入 0，`progress >= 1` 透传输入 1；中间态仅实现双输入 `dissolve`（经 `fit_transform_matrix` 适配到 `TransitionOp.canvas_width × canvas_height` 后交 `compositor_renderer()->render()`） |
+| `TransitionOp` | [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) | `gpu_or_render_exec()` | `bypass == true` 执行硬切（`progress < 0.5 ? A : B`，单边 EOS 自动回落有效输入）；绑定 `.yafx`（`package_asset_id != 0`）且存在 `custom_shader_renderer()` 时，先对异分辨率 A/B 做画布 `fit_transform` 归一化，经 `IEffectParamEvaluator` 打包 UBO 与 `EffectGpuCache` 绑定纹理并循环执行 `eval_plan.passes`（兼容多 Pass `"rt_*"`）；无包/CPU/失败时平滑降级为 `cross_dissolve` |
 | `CompositorOp` | [compositor_op.cpp](../src/yacut/editor/ops/compositor_op.cpp) | `gpu_or_render_exec()` | 按 `layers` 顺序经 `fit_transform_matrix`（等比居中适配画布 + 用户 `LayerTransform`）与 `source_over` 单次合成输出；支持 `runtime.clear_transparent_canvas` 透明清屏用于透明视频导出 |
 | `EffectOp` / `MaskApplyOp` | [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) | `gpu_or_render_exec()` | **透传占位**（`pass_through`：若 `inputs[0]` 为 `ok` 则原样返回，否则返回 `missing`） |
 
@@ -198,9 +198,8 @@ stateDiagram-v2
 
 ---
 
-## 6. 已知未实现项与演进约束（2026-12-17）
+## 6. 已知未实现项与演进约束（2026-12-18）
 
-1. **占位算子**：`EffectOp` 与 `MaskApplyOp` 在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中仍为单输入透传实现，具体滤镜与遮罩 Shader 尚未接入。
-2. **转场覆盖面**：`TransitionOp` 在 [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) 中仅实现双输入 `dissolve`，`mode` 分发与第 3/4 额外输入素材（如 Luma Wipe Matte / Overlay）尚未实现。
-3. **草稿与管线接入**：`VideoPipeline::build_plan_for_token()` 尚未填充 `SequenceSpec::clip_effects`、`track_modifiers`（调节层 / 跨轨遮罩 / 自定义转场）与 `compound_clips`。
-4. **`SequenceSpec` 内部裸指针生命周期风险**：`SequenceSpec::compound_clips` 已使用 `std::shared_ptr<const SequenceSpec>`，但 `SequenceSpec` 自身的 `timeline`（`const Timeline*`）与 `effect_params`（`const EffectParams*`）仍为非拥有裸指针；目前因草稿尚未产生复合片段且 `CachedRenderPlanBuilder` 在 `!spec.compound_clips.empty()` 时绕过缓存而未触发悬垂，未来启用复合片段产品路径及跨帧缓存时须同步升级为共享所有权指针（详见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)）。
+1. **占位算子**：`EffectOp` 与 `MaskApplyOp` 在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中仍为单输入透传实现，单片段 `.yafx` 滤镜链与跨轨遮罩 Shader 尚未接入。
+2. **转场高级扩展**：`.yafx` 单 Pass GPU 转场管线、`bypass`、`overflow`（`freeze_edge`/`loop`/`transparent`）与多 Pass `"rt_*"` 调度骨架均已就绪；Phase 4 Lua 5.4 参数脚本沙箱、Phase 5 多 Pass 声明式脚本编排及外部第 3/4 视频轨 Matte 输入（`transition_extra_clips`）待按需扩展。
+3. **草稿高阶拓扑接入**：`VideoPipeline::build_plan_for_token()` 已完整接入 `SequenceSpec::track_modifiers` 中的 `transitions`（`TransitionBindingSpec`），但 `clip_effects`、调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与 `compound_clips` 仍待后续草稿阶段开放。

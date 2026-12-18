@@ -17,11 +17,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "yacut/core/animation/anim_track.hpp"
-#include "yacut/core/runtime/request.hpp"  // TrackId / ClipId
+#include "yacut/core/runtime/request.hpp"  // TrackId / ClipId / EffectId
 
 namespace yacut::core {
 
@@ -147,6 +149,59 @@ struct AnimatedClipAudioParams {
   bool operator==(const AnimatedClipAudioParams&) const noexcept = default;
 };
 
+// 动态特效/转场单个具名关键帧参数。
+struct NamedAnimParam {
+  std::string name;
+  AnimValue value{AnimTrack<double>{0.0}};
+
+  bool operator==(const NamedAnimParam&) const noexcept = default;
+};
+
+// 动态特效/转场单个具名求值后参数。
+struct NamedEvaluatedParam {
+  std::string name;
+  EvaluatedValue value = 0.0;
+
+  bool operator==(const NamedEvaluatedParam&) const noexcept = default;
+};
+
+// 动态特效/转场每帧求值后的静态参数包。
+struct EvaluatedEffectParams {
+  bool bypass = false;
+  std::vector<NamedEvaluatedParam> args;
+
+  bool operator==(const EvaluatedEffectParams&) const noexcept = default;
+};
+
+// 动态特效/转场 L1 动画参数包（时间域由所属特效定义，如转场为归一化 progress ∈ [0, 1]）。
+struct AnimatedEffectParams {
+  bool bypass = false;
+  std::vector<NamedAnimParam> args;
+
+  bool is_constant() const noexcept {
+    for (const NamedAnimParam& arg : args) {
+      const bool constant = std::visit(
+          [](const auto& track) noexcept { return track.is_constant(); }, arg.value);
+      if (!constant) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  EvaluatedEffectParams eval(double t) const {
+    EvaluatedEffectParams out;
+    out.bypass = bypass;
+    out.args.reserve(args.size());
+    for (const NamedAnimParam& arg : args) {
+      out.args.push_back(NamedEvaluatedParam{arg.name, eval_anim_value(arg.value, t)});
+    }
+    return out;
+  }
+
+  bool operator==(const AnimatedEffectParams&) const noexcept = default;
+};
+
 class EffectParams {
  public:
   struct Entry {
@@ -154,17 +209,30 @@ class EffectParams {
     ClipId clip = 0;
     AnimatedLayerTransform animated;
     LayerTransform static_cache{};
+
+    bool operator==(const Entry&) const noexcept = default;
   };
 
   struct TrackAudioEntry {
     TrackId track = 0;
     AnimatedTrackAudioParams params;
+
+    bool operator==(const TrackAudioEntry&) const noexcept = default;
   };
 
   struct ClipAudioEntry {
     TrackId track = 0;
     ClipId clip = 0;
     AnimatedClipAudioParams params;
+
+    bool operator==(const ClipAudioEntry&) const noexcept = default;
+  };
+
+  struct EffectEntry {
+    EffectId id = 0;
+    AnimatedEffectParams params;
+
+    bool operator==(const EffectEntry&) const noexcept = default;
   };
 
   // ---- 视频图层参数 ------------------------------------------------------
@@ -292,12 +360,45 @@ class EffectParams {
     return static_cast<float>(g);
   }
 
+  // ---- 特效/转场 L1 参数（支持任意 AnimValue 关键帧曲线与播放态热更） -------
+
+  void set_effect(EffectId id, AnimatedEffectParams params) {
+    for (EffectEntry& e : effects_) {
+      if (e.id == id) {
+        e.params = std::move(params);
+        return;
+      }
+    }
+    effects_.push_back(EffectEntry{id, std::move(params)});
+  }
+
+  const AnimatedEffectParams* find_effect(EffectId id) const noexcept {
+    for (const EffectEntry& e : effects_) {
+      if (e.id == id) {
+        return &e.params;
+      }
+    }
+    return nullptr;
+  }
+
+  std::optional<EvaluatedEffectParams> eval_effect(EffectId id, double t) const {
+    const AnimatedEffectParams* params = find_effect(id);
+    if (params == nullptr) {
+      return std::nullopt;
+    }
+    return params->eval(t);
+  }
+
   std::size_t size() const noexcept { return entries_.size(); }
+  std::size_t effect_count() const noexcept { return effects_.size(); }
+
+  bool operator==(const EffectParams&) const noexcept = default;
 
  private:
   std::vector<Entry> entries_;
   std::vector<TrackAudioEntry> track_audio_;
   std::vector<ClipAudioEntry> clip_audio_;
+  std::vector<EffectEntry> effects_;
 };
 
 class EffectParamsVersion {

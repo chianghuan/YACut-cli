@@ -23,6 +23,7 @@ add_executable(yacut_unit_tests
   unit/draft_loader_test.cpp
   unit/draft_model_test.cpp
   unit/draft_path_test.cpp
+  unit/draft_transition_test.cpp
   unit/anim_track_test.cpp
   unit/packet_prefetch_test.cpp
   unit/epoch_cancel_test.cpp
@@ -112,6 +113,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/display_orientation_test.cpp
     unit/editor_test.cpp
     unit/effect_gpu_cache_test.cpp
+    unit/transition_yafx_e2e_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
     unit/grabber_and_extract_test.cpp

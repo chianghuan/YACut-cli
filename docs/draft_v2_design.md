@@ -108,7 +108,7 @@ flowchart LR
   - **正放（`reversed: false`）**：源时刻从 `source.in` 向前推进：`t_src = in + (t - start) * speed`。
   - **倒放（`reversed: true`）**：源时刻从 `source.in` 向后推进：`t_src = in - (t - start) * speed`。
   - **曲线变速扩展位**：未来支持 `speed_curve`（横轴归一化 `u ∈ [0, 1]` 的速度曲线），源时刻由积分 $t_{\text{src}}(\tau) = \text{source.in} \pm \int_0^\tau v(u)\,du$ 计算，时间线时长仍由 `timeline.end - timeline.start` 唯一确定。
-  - **越界行为（唯一策略：`transparent`）**：当 `t_src < 0` 或 `t_src >= asset_duration` 时，视频该层输出**透明**（全轨越界时清屏为黑底/透明底），音频输出**静音（0.0）**；不引入 `hold / loop` 枚举（需要定格或循环时用时间线多片段或速度曲线斜率为 0 组合表达）。
+  - **越界行为**：常规片段默认采用 `transparent`（当 `t_src < 0` 或 `t_src >= asset_duration` 时，视频该层输出透明，音频输出静音 `0.0`）；在 `track.transitions[]` 的 `handle` 展开模式下，允许通过 `overflow` 字段指定 `"freeze_edge"`（默认，定格首/尾帧以支持任意长转场）、`"transparent"` 或 `"loop"`（按源时长取模循环），透传至 `Clip::overflow_policy` → `ClipDecodeOp::overflow_policy` 确定性执行。
 
 #### 音视频绑定约定（`has_audio`）
 - 底层 `VideoPipeline` 与 `AudioPipeline` 物理隔离，但在草稿层 `video` 片段默认携带伴随音频：
@@ -145,16 +145,38 @@ flowchart LR
 
 ### 5.5 转场（`track.transitions[]`）
 
-- 转场是作用在同轨两个交叠片段之间的 `2-in 1-out` Effect，同样支持**命名转场（`kind`）**与**资源包转场（`asset`）**；转场时间区间严格由前后片段交叠 `[to.start, from.end)` 决定，**不重复写时长或起止时间**。
-- 在轨道级声明：
+- 草稿层采用**声明式转场 SSOT**（详见 [effect_package_design.md](effect_package_design.md) §3.1）：`clips[]` 保存干净的逻辑拼接坐标，`track.transitions[]` 作为转场时长、对齐方式与展开策略的唯一真值，由 `compile_draft()` 确定性展开为运行时物理交叠 `Timeline` 与 `TrackModifierSpec::transitions`。
+- 在视频轨道级声明：
   ```json
   "transitions": [
-    { "id": "tr1", "kind": "wipe", "from": "c1", "to": "c2" },
-    { "id": "tr2", "asset": "tr_glitch_pkg", "from": "c2", "to": "c3" }
+    {
+      "id": "tr1",
+      "from_clip": "c1",
+      "to_clip": "c2",
+      "asset": "pkg_burn_wipe",
+      "duration": 1200,
+      "alignment": 0.5,
+      "layout": "handle",
+      "overflow": "freeze_edge"
+    },
+    {
+      "id": "tr2",
+      "from_clip": "c2",
+      "to_clip": "c3",
+      "asset": "com.yacut.transition.burn_wipe",
+      "duration": 800,
+      "layout": "ripple"
+    }
   ]
   ```
-- **缺省兜底**：同轨两片段交叠但未在 `transitions[]` 中声明时，默认走 `"cross_dissolve"`（视频）或等功率交叉淡化（音频）；若 `from` 与 `to` 不再交叠，加载器产生 warning 并忽略该转场。
-- 转场参数统一放在 `params.effects[tr_id]`（`bypass` + `args`）。
+  - `from_clip` / `to_clip`：同视频轨逻辑相邻片段的 `id`（`from.timeline.end == to.timeline.start`）；
+  - `asset`：引用 L3 `assets{}` 中的 `.yafx` 资源包键，或引用经 `YACutEditor::register_effect_package()` 注册的逻辑 `package_id`；省略或 `"cross_dissolve"` 表示内置叠化转场；
+  - `duration`：合成后的总交叠时长（毫秒，`> 0`）；
+  - `alignment` $\in [0.0, 1.0]$（默认 `0.5`，仅 `handle` 模式生效）：剪辑点落在转场区间内的比例（$\text{pre} = \text{round}(\text{duration} \times \text{alignment})$，$\text{post} = \text{duration} - \text{pre}$）；
+  - `layout`：`"handle"`（默认，借用余量向剪辑点前后展开，不改变总时长）或 `"ripple"`（后继片段整体左移 `duration`，缩短总时长）；
+  - `overflow`：`"freeze_edge"`（默认）/ `"transparent"` / `"loop"`。
+- **向下兼容与缺省兜底**：同轨两片段未写 `transitions[]` 但已物理交叠时，仍保持隐式 `"cross_dissolve"`；伴随音频自动按展开窗口同步并施加不低于 `duration` 的交叉淡化底线。
+- 转场参数统一放在 `params.effects[tr_id]`（`bypass` + `args`，时间域为归一化进度 `t ∈ [0.0, 1.0]`）。
 
 ---
 
@@ -223,12 +245,8 @@ flowchart LR
 }
 ```
 
-- `bypass`（`bool`，默认 `false`）：置 `true` 时执行期直通跳过，不重建 DAG，也不销毁资源包/模型会话。
-- `args`（任意键值字典 `map<string, ArgValue>`）：支持以下通用值类型：
-  - `AnimFloat`（静态浮点数或关键帧对象）
-  - `bool`
-  - `string`（枚举名、文本等）
-  - `float[]`（`vec2` / `vec3` / `vec4`，如坐标、颜色、矩形 `[l, t, r, b]`）
+- `bypass`（`bool`，默认 `false`）：置 `true` 时执行期直通跳过（转场按 `progress < 0.5 ? A : B` 硬切），零自定义 Shader 开销，不重建 DAG，也不销毁资源包/模型会话。
+- `args`（任意键值字典 `map<string, core::AnimValue>`）：支持全部 9 种 `core::AnimValueType`，既支持显式 `"type"` 标签对象（`{ "type": "f64"|"i64"|"bignumber"|"bool"|"vec2"|"vec3"|"vec4"|"rgba"|"string", "value": ... }` 或 `{ "type": "...", "keyframes": [...] }`，完整保真 `rgba` 色彩空间与 `i64`/`bignumber` 精度），也支持裸字面量自动推断（`number`→`f64`、`bool`、`string`、2/3/4 元数字数组→`vec2`/`vec3`/`vec4` 以及省略 `"type"` 的关键帧数组），所有类型均支持静态值与关键帧曲线（`easing`/`ease`/`in_handle`/`out_handle`/`mode`/`in_spatial`/`out_spatial`）无损序列化往返。
 - 算子运行期按自身声明的参数表从 `args` 取值，未提供的参数使用算子/资源包自带默认值，多余未知键静默忽略。
 
 ### 6.4 属性关键帧统一表达（`AnimFloat`）
@@ -307,14 +325,23 @@ flowchart LR
           "type": "video",
           "asset": "scenery",
           "has_audio": false,
-          "timeline": { "start": 2500, "end": 5000 },
+          "timeline": { "start": 3000, "end": 5500 },
           "source": { "in": 5000 },
           "speed": 1.25,
           "reversed": true
         }
       ],
       "transitions": [
-        { "id": "tr_bg", "asset": "pkg_glitch_tr", "from": "bg1", "to": "bg2" }
+        {
+          "id": "tr_bg",
+          "from_clip": "bg1",
+          "to_clip": "bg2",
+          "asset": "pkg_glitch_tr",
+          "duration": 1000,
+          "alignment": 0.5,
+          "layout": "handle",
+          "overflow": "freeze_edge"
+        }
       ]
     },
     {

@@ -26,12 +26,18 @@
 #include <vector>
 
 #include "yacut/core/animation/anim_track.hpp"
+#include "yacut/core/timeline/timeline.hpp"
 
 namespace yacut::draft {
 
 enum class TrackKind : std::uint8_t { video = 0, audio };
 
 enum class ClipKind : std::uint8_t { video = 0, image, audio };
+
+// 声明式转场展开模式（L2）：
+// - handle: 借用源素材余量向剪辑点前后展开，不改变总时长与后续片段位置；
+// - ripple: 不借用余量，后继片段整体左移 duration_ms 缩短总时长。
+enum class TransitionLayout : std::uint8_t { handle = 0, ripple };
 
 // ---- L3：画布与素材表（重资源层） ----------------------------------------
 
@@ -78,11 +84,30 @@ struct DraftClip {
   bool operator==(const DraftClip&) const noexcept = default;
 };
 
+struct DraftTransition {
+  std::string id;
+  std::string from_clip;
+  std::string to_clip;
+  // 对应 L3 assets{} 的素材 ID 或通过 EffectPackageRegistry 注册的逻辑 package_id；
+  // 为空或 "cross_dissolve" 表示内置叠化转场。
+  std::string asset_id;
+  std::int64_t duration_ms = 0;
+  // 原始剪辑点在转场窗口内的比例 ∈ [0.0, 1.0]（仅 handle 模式生效：0.5 居中，1.0 前置，0.0 后置）。
+  double alignment = 0.5;
+  TransitionLayout layout = TransitionLayout::handle;
+  // handle 模式外推超出源素材边界时的解码越界策略（转场默认 freeze_edge 以支持任意时长）。
+  core::EdgeOverflowPolicy overflow = core::EdgeOverflowPolicy::freeze_edge;
+
+  bool operator==(const DraftTransition&) const noexcept = default;
+};
+
 struct DraftTrack {
   std::string id;
   TrackKind kind = TrackKind::video;
   // 按 (timeline_start_ms, timeline_end_ms, id) 规范排序，消除同轨片段乱序导致的 L2 假 diff。
   std::vector<DraftClip> clips;
+  // 仅视频轨有效；按 (from_clip, to_clip, id) 规范排序，消除乱序导致的 L2 假 diff。
+  std::vector<DraftTransition> transitions;
 
   void normalize_clips() {
     std::sort(clips.begin(), clips.end(), [](const DraftClip& lhs, const DraftClip& rhs) {
@@ -94,6 +119,19 @@ struct DraftTrack {
       }
       return lhs.id < rhs.id;
     });
+  }
+
+  void normalize_transitions() {
+    std::sort(transitions.begin(), transitions.end(),
+              [](const DraftTransition& lhs, const DraftTransition& rhs) {
+                if (lhs.from_clip != rhs.from_clip) {
+                  return lhs.from_clip < rhs.from_clip;
+                }
+                if (lhs.to_clip != rhs.to_clip) {
+                  return lhs.to_clip < rhs.to_clip;
+                }
+                return lhs.id < rhs.id;
+              });
   }
 
   bool operator==(const DraftTrack&) const noexcept = default;
@@ -144,11 +182,20 @@ struct DraftClipParams {
   bool operator==(const DraftClipParams&) const noexcept = default;
 };
 
+struct DraftEffectParams {
+  bool bypass = false;
+  std::map<std::string, core::AnimValue> args;
+
+  bool operator==(const DraftEffectParams&) const noexcept = default;
+};
+
 struct DraftParams {
   // 键为 track_id；仅保存与默认值不同的条目（canonical 规范化）。
   std::map<std::string, DraftTrackParams> tracks;
   // 键为 (track_id, clip_id)，与 DraftIdRegistry 的同轨唯一、跨轨隔离约定一致。
   std::map<std::pair<std::string, std::string>, DraftClipParams> clips;
+  // 键为转场/特效实例 ID（如 "tr_1"）；仅保存与默认值不同的条目（canonical 规范化）。
+  std::map<std::string, DraftEffectParams> effects;
 
   const DraftTrackParams& track_params(const std::string& track_id) const noexcept {
     static const DraftTrackParams kDefault{};
@@ -161,6 +208,12 @@ struct DraftParams {
     static const DraftClipParams kDefault{};
     const auto it = clips.find(std::make_pair(track_id, clip_id));
     return it == clips.end() ? kDefault : it->second;
+  }
+
+  const DraftEffectParams& effect_params(const std::string& effect_id) const noexcept {
+    static const DraftEffectParams kDefault{};
+    const auto it = effects.find(effect_id);
+    return it == effects.end() ? kDefault : it->second;
   }
 
   // Canonical 写入：若值等于默认参数则移除该键，避免假 diff。
@@ -179,6 +232,14 @@ struct DraftParams {
       return;
     }
     clips.insert_or_assign(std::move(key), value);
+  }
+
+  void set_effect_params(std::string effect_id, const DraftEffectParams& value) {
+    if (value == DraftEffectParams{}) {
+      effects.erase(effect_id);
+      return;
+    }
+    effects.insert_or_assign(std::move(effect_id), value);
   }
 
   bool operator==(const DraftParams&) const noexcept = default;

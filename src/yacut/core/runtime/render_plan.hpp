@@ -61,6 +61,8 @@ struct ClipDecodeOp {
   bool reversed = false;
   // 若该解码参与交叠转场（需双/多路并发不可被抢占），标记为 true 供预热器采用两段式策略。
   bool is_overlap_transition = false;
+  // 源素材越界采样策略（由 Clip::overflow_policy 透传至解码算子）。
+  EdgeOverflowPolicy overflow_policy = EdgeOverflowPolicy::transparent;
 };
 
 struct ImageLoadOp {
@@ -92,6 +94,12 @@ struct TransitionOp {
   // 不允许用素材尺寸兜底，否则转场期间分辨率与几何会随素材尺寸跳变。
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
+  // 动态特效包转场绑定与每帧求值结果（纯值快照，保持 RenderPlan 跨线程无锁）。
+  EffectId instance_id = 0;
+  AssetId package_asset_id = 0;
+  bool bypass = false;
+  double duration_sec = 0.0;
+  std::vector<NamedEvaluatedParam> evaluated_args;
 };
 
 struct MaskApplyOp {
@@ -147,6 +155,16 @@ struct ClipEffectSpec {
   double intensity = 1.0;
 };
 
+struct TransitionBindingSpec {
+  ClipId from_clip = 0;
+  ClipId to_clip = 0;
+  EffectId instance_id = 0;
+  AssetId package_asset_id = 0;
+  std::string mode = "cross_dissolve";
+
+  bool operator==(const TransitionBindingSpec&) const noexcept = default;
+};
+
 struct TrackModifierSpec {
   // 调节层：先将下方已积累图层合成为中间底图，施加 effects 后作为新底图继续向上叠加。
   bool is_adjustment_layer = false;
@@ -157,8 +175,10 @@ struct TrackModifierSpec {
   PortIndex matte_source_port = 0;
   bool matte_invert = false;
 
-  // 交叠转场扩展：默认 cross_dissolve；可选第 3/4 输入转场素材（如 Luma Wipe Matte / Overlay）。
+  // 交叠转场扩展：默认 cross_dissolve；支持按 (from_clip, to_clip) 绑定多条不同转场，
+  // 未命中时回退 transition_mode；可选第 3/4 输入转场素材（如 Luma Wipe Matte / Overlay）。
   std::string transition_mode = "cross_dissolve";
+  std::vector<TransitionBindingSpec> transitions;
   std::vector<Clip> transition_extra_clips;
 };
 

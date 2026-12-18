@@ -28,6 +28,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
+#include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/timeline/timeline.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/draft/draft_model.hpp"
@@ -37,6 +38,7 @@ namespace yacut::draft {
 
 using core::AssetId;
 using core::ClipId;
+using core::EffectId;
 using core::EffectParams;
 using core::Expected;
 using core::Timeline;
@@ -52,10 +54,12 @@ class DraftIdRegistry {
   AssetId intern_asset(std::string_view asset_id);
   TrackId intern_track(std::string_view scoped_track_key);
   ClipId intern_clip(std::string_view scoped_clip_key);
+  EffectId intern_effect(std::string_view effect_id);
 
   std::optional<AssetId> find_asset(std::string_view asset_id) const;
   std::optional<TrackId> find_track(std::string_view scoped_track_key) const;
   std::optional<ClipId> find_clip(std::string_view scoped_clip_key) const;
+  std::optional<EffectId> find_effect(std::string_view effect_id) const;
 
   static std::string make_track_key(std::string_view scope, std::string_view track_id);
   static std::string make_clip_key(std::string_view scope, std::string_view track_id,
@@ -65,9 +69,25 @@ class DraftIdRegistry {
   std::unordered_map<std::string, AssetId> assets_;
   std::unordered_map<std::string, TrackId> tracks_;
   std::unordered_map<std::string, ClipId> clips_;
+  std::unordered_map<std::string, EffectId> effects_;
   AssetId next_asset_id_ = 1;
   TrackId next_track_id_ = 1;
   ClipId next_clip_id_ = 1;
+  EffectId next_effect_id_ = 1;
+};
+
+// 编译期解析后的素材/特效包绑定条目：
+// - 常规文件型素材/资源包：is_logical_effect_package == false，resolved_path 指向落盘路径；
+// - 逻辑注册特效包（未在 L3 assets{} 声明，由 EffectPackageRegistry 按 logical_id 注册）：
+//   is_logical_effect_package == true，logical_id 为草稿引用的逻辑 package_id。
+struct DraftAssetBinding {
+  AssetId id = 0;
+  std::string draft_id;
+  std::string resolved_path;
+  bool is_logical_effect_package = false;
+  std::string logical_id;
+
+  bool operator==(const DraftAssetBinding&) const noexcept = default;
 };
 
 // 一次加载的编译产物：同时携带规范化后的结构化 DraftDocument 快照与运行时产物。
@@ -82,11 +102,19 @@ struct LoadResult {
   std::unordered_map<std::string, AssetId> assets;
   // 成功打开的素材：AssetId -> 解析后的平台路径。
   std::unordered_map<AssetId, std::string> asset_paths;
+  // 完整素材与特效包绑定表（同时覆盖 L3 路径型资源包与逻辑注册 package_id 资源包）。
+  std::unordered_map<AssetId, DraftAssetBinding> asset_bindings;
+  // 逻辑注册特效包快捷索引：AssetId -> logical package_id（供宿主经 EffectPackageRegistry 解析）。
+  std::unordered_map<AssetId, std::string> logical_effect_packages;
   // 轨道 id 原值 -> 运行时 TrackId。
   std::unordered_map<std::string, TrackId> track_ids;
   std::unordered_map<TrackId, TrackKind> track_kinds;
   // tracks[] 原顺序，即界面回显顺序；下标即显示位置。
   std::vector<TrackId> track_order;
+  // 轨道级修饰（含由 DraftTrack::transitions 编译出的 TransitionBindingSpec 列表）。
+  std::unordered_map<TrackId, core::TrackModifierSpec> track_modifiers;
+  // 转场/特效 id 原值 -> 运行时 EffectId。
+  std::unordered_map<std::string, EffectId> effect_ids;
   EffectParams effect_params;
   // 非致命异常；不影响加载成功。
   std::vector<std::string> warnings;

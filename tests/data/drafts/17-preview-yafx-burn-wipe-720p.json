@@ -1,0 +1,130 @@
+{
+  "version": 2,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": {
+      "path": "../media-720p/BigBuckBunny-720p-av.mp4"
+    },
+    "sintel": {
+      "path": "../media-720p/Sintel-720p.mp4"
+    },
+    "fx_burn": {
+      "path": "../packages/burn_wipe.yafx"
+    }
+  },
+  "tracks": [
+    {
+      "id": "v-main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c1",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": {
+            "start": 0,
+            "end": 3000
+          },
+          "source": {
+            "in": 2000
+          }
+        },
+        {
+          "id": "c2",
+          "type": "video",
+          "asset": "sintel",
+          "has_audio": false,
+          "layer": 0,
+          "timeline": {
+            "start": 3000,
+            "end": 6000
+          },
+          "source": {
+            "in": 2000
+          }
+        },
+        {
+          "id": "c3",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": {
+            "start": 6000,
+            "end": 9000
+          },
+          "source": {
+            "in": 5000
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "tr_burn",
+          "from_clip": "c1",
+          "to_clip": "c2",
+          "asset": "fx_burn",
+          "duration": 1200,
+          "alignment": 0.5,
+          "layout": "handle",
+          "overflow": "freeze_edge"
+        },
+        {
+          "id": "tr_burn_2",
+          "from_clip": "c2",
+          "to_clip": "c3",
+          "asset": "fx_burn",
+          "duration": 1200,
+          "alignment": 0.5,
+          "layout": "handle",
+          "overflow": "freeze_edge"
+        }
+      ]
+    }
+  ],
+  "params": {
+    "effects": {
+      "tr_burn": {
+        "bypass": false,
+        "args": {
+          "intensity": {
+            "type": "f64",
+            "keyframes": [
+              { "t": 0.0, "v": 0.4, "easing": "ease_in_out" },
+              { "t": 0.5, "v": 1.6, "easing": "ease_in_out" },
+              { "t": 1.0, "v": 0.3 }
+            ]
+          },
+          "edge_width": {
+            "type": "f64",
+            "value": 0.12
+          },
+          "edge_color": {
+            "type": "rgba",
+            "value": [1.0, 0.42, 0.08, 1.0]
+          }
+        }
+      },
+      "tr_burn_2": {
+        "bypass": false,
+        "args": {
+          "intensity": {
+            "type": "f64",
+            "value": 1.2
+          },
+          "edge_width": {
+            "type": "f64",
+            "value": 0.10
+          },
+          "edge_color": {
+            "type": "rgba",
+            "value": [0.25, 0.72, 1.0, 1.0]
+          }
+        }
+      }
+    }
+  }
+}

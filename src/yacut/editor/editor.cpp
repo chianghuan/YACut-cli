@@ -8,8 +8,10 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -70,6 +72,20 @@ bool wants_color_management(const EditorConfig& cfg) noexcept {
   return cfg.working_color_space == WorkingColorSpace::aces_cg || cfg.color_management.enabled ||
          !cfg.color_management.ocio_config_path.empty() ||
          !cfg.color_management.creative_lut_cube_path.empty();
+}
+
+bool has_yafx_suffix(std::string_view path) noexcept {
+  constexpr std::string_view kSuffix = ".yafx";
+  if (path.size() < kSuffix.size()) {
+    return false;
+  }
+  const std::string_view tail = path.substr(path.size() - kSuffix.size());
+  for (std::size_t i = 0; i < kSuffix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(tail[i])) != kSuffix[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool audio_track_membership_equal(const draft::DraftDocument& prev,
@@ -150,6 +166,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->content_ = content_;
   copy->document_ = document_;
   copy->last_change_level_ = last_change_level_;
+  copy->rebuild_count_ = rebuild_count_;
   copy->id_registry_ = id_registry_;
   copy->warnings_ = warnings_;
   copy->track_order_ = track_order_;
@@ -158,6 +175,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
   copy->runtime_->color_backend = runtime_->color_backend;
+  copy->runtime_->effect_packages = runtime_->effect_packages;
   runtime_->backends.copy_to(copy->runtime_->backends);
   if (core::EffectParamsVersion::Snapshot snap = runtime_->params.acquire()) {
     auto cloned_params = std::make_shared<core::EffectParams>(*snap);
@@ -321,6 +339,58 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     next.track_kinds.emplace(track, kind == draft::TrackKind::audio ? TrackKind::audio
                                                                     : TrackKind::video);
   }
+  next.track_modifiers = std::move(result.track_modifiers);
+
+  // 收集转场显式引用的特效包 AssetId，并为 .yafx 路径素材与逻辑 package_id 建立绑定及预加载。
+  std::unordered_set<core::AssetId> transition_package_ids;
+  for (const auto& [track_id, modifier] : next.track_modifiers) {
+    (void)track_id;
+    for (const core::TransitionBindingSpec& tr : modifier.transitions) {
+      if (tr.package_asset_id != 0) {
+        transition_package_ids.insert(tr.package_asset_id);
+      }
+    }
+  }
+  std::unordered_set<core::AssetId> failed_package_ids;
+  for (const auto& [asset_id, binding] : result.asset_bindings) {
+    if (binding.is_logical_effect_package) {
+      next.effect_package_bindings.emplace(
+          asset_id, EffectPackageAssetBinding{binding.logical_id, /*is_logical_id=*/true});
+      if (runtime_->effect_packages == nullptr ||
+          !runtime_->effect_packages->find_by_id(binding.logical_id)) {
+        result.warnings.push_back("effect package '" + binding.logical_id +
+                                  "' is not registered; falling back to cross_dissolve until "
+                                  "registered");
+      }
+    } else if (has_yafx_suffix(binding.resolved_path) ||
+               transition_package_ids.count(asset_id) > 0U) {
+      if (runtime_->effect_packages != nullptr) {
+        auto pkg = runtime_->effect_packages->load_from_path(binding.resolved_path);
+        if (pkg) {
+          next.effect_package_bindings.emplace(
+              asset_id, EffectPackageAssetBinding{binding.resolved_path, /*is_logical_id=*/false});
+        } else {
+          failed_package_ids.insert(asset_id);
+          result.warnings.push_back("effect package '" + binding.draft_id +
+                                    "': failed to load '" + binding.resolved_path +
+                                    "'; falling back to cross_dissolve");
+        }
+      }
+    }
+  }
+  // 加载失败的 .yafx 资产直接降级为内置 cross_dissolve，避免播放期每帧重复尝试读取损坏归档。
+  if (!failed_package_ids.empty()) {
+    for (auto& [track_id, modifier] : next.track_modifiers) {
+      (void)track_id;
+      for (core::TransitionBindingSpec& tr : modifier.transitions) {
+        if (failed_package_ids.count(tr.package_asset_id) > 0U) {
+          tr.package_asset_id = 0;
+          tr.mode = "cross_dissolve";
+        }
+      }
+    }
+  }
+
   next.canvas_width = result.canvas_width;
   next.canvas_height = result.canvas_height;
   next.duration = next.timeline.duration();
@@ -383,6 +453,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   }
   document_ = std::move(result.document);
   last_change_level_ = level;
+  ++rebuild_count_;
   id_registry_ = std::move(next_id_registry);
   track_order_ = std::move(result.track_order);
   warnings_ = std::move(merged_warnings);
@@ -396,6 +467,29 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
 }
 
 core::RationalFps YACutEditor::fps() const noexcept { return runtime_->fps; }
+
+Status YACutEditor::register_effect_package(std::string package_id,
+                                            std::filesystem::path local_path) {
+  if (!runtime_ || !runtime_->effect_packages) {
+    return ErrorCode::not_ready;
+  }
+  const Status st =
+      runtime_->effect_packages->register_package(std::move(package_id), local_path);
+  if (st.ok() && loaded_ && target_ == EditorTarget::player) {
+    static_cast<void>(player_->refresh_current_frame());
+  }
+  return st;
+}
+
+void YACutEditor::unregister_effect_package(std::string_view package_id) {
+  if (!runtime_ || !runtime_->effect_packages) {
+    return;
+  }
+  if (runtime_->effect_packages->unregister_package(package_id) && loaded_ &&
+      target_ == EditorTarget::player) {
+    static_cast<void>(player_->refresh_current_frame());
+  }
+}
 
 core::EffectParamsVersion& YACutEditor::effect_params() noexcept { return runtime_->params; }
 

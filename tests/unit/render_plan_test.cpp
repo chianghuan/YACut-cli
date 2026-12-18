@@ -491,3 +491,282 @@ TEST(RenderPlan, CachedBuilderRejectsReplacedSnapshotAndIsolatesEffectParams) {
   ASSERT_TRUE(comp3 != nullptr && comp3->layers.size() == 1);
   EXPECT_NEAR(comp3->layers[0].transform.scale_x, 1.0, 1e-6);
 }
+
+TEST(RenderPlan, PropagatesClipOverflowPolicyToClipDecodeOp) {
+  Timeline tl;
+  Clip c1 = make_clip(1, 0, 101, 0, 3000);
+  c1.overflow_policy = EdgeOverflowPolicy::freeze_edge;
+  Clip c2 = make_clip(2, 0, 102, 2000, 3000);
+  c2.overflow_policy = EdgeOverflowPolicy::loop;
+  Clip c3 = make_clip(3, 1, 103, 0, 5000, 1);  // 默认 transparent
+  ASSERT_TRUE(tl.add_clip(c1).ok());
+  ASSERT_TRUE(tl.add_clip(c2).ok());
+  ASSERT_TRUE(tl.add_clip(c3).ok());
+
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
+
+  CachedRenderPlanBuilder builder;
+  const RenderPlan p1 = builder.build(spec, ms(2200));
+  const RenderPlan p2 = builder.build(spec, ms(2600));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+
+  auto check_policies = [](const RenderPlan& plan) {
+    const auto targets = extract_decode_targets(plan);
+    ASSERT_EQ(targets.size(), std::size_t{3});
+    for (const ClipDecodeOp& dec : targets) {
+      if (dec.clip_id == ClipId{1}) {
+        EXPECT_EQ(dec.overflow_policy, EdgeOverflowPolicy::freeze_edge);
+      } else if (dec.clip_id == ClipId{2}) {
+        EXPECT_EQ(dec.overflow_policy, EdgeOverflowPolicy::loop);
+      } else if (dec.clip_id == ClipId{3}) {
+        EXPECT_EQ(dec.overflow_policy, EdgeOverflowPolicy::transparent);
+      }
+    }
+  };
+  check_policies(p1);
+  check_policies(p2);
+}
+
+TEST(RenderPlan, MatchesMultipleTransitionBindingsAndFallsBackPerPair) {
+  Timeline tl;
+  // Track 0 上存在 3 个交叠区间：
+  // - (1, 2): [2000, 3000) dur=1.0s -> 绑定 burn_wipe (fx=101, pkg=501)
+  // - (2, 3): [4500, 6000) dur=1.5s -> 绑定 glitch (fx=102, pkg=502)
+  // - (3, 4): [7500, 8000) dur=0.5s -> 未绑定，回退 transition_mode="luma_wipe"
+  ASSERT_TRUE(tl.add_clip(make_clip(1, 0, 11, 0, 3000)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(2, 0, 12, 2000, 4000)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(3, 0, 13, 4500, 3500)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(4, 0, 14, 7500, 2500)).ok());
+
+  SequenceSpec spec;
+  spec.timeline = std::make_shared<const Timeline>(tl);
+  TrackModifierSpec mod;
+  mod.transition_mode = "luma_wipe";
+  mod.transitions.push_back(TransitionBindingSpec{
+      .from_clip = 1, .to_clip = 2, .instance_id = 101, .package_asset_id = 501, .mode = "burn_wipe"});
+  mod.transitions.push_back(TransitionBindingSpec{
+      .from_clip = 2, .to_clip = 3, .instance_id = 102, .package_asset_id = 502, .mode = "glitch"});
+  spec.track_modifiers.emplace(TrackId{0}, std::move(mod));
+
+  EffectParams params;
+  AnimatedEffectParams fx1;
+  fx1.args.push_back(NamedAnimParam{
+      "intensity",
+      AnimTrack<double>::from_keyframes({
+          AnimKeyframe<double>{.t = 0.0, .value = 0.0},
+          AnimKeyframe<double>{.t = 1.0, .value = 2.0},
+      }),
+  });
+  params.set_effect(EffectId{101}, std::move(fx1));
+
+  AnimatedEffectParams fx2;
+  fx2.bypass = true;
+  fx2.args.push_back(NamedAnimParam{"amount", AnimTrack<double>{0.75}});
+  params.set_effect(EffectId{102}, std::move(fx2));
+
+  auto find_trans = [](const RenderPlan& plan) -> const TransitionOp* {
+    for (const RenderNode& n : plan.nodes) {
+      if (const auto* t = std::get_if<TransitionOp>(&n.op)) {
+        return t;
+      }
+    }
+    return nullptr;
+  };
+
+  // 第 1 段转场 [2000, 3000) @ 2500ms -> progress=0.5, intensity=1.0
+  const RenderPlan p1 = build_render_plan(spec, ms(2500), &params);
+  ASSERT_TRUE(validate_render_plan(p1));
+  const TransitionOp* t1 = find_trans(p1);
+  ASSERT_TRUE(t1 != nullptr);
+  EXPECT_EQ(t1->mode, std::string("burn_wipe"));
+  EXPECT_EQ(t1->instance_id, EffectId{101});
+  EXPECT_EQ(t1->package_asset_id, AssetId{501});
+  EXPECT_FALSE(t1->bypass);
+  EXPECT_NEAR(t1->progress, 0.5F, 1e-5F);
+  EXPECT_NEAR(t1->duration_sec, 1.0, 1e-6);
+  ASSERT_EQ(t1->evaluated_args.size(), std::size_t{1});
+  EXPECT_EQ(t1->evaluated_args[0].name, std::string("intensity"));
+  EXPECT_NEAR(std::get<double>(t1->evaluated_args[0].value), 1.0, 1e-5);
+
+  // 第 2 段转场 [4500, 6000) @ 5250ms -> progress=0.5, duration=1.5s, bypass=true
+  const RenderPlan p2 = build_render_plan(spec, ms(5250), &params);
+  ASSERT_TRUE(validate_render_plan(p2));
+  const TransitionOp* t2 = find_trans(p2);
+  ASSERT_TRUE(t2 != nullptr);
+  EXPECT_EQ(t2->mode, std::string("glitch"));
+  EXPECT_EQ(t2->instance_id, EffectId{102});
+  EXPECT_EQ(t2->package_asset_id, AssetId{502});
+  EXPECT_TRUE(t2->bypass);
+  EXPECT_NEAR(t2->progress, 0.5F, 1e-5F);
+  EXPECT_NEAR(t2->duration_sec, 1.5, 1e-6);
+  ASSERT_EQ(t2->evaluated_args.size(), std::size_t{1});
+  EXPECT_NEAR(std::get<double>(t2->evaluated_args[0].value), 0.75, 1e-6);
+
+  // 第 3 段转场 [7500, 8000) @ 7750ms -> 未绑定，回退 luma_wipe，无 instance_id
+  const RenderPlan p3 = build_render_plan(spec, ms(7750), &params);
+  ASSERT_TRUE(validate_render_plan(p3));
+  const TransitionOp* t3 = find_trans(p3);
+  ASSERT_TRUE(t3 != nullptr);
+  EXPECT_EQ(t3->mode, std::string("luma_wipe"));
+  EXPECT_EQ(t3->instance_id, EffectId{0});
+  EXPECT_EQ(t3->package_asset_id, AssetId{0});
+  EXPECT_FALSE(t3->bypass);
+  EXPECT_NEAR(t3->progress, 0.5F, 1e-5F);
+  EXPECT_NEAR(t3->duration_sec, 0.5, 1e-6);
+  EXPECT_TRUE(t3->evaluated_args.empty());
+}
+
+TEST(RenderPlan, CachedBuilderRefreshesTransitionProgressBypassAndArgsCleanly) {
+  Timeline tl;
+  ASSERT_TRUE(tl.add_clip(make_clip(1, 0, 101, 0, 3000)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(2, 0, 102, 2000, 3000)).ok());
+
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
+  TrackModifierSpec mod;
+  mod.transitions.push_back(TransitionBindingSpec{
+      .from_clip = 1, .to_clip = 2, .instance_id = 77, .package_asset_id = 88, .mode = "burn_wipe"});
+  spec->track_modifiers.emplace(TrackId{0}, std::move(mod));
+
+  EffectParams params_v1;
+  AnimatedEffectParams fx_v1;
+  fx_v1.bypass = false;
+  fx_v1.args.push_back(NamedAnimParam{
+      "intensity",
+      AnimTrack<double>::from_keyframes({
+          AnimKeyframe<double>{.t = 0.0, .value = 0.0},
+          AnimKeyframe<double>{.t = 1.0, .value = 2.0},
+      }),
+  });
+  fx_v1.args.push_back(NamedAnimParam{
+      "edge_color",
+      AnimTrack<ColorRGBA>{ColorRGBA{1.0F, 0.5F, 0.25F, 1.0F}},
+  });
+  params_v1.set_effect(EffectId{77}, std::move(fx_v1));
+
+  auto find_trans = [](const RenderPlan& plan) -> const TransitionOp* {
+    for (const RenderNode& n : plan.nodes) {
+      if (const auto* t = std::get_if<TransitionOp>(&n.op)) {
+        return t;
+      }
+    }
+    return nullptr;
+  };
+
+  CachedRenderPlanBuilder builder;
+
+  // Frame 1 (cache miss): t = 2200ms -> progress=0.2, intensity=0.4
+  const RenderPlan p1 = builder.build(spec, ms(2200), &params_v1);
+  ASSERT_TRUE(validate_render_plan(p1));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{0});
+  const TransitionOp* t1 = find_trans(p1);
+  ASSERT_TRUE(t1 != nullptr);
+  EXPECT_EQ(t1->instance_id, EffectId{77});
+  EXPECT_EQ(t1->package_asset_id, AssetId{88});
+  EXPECT_NEAR(t1->duration_sec, 1.0, 1e-6);
+  EXPECT_NEAR(t1->progress, 0.2F, 1e-5F);
+  EXPECT_FALSE(t1->bypass);
+  ASSERT_EQ(t1->evaluated_args.size(), std::size_t{2});
+  EXPECT_NEAR(std::get<double>(t1->evaluated_args[0].value), 0.4, 1e-5);
+
+  // Frame 2 (cache hit): t = 2750ms -> progress=0.75, intensity=1.5
+  const RenderPlan p2 = builder.build(spec, ms(2750), &params_v1);
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+  const TransitionOp* t2 = find_trans(p2);
+  ASSERT_TRUE(t2 != nullptr);
+  EXPECT_EQ(t2->instance_id, EffectId{77});
+  EXPECT_EQ(t2->package_asset_id, AssetId{88});
+  EXPECT_NEAR(t2->duration_sec, 1.0, 1e-6);
+  EXPECT_NEAR(t2->progress, 0.75F, 1e-5F);
+  EXPECT_FALSE(t2->bypass);
+  ASSERT_EQ(t2->evaluated_args.size(), std::size_t{2});
+  EXPECT_NEAR(std::get<double>(t2->evaluated_args[0].value), 1.5, 1e-5);
+
+  // Frame 3 (cache hit + L1 热更): bypass=true, intensity=0.9，零 rebuild。
+  EffectParams params_v2;
+  AnimatedEffectParams fx_v2;
+  fx_v2.bypass = true;
+  fx_v2.args.push_back(NamedAnimParam{"intensity", AnimTrack<double>{0.9}});
+  params_v2.set_effect(EffectId{77}, std::move(fx_v2));
+
+  const RenderPlan p3 = builder.build(spec, ms(2800), &params_v2);
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{2});
+  const TransitionOp* t3 = find_trans(p3);
+  ASSERT_TRUE(t3 != nullptr);
+  EXPECT_EQ(t3->instance_id, EffectId{77});
+  EXPECT_EQ(t3->package_asset_id, AssetId{88});
+  EXPECT_NEAR(t3->duration_sec, 1.0, 1e-6);
+  EXPECT_NEAR(t3->progress, 0.8F, 1e-5F);
+  EXPECT_TRUE(t3->bypass);
+  ASSERT_EQ(t3->evaluated_args.size(), std::size_t{1});
+  EXPECT_NEAR(std::get<double>(t3->evaluated_args[0].value), 0.9, 1e-5);
+
+  // Frame 4 (cache hit + nullptr EffectParams): 不得残留上一帧的 bypass/evaluated_args，
+  // 且 instance_id / package_asset_id / duration_sec 保持完好。
+  const RenderPlan p4 = builder.build(spec, ms(2900), nullptr);
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{3});
+  const TransitionOp* t4 = find_trans(p4);
+  ASSERT_TRUE(t4 != nullptr);
+  EXPECT_EQ(t4->instance_id, EffectId{77});
+  EXPECT_EQ(t4->package_asset_id, AssetId{88});
+  EXPECT_NEAR(t4->duration_sec, 1.0, 1e-6);
+  EXPECT_NEAR(t4->progress, 0.9F, 1e-5F);
+  EXPECT_FALSE(t4->bypass);
+  EXPECT_TRUE(t4->evaluated_args.empty());
+}
+
+TEST(RenderPlan, MatchesTransitionBindingWhenSameTimelineStartHasInvertedClipIds) {
+  // 回归测试：满时长 ripple 或 alignment==1.0 满前置 handle 导致两片段 timeline_start 相同，
+  // 且因持久 DraftIdRegistry 历史发号使 from_clip.id (20) > to_clip.id (10)。
+  // Timeline 按 ClipId 升序返回 [10, 20]，PlanCompiler 必须识别绑定并恢复 A=20 / B=10 顺序。
+  Timeline tl;
+  ASSERT_TRUE(tl.add_clip(make_clip(20, 0, 201, 0, 1000)).ok());
+  ASSERT_TRUE(tl.add_clip(make_clip(10, 0, 101, 0, 3000)).ok());
+
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = std::make_shared<const Timeline>(tl);
+  TrackModifierSpec mod;
+  mod.transitions.push_back(TransitionBindingSpec{
+      .from_clip = 20, .to_clip = 10, .instance_id = 99, .package_asset_id = 555, .mode = "yafx"});
+  spec->track_modifiers.emplace(TrackId{0}, std::move(mod));
+
+  EffectParams params;
+  AnimatedEffectParams fx;
+  fx.args.push_back(NamedAnimParam{"intensity", AnimTrack<double>{1.25}});
+  params.set_effect(EffectId{99}, std::move(fx));
+
+  CachedRenderPlanBuilder builder;
+  const RenderPlan plan = builder.build(spec, ms(400), &params);
+  ASSERT_TRUE(validate_render_plan(plan));
+
+  const RenderNode* trans_node = nullptr;
+  for (const RenderNode& n : plan.nodes) {
+    if (std::holds_alternative<TransitionOp>(n.op)) {
+      trans_node = &n;
+      break;
+    }
+  }
+  ASSERT_TRUE(trans_node != nullptr);
+  ASSERT_EQ(trans_node->inputs.size(), std::size_t{2});
+
+  const auto& trans = std::get<TransitionOp>(trans_node->op);
+  EXPECT_EQ(trans.mode, std::string("yafx"));
+  EXPECT_EQ(trans.instance_id, EffectId{99});
+  EXPECT_EQ(trans.package_asset_id, AssetId{555});
+  EXPECT_NEAR(trans.progress, 0.4F, 1e-5F);
+  EXPECT_NEAR(trans.duration_sec, 1.0, 1e-6);
+  ASSERT_EQ(trans.evaluated_args.size(), std::size_t{1});
+  EXPECT_NEAR(std::get<double>(trans.evaluated_args[0].value), 1.25, 1e-6);
+
+  // 验证 input[0] 为 from_clip (20)，input[1] 为 to_clip (10)。
+  const auto& norm_a = std::get<ColorNormalizeOp>(plan.nodes[trans_node->inputs[0].node].op);
+  const auto& norm_b = std::get<ColorNormalizeOp>(plan.nodes[trans_node->inputs[1].node].op);
+  EXPECT_EQ(norm_a.clip_id, ClipId{20});
+  EXPECT_EQ(norm_b.clip_id, ClipId{10});
+}

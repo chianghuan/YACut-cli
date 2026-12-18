@@ -559,7 +559,7 @@ class ICustomShaderRenderer {
   - 新增 `src/yacut/effect/` 目录（CMake 目标 `yacut_effect` / `yacut::effect`），定义 `EffectManifest`、`EffectParamDecl`（复用 `core::AnimValueType`）、`EffectTextureSlot`、`UniformBufferLayout`、`EffectScriptDecl`（**预留字段**：解析并保存，MVP 阶段允许为空；若非空且尚未启用脚本引擎则打 warning 走直通）；
   - 定义 `IEffectParamEvaluator` 抽象接口（输入 `(SystemUniforms, EvaluatedArgs)` → 输出 `EffectEvalPlan { std::vector<PassDispatch> }`），MVP 提供默认实现 `DirectUniformEvaluator`（直接按 `uniform_buffer.fields` 打包 `std140` 字节流，单 Pass）。
 - **Step 1.2（✅ `.yafx` 动态加载器与 SPIR-V 门禁校验）**：
-  - 集成单文件 `third_party/miniz/`（v3.0.2）与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 去重缓存、`register_package`/`unregister_package`/`reload_from_path` 逻辑 ID 注册（`YACutEditor::register_effect_package` 门面转发将在阶段 3 接入）；
+  - 集成单文件 `third_party/miniz/`（v3.0.2）与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 去重缓存、`register_package`/`unregister_package`/`reload_from_path` 逻辑 ID 注册（`YACutEditor::register_effect_package` / `unregister_effect_package` 门面已在阶段 3 接通）；
   - 落地纯 C++ SPIR-V 运行期门禁校验（Magic `0x07230203`、Version ∈ `[1.0, 1.3]`、`OpCapability` 白名单 `{Matrix, Shader, Sampled1D, Image1D}`、零 `OpExtension`、UBO ≤ 16 KB / 纹理槽 ≤ 8 校验）。
 - **Step 1.3（✅ 离线打包脚本 + 样板转场包）**：
   - 编写 `tools/pack_yafx.py`：调用 `glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3` → `spirv-val --target-env vulkan1.1` → `spirv-cross --msl --msl-version 20300 --msl-decoration-binding --rename-entry-point main frag_main frag` + `--reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包确定性 `.yafx`；
@@ -582,20 +582,22 @@ class ICustomShaderRenderer {
 
 ---
 
-### 阶段 3：草稿 L2/L1 模型、`Timeline` 展开与 `RenderPlan` 接通
+### 阶段 3（✅ 已完成）：草稿 L2/L1 模型、`Timeline` 展开与 `RenderPlan` 接通
 
-- **Step 3.1（L2 `DraftTransition` 解析与编译展开）**：
-  - 在 [draft_model.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/draft/draft_model.hpp) 新增 `DraftTransition`（`id`, `from_clip`, `to_clip`, `asset_id`, `duration_ms`, `alignment`, `layout: handle|ripple`, `overflow: freeze_edge|transparent|loop`）与 `DraftTrack::transitions`；
-  - 在 `compile_draft()` 实现严谨的 `duration + alignment` 展开逻辑（推导 `pre`/`post`、按有符号速率外推源时刻、相邻边界与三路交叠校验、`overflow` 标记传递），并向下兼容无 `transitions[]` 的隐式 `cross_dissolve`。
-- **Step 3.2（L1 `params.effects[id]` 与 `DraftIdRegistry::intern_effect`）**：
-  - 补全 `DraftIdRegistry::intern_effect()`；
-  - 在 `DraftParams` 与 [effect_params.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/effect_params.hpp) 新增 `effects` 表，支持 `bypass` 与带显式 `"type"` 标签的任意 `AnimValue` 关键帧曲线（归一化进度 `t ∈ [0.0, 1.0]`），走 `EffectParamsVersion` 原子快照热更。
-- **Step 3.3（`RenderPlan` 与 `TransitionOp` 闭环）**：
-  - 扩展 `TransitionOp` 携带 `instance_id`、`package_asset_id`、`bypass`、`duration_sec`、`evaluated_args`（并更新 `CachedRenderPlanBuilder` 原地刷新逻辑）；
-  - 升级 [transition_op.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/ops/transition_op.cpp)：支持 `overflow` 越界处理、A/B 多分辨率画布 `fit_transform` 归一化、调用 `IEffectParamEvaluator` 打包 UBO 并提交 `custom_shader_renderer()`；CPU/Mock 或加载失败时优雅降级为 `cross_dissolve`。
-- **验收标准**：
-  - 单元测试覆盖 `handle`/`ripple` 展开、`alignment = 0.0 / 0.5 / 1.0`、`overflow = freeze_edge` 超长转场、L2 改时长触发重建、L1 改参数/关键帧零 rebuild；
-  - 新增 1 份 preview 测试草稿在 `yacut_macos_preview` 实跑验证（含播放态 L1 实时调参、暂停态即时刷静帧、Scrub 与导出一致）。
+- **Step 3.1（✅ L2 `DraftTransition` 解析与编译展开）**：
+  - 在 [draft_model.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/draft/draft_model.hpp) 新增 `TransitionLayout`、`DraftTransition`（`id`, `from_clip`, `to_clip`, `asset_id`, `duration_ms`, `alignment`, `layout: handle|ripple`, `overflow: freeze_edge|transparent|loop`）与 `DraftTrack::transitions` + `normalize_transitions()`；
+  - 在 `compile_draft()` 实现严谨的 `duration + alignment` 展开逻辑（推导 `pre`/`post`、按有符号速率外推源时刻、相邻边界与比例三路交叠裁剪、`overflow_policy` 透传、伴随音频同窗同步与交叉淡化底线），同时支持 L3 路径型资源包与逻辑 `package_id` 注册绑定，并向下兼容无 `transitions[]` 的隐式 `cross_dissolve`。
+- **Step 3.2（✅ L1 `params.effects[id]` 与 `DraftIdRegistry::intern_effect`）**：
+  - 补全 `DraftIdRegistry::intern_effect()` / `find_effect()`；
+  - 在 `DraftParams`（`DraftEffectParams`）与 [effect_params.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/effect_params.hpp)（`NamedAnimParam` / `AnimatedEffectParams` / `NamedEvaluatedParam` / `EvaluatedEffectParams` / `set_effect` / `find_effect` / `eval_effect`）新增 `effects` 表，支持 `bypass` 与全部 9 种 `AnimValueType`（显式 `"type"` 标签与裸字面量推断、关键帧曲线与 RFC 7396 Patch），走 `EffectParamsVersion` 原子快照零 rebuild 热更并保活伴随音频交叉淡化底线。
+- **Step 3.3（✅ `RenderPlan`、`TransitionOp` 与 `YACutEditor` 全链路闭环）**：
+  - 在 [render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp) 扩展 `ClipDecodeOp::overflow_policy`、`TransitionBindingSpec`、`TrackModifierSpec::transitions`、`TransitionOp`（`instance_id`、`package_asset_id`、`bypass`、`duration_sec`、`evaluated_args`）并升级 `CachedRenderPlanBuilder` 原地刷新；
+  - 在 [clip_decode_op.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/ops/clip_decode_op.cpp) 与 [render_node_evaluator.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/render_node_evaluator.cpp) 落地共享确定性 `overflow_policy` 采样夹紧/循环；在 [transition_op.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/ops/transition_op.cpp) 落地 `bypass` 硬切、A/B 多分辨率画布 `fit_transform` 归一化、`IEffectParamEvaluator` UBO 打包与多 Pass `"rt_*"` 循环提交 `custom_shader_renderer()`（CPU/Mock 或失败时优雅降级为 `cross_dissolve`）；
+  - 在 `YACutEditor` 接通 `register_effect_package()` / `unregister_effect_package()`、共享 `EffectPackageRegistry`（跨 Player / Exporter / Grabber 与 `clone()`）及 preview 样板草稿 `tests/data/drafts/17-preview-yafx-burn-wipe-720p.json`。
+- **验收状态**：
+  - `build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `RenderPlan` / `EffectParams` / `DraftTransition` / `TransitionYafxE2E` + `yacut_engine_smoke_tests`）及 `build/asan` / `build/tsan`（零项目代码竞态）全通；
+  - `build/bench` 实测 `metal_custom_shader_burn_wipe_1080p` Median `0.294 ms`（`3401 fps`）、`effect_direct_uniform_eval_100k` Median `14.49 ms`（`6.90M frames/s`）；
+  - `yacut_macos_preview tests/data/drafts/17-preview-yafx-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[fg.transition]` p50 `0.251 ms`。
 
 ---
 

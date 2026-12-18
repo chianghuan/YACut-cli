@@ -13,6 +13,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/timeline/timeline.hpp"
 
@@ -27,11 +28,20 @@ using AssetTable = std::unordered_map<core::AssetId, AssetEntry>;
 enum class TrackKind : std::uint8_t { video, audio };
 using TrackKindTable = std::unordered_map<core::TrackId, TrackKind>;
 
+struct EffectPackageAssetBinding {
+  std::string ref;
+  bool is_logical_id = false;
+};
+using EffectPackageBindingTable = std::unordered_map<core::AssetId, EffectPackageAssetBinding>;
+using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifierSpec>;
+
 // 播放器与编辑器所需的全部内容快照，创建/重建时整份拷贝，运行期只读。
 struct EditorContent {
   core::Timeline timeline;
   AssetTable assets;
   TrackKindTable track_kinds;
+  TrackModifierTable track_modifiers;
+  EffectPackageBindingTable effect_package_bindings;
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
   std::chrono::nanoseconds duration{0};

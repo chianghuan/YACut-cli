@@ -80,6 +80,11 @@ void RenderNodeEvaluator::set_assets(std::unordered_map<core::AssetId, AssetEntr
   impl_->ctx.assets = std::move(sources);
 }
 
+void RenderNodeEvaluator::set_effect_package_bindings(
+    const EffectPackageBindingTable& bindings) {
+  impl_->ctx.set_effect_package_bindings(bindings);
+}
+
 void RenderNodeEvaluator::set_track_count(std::size_t track_count) noexcept {
   // 软上限为 0（桌面端默认不限制）时，不额外裁剪闲置 cooldown 槽数，仅靠 TTL 回收。
   if (impl_->config.session_config.soft_max_decoders == 0U) {
@@ -447,6 +452,20 @@ void RenderNodeEvaluator::quiesce(std::uint64_t /*epoch*/,
       });
 }
 
+namespace {
+
+std::unordered_map<core::ClipId, core::EdgeOverflowPolicy> build_clip_overflow_map(
+    const core::Timeline& timeline) {
+  std::unordered_map<core::ClipId, core::EdgeOverflowPolicy> out;
+  out.reserve(timeline.clips().size());
+  for (const core::Clip& clip : timeline.clips()) {
+    out.emplace(clip.id, clip.overflow_policy);
+  }
+  return out;
+}
+
+}  // namespace
+
 core::Status RenderNodeEvaluator::position_sources(const EditorContent& content,
                                                     std::uint64_t epoch,
                                                     std::chrono::nanoseconds target,
@@ -459,6 +478,7 @@ core::Status RenderNodeEvaluator::position_sources(const EditorContent& content,
     }
     active_reqs.emplace(req.clip_id, req);
   }
+  const auto overflow_policies = build_clip_overflow_map(content.timeline);
 
   core::Status first_err{};
   impl_->ctx.sessions().for_each_session(
@@ -467,8 +487,14 @@ core::Status RenderNodeEvaluator::position_sources(const EditorContent& content,
         auto* real = static_cast<RealClipDecodeSession*>(sess.get());
         const auto found = active_reqs.find(clip_id);
         if (found != active_reqs.end()) {
-          const core::Status st =
-              real->position_for_epoch(epoch, found->second, hint, force_reposition);
+          core::ClipRequest req = found->second;
+          if (const auto pol_it = overflow_policies.find(clip_id);
+              pol_it != overflow_policies.end() &&
+              pol_it->second != core::EdgeOverflowPolicy::transparent) {
+            req.source_ts = normalize_overflow_source_ts(req.source_ts, pol_it->second,
+                                                         real->duration(), impl_->ctx.runtime.fps);
+          }
+          const core::Status st = real->position_for_epoch(epoch, req, hint, force_reposition);
           if (!st.ok() && first_err.ok()) {
             first_err = st;
           }
@@ -488,12 +514,20 @@ core::Status RenderNodeEvaluator::reset_local(const EditorContent& content, std:
     }
     active_reqs.emplace(req.clip_id, req);
   }
+  const auto overflow_policies = build_clip_overflow_map(content.timeline);
   impl_->ctx.sessions().for_each_session(
       [&](core::ClipId clip_id, core::AssetId, pipeline::ClipSessionState,
           const std::shared_ptr<pipeline::IClipDecodeSession>& sess) {
         if (const auto found = active_reqs.find(clip_id); found != active_reqs.end()) {
-          static_cast<RealClipDecodeSession*>(sess.get())
-              ->reset_local_for_epoch(epoch, found->second.source_ts);
+          auto* real = static_cast<RealClipDecodeSession*>(sess.get());
+          std::chrono::nanoseconds source_ts = found->second.source_ts;
+          if (const auto pol_it = overflow_policies.find(clip_id);
+              pol_it != overflow_policies.end() &&
+              pol_it->second != core::EdgeOverflowPolicy::transparent) {
+            source_ts = normalize_overflow_source_ts(source_ts, pol_it->second, real->duration(),
+                                                     impl_->ctx.runtime.fps);
+          }
+          real->reset_local_for_epoch(epoch, source_ts);
         }
       });
   return {};

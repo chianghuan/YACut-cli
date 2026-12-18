@@ -77,13 +77,60 @@ std::array<float, 16> fit_transform_matrix(const core::LayerTransform& transform
   return core::fit_transform_matrix(transform, src_width, src_height, canvas_width, canvas_height);
 }
 
+std::chrono::nanoseconds nominal_frame_step(const core::RationalFps& fps) noexcept {
+  const std::int64_t num = static_cast<std::int64_t>(std::max<std::uint32_t>(fps.num, 1U));
+  const std::int64_t den = static_cast<std::int64_t>(std::max<std::uint32_t>(fps.den, 1U));
+  return std::chrono::nanoseconds(std::max<std::int64_t>(1, (1'000'000'000LL * den) / num));
+}
+
+std::chrono::nanoseconds wrap_euclidean_ns(std::chrono::nanoseconds ts,
+                                           std::chrono::nanoseconds period) noexcept {
+  const std::int64_t dur = period.count();
+  if (dur <= 0) {
+    return std::chrono::nanoseconds::zero();
+  }
+  std::int64_t rem = ts.count() % dur;
+  if (rem < 0) {
+    rem += dur;
+  }
+  return std::chrono::nanoseconds{rem};
+}
+
+std::chrono::nanoseconds normalize_overflow_source_ts(
+    std::chrono::nanoseconds source_ts, core::EdgeOverflowPolicy policy,
+    std::chrono::nanoseconds media_dur, const core::RationalFps& fps) noexcept {
+  if (policy == core::EdgeOverflowPolicy::transparent) {
+    return source_ts;
+  }
+  if (policy == core::EdgeOverflowPolicy::freeze_edge) {
+    if (source_ts < std::chrono::nanoseconds::zero()) {
+      return std::chrono::nanoseconds::zero();
+    }
+    if (media_dur > std::chrono::nanoseconds::zero() && source_ts >= media_dur) {
+      const std::chrono::nanoseconds frame_step = nominal_frame_step(fps);
+      return (media_dur > frame_step) ? (media_dur - frame_step)
+                                      : std::chrono::nanoseconds::zero();
+    }
+    return source_ts;
+  }
+  if (policy == core::EdgeOverflowPolicy::loop) {
+    if (media_dur > std::chrono::nanoseconds::zero()) {
+      return wrap_euclidean_ns(source_ts, media_dur);
+    }
+    return std::max(std::chrono::nanoseconds::zero(), source_ts);
+  }
+  return source_ts;
+}
+
 OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
                      const pipeline::ClipSessionManagerConfig& session_config)
     : runtime(rt),
       renderer(rend),
       packet_pool(dynamic_packet_traits(), 32),
       image_decoders(create_image_decoders(rt.backends)),
-      effect_packages(std::make_shared<effect::EffectPackageRegistry>()),
+      effect_packages(rt.effect_packages ? rt.effect_packages
+                                         : std::make_shared<effect::EffectPackageRegistry>()),
+      effect_evaluator(std::make_shared<effect::DirectUniformEvaluator>()),
       effect_gpu_cache_(renderer, image_decoders),
       probe_cache_(std::make_unique<SourceProbeCache>()) {
   session_manager_ = std::make_unique<pipeline::ClipSessionManager>(
@@ -183,6 +230,86 @@ std::optional<std::string> OpContext::asset_path(core::AssetId asset_id) {
     return std::nullopt;
   }
   return it->second.path;
+}
+
+void OpContext::bind_effect_package(core::AssetId asset_id, std::string package_ref,
+                                    bool is_logical_id) {
+  std::lock_guard<std::mutex> lock(mutex);
+  failed_effect_packages_.erase(asset_id);
+  effect_package_bindings_.insert_or_assign(
+      asset_id, EffectPackageAssetBinding{std::move(package_ref), is_logical_id});
+}
+
+void OpContext::set_effect_package_bindings(EffectPackageBindingTable bindings) {
+  std::lock_guard<std::mutex> lock(mutex);
+  failed_effect_packages_.clear();
+  effect_package_bindings_ = std::move(bindings);
+}
+
+void OpContext::unbind_effect_package(core::AssetId asset_id) {
+  std::lock_guard<std::mutex> lock(mutex);
+  failed_effect_packages_.erase(asset_id);
+  effect_package_bindings_.erase(asset_id);
+}
+
+void OpContext::clear_effect_package_bindings() {
+  std::lock_guard<std::mutex> lock(mutex);
+  failed_effect_packages_.clear();
+  effect_package_bindings_.clear();
+}
+
+std::shared_ptr<const effect::EffectPackage> OpContext::resolve_effect_package(
+    core::AssetId asset_id) {
+  if (asset_id == 0 || effect_packages == nullptr) {
+    return nullptr;
+  }
+  std::optional<EffectPackageAssetBinding> binding;
+  std::optional<std::string> fallback_path;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (failed_effect_packages_.count(asset_id) > 0U) {
+      return nullptr;
+    }
+    if (const auto it = effect_package_bindings_.find(asset_id);
+        it != effect_package_bindings_.end()) {
+      binding = it->second;
+    } else if (const auto asset_it = assets.find(asset_id); asset_it != assets.end()) {
+      fallback_path = asset_it->second.path;
+    }
+  }
+
+  if (binding.has_value()) {
+    if (binding->ref.empty()) {
+      return nullptr;
+    }
+    if (binding->is_logical_id) {
+      // 逻辑 ID 支持运行期动态热注册/注销，不写入 failed_effect_packages_。
+      return effect_packages->find_by_id(binding->ref);
+    }
+    if (auto by_id = effect_packages->find_by_id(binding->ref)) {
+      return by_id;
+    }
+    auto loaded = effect_packages->load_from_path(binding->ref);
+    if (loaded) {
+      return std::move(loaded.value());
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    failed_effect_packages_.insert(asset_id);
+    return nullptr;
+  }
+
+  if (fallback_path.has_value() && !fallback_path->empty()) {
+    if (auto by_id = effect_packages->find_by_id(*fallback_path)) {
+      return by_id;
+    }
+    auto loaded = effect_packages->load_from_path(*fallback_path);
+    if (loaded) {
+      return std::move(loaded.value());
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    failed_effect_packages_.insert(asset_id);
+  }
+  return nullptr;
 }
 
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {

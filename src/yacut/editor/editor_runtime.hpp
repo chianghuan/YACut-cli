@@ -24,6 +24,7 @@
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
+#include "yacut/effect/effect_package.hpp"
 #include "yacut/hal/media_info.hpp"
 
 namespace yacut::editor {
@@ -86,6 +87,9 @@ struct EditorRuntime {
   std::atomic<bool> clear_transparent_canvas{false};
   // 显式色彩管理后端（桌面端 OCIO v2 ACES 2.0 / 外部 .ocio；移动端 BuiltinColorBackend）。
   std::shared_ptr<const core::IColorManagementBackend> color_backend;
+  // .yafx 特效包线程安全注册表（跨 Player / Exporter / Grabber / clone 共享不可变快照）。
+  std::shared_ptr<effect::EffectPackageRegistry> effect_packages =
+      std::make_shared<effect::EffectPackageRegistry>();
 
   // 声明在 pool 之后：析构时先销毁各轨 strand，再销毁底层线程池。
   std::unordered_map<core::TrackId, std::unique_ptr<core::SerialExecutor>>

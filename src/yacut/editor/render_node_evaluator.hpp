@@ -53,6 +53,9 @@ class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
   // 更新当前草稿素材表（用于解析 AssetId -> 文件路径）；轻量操作，不触发重资源打开。
   void set_assets(std::unordered_map<core::AssetId, AssetEntry> sources);
 
+  // 更新当前草稿 AssetId -> .yafx 特效包引用绑定（逻辑 package_id 或本地路径）。
+  void set_effect_package_bindings(const EffectPackageBindingTable& bindings);
+
   // 按当前草稿有效视频轨道数动态按比例调节非活跃 cooldown 槽数上限。
   void set_track_count(std::size_t track_count) noexcept;
 
