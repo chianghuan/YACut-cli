@@ -27,6 +27,8 @@
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/effect_gpu_cache.hpp"
+#include "yacut/effect/effect_package.hpp"
 #include "yacut/hal/image_decoder.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
@@ -150,12 +152,17 @@ class OpContext {
   std::size_t image_cache_size() const noexcept;
   std::size_t image_cache_bytes() const noexcept;
 
+  // .yafx 特效包 GPU 管线与包内静态纹理缓存（由 OpContext 持有，shutdown 时早于渲染器清空）。
+  EffectGpuCache& effect_gpu_cache() noexcept { return effect_gpu_cache_; }
+  const EffectGpuCache& effect_gpu_cache() const noexcept { return effect_gpu_cache_; }
+
   void shutdown() noexcept;
 
   EditorRuntime& runtime;
   hal::IRenderer& renderer;
   core::FrameBufferPool packet_pool;
   std::vector<std::unique_ptr<hal::IImageDecoder>> image_decoders;
+  std::shared_ptr<effect::EffectPackageRegistry> effect_packages;
 
   mutable std::mutex mutex;
   std::unordered_map<core::AssetId, AssetEntry> assets;
@@ -167,6 +174,7 @@ class OpContext {
     std::size_t approx_bytes = 0;
   };
 
+  EffectGpuCache effect_gpu_cache_;
   std::list<ImageCacheEntry> image_cache_lru_;
   std::unordered_map<core::AssetId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
   std::size_t image_cache_bytes_ = 0;

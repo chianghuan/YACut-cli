@@ -7,6 +7,7 @@
 // - 实现 hal::ICompositorRenderer（多轨有序合成：4×4 transform / opacity / source_over / add / multiply）；
 // - 实现 hal::IColorConvertRenderer（单轨 Pass：NV12 / YUV420P / BGRA8 / RGBA8，
 //   硬件双线性色度上采样 + Range/Matrix + 线性光 Primaries 3×3 + 朝向/SAR 归一化）；
+// - 暴露 hal::ICustomShaderRenderer（.yafx 自定义片段着色器全屏绘制与只读静态纹理上传）；
 // - 同时支持 native_texture（预览零回读上屏）与 cpu_buffer（导出/抓帧/单测回读）输出；
 // - 零 OS SDK 头文件、零 <vulkan/vulkan.h>。
 
@@ -43,6 +44,7 @@ class VulkanRenderer final : public hal::IRenderer,
   hal::IGpuContext& context() noexcept override;
   hal::ICompositorRenderer* compositor_renderer() noexcept override { return this; }
   hal::IColorConvertRenderer* color_convert_renderer() noexcept override { return this; }
+  hal::ICustomShaderRenderer* custom_shader_renderer() noexcept override;
 
   // ---- hal::IColorConvertRenderer --------------------------------------
   bool supports_input(hal::PixelFormat format) const noexcept override;

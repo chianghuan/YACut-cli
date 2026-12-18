@@ -83,6 +83,8 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
       renderer(rend),
       packet_pool(dynamic_packet_traits(), 32),
       image_decoders(create_image_decoders(rt.backends)),
+      effect_packages(std::make_shared<effect::EffectPackageRegistry>()),
+      effect_gpu_cache_(renderer, image_decoders),
       probe_cache_(std::make_unique<SourceProbeCache>()) {
   session_manager_ = std::make_unique<pipeline::ClipSessionManager>(
       session_config,
@@ -268,6 +270,7 @@ void OpContext::shutdown() noexcept {
   if (session_manager_ != nullptr) {
     session_manager_->clear_idle();
   }
+  effect_gpu_cache_.clear();
   clear_image_cache();
   {
     std::lock_guard<std::mutex> lock(mutex);

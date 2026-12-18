@@ -2,7 +2,7 @@
 
 > **状态**：已定稿（Ready for Implementation）  
 > **日期**：2026-12-18  
-> **关联文档**：[draft_v2_design.md](draft_v2_design.md) · [draft_implementation_plan.md](draft_implementation_plan.md) · [render_plan.md](render_plan.md) · [color_management.md](color_management.md)
+> **关联文档**：[draft_v2_design.md](draft_v2_design.md) · [draft_implementation_plan.md](draft_implementation_plan.md) · [render_plan_architecture.md](render_plan_architecture.md) · [color_management.md](color_management.md)
 
 ---
 
@@ -487,6 +487,7 @@ inline constexpr ShaderProgramHandle kInvalidShaderProgram = 0;
 enum class SamplerFilter : std::uint8_t { linear = 0, nearest };
 enum class SamplerAddress : std::uint8_t { clamp_to_edge = 0, repeat, mirrored_repeat };
 enum class StaticTextureColorMode : std::uint8_t { data = 0, working_color };
+enum class BuiltinTextureKind : std::uint8_t { black = 0, white, transparent };
 
 struct ShaderProgramDesc {
   std::string cache_key;                          // 通常为 "<package_sha256>:<pass_name>"
@@ -527,10 +528,14 @@ struct CustomShaderRequest {
 
 class ICustomShaderRenderer {
  public:
+  ICustomShaderRenderer() = default;
+  ICustomShaderRenderer(const ICustomShaderRenderer&) = delete;
+  ICustomShaderRenderer& operator=(const ICustomShaderRenderer&) = delete;
   virtual ~ICustomShaderRenderer() = default;
   virtual core::Expected<ShaderProgramHandle> load_program(const ShaderProgramDesc& desc) = 0;
   virtual void unload_program(ShaderProgramHandle handle) noexcept = 0;
   virtual core::Expected<core::FrameRef> upload_static_texture(const StaticTextureDesc& desc) = 0;
+  virtual core::Expected<core::FrameRef> builtin_texture(BuiltinTextureKind kind) = 0;
   virtual core::Task<core::Expected<RenderResult>> render(const CustomShaderRequest& request,
                                                           const core::VideoToken& token) = 0;
 };
@@ -563,17 +568,17 @@ class ICustomShaderRenderer {
 
 ---
 
-### 阶段 2：HAL `ICustomShaderRenderer` 与 GPU 纹理/管线缓存
+### 阶段 2（✅ 已完成）：HAL `ICustomShaderRenderer` 与 GPU 纹理/管线缓存
 
-- **Step 2.1（HAL 接口与内置占位纹理）**：
-  - 在 [renderer.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/hal/renderer.hpp) 新增 `hal::ICustomShaderRenderer`（`load_program`、`upload_static_texture`、`render`）及 `IRenderer::custom_shader_renderer()`（CPU/Mock 返回 `nullptr`）。
-- **Step 2.2（Metal 后端实现）**：
-  - 在 `src/yacut/platform/apple/` 实现 `MetalCustomShaderRenderer`：优先加载 `.metallib`，无匹配目标时回退加载离线转译的 `metal_msl` 并落盘 `MTLBinaryArchive` 缓存；内置 Full-screen Triangle 顶点着色器；支持动态 `binding` 纹理 + Sampler 状态 + `setFragmentBytes:`。
-- **Step 2.3（Vulkan 后端实现）**：
-  - 在 `src/yacut/platform/vulkan/` 实现 `VulkanCustomShaderRenderer`：按 `manifest` 动态构建 `VkDescriptorSetLayout`（UBO binding 0 + N 个 `COMBINED_IMAGE_SAMPLER`）与 `VkPipeline`；从环形 `VkDescriptorPool` 分配描述符集提交全屏三角形绘制；同步将现有 [src/yacut/platform/vulkan/CMakeLists.txt](file:///Users/guangnian/extra/YACut-cli/src/yacut/platform/vulkan/CMakeLists.txt) 的着色器编译参数显式锁定 `--target-env vulkan1.1`。
-- **Step 2.4（`EffectGpuCache`）**：
-  - 在 `OpContext` 侧新增 `EffectGpuCache`：按 `(package_hash, output_format)` 缓存 `ShaderProgramHandle`，按 `(package_hash, asset_rel_path)` 懒解码并上传包内素材（严格区分 `color_mode: data` 与 `working_color`），在 `IGpuContext` 销毁前安全释放。
-- **验收标准**：离屏渲染单测加载 `burn_wipe.yafx` 对 A/B 纯色/渐变纹理在 `progress = 0.0 / 0.5 / 1.0` 做像素断言（Metal 实测 + Vulkan 编译/Validation Layers 通过）。
+- **Step 2.1（✅ HAL 接口与内置占位纹理）**：
+  - 在 [renderer.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/hal/renderer.hpp) 新增 `ShaderProgramHandle`、`SamplerFilter`、`SamplerAddress`、`StaticTextureColorMode`、`BuiltinTextureKind`、`ShaderProgramDesc`、`StaticTextureDesc`、`ShaderTextureBinding`、`CustomShaderRequest`、`hal::ICustomShaderRenderer`（`load_program`、`unload_program`、`upload_static_texture`、`builtin_texture`、`render`）及 `IRenderer::custom_shader_renderer()`（CPU/Mock 返回 `nullptr`）。
+- **Step 2.2（✅ Metal 后端实现）**：
+  - 在 `src/yacut/platform/apple/` 新增共享 `metal_texture_storage.hpp` 与 `metal_custom_shader_renderer.mm`：优先加载 `.metallib`，无匹配目标时回退加载离线转译的 `metal_msl` 并原子落盘 `MTLBinaryArchive` 缓存；内置 Full-screen Triangle 顶点着色器；强制 1:1 槽位/UBO 16 KB 上限校验与动态 `binding` 纹理 + 缓存 Sampler 状态 + `setFragmentBytes:`/`MTLBuffer` 提交。
+- **Step 2.3（✅ Vulkan 后端实现）**：
+  - 在 `src/yacut/platform/vulkan/` 新增 `shaders/custom_fullscreen.vert` 与 `vulkan_custom_shader_renderer.cpp`：按 `manifest` 动态构建 `VkDescriptorSetLayout`（UBO binding 0 + N 个 `COMBINED_IMAGE_SAMPLER`）与共享工厂创建的 `VkPipeline`（清屏为 `(0,0,0,0)` 与 Metal 对齐）；从可重置 `CommandSlot::desc_pool` 分配描述符集提交全屏三角形绘制；同步将 [src/yacut/platform/vulkan/CMakeLists.txt](file:///Users/guangnian/extra/YACut-cli/src/yacut/platform/vulkan/CMakeLists.txt) 着色器编译锁定 `--target-env vulkan1.1 --target-env spirv1.3` 并全量通过 `spirv-val --target-env vulkan1.1`。
+- **Step 2.4（✅ `EffectGpuCache` 与 `OpContext` 集成）**：
+  - 新增 `src/yacut/editor/effect_gpu_cache.{hpp,cpp}` 并接入 `OpContext::effect_packages` 与 `OpContext::effect_gpu_cache()`：按 `(package_sha256, shader_name, output_format)` 缓存 `ShaderProgramHandle`（兼容 Phase 5 多 Pass 与 iOS Simulator MSL 回退），按有界 LRU 懒解码上传包内素材（严格区分 `data` 与 `working_color`），在 `OpContext::shutdown()` 中早于渲染器安全卸载释放。
+- **验收状态**：`build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `metal_custom_shader` / `effect_gpu_cache` + `yacut_engine_smoke_tests`）及 `build/asan` 全通；`build/bench` 实测 `metal_custom_shader_burn_wipe_1080p`（Apple M1 Max, 1080p `rgba16f`）Median `0.29 ms`（~3485 fps）。
 
 ---
 

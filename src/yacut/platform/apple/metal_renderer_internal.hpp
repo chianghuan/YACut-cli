@@ -30,8 +30,13 @@
 #include "yacut/core/cube_lut.hpp"
 #include "yacut/core/platform_profile.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
+#include "yacut/platform/apple/metal_texture_storage.hpp"
 
 namespace yacut::platform::apple {
+
+// 由 metal_custom_shader_renderer.mm 实现，随 MetalRenderer::Impl 持有并在设备销毁前释放。
+std::unique_ptr<hal::ICustomShaderRenderer> create_metal_custom_shader_renderer(
+    MetalGpuContext& context, id<MTLDevice> device);
 
 inline constexpr std::array<hal::PixelFormat, 3> kOutputFormats{
     hal::PixelFormat::bgra8, hal::PixelFormat::rgba8, hal::PixelFormat::rgba16f};
@@ -118,6 +123,7 @@ struct MetalRenderer::Impl {
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuva{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_rgb{nil, nil, nil};
   std::array<std::array<id<MTLRenderPipelineState>, 3>, kFormatCount> pso_compose{};
+  std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 
 }  // namespace yacut::platform::apple

@@ -62,7 +62,7 @@
 | **L1 热更入口 `update_params`**（C++ API + JSON Patch） | ✅ | ✅ | ✅ | ✅ | ✅ | 支持 `update_params(DraftParams / lambda / params_patch_json)`，视频+音频均支持播放态无感热更、暂停态自动刷静帧 |
 | **图层包围盒与画布点击拾取**（`query_clip_bounds` / `hit_test` / `query_layer_bounds`） | — | — | ✅ | — | ✅ | 独立实现于 `editor_bounds.cpp` + `core/layer_geometry.{hpp,cpp}`，与 `CompositorOp` 共享 `fit_transform_matrix`、双快照全线程安全 |
 | **稳定整数 ID 映射（`DraftIdRegistry`）** | — | — | 🟡 | ✅ | ✅ | `AssetId` / `TrackId` / `ClipId` 已落地；`EffectId`（`intern_effect`）待接入特效链时扩展 |
-| **资源包 / 字体资产（`.yafx` / `.ttf`）** | 🟡 | 🟡 | 🟡 | ❌ | ❌ | `.yafx` Phase 1 已完成（`src/yacut/effect/` 加载器/SPIR-V 门禁/SHA-256 注册表/`DirectUniformEvaluator` + `tools/pack_yafx.py` + `burn_wipe.yafx`）；待 Phase 2/3 接入 HAL `ICustomShaderRenderer` 与 `YACutEditor`；字体 `.ttf` 仍待阶段 E |
+| **资源包 / 字体资产（`.yafx` / `.ttf`）** | 🟡 | 🟡 | 🟡 | ❌ | 🟡 | `.yafx` Phase 1–2 已完成（`src/yacut/effect/` 加载器/SPIR-V 门禁/SHA-256 注册表/`DirectUniformEvaluator` + `tools/pack_yafx.py` + `burn_wipe.yafx` + HAL `ICustomShaderRenderer` + Metal/Vulkan 后端 + `EffectGpuCache`/`OpContext` 集成）；待 Phase 3 接入草稿 `track.transitions[]`、`params.effects[id]` 与 `TransitionOp`/`YACutEditor`；字体 `.ttf` 仍待阶段 E |
 
 ### 2.2 L2 拓扑骨架（`tracks` / `clips` / `effects` / `transitions`）
 
@@ -98,7 +98,7 @@
 1. **阶段 A（✅ 已完成）**：统一三段式 JSON 解析/序列化 + `update_params(params_patch_json)` + 全量测试草稿迁移；
 2. **阶段 C（✅ 核心已完成）**：泛型 `AnimTrack<T>` + `ValueInterpolator<T>`（覆盖 `double`/`int64`/`BigNumber`/`Vec2·3·4`/`ColorRGBA`/`bool`/`string`，显式 `AnimValueType`、比例缓动 + Value Graph 相对手柄 + `Vec2/3` 空间路径）已落地并接通视频变换关键帧；
 3. **阶段 B（✅ 已完成）**：打通 `rotation` / `anchor_x·y` / `opacity` + `crop_left/top/right/bottom`（CPU/Metal/Vulkan）+ 音频参数迁入 `EffectParamsVersion`（含 Sub-block 音量关键帧与 ~5ms Gain Ramping）+ `clip.has_audio` + 默认 `tracks[]` 下标叠放顺序；
-4. **阶段 D（🟡 进行中 · `.yafx` 特效/转场/调节层）**：Phase 1（`.yafx` 资源包核心 `src/yacut/effect/` + 离线打包工具 `tools/pack_yafx.py` + 样板包 `burn_wipe.yafx`）已完成；下一步推进 Phase 2（HAL `ICustomShaderRenderer` + Metal/Vulkan 后端 + `EffectGpuCache`）与 Phase 3（草稿 `DraftIdRegistry::intern_effect`、`track.transitions[]`、`params.effects[id]`、`TransitionOp` 闭环），随后扩展 `clip.effects[]`、`adjustment` 调节层与 `clip.audio_effects[]`；
+4. **阶段 D（🟡 进行中 · `.yafx` 特效/转场/调节层）**：Phase 1（`.yafx` 资源包核心 `src/yacut/effect/` + 离线打包工具 `tools/pack_yafx.py` + 样板包 `burn_wipe.yafx`）与 Phase 2（HAL `ICustomShaderRenderer` + Metal/Vulkan 自定义着色器后端 + `EffectGpuCache` / `OpContext` 集成）均已完成；下一步推进 Phase 3（草稿 `DraftIdRegistry::intern_effect`、`track.transitions[]`、`params.effects[id]`、`TransitionOp` 闭环），随后扩展 `clip.effects[]`、`adjustment` 调节层与 `clip.audio_effects[]`；
 5. **阶段 E（待做 · 文字与字幕）**：落地 `text` 轨、字体资产加载、`cues[]` / `.srt`·`.ass` 字幕解析与排版光栅化；
 6. **阶段 F（待做 · 曲线变速）**：`speed_curve` L2 编译期积分 LUT + 视频/音频变比率执行（含可选保调 WSOLA）。
 

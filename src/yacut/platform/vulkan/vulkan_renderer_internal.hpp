@@ -5,10 +5,11 @@
 
 // VulkanRenderer 内部拆分头，不属于公开 API，仅供本目录 *.cpp 包含。
 //
-// 同一个渲染器实现按职责拆成三个翻译单元：
+// 同一个渲染器实现按职责拆成四个翻译单元：
 //   vulkan_renderer.cpp               —— 公共入口 / 管线与 RenderPass 工厂 / 命令槽池
 //   vulkan_color_convert_renderer.cpp —— 单轨色彩归一化（supports_input + convert）
 //   vulkan_compositor_renderer.cpp    —— 多轨图层合成（render）
+//   vulkan_custom_shader_renderer.cpp —— 自定义片段着色器管线与全屏绘制（ICustomShaderRenderer）
 //
 // 三者必须共享同一份 Impl：device、提交队列、timeline 序号、命令槽池与纹理池都只有
 // 一份，因此对外仍然是单个 VulkanRenderer 实例（同时实现 hal::IRenderer 与
@@ -90,11 +91,23 @@ struct CommandSlot {
   VkDescriptorPool desc_pool = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
 
+  // 自定义着色器按需懒创建的持久映射 UBO 缓冲（HOST_VISIBLE | HOST_COHERENT）。
+  VkBuffer ubo_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory ubo_memory = VK_NULL_HANDLE;
+  void* ubo_mapped = nullptr;
+  VkDeviceSize ubo_capacity = 0;
+
   ~CommandSlot();
 };
 
 // 输出纹理单平面 framebuffer：首次使用时按 RenderPass 创建并缓存。
 VkFramebuffer ensure_framebuffer(VulkanTextureStorage& storage, VkRenderPass rp) noexcept;
+
+// 通用无顶点缓冲全屏/图元图形管线工厂（color_convert / compositor / custom_shader 共用）。
+VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
+                                    VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs,
+                                    VkPrimitiveTopology topology, bool enable_blend,
+                                    hal::BlendMode blend_mode) noexcept;
 
 struct Lut3DEntry {
   std::uint64_t hash = 0;
@@ -147,6 +160,13 @@ struct VulkanRenderer::Impl {
   std::mutex slot_mutex;
   std::vector<std::unique_ptr<CommandSlot>> all_slots;
   std::vector<CommandSlot*> free_slots;
+
+  // .yafx 自定义片段着色器子渲染器；早于 rp_convert 与 VkDevice 析构。
+  class CustomShaderRenderer;
+  static std::unique_ptr<hal::ICustomShaderRenderer> create_custom_shader_renderer(
+      VulkanGpuContext& ctx, Impl& impl);
+
+  std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 
 }  // namespace yacut::platform::vulkan

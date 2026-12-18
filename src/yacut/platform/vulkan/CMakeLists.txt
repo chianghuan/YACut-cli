@@ -24,7 +24,7 @@ function(yacut_compile_vulkan_shader INPUT_FILE VAR_NAME OUT_HEADER)
   set(OUT_PATH "${VULKAN_SHADER_OUT_DIR}/${OUT_HEADER}")
   add_custom_command(
     OUTPUT "${OUT_PATH}"
-    COMMAND "${YACUT_GLSLANG_VALIDATOR}" -V --vn "${VAR_NAME}" -o "${OUT_PATH}" "${IN_PATH}"
+    COMMAND "${YACUT_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 --target-env spirv1.3 --vn "${VAR_NAME}" -o "${OUT_PATH}" "${IN_PATH}"
     DEPENDS "${IN_PATH}"
     COMMENT "Compiling Vulkan GLSL shader ${INPUT_FILE} -> ${OUT_HEADER}"
     VERBATIM
@@ -42,6 +42,7 @@ yacut_compile_vulkan_shader(compose.vert                kSpvComposeVert         
 yacut_compile_vulkan_shader(compose.frag                kSpvComposeFrag           compose_frag_spv.hpp)
 yacut_compile_vulkan_shader(present.vert                kSpvPresentVert           present_vert_spv.hpp)
 yacut_compile_vulkan_shader(present.frag                kSpvPresentFrag           present_frag_spv.hpp)
+yacut_compile_vulkan_shader(custom_fullscreen.vert      kSpvCustomFullscreenVert  custom_fullscreen_vert_spv.hpp)
 
 add_library(yacut_platform_vulkan STATIC
   vulkan_gpu_context.cpp
@@ -50,6 +51,7 @@ add_library(yacut_platform_vulkan STATIC
   vulkan_renderer.cpp
   vulkan_color_convert_renderer.cpp
   vulkan_compositor_renderer.cpp
+  vulkan_custom_shader_renderer.cpp
   vulkan_swapchain.cpp
   ${GENERATED_SHADER_HEADERS}
 )

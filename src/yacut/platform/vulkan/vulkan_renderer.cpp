@@ -4,9 +4,10 @@
 // VulkanRenderer 的公共入口与基础设施：实例生命周期、能力查询、
 // 离屏管线 / RenderPass 工厂，以及三条实现单元共用的命令槽池。
 //
-// 具体 GPU 工作分在另两个翻译单元：
+// 具体 GPU 工作分在另三个翻译单元：
 //   vulkan_color_convert_renderer.cpp —— convert（单轨色彩归一化）
 //   vulkan_compositor_renderer.cpp    —— render（多轨图层合成）
+//   vulkan_custom_shader_renderer.cpp —— custom_shader（.yafx 自定义着色器全屏绘制）
 
 #include "yacut/platform/vulkan/vulkan_renderer_internal.hpp"
 
@@ -347,11 +348,14 @@ VkRenderPass create_offscreen_render_pass(VkDevice device, VkFormat format,
   return rp;
 }
 
+}  // namespace
+
 VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
                                     VkPipelineLayout layout, VkShaderModule vs, VkShaderModule fs,
                                     VkPrimitiveTopology topology, bool enable_blend,
                                     hal::BlendMode blend_mode) noexcept {
-  if (vs == VK_NULL_HANDLE || fs == VK_NULL_HANDLE) {
+  if (device == VK_NULL_HANDLE || render_pass == VK_NULL_HANDLE || layout == VK_NULL_HANDLE ||
+      vs == VK_NULL_HANDLE || fs == VK_NULL_HANDLE) {
     return VK_NULL_HANDLE;
   }
 
@@ -452,12 +456,23 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
   return pipeline;
 }
 
-}  // namespace
-
 CommandSlot::~CommandSlot() {
   if (device == VK_NULL_HANDLE) {
     return;
   }
+  if (ubo_mapped != nullptr && ubo_memory != VK_NULL_HANDLE) {
+    vkUnmapMemory(device, ubo_memory);
+    ubo_mapped = nullptr;
+  }
+  if (ubo_buffer != VK_NULL_HANDLE) {
+    vkDestroyBuffer(device, ubo_buffer, nullptr);
+    ubo_buffer = VK_NULL_HANDLE;
+  }
+  if (ubo_memory != VK_NULL_HANDLE) {
+    vkFreeMemory(device, ubo_memory, nullptr);
+    ubo_memory = VK_NULL_HANDLE;
+  }
+  ubo_capacity = 0;
   if (fence != VK_NULL_HANDLE) {
     vkDestroyFence(device, fence, nullptr);
   }
@@ -612,10 +627,14 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   if (mod_comp_fs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_comp_fs, nullptr);
 
   ready = ok;
+  if (ready) {
+    custom_shader = create_custom_shader_renderer(ctx, *this);
+  }
 }
 
 VulkanRenderer::Impl::~Impl() {
   if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+    custom_shader.reset();
     return;
   }
   ctx_impl->drain_fences();
@@ -624,6 +643,8 @@ VulkanRenderer::Impl::~Impl() {
     std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
     vkDeviceWaitIdle(dev);
   }
+  // 严格在 vkDeviceWaitIdle 之后、rp_convert 与 VkDevice 销毁之前释放所有自定义着色器管线与纹理。
+  custom_shader.reset();
   {
     std::lock_guard<std::mutex> slock(slot_mutex);
     free_slots.clear();
@@ -717,15 +738,17 @@ CommandSlot* VulkanRenderer::Impl::acquire_slot() {
     return nullptr;
   }
 
-  VkDescriptorPoolSize pool_size{};
-  pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  pool_size.descriptorCount = kMaxLayerCount * 5U;
+  std::array<VkDescriptorPoolSize, 2> pool_sizes{};
+  pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  pool_sizes[0].descriptorCount = kMaxLayerCount * 5U;
+  pool_sizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+  pool_sizes[1].descriptorCount = 16U;
 
   VkDescriptorPoolCreateInfo dp_info{};
   dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
   dp_info.maxSets = kMaxLayerCount + 4U;
-  dp_info.poolSizeCount = 1;
-  dp_info.pPoolSizes = &pool_size;
+  dp_info.poolSizeCount = static_cast<std::uint32_t>(pool_sizes.size());
+  dp_info.pPoolSizes = pool_sizes.data();
   if (vkCreateDescriptorPool(ctx_impl->device, &dp_info, nullptr, &slot->desc_pool) !=
       VK_SUCCESS) {
     return nullptr;
@@ -774,6 +797,10 @@ std::chrono::nanoseconds VulkanRenderer::latency() const noexcept {
 }
 
 hal::IGpuContext& VulkanRenderer::context() noexcept { return context_; }
+
+hal::ICustomShaderRenderer* VulkanRenderer::custom_shader_renderer() noexcept {
+  return (impl_ != nullptr) ? impl_->custom_shader.get() : nullptr;
+}
 
 void VulkanRenderer::reset_pools() noexcept { context_.clear_pools(); }
 

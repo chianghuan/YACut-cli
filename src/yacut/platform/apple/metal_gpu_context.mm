@@ -23,36 +23,10 @@
 #include "yacut/core/pixel_pack_utils.hpp"
 #include "yacut/platform/apple/cv_color_utils.hpp"
 #include "yacut/platform/apple/cv_pixel_buffer_box.hpp"
+#include "yacut/platform/apple/metal_texture_storage.hpp"
 
 namespace yacut::platform::apple {
 namespace {
-
-// 公有继承 hal::GpuTexture，池中存 hal::to_texture_payload(storage)，确保 FrameRef::as<hal::GpuTexture>() 无 UB。
-struct MetalTextureStorage : hal::GpuTexture {
-  std::size_t plane_count = 0;
-  std::array<id<MTLTexture>, 4> planes{nil, nil, nil, nil};
-  // 零拷贝 CVPixelBuffer 导入时持有 CVMetalTextureRef，复位/归还池时显式 CFRelease。
-  std::array<CVMetalTextureRef, 2> cv_textures{nullptr, nullptr};
-  // 仅 cpu_buffer 形态（导出/抓帧/单测）使用；native_texture 形态下为空。
-  std::vector<std::uint8_t> cpu_pixels;
-  core::FrameRef owner;
-
-  void release_cv_textures() noexcept {
-    for (CVMetalTextureRef& ref : cv_textures) {
-      if (ref != nullptr) {
-        CFRelease(ref);
-        ref = nullptr;
-      }
-    }
-  }
-
-  ~MetalTextureStorage() {
-    release_cv_textures();
-    for (std::size_t i = 0; i < planes.size(); ++i) {
-      planes[i] = nil;
-    }
-  }
-};
 
 MTLPixelFormat mtl_pixel_format_for_single_plane(hal::PixelFormat fmt) noexcept {
   switch (fmt) {

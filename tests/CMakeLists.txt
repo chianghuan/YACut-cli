@@ -111,6 +111,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/audio_pipeline_test.cpp
     unit/display_orientation_test.cpp
     unit/editor_test.cpp
+    unit/effect_gpu_cache_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
     unit/grabber_and_extract_test.cpp
@@ -137,6 +138,7 @@ if(YACUT_FFMPEG_FOUND)
       unit/videotoolbox_decoder_test.cpp
       unit/videotoolbox_encoder_test.cpp
       unit/metal_renderer_test.cpp
+      unit/metal_custom_shader_test.cpp
       unit/audiotoolbox_audio_codec_test.cpp
     )
     target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_apple)

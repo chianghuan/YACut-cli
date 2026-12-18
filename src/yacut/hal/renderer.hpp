@@ -331,6 +331,113 @@ class IColorConvertRenderer {
                                                           const core::VideoToken& token) = 0;
 };
 
+// 自定义着色器程序句柄（单调递增整数 ID；0 表示无效句柄）。
+using ShaderProgramHandle = std::uint64_t;
+inline constexpr ShaderProgramHandle kInvalidShaderProgram = 0;
+
+// 自定义着色器纹理采样过滤模式。
+enum class SamplerFilter : std::uint8_t {
+  linear = 0,
+  nearest,
+};
+
+// 自定义着色器纹理采样寻址模式。
+enum class SamplerAddress : std::uint8_t {
+  clamp_to_edge = 0,
+  repeat,
+  mirrored_repeat,
+};
+
+// 包内静态图片素材上传时的色彩处理模式。
+enum class StaticTextureColorMode : std::uint8_t {
+  data = 0,       // 噪声图/遮罩/置换图等数学数据纹理：保留原始数值，不做 sRGB/色域转换
+  working_color,  // 光斑/贴图等视觉素材：按源 sRGB 转换到目标工作空间
+};
+
+// 引擎内置 1x1 占位纹理类型（供多 Pass 条件短路时安全绑定）。
+enum class BuiltinTextureKind : std::uint8_t {
+  black = 0,    // 不透明黑 (0, 0, 0, 1)
+  white,        // 不透明白 (1, 1, 1, 1)
+  transparent,  // 全透明   (0, 0, 0, 0)
+};
+
+// 自定义片段着色器管线加载描述。
+struct ShaderProgramDesc {
+  std::string cache_key;                          // 通常为 "<package_sha256>:<pass_name>"
+  std::span<const std::byte> vulkan_spv;          // Vulkan 必填（SPIR-V 字节码，入口固定 "main"）
+  std::span<const std::byte> metal_lib;           // Apple 优先（匹配当前 SDK 的预编译 .metallib）
+  std::string_view metal_msl;                     // Apple 回退（SPIRV-Cross 离线转译的 MSL 源码）
+  std::string_view entry_point = "frag_main";     // Metal 片段入口名（Vulkan 固定 "main"）
+  std::uint32_t ubo_binding = 0;                  // std140 UBO 绑定槽位（默认 0）
+  std::uint32_t ubo_size_bytes = 0;               // UBO 字节大小（0 表示不使用 UBO）
+  std::vector<std::uint32_t> texture_bindings;    // 纹理绑定槽位表（用于 Vulkan 构建 VkDescriptorSetLayout）
+  PixelFormat output_format = PixelFormat::rgba16f;
+};
+
+// 包内只读静态图片纹理上传描述。
+struct StaticTextureDesc {
+  std::span<const std::uint8_t> rgba8_pixels;     // 解码后的紧密排列 RGBA8 像素（size == width * height * 4）
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  StaticTextureColorMode color_mode = StaticTextureColorMode::data;
+  ColorInfo target_working_color;                 // color_mode == working_color 时生效
+};
+
+// 单路着色器纹理槽位绑定。
+struct ShaderTextureBinding {
+  std::uint32_t binding = 0;
+  core::FrameRef texture;                         // payload 为 hal::GpuTexture
+  SamplerFilter filter = SamplerFilter::linear;
+  SamplerAddress address = SamplerAddress::clamp_to_edge;
+};
+
+// 一次自定义着色器全屏绘制请求。
+struct CustomShaderRequest {
+  ShaderProgramHandle program = kInvalidShaderProgram;
+  std::span<const ShaderTextureBinding> textures;
+  std::span<const std::byte> uniform_bytes;       // 按 manifest.uniform_buffer 打包好的 std140 字节块
+  TextureDescriptor output;
+  ColorInfo output_color;
+  std::chrono::nanoseconds pts{0};
+  std::uint64_t epoch = 0;
+};
+
+// 自定义片段着色器渲染器（由支持 GPU 加速的 IRenderer 可选暴露）。
+//
+// 生命周期与所有权约束：
+// - ShaderProgramHandle 为值类型单调整数 ID，底层管线对象（MTLRenderPipelineState /
+//   VkPipeline + VkDescriptorSetLayout）全部由实现类内部表持有，并在渲染器析构（早于底层
+//   GPU Device 释放）时统一清理；IRenderer::reset_pools() 仅清理纹理池，不销毁已加载的管线。
+// - 跨端硬契约（docs/effect_package_design.md 4.3 节）：
+//   * 内置全屏三角形顶点着色器，向片段着色器输出 location 0 的 vec2 v_uv，UV 原点统一为左上角 (0, 0)、右下角 (1, 1)；
+//   * UBO 绑定到 ubo_binding（默认 0），纹理绑定到各 binding 槽位（Metal texture(k)+sampler(k)，Vulkan set=0 binding=k）。
+// - 与所属 IRenderer 共享同一 IGpuContext 与执行器亲和。
+class ICustomShaderRenderer {
+ public:
+  ICustomShaderRenderer() = default;
+  ICustomShaderRenderer(const ICustomShaderRenderer&) = delete;
+  ICustomShaderRenderer& operator=(const ICustomShaderRenderer&) = delete;
+  virtual ~ICustomShaderRenderer() = default;
+
+  // 编译/加载自定义片段着色器管线并返回非零句柄；失败返回错误码。
+  virtual core::Expected<ShaderProgramHandle> load_program(const ShaderProgramDesc& desc) = 0;
+
+  // 卸载已加载的着色器管线；传入 kInvalidShaderProgram 或未知句柄为空操作。
+  virtual void unload_program(ShaderProgramHandle handle) noexcept = 0;
+
+  // 上传包内只读静态图片素材为 GPU 纹理（返回 payload 为 hal::GpuTexture 的 FrameRef）。
+  virtual core::Expected<core::FrameRef> upload_static_texture(const StaticTextureDesc& desc) = 0;
+
+  // 获取 1x1 内置只读占位纹理（black=(0,0,0,1)、white=(1,1,1,1)、transparent=(0,0,0,0)）。
+  // 返回 payload 为 hal::GpuTexture 的 FrameRef；实现可按 kind 懒创建并缓存。
+  virtual core::Expected<core::FrameRef> builtin_texture(BuiltinTextureKind kind) = 0;
+
+  // 提交一次全屏自定义着色器绘制，异步产出输出纹理。
+  // token 携带 epoch 与 CancelView，后端应在提交边界检查 token.cancelled()，代次失效时提前放弃。
+  virtual core::Task<core::Expected<RenderResult>> render(const CustomShaderRequest& request,
+                                                          const core::VideoToken& token) = 0;
+};
+
 // 多轨合成渲染接口（具备合成能力的后端必须实现）。
 //
 // 生命周期：
@@ -359,7 +466,8 @@ class ICompositorRenderer {
 // 渲染器 HAL 入口：只负责按功能取用后端能力，本身不承载任何具体渲染语义。
 // - context()：各能力共用的 GPU 上下文（纹理池、导入、执行器亲和）；
 // - compositor_renderer()：多轨合成能力，所有渲染后端都必须提供；
-// - color_convert_renderer()：单轨色彩转换能力，可选（CPU / Mock 返回 nullptr）。
+// - color_convert_renderer()：单轨色彩转换能力，可选（CPU / Mock 返回 nullptr）；
+// - custom_shader_renderer()：自定义片段着色器能力，可选（CPU / Mock 返回 nullptr）。
 class IRenderer {
  public:
   IRenderer() = default;
@@ -375,6 +483,9 @@ class IRenderer {
 
   // 单轨色彩转换能力；CPU / Mock 渲染器返回 nullptr。
   virtual IColorConvertRenderer* color_convert_renderer() noexcept { return nullptr; }
+
+  // 自定义片段着色器能力（.yafx 特效/转场包）；CPU / Mock 渲染器返回 nullptr。
+  virtual ICustomShaderRenderer* custom_shader_renderer() noexcept { return nullptr; }
 
   // 彻底释放图后调用：排空在途 GPU 命令并清理纹理池，释放池内持有的上游引用。
   virtual void reset_pools() noexcept {}

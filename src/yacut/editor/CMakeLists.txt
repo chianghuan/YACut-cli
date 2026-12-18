@@ -15,6 +15,7 @@ add_library(yacut_editor STATIC
   editor.cpp
   editor_bounds.cpp
   editor_pipeline.cpp
+  effect_gpu_cache.cpp
   epoch_barrier.cpp
   export_wav.cpp
   exporter.cpp
@@ -41,6 +42,6 @@ add_library(yacut::editor ALIAS yacut_editor)
 target_include_directories(yacut_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
-  PUBLIC yacut::core yacut::hal yacut::pipeline
+  PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect
   PRIVATE yacut::ffmpeg yacut::platform_common)
 yacut_set_project_options(yacut_editor)

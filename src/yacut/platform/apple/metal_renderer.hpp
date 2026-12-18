@@ -44,6 +44,7 @@ class MetalRenderer final : public hal::IRenderer,
   hal::IGpuContext& context() noexcept override;
   hal::ICompositorRenderer* compositor_renderer() noexcept override { return this; }
   hal::IColorConvertRenderer* color_convert_renderer() noexcept override { return this; }
+  hal::ICustomShaderRenderer* custom_shader_renderer() noexcept override;
 
   // ---- hal::IColorConvertRenderer --------------------------------------
   bool supports_input(hal::PixelFormat format) const noexcept override;

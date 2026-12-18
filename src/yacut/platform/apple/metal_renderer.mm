@@ -145,16 +145,19 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
                                     fmts[f], true, hal::BlendMode::multiply);
     }
 
+    custom_shader = create_metal_custom_shader_renderer(ctx, device);
+
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
              pso_yuva[0] != nil && pso_rgb[0] != nil && pso_compose[0][0] != nil &&
              pso_compose[0][1] != nil && pso_compose[0][2] != nil && pso_nv12[1] != nil &&
              pso_yuva[1] != nil && pso_compose[1][0] != nil && pso_nv12[2] != nil &&
-             pso_yuva[2] != nil && pso_compose[2][0] != nil);
+             pso_yuva[2] != nil && pso_compose[2][0] != nil && custom_shader != nullptr);
   }
 }
 
 MetalRenderer::Impl::~Impl() {
   @autoreleasepool {
+    custom_shader.reset();
     for (std::size_t f = 0; f < kFormatCount; ++f) {
       pso_nv12[f] = nil;
       pso_yuv420p[f] = nil;
@@ -239,6 +242,10 @@ std::chrono::nanoseconds MetalRenderer::latency() const noexcept {
 }
 
 hal::IGpuContext& MetalRenderer::context() noexcept { return context_; }
+
+hal::ICustomShaderRenderer* MetalRenderer::custom_shader_renderer() noexcept {
+  return (valid() && impl_ != nullptr) ? impl_->custom_shader.get() : nullptr;
+}
 
 void MetalRenderer::reset_pools() noexcept { context_.clear_pools(); }
 
