@@ -39,6 +39,7 @@ add_executable(yacut_unit_tests
   unit/render_plan_test.cpp
   unit/renderer_test.cpp
   unit/effect_params_test.cpp
+  unit/effect_package_test.cpp
   unit/scrub_planner_test.cpp
   unit/timer_executor_test.cpp
   unit/token_admission_test.cpp
@@ -50,7 +51,7 @@ add_executable(yacut_unit_tests
   unit/clip_session_manager_test.cpp
 )
 
-target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::pipeline yacut_hal_mock)
+target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::effect yacut::pipeline yacut_hal_mock)
 target_compile_definitions(yacut_unit_tests PRIVATE
   YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 yacut_set_project_options(yacut_unit_tests)

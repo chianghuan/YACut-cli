@@ -285,7 +285,7 @@ burn_wipe.yafx (ZIP 归档，开发期允许裸目录)
    - `tools/pack_yafx.py` 调用 `spirv-cross` 时**必须**加 `--rename-entry-point main frag_main frag`（避免 SPIRV-Cross 默认输出 `main0`），Metal 侧统一加载 `entry_point`（默认 `"frag_main"`），Vulkan SPIR-V 入口为 `"main"`。
 2. **统一资源 Binding 映射**：
    - GLSL 中 UBO 固定 `layout(set = 0, binding = 0, std140) uniform Params { ... };`，纹理固定 `layout(set = 0, binding = 1..N) uniform sampler2D u_xxx;`；
-   - SPIRV-Cross 转译到 MSL 时保持编号一一对应：UBO 绑定到 Metal `[[buffer(0)]]`，纹理 `binding = k` 绑定到 Metal `[[texture(k)]]` **与** `[[sampler(k)]]`（注意不是从 0 重排！）。Metal 后端调用 `setFragmentTexture:atIndex:k` 与 `setFragmentSamplerState:atIndex:k`。
+   - `tools/pack_yafx.py` 调用 `spirv-cross` 时**必须**加 `--msl-decoration-binding`，使转译到 MSL 时保持编号一一对应：UBO 绑定到 Metal `[[buffer(0)]]`，纹理 `binding = k` 绑定到 Metal `[[texture(k)]]` **与** `[[sampler(k)]]`（注意不是从 0 重排！）。Metal 后端调用 `setFragmentTexture:atIndex:k` 与 `setFragmentSamplerState:atIndex:k`。
 3. **Full-screen Triangle 顶点输入/输出与 UV 原点**：
    - 引擎内置全屏三角形顶点着色器（3 顶点，无 Vertex Buffer），向片段着色器输出唯一插值量 `layout(location = 0) in vec2 v_uv;`（MSL 对应 `[[stage_in]]` 的 `float2 v_uv [[user(locn0)]]`）；
    - **UV 原点统一为左上角 `(0, 0)`、右下角 `(1, 1)`**（与现有 Metal/Vulkan 合成器一致），Metal 与 Vulkan 采样结果完全同向，无需在片段着色器里手工翻 Y。
@@ -548,18 +548,18 @@ class ICustomShaderRenderer {
 
 整体采用 **「先无脚本打通 MVP 全链路 → 再插拔挂载 Lua 5.4 → 按需演进 Multi-Pass」** 的节奏：每个阶段都可独立编译、独立单测、独立验证，且从第一天起就把脚本插槽与 Multi-Pass 契约预留在接口层，避免返工。
 
-### 阶段 1：`.yafx` 包规范、离线打包工具与运行时加载器（无脚本）
+### 阶段 1（✅ 已完成）：`.yafx` 包规范、离线打包工具与运行时加载器（无脚本）
 
-- **Step 1.1（核心数据模型与 Schema）**：
-  - 新增 `src/yacut/effect/` 目录，定义 `EffectManifest`、`EffectParamDecl`（复用 `core::AnimValueType`）、`EffectTextureSlot`、`UniformBufferLayout`、`EffectScriptDecl`（**预留字段**：解析并保存，MVP 阶段允许为空；若非空且尚未启用脚本引擎则打 warning 走直通）；
+- **Step 1.1（✅ 核心数据模型与 Schema）**：
+  - 新增 `src/yacut/effect/` 目录（CMake 目标 `yacut_effect` / `yacut::effect`），定义 `EffectManifest`、`EffectParamDecl`（复用 `core::AnimValueType`）、`EffectTextureSlot`、`UniformBufferLayout`、`EffectScriptDecl`（**预留字段**：解析并保存，MVP 阶段允许为空；若非空且尚未启用脚本引擎则打 warning 走直通）；
   - 定义 `IEffectParamEvaluator` 抽象接口（输入 `(SystemUniforms, EvaluatedArgs)` → 输出 `EffectEvalPlan { std::vector<PassDispatch> }`），MVP 提供默认实现 `DirectUniformEvaluator`（直接按 `uniform_buffer.fields` 打包 `std140` 字节流，单 Pass）。
-- **Step 1.2（`.yafx` 动态加载器与 SPIR-V 门禁校验）**：
-  - 集成单文件 `third_party/miniz/` 与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 缓存，以及 `YACutEditor::register_effect_package(package_id, local_path)` 逻辑 ID 注册；
-  - 落地 50 行纯 C++ SPIR-V 运行期门禁校验（Magic `0x07230203`、Version ≤ `1.3`、`OpCapability` / `OpExtension` 白名单、UBO/纹理槽上限校验）。
-- **Step 1.3（离线打包脚本 + 样板转场包）**：
-  - 编写 `tools/pack_yafx.py`：调用 `glslangValidator -V --target-env vulkan1.1` → `spirv-val` → `spirv-cross --msl --msl-version 20300 --reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包 `.yafx`；
+- **Step 1.2（✅ `.yafx` 动态加载器与 SPIR-V 门禁校验）**：
+  - 集成单文件 `third_party/miniz/`（v3.0.2）与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 去重缓存、`register_package`/`unregister_package`/`reload_from_path` 逻辑 ID 注册（`YACutEditor::register_effect_package` 门面转发将在阶段 3 接入）；
+  - 落地纯 C++ SPIR-V 运行期门禁校验（Magic `0x07230203`、Version ∈ `[1.0, 1.3]`、`OpCapability` 白名单 `{Matrix, Shader, Sampled1D, Image1D}`、零 `OpExtension`、UBO ≤ 16 KB / 纹理槽 ≤ 8 校验）。
+- **Step 1.3（✅ 离线打包脚本 + 样板转场包）**：
+  - 编写 `tools/pack_yafx.py`：调用 `glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3` → `spirv-val --target-env vulkan1.1` → `spirv-cross --msl --msl-version 20300 --msl-decoration-binding --rename-entry-point main frag_main frag` + `--reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包确定性 `.yafx`；
   - 制作无脚本样板转场包 `tests/data/packages/burn_wipe.yafx`（2 路视频输入 + 1 张 `noise_mask.png` 数据纹理 + `intensity`/`edge_color`/`edge_width` 参数）。
-- **验收标准**：单元测试验证裸目录 & ZIP 双形态加载、非法 SPIR-V Capability 拦截、UBO `std140` 打包字节布局精确匹配反射偏移。
+- **验收状态**：`yacut_unit_tests effect_package`（含 ASan/UBSan、TSan）全通，`build/preview` 全量 `ctest` + 压测套件通过，`DirectUniformEvaluator` 打包微基准纳入 `yacut_benchmark`。
 
 ---
 

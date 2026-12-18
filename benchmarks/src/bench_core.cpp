@@ -10,6 +10,9 @@
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/editor/media_probe.hpp"
+#include "yacut/effect/effect_evaluator.hpp"
+#include "yacut/effect/effect_manifest.hpp"
+#include "yacut/effect/effect_package.hpp"
 
 namespace yacut::bench {
 
@@ -81,6 +84,72 @@ void run_core_benchmarks(BenchContext& ctx) {
           BenchContext::sink = acc;
         },
         100000.0, "mats/s");
+  }
+
+  // B3b. DirectUniformEvaluator 每帧 std140 UBO 打包与 sRGB->Linear 色彩转换吞吐基准
+  {
+    constexpr std::string_view kBenchManifest = R"json({
+      "schema_version": 1,
+      "id": "com.yacut.transition.burn_wipe",
+      "version": "1.0.0",
+      "kind": "transition",
+      "entry_shader": { "metal_msl": "shaders/main.metal", "entry_point": "frag_main" },
+      "params": [
+        { "name": "intensity",  "type": "f64",  "default": 0.8 },
+        { "name": "edge_width", "type": "f64",  "default": 0.08 },
+        { "name": "edge_color", "type": "rgba", "default": [1.0, 0.45, 0.1, 1.0] }
+      ],
+      "textures": [
+        { "binding": 1, "name": "u_tex_a", "source": "input_a" },
+        { "binding": 2, "name": "u_tex_b", "source": "input_b" },
+        { "binding": 3, "name": "u_noise", "source": "package_asset", "path": "assets/noise_mask.png" }
+      ],
+      "uniform_buffer": {
+        "binding": 0,
+        "size_bytes": 48,
+        "fields": [
+          { "name": "u_progress",     "type": "f32",  "offset": 0,  "size": 4,  "system": true },
+          { "name": "u_duration_sec", "type": "f32",  "offset": 4,  "size": 4,  "system": true },
+          { "name": "u_resolution",   "type": "vec2", "offset": 8,  "size": 8,  "system": true },
+          { "name": "u_intensity",    "type": "f32",  "offset": 16, "size": 4,  "param": "intensity" },
+          { "name": "u_edge_width",   "type": "f32",  "offset": 20, "size": 4,  "param": "edge_width" },
+          { "name": "u_edge_color",   "type": "vec4", "offset": 32, "size": 16, "param": "edge_color" }
+        ]
+      }
+    })json";
+
+    auto parsed = effect::parse_effect_manifest(kBenchManifest);
+    if (!parsed) {
+      std::cerr << "effect_direct_uniform_eval manifest parse failed\n";
+      std::exit(1);
+    }
+    effect::EffectPackage pkg;
+    pkg.manifest = std::move(parsed.value());
+    effect::DirectUniformEvaluator evaluator;
+    const effect::EvaluatedArgs args{
+        effect::NamedEvaluatedArg{"intensity", 1.25},
+        effect::NamedEvaluatedArg{"edge_width", 0.09},
+        effect::NamedEvaluatedArg{"edge_color", core::ColorRGBA{1.0F, 0.45F, 0.1F, 1.0F}},
+    };
+
+    ctx.run(
+        "effect_direct_uniform_eval_100k", "core", 2, 10,
+        [&]() {
+          std::uint64_t acc = 0;
+          effect::SystemUniforms sys{.progress = 0.0F, .duration_sec = 1.2F, .width = 1920.0F, .height = 1080.0F};
+          for (int i = 0; i < 100000; ++i) {
+            sys.progress = static_cast<float>(i & 1023) * (1.0F / 1023.0F);
+            auto plan = evaluator.evaluate(pkg, sys, args, /*working_color_is_linear=*/true);
+            if (!plan || plan.value().passes.empty()) {
+              std::cerr << "effect_direct_uniform_eval failed\n";
+              std::exit(1);
+            }
+            acc += static_cast<std::uint64_t>(
+                std::to_integer<std::uint8_t>(plan.value().passes[0].uniform_bytes[32]));
+          }
+          BenchContext::sink = BenchContext::sink + static_cast<double>(acc);
+        },
+        100000.0, "frames/s");
   }
 
   // B4. OCIO v2.5 ACES 2.0 冷烘焙 + 缓存命中（仅启用 OpenColorIO 的桌面构建运行）

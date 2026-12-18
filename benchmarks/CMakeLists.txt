@@ -22,6 +22,7 @@ target_include_directories(yacut_benchmark PRIVATE
 
 target_link_libraries(yacut_benchmark PRIVATE
   yacut::core
+  yacut::effect
   yacut::hal
   yacut::pipeline
   yacut::ffmpeg
