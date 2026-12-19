@@ -70,11 +70,12 @@ struct ExportVideoOptions {
   hal::EncoderSpeedPreset speed_preset = hal::EncoderSpeedPreset::balanced;
 
   // 输出分辨率单一真值：
-  // - width == 0 && height == 0（默认）：沿用草稿 canvas 宽高（偶数对齐）；
+  // - width == 0 && height == 0（默认）：按 resolution_preset 短边对齐草稿 canvas 宽高比（match_canvas 沿用原尺寸）；
   // - 单边为 0：按草稿 canvas 比例等比推算另一边（偶数对齐）；
   // - 双边 > 0（须为偶数）：输出指定宽高，比例不符时在送编码器前一步按 fill_mode 重采样。
   std::uint32_t width = 0;
   std::uint32_t height = 0;
+  ResolutionPreset resolution_preset = ResolutionPreset::match_canvas;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
   // 导出帧率（为空时沿用 EditorConfig::fps；显式指定时在挂载或 retarget 到 Exporter 时切换帧率）。
   std::optional<core::RationalFps> fps = std::nullopt;

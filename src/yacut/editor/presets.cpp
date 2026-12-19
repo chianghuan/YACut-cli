@@ -7,6 +7,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <utility>
 
@@ -224,8 +225,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::youtube_1080p_sdr:
       cfg.video.codec = hal::VideoCodec::h264;
       cfg.video.profile = hal::VideoProfile::h264_high;
-      cfg.video.width = 1920U;
-      cfg.video.height = 1080U;
+      cfg.video.resolution_preset = ResolutionPreset::p1080;
       cfg.video.max_b_frames = 2;
       cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
       cfg.video.rate_control.target_bitrate_bps = 10'000'000ULL;
@@ -236,8 +236,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::youtube_4k_sdr:
       cfg.video.codec = hal::VideoCodec::h264;
       cfg.video.profile = hal::VideoProfile::h264_high;
-      cfg.video.width = 3840U;
-      cfg.video.height = 2160U;
+      cfg.video.resolution_preset = ResolutionPreset::p2160_4k;
       cfg.video.max_b_frames = 2;
       cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
       cfg.video.rate_control.target_bitrate_bps = 40'000'000ULL;
@@ -261,8 +260,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::bilibili_1080p60:
       cfg.video.codec = hal::VideoCodec::h264;
       cfg.video.profile = hal::VideoProfile::h264_high;
-      cfg.video.width = 1920U;
-      cfg.video.height = 1080U;
+      cfg.video.resolution_preset = ResolutionPreset::p1080;
       cfg.video.fps = core::RationalFps{60, 1};
       cfg.video.max_b_frames = 2;
       cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
@@ -274,8 +272,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::bilibili_4k60:
       cfg.video.codec = hal::VideoCodec::hevc;
       cfg.video.profile = hal::VideoProfile::hevc_main;
-      cfg.video.width = 3840U;
-      cfg.video.height = 2160U;
+      cfg.video.resolution_preset = ResolutionPreset::p2160_4k;
       cfg.video.fps = core::RationalFps{60, 1};
       cfg.video.max_b_frames = 2;
       cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
@@ -303,8 +300,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::youtube_4k_hdr10:
       cfg.video.codec = hal::VideoCodec::hevc;
       cfg.video.profile = hal::VideoProfile::hevc_main10;
-      cfg.video.width = 3840U;
-      cfg.video.height = 2160U;
+      cfg.video.resolution_preset = ResolutionPreset::p2160_4k;
       cfg.video.max_b_frames = 2;
       cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
       cfg.video.rate_control.target_bitrate_bps = 50'000'000ULL;
@@ -469,6 +465,19 @@ PreflightReport validate_preset_compatibility(const EditorConfig& editor_cfg,
     if ((v.width > 0U && (v.width & 1U) != 0U) || (v.height > 0U && (v.height & 1U) != 0U)) {
       push_diag(report, PreflightSeverity::error, "video.odd_dimensions",
                 "Explicit export dimensions must be even for 4:2:0/4:2:2 video codecs.");
+    }
+
+    if (env.canvas_width > 0U && env.canvas_height > 0U && v.width > 0U && v.height > 0U) {
+      const double canvas_ar =
+          static_cast<double>(env.canvas_width) / static_cast<double>(env.canvas_height);
+      const double export_ar = static_cast<double>(v.width) / static_cast<double>(v.height);
+      if (std::abs(canvas_ar - export_ar) / canvas_ar > 0.01) {
+        push_diag(report, PreflightSeverity::warning, "video.aspect_ratio_mismatch",
+                  "Explicit export dimensions (" + std::to_string(v.width) + "x" +
+                      std::to_string(v.height) + ") differ in aspect ratio from draft canvas (" +
+                      std::to_string(env.canvas_width) + "x" + std::to_string(env.canvas_height) +
+                      "); output will be letterboxed/cropped according to fill_mode.");
+      }
     }
 
     if (fmt == "webm" && v.codec != hal::VideoCodec::vp9 && v.codec != hal::VideoCodec::av1) {

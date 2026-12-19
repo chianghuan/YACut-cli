@@ -95,7 +95,9 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 | `hdr_bt2020` | HDR10 / HLG 直通剪辑 | `bt2020_hdr` | `float16` | `30/1` | 关闭（线性 203 nits 直通） | 3840×2160 |
 | `aces_2_0_cinema` | 影视 / 广告 / 多母版 ACES 流程 | `aces_cg` | `float16` | `24000/1001` | `enabled=true`（桌面自动用 OCIO ACES 2.0 Studio） | 3840×2160 |
 
-### 4.3 Layer 2：Export 交付 Preset（首批 15 档）
+### 4.3 Layer 2：Export 交付 Preset（17 档）
+
+> **短边自适应策略**：YouTube / B站等清晰度档位 Preset 使用 `ExportVideoOptions::resolution_preset`（`p1080` / `p2160_4k`，`width = height = 0`），自动按草稿 `canvas` 宽高比对齐短边（如 16:9→`1920×1080`、9:16→`1080×1920`），避免无端加黑边；`tiktok_1080p_vertical` 保留强竖屏 `1080×1920`。同时，当导出尺寸与 `canvas` 同比例且更小时（如 4K 草稿导出 1080p），`Exporter` 自动将管线有效渲染分辨率降至目标尺寸以省 4× 算力并保持 GPU 零拷贝硬编直通。
 
 | 分组 | Preset ID | 容器 | 视频规格 | 色彩与 HDR | 音频规格 |
 | --- | --- | --- | --- | --- | --- |
@@ -117,10 +119,10 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 
 ### 4.4 Layer 3：跨层一致性 Preflight 校验
 
-提供纯函数 `validate_preset_compatibility(const EditorConfig&, const ExportConfig&)`，在真正启动导出前产出结构化诊断（`info` / `warning` / `error`）：
-- **色彩空间降级/错配**：`EditorConfig` 为 `bt709_sdr` 或 `bit8`，但 `ExportConfig` 为 HDR10/HLG → `warning`（提示高光已截断，建议切 `hdr_bt2020` 或 `aces_2_0_cinema`）；
-- **平台与许可预检**：非 macOS 选用 `alpha_apple_hevc`、或 `YACUT_ALLOW_GPL_CODECS=OFF` 且无 HEVC 硬编 → 返回明确诊断与推荐替代 Preset；
-- **响度占位说明**：在 M4 响度归一化落地前，对含平台响度目标的 Preset 输出 `info` 提示，避免调用方误以为已做 LUFS 归一化。
+提供 2 参数纯函数 `validate_preset_compatibility(const EditorConfig&, const ExportConfig&, const PreflightEnvironment& = default_preflight_environment())`，在真正启动导出前产出结构化诊断（`info` / `warning` / `error`）：
+- **色彩空间降级/错配**：`EditorConfig` 为 `bt709_sdr` 或 `bit8`，但 `ExportConfig` 为 HDR10/HLG → `warning`（提示高光已截断，建议切 `hdr_bt2020` 或 `aces_2_0_cinema`）；HDR 导出挂载展示级 `creative_lut_cube_path` → `warning`；
+- **画幅/容器/平台/许可预检**：奇数宽高、纯音频容器开视频、容器与编码器不兼容、非 macOS 选用 `alpha_apple_hevc` → `error`；显式导出宽高与草稿 `canvas` 比例偏差 > 1% → `warning`（`video.aspect_ratio_mismatch`）；`YACUT_ALLOW_GPL_CODECS=OFF` 且无硬编 → `warning` 并推荐 `web_modern_av1`；
+- **响度占位说明**：在 M4 响度归一化落地前，当 `ExportAudioOptions::target_lufs` 有值时输出 `info` 提示，避免调用方误以为已做 LUFS 归一化。
 
 ---
 

@@ -952,6 +952,21 @@ Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surfac
     return graph_ok;
   }
 
+  if (config.preview_scale > 0.0F && config.preview_scale < 0.999F &&
+      content_.canvas_width >= 2U && content_.canvas_height >= 2U) {
+    const double s = std::clamp(static_cast<double>(config.preview_scale), 0.125, 1.0);
+    auto even_round = [](double v) -> std::uint32_t {
+      const auto n = static_cast<std::uint32_t>(std::llround(std::max(2.0, v)));
+      return std::max<std::uint32_t>(2U, (n + 1U) & ~1U);
+    };
+    const std::uint32_t pw = std::min(content_.canvas_width, even_round(content_.canvas_width * s));
+    const std::uint32_t ph =
+        std::min(content_.canvas_height, even_round(content_.canvas_height * s));
+    shared_pipeline_->video().set_render_resolution_override(pw, ph);
+  } else {
+    shared_pipeline_->video().set_render_resolution_override(0U, 0U);
+  }
+
   const bool direct_gpu = surface->attach_renderer(renderer_);
   if (direct_gpu && runtime_->color_backend != nullptr) {
     auto preview_odt_lut = runtime_->color_backend->bake_output_lut(

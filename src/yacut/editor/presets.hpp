@@ -124,6 +124,9 @@ struct PreflightEnvironment {
   bool allow_gpl_codecs = true;
   bool has_hw_h264_encoder = true;
   bool has_hw_hevc_encoder = true;
+  // 可选草稿画布尺寸：非零时用于校验显式导出宽高与草稿宽高比是否一致。
+  std::uint32_t canvas_width = 0;
+  std::uint32_t canvas_height = 0;
 };
 
 PreflightEnvironment default_preflight_environment() noexcept;

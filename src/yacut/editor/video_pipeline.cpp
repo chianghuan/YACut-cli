@@ -234,8 +234,14 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     active_tracks_ = next_tracks;
     auto next_spec = std::make_shared<core::SequenceSpec>();
     next_spec->timeline = std::make_shared<const core::Timeline>(next_video_timeline);
-    next_spec->canvas_width = content_snapshot_.canvas_width;
-    next_spec->canvas_height = content_snapshot_.canvas_height;
+    next_spec->canvas_width =
+        (render_override_width_ >= 2U && render_override_height_ >= 2U)
+            ? render_override_width_
+            : content_snapshot_.canvas_width;
+    next_spec->canvas_height =
+        (render_override_width_ >= 2U && render_override_height_ >= 2U)
+            ? render_override_height_
+            : content_snapshot_.canvas_height;
     next_spec->track_modifiers = content_snapshot_.track_modifiers;
     next_spec->clip_effects = content_snapshot_.clip_effects;
     spec_snapshot_ = std::move(next_spec);
@@ -315,7 +321,31 @@ core::Status VideoPipeline::attach_export_sink(
   return {};
 }
 
+void VideoPipeline::set_render_resolution_override(std::uint32_t width,
+                                                   std::uint32_t height) noexcept {
+  std::lock_guard<std::mutex> lock(plan_mutex_);
+  if (render_override_width_ == width && render_override_height_ == height) {
+    return;
+  }
+  render_override_width_ = width;
+  render_override_height_ = height;
+  if (spec_snapshot_ != nullptr) {
+    auto next_spec = std::make_shared<core::SequenceSpec>(*spec_snapshot_);
+    next_spec->canvas_width =
+        (render_override_width_ >= 2U && render_override_height_ >= 2U)
+            ? render_override_width_
+            : content_snapshot_.canvas_width;
+    next_spec->canvas_height =
+        (render_override_width_ >= 2U && render_override_height_ >= 2U)
+            ? render_override_height_
+            : content_snapshot_.canvas_height;
+    spec_snapshot_ = std::move(next_spec);
+    plan_builder_.invalidate();
+  }
+}
+
 void VideoPipeline::detach_sink() noexcept {
+  set_render_resolution_override(0U, 0U);
   preview_presenter_ = nullptr;
   export_committer_ = nullptr;
   if (sink_initialized_) {

@@ -39,6 +39,9 @@ class EditorPipeline;
 struct PlayerConfig {
   std::optional<core::RationalFps> fps = std::nullopt;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
+  // 预览渲染倍率（(0, 1]，如 1.0 全分辨率 / 0.5 半分辨率 / 0.25 四分之一分辨率）；
+  // 小于 1.0 时在播放期间按等比偶数缩放后的有效分辨率合成并驱动上游素材降采样，大幅省 4K 多轨资源。
+  float preview_scale = 1.0F;
   // true（默认）：声卡缺失或音频设备打开/启动失败时自动降级为纯墙钟静音播放，不阻断画面预览；
   // false：音频设备打开失败时显式返回错误码。
   bool allow_silent_audio_fallback = true;

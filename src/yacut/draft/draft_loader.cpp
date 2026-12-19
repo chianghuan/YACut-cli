@@ -2120,11 +2120,68 @@ Expected<ParseResult> parse_draft(std::string_view text) {
   if (canvas_object == nullptr || !canvas_object->is_object()) {
     return ErrorCode::invalid_argument;
   }
+  std::uint32_t canvas_w = 0U;
+  std::uint32_t canvas_h = 0U;
   const auto width = read_int(*canvas_object, "width");
   const auto height = read_int(*canvas_object, "height");
-  if (!width || !height || *width <= 0 || *height <= 0 ||
-      static_cast<std::uint64_t>(*width) > std::numeric_limits<std::uint32_t>::max() ||
-      static_cast<std::uint64_t>(*height) > std::numeric_limits<std::uint32_t>::max()) {
+  if (width && height) {
+    if (*width <= 0 || *height <= 0 ||
+        static_cast<std::uint64_t>(*width) > std::numeric_limits<std::uint32_t>::max() ||
+        static_cast<std::uint64_t>(*height) > std::numeric_limits<std::uint32_t>::max()) {
+      return ErrorCode::invalid_argument;
+    }
+    canvas_w = static_cast<std::uint32_t>(*width);
+    canvas_h = static_cast<std::uint32_t>(*height);
+  } else if (const auto preset_str = read_string(*canvas_object, "preset"); preset_str.has_value()) {
+    // 语义化画布快捷写法：{"preset": "1080p", "aspect": "9:16"}，解析期展开为精确偶数宽高。
+    std::string p_lower(*preset_str);
+    for (char& ch : p_lower) {
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    std::uint32_t short_edge = 0U;
+    if (p_lower == "480p") {
+      short_edge = 480U;
+    } else if (p_lower == "720p") {
+      short_edge = 720U;
+    } else if (p_lower == "1080p") {
+      short_edge = 1080U;
+    } else if (p_lower == "1440p" || p_lower == "2k") {
+      short_edge = 1440U;
+    } else if (p_lower == "2160p" || p_lower == "4k") {
+      short_edge = 2160U;
+    } else {
+      return ErrorCode::invalid_argument;
+    }
+    double ar_w = 16.0;
+    double ar_h = 9.0;
+    if (const auto aspect_str = read_string(*canvas_object, "aspect");
+        aspect_str.has_value() && !aspect_str->empty()) {
+      const std::size_t colon = aspect_str->find(':');
+      if (colon == std::string::npos || colon == 0U || colon + 1U >= aspect_str->size()) {
+        return ErrorCode::invalid_argument;
+      }
+      try {
+        ar_w = std::stod(aspect_str->substr(0U, colon));
+        ar_h = std::stod(aspect_str->substr(colon + 1U));
+      } catch (...) {
+        return ErrorCode::invalid_argument;
+      }
+      if (!std::isfinite(ar_w) || !std::isfinite(ar_h) || ar_w <= 0.0 || ar_h <= 0.0) {
+        return ErrorCode::invalid_argument;
+      }
+    }
+    auto round_even = [](double v) -> std::uint32_t {
+      const auto n = static_cast<std::uint32_t>(std::llround(std::max(2.0, v)));
+      return std::max<std::uint32_t>(2U, (n + 1U) & ~1U);
+    };
+    if (ar_w >= ar_h) {
+      canvas_h = short_edge;
+      canvas_w = round_even(static_cast<double>(short_edge) * ar_w / ar_h);
+    } else {
+      canvas_w = short_edge;
+      canvas_h = round_even(static_cast<double>(short_edge) * ar_h / ar_w);
+    }
+  } else {
     return ErrorCode::invalid_argument;
   }
 
@@ -2139,8 +2196,8 @@ Expected<ParseResult> parse_draft(std::string_view text) {
   auto params = std::make_shared<DraftParams>();
 
   out.document.version = parse_version(root, out.warnings);
-  media->canvas.width = static_cast<std::uint32_t>(*width);
-  media->canvas.height = static_cast<std::uint32_t>(*height);
+  media->canvas.width = canvas_w;
+  media->canvas.height = canvas_h;
 
   parse_assets(root, *media, out.warnings);
   parse_tracks(root, *topology, out.warnings);

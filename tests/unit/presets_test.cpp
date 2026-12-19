@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "support/test_framework.hpp"
+#include "yacut/draft/draft_loader.hpp"
 #include "yacut/editor/presets.hpp"
 
 namespace {
@@ -74,8 +75,15 @@ TEST(Presets, ExportPresetLookupAndFactoryIntegrity) {
       editor::make_export_config(editor::ExportPreset::youtube_4k_hdr10, "hdr.mp4");
   EXPECT_EQ(hdr.video.codec, hal::VideoCodec::hevc);
   EXPECT_EQ(hdr.video.profile, hal::VideoProfile::hevc_main10);
-  EXPECT_EQ(hdr.video.width, 3840U);
-  EXPECT_EQ(hdr.video.height, 2160U);
+  EXPECT_EQ(hdr.video.width, 0U);
+  EXPECT_EQ(hdr.video.height, 0U);
+  EXPECT_EQ(hdr.video.resolution_preset, editor::ResolutionPreset::p2160_4k);
+  const auto hdr_16x9 = editor::resolve_export_size(hdr.video.resolution_preset, 1920U, 1080U);
+  EXPECT_EQ(hdr_16x9.width, 3840U);
+  EXPECT_EQ(hdr_16x9.height, 2160U);
+  const auto hdr_9x16 = editor::resolve_export_size(hdr.video.resolution_preset, 1080U, 1920U);
+  EXPECT_EQ(hdr_9x16.width, 2160U);
+  EXPECT_EQ(hdr_9x16.height, 3840U);
   EXPECT_EQ(hdr.video.color.primaries, hal::ColorPrimaries::bt2020);
   EXPECT_EQ(hdr.video.color.transfer, hal::TransferFunction::pq);
   ASSERT_TRUE(hdr.video.hdr_metadata.has_value());
@@ -151,4 +159,42 @@ TEST(Presets, PreflightDetectsColorPlatformLicenseAndLoudness) {
   EXPECT_FALSE(r4.ok());
   EXPECT_TRUE(has_diag(r4, editor::PreflightSeverity::error, "video.odd_dimensions"));
   EXPECT_TRUE(has_diag(r4, editor::PreflightSeverity::error, "container.codec_incompatible"));
+
+  // 6) Landscape draft + fixed vertical preset -> aspect_ratio_mismatch warning
+  editor::PreflightEnvironment landscape_env = mac_hw;
+  landscape_env.canvas_width = 1920U;
+  landscape_env.canvas_height = 1080U;
+  const editor::ExportConfig tiktok =
+      editor::make_export_config(editor::ExportPreset::tiktok_1080p_vertical, "tt.mp4");
+  const editor::PreflightReport r5 =
+      editor::validate_preset_compatibility(sdr_ed, tiktok, landscape_env);
+  EXPECT_TRUE(r5.ok());
+  EXPECT_TRUE(has_diag(r5, editor::PreflightSeverity::warning, "video.aspect_ratio_mismatch"));
+}
+
+TEST(Presets, DraftCanvasSemanticPresetParsing) {
+  auto parse_canvas = [](std::string_view canvas_json) {
+    const std::string doc =
+        std::string(R"json({"version":1,"canvas":)json") + std::string(canvas_json) +
+        R"json(,"assets":{},"tracks":[]})json";
+    return draft::parse_draft(doc);
+  };
+
+  auto r_vert = parse_canvas(R"json({"preset":"1080p","aspect":"9:16"})json");
+  ASSERT_TRUE(r_vert.has_value());
+  EXPECT_EQ(r_vert.value().document.media->canvas.width, 1080U);
+  EXPECT_EQ(r_vert.value().document.media->canvas.height, 1920U);
+
+  auto r_4k = parse_canvas(R"json({"preset":"4k"})json");
+  ASSERT_TRUE(r_4k.has_value());
+  EXPECT_EQ(r_4k.value().document.media->canvas.width, 3840U);
+  EXPECT_EQ(r_4k.value().document.media->canvas.height, 2160U);
+
+  auto r_sq = parse_canvas(R"json({"preset":"720p","aspect":"1:1"})json");
+  ASSERT_TRUE(r_sq.has_value());
+  EXPECT_EQ(r_sq.value().document.media->canvas.width, 720U);
+  EXPECT_EQ(r_sq.value().document.media->canvas.height, 720U);
+
+  auto r_bad = parse_canvas(R"json({"preset":"999p"})json");
+  EXPECT_FALSE(r_bad.has_value());
 }

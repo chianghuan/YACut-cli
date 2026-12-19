@@ -83,6 +83,12 @@ class VideoPipeline final : public EpochParticipant {
       core::ExportSink::TransparentFrameFactory transparent_frame = {});
   void detach_sink() noexcept;
 
+  // 可选有效渲染分辨率覆写（传 0 表示恢复草稿原始 canvas 尺寸）：
+  // - 离线导出同比例降采样（如 4K 草稿导出 1080p）时按目标尺寸直接合成，省 4× 算力并保持 GPU 零拷贝硬编直通；
+  // - 实时预览开启 preview_scale（如 0.5 / 0.25）时按代理尺寸合成，大幅降低 4K 多轨播放开销；
+  // detach_sink() 时自动复位为 0。
+  void set_render_resolution_override(std::uint32_t width, std::uint32_t height) noexcept;
+
   // 控制面停止请求后调用：先停 Sink、再排空关闭所有 ClipSession，可重复调用。
   void shutdown() noexcept;
   void sync_sink_metrics() noexcept;
@@ -137,6 +143,8 @@ class VideoPipeline final : public EpochParticipant {
   mutable std::mutex plan_mutex_;
   EditorContent content_snapshot_;
   core::SequenceSpecSnapshot spec_snapshot_;
+  std::uint32_t render_override_width_ = 0;
+  std::uint32_t render_override_height_ = 0;
   std::vector<core::TrackId> active_tracks_;
   core::CachedRenderPlanBuilder plan_builder_;
 

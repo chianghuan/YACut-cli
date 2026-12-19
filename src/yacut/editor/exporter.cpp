@@ -56,8 +56,12 @@ bool resolve_target_dimensions(const ExportVideoOptions& video, std::uint32_t ca
     return false;
   }
   if (video.width == 0 && video.height == 0) {
-    out_w = align_even_min2(canvas_w);
-    out_h = align_even_min2(canvas_h);
+    const ExportSize resolved = resolve_export_size(video.resolution_preset, canvas_w, canvas_h);
+    if (resolved.width < 2 || resolved.height < 2) {
+      return false;
+    }
+    out_w = resolved.width;
+    out_h = resolved.height;
     return true;
   }
   if (video.width > 0 && video.height == 0) {
@@ -1060,13 +1064,42 @@ class YACutExporter::Impl {
         (run.config.video.codec == hal::VideoCodec::prores)
             ? hal::PixelFormat::p210
             : (prefer_10bit_yuv ? hal::PixelFormat::p010 : hal::PixelFormat::nv12);
+    struct RenderResGuard {
+      VideoPipeline* pipe = nullptr;
+      ~RenderResGuard() {
+        if (pipe != nullptr) {
+          pipe->set_render_resolution_override(0U, 0U);
+        }
+      }
+    } render_res_guard{};
+
+    // 当导出尺寸与草稿 canvas 同宽高比且更小（如 4K 草稿导出 1080p）时，
+    // 直接将管线有效渲染分辨率降至目标尺寸：上游 4K 素材自动降采样省 4× 算力，
+    // 且保持 same_size == true 直通 GPU 零拷贝硬件编码。
+    std::uint32_t effective_render_w = run.content.canvas_width;
+    std::uint32_t effective_render_h = run.content.canvas_height;
+    if (target_w >= 2U && target_h >= 2U && run.content.canvas_width >= 2U &&
+        run.content.canvas_height >= 2U && target_w <= run.content.canvas_width &&
+        target_h <= run.content.canvas_height &&
+        (target_w < run.content.canvas_width || target_h < run.content.canvas_height)) {
+      const double canvas_ar = static_cast<double>(run.content.canvas_width) /
+                               static_cast<double>(run.content.canvas_height);
+      const double target_ar = static_cast<double>(target_w) / static_cast<double>(target_h);
+      if (std::abs(canvas_ar - target_ar) / canvas_ar <= 0.01) {
+        effective_render_w = target_w;
+        effective_render_h = target_h;
+        render_res_guard.pipe = &run.graph->video();
+        run.graph->video().set_render_resolution_override(target_w, target_h);
+      }
+    }
+
     core::FrameBufferPool resample_pool(
         cpu_texture_traits(target_w, target_h, hal::PixelFormat::bgra8, false), 2);
     core::FrameBufferPool yuv_pool(
         cpu_texture_traits(target_w, target_h, yuv_readback_fmt, false), 2);
     core::FrameBufferPool black_pool(
-        cpu_texture_traits(run.content.canvas_width, run.content.canvas_height,
-                           hal::PixelFormat::bgra8, /*fill_black=*/!preserve_alpha),
+        cpu_texture_traits(effective_render_w, effective_render_h, hal::PixelFormat::bgra8,
+                           /*fill_black=*/!preserve_alpha),
         2);
 
     const hal::ExportVideoTimeBase video_tb =
