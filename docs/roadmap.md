@@ -29,7 +29,7 @@
   - 展示方向自动纠偏（Display Matrix 90°/180°/270°、镜像翻转、SAR 归一化与 `rotate` 兜底，详见 [display_orientation_design.md](display_orientation_design.md)）；Edit List `AV_PKT_FLAG_DISCARD`、音频 priming `SKIP_SAMPLES`、`attached_pic` 过滤；Dolby Vision Profile 8.x 基底层兼容与 Profile 5 显式拦截。
   - 全格式视频解码（H.264 / HEVC 8&10-bit / AV1 / VP9 含 Alpha / VP8 / ProRes 422·4444 Alpha / MJPEG / MPEG-4·2 / WMV·VC-1 / 动图 GIF·APNG·Animated WebP / 观察性 VVC）与 16 种核心 8/10-bit 像素格式 + 12/16-bit 零 `libswscale` 归一化。
   - 静态图与矢量动效：WIC / ImageIO / FFmpeg + 无头纯 C++ ICC v2/v4 + 10-bit HEIC/AVIF 主图挑选 + **SVG（LunaSVG + PlutoVG）** + **Lottie 矢量动画（ThorVG v1.0.0）**；图片抽帧编码支持 **PNG / JPEG / WebP（含 Alpha，`libwebp` + 内置 `VP8L`）/ BMP / YUV420P**。
-  - 音频编解码与混音：Windows MF / Apple AudioToolbox 原生编解码 + FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）、坏音轨平滑静音降级、`core::ChannelLayout` + ITU-R BS.775 下混、`AudioMixer` C1 Soft Limiter 软限幅防爆音。
+  - 音频编解码与混音：Windows MF / Apple AudioToolbox 原生编解码 + FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）、坏音轨平滑静音降级、`core::ChannelLayout` + ITU-R BS.775 下混、`AudioMixer` C1 Soft Limiter / 可选 4× 过采样 `TruePeakLimiter`、零依赖纯 C++20 WSOLA 变速不变调（`TimeStretcher` + `clip.preserve_pitch`），以及 ITU-R BS.1770-4 响度计量（`LoudnessMeter`）与两遍离线响度归一化导出（`target_lufs` / `true_peak_limit_dbtp`）。
 - **专业色彩管理与 GPU 渲染管线**：
   - 跨 Metal / Vulkan / CPU 色彩数学单一事实源（`color_math.hpp`：编译期 `constexpr` YUV↔RGB、Bradford CAT 色域矩阵、sRGB/BT.709/PQ/HLG/ACEScct 传递函数、**ITU-R BT.2390 HDR→SDR 色调映射**）。
   - 线性预乘 Alpha 工作空间（桌面默认 `RGBA16F`，移动端默认 8-bit 可配 `WorkingPrecision`）与工程级 `WorkingColorSpace`（`bt709_sdr` / `display_p3` / `bt2020_hdr` 线性 HDR 直通 / **`aces_cg`** 强制 `RGBA16F` AP1 线性管线）。
@@ -83,7 +83,7 @@ flowchart LR
 
 - [x] **Workflow + Export Preset + Preflight 跨层一致性校验（`KI-12`，详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
   - 已落地 `src/yacut/editor/presets.{hpp,cpp}`：5 档 Editor Workflow Preset（`sdr_rec709` / `short_video_vertical` / `display_p3_wide` / `hdr_bt2020` / `aces_2_0_cinema`）与 17 档 Export Preset（YouTube/TikTok/B站 SDR·HDR、ProRes 母版/代理、透明动效、纯音频/ASR），以及 `ExportAudioOptions::target_lufs` 契约字段与 `libx265` 10-bit 软编放开；
-  - 已落地 2 参数纯函数 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通、容器/Alpha/许可不兼容与响度占位提示。
+  - 已落地 2 参数纯函数 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通与容器/Alpha/许可不兼容（`target_lufs` 现已由两遍响度归一化真实执行）。
 - [ ] **统一 CLI 协议与草稿强校验器（Draft Validator，`KI-12`）**：
   - 统一 `--json` 结构化输出（进度以 JSON Lines 流式输出，退出码与错误码标准化）；
   - 版本化 `draft.schema.json` 与字段级路径错误定位，便于 AI Agent 自动修复草稿。
@@ -110,7 +110,7 @@ flowchart LR
 **当前剩余项**：
 - [ ] **遮罩、调节层与高级渲染节点（`KI-07`）**：
   - 复用 `.yafx` 与 `ICustomShaderRenderer` 替换 `MaskApplyOp` 透传占位，开放草稿 `adjustment` 调节层与跨轨遮罩（Track Matte）；
-  - 补齐混合模式（Blend Mode）、滤镜与调色原语、持续扩充 `.yafx` 转场/滤镜资产库，并内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
+  - 混合模式（`source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light` + 片段级 L1 `blend_mode`）已在 Vulkan / Metal / CPU 全端落地；后续持续扩充滤镜/调色原语、`.yafx` 转场/滤镜资产库，并内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
 - [ ] **AI 特效生产 CLI（`yacut-effect`）**：
   - 基于已定稿的 **`.yafx` 特效资产包规范**（含 `manifest.json`、跨平台 SPIR-V / MSL / `.metallib` 及按需扩展的 GLES3 产物与能力协商降级），封装面向 AI Agent 的 `yacut-effect` 命令行闭环：
   - `effect compile / validate`：封装 `tools/pack_yafx.py` 与 SPIR-V 校验能力，返回精确报错行号供 AI 迭代修复；
@@ -126,10 +126,11 @@ flowchart LR
 
 目标：补全专业剪辑与口播/短视频生产中最关键的音频 DSP、语音智能、文字字幕与关键帧动画能力。
 
-- [ ] **专业音频 DSP 与独立音频 CLI（`yacut audio ...`，`KI-10`）**：
-  - **变速不变调（Time-Stretch / Pitch Preservation）**：接入 WSOLA / Phase Vocoder 算法与片段级开关，解决当前线性插值变速同步变调的问题；
-  - **响度归一化（ITU-R BS.1770 / EBU R128 LUFS Normalize + True Peak Limiter）** 与 **背景音乐自动闪避（Audio Ducking）**（注：基础 C1 Soft Limiter 已在 `AudioMixer` 落地），补齐 YouTube/TikTok `-14 LUFS` 与广电 `-23/-24 LUFS` 交付闭环；
-  - 混音热路径 SIMD / `vDSP` 向量化加速（保持预览与离线导出确定性一致）；
+- [x] **变速不变调与 ITU-R BS.1770-4 响度归一化（`KI-10` 主体已收口）**：
+  - **变速不变调（Time-Stretch / Pitch Preservation）**：已落地零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（0.25×–4.0×、周期 Hann COLA 窗 + 立体声/多声道相位一致互相关、实时预览与离线导出一致）与片段级 `clip.preserve_pitch`（默认 `true`）；
+  - **响度归一化（ITU-R BS.1770-4 LUFS Normalize + 4× True Peak Limiter）**：已落地 `LoudnessMeter`（K-加权、400ms/100ms 门控综合/瞬时/短期响度、4× 多相 FIR 过采样真峰值）、`TruePeakLimiter`（可选接入 `AudioMixer`）与 `YACutExporter` 两遍响度归一化（WAV 与复用封装导出全面支持 `-14 LUFS` / `-16 LUFS` / `-23 LUFS` 与 `-1.0 dBTP` 上限）。
+- [ ] **其余专业音频 DSP 与独立音频 CLI（`yacut audio ...`，`KI-10` 剩余项）**：
+  - **背景音乐自动闪避（Audio Ducking）**与混音热路径 SIMD / `vDSP` 向量化加速（保持预览与离线导出确定性一致）；
   - 独立音频处理 CLI（裁剪、拼接、混音、变速不变调、响度标准化、降噪/人声分离插件钩子）。
 - [ ] **语音识别与语音合成（STT / ASR & TTS）**：
   - 集成语音转文字（STT，含词级时间戳，支撑自动字幕生成与按文稿/语义粗剪）与文本转语音（TTS，支撑配音与旁白生成）。
@@ -174,7 +175,7 @@ flowchart LR
 | 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
 | 渲染与特效 | 特效生产 CLI（`yacut-effect`：基于 `.yafx` 规范的多目标编译校验 / 无头预览 / 一键打包） | `KI-07` | Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | — | Milestone 3 |
-| 专业音频与语音 | 变速不变调（Time-Stretch）、LUFS 响度归一化、Audio Ducking、SIMD/`vDSP` 混音与音频 CLI | `KI-10` | Milestone 4 |
+| 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音与独立音频 CLI（变速不变调与 LUFS 响度归一化已落地） | `KI-10` | Milestone 4 |
 | 专业音频与语音 | 语音识别（STT / 词级时间戳）与语音合成（TTS） | — | Milestone 4 |
 | 编辑表现力 | 字幕与文字轨（SRT/ASS、CJK 排版/描边/阴影/背景框） | `KI-07` | Milestone 4 |
 | 跨平台原生落地 | iOS / Android / 鸿蒙 OHOS 原生音频、渲染、硬编硬解与移动端精简内置 Log/ODT | `KI-06` · `KI-09` | Milestone 5 |

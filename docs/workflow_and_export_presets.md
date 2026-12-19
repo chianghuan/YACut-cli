@@ -69,7 +69,7 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 
 ### 3.2 审计识别的 5 项缺口与边界
 
-1. **音频响度归一化（LUFS / True Peak）尚未实现**：当前 `AudioMixer` 仅有主增益 + 软限幅，尚无 ITU-R BS.1770 / EBU R128 测算与归一化（归属 [roadmap.md](roadmap.md) Milestone 4）。Export Preset 初期只收口编码/采样率/码率，响度目标作为契约字段或预检提示预留，待 M4 落地后接管。
+1. **音频响度归一化（LUFS / True Peak）已落地**：`src/yacut/core/dsp/loudness.{hpp,cpp}` 已实现零依赖 ITU-R BS.1770-4 `LoudnessMeter`（K-加权、门控综合/瞬时/短期响度、4× 过采样真峰值）与 `TruePeakLimiter`；`YACutExporter`（WAV 与复用封装导出）在配置 `ExportAudioOptions::target_lufs` 时自动执行两遍响度归一化（增益限幅 `[-24, +24] dB`，并按 `true_peak_limit_dbtp` 默认 `-1.0 dBTP` 砖墙限幅，静音直通防噪底放大）。
 2. **广电正式母版容器（MXF / IMF / JPEG 2000）不在工程边界内**：见 [media_format_support_matrix.md](media_format_support_matrix.md)，且无 24-bit PCM 与 Dolby Vision 动态 RPU 编码。面向影视/Netflix 后期链的合理定位是 **ACES 2.0 色彩工作流 + ProRes 422 HQ / 4444 (MOV + PCM f32le) 中间母版 + HDR10 (HEVC Main10 + `mdcv`/`clli`) 交付/审片**。
 3. **Editor 与 Export 之间缺少跨层一致性校验**：例如 Editor 为 `bt709_sdr` / `bit8` 而导出选择 HDR10/HLG 时，缺乏提前告警，可能导致导出“伪 HDR”；或在 `-DYACUT_ALLOW_GPL_CODECS=OFF` 且无硬编环境下选 HEVC 到编码期才报错。
 4. **自动码率估算未区分 HDR 10-bit 与平台 VBV 约束**：`estimate_auto_video_bitrate`（`src/yacut/core/pixel_pack_utils.hpp`）为线性 `width * height * fps * bpp`，平台级 Export Preset 宜直接给出经过验证的 VBR（`target_bitrate_bps` + `max_bitrate_bps`）或 CQ 参数。
@@ -122,7 +122,7 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 提供 2 参数纯函数 `validate_preset_compatibility(const EditorConfig&, const ExportConfig&, const PreflightEnvironment& = default_preflight_environment())`，在真正启动导出前产出结构化诊断（`info` / `warning` / `error`）：
 - **色彩空间降级/错配**：`EditorConfig` 为 `bt709_sdr` 或 `bit8`，但 `ExportConfig` 为 HDR10/HLG → `warning`（提示高光已截断，建议切 `hdr_bt2020` 或 `aces_2_0_cinema`）；HDR 导出挂载展示级 `creative_lut_cube_path` → `warning`；
 - **画幅/容器/平台/许可预检**：奇数宽高、纯音频容器开视频、容器与编码器不兼容、非 macOS 选用 `alpha_apple_hevc` → `error`；显式导出宽高与草稿 `canvas` 比例偏差 > 1% → `warning`（`video.aspect_ratio_mismatch`）；`YACUT_ALLOW_GPL_CODECS=OFF` 且无硬编 → `warning` 并推荐 `web_modern_av1`；
-- **响度占位说明**：在 M4 响度归一化落地前，当 `ExportAudioOptions::target_lufs` 有值时输出 `info` 提示，避免调用方误以为已做 LUFS 归一化。
+- **响度校验与生效**：`ExportAudioOptions::target_lufs` 与 `true_peak_limit_dbtp`（默认 `-1.0 dBTP`）已由 `YACutExporter` 两遍响度归一化真实执行，不再输出占位提示。
 
 ---
 

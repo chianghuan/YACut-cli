@@ -496,3 +496,136 @@ TEST(Loudness, StressLongMultiBlockStreamingSilenceAndBursts) {
   // Hot bursts limited to ~-1 dBTP dominate the relative gate, so integrated loudness > -8 LUFS.
   EXPECT_TRUE(meter.integrated_lufs() > -8.0);
 }
+
+TEST(Loudness, CombinedBlendModesTimeStretchAndLoudnessExportStress) {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / "yacut_combined_blend_stretch_loudness_test";
+  std::filesystem::create_directories(dir);
+  TempDirGuard guard{dir};
+
+  auto write_solid_bmp = [](const std::filesystem::path& path, std::uint8_t r, std::uint8_t g,
+                            std::uint8_t b) -> bool {
+    constexpr std::uint32_t kW = 64U;
+    constexpr std::uint32_t kH = 64U;
+    constexpr std::uint32_t kPixelBytes = kW * kH * 3U;
+    constexpr std::uint32_t kFileSize = 54U + kPixelBytes;
+    std::uint8_t hdr[54] = {};
+    hdr[0] = 'B';
+    hdr[1] = 'M';
+    hdr[2] = static_cast<std::uint8_t>(kFileSize & 0xFFU);
+    hdr[3] = static_cast<std::uint8_t>((kFileSize >> 8U) & 0xFFU);
+    hdr[4] = static_cast<std::uint8_t>((kFileSize >> 16U) & 0xFFU);
+    hdr[5] = static_cast<std::uint8_t>((kFileSize >> 24U) & 0xFFU);
+    hdr[10] = 54U;
+    hdr[14] = 40U;
+    hdr[18] = static_cast<std::uint8_t>(kW);
+    hdr[22] = static_cast<std::uint8_t>(kH);
+    hdr[26] = 1U;
+    hdr[28] = 24U;
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      return false;
+    }
+    ofs.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+    std::vector<std::uint8_t> row(kW * 3U);
+    for (std::uint32_t x = 0; x < kW; ++x) {
+      row[x * 3U + 0U] = b;
+      row[x * 3U + 1U] = g;
+      row[x * 3U + 2U] = r;
+    }
+    for (std::uint32_t y = 0; y < kH; ++y) {
+      ofs.write(reinterpret_cast<const char*>(row.data()),
+                static_cast<std::streamsize>(row.size()));
+    }
+    return ofs.good();
+  };
+
+  ASSERT_TRUE(write_solid_bmp(dir / "base.bmp", 140U, 90U, 70U));
+  ASSERT_TRUE(write_solid_bmp(dir / "layer_screen.bmp", 60U, 120U, 180U));
+  ASSERT_TRUE(write_solid_bmp(dir / "layer_overlay.bmp", 190U, 110U, 60U));
+  ASSERT_TRUE(write_solid_bmp(dir / "layer_soft.bmp", 100U, 170U, 130U));
+
+  constexpr std::uint32_t kRate = 48000U;
+  constexpr std::uint32_t kCh = 2U;
+  constexpr std::size_t kFrames = kRate * 2U;
+  std::vector<float> in_pcm(kFrames * kCh);
+  for (std::size_t i = 0; i < kFrames; ++i) {
+    const float s =
+        0.08F * static_cast<float>(std::sin(kTwoPi * 440.0 * static_cast<double>(i) / kRate));
+    in_pcm[i * 2U] = s;
+    in_pcm[i * 2U + 1U] = s;
+  }
+  ASSERT_TRUE(write_f32_wav(dir / "tone.wav", kRate, kCh, in_pcm));
+
+  const std::string draft_json = R"({
+    "version": 2,
+    "canvas": { "width": 128, "height": 128 },
+    "assets": {
+      "img0": "base.bmp",
+      "img1": "layer_screen.bmp",
+      "img2": "layer_overlay.bmp",
+      "img3": "layer_soft.bmp",
+      "aud0": "tone.wav"
+    },
+    "tracks": [
+      { "id": "v0", "kind": "video", "clips": [
+        { "id": "c0", "type": "image", "asset": "img0", "layer": 0, "timeline": { "start": 0, "end": 1000 } }
+      ]},
+      { "id": "v1", "kind": "video", "clips": [
+        { "id": "c1", "type": "image", "asset": "img1", "layer": 1, "timeline": { "start": 0, "end": 1000 } }
+      ]},
+      { "id": "v2", "kind": "video", "clips": [
+        { "id": "c2", "type": "image", "asset": "img2", "layer": 2, "timeline": { "start": 0, "end": 1000 } }
+      ]},
+      { "id": "v3", "kind": "video", "clips": [
+        { "id": "c3", "type": "image", "asset": "img3", "layer": 3, "timeline": { "start": 0, "end": 1000 } }
+      ]},
+      { "id": "a0", "kind": "audio", "clips": [
+        { "id": "ca0", "type": "audio", "asset": "aud0", "layer": 0,
+          "timeline": { "start": 0, "end": 1000 },
+          "source": { "in": 0 },
+          "speed": 1.5,
+          "preserve_pitch": true }
+      ]}
+    ],
+    "params": {
+      "clips": {
+        "c1": { "blend_mode": "screen", "opacity": 0.75 },
+        "c2": { "blend_mode": "overlay", "opacity": 0.65 },
+        "c3": { "blend_mode": "soft_light", "opacity": 0.8 }
+      }
+    }
+  })";
+
+  auto opener = std::make_shared<FileExistsOpener>();
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = dir.string();
+  ed_cfg.asset_opener = opener;
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.load(draft_json).ok());
+
+  const std::filesystem::path out_mp4 = dir / "combined_out.mp4";
+  ExportConfig exp_cfg;
+  exp_cfg.output_path = out_mp4.string();
+  exp_cfg.container.format = "mp4";
+  exp_cfg.video.enabled = true;
+  exp_cfg.video.width = 128U;
+  exp_cfg.video.height = 128U;
+  exp_cfg.audio.enabled = true;
+  exp_cfg.audio.codec = AudioExportCodec::aac_lc;
+  exp_cfg.audio.sample_rate = kRate;
+  exp_cfg.audio.channel_count = kCh;
+  exp_cfg.audio.bitrate_bps = 192000U;
+  exp_cfg.audio.target_lufs = -14.0F;
+  exp_cfg.audio.true_peak_limit_dbtp = -1.0F;
+
+  ASSERT_TRUE(editor.attach_exporter(exp_cfg).ok());
+  YACutExporter& exporter = editor.exporter();
+  ASSERT_TRUE(exporter.start().ok());
+  ASSERT_TRUE(exporter.wait().ok());
+  EXPECT_EQ(exporter.snapshot().state, ExportState::completed);
+  EXPECT_TRUE(exporter.snapshot().bytes_written > 0U);
+  EXPECT_TRUE(std::filesystem::exists(out_mp4));
+}

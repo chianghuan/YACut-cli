@@ -16,10 +16,10 @@
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
-| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度/镜像翻转（`flip_x`/`flip_y`）与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、复合片段草稿入口与文字字幕轨 |
+| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度/镜像翻转（`flip_x`/`flip_y`）、扩展混合模式（`screen`/`overlay`/`soft_light` + L1 `blend_mode`）与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、复合片段草稿入口与文字字幕轨 |
 | `KI-08` | ✅ 已解决 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动线性烘焙）、`assets[id].color_override` 纯元数据色彩覆盖与 GPU/CPU `ColorNormalizeOp` 全端 LUT 求值已全部收口（2026-12-19） |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
-| `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
+| `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | WSOLA 变速不变调（`preserve_pitch`）与 ITU-R BS.1770-4 LUFS 两遍响度归一化 + 4× True Peak Limiter 已落地（2026-12-19）；剩余 Audio Ducking 与混音热路径 SIMD/`vDSP` 向量化 |
 | `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
 | `KI-12` | 🟢 P2 | 工具链与交付 | `apps` / `editor` | 独立 `yacut-cli` 可执行目标、结构化 JSON 协议、草稿强校验器与 Workflow/Export Preset 体系尚未落地 |
 | `KI-13` | 🟢 P2 | 高阶工程能力 | `editor` / `pipeline` | 缺少增量编辑命令与 Undo/Redo、代理剪辑（Proxy Media）自动切换与导出断点续导 |
@@ -87,7 +87,7 @@
 - **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
 - **已收口部分**：
   1. `eval_transition()` 与 `eval_effect()` 已共用 `execute_yafx_package()` 接入 `.yafx` Phase 1–5 自定义单/多 Pass GPU 管线与 Lua 5.4.7 参数脚本沙箱；
-  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度 / 水平垂直镜像（`flip_x`/`flip_y`）以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
+  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度 / 水平垂直镜像（`flip_x`/`flip_y`）、扩展混合模式（`params.clips[id].blend_mode`：`source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`，Vulkan/Metal/CPU 全通）以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
 - **剩余缺口**：
   1. `eval_mask_apply()` 仍为直通占位，跨轨遮罩（`matte_source_track`）与调节层（`is_adjustment_layer`）尚未接入草稿与着色器；
   2. 仍缺少复合片段（`compound_clips`）草稿入口与文字/SRT·ASS 字幕轨。
@@ -111,13 +111,15 @@
 
 ---
 
-### `KI-10`（🟢 P2）：音频变速变调，且缺少响度归一化（LUFS）与自动闪避
+### `KI-10`（🟢 P2，2026-12-19 更新）：WSOLA 变速不变调与 LUFS 响度归一化已落地，剩余自动闪避与 SIMD 混音
 
-- **涉及文件**：[`src/yacut/editor/audio_pipeline.cpp`](../src/yacut/editor/audio_pipeline.cpp)、[`src/yacut/core/runtime/audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp)、[`src/yacut/editor/exporter.hpp`](../src/yacut/editor/exporter.hpp#L115-L124)
-- **问题描述**：
-  1. 音频变速目前采用线性插值重采样，变速会同步改变音高（无 WSOLA / Phase Vocoder 变速不变调算法与片段开关）；
-  2. 混音与导出链路仅具备主增益与 Soft Limiter，缺少 **ITU-R BS.1770 / EBU R128 响度测算、离线响度归一化（LUFS / True Peak Limiter）** 与背景音乐自动闪避（Audio Ducking），制约 YouTube / TikTok（`-14 LUFS`）与广电（`-23/-24 LUFS`）导出规范的 100% 达标；
-  3. 混音热路径尚未做 SIMD / `vDSP` 向量化加速。
+- **涉及文件**：[`src/yacut/core/dsp/time_stretcher.cpp`](../src/yacut/core/dsp/time_stretcher.cpp)、[`src/yacut/core/dsp/loudness.cpp`](../src/yacut/core/dsp/loudness.cpp)、[`src/yacut/editor/audio_pipeline.cpp`](../src/yacut/editor/audio_pipeline.cpp)、[`src/yacut/core/runtime/audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp)、[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp)
+- **已收口部分（2026-12-19）**：
+  1. 落地零依赖纯 C++20 多声道流式 WSOLA 变速不变调 `TimeStretcher`（0.25×–4.0×、周期 Hann COLA 窗 + 相位一致互相关）与片段级 `clip.preserve_pitch`（默认 `true`，正倒放与预览/导出一致，`false` 保留原线性插值变调）；
+  2. 落地 ITU-R BS.1770-4 `LoudnessMeter`（K-加权、400ms/100ms 门控综合/瞬时/短期响度、4× 多相 FIR 过采样真峰值）、4× `TruePeakLimiter`（可选接入 `AudioMixer`）与 `YACutExporter` 两遍响度归一化（WAV 与复用封装导出支持 `target_lufs` 与 `true_peak_limit_dbtp` 默认 `-1.0 dBTP`）。
+- **剩余缺口**：
+  1. 背景音乐自动闪避（Audio Ducking）；
+  2. 混音热路径 SIMD / `vDSP` 向量化加速。
 
 ---
 

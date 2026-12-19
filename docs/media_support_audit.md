@@ -37,7 +37,7 @@
 > 2. ~~**10-bit 视频与手机 HDR 素材打不开**~~ — **✅ 已完整闭环（解码 + 线性 BT.2020 HDR / ACES 2.0 合成 + Metal EDR / Vulkan HDR10 直通预览 + 10-bit P010/IOSurface 零回读导出 + `mdcv`/`clli` 写盘全通）**：`EditorConfig` 支持 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr, aces_cg}`；默认 `bt709_sdr` 经 PQ/HLG + BT.2390 映射至 SDR，开启 `bt2020_hdr` 在 `RGBA16F` 保留线性 HDR 高光，开启 `aces_cg` 强制 `RGBA16F` 并经桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）驱动 IDT/ODT；预览侧支持 macOS Metal EDR 与 Win/Linux Vulkan HDR10/scRGB SwapChain 直通上屏（SDR 屏自动 BT.2390 软滚降），导出侧经 Metal/Vulkan 10-bit `P010`（或 Apple IOSurface 零拷贝直通 VideoToolbox）编码并经 `Muxer` 写回 `mdcv`/`clli`；Dolby Vision Profile 8.4/8.1 无缝走基底层，Profile 5 显式拦截。
 > 3. ~~**视频解码只认 H.264 / HEVC**~~ — **✅ 已解决**：已打通 `BitstreamFormat::raw_packet` 非 NALU 透传、Windows D3D11VA（含 MJPEG/MPEG-4 探测与 Vulkan 外部显存导入）、Apple VideoToolbox 与 Linux NVDEC/VA-API（含 DMA-BUF→Vulkan 零拷贝）/V4L2 M2M 硬解，以及通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)（AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、**ProRes 422/4444 Alpha**、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、**GIF / APNG / Animated WebP**、观察性 H.266/VVC）及全部 8-bit/10-bit 像素格式与 4-plane YUVA Shader。
 > 4. ~~**视频硬编全空与 GPL 编码雷区**~~ — **✅ 已解决（桌面 + 嵌入式 Linux 全面落地，含 Apple 导出零回读直通）**：`YACutExporter` 已接入 `BackendRegistry(BackendKind::encoder)`；Apple 原生 VideoToolbox（H.264/HEVC 8&10-bit/ProRes/AV1 探测 + Metal IOSurface 零拷贝直通）、Windows（NVENC/QSV 含 VP9/AMF/MF）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M）硬件视频编码器已落地；通过 `YACUT_ALLOW_GPL_CODECS` 开关隔离 GPL `libx264`/`libx265`，商业无 GPU 走 `SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`；并完成 WebM（VP9/AV1+Opus）与 MOV（ProRes）导出。
-> 5. **剩余中长期演进**：移动端（iOS/Android/OHOS）原生硬编硬解与音频输出、专业音频 DSP（Time-Stretch / LUFS / 静音与波形分析）、文字/字幕轨渲染与 Effect/Mask 节点图管线。
+> 5. **剩余中长期演进**：移动端（iOS/Android/OHOS）原生硬编硬解与音频输出、音频进阶 DSP（Audio Ducking / 静音与波形分析）、文字/字幕轨渲染与 Mask/调节层管线。
 
 ---
 
@@ -180,7 +180,8 @@
 | **矢量与排版** | **Lottie 动效矢量** | ✅ 已支持 | 已通过 MIT 源码引入 **ThorVG v1.0.0**（`third_party/thorvg`），落地 [`lottie_decoder.cpp`](../src/yacut/pipeline/lottie_decoder.cpp)（`probe_lottie_file` / `LottieAnimationDecoder` / `LottieImageDecoder`），无缝贯通 `probe_media` / 预览 / Seek / 变速 / 倒放 / 抽帧 / 多轨透明导出 | 已有 | 已有 |
 | **图形合成** | 4×4 仿射变换、透明度、`source_over`/`add`/`multiply`、`dissolve` | ✅ 已支持 | Metal / Vulkan / CPU 全通 | 已有 | 已有 |
 | **图形合成** | **Crop（裁剪）、单片段 `.yafx` 滤镜管线（`EffectOp`）** | ✅ 已支持 | Crop 与旋转/锚点/透明度全端（CPU/Metal/Vulkan）落地；`EffectOp` 已复用 `execute_yafx_package()` 接入 `clip.effects[]` | 核心 | 已有 |
-| **图形合成** | **片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（`MaskApplyOp`）** | ⏳ 待补 | `MaskApplyOp` 当前透传占位 | **必须支持**（Flip/`FillMode`、Mask/混合模式 P1） | **P1** |
+| **图形合成** | **片段级 Flip（`flip_x`/`flip_y`）、扩展混合模式（`screen`/`overlay`/`soft_light` + L1 `blend_mode`）** | ✅ 已支持 | Vulkan / Metal / CPU 全端落地（`screen` 走固定功能管线、`overlay`/`soft_light` 走懒分配乒乓 Shader，线性工作空间采用感知对齐 Linear→sRGB→Blend→Linear） | 核心 | 已有 |
+| **图形合成** | **蒙版（`MaskApplyOp`）、调节层（`adjustment`）** | ⏳ 待补 | `MaskApplyOp` 当前透传占位 | **必须支持**（Mask / 调节层 P1） | **P1** |
 | **专业/HDR 图像** | Ultra HDR JPEG（Gain Map）、OpenEXR（`.exr`）、PSD 分层、相机 RAW（DNG/CR3/ARW） | ❌ 不支持 | Gain Map 仅作普通 SDR JPEG 读取已可用；EXR/RAW/PSD 分层属影视 VFX 与修图软件范畴 | **不必支持**（Gain Map 未来做完整 HDR 时再议） | **不做/P3** |
 
 ---
@@ -198,8 +199,8 @@
 | **声道与采样** | **精确声道布局保留与正确 5.1/7.1 Downmix** | ✅ 已支持 | [`audio_layout.hpp`](../src/yacut/core/audio_layout.hpp)（`core::ChannelLayout` + SMPTE/WAVE 位掩码预设）全链路透传；[`sample_converter.cpp`](../src/yacut/ffmpeg/sample_converter.cpp) 采用 `av_channel_layout_from_mask` + 归一化 ITU-R BS.775 下混；已修复 [`wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp) `dwChannelMask` 与 [`coreaudio_output.cpp`](../src/yacut/platform/macos/coreaudio_output.cpp) `kAudioQueueProperty_ChannelLayout`；`probe_media` 透出 `channel_layout` | 核心 | 已有 |
 | **空间音频** | **Dolby Atmos（E-AC-3 JOC / TrueHD）/ DTS:X / Ambisonics** | ❌ 不支持 | 需专有对象渲染器与 Dolby 授权；作为导入素材已可按 E-AC-3 5.1 基底层正常读取并按 BS.775 下混 | **对象级空间音频不必支持**（E-AC-3 5.1 基底层已可正常读） | **不做** |
 | **音频 DSP** | 多轨混音、音量/静音、线性淡入淡出、倒放、变调变速、**软限幅防爆音（Soft Limiter）** | ✅ 已支持 | [`audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp) 已将裸硬削波升级为 C1 平滑软膝限幅（`|x| <= 0.95` 线性、`> 0.95` 经 `tanh` 平滑饱和至 `[-1.0, 1.0]`） | 核心 | 已有 |
-| **音频 DSP** | **响度测量/归一化（LUFS）+ 波形/静音段分析** | ⏳ 待补 | 软限幅已落地；LUFS 响度与静音/波形分析仍是 Agent 剪辑（找气口/配乐平衡）基础保障 | **必须支持** | **P1** |
-| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ⏳ 待补 | 见 `ISSUE-10`，口播 1.2x–1.5x 加速核心刚需（WSOLA / SoundTouch / Signalsmith Stretch） | **必须支持** | **P1** |
+| **音频 DSP** | **响度测量/归一化（ITU-R BS.1770-4 LUFS + 4× True Peak Limiter）** | ✅ 已支持 | 零依赖纯 C++20 `LoudnessMeter` + `TruePeakLimiter`（[`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp)），支持 `AudioMixer` 可选砖墙限幅与 `YACutExporter` 两遍响度归一化（WAV/复用封装，`-14/-16/-23 LUFS` + `-1.0 dBTP`）；波形/静音段分析 CLI 待补 | **必须支持** | 已有 |
+| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ✅ 已支持 | 零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（[`time_stretcher.cpp`](../src/yacut/core/dsp/time_stretcher.cpp)，0.25×–4.0×、周期 Hann COLA 窗 + 相位一致互相关）+ `clip.preserve_pitch`（默认 `true`，正倒放/预览/导出一致） | **必须支持** | 已有 |
 | **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ⏳ 待补 | 短视频/口播高阶质量项 | **应支持** | **P2** |
 | **音频输出后端** | Windows WASAPI / macOS AudioQueue / Linux ALSA·PipeWire | ✅ 已支持 | Windows WASAPI、macOS CoreAudio AudioQueue（含多声道布局）与 Linux [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）已落地；iOS（AudioUnit）、Android（AAudio）、OHOS（OHAudio）随移动端补齐 | 随平台推进补齐 | 桌面/Linux 已有，移动端 **P2** |
 
@@ -283,7 +284,7 @@
    - ✅ **已完成**：动图 **GIF / APNG / Animated WebP**（自研 RIFF `ANIM`/`ANMF` 画布合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp)）全多帧时间轴播放与精确 Seek。
 4. **专业音频 DSP 与文字/图形特效（剩余 P1 创作层）**：
    - ✅ **已完成（`c423d4e`/`0774f65` + Linux ALSA/静音降级）**：精确声道布局保留与正确 ITU-R BS.775 5.1/7.1→2.0 下混、WASAPI/CoreAudio/Linux ALSA·PipeWire 音频输出与无声卡静音播放自动降级；
-   - ⏳ **待补齐（专业音频 DSP）**：音频**变速不变调（Time-Stretch）**、**LUFS 响度测量/归一化**、**静音检测与波形包络**（Agent 剪辑刚需）；
+   - ✅ **已落地（核心音频 DSP）**：零依赖纯 C++20 WSOLA **变速不变调（Time-Stretch）**、**ITU-R BS.1770-4 LUFS 响度测量/两遍归一化与 4× True Peak 限幅**；⏳ **待补齐**：**静音检测与波形包络**、Audio Ducking（Agent 剪辑刚需）；
    - ⏳ **待补齐（文字与特效）**：**文字与字幕轨渲染（SRT/ASS）**、**Effect / Mask / 扩展混合模式**落地（✅ 外部 **`.cube` 3D LUT** 与 ACES 2.0 / OCIO v2 已落地）。
 
 ### 🟢 P2 — 锦上添花（生态扩展与进阶体验）

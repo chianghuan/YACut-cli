@@ -112,6 +112,7 @@ flowchart LR
 - `source`：音视频必填 `{ "in": <ms> }`（非负整数；`image` 无需）；**不提供 `source.out`**（若旧草稿残留 `source.out` 则静默忽略）。
   - **正放（`reversed: false`）**：源时刻从 `source.in` 向前推进：`t_src = in + (t - start) * speed`。
   - **倒放（`reversed: true`）**：源时刻从 `source.in` 向后推进：`t_src = in - (t - start) * speed`。
+  - **音频变速不变调（`preserve_pitch`）**：可选 `bool`（L2 拓扑字段，默认 `true`）；当 `speed != 1.0` 且 `preserve_pitch: true` 时，音频管线启用零依赖多声道流式 WSOLA 变速不变调（正放/倒放、预览/离线导出一致）；设为 `false` 时回退传统线性插值变调变速。
   - **曲线变速扩展位**：未来支持 `speed_curve`（横轴归一化 `u ∈ [0, 1]` 的速度曲线），源时刻由积分 $t_{\text{src}}(\tau) = \text{source.in} \pm \int_0^\tau v(u)\,du$ 计算，时间线时长仍由 `timeline.end - timeline.start` 唯一确定。
   - **越界行为**：常规片段默认采用 `transparent`（当 `t_src < 0` 或 `t_src >= asset_duration` 时，视频该层输出透明，音频输出静音 `0.0`）；在 `track.transitions[]` 的 `handle` 展开模式下，允许通过 `overflow` 字段指定 `"freeze_edge"`（默认，定格首/尾帧以支持任意长转场）、`"transparent"` 或 `"loop"`（按源时长取模循环），透传至 `Clip::overflow_policy` → `ClipDecodeOp::overflow_policy` 确定性执行。
 
@@ -210,6 +211,7 @@ flowchart LR
 | | `flip_x`、`flip_y` | `bool` | `false` | 围绕锚点的水平/垂直原位镜像翻转（与正向 `scale`/`rotation` 完全正交，L1 热更） |
 | **裁剪** | `crop_left`、`crop_top`、`crop_right`、`crop_bottom` | `AnimFloat` | `0.0` | 源画面四边向内裁切比例（范围 `[0.0, 1.0)`，分辨率无关） |
 | **混合** | `opacity` | `AnimFloat` | `1.0` | 图层不透明度（`[0.0, 1.0]`）；对调节层表示整体调色强度混合比 |
+| | `blend_mode` | `string` | `"normal"` | 图层混合模式（L1 热更，省略或 `null` 视为 `"normal"`/`"source_over"`）：支持 `"normal"`/`"source_over"`、`"add"`、`"multiply"`、`"screen"`、`"overlay"`、`"soft_light"`（线性工作空间下 `overlay`/`soft_light` 采用感知对齐 Linear→sRGB→Blend→Linear） |
 | **文字**（仅 `type: "text"`） | `text` | `string` | `""` | 单句标题文本（支持 `\n` 换行，等价于铺满整段 clip 的单条 cue） |
 | | `cues` | `Cue[]` | `[]` | 时间↔文本映射数组（局部 ms）：每项 `{ "start", "end", "text", "words"?: [{ "start", "end", "text" }] }`；覆盖句级字幕与逐词卡拉 OK 高亮，L1 实时热更；无匹配 cue 的空隙自动透明 |
 | | `font_size` | `AnimFloat` | `0.06` | 字号（相对画布高度的归一化比例，或由渲染器按画布换算） |

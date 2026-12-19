@@ -61,7 +61,7 @@
 
 ### 3. 特效、转场与 NLE 表现力（`.yafx` 转场全链路已落地，以下待补齐）
 - **调节层、遮罩与音频特效链扩展（`adjustment` / `MaskApplyOp` / `clip.audio_effects[]`）**：`.yafx` Phase 1–5 转场全链路以及单片段 **`clip.effects[]` + `EffectOp`**（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器，附 `retro_prism.yafx` 与草稿 20）均已打通；待补齐 `MaskApplyOp` 跨轨遮罩、调节层（`adjustment`）与音频算子链 `clip.audio_effects[]`。
-- **构图、字幕、曲线变速与复合片段**：扩充更多内置/`.yafx` 转场与滤镜包；文字与 SRT/ASS 字幕轨（CJK 字体排版/描边/阴影/背景框）；曲线变速（`speed_curve` L2 积分 LUT）；复合片段（Compound Clip）。（注：单片段旋转/锚点/透明度/四边 UV 裁剪与水平垂直镜像 `flip_x`/`flip_y` 已全端落地。）
+- **构图、字幕、曲线变速与复合片段**：扩充更多内置/`.yafx` 转场与滤镜包；文字与 SRT/ASS 字幕轨（CJK 字体排版/描边/阴影/背景框）；曲线变速（`speed_curve` L2 积分 LUT）；复合片段（Compound Clip）。（注：单片段旋转/锚点/透明度/四边 UV 裁剪、水平垂直镜像 `flip_x`/`flip_y` 及扩展混合模式 `screen`/`overlay`/`soft_light` + L1 `blend_mode` 已全端落地。）
 
 ### 4. 视觉抠像与运动跟踪（VFX & CV，未开始）
 - **色度抠像与智能抠图（Chroma Key & Video Matting）**：支持绿幕/蓝幕色度抠像（含溢色抑制 Spill Suppression 与边缘羽化）以及基于视觉模型的人像/主体智能抠图（Alpha Matting）。
@@ -73,7 +73,7 @@
 
 ### 6. 专业音频处理与语音智能（部分完成，以下待补齐）
 - **语音识别与语音合成（STT / ASR & TTS）**：集成语音转文字（STT，含词级时间戳，支撑自动字幕生成与按文稿/语义剪辑）与文本转语音（TTS，支撑配音与旁白生成）。
-- **专业音频 DSP**：**变速不变调（Time-Stretch / Pitch Preservation）**（当前变速会变调）、响度归一化（LUFS Normalize）、背景音乐自动闪避（Audio Ducking）、SIMD / `vDSP` 混音优化与独立音频处理 CLI（软限幅防爆音 Soft Limiter 已落地）。
+- **专业音频 DSP**：零依赖纯 C++20 WSOLA **变速不变调（Time-Stretch / `clip.preserve_pitch`）**、**ITU-R BS.1770-4 响度归一化（LUFS 两遍导出 + 4× True Peak Limiter）**与 C1 Soft Limiter 均已落地；待补齐背景音乐自动闪避（Audio Ducking）、SIMD / `vDSP` 混音优化与独立音频处理 CLI。
 
 ### 7. 跨平台原生落地与高阶工程能力（未开始）
 - **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出（待 Linux 宿主机实机回归）。
