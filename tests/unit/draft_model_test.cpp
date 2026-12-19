@@ -568,3 +568,43 @@ TEST(DraftModel, AssetIdtParseSerializeRoundTripAndBakeToLinear) {
   EXPECT_NEAR(linearized.evaluate(0.5F, 0.5F, 0.5F)[0], 0.21404, 1e-3);
   EXPECT_NE(linearized.hash, passthrough.hash);
 }
+
+TEST(DraftModel, AssetColorOverrideParseSerializeRoundTrip) {
+  constexpr std::string_view kDraft = R"json({
+    "version": 2,
+    "canvas": {"width": 1920, "height": 1080},
+    "assets": {
+      "hdr_cam": {
+        "path": "media/cam.mp4",
+        "color_override": {
+          "primaries": "bt2020",
+          "transfer": "hlg",
+          "matrix": "bt2020_ncl",
+          "range": "limited"
+        }
+      }
+    },
+    "tracks": [
+      {"id": "v0", "kind": "video", "clips": [
+        {"id": "c0", "type": "video", "asset": "hdr_cam",
+         "timeline": {"start": 0, "end": 1000}, "source": {"in": 0}}
+      ]}
+    ]
+  })json";
+
+  const auto parsed = yacut::draft::parse_draft(kDraft);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_TRUE(parsed.value().warnings.empty());
+  const auto it = parsed.value().document.media->assets.find("hdr_cam");
+  ASSERT_TRUE(it != parsed.value().document.media->assets.end());
+  ASSERT_TRUE(it->second.color_override.has_value());
+  EXPECT_EQ(it->second.color_override->primaries, yacut::core::ColorPrimaries::bt2020);
+  EXPECT_EQ(it->second.color_override->transfer, yacut::core::TransferFunction::hlg);
+  EXPECT_EQ(it->second.color_override->matrix, yacut::core::MatrixCoefficients::bt2020_ncl);
+  EXPECT_EQ(it->second.color_override->range, yacut::core::ColorRange::limited);
+
+  const auto reparsed =
+      yacut::draft::parse_draft(yacut::draft::serialize_draft(parsed.value().document));
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(*reparsed.value().document.media, *parsed.value().document.media);
+}

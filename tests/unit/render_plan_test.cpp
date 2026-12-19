@@ -770,3 +770,52 @@ TEST(RenderPlan, MatchesTransitionBindingWhenSameTimelineStartHasInvertedClipIds
   EXPECT_EQ(norm_a.clip_id, ClipId{20});
   EXPECT_EQ(norm_b.clip_id, ClipId{10});
 }
+
+TEST(RenderPlan, ColorNormalizeStaticResolutionBucketingUsesClipMaxScale) {
+  auto tl = std::make_shared<Timeline>();
+  // 3 轨不同缩放场景：c1 静态画中画 0.3x；c2 关键帧 0.4->0.8x；c3 放大 1.5x（原尺寸桶 0x0）。
+  ASSERT_TRUE(tl->add_clip(make_clip(1, 1, 101, 0, 2000, 0)).ok());
+  ASSERT_TRUE(tl->add_clip(make_clip(2, 2, 102, 0, 2000, 1)).ok());
+  ASSERT_TRUE(tl->add_clip(make_clip(3, 3, 103, 0, 2000, 2)).ok());
+
+  EffectParams params;
+  params.set(1, 1, LayerTransform{0.3, 0.3, 0.0, 0.0});
+  AnimatedLayerTransform anim2;
+  yacut::core::AnimKeyframe<double> kf0;
+  kf0.t = 0.0;
+  kf0.value = 0.4;
+  yacut::core::AnimKeyframe<double> kf1;
+  kf1.t = 2000.0;
+  kf1.value = 0.8;
+  anim2.scale_x = yacut::core::AnimTrack<double>::from_keyframes({kf0, kf1});
+  anim2.scale_y = anim2.scale_x;
+  params.set(2, 2, std::move(anim2));
+  params.set(3, 3, LayerTransform{1.5, 1.5, 0.0, 0.0});
+
+  SequenceSpec spec;
+  spec.timeline = tl;
+  spec.canvas_width = 1920;
+  spec.canvas_height = 1080;
+
+  // 在 t=100ms（c2 瞬时 scale=0.42 <= 0.5）也应按全周期 max_scale=0.8 稳定落在 1x 画布桶，不跳变！
+  const RenderPlan plan = build_render_plan(spec, ms(100), &params);
+  ASSERT_TRUE(validate_render_plan(plan));
+
+  const ColorNormalizeOp* n1 = nullptr;
+  const ColorNormalizeOp* n2 = nullptr;
+  const ColorNormalizeOp* n3 = nullptr;
+  for (const RenderNode& n : plan.nodes) {
+    if (const auto* cn = std::get_if<ColorNormalizeOp>(&n.op)) {
+      if (cn->clip_id == 1) n1 = cn;
+      if (cn->clip_id == 2) n2 = cn;
+      if (cn->clip_id == 3) n3 = cn;
+    }
+  }
+  ASSERT_TRUE(n1 != nullptr && n2 != nullptr && n3 != nullptr);
+  EXPECT_EQ(n1->max_output_width, 960U);
+  EXPECT_EQ(n1->max_output_height, 540U);
+  EXPECT_EQ(n2->max_output_width, 1920U);
+  EXPECT_EQ(n2->max_output_height, 1080U);
+  EXPECT_EQ(n3->max_output_width, 0U);
+  EXPECT_EQ(n3->max_output_height, 0U);
+}

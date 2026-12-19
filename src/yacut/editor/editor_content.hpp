@@ -37,6 +37,7 @@ struct AssetIdtEntry {
   std::string lut_path;
   core::TransferFunction output_transfer = core::TransferFunction::unspecified;
   core::ColorPrimaries output_primaries = core::ColorPrimaries::unspecified;
+  std::optional<core::ColorInfo> color_override = std::nullopt;
 };
 using EffectPackageBindingTable = std::unordered_map<core::AssetId, EffectPackageAssetBinding>;
 using AssetIdtTable = std::unordered_map<core::AssetId, AssetIdtEntry>;

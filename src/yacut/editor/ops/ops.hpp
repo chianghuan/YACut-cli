@@ -90,9 +90,10 @@ NormalizedDimensions compute_normalized_dimensions(const DynamicDecodedPacket& p
 // 将 CPU 载荷的解码帧（YUV420P / NV12 / YUV422P / YUV444P / BGRA8 / RGBA8）
 // 转为紧密 BGRA8 并执行色彩空间与 Premultiplied Alpha 归一化（不含 SAR / 旋转）。
 // 调用方保证 dst_bgra 至少可写 pkt.width * pkt.height * 4 字节。
-core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
-                                        const hal::ColorInfo& target_color,
-                                        std::uint8_t* dst_bgra) noexcept;
+core::Status convert_cpu_packet_to_bgra(
+    const DynamicDecodedPacket& pkt, const hal::ColorInfo& target_color, std::uint8_t* dst_bgra,
+    const hal::ColorInfo* src_color_override = nullptr,
+    const core::BakedColorLut3D* active_lut = nullptr) noexcept;
 
 // SAR 缩放 + 水平翻转 + 顺时针旋转，使用 Premultiplied 双线性采样输出到目标 BGRA8 缓冲。
 void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint32_t src_h,
@@ -167,10 +168,12 @@ class OpContext {
   // 未找到或加载失败返回 nullptr。
   std::shared_ptr<const effect::EffectPackage> resolve_effect_package(core::AssetId asset_id);
 
-  // 素材级 IDT .cube 3D LUT 表与按 (asset_id, working_primaries) 烘焙缓存。
+  // 素材级 IDT .cube 3D LUT 表、纯元数据色彩覆盖与按 (asset_id, working_primaries) 烘焙缓存。
   void set_asset_idts(AssetIdtTable idts);
   std::shared_ptr<const core::BakedColorLut3D> resolve_asset_idt_lut(
       core::AssetId asset_id, core::ColorPrimaries working_primaries);
+  hal::ColorInfo resolve_asset_source_color(core::AssetId asset_id,
+                                            const hal::ColorInfo& decoded_color) const noexcept;
 
   // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
   static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;

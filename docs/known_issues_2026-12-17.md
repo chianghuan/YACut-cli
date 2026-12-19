@@ -12,12 +12,12 @@
 | :--- | :---: | :--- | :--- | :--- |
 | `KI-01` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` | Vulkan 回读已下沉至 Compute Shader（`readback.comp` 编译为 U8/NV12/P010 三档 + `sampler3D` 硬件三线性 LUT + `DEVICE_LOCAL` 紧凑打包），1080p ACES 2.0 65³ ODT LUT 从 303.4 ms（3.3 fps）提速至 **0.995 ms（1,004.8 fps，~305×）**（2026-12-19 收口） |
 | `KI-02` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | 已打通 Windows（Vulkan Compute → 共享 D3D11 NT Handle 2-plane NV12/P010 → `FFmpegHwVideoEncoder` `AV_PIX_FMT_D3D11`）与 Linux（Vulkan Compute → DMA-BUF fd → `AV_PIX_FMT_VAAPI`）GPU 纹理零拷贝直通硬编（2026-12-19 收口；Linux 待宿主机实机回归） |
-| `KI-03` | 🟡 P1 | 性能/显存 | `editor/ops` / `core/runtime` | 缺少基于输出画布与图层缩放的反向分辨率推导，多轨 4K / 8K 源片中间显存开销大 |
+| `KI-03` | ✅ 已解决 | 性能/显存 | `editor/ops` / `core/runtime` | 已落地基于画布与片段全周期 `max_abs_scale` 的静态分桶反向分辨率推导（`0.5×`/`1×`/原尺寸三桶 + 等比降采样，零跳变、零纹理池抖动，2026-12-19 收口） |
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
 | `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度/镜像翻转（`flip_x`/`flip_y`）与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、复合片段草稿入口与文字字幕轨 |
-| `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动烘焙 EOTF + Bradford 矩阵进线性工作空间）已落地 GPU `ColorNormalizeOp`；剩余无 `.cube` 时的 `src_color_override` 与 CPU 兜底路径 LUT 求值 |
+| `KI-08` | ✅ 已解决 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动线性烘焙）、`assets[id].color_override` 纯元数据色彩覆盖与 GPU/CPU `ColorNormalizeOp` 全端 LUT 求值已全部收口（2026-12-19） |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
 | `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
@@ -46,13 +46,12 @@
 
 ---
 
-### `KI-03`（🟡 P1）：缺少基于输出约束的反向分辨率推导（多轨 4K / 8K 显存压力）
+### `KI-03`（✅ 已解决，2026-12-19 收口）：已落地基于画布与片段全周期最大缩放的反向分辨率推导
 
-- **涉及文件**：[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)、[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp)
-- **问题描述**：
-  - 当前上游 `ColorNormalizeOp` 始终按源素材原生分辨率产出 `RGBA16F` 工作空间纹理，再在 `CompositorOp` 阶段缩放合成至画布；
-  - 当 1080p 画布叠放多轨 4K 画中画、或引入 5.7K/8K 全景（Equirectangular）源素材时，单帧 8K `RGBA16F` 中间纹理即占用 ~256 MB 显存，极易推高显存池水位。
-- **建议方向**：在 `RenderPlan` 构建期根据画布分辨率与图层 `LayerTransform` 缩放比，自底向上推导每轨所需的上限分辨率并传递给 `ColorNormalizeOp`（及未来的 Reframe 投影节点）。
+- **涉及文件**：[`src/yacut/core/runtime/effect_params.hpp`](../src/yacut/core/runtime/effect_params.hpp)、[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp)、[`src/yacut/core/runtime/render_plan.cpp`](../src/yacut/core/runtime/render_plan.cpp)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
+- **收口结果**：
+  - `EffectParams::max_abs_scale()` 按片段全生命周期关键帧曲线求得最大缩放静态上界，`RenderPlan` 构建期按三档静态分桶（`<=0.5×` 落半画布桶、`<=1.0×` 落 1× 画布桶、`>1.0×` 保持原尺寸桶 `0×0`）写入 `ColorNormalizeOp::max_output_width/height`，杜绝关键帧缩放动画切桶跳变与纹理池抖动；
+  - `eval_color_normalize()` 在 GPU 与 CPU 路径均按严格等比缩放至上限，保持源宽高比不变，下游 `CompositorOp` 与 `query_clip_bounds` / `hit_test` 几何像素级零感知。
 
 ---
 
@@ -95,15 +94,12 @@
 
 ---
 
-### `KI-08`（🟡 P1）：素材级 `.cube` IDT LUT 已落地 GPU，剩余纯元数据色彩覆盖与 CPU 兜底（2026-12-19 更新）
+### `KI-08`（✅ 已解决，2026-12-19 收口）：素材级 `.cube` IDT LUT、纯元数据色彩覆盖与 CPU LUT 兜底全端落地
 
 - **涉及文件**：[`src/yacut/core/cube_lut.cpp`](../src/yacut/core/cube_lut.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)、[`src/yacut/editor/ops/op_context.cpp`](../src/yacut/editor/ops/op_context.cpp)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
-- **已收口部分**：
-  1. 草稿 L3 `assets[id].idt`（`lut` / `output_transfer` / `output_primaries`）已完成解析、序列化、相对路径解析与 `YACutEditor::dump_plan()` 输出；
-  2. `core::bake_idt_cube_lut()` 在加载期一次性融合 EOTF（`color_math::to_linear`）+ Bradford 3×3 色域矩阵（`color_math::gamut_matrix`）为单个 `BakedColorLut3D`，保证 IDT 输出恒为线性工作空间，并经 `OpContext::resolve_asset_idt_lut()` 按 `(asset_id, working_primaries)` 缓存注入 GPU `ColorNormalizeOp`，支持同一时间线混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` 等不同相机素材。
-- **剩余缺口**：
-  1. 无 `.cube` 文件时对容器色彩标签的纯元数据 `src_color_override` 覆写尚未暴露到草稿层；
-  2. `color_normalize_op.cpp` 的 CPU 兜底路径尚未接入 `BakedColorLut3D` 三线性插值。
+- **收口结果**：
+  1. 草稿 L3 `assets[id].idt`（`lut` / `output_transfer` / `output_primaries`）与 `assets[id].color_override`（`primaries` / `transfer` / `matrix` / `range`）已完成解析、序列化、相对路径解析与 `YACutEditor::dump_plan()` 输出；
+  2. `core::bake_idt_cube_lut()` 在加载期一次性融合 EOTF + Bradford 3×3 色域矩阵为单个 `BakedColorLut3D`，经 `OpContext::resolve_asset_idt_lut()` / `resolve_asset_source_color()`（带并发防陈旧校验）注入 **GPU 与 CPU 双路径 `ColorNormalizeOp`**，支持同一时间线混剪不同相机 Log 素材及修正错误容器色彩标签。
 
 ---
 

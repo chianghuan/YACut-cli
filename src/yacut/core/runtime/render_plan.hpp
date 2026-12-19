@@ -72,11 +72,14 @@ struct ImageLoadOp {
   std::uint32_t layer = 0;
 };
 
-// 将原始解码帧或图片帧归一化到统一工作空间（BGRA8 / BT.709 / 展示朝向与 SAR）。
-// 运行期由执行器结合每帧动态 FrameMeta（实际宽/高/像素格式/色域）执行，不写死建图期尺寸。
+// 将原始解码帧或图片帧归一化到统一工作空间（RGBA16F/BGRA8 / 展示朝向与 SAR）。
+// max_output_width / max_output_height 为建图期按画布与片段全周期最大缩放反推的静态分桶上限
+// （0 表示不限制，保持素材原生分辨率），用于控制多轨 4K/8K 源片的中间显存占用。
 struct ColorNormalizeOp {
   ClipId clip_id = 0;
   AssetId asset_id = 0;
+  std::uint32_t max_output_width = 0;
+  std::uint32_t max_output_height = 0;
 };
 
 struct EffectOp {

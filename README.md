@@ -56,9 +56,8 @@
 - 统一 `--json` / JSON Lines 结构化进度与错误码协议、字段级草稿强校验器（Draft Validator）与版本化 `draft.schema.json`。
 - 面向 Agent 的基础音频感知：`audio analyze`（波形峰值包络、LUFS 响度、静音段检测）。
 
-### 2. 色彩科学与渲染管线优化（HDR 闭环、直通预览与桌面端 ACES 2.0 / OCIO v2 已落地，以下待补齐）
-- **移动端精简相机 Log / ACES 后端**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、HDR 显示器直通预览（macOS Metal EDR / Win·Linux Vulkan HDR10·scRGB）、`P010` / Apple IOSurface 零拷贝 PQ·HLG 导出与 `mdcv`/`clli` 写盘，以及 **`WorkingColorSpace::aces_cg` + Bradford CAT + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + 相机 Log IDT/ODT）**已落地；移动端当前采用轻量内置 Bradford CAT + `.cube` 后端（自动跳过 OCIO），后续按需内建无 OCIO 依赖的精简相机 Log 曲线与内置 RRT/ODT。
-- **基于输出约束的反向分辨率推导（Demand-Driven Resolution Back-Propagation）**：依据输出画布分辨率与各轨图层变换（如画中画缩放比例），自底向上反推并限制上游轨道输出纹理分辨率，显著降低多轨 4K 场景下的显存占用与内存带宽。
+### 2. 色彩科学与渲染管线优化（HDR 闭环、直通预览、桌面端 ACES 2.0 / OCIO v2、素材级 IDT/色彩覆盖与反向分辨率推导均已落地，以下待补齐）
+- **移动端精简相机 Log / ACES 后端**：当前 10-bit HDR 线性工作空间（`WorkingColorSpace::bt2020_hdr`）、HDR 显示器直通预览（macOS Metal EDR / Win·Linux Vulkan HDR10·scRGB）、`P010` / Apple IOSurface / Windows D3D11 / Linux DMA-BUF 零拷贝硬编导出与 `mdcv`/`clli` 写盘、`WorkingColorSpace::aces_cg` + Bradford CAT + 桌面端 OpenColorIO v2 + 素材级 `assets[id].idt` / `color_override` 与 `RenderPlan` 静态分桶反向分辨率推导均已落地；移动端当前采用轻量内置 Bradford CAT + `.cube` 后端（自动跳过 OCIO），后续按需内建无 OCIO 依赖的精简相机 Log 曲线与内置 RRT/ODT。
 
 ### 3. 特效、转场与 NLE 表现力（`.yafx` 转场全链路已落地，以下待补齐）
 - **调节层、遮罩与音频特效链扩展（`adjustment` / `MaskApplyOp` / `clip.audio_effects[]`）**：`.yafx` Phase 1–5 转场全链路以及单片段 **`clip.effects[]` + `EffectOp`**（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器，附 `retro_prism.yafx` 与草稿 20）均已打通；待补齐 `MaskApplyOp` 跨轨遮罩、调节层（`adjustment`）与音频算子链 `clip.audio_effects[]`。

@@ -355,11 +355,32 @@ std::shared_ptr<const core::BakedColorLut3D> OpContext::resolve_asset_idt_lut(
                               working_primaries));
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (failed_idt_luts_.count(asset_id) == 0U) {
+    const auto it = asset_idts_.find(asset_id);
+    if (it != asset_idts_.end() && it->second.lut_path == entry.lut_path &&
+        failed_idt_luts_.count(asset_id) == 0U) {
       idt_lut_cache_.insert_or_assign(cache_key, baked);
     }
   }
   return baked;
+}
+
+hal::ColorInfo OpContext::resolve_asset_source_color(
+    core::AssetId asset_id, const hal::ColorInfo& decoded_color) const noexcept {
+  if (asset_id == 0) {
+    return decoded_color;
+  }
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto it = asset_idts_.find(asset_id);
+  if (it == asset_idts_.end() || !it->second.color_override.has_value()) {
+    return decoded_color;
+  }
+  hal::ColorInfo out = decoded_color;
+  const hal::ColorInfo& ov = *it->second.color_override;
+  if (ov.primaries != hal::ColorPrimaries::unspecified) out.primaries = ov.primaries;
+  if (ov.transfer != hal::TransferFunction::unspecified) out.transfer = ov.transfer;
+  if (ov.matrix != hal::MatrixCoefficients::unspecified) out.matrix = ov.matrix;
+  if (ov.range != hal::ColorRange::unspecified) out.range = ov.range;
+  return out;
 }
 
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {

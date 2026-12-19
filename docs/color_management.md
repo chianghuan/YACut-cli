@@ -347,9 +347,8 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
    - **已落地**：Vulkan 回读已落地 `readback.comp`（U8 / NV12 / P010 三档）Compute Pass（1080p ACES 2.0 65³ ODT LUT 从 303.4 ms 降至 **0.995 ms / 1,004.8 fps**），并基于同一 Compute Pass 打通了 Windows（Vulkan → 共享 D3D11 NT Handle → `AV_PIX_FMT_D3D11`）与 Linux（Vulkan → DMA-BUF → `AV_PIX_FMT_VAAPI`）GPU 纹理零拷贝直通硬编；
    - **后续**：为 `MetalGpuContext::export_platform_buffer` 透传 `output_color_lut` 打通 Apple 平台 ACES 导出全链路零拷贝。
 
-2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（对应 `KI-08`，核心已落地）**
-   - **已落地**：草稿 L3 层已支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称，支持 `bt709`/`srgb`/`linear`/`pq`/`hlg` 与 `bt709`/`display_p3`/`bt2020`/`aces_ap1` 等）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并由 `OpContext::resolve_asset_idt_lut()` 按 `(asset_id, working_primaries)` 缓存注入 GPU `ColorNormalizeOp`（支持同一时间线混剪 DJI `D-Log M`、Insta360 `I-Log`、GoPro `GP-Log` 等不同相机素材，仓库不打包任何厂商 `.cube` 文件）。
-   - **剩余可选补齐**：无 `.cube` 时的纯元数据 `src_color_override` 覆写，以及 CPU 兜底路径 `ColorNormalizeOp` 的 3D LUT 求值。
+2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（`KI-08` 已全部落地）**
+   - **已落地**：草稿 L3 层支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称），以及在 `assets[id].color_override` 声明纯元数据 `{ "primaries", "transfer", "matrix", "range" }`（用于修正缺失或错误容器色彩标签）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并经 `OpContext` 缓存同时注入 **GPU 与 CPU 兜底路径 `ColorNormalizeOp`**（仓库不打包任何厂商 `.cube` 文件）。
 
 3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT**
    - **现状**：`bake_output_lut()` 目前仅在 `exporter.cpp` 与 `grabber.cpp` 中调用；实时预览上屏（`cocoa_metal_presenter.mm`、`vulkan_swapchain.cpp`）仅使用解析矩阵 + BT.2390 / EDR / PQ / scRGB（以及 Windows ICC 33³ 3D LUT），在 `aces_cg` 工程或挂载 `creative_lut_cube_path` 时，实时预览尚未应用完整的 ACES 2.0 RRT+ODT 或创意 LUT，与最终导出存在观感差异；

@@ -157,6 +157,46 @@ std::uint32_t parse_version(const json& root, std::vector<std::string>& warnings
   return static_cast<std::uint32_t>(capped);
 }
 
+std::optional<core::MatrixCoefficients> parse_color_matrix(std::string_view name) noexcept {
+  if (name == "bt709" || name == "rec709") return core::MatrixCoefficients::bt709;
+  if (name == "bt601") return core::MatrixCoefficients::bt601;
+  if (name == "bt2020" || name == "bt2020_ncl") return core::MatrixCoefficients::bt2020_ncl;
+  if (name == "identity" || name == "rgb") return core::MatrixCoefficients::identity;
+  return std::nullopt;
+}
+
+const char* color_matrix_name(core::MatrixCoefficients m) noexcept {
+  switch (m) {
+    case core::MatrixCoefficients::bt709:
+      return "bt709";
+    case core::MatrixCoefficients::bt601:
+      return "bt601";
+    case core::MatrixCoefficients::bt2020_ncl:
+      return "bt2020_ncl";
+    case core::MatrixCoefficients::identity:
+      return "identity";
+    default:
+      return nullptr;
+  }
+}
+
+std::optional<core::ColorRange> parse_color_range(std::string_view name) noexcept {
+  if (name == "limited" || name == "tv" || name == "video") return core::ColorRange::limited;
+  if (name == "full" || name == "pc") return core::ColorRange::full;
+  return std::nullopt;
+}
+
+const char* color_range_name(core::ColorRange r) noexcept {
+  switch (r) {
+    case core::ColorRange::limited:
+      return "limited";
+    case core::ColorRange::full:
+      return "full";
+    default:
+      return nullptr;
+  }
+}
+
 std::optional<core::TransferFunction> parse_idt_transfer(std::string_view name) noexcept {
   if (name == "linear") return core::TransferFunction::linear;
   if (name == "bt709" || name == "rec709" || name == "bt1886" || name == "sdr") {
@@ -246,6 +286,20 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
       DraftAsset asset;
       asset.id = id;
       asset.path = *path;
+      auto read_enum_field = [&](const json& parent, const char* key, auto parser, auto& dst,
+                                 const std::string& field_label) {
+        if (const json* f = find_field(parent, key); f != nullptr && !f->is_null()) {
+          if (f->is_string()) {
+            if (auto parsed = parser(f->get<std::string>()); parsed.has_value()) {
+              dst = *parsed;
+            } else {
+              warnings.push_back(field_label + ": unknown value; ignored");
+            }
+          } else {
+            warnings.push_back(field_label + ": must be a string; ignored");
+          }
+        }
+      };
       if (const json* idt_obj = find_field(val, "idt"); idt_obj != nullptr && !idt_obj->is_null()) {
         if (!idt_obj->is_object()) {
           warnings.push_back("asset '" + id + "'.idt: must be an object; ignored");
@@ -256,37 +310,30 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
           } else {
             DraftAssetIdt idt;
             idt.lut_path = *lut;
-            if (const json* tf_field = find_field(*idt_obj, "output_transfer");
-                tf_field != nullptr && !tf_field->is_null()) {
-              if (tf_field->is_string()) {
-                if (const auto parsed_tf = parse_idt_transfer(tf_field->get<std::string>());
-                    parsed_tf.has_value()) {
-                  idt.output_transfer = *parsed_tf;
-                } else {
-                  warnings.push_back("asset '" + id +
-                                     "'.idt.output_transfer: unknown value; using default bt709");
-                }
-              } else {
-                warnings.push_back("asset '" + id +
-                                   "'.idt.output_transfer: must be a string; ignored");
-              }
-            }
-            if (const json* p_field = find_field(*idt_obj, "output_primaries");
-                p_field != nullptr && !p_field->is_null()) {
-              if (p_field->is_string()) {
-                if (const auto parsed_p = parse_idt_primaries(p_field->get<std::string>());
-                    parsed_p.has_value()) {
-                  idt.output_primaries = *parsed_p;
-                } else {
-                  warnings.push_back("asset '" + id +
-                                     "'.idt.output_primaries: unknown value; using default bt709");
-                }
-              } else {
-                warnings.push_back("asset '" + id +
-                                   "'.idt.output_primaries: must be a string; ignored");
-              }
-            }
+            read_enum_field(*idt_obj, "output_transfer", parse_idt_transfer, idt.output_transfer,
+                            "asset '" + id + "'.idt.output_transfer");
+            read_enum_field(*idt_obj, "output_primaries", parse_idt_primaries, idt.output_primaries,
+                            "asset '" + id + "'.idt.output_primaries");
             asset.idt = std::move(idt);
+          }
+        }
+      }
+      if (const json* co_obj = find_field(val, "color_override");
+          co_obj != nullptr && !co_obj->is_null()) {
+        if (!co_obj->is_object()) {
+          warnings.push_back("asset '" + id + "'.color_override: must be an object; ignored");
+        } else {
+          DraftAssetColorOverride co;
+          read_enum_field(*co_obj, "primaries", parse_idt_primaries, co.primaries,
+                          "asset '" + id + "'.color_override.primaries");
+          read_enum_field(*co_obj, "transfer", parse_idt_transfer, co.transfer,
+                          "asset '" + id + "'.color_override.transfer");
+          read_enum_field(*co_obj, "matrix", parse_color_matrix, co.matrix,
+                          "asset '" + id + "'.color_override.matrix");
+          read_enum_field(*co_obj, "range", parse_color_range, co.range,
+                          "asset '" + id + "'.color_override.range");
+          if (!co.empty()) {
+            asset.color_override = co;
           }
         }
       }
@@ -2149,6 +2196,24 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       }
       entry["idt"] = std::move(idt_obj);
     }
+    if (asset.color_override.has_value() && !asset.color_override->empty()) {
+      json co_obj = json::object();
+      if (const char* p = idt_primaries_name(asset.color_override->primaries); p != nullptr) {
+        co_obj["primaries"] = p;
+      }
+      if (const char* tf = idt_transfer_name(asset.color_override->transfer); tf != nullptr) {
+        co_obj["transfer"] = tf;
+      }
+      if (const char* m = color_matrix_name(asset.color_override->matrix); m != nullptr) {
+        co_obj["matrix"] = m;
+      }
+      if (const char* r = color_range_name(asset.color_override->range); r != nullptr) {
+        co_obj["range"] = r;
+      }
+      if (!co_obj.empty()) {
+        entry["color_override"] = std::move(co_obj);
+      }
+    }
     assets_obj[id] = std::move(entry);
   }
   root["assets"] = std::move(assets_obj);
@@ -2436,16 +2501,25 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     result.asset_bindings.emplace(
         runtime_id, DraftAssetBinding{runtime_id, id, resolved.value(),
                                       /*is_logical_effect_package=*/false, /*logical_id=*/{}});
+    DraftAssetIdtBinding binding;
+    bool has_binding = false;
     if (asset.idt.has_value() && !asset.idt->lut_path.empty()) {
       const auto resolved_lut = paths.resolve(asset.idt->lut_path);
       if (!resolved_lut) {
         result.warnings.push_back("asset '" + id + "'.idt.lut: path must be a relative POSIX path");
       } else {
-        result.asset_idts.emplace(runtime_id,
-                                  DraftAssetIdtBinding{resolved_lut.value(),
-                                                       asset.idt->output_transfer,
-                                                       asset.idt->output_primaries});
+        binding.resolved_lut_path = resolved_lut.value();
+        binding.output_transfer = asset.idt->output_transfer;
+        binding.output_primaries = asset.idt->output_primaries;
+        has_binding = true;
       }
+    }
+    if (asset.color_override.has_value() && !asset.color_override->empty()) {
+      binding.color_override = asset.color_override;
+      has_binding = true;
+    }
+    if (has_binding) {
+      result.asset_idts.emplace(runtime_id, std::move(binding));
     }
   }
 

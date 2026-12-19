@@ -59,11 +59,28 @@ struct DraftAssetIdt {
   bool operator==(const DraftAssetIdt&) const noexcept = default;
 };
 
+// 素材级纯元数据色彩覆盖：用于修正容器缺失或错误的 nclx 色彩标签（无需 .cube 文件）。
+struct DraftAssetColorOverride {
+  core::ColorPrimaries primaries = core::ColorPrimaries::unspecified;
+  core::TransferFunction transfer = core::TransferFunction::unspecified;
+  core::MatrixCoefficients matrix = core::MatrixCoefficients::unspecified;
+  core::ColorRange range = core::ColorRange::unspecified;
+
+  bool empty() const noexcept {
+    return primaries == core::ColorPrimaries::unspecified &&
+           transfer == core::TransferFunction::unspecified &&
+           matrix == core::MatrixCoefficients::unspecified &&
+           range == core::ColorRange::unspecified;
+  }
+  bool operator==(const DraftAssetColorOverride&) const noexcept = default;
+};
+
 struct DraftAsset {
   std::string id;
   // 草稿内相对 POSIX 路径（不绑定本机 resource_root，便于跨机序列化与精确比对）。
   std::string path;
-  std::optional<DraftAssetIdt> idt;
+  std::optional<DraftAssetIdt> idt = std::nullopt;
+  std::optional<DraftAssetColorOverride> color_override = std::nullopt;
 
   bool operator==(const DraftAsset&) const noexcept = default;
 };

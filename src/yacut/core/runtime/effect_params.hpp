@@ -281,6 +281,28 @@ class EffectParams {
     return std::nullopt;
   }
 
+  // 返回该片段全生命周期内 |scale_x| / |scale_y| 的静态上界（无覆盖时返回 1.0）。
+  // 供 RenderPlan 反向分辨率分桶使用，保证关键帧缩放动画全程不切桶、零清晰度跳变。
+  double max_abs_scale(TrackId track, ClipId clip) const noexcept {
+    auto track_max_abs = [](const AnimTrack<double>& tr) noexcept -> double {
+      if (tr.is_constant()) {
+        return std::fabs(tr.constant);
+      }
+      double m = 0.0;
+      for (const auto& kf : tr.keyframes) {
+        m = std::max(m, std::fabs(kf.value));
+      }
+      return m;
+    };
+    for (const Entry& entry : entries_) {
+      if (entry.track == track && entry.clip == clip) {
+        return std::max(track_max_abs(entry.animated.scale_x),
+                        track_max_abs(entry.animated.scale_y));
+      }
+    }
+    return 1.0;
+  }
+
   const LayerTransform* find(TrackId track, ClipId clip) const noexcept {
     for (const Entry& entry : entries_) {
       if (entry.track == track && entry.clip == clip) {

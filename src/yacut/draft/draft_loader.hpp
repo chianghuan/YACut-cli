@@ -100,6 +100,7 @@ struct DraftAssetIdtBinding {
   std::string resolved_lut_path;
   core::TransferFunction output_transfer = core::TransferFunction::unspecified;
   core::ColorPrimaries output_primaries = core::ColorPrimaries::unspecified;
+  std::optional<DraftAssetColorOverride> color_override = std::nullopt;
 
   bool operator==(const DraftAssetIdtBinding&) const noexcept = default;
 };

@@ -124,6 +124,26 @@ class PlanCompiler {
     return current;
   }
 
+  void apply_color_norm_budget(const SequenceSpec& spec, const Clip& clip,
+                               ColorNormalizeOp& norm) const noexcept {
+    if (spec.canvas_width == 0U || spec.canvas_height == 0U) {
+      return;
+    }
+    const double max_s =
+        (effect_params_ != nullptr) ? effect_params_->max_abs_scale(clip.track, clip.id) : 1.0;
+    // 静态分桶：<= 0.5x 落 0.5x 画布桶，<= 1.0x 落 1x 画布桶，> 1.0x 保持原尺寸桶（0=不限）。
+    if (max_s > 1.0 + 1e-6) {
+      norm.max_output_width = 0U;
+      norm.max_output_height = 0U;
+    } else if (max_s <= 0.5 + 1e-6) {
+      norm.max_output_width = std::max(2U, (spec.canvas_width + 1U) / 2U);
+      norm.max_output_height = std::max(2U, (spec.canvas_height + 1U) / 2U);
+    } else {
+      norm.max_output_width = spec.canvas_width;
+      norm.max_output_height = spec.canvas_height;
+    }
+  }
+
   std::optional<PortRef> compile_clip(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
                                       bool in_overlap) {
     const Timestamp local_ts = warp(clip, pts);
@@ -145,6 +165,7 @@ class PlanCompiler {
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
       norm.asset_id = clip.asset_id;
+      apply_color_norm_budget(spec, clip, norm);
       current = PortRef{add_node({PortRef{img_node, 0}}, std::move(norm), 1), 0};
     } else {
       ClipDecodeOp dec;
@@ -163,6 +184,7 @@ class PlanCompiler {
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
       norm.asset_id = clip.asset_id;
+      apply_color_norm_budget(spec, clip, norm);
       current = PortRef{add_node({PortRef{dec_node, 0}}, std::move(norm), 1), 0};
     }
 
@@ -504,7 +526,11 @@ std::string dump_render_plan(const RenderPlan& plan) {
           } else if constexpr (std::is_same_v<T, ImageLoadOp>) {
             oss << "ImageLoad(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, ColorNormalizeOp>) {
-            oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
+            oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id;
+            if (op.max_output_width > 0U && op.max_output_height > 0U) {
+              oss << " max=" << op.max_output_width << "x" << op.max_output_height;
+            }
+            oss << ")";
           } else if constexpr (std::is_same_v<T, EffectOp>) {
             if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
               char buf[160];

@@ -379,9 +379,46 @@ void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint3
   }
 }
 
+void apply_idt_lut_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_count,
+                            const core::BakedColorLut3D& lut, const hal::ColorInfo& src_color,
+                            const hal::ColorInfo& dst_color, bool source_has_alpha) noexcept {
+  const std::uint32_t dst_tf = core::color_math::transfer_code(dst_color.transfer);
+  const bool src_premult = source_has_alpha && (src_color.alpha == hal::AlphaMode::premultiplied);
+  const bool dst_premult = source_has_alpha && (dst_color.alpha == hal::AlphaMode::premultiplied);
+  for (std::size_t i = 0; i < pixel_count; ++i) {
+    std::uint8_t* px = bgra + i * 4U;
+    float b = static_cast<float>(px[0]) / 255.0F;
+    float g = static_cast<float>(px[1]) / 255.0F;
+    float r = static_cast<float>(px[2]) / 255.0F;
+    const float a = source_has_alpha ? (static_cast<float>(px[3]) / 255.0F) : 1.0F;
+    if (src_premult) {
+      if (a > 1e-5F) {
+        const float inv_a = 1.0F / a;
+        r *= inv_a;
+        g *= inv_a;
+        b *= inv_a;
+      } else {
+        r = g = b = 0.0F;
+      }
+    }
+    const auto lin = lut.evaluate(r, g, b);
+    auto enc = core::color_math::linear_to_encoded_rgb(lin[0], lin[1], lin[2], dst_tf);
+    if (dst_premult) {
+      enc[0] *= a;
+      enc[1] *= a;
+      enc[2] *= a;
+    }
+    px[0] = static_cast<std::uint8_t>(std::clamp(std::lround(enc[2] * 255.0F), 0L, 255L));
+    px[1] = static_cast<std::uint8_t>(std::clamp(std::lround(enc[1] * 255.0F), 0L, 255L));
+    px[2] = static_cast<std::uint8_t>(std::clamp(std::lround(enc[0] * 255.0F), 0L, 255L));
+    px[3] = source_has_alpha ? px[3] : 255U;
+  }
+}
+
 core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
-                                        const hal::ColorInfo& target_color,
-                                        std::uint8_t* dst_bgra) noexcept {
+                                        const hal::ColorInfo& target_color, std::uint8_t* dst_bgra,
+                                        const hal::ColorInfo* src_color_override,
+                                        const core::BakedColorLut3D* active_lut) noexcept {
   if (!pkt.raw_frame.valid() || pkt.width == 0 || pkt.height == 0 || dst_bgra == nullptr ||
       pkt.kind != hal::TextureKind::cpu_buffer) {
     return core::ErrorCode::invalid_argument;
@@ -390,10 +427,17 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
   if (src_bytes == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
+  const hal::ColorInfo& effective_src =
+      src_color_override != nullptr ? *src_color_override : pkt.color;
 
   if (pipeline::is_10bit_layout(pkt.layout)) {
-    convert_10bit_yuv_to_bgra_cpu(src_bytes, pkt.width, pkt.height, pkt.layout, pkt.color,
+    convert_10bit_yuv_to_bgra_cpu(src_bytes, pkt.width, pkt.height, pkt.layout, effective_src,
                                   pkt.hdr_metadata, target_color, dst_bgra);
+    if (active_lut != nullptr && active_lut->valid()) {
+      apply_idt_lut_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
+                             *active_lut, target_color, target_color,
+                             pipeline::has_alpha_layout(pkt.layout));
+    }
     return {};
   }
 
@@ -418,14 +462,14 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
     p.dst_stride = static_cast<std::size_t>(pkt.width) * 4U;
     p.width = pkt.width;
     p.height = pkt.height;
-    p.matrix = select_yuv_matrix(pkt.color);
+    p.matrix = select_yuv_matrix(effective_src);
     p.dst_bgra = true;
     core::simd::yuv420_to_rgb32(p);
   } else if (pkt.layout == hal::PixelFormat::yuv422p ||
              pkt.layout == hal::PixelFormat::yuv444p ||
              pipeline::is_yuva_layout(pkt.layout)) {
     convert_planar_yuv_to_bgra_scalar(src_bytes, pkt.width, pkt.height, pkt.layout,
-                                      select_yuv_matrix(pkt.color), dst_bgra);
+                                      select_yuv_matrix(effective_src), dst_bgra);
   } else if (pkt.layout == hal::PixelFormat::bgra8) {
     std::memcpy(dst_bgra, src_bytes, static_cast<std::size_t>(pkt.width) * pkt.height * 4U);
   } else if (pkt.layout == hal::PixelFormat::rgba8) {
@@ -441,8 +485,14 @@ core::Status convert_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
   }
 
   const bool source_has_alpha = pipeline::has_alpha_layout(pkt.layout);
-  apply_color_and_premult_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
-                                   pkt.color, pkt.hdr_metadata, target_color, source_has_alpha);
+  if (active_lut != nullptr && active_lut->valid()) {
+    apply_idt_lut_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height, *active_lut,
+                           effective_src, target_color, source_has_alpha);
+  } else {
+    apply_color_and_premult_bgra_cpu(dst_bgra, static_cast<std::size_t>(pkt.width) * pkt.height,
+                                     effective_src, pkt.hdr_metadata, target_color,
+                                     source_has_alpha);
+  }
   return {};
 }
 
@@ -495,9 +545,23 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
   }
 
   const NormalizedDimensions dims = compute_normalized_dimensions(*pkt);
-  const std::uint32_t out_w = dims.width;
-  const std::uint32_t out_h = dims.height;
-  const bool needs_transform = dims.needs_transform;
+  std::uint32_t out_w = dims.width;
+  std::uint32_t out_h = dims.height;
+  // 输出约束反向分辨率推导：严格等比降采样到建图期静态分桶上限，不改变宽高比与画布几何。
+  if (op.max_output_width > 0U && op.max_output_height > 0U &&
+      (out_w > op.max_output_width || out_h > op.max_output_height)) {
+    const double sx = static_cast<double>(op.max_output_width) / static_cast<double>(out_w);
+    const double sy = static_cast<double>(op.max_output_height) / static_cast<double>(out_h);
+    const double s = std::min(sx, sy);
+    out_w = std::clamp<std::uint32_t>(
+        static_cast<std::uint32_t>(std::lround(static_cast<double>(out_w) * s)), 2U, dims.width);
+    out_h = std::clamp<std::uint32_t>(
+        static_cast<std::uint32_t>(std::lround(static_cast<double>(out_h) * s)), 2U, dims.height);
+  }
+  const bool needs_transform = dims.needs_transform || (out_w != dims.width) || (out_h != dims.height);
+
+  const hal::ColorInfo effective_src_color =
+      ctx.resolve_asset_source_color(op.asset_id, pkt->color);
 
   hal::IColorConvertRenderer* color_renderer = ctx.renderer.color_convert_renderer();
   if (color_renderer != nullptr && pkt->layout != hal::PixelFormat::unknown &&
@@ -508,7 +572,7 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     ext.format = pkt->layout;
     ext.width = pkt->width;
     ext.height = pkt->height;
-    ext.color = pkt->color;
+    ext.color = effective_src_color;
     ext.owner = pkt->raw_frame;
     auto imported = ctx.renderer.context().import_texture(ext);
     if (imported) {
@@ -527,7 +591,7 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
         req.color_lut = std::move(asset_idt);
       } else if (ctx.runtime.color_backend != nullptr &&
                  req.output_format == hal::PixelFormat::rgba16f) {
-        req.color_lut = ctx.runtime.color_backend->bake_input_lut(pkt->color,
+        req.color_lut = ctx.runtime.color_backend->bake_input_lut(effective_src_color,
                                                                   req.output_color.primaries);
       }
       auto converted = co_await color_renderer->render(req, token);
@@ -551,8 +615,15 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
   if (!dst_h.valid()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
+  auto cpu_idt_lut = ctx.resolve_asset_idt_lut(op.asset_id, kWorkingColor.primaries);
+  if (cpu_idt_lut == nullptr && ctx.runtime.color_backend != nullptr) {
+    cpu_idt_lut =
+        ctx.runtime.color_backend->bake_input_lut(effective_src_color, kWorkingColor.primaries);
+  }
   auto* dst_storage = hal::texture_storage_cast<CpuTextureStorage>(dst_h.data());
-  if (!convert_cpu_packet_to_bgra(*pkt, kWorkingColor, dst_storage->pixels.data()).ok()) {
+  if (!convert_cpu_packet_to_bgra(*pkt, kWorkingColor, dst_storage->pixels.data(),
+                                  &effective_src_color, cpu_idt_lut.get())
+           .ok()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
   dst_storage->color = kWorkingColor;

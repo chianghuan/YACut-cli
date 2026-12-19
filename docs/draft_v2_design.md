@@ -69,6 +69,9 @@ flowchart LR
   }
   ```
   - 路径均为相对 `resource_root` 的 POSIX 路径；媒体打开失败时不会拒绝整份草稿，引用该素材的 clip 标记为 `offline` 占位保留总时长；特效资源包加载失败时该算子降级为直通并产出 warning。
+  - 可选素材级色彩字段（仅对象形态）：
+    - **`idt`**：`{ "lut": "luts/dlogm_to_rec709.cube", "output_transfer"?: "bt709"|"srgb"|"linear"|"pq"|"hlg", "output_primaries"?: "bt709"|"display_p3"|"bt2020"|"aces_ap1"|... }`——严格语义化声明素材输入 `.cube` 3D LUT（草稿层不耦合厂商 Preset），加载期自动融合 EOTF 与 Bradford 3×3 色域矩阵烘焙至当前线性工作空间；
+    - **`color_override`**：`{ "primaries"?: ..., "transfer"?: ..., "matrix"?: "bt709"|"bt601"|"bt2020_ncl"|"identity", "range"?: "limited"|"full" }`——无 `.cube` 时覆写容器缺失或错误的 `nclx` 色彩元数据。
 
 ---
 
@@ -202,6 +205,7 @@ flowchart LR
 | | `scale_x`、`scale_y` | `AnimFloat` | 继承 `scale` | 非等比缩放；显式指定时覆盖对应轴的 `scale` |
 | | `rotation` | `AnimFloat` | `0.0` | 顺时针旋转角度（度） |
 | | `anchor_x`、`anchor_y` | `AnimFloat` | `0.5` | 变换锚点（归一化源画面坐标，`0.5` 为中心） |
+| | `flip_x`、`flip_y` | `bool` | `false` | 围绕锚点的水平/垂直原位镜像翻转（与正向 `scale`/`rotation` 完全正交，L1 热更） |
 | **裁剪** | `crop_left`、`crop_top`、`crop_right`、`crop_bottom` | `AnimFloat` | `0.0` | 源画面四边向内裁切比例（范围 `[0.0, 1.0)`，分辨率无关） |
 | **混合** | `opacity` | `AnimFloat` | `1.0` | 图层不透明度（`[0.0, 1.0]`）；对调节层表示整体调色强度混合比 |
 | **文字**（仅 `type: "text"`） | `text` | `string` | `""` | 单句标题文本（支持 `\n` 换行，等价于铺满整段 clip 的单条 cue） |
