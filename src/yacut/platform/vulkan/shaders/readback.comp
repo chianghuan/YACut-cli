@@ -1,0 +1,335 @@
+#version 450
+
+// READBACK_MODE: 0 = BGRA8/RGBA8, 1 = NV12 (4x2 块), 2 = P010 (2x2 块)
+#ifndef READBACK_MODE
+#define READBACK_MODE 0
+#endif
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src_tex;
+layout(set = 0, binding = 1) uniform sampler3D color_lut;
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutPrimaryBuffer {
+  uint out_primary[];
+};
+
+#if READBACK_MODE != 0
+layout(std430, set = 0, binding = 3) writeonly buffer OutUvBuffer {
+  uint out_uv[];
+};
+#endif
+
+layout(std140, set = 0, binding = 4) uniform ReadbackUBO {
+  uint width;
+  uint height;
+  uint src_transfer;
+  uint dst_transfer;
+  uint dst_bgra;
+  uint apply_gamut;
+  uint unpremultiply;
+  uint lut_shaper;
+  uint y_stride_u32;
+  uint uv_stride_u32;
+  uint dither_enabled;
+  uint _pad0;
+  float y_offset;
+  float y_scale;
+  float uv_offset;
+  float uv_scale;
+  float kr;
+  float kg;
+  float kb;
+  float lut_size;
+  vec4 gamut_row0;
+  vec4 gamut_row1;
+  vec4 gamut_row2;
+  vec4 lut_domain_min;
+  vec4 lut_domain_inv_span;
+} u;
+
+float rb_srgb_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+float rb_bt709_to_linear(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
+
+float rb_linear_to_srgb(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.0031308) ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
+
+float rb_linear_to_bt709(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.018) ? (v * 4.5) : (1.099 * pow(v, 0.45) - 0.099);
+}
+
+float rb_nits_to_pq(float nits) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  float y = clamp(nits / 10000.0, 0.0, 1.0);
+  if (y <= 0.0) return 0.0;
+  float ym1 = pow(y, m1);
+  return pow((c1 + c2 * ym1) / (1.0 + c3 * ym1), m2);
+}
+
+float rb_pq_to_nits(float v) {
+  const float m1 = 2610.0 / 16384.0;
+  const float m2 = 2523.0 / 4096.0 * 128.0;
+  const float c1 = 3424.0 / 4096.0;
+  const float c2 = 2413.0 / 4096.0 * 32.0;
+  const float c3 = 2392.0 / 4096.0 * 32.0;
+  v = clamp(v, 0.0, 1.0);
+  if (v <= 0.0) return 0.0;
+  float p = pow(v, 1.0 / m2);
+  float num = max(p - c1, 0.0);
+  float den = max(c2 - c3 * p, 1e-6);
+  return 10000.0 * pow(num / den, 1.0 / m1);
+}
+
+float rb_hlg_oetf(float e) {
+  e = clamp(e, 0.0, 1.0);
+  return (e <= (1.0 / 12.0)) ? sqrt(3.0 * e) : (0.17883277 * log(12.0 * e - 0.28466892) + 0.55991073);
+}
+
+vec3 rb_nits_to_hlg_rgb(vec3 nits) {
+  vec3 d = max(nits, vec3(0.0)) / 1000.0;
+  float yd = dot(vec3(0.2627, 0.6780, 0.0593), d);
+  if (yd <= 1e-7) return vec3(0.0);
+  float inv_ootf = pow(yd, -1.0 / 6.0);
+  vec3 s = d * inv_ootf;
+  return vec3(rb_hlg_oetf(s.r), rb_hlg_oetf(s.g), rb_hlg_oetf(s.b));
+}
+
+float rb_bt2390_tonemap_nits(float nits, float src_peak_nits) {
+  const float kSdrWhite = 203.0;
+  if (nits <= 0.0) return 0.0;
+  float peak = clamp(src_peak_nits, kSdrWhite, 10000.0);
+  if (peak <= kSdrWhite + 1.0) return min(nits, kSdrWhite);
+  float e_src_max = rb_nits_to_pq(peak);
+  float e_dst_max = rb_nits_to_pq(kSdrWhite);
+  float e1 = rb_nits_to_pq(nits);
+  float e2 = min(e1 / max(e_src_max, 1e-6), 1.0);
+  float max_lum = e_dst_max / max(e_src_max, 1e-6);
+  float ks = max(0.0, 1.5 * max_lum - 0.5);
+  float e3 = e2;
+  if (e2 > ks && ks < 1.0) {
+    float span = 1.0 - ks;
+    float t = clamp((e2 - ks) / span, 0.0, 1.0);
+    float t2 = t * t;
+    float t3 = t2 * t;
+    e3 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * span +
+         (-2.0 * t3 + 3.0 * t2) * max_lum;
+  }
+  float e4 = min(e3 * e_src_max, e_dst_max);
+  return clamp(rb_pq_to_nits(e4), 0.0, kSdrWhite);
+}
+
+float rb_dither_tpdf(vec2 xy, float inv_levels) {
+  float r1 = fract(sin(dot(xy, vec2(12.9898, 78.233))) * 43758.5453);
+  float r2 = fract(sin(dot(xy + vec2(37.2, 17.1), vec2(12.9898, 78.233))) * 43758.5453);
+  return (r1 - r2) * inv_levels;
+}
+
+float rb_acescct_encode_ch(float lin) {
+  if (lin <= 0.0078125) {
+    return 10.5402377416545 * lin + 0.0729055341958355;
+  }
+  return (log2(lin) + 9.72) / 17.52;
+}
+
+vec3 rb_acescct_encode_vec3(vec3 c) {
+  return vec3(rb_acescct_encode_ch(c.r), rb_acescct_encode_ch(c.g), rb_acescct_encode_ch(c.b));
+}
+
+vec3 rb_encode_rgb(vec3 rgb, vec2 xy, float dither_inv_levels) {
+  if (u.lut_size > 1.0) {
+    vec3 inp = rgb;
+    if (u.lut_shaper != 0u) {
+      if (u.src_transfer == 2u) {
+        inp = vec3(rb_srgb_to_linear(inp.r), rb_srgb_to_linear(inp.g), rb_srgb_to_linear(inp.b));
+      } else if (u.src_transfer != 0u) {
+        inp = vec3(rb_bt709_to_linear(inp.r), rb_bt709_to_linear(inp.g), rb_bt709_to_linear(inp.b));
+      }
+      inp = rb_acescct_encode_vec3(inp);
+    } else {
+      inp = (inp - u.lut_domain_min.xyz) * u.lut_domain_inv_span.xyz;
+    }
+    vec3 uvw = (clamp(inp, 0.0, 1.0) * (u.lut_size - 1.0) + 0.5) / u.lut_size;
+    vec3 encoded = clamp(texture(color_lut, uvw).rgb, 0.0, 1.0);
+    if (u.dither_enabled != 0u && dither_inv_levels > 0.0) {
+      encoded = clamp(encoded + vec3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
+    }
+    return encoded;
+  }
+  bool need_linear =
+      (u.src_transfer == 0u) || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
+  if (!need_linear) {
+    return clamp(rgb, 0.0, 1.0);
+  }
+  vec3 lin = max(rgb, vec3(0.0));
+  if (u.src_transfer == 2u) {
+    lin = vec3(rb_srgb_to_linear(rgb.r), rb_srgb_to_linear(rgb.g), rb_srgb_to_linear(rgb.b));
+  } else if (u.src_transfer != 0u) {
+    lin = vec3(rb_bt709_to_linear(rgb.r), rb_bt709_to_linear(rgb.g), rb_bt709_to_linear(rgb.b));
+  }
+  if (u.apply_gamut != 0u) {
+    lin = vec3(dot(u.gamut_row0.xyz, lin),
+               dot(u.gamut_row1.xyz, lin),
+               dot(u.gamut_row2.xyz, lin));
+    lin = max(lin, vec3(0.0));
+  }
+  vec3 encoded;
+  if (u.dst_transfer == 3u) {
+    vec3 nits = lin * 203.0;
+    encoded = vec3(rb_nits_to_pq(nits.r), rb_nits_to_pq(nits.g), rb_nits_to_pq(nits.b));
+  } else if (u.dst_transfer == 4u) {
+    encoded = rb_nits_to_hlg_rgb(lin * 203.0);
+  } else if (u.dst_transfer == 0u) {
+    encoded = clamp(lin, 0.0, 1.0);
+  } else {
+    float peak = max(lin.r, max(lin.g, lin.b));
+    if (peak > 1.0) {
+      float peak_nits = peak * 203.0;
+      float mapped = rb_bt2390_tonemap_nits(peak_nits, max(1000.0, peak_nits));
+      lin = clamp(lin * (mapped / peak_nits), 0.0, 1.0);
+    }
+    if (u.dst_transfer == 2u) {
+      encoded = vec3(rb_linear_to_srgb(lin.r), rb_linear_to_srgb(lin.g), rb_linear_to_srgb(lin.b));
+    } else {
+      encoded = vec3(rb_linear_to_bt709(lin.r), rb_linear_to_bt709(lin.g), rb_linear_to_bt709(lin.b));
+    }
+  }
+  if (u.dither_enabled != 0u && dither_inv_levels > 0.0) {
+    encoded = clamp(encoded + vec3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
+  } else {
+    encoded = clamp(encoded, 0.0, 1.0);
+  }
+  return encoded;
+}
+
+#if READBACK_MODE == 0
+uint quant_u8(float v) {
+  return uint(clamp(floor(v * 255.0 + 0.5), 0.0, 255.0));
+}
+
+void main() {
+  uint x = gl_GlobalInvocationID.x;
+  uint y = gl_GlobalInvocationID.y;
+  if (x >= u.width || y >= u.height) return;
+  vec4 c = texelFetch(src_tex, ivec2(x, y), 0);
+  float a = clamp(c.a, 0.0, 1.0);
+  vec3 raw_rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (c.rgb / a) : vec3(0.0)) : c.rgb;
+  vec3 rgb = rb_encode_rgb(raw_rgb, vec2(float(x), float(y)), 1.0 / 255.0);
+  uint r8 = quant_u8(rgb.r), g8 = quant_u8(rgb.g), b8 = quant_u8(rgb.b), a8 = quant_u8(a);
+  out_primary[y * u.y_stride_u32 + x] =
+      (u.dst_bgra != 0u) ? (b8 | (g8 << 8u) | (r8 << 16u) | (a8 << 24u))
+                         : (r8 | (g8 << 8u) | (b8 << 16u) | (a8 << 24u));
+}
+
+#elif READBACK_MODE == 1
+uint quant_u8(float v) {
+  return uint(clamp(floor(v * 255.0 + 0.5), 0.0, 255.0));
+}
+
+uint luma_u8(vec3 c) {
+  return quant_u8(u.y_offset + u.y_scale * (u.kr * c.r + u.kg * c.g + u.kb * c.b));
+}
+
+vec3 fetch_encoded(uint x, uint y) {
+  vec4 s = texelFetch(src_tex, ivec2(x, y), 0);
+  float a = clamp(s.a, 0.0, 1.0);
+  vec3 rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (s.rgb / a) : vec3(0.0)) : s.rgb;
+  return rb_encode_rgb(rgb, vec2(float(x), float(y)), 1.0 / 255.0);
+}
+
+void main() {
+  uint gx = gl_GlobalInvocationID.x;
+  uint gy = gl_GlobalInvocationID.y;
+  uint block_w = (u.width + 3u) / 4u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gx >= block_w || gy >= ch) return;
+
+  uint x0 = gx * 4u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint x2 = min(x0 + 2u, u.width - 1u);
+  uint x3 = min(x0 + 3u, u.width - 1u);
+  uint y0 = gy * 2u;
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  vec3 c00 = fetch_encoded(x0, y0), c10 = fetch_encoded(x1, y0);
+  vec3 c20 = fetch_encoded(x2, y0), c30 = fetch_encoded(x3, y0);
+  vec3 c01 = fetch_encoded(x0, y1), c11 = fetch_encoded(x1, y1);
+  vec3 c21 = fetch_encoded(x2, y1), c31 = fetch_encoded(x3, y1);
+
+  out_primary[y0 * u.y_stride_u32 + gx] =
+      luma_u8(c00) | (luma_u8(c10) << 8u) | (luma_u8(c20) << 16u) | (luma_u8(c30) << 24u);
+  if (y0 + 1u < u.height) {
+    out_primary[(y0 + 1u) * u.y_stride_u32 + gx] =
+        luma_u8(c01) | (luma_u8(c11) << 8u) | (luma_u8(c21) << 16u) | (luma_u8(c31) << 24u);
+  }
+
+  vec3 avg0 = 0.25 * (c00 + c10 + c01 + c11);
+  float luma0 = u.kr * avg0.r + u.kg * avg0.g + u.kb * avg0.b;
+  uint cb0 = quant_u8(u.uv_offset + u.uv_scale * ((avg0.b - luma0) / (2.0 * (1.0 - u.kb))));
+  uint cr0 = quant_u8(u.uv_offset + u.uv_scale * ((avg0.r - luma0) / (2.0 * (1.0 - u.kr))));
+
+  vec3 avg1 = 0.25 * (c20 + c30 + c21 + c31);
+  float luma1 = u.kr * avg1.r + u.kg * avg1.g + u.kb * avg1.b;
+  uint cb1 = quant_u8(u.uv_offset + u.uv_scale * ((avg1.b - luma1) / (2.0 * (1.0 - u.kb))));
+  uint cr1 = quant_u8(u.uv_offset + u.uv_scale * ((avg1.r - luma1) / (2.0 * (1.0 - u.kr))));
+
+  out_uv[gy * u.uv_stride_u32 + gx] = cb0 | (cr0 << 8u) | (cb1 << 16u) | (cr1 << 24u);
+}
+
+#else
+uint quant_p010(float v) {
+  return uint(clamp(floor(v * 1023.0 + 0.5), 0.0, 1023.0)) << 6u;
+}
+
+uint luma_p010(vec3 c) {
+  return quant_p010(u.y_offset + u.y_scale * (u.kr * c.r + u.kg * c.g + u.kb * c.b));
+}
+
+vec3 fetch_encoded(uint x, uint y) {
+  vec4 s = texelFetch(src_tex, ivec2(x, y), 0);
+  float a = clamp(s.a, 0.0, 1.0);
+  vec3 rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (s.rgb / a) : vec3(0.0)) : s.rgb;
+  return rb_encode_rgb(rgb, vec2(float(x), float(y)), 1.0 / 1023.0);
+}
+
+void main() {
+  uint gx = gl_GlobalInvocationID.x;
+  uint gy = gl_GlobalInvocationID.y;
+  uint cw = (u.width + 1u) / 2u;
+  uint ch = (u.height + 1u) / 2u;
+  if (gx >= cw || gy >= ch) return;
+
+  uint x0 = gx * 2u;
+  uint x1 = min(x0 + 1u, u.width - 1u);
+  uint y0 = gy * 2u;
+  uint y1 = min(y0 + 1u, u.height - 1u);
+
+  vec3 c00 = fetch_encoded(x0, y0), c10 = fetch_encoded(x1, y0);
+  vec3 c01 = fetch_encoded(x0, y1), c11 = fetch_encoded(x1, y1);
+
+  out_primary[y0 * u.y_stride_u32 + gx] = luma_p010(c00) | (luma_p010(c10) << 16u);
+  if (y0 + 1u < u.height) {
+    out_primary[(y0 + 1u) * u.y_stride_u32 + gx] = luma_p010(c01) | (luma_p010(c11) << 16u);
+  }
+
+  vec3 avg = 0.25 * (c00 + c10 + c01 + c11);
+  float luma = u.kr * avg.r + u.kg * avg.g + u.kb * avg.b;
+  uint cb = quant_p010(u.uv_offset + u.uv_scale * ((avg.b - luma) / (2.0 * (1.0 - u.kb))));
+  uint cr = quant_p010(u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr))));
+
+  out_uv[gy * u.uv_stride_u32 + gx] = cb | (cr << 16u);
+}
+#endif

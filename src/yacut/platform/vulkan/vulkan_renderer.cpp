@@ -85,195 +85,6 @@ VkDescriptorSetLayout create_color_convert_set_layout(VkDevice device,
   return layout;
 }
 
-std::uint16_t float32_to_float16(float value) noexcept {
-  std::uint32_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-  const std::uint32_t sign = (bits >> 16U) & 0x8000U;
-  const std::int32_t exp = static_cast<std::int32_t>((bits >> 23U) & 0xFFU) - 127 + 15;
-  const std::uint32_t mant = bits & 0x007FFFFFU;
-  if (exp <= 0) {
-    if (exp < -10) {
-      return static_cast<std::uint16_t>(sign);
-    }
-    const std::uint32_t m = (mant | 0x00800000U) >> static_cast<std::uint32_t>(1 - exp);
-    return static_cast<std::uint16_t>(sign | ((m + 0x00001000U) >> 13U));
-  }
-  if (exp >= 31) {
-    return static_cast<std::uint16_t>(sign | 0x7BFFU);
-  }
-  return static_cast<std::uint16_t>(sign | (static_cast<std::uint32_t>(exp) << 10U) |
-                                    ((mant + 0x00001000U) >> 13U));
-}
-
-void destroy_lut3d_entry(VkDevice dev, Lut3DEntry& entry) noexcept {
-  if (entry.view != VK_NULL_HANDLE) {
-    vkDestroyImageView(dev, entry.view, nullptr);
-    entry.view = VK_NULL_HANDLE;
-  }
-  if (entry.image != VK_NULL_HANDLE) {
-    vkDestroyImage(dev, entry.image, nullptr);
-    entry.image = VK_NULL_HANDLE;
-  }
-  if (entry.memory != VK_NULL_HANDLE) {
-    vkFreeMemory(dev, entry.memory, nullptr);
-    entry.memory = VK_NULL_HANDLE;
-  }
-  entry.hash = 0;
-  entry.edge_size = 0;
-}
-
-bool upload_lut3d_entry(VulkanGpuContext::Impl& ctx, std::uint32_t edge,
-                        const float* rgba_floats, std::uint64_t hash, Lut3DEntry& out) noexcept {
-  if (ctx.device == VK_NULL_HANDLE || ctx.physical_device == VK_NULL_HANDLE || edge < 1U ||
-      rgba_floats == nullptr) {
-    return false;
-  }
-  VkFormatProperties fp{};
-  vkGetPhysicalDeviceFormatProperties(ctx.physical_device, VK_FORMAT_R32G32B32A32_SFLOAT, &fp);
-  const bool use_f32 =
-      (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0U;
-  const VkFormat fmt = use_f32 ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT;
-  const std::size_t texel_count = static_cast<std::size_t>(edge) * edge * edge;
-  const VkDeviceSize upload_bytes =
-      static_cast<VkDeviceSize>(texel_count) * (use_f32 ? 16U : 8U);
-
-  VkBuffer staging = VK_NULL_HANDLE;
-  VkDeviceMemory staging_mem = VK_NULL_HANDLE;
-  if (!ctx.create_buffer(upload_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                         staging, staging_mem)) {
-    return false;
-  }
-  void* mapped = nullptr;
-  if (vkMapMemory(ctx.device, staging_mem, 0, upload_bytes, 0, &mapped) != VK_SUCCESS ||
-      mapped == nullptr) {
-    vkDestroyBuffer(ctx.device, staging, nullptr);
-    vkFreeMemory(ctx.device, staging_mem, nullptr);
-    return false;
-  }
-  if (use_f32) {
-    std::memcpy(mapped, rgba_floats, static_cast<std::size_t>(upload_bytes));
-  } else {
-    auto* dst16 = static_cast<std::uint16_t*>(mapped);
-    const std::size_t n_floats = texel_count * 4U;
-    for (std::size_t i = 0; i < n_floats; ++i) {
-      dst16[i] = float32_to_float16(rgba_floats[i]);
-    }
-  }
-  vkUnmapMemory(ctx.device, staging_mem);
-
-  Lut3DEntry entry{};
-  entry.hash = hash;
-  entry.edge_size = edge;
-
-  VkImageCreateInfo img_info{};
-  img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-  img_info.imageType = VK_IMAGE_TYPE_3D;
-  img_info.format = fmt;
-  img_info.extent = {edge, edge, edge};
-  img_info.mipLevels = 1;
-  img_info.arrayLayers = 1;
-  img_info.samples = VK_SAMPLE_COUNT_1_BIT;
-  img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-  img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-  bool ok = (vkCreateImage(ctx.device, &img_info, nullptr, &entry.image) == VK_SUCCESS);
-  if (ok) {
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(ctx.device, entry.image, &req);
-    const std::uint32_t mem_type =
-        ctx.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VkMemoryAllocateInfo ai{};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = mem_type;
-    ok = (mem_type != UINT32_MAX &&
-          vkAllocateMemory(ctx.device, &ai, nullptr, &entry.memory) == VK_SUCCESS &&
-          vkBindImageMemory(ctx.device, entry.image, entry.memory, 0) == VK_SUCCESS);
-  }
-  if (ok) {
-    VkImageViewCreateInfo vi{};
-    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image = entry.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
-    vi.format = fmt;
-    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    vi.subresourceRange.levelCount = 1;
-    vi.subresourceRange.layerCount = 1;
-    ok = (vkCreateImageView(ctx.device, &vi, nullptr, &entry.view) == VK_SUCCESS);
-  }
-
-  VkCommandPool pool = VK_NULL_HANDLE;
-  VkCommandBuffer cmd = VK_NULL_HANDLE;
-  VkFence fence = VK_NULL_HANDLE;
-  if (ok) {
-    VkCommandPoolCreateInfo cp{};
-    cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cp.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-    cp.queueFamilyIndex = ctx.graphics_queue_family;
-    VkFenceCreateInfo fi{};
-    fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    ok = (vkCreateCommandPool(ctx.device, &cp, nullptr, &pool) == VK_SUCCESS &&
-          vkCreateFence(ctx.device, &fi, nullptr, &fence) == VK_SUCCESS);
-    if (ok) {
-      VkCommandBufferAllocateInfo cba{};
-      cba.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-      cba.commandPool = pool;
-      cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-      cba.commandBufferCount = 1;
-      ok = (vkAllocateCommandBuffers(ctx.device, &cba, &cmd) == VK_SUCCESS);
-    }
-  }
-  if (ok) {
-    VkCommandBufferBeginInfo bi{};
-    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    ok = (vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS);
-    if (ok) {
-      vk_cmd_transition_image(cmd, entry.image, VK_IMAGE_LAYOUT_UNDEFINED,
-                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                              VK_ACCESS_TRANSFER_WRITE_BIT);
-      VkBufferImageCopy copy{};
-      copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-      copy.imageSubresource.layerCount = 1;
-      copy.imageExtent = {edge, edge, edge};
-      vkCmdCopyBufferToImage(cmd, staging, entry.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                             &copy);
-      vk_cmd_transition_image(cmd, entry.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-      ok = (vkEndCommandBuffer(cmd) == VK_SUCCESS);
-    }
-    if (ok) {
-      VkSubmitInfo si{};
-      si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-      si.commandBufferCount = 1;
-      si.pCommandBuffers = &cmd;
-      std::lock_guard<std::mutex> qlock(ctx.queue_mutex);
-      ok = (vkQueueSubmit(ctx.graphics_queue, 1, &si, fence) == VK_SUCCESS);
-    }
-    if (ok) {
-      ok = (vkWaitForFences(ctx.device, 1, &fence, VK_TRUE, 2'000'000'000ULL) == VK_SUCCESS);
-    }
-  }
-
-  if (fence != VK_NULL_HANDLE) vkDestroyFence(ctx.device, fence, nullptr);
-  if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(ctx.device, pool, nullptr);
-  vkDestroyBuffer(ctx.device, staging, nullptr);
-  vkFreeMemory(ctx.device, staging_mem, nullptr);
-
-  if (!ok) {
-    destroy_lut3d_entry(ctx.device, entry);
-    return false;
-  }
-  out = entry;
-  return true;
-}
-
 VkPipelineLayout create_pipeline_layout(VkDevice device, VkDescriptorSetLayout set_layout,
                                         VkShaderStageFlags pc_stages,
                                         std::uint32_t pc_size) noexcept {
@@ -539,7 +350,8 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   }
 
   const std::array<float, 4> identity_texel{0.0F, 0.0F, 0.0F, 1.0F};
-  if (!upload_lut3d_entry(*ctx_impl, 1U, identity_texel.data(), 0ULL, dummy_lut)) {
+  if (!vk_upload_lut3d_entry(*ctx_impl, 1U, identity_texel.data(), 0ULL,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, dummy_lut)) {
     return;
   }
 
@@ -674,10 +486,10 @@ VulkanRenderer::Impl::~Impl() {
   if (set_layout_cc_3 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_3, nullptr);
   if (set_layout_cc_4 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_4, nullptr);
   for (Lut3DEntry& entry : lut3d_cache) {
-    destroy_lut3d_entry(dev, entry);
+    vk_destroy_lut3d_entry(dev, entry);
   }
   lut3d_cache.clear();
-  destroy_lut3d_entry(dev, dummy_lut);
+  vk_destroy_lut3d_entry(dev, dummy_lut);
   if (linear_sampler != VK_NULL_HANDLE) vkDestroySampler(dev, linear_sampler, nullptr);
 }
 
@@ -694,7 +506,8 @@ VkImageView VulkanRenderer::Impl::ensure_color_lut_view(
     }
   }
   Lut3DEntry uploaded{};
-  if (!upload_lut3d_entry(*ctx_impl, lut->edge_size, lut->rgba.data(), lut->hash, uploaded)) {
+  if (!vk_upload_lut3d_entry(*ctx_impl, lut->edge_size, lut->rgba.data(), lut->hash,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, uploaded)) {
     return dummy_lut.view;
   }
   constexpr std::size_t kMaxCachedLuts = 8U;
@@ -703,7 +516,7 @@ VkImageView VulkanRenderer::Impl::ensure_color_lut_view(
       std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
       vkDeviceWaitIdle(ctx_impl->device);
     }
-    destroy_lut3d_entry(ctx_impl->device, lut3d_cache.front());
+    vk_destroy_lut3d_entry(ctx_impl->device, lut3d_cache.front());
     lut3d_cache.erase(lut3d_cache.begin());
   }
   lut3d_cache.push_back(uploaded);

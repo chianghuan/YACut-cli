@@ -22,9 +22,10 @@ file(MAKE_DIRECTORY "${VULKAN_SHADER_OUT_DIR}")
 function(yacut_compile_vulkan_shader INPUT_FILE VAR_NAME OUT_HEADER)
   set(IN_PATH "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${INPUT_FILE}")
   set(OUT_PATH "${VULKAN_SHADER_OUT_DIR}/${OUT_HEADER}")
+  set(EXTRA_FLAGS ${ARGN})
   add_custom_command(
     OUTPUT "${OUT_PATH}"
-    COMMAND "${YACUT_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 --target-env spirv1.3 --vn "${VAR_NAME}" -o "${OUT_PATH}" "${IN_PATH}"
+    COMMAND "${YACUT_GLSLANG_VALIDATOR}" -V --target-env vulkan1.1 --target-env spirv1.3 ${EXTRA_FLAGS} --vn "${VAR_NAME}" -o "${OUT_PATH}" "${IN_PATH}"
     DEPENDS "${IN_PATH}"
     COMMENT "Compiling Vulkan GLSL shader ${INPUT_FILE} -> ${OUT_HEADER}"
     VERBATIM
@@ -43,6 +44,9 @@ yacut_compile_vulkan_shader(compose.frag                kSpvComposeFrag         
 yacut_compile_vulkan_shader(present.vert                kSpvPresentVert           present_vert_spv.hpp)
 yacut_compile_vulkan_shader(present.frag                kSpvPresentFrag           present_frag_spv.hpp)
 yacut_compile_vulkan_shader(custom_fullscreen.vert      kSpvCustomFullscreenVert  custom_fullscreen_vert_spv.hpp)
+yacut_compile_vulkan_shader(readback.comp               kSpvReadbackU8Comp        readback_u8_comp_spv.hpp    -DREADBACK_MODE=0)
+yacut_compile_vulkan_shader(readback.comp               kSpvReadbackNv12Comp      readback_nv12_comp_spv.hpp  -DREADBACK_MODE=1)
+yacut_compile_vulkan_shader(readback.comp               kSpvReadbackP010Comp      readback_p010_comp_spv.hpp  -DREADBACK_MODE=2)
 
 add_library(yacut_platform_vulkan STATIC
   vulkan_gpu_context.cpp

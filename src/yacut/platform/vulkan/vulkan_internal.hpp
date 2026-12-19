@@ -82,6 +82,14 @@ struct VulkanTextureStorage : hal::GpuTexture {
   ~VulkanTextureStorage();
 };
 
+struct VulkanLut3DEntry {
+  std::uint64_t hash = 0;
+  std::uint32_t edge_size = 0;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+};
+
 struct VulkanGpuContext::Impl {
   static constexpr std::size_t kMaxTexturePools = 64U;
 
@@ -111,6 +119,19 @@ struct VulkanGpuContext::Impl {
     core::FrameRef held_target;
   };
 
+  struct ReadbackComputeState {
+    bool initialized = false;
+    bool failed = false;
+    VkSampler linear_sampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout desc_layout = VK_NULL_HANDLE;
+    VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkPipeline pipe_u8 = VK_NULL_HANDLE;
+    VkPipeline pipe_nv12 = VK_NULL_HANDLE;
+    VkPipeline pipe_p010 = VK_NULL_HANDLE;
+    VulkanLut3DEntry dummy_lut;
+    std::vector<VulkanLut3DEntry> lut_cache;
+  };
+
   struct ReadbackSlot {
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -120,6 +141,14 @@ struct VulkanGpuContext::Impl {
     void* mapped = nullptr;
     VkDeviceSize capacity = 0;
     bool needs_invalidate = false;
+    VkBuffer device_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory device_memory = VK_NULL_HANDLE;
+    VkDeviceSize device_capacity = 0;
+    VkBuffer ubo_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory ubo_memory = VK_NULL_HANDLE;
+    void* ubo_mapped = nullptr;
+    VkDescriptorPool desc_pool = VK_NULL_HANDLE;
+    VkDescriptorSet desc_set = VK_NULL_HANDLE;
   };
 
   explicit Impl(VulkanContextOptions opts);
@@ -132,6 +161,10 @@ struct VulkanGpuContext::Impl {
   bool ensure_upload_slot(UploadSlot& slot, VkDeviceSize required_bytes) noexcept;
   UploadSlot* acquire_upload_slot_locked(VkDeviceSize required_bytes) noexcept;
   bool ensure_readback_slot(ReadbackSlot& slot, VkDeviceSize required_bytes) noexcept;
+  bool ensure_readback_compute_pipeline() noexcept;
+  bool ensure_readback_slot_gpu(ReadbackSlot& slot, VkDeviceSize device_bytes) noexcept;
+  VkImageView ensure_readback_lut_view(const core::BakedColorLut3D* lut) noexcept;
+  void destroy_readback_compute_resources() noexcept;
   core::Status readback_native(const core::FrameRef& frame,
                                const hal::ReadbackTarget& target) noexcept;
   bool create_image_plane(VkFormat format, std::uint32_t width, std::uint32_t height,
@@ -175,6 +208,8 @@ struct VulkanGpuContext::Impl {
   bool has_swapchain_colorspace = false;
   bool has_hdr_metadata = false;
   bool has_timeline = false;
+  bool has_compute = false;
+  VkDeviceSize min_ssbo_align = 256;
   bool has_external_memory_win32 = false;
   bool has_external_memory_dmabuf = false;
   bool has_drm_format_modifier = false;
@@ -194,6 +229,7 @@ struct VulkanGpuContext::Impl {
   std::mutex readback_mutex;
   std::vector<ReadbackSlot> readback_slots;
   std::size_t readback_cursor = 0;
+  ReadbackComputeState readback_compute;
 
   std::vector<PoolEntry> pools;
   std::uint64_t pool_access_seq = 0;
@@ -216,5 +252,11 @@ void vk_cmd_transition_image(VkCommandBuffer cmd, VkImage image, VkImageLayout o
 // 工具函数：用 SPIR-V 字节数组创建 VkShaderModule。
 VkShaderModule vk_create_shader_module(VkDevice device, const std::uint32_t* code,
                                        std::size_t word_count) noexcept;
+
+// 工具函数：销毁 / 上传 3D LUT 纹理（ColorConvert Fragment 与 Readback Compute 共用）。
+void vk_destroy_lut3d_entry(VkDevice dev, VulkanLut3DEntry& entry) noexcept;
+bool vk_upload_lut3d_entry(VulkanGpuContext::Impl& ctx, std::uint32_t edge,
+                           const float* rgba_floats, std::uint64_t hash,
+                           VkPipelineStageFlags dst_stage, VulkanLut3DEntry& out) noexcept;
 
 }  // namespace yacut::platform::vulkan

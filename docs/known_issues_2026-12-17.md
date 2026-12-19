@@ -10,7 +10,7 @@
 
 | 编号 | 优先级 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
-| `KI-01` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` | Vulkan 带 ACES / ODT 3D LUT 的回读仍在 CPU 逐像素三线性插值，1080p 仅 ~3.3 fps |
+| `KI-01` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` | Vulkan 回读已下沉至 Compute Shader（`readback.comp` 编译为 U8/NV12/P010 三档 + `sampler3D` 硬件三线性 LUT + `DEVICE_LOCAL` 紧凑打包），1080p ACES 2.0 65³ ODT LUT 从 303.4 ms（3.3 fps）提速至 **0.995 ms（1,004.8 fps，~305×）**（2026-12-19 收口） |
 | `KI-02` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径（仅 macOS IOSurface 已打通） |
 | `KI-03` | 🟡 P1 | 性能/显存 | `editor/ops` / `core/runtime` | 缺少基于输出画布与图层缩放的反向分辨率推导，多轨 4K / 8K 源片中间显存开销大 |
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
@@ -28,13 +28,12 @@
 
 ## 问题明细
 
-### `KI-01`（🟡 P1）：Vulkan 带 ACES / ODT 3D LUT 回读仍在 CPU 逐像素插值
+### `KI-01`（✅ 已解决，2026-12-19 收口）：Vulkan ODT 3D LUT 与 NV12/P010/BGRA8 回读已下沉至 GPU Compute
 
-- **涉及文件**：[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp#L291)、[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp#L473)
-- **现象与数据**：
-  - 在 `benchmarks/reports/2026-12-17_v1-baseline-vulkan-metal.md` 实测中，Metal 端已将 65³ ODT 3D LUT 回读下沉至 GPU `texture3d`（1080p **0.506 ms / 1,974 fps**）；
-  - 但 Vulkan 端在 `target.color_lut` 非空时仍先回读 `RGBA16F` 到 CPU，再在 CPU 双层循环内逐像素执行 `active_lut->evaluate(r, g, b)` 三线性插值，1080p 耗时达 **303.4 ms（3.3 fps）**，成为 Windows/Linux 下 ACES 2.0 导出与抽帧的绝对瓶颈。
-- **建议方向**：参照 Metal 端实现，将 `RGBA16F → ODT 3D LUT (sampler3D) → BGRA8 / NV12 / P010` 下沉至 Vulkan Compute Shader（或全屏 Fragment Pass）后再回读紧凑目标格式。
+- **涉及文件**：[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp)、[`src/yacut/platform/vulkan/shaders/readback.comp`](../src/yacut/platform/vulkan/shaders/readback.comp)
+- **收口结果**：
+  - 在 Vulkan 侧落地 3 个纯 Vulkan 1.1 Core Compute Shader（零 8/16-bit storage 扩展依赖，4×2 块打包 NV12、2×2 块打包 P010），在 GPU 侧使用硬件 `sampler3D` 执行 ACES 2.0 65³ ODT / `.cube` 3D LUT、ACEScct Log Shaper、Bradford 色域矩阵、PQ/HLG/BT.2390/sRGB/BT.709 OETF、TPDF 抖动与紧凑目标格式打包，再经 `vkCmdCopyBuffer` 回读紧凑字节流（同格式 8-bit 直通保持 `vkCmdCopyImageToBuffer`）；
+  - Windows x64 Release 实测（`yacut_benchmark --filter=readback`）：1080p `vulkan_readback_1080p_aces2_odt_lut` 从 **303.4 ms（3.3 fps）** 降至 **0.995 ms（1,004.8 fps，提速 ~305×）**；`rgba16f_to_nv12` **0.406 ms（2,462.4 fps）**；`rgba16f_to_bgra8` **0.879 ms（1,137.5 fps）**。
 
 ---
 

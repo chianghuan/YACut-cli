@@ -546,3 +546,167 @@ TEST(AcesOcioColor, MetalGpuReadback3dLutAndUnpremultiplyMatchesCpu) {
   EXPECT_TRUE(std::abs(static_cast<int>(out_bgra[3]) - 128) <= 2);
 }
 #endif
+
+#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
+TEST(AcesOcioColor, VulkanGpuComputeReadback3dLutNv12AndP010MatchesCpu) {
+  yacut::platform::vulkan::VulkanRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  auto lut = std::make_shared<yacut::core::BakedColorLut3D>();
+  lut->edge_size = 17U;
+  lut->shaper = yacut::core::ColorShaperMode::acescct;
+  lut->rgba.resize(17U * 17U * 17U * 4U);
+  const float inv = 1.0F / 16.0F;
+  for (std::uint32_t b = 0; b < 17U; ++b) {
+    for (std::uint32_t g = 0; g < 17U; ++g) {
+      for (std::uint32_t r = 0; r < 17U; ++r) {
+        const std::size_t idx = (static_cast<std::size_t>(b) * 17U + g) * 17U + r;
+        lut->rgba[idx * 4U + 0U] = 0.8F * static_cast<float>(r) * inv;
+        lut->rgba[idx * 4U + 1U] = 0.6F * static_cast<float>(g) * inv + 0.1F;
+        lut->rgba[idx * 4U + 2U] = 0.5F * static_cast<float>(b) * inv + 0.2F;
+        lut->rgba[idx * 4U + 3U] = 1.0F;
+      }
+    }
+  }
+  lut->compute_hash();
+
+  // 故意选用 6x4（宽度非 4 的倍数），覆盖 NV12 4x2 块与 P010 2x2 块的行对齐与边界裁剪。
+  constexpr std::uint32_t kW = 6U;
+  constexpr std::uint32_t kH = 4U;
+  const yacut::hal::ColorInfo srgb_src{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::srgb,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+  const yacut::hal::ColorInfo lin_work{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::linear,
+                                       yacut::hal::MatrixCoefficients::identity,
+                                       yacut::hal::ColorRange::full,
+                                       yacut::hal::BitDepth::float16,
+                                       yacut::hal::AlphaMode::premultiplied};
+
+  std::vector<std::uint8_t> src_bgra(kW * kH * 4U);
+  for (std::size_t i = 0; i < kW * kH; ++i) {
+    src_bgra[i * 4U + 0U] = 64U;
+    src_bgra[i * 4U + 1U] = 144U;
+    src_bgra[i * 4U + 2U] = 216U;
+    src_bgra[i * 4U + 3U] = 255U;
+  }
+
+  yacut::hal::ExternalTexture ext;
+  ext.native_handle = src_bgra.data();
+  ext.kind = yacut::hal::TextureKind::cpu_buffer;
+  ext.format = yacut::hal::PixelFormat::bgra8;
+  ext.width = kW;
+  ext.height = kH;
+  ext.color = srgb_src;
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  yacut::hal::ColorConvertRequest cc_req;
+  cc_req.input = imported.value().frame;
+  cc_req.output_width = kW;
+  cc_req.output_height = kH;
+  cc_req.output_format = yacut::hal::PixelFormat::rgba16f;
+  cc_req.output_color = lin_work;
+  auto converted = yacut::core::sync_wait(
+      renderer.color_convert_renderer()->render(cc_req, yacut::core::VideoToken{}));
+  ASSERT_TRUE(converted.has_value());
+
+  const float lin_r = yacut::core::color_math::to_linear(216.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const float lin_g = yacut::core::color_math::to_linear(144.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const float lin_b = yacut::core::color_math::to_linear(64.0F / 255.0F,
+                                                         yacut::core::color_math::kTransferSrgb);
+  const auto ref_rgb = lut->evaluate(lin_r, lin_g, lin_b);
+
+  // 1) NV12 GPU Compute 回读验证
+  const yacut::hal::ColorInfo nv12_dst{yacut::hal::ColorPrimaries::bt709,
+                                       yacut::hal::TransferFunction::sdr,
+                                       yacut::hal::MatrixCoefficients::bt709,
+                                       yacut::hal::ColorRange::limited,
+                                       yacut::hal::BitDepth::bit8,
+                                       yacut::hal::AlphaMode::straight};
+  std::vector<std::uint8_t> nv12_y(kW * kH, 0U);
+  std::vector<std::uint8_t> nv12_uv((kW / 2U) * (kH / 2U) * 2U, 0U);
+  yacut::hal::ReadbackTarget rb_nv12;
+  rb_nv12.data = nv12_y.data();
+  rb_nv12.uv_data = nv12_uv.data();
+  rb_nv12.width = kW;
+  rb_nv12.height = kH;
+  rb_nv12.format = yacut::hal::PixelFormat::nv12;
+  rb_nv12.output_color = nv12_dst;
+  rb_nv12.color_lut = lut;
+  ASSERT_TRUE(renderer.context().readback(converted.value().frame, rb_nv12).ok());
+
+  const auto r2y8 = yacut::core::color_math::rgb_to_yuv_coeffs(
+      yacut::hal::MatrixCoefficients::bt709, yacut::hal::ColorRange::limited, false);
+  const float luma = r2y8.kr * ref_rgb[0] + r2y8.kg * ref_rgb[1] + r2y8.kb * ref_rgb[2];
+  const int ref_y8 = static_cast<int>(
+      std::lround(std::clamp(r2y8.y_offset + r2y8.y_scale * luma, 0.0F, 1.0F) * 255.0F));
+  const int ref_cb8 = static_cast<int>(std::lround(
+      std::clamp(r2y8.uv_offset + r2y8.uv_scale * ((ref_rgb[2] - luma) / (2.0F * (1.0F - r2y8.kb))),
+                 0.0F, 1.0F) *
+      255.0F));
+  const int ref_cr8 = static_cast<int>(std::lround(
+      std::clamp(r2y8.uv_offset + r2y8.uv_scale * ((ref_rgb[0] - luma) / (2.0F * (1.0F - r2y8.kr))),
+                 0.0F, 1.0F) *
+      255.0F));
+  for (std::size_t i = 0; i < nv12_y.size(); ++i) {
+    EXPECT_TRUE(std::abs(static_cast<int>(nv12_y[i]) - ref_y8) <= 3);
+  }
+  for (std::size_t i = 0; i < nv12_uv.size(); i += 2U) {
+    EXPECT_TRUE(std::abs(static_cast<int>(nv12_uv[i + 0U]) - ref_cb8) <= 3);
+    EXPECT_TRUE(std::abs(static_cast<int>(nv12_uv[i + 1U]) - ref_cr8) <= 3);
+  }
+
+  // 2) P010 GPU Compute 回读验证
+  const yacut::hal::ColorInfo p010_dst{yacut::hal::ColorPrimaries::bt2020,
+                                       yacut::hal::TransferFunction::pq,
+                                       yacut::hal::MatrixCoefficients::bt2020_ncl,
+                                       yacut::hal::ColorRange::limited,
+                                       yacut::hal::BitDepth::bit10,
+                                       yacut::hal::AlphaMode::straight};
+  std::vector<std::uint16_t> p010_y(kW * kH, 0U);
+  std::vector<std::uint16_t> p010_uv((kW / 2U) * (kH / 2U) * 2U, 0U);
+  yacut::hal::ReadbackTarget rb_p010;
+  rb_p010.data = reinterpret_cast<std::uint8_t*>(p010_y.data());
+  rb_p010.uv_data = reinterpret_cast<std::uint8_t*>(p010_uv.data());
+  rb_p010.width = kW;
+  rb_p010.height = kH;
+  rb_p010.format = yacut::hal::PixelFormat::p010;
+  rb_p010.output_color = p010_dst;
+  rb_p010.color_lut = lut;
+  ASSERT_TRUE(renderer.context().readback(converted.value().frame, rb_p010).ok());
+
+  const auto r2y10 = yacut::core::color_math::rgb_to_yuv_coeffs(
+      yacut::hal::MatrixCoefficients::bt2020_ncl, yacut::hal::ColorRange::limited, true);
+  const float luma10 = r2y10.kr * ref_rgb[0] + r2y10.kg * ref_rgb[1] + r2y10.kb * ref_rgb[2];
+  const int ref_y10 = static_cast<int>(
+      std::lround(std::clamp(r2y10.y_offset + r2y10.y_scale * luma10, 0.0F, 1.0F) * 1023.0F));
+  const int ref_cb10 = static_cast<int>(std::lround(
+      std::clamp(
+          r2y10.uv_offset + r2y10.uv_scale * ((ref_rgb[2] - luma10) / (2.0F * (1.0F - r2y10.kb))),
+          0.0F, 1.0F) *
+      1023.0F));
+  const int ref_cr10 = static_cast<int>(std::lround(
+      std::clamp(
+          r2y10.uv_offset + r2y10.uv_scale * ((ref_rgb[0] - luma10) / (2.0F * (1.0F - r2y10.kr))),
+          0.0F, 1.0F) *
+      1023.0F));
+  for (std::uint16_t y16 : p010_y) {
+    EXPECT_TRUE((y16 & 0x3FU) == 0U);
+    EXPECT_TRUE(std::abs(static_cast<int>(y16 >> 6U) - ref_y10) <= 8);
+  }
+  for (std::size_t i = 0; i < p010_uv.size(); i += 2U) {
+    EXPECT_TRUE((p010_uv[i + 0U] & 0x3FU) == 0U);
+    EXPECT_TRUE((p010_uv[i + 1U] & 0x3FU) == 0U);
+    EXPECT_TRUE(std::abs(static_cast<int>(p010_uv[i + 0U] >> 6U) - ref_cb10) <= 8);
+    EXPECT_TRUE(std::abs(static_cast<int>(p010_uv[i + 1U] >> 6U) - ref_cr10) <= 8);
+  }
+}
+#endif

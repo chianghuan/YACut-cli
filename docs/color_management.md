@@ -343,9 +343,9 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 
 ### 7.1 近期优先演进项
 
-1. **Vulkan GPU Compute ODT LUT 与 YUV 回读管线（消除导出瓶颈，对应 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-01` / `KI-02`）**
-   - **现状**：`vulkan_readback.cpp` 的 ODT 3D LUT、跨色域、PQ/HLG 编码与 P010 打包均在 CPU 标量执行（1080p 带 ODT LUT ~3.3 fps）；
-   - **方向**：新增 Vulkan Compute Pass（与 Metal `kMetalReadbackShaderSource` 对齐），在 GPU 侧使用 `sampler3D` 执行 ACES ODT / `.cube` 3D LUT、TPDF 抖动及 NV12/P010 打包后再回读紧凑 YUV 缓冲，将回读带宽与 CPU 耗时降低一个数量级；同时为 `MetalGpuContext::export_platform_buffer` 透传 `output_color_lut`，打通 Apple 平台 ACES 导出全链路零拷贝。
+1. **Vulkan GPU Compute ODT LUT 与 YUV 回读管线（`KI-01` 已落地；剩余 Apple `export_platform_buffer` 透传 LUT 与 Win/Linux 零拷贝 `KI-02`）**
+   - **已落地**：Vulkan 回读已落地 `readback.comp`（U8 / NV12 / P010 三档）Compute Pass（与 Metal `kMetalReadbackShaderSource` 对齐），在 GPU 侧使用 `sampler3D` 执行 ACES ODT / `.cube` 3D LUT、TPDF 抖动及 BGRA8/NV12/P010 紧凑打包后再回读，1080p ACES 2.0 65³ ODT LUT 回读从 303.4 ms（3.3 fps）降至 **0.995 ms（1,004.8 fps）**；
+   - **后续**：为 `MetalGpuContext::export_platform_buffer` 透传 `output_color_lut` 打通 Apple 平台 ACES 导出全链路零拷贝，以及补齐 Win/Linux GPU→硬编零拷贝（`KI-02`）。
 
 2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（对应 `KI-08`，核心已落地）**
    - **已落地**：草稿 L3 层已支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称，支持 `bt709`/`srgb`/`linear`/`pq`/`hlg` 与 `bt709`/`display_p3`/`bt2020`/`aces_ap1` 等）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并由 `OpContext::resolve_asset_idt_lut()` 按 `(asset_id, working_primaries)` 缓存注入 GPU `ColorNormalizeOp`（支持同一时间线混剪 DJI `D-Log M`、Insta360 `I-Log`、GoPro `GP-Log` 等不同相机素材，仓库不打包任何厂商 `.cube` 文件）。

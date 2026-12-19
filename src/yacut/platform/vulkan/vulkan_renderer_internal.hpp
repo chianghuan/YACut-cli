@@ -109,13 +109,7 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
                                     VkPrimitiveTopology topology, bool enable_blend,
                                     hal::BlendMode blend_mode) noexcept;
 
-struct Lut3DEntry {
-  std::uint64_t hash = 0;
-  std::uint32_t edge_size = 0;
-  VkImage image = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkImageView view = VK_NULL_HANDLE;
-};
+using Lut3DEntry = VulkanLut3DEntry;
 
 struct VulkanRenderer::Impl {
   explicit Impl(VulkanGpuContext& ctx);

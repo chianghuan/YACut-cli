@@ -69,7 +69,7 @@ flowchart LR
 - [x] **统一三段式草稿、泛型关键帧系统、基础构图与包围盒拾取**（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Patch、`core::AnimTrack<T>` + `ValueInterpolator<T>`、`rotation`/`anchor`/`opacity`/`crop` CPU·Metal·Vulkan 全通、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、`clip.has_audio` + 默认轨道下标 `layer`、线程安全 `query_clip_bounds`/`hit_test`/`query_layer_bounds`；详见 [draft_implementation_plan.md](draft_implementation_plan.md)）。
 
 **当前剩余收口项**：
-- [ ] **Vulkan GPU ODT 65³ 3D LUT 回读下沉（`KI-01`）**：将 Vulkan 带 `color_lut` 的回读从 CPU 逐像素三线性插值（1080p ~3.3 fps）下沉至 Vulkan Compute/Fragment `sampler3D` Pass，对齐 Metal 端 0.5 ms 级吞吐。
+- [x] **Vulkan GPU Compute ODT 65³ 3D LUT 与 NV12/P010/BGRA8 回读下沉（`KI-01`）**：已落地 `readback.comp`（U8/NV12/P010 三档）Compute Pass（硬件 `sampler3D` + TPDF 抖动 + 紧凑打包回读），1080p ACES 2.0 ODT LUT 从 ~3.3 fps 提升至 **1,004.8 fps（0.995 ms）**，`RGBA16F→NV12` **2,462.4 fps（0.406 ms）**。
 - [ ] **Windows / Linux GPU 纹理零拷贝直通硬编（`KI-02`）**：在 `VulkanGpuContext` 补齐 `export_platform_buffer()`（Win32 NT Handle / Linux DMA-BUF）并接入 `FFmpegHwVideoEncoder` 的 `AV_HWFRAME` 直通，消除 4K60 导出的 PCIe 往返。
 - [ ] **基于输出约束的反向分辨率推导（`KI-03`）**：在 `RenderPlan` 构建期结合画布分辨率与 `LayerTransform` 缩放比反推上游 `ColorNormalizeOp` 上限尺寸，降低多轨 4K / 8K 源片中间显存占用。
 - [ ] **素材级输入色彩覆盖与 CPU LUT 兜底收尾（`KI-08`）**：草稿 L3 `assets[id].idt`（`.cube` + `output_transfer` / `output_primaries`）与 `core::bake_idt_cube_lut()` 线性烘焙已落地 GPU `ColorNormalizeOp`（支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log`）；剩余无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底路径 LUT 求值（详见 [color_management.md](color_management.md)）。
@@ -166,7 +166,6 @@ flowchart LR
 
 | 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
 | --- | --- | :---: | --- |
-| 性能与显存 | Vulkan 带 ACES / ODT 65³ 3D LUT 回读下沉至 GPU `sampler3D` | `KI-01` | Milestone 1 |
 | 性能与显存 | Windows / Linux GPU 纹理零拷贝直通硬编（Win32 NT Handle / DMA-BUF） | `KI-02` | Milestone 1 |
 | 性能与显存 | 基于输出画布与图层缩放的反向分辨率推导（控制 4K/8K 显存） | `KI-03` | Milestone 1 |
 | 色彩管线 | 无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底 LUT 求值（`assets[id].idt` GPU 管线已落地） | `KI-08` | Milestone 1 |
