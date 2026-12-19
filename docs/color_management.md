@@ -351,9 +351,12 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT（已全部落地）**
    - **已落地**：`hal::VideoSurface` 新增 `display_color_space()` 与 `set_output_color_lut()`；`YACutEditor::attach_surface()` 自动调用 `color_backend->bake_output_lut(working_primaries, surface.display_color_space())`，直通 GPU Surface 下发至 `VulkanSwapchain`（`present.frag` `binding = 2`，`ACEScct` Shaper + 65³ `sampler3D`，级联于 Windows ICC `display_lut` `binding = 1` 之前且仅作用于视频帧、不污染 UI 叠层）与 `cocoa_metal_presenter.mm`（`mf_present_fs` `texture(1)`）；非直通 CPU Surface 由 `ReadbackPresenterAdapter` 在回读阶段应用 `output_color_lut` 防止双重套用，实现预览与导出的所见即所得（WYSIWYG）。Windows 物理 HDR 显示器点亮回归验收归入 Milestone 5（`KI-05`）。
 
-4. **移动端内置 Log 曲线与精简 ACES ODT（对应 `KI-09`）**
-   - **现状**：iOS / Android 构建不引入 OpenColorIO v2，走 `BuiltinColorBackend`（仅支持标准 EOTF + Bradford CAT + 外部 `.cube`）；
-   - **方向**：在现有 `IColorManagementBackend` 契约下，于 `BuiltinColorBackend` 中按需补充轻量解析版相机 Log（如 Apple Log / S-Log3 / D-Log）与精简 ACES 2.0 ODT，无需改动上层编辑器与 GPU 渲染管线。
+4. **移动端工作空间线性契约统一与精简色彩后端（对应 `KI-09`，归入 Milestone 5）**
+   - **现状**：iOS / Android 默认 SDR 工程（`WorkingPrecision::auto_select` + `bt709_sdr`/`display_p3`）当前走非线性 `BGRA8` 工作纹理（桌面端为 `RGBA16F` 线性光），会导致同一 `.yafx` / `EffectOp` / `CompositorOp` 在桌面与移动端看到的传递函数不一致；且移动端不引入 OpenColorIO v2，走 `BuiltinColorBackend`（仅支持标准 EOTF + Bradford CAT + 外部 `.cube`）；
+   - **方向（接入移动端 Milestone 5 时一并落地）**：
+     - **全端线性工作空间硬契约**：将移动端默认 SDR 工作纹理从普通 `BGRA8` 切换为硬件 sRGB 格式（Vulkan `VK_FORMAT_B8G8R8A8_SRGB` / Metal `MTLPixelFormatBGRA8Unorm_sRGB`），保持 4 B/px 零额外显存/带宽开销，由 GPU 硬件采样/写回自动完成 sRGB↔Linear 转换，使所有 `EffectOp` / `.yafx` / `CompositorOp` 在着色器内恒为线性光（HDR / ACEScg 仍自动走 `RGBA16F`）；
+     - 涉及改动文件：`src/yacut/hal/media_info.hpp`（或纹理格式枚举）、`src/yacut/editor/ops/op_context.cpp` & `color_normalize_op.cpp`、`src/yacut/platform/vulkan/vulkan_{gpu_context,renderer,swapchain}.cpp`、`src/yacut/platform/apple/metal_{gpu_context,renderer}.mm`；
+     - 在现有 `IColorManagementBackend` 契约下，于 `BuiltinColorBackend` 中按需补充轻量解析版相机 Log（如 Apple Log / S-Log3 / D-Log）与精简 ACES 2.0 ODT，无需改动上层编辑器与 GPU 渲染管线。
 
 5. **跨层色彩一致性 Preflight 校验**
    - **现状**：Editor 工作空间为 `bt709_sdr` 或 `bit8` 而导出选择 HDR10/HLG 时，缺乏前置告警，容易导出高光已截断的“伪 HDR”；

@@ -148,7 +148,7 @@ flowchart LR
   - **iOS**：复用 `platform/apple/` 的 Metal / VideoToolbox / AudioToolbox / ImageIO，补齐 `platform/ios/` 原生 AudioUnit 与 `CAMetalLayer` 上屏并完成真机验证；
   - **Android**：落地 `AMediaCodec` 硬编硬解 + `AHardwareBuffer` 外部纹理零拷贝、Vulkan/GLES3 渲染、`AImageDecoder` 与 `AAudio` 音频输出；
   - **鸿蒙 NEXT（OHOS）**：落地 AVCodec Kit 硬编硬解 + `OH_NativeBuffer` 外部纹理、XComponent + Vulkan/GLES3 渲染、Image Kit 与 `OHAudio` 音频输出；
-  - **移动端精简色彩后端**：在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
+  - **移动端精简色彩后端与线性工作空间统一**：将移动端默认 SDR 工作纹理切至硬件 sRGB 格式（`VK_FORMAT_B8G8R8A8_SRGB` / `MTLPixelFormatBGRA8Unorm_sRGB`，维持 4 B/px 预算同时保证 `EffectOp`/`.yafx`/`CompositorOp` 着色器内恒为线性光，跨端画面一致），并在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
 - [ ] **跨平台实机回归与边界加固（`KI-05`、`KI-11`）**：
   - 完成 Linux 宿主机全链路单测/压测/基准回归（含 DMA-BUF→VA-API 零拷贝硬编实机验收）、Windows 物理 HDR 显示器点亮验收与基准补跑；
   - WAV 导出补齐 >4 GB RF64 支持或前置超限防护；持续扩充手机录屏剧烈 VFR、坏帧恢复与超长 Edit List 脏素材回归集。
