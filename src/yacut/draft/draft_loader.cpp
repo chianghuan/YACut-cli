@@ -1861,6 +1861,61 @@ std::optional<EffectId> DraftIdRegistry::find_effect(std::string_view effect_id)
   return it == effects_.end() ? std::nullopt : std::optional<EffectId>(it->second);
 }
 
+namespace {
+
+std::string format_scoped_registry_key(std::string_view key) {
+  std::string out;
+  out.reserve(key.size());
+  for (const char ch : key) {
+    if (ch == '\0') {
+      if (!out.empty()) {
+        out.push_back('/');
+      }
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+std::optional<std::string> DraftIdRegistry::find_asset_name(AssetId id) const {
+  for (const auto& [name, mapped] : assets_) {
+    if (mapped == id) {
+      return name;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> DraftIdRegistry::find_track_name(TrackId id) const {
+  for (const auto& [key, mapped] : tracks_) {
+    if (mapped == id) {
+      return format_scoped_registry_key(key);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> DraftIdRegistry::find_clip_name(ClipId id) const {
+  for (const auto& [key, mapped] : clips_) {
+    if (mapped == id) {
+      return format_scoped_registry_key(key);
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> DraftIdRegistry::find_effect_name(EffectId id) const {
+  for (const auto& [name, mapped] : effects_) {
+    if (mapped == id) {
+      return name;
+    }
+  }
+  return std::nullopt;
+}
+
 std::string DraftIdRegistry::make_track_key(std::string_view scope, std::string_view track_id) {
   if (scope.empty()) {
     return std::string(track_id);

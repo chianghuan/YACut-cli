@@ -506,8 +506,20 @@ std::string dump_render_plan(const RenderPlan& plan) {
           } else if constexpr (std::is_same_v<T, ColorNormalizeOp>) {
             oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, EffectOp>) {
-            oss << "Effect(" << op.kind << " out=" << static_cast<unsigned>(node.output_count)
-                << ")";
+            if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
+              char buf[160];
+              std::snprintf(buf, sizeof(buf),
+                            "Effect(%s out=%u fx=%llu pkg=%llu progress=%.3f bypass=%d args=%zu)",
+                            op.kind.c_str(), static_cast<unsigned>(node.output_count),
+                            static_cast<unsigned long long>(op.instance_id),
+                            static_cast<unsigned long long>(op.package_asset_id),
+                            static_cast<double>(op.progress), op.bypass ? 1 : 0,
+                            op.evaluated_args.size());
+              oss << buf;
+            } else {
+              oss << "Effect(" << op.kind << " out=" << static_cast<unsigned>(node.output_count)
+                  << ")";
+            }
           } else if constexpr (std::is_same_v<T, TransitionOp>) {
             char buf[160];
             if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {

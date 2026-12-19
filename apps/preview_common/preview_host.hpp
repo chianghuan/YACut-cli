@@ -53,6 +53,7 @@ enum class PreviewAction : std::uint8_t {
   toggle_mute,
   seek_back_1s,
   seek_forward_1s,
+  dump_plan,
 };
 
 struct PreviewOptions {
@@ -493,6 +494,9 @@ class PreviewActionController {
       case PreviewAction::seek_forward_1s:
         static_cast<void>(player_.seek(
             std::min(player_.duration(), player_.snapshot().playhead + kSeekStep)));
+        break;
+      case PreviewAction::dump_plan:
+        std::cout << "\n[PlanDump]\n" << editor_.dump_plan() << std::flush;
         break;
     }
   }

@@ -903,4 +903,14 @@ TEST(ClipEffectYafxE2E, Draft20RetroPrismRendersAndHotUpdatesBypass) {
   auto restored_1500 = editor->grabber().grab(1500ms, grab_opts);
   ASSERT_TRUE(restored_1500.has_value());
   EXPECT_TRUE(mean_abs_rgb_diff(filtered_1500.value(), restored_1500.value()) < 1.0);
+
+  // 验证 YACutEditor::dump_plan() 纯 CPU 拓扑与资源路径转储。
+  const std::string dump = editor->dump_plan(1500ms);
+  EXPECT_TRUE(dump.find("RenderPlan(ts=1.500s") != std::string::npos);
+  EXPECT_TRUE(dump.find("v-main/c1") != std::string::npos);
+  EXPECT_TRUE(dump.find("fx_prism") != std::string::npos);
+  EXPECT_TRUE(dump.find("strength=1.5") != std::string::npos);
+  EXPECT_TRUE(dump.find("BigBuckBunny-720p-av.mp4") != std::string::npos);
+  EXPECT_TRUE(dump.find("com.yacut.filter.retro_prism") != std::string::npos);
+  EXPECT_TRUE(dump.find("retro_prism.yafx") != std::string::npos);
 }

@@ -61,6 +61,12 @@ class DraftIdRegistry {
   std::optional<ClipId> find_clip(std::string_view scoped_clip_key) const;
   std::optional<EffectId> find_effect(std::string_view effect_id) const;
 
+  // 反向查可读草稿 ID（供调试转储 dump_plan 使用）。
+  std::optional<std::string> find_asset_name(AssetId id) const;
+  std::optional<std::string> find_track_name(TrackId id) const;
+  std::optional<std::string> find_clip_name(ClipId id) const;
+  std::optional<std::string> find_effect_name(EffectId id) const;
+
   static std::string make_track_key(std::string_view scope, std::string_view track_id);
   static std::string make_clip_key(std::string_view scope, std::string_view track_id,
                                    std::string_view clip_id);

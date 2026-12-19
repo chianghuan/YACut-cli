@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -535,6 +538,306 @@ core::BackendRegistry& YACutEditor::backends() noexcept { return runtime_->backe
 const core::BackendRegistry& YACutEditor::backends() const noexcept {
   return runtime_->backends;
 }
+
+namespace {
+
+const char* effect_kind_label(effect::EffectKind kind) noexcept {
+  switch (kind) {
+    case effect::EffectKind::transition:
+      return "transition";
+    case effect::EffectKind::filter:
+      return "filter";
+    case effect::EffectKind::generator:
+      return "generator";
+  }
+  return "unknown";
+}
+
+std::string format_evaluated_value(const core::EvaluatedValue& val) {
+  return std::visit(
+      [](const auto& v) -> std::string {
+        using T = std::decay_t<decltype(v)>;
+        char buf[128];
+        if constexpr (std::is_same_v<T, double>) {
+          std::snprintf(buf, sizeof(buf), "%.4g", v);
+          return buf;
+        } else if constexpr (std::is_same_v<T, std::int64_t>) {
+          return std::to_string(v);
+        } else if constexpr (std::is_same_v<T, core::BigNumber>) {
+          return v.to_string();
+        } else if constexpr (std::is_same_v<T, bool>) {
+          return v ? "true" : "false";
+        } else if constexpr (std::is_same_v<T, core::Vec2>) {
+          std::snprintf(buf, sizeof(buf), "[%.4g,%.4g]", v.x, v.y);
+          return buf;
+        } else if constexpr (std::is_same_v<T, core::Vec3>) {
+          std::snprintf(buf, sizeof(buf), "[%.4g,%.4g,%.4g]", v.x, v.y, v.z);
+          return buf;
+        } else if constexpr (std::is_same_v<T, core::Vec4>) {
+          std::snprintf(buf, sizeof(buf), "[%.4g,%.4g,%.4g,%.4g]", v.x, v.y, v.z, v.w);
+          return buf;
+        } else if constexpr (std::is_same_v<T, core::ColorRGBA>) {
+          std::snprintf(buf, sizeof(buf), "[%.3g,%.3g,%.3g,%.3g]", static_cast<double>(v.r),
+                        static_cast<double>(v.g), static_cast<double>(v.b),
+                        static_cast<double>(v.a));
+          return buf;
+        } else if constexpr (std::is_same_v<T, std::string>) {
+          return "\"" + v + "\"";
+        }
+      },
+      val);
+}
+
+void append_evaluated_args(std::ostringstream& oss,
+                           const std::vector<core::NamedEvaluatedParam>& args) {
+  if (args.empty()) {
+    return;
+  }
+  oss << " args={";
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (i > 0) {
+      oss << ", ";
+    }
+    oss << args[i].name << "=" << format_evaluated_value(args[i].value);
+  }
+  oss << "}";
+}
+
+}  // namespace
+
+std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options) const {
+  if (!loaded_) {
+    return "RenderPlan(<not loaded>)\n";
+  }
+
+  core::SequenceSpec spec;
+  spec.timeline = std::make_shared<const core::Timeline>(content_.video_timeline());
+  spec.canvas_width = content_.canvas_width;
+  spec.canvas_height = content_.canvas_height;
+  spec.track_modifiers = content_.track_modifiers;
+  spec.clip_effects = content_.clip_effects;
+
+  const core::EffectParamsVersion::Snapshot params_snap =
+      runtime_ ? runtime_->params.acquire() : core::EffectParamsVersion::Snapshot{};
+  const core::RenderPlan plan = core::build_render_plan(spec, pts, params_snap.get());
+
+  std::set<core::AssetId> ref_media_assets;
+  std::set<core::AssetId> ref_effect_packages;
+  if (options.include_all_draft_assets) {
+    for (const auto& [id, _] : content_.assets) {
+      if (content_.effect_package_bindings.count(id) == 0U) {
+        ref_media_assets.insert(id);
+      }
+    }
+    for (const auto& [id, _] : content_.effect_package_bindings) {
+      ref_effect_packages.insert(id);
+    }
+  }
+
+  auto lookup_media_path = [this](core::AssetId id) -> std::string_view {
+    if (const auto it = content_.assets.find(id); it != content_.assets.end()) {
+      return it->second.path;
+    }
+    return {};
+  };
+
+  auto lookup_pkg_ref = [this](core::AssetId id) -> std::string {
+    if (const auto it = content_.effect_package_bindings.find(id);
+        it != content_.effect_package_bindings.end()) {
+      return it->second.ref;
+    }
+    if (const auto it = content_.assets.find(id); it != content_.assets.end()) {
+      return it->second.path;
+    }
+    return {};
+  };
+
+  std::ostringstream oss;
+  char hdr[192];
+  std::snprintf(hdr, sizeof(hdr),
+                "RenderPlan(ts=%.3fs, valid=[%.3fs, %.3fs), canvas=%ux%u, nodes=%zu, root=%u, "
+                "rebuilds=%llu)\n",
+                static_cast<double>(plan.timeline_ts.count()) / 1e9,
+                static_cast<double>(plan.valid_start.count()) / 1e9,
+                static_cast<double>(plan.valid_end.count()) / 1e9, content_.canvas_width,
+                content_.canvas_height, plan.nodes.size(), plan.root,
+                static_cast<unsigned long long>(rebuild_count_));
+  oss << hdr;
+
+  for (const core::RenderNode& node : plan.nodes) {
+    oss << "  [" << node.id << "] ";
+    std::visit(
+        [&](const auto& op) {
+          using T = std::decay_t<decltype(op)>;
+          if constexpr (std::is_same_v<T, core::ClipDecodeOp>) {
+            if (op.asset_id != 0) {
+              ref_media_assets.insert(op.asset_id);
+            }
+            oss << "ClipDecode(clip=" << op.clip_id;
+            if (const auto name = id_registry_.find_clip_name(op.clip_id); name.has_value()) {
+              oss << " \"" << *name << "\"";
+            }
+            oss << ", asset=" << op.asset_id;
+            if (const auto aname = id_registry_.find_asset_name(op.asset_id); aname.has_value()) {
+              oss << " \"" << *aname << "\"";
+            }
+            char tbuf[96];
+            std::snprintf(tbuf, sizeof(tbuf), ", src_ts=%.3fs, speed=%.3g, rev=%d, overlap=%d",
+                          static_cast<double>(op.source_ts.count()) / 1e9, op.speed,
+                          op.reversed ? 1 : 0, op.is_overlap_transition ? 1 : 0);
+            oss << tbuf;
+            if (const std::string_view p = lookup_media_path(op.asset_id); !p.empty()) {
+              oss << ", path=\"" << p << "\"";
+            }
+            oss << ")";
+          } else if constexpr (std::is_same_v<T, core::ImageLoadOp>) {
+            if (op.asset_id != 0) {
+              ref_media_assets.insert(op.asset_id);
+            }
+            oss << "ImageLoad(clip=" << op.clip_id;
+            if (const auto name = id_registry_.find_clip_name(op.clip_id); name.has_value()) {
+              oss << " \"" << *name << "\"";
+            }
+            oss << ", asset=" << op.asset_id;
+            if (const std::string_view p = lookup_media_path(op.asset_id); !p.empty()) {
+              oss << ", path=\"" << p << "\"";
+            }
+            oss << ")";
+          } else if constexpr (std::is_same_v<T, core::ColorNormalizeOp>) {
+            oss << "ColorNorm(clip=" << op.clip_id << ", asset=" << op.asset_id << ")";
+          } else if constexpr (std::is_same_v<T, core::EffectOp>) {
+            if (op.package_asset_id != 0) {
+              ref_effect_packages.insert(op.package_asset_id);
+            }
+            oss << "Effect(" << op.kind << ", fx=" << op.instance_id;
+            if (const auto fname = id_registry_.find_effect_name(op.instance_id);
+                fname.has_value()) {
+              oss << " \"" << *fname << "\"";
+            }
+            oss << ", pkg=" << op.package_asset_id;
+            if (const std::string pref = lookup_pkg_ref(op.package_asset_id); !pref.empty()) {
+              oss << " \"" << pref << "\"";
+            }
+            char ebuf[96];
+            std::snprintf(ebuf, sizeof(ebuf), ", progress=%.3f, bypass=%d",
+                          static_cast<double>(op.progress), op.bypass ? 1 : 0);
+            oss << ebuf;
+            if (options.include_evaluated_args) {
+              append_evaluated_args(oss, op.evaluated_args);
+            }
+            oss << ")";
+          } else if constexpr (std::is_same_v<T, core::TransitionOp>) {
+            if (op.package_asset_id != 0) {
+              ref_effect_packages.insert(op.package_asset_id);
+            }
+            char tbuf[96];
+            std::snprintf(tbuf, sizeof(tbuf), "Transition(%s, progress=%.3f, dur=%.3fs",
+                          op.mode.c_str(), static_cast<double>(op.progress), op.duration_sec);
+            oss << tbuf;
+            if (op.instance_id != 0) {
+              oss << ", fx=" << op.instance_id;
+              if (const auto fname = id_registry_.find_effect_name(op.instance_id);
+                  fname.has_value()) {
+                oss << " \"" << *fname << "\"";
+              }
+            }
+            if (op.package_asset_id != 0) {
+              oss << ", pkg=" << op.package_asset_id;
+              if (const std::string pref = lookup_pkg_ref(op.package_asset_id); !pref.empty()) {
+                oss << " \"" << pref << "\"";
+              }
+            }
+            oss << ", bypass=" << (op.bypass ? 1 : 0);
+            if (options.include_evaluated_args) {
+              append_evaluated_args(oss, op.evaluated_args);
+            }
+            oss << ")";
+          } else if constexpr (std::is_same_v<T, core::MaskApplyOp>) {
+            oss << "MaskApply(invert=" << (op.invert ? 1 : 0) << ")";
+          } else if constexpr (std::is_same_v<T, core::CompositorOp>) {
+            oss << "Compositor(" << op.canvas_width << "x" << op.canvas_height
+                << ", layers=" << op.layers.size() << ")";
+          }
+        },
+        node.op);
+
+    if (!node.inputs.empty()) {
+      oss << " <- [";
+      for (std::size_t i = 0; i < node.inputs.size(); ++i) {
+        if (i > 0) {
+          oss << ", ";
+        }
+        oss << node.inputs[i].node << ":" << static_cast<unsigned>(node.inputs[i].port);
+      }
+      oss << "]";
+    }
+    oss << "\n";
+  }
+
+  oss << "Referenced Media Assets (" << ref_media_assets.size() << "):\n";
+  for (const core::AssetId id : ref_media_assets) {
+    oss << "  asset=" << id;
+    if (const auto name = id_registry_.find_asset_name(id); name.has_value()) {
+      oss << " name=\"" << *name << "\"";
+    }
+    if (const std::string_view p = lookup_media_path(id); !p.empty()) {
+      oss << " path=\"" << p << "\"";
+    } else {
+      oss << " path=<missing>";
+    }
+    oss << "\n";
+  }
+
+  oss << "Referenced Effect Packages (" << ref_effect_packages.size() << "):\n";
+  for (const core::AssetId id : ref_effect_packages) {
+    oss << "  asset=" << id;
+    const auto bit = content_.effect_package_bindings.find(id);
+    const bool is_logical = (bit != content_.effect_package_bindings.end() && bit->second.is_logical_id);
+    const std::string ref = lookup_pkg_ref(id);
+    oss << (is_logical ? " [logical]" : " [file]");
+    if (const auto name = id_registry_.find_asset_name(id); name.has_value()) {
+      oss << " name=\"" << *name << "\"";
+    }
+    oss << " ref=\"" << ref << "\"";
+
+    std::shared_ptr<const effect::EffectPackage> pkg;
+    if (runtime_ && runtime_->effect_packages && !ref.empty()) {
+      pkg = runtime_->effect_packages->find_by_id(ref);
+      if (!pkg && !is_logical) {
+        if (auto loaded = runtime_->effect_packages->load_from_path(ref)) {
+          pkg = std::move(loaded.value());
+        }
+      }
+    }
+    if (pkg) {
+      oss << " status=loaded id=\"" << pkg->manifest.id << "\" v" << pkg->manifest.version
+          << " kind=" << effect_kind_label(pkg->manifest.kind);
+      if (!pkg->sha256.empty()) {
+        oss << " sha256=" << pkg->sha256.substr(0, std::min<std::size_t>(12U, pkg->sha256.size()));
+      }
+      if (pkg->manifest.script.has_value()) {
+        oss << " script=\"" << pkg->manifest.script->entry << "\"";
+      }
+    } else {
+      oss << " status=missing";
+    }
+    oss << "\n";
+  }
+
+  return oss.str();
+}
+
+std::string YACutEditor::dump_plan(core::Timestamp pts) const {
+  return dump_plan(pts, PlanDumpOptions{});
+}
+
+std::string YACutEditor::dump_plan(PlanDumpOptions options) const {
+  const core::Timestamp pts =
+      player_ ? player_->snapshot().playhead : std::chrono::nanoseconds::zero();
+  return dump_plan(pts, options);
+}
+
+std::string YACutEditor::dump_plan() const { return dump_plan(PlanDumpOptions{}); }
 
 bool YACutEditor::using_gpu_renderer() const noexcept {
   return renderer_ != nullptr && renderer_->color_convert_renderer() != nullptr;

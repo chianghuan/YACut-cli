@@ -86,6 +86,8 @@ std::optional<PreviewAction> translate_vk(std::uint32_t key) noexcept {
       return PreviewAction::stop_and_rewind;
     case 'E':
       return PreviewAction::export_mp4;
+    case 'D':
+      return PreviewAction::dump_plan;
     case 'M':
       return PreviewAction::toggle_mute;
     case VK_LEFT:

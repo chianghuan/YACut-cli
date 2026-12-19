@@ -189,6 +189,16 @@ class YACutEditor {
   // 3) 全层包围盒枚举（按 layer 从顶到底排序，供多选框选与对齐吸附线使用）。
   std::vector<ClipBounds> query_layer_bounds(core::Timestamp pts) const;
 
+  // ---- 调试转储（纯 CPU 只读，不触发解码/GPU，不影响在播状态）----------------
+  struct PlanDumpOptions {
+    bool include_evaluated_args = true;
+    bool include_all_draft_assets = false;
+  };
+  std::string dump_plan(core::Timestamp pts, PlanDumpOptions options) const;
+  std::string dump_plan(core::Timestamp pts) const;
+  std::string dump_plan(PlanDumpOptions options) const;
+  std::string dump_plan() const;
+
   // 轻量克隆：仅复制草稿拓扑、当前 EffectParams 快照与 BackendRegistry，
   // 返回处于 EditorTarget::none 且零重资源的新实例（供桌面端边播边后台导出）。
   core::Expected<std::unique_ptr<YACutEditor>> clone() const;
