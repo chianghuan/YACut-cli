@@ -59,6 +59,11 @@ struct DesktopWindowImpl {
   id<MTLRenderPipelineState> metal_present_pso_sdr = nil;
   id<MTLRenderPipelineState> metal_present_pso_hdr = nil;
   id<MTLSamplerState> metal_present_sampler = nil;
+  id<MTLTexture> metal_dummy_odt_lut = nil;
+  id<MTLTexture> metal_odt_lut_tex = nil;
+  std::uint64_t metal_odt_lut_hash = 0;
+  std::uint32_t metal_odt_lut_edge = 0;
+  std::shared_ptr<const core::BakedColorLut3D> metal_pending_odt_lut;
   bool metal_active = false;
   bool metal_hdr_edr_active = false;
   hal::ColorPrimaries metal_layer_primaries = hal::ColorPrimaries::bt709;

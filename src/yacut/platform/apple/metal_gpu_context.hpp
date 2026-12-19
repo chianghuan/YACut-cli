@@ -51,10 +51,10 @@ class MetalGpuContext final : public hal::IGpuContext {
                         const hal::ReadbackTarget& target) override;
 
   // Apple 硬件导出零拷贝直通：将 GPU 渲染纹理经 Metal Compute 直接写入 IOSurface-backed
-  // CVPixelBuffer（NV12 / P010 / P210），零 CPU 回读直送 VideoToolboxVideoEncoder。
+  // CVPixelBuffer（NV12 / P010 / P210），支持可选 ODT 3D LUT，零 CPU 回读直送 VideoToolbox。
   core::Expected<core::FrameRef> export_platform_buffer(
-      const core::FrameRef& frame, hal::PixelFormat format,
-      const hal::ColorInfo& output_color) override;
+      const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
+      const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut = nullptr) override;
 
   // 追踪在途 Metal 命令缓冲的 CPU 侧 addCompletedHandler 生命周期：
   // 捕获返回的 RAII token 至 completion handler 末尾释放，确保 clear_pools() 与析构前全部回调归零。

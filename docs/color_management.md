@@ -267,9 +267,9 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 
 | 后端 | 纹理格式与绑定槽位 | 缓存策略 | 覆盖阶段 |
 | --- | --- | --- | --- |
-| **Vulkan** | `sampler3D` 绑定 `set = 0, binding = 4`（PushConstants `flags` bit 13 启用 LUT，bit 14 启用 ACEScct Shaper） | 按 `hash` 缓存，未启用时绑定占位纹理 | 输入 `ColorNormalizeOp`（`color_convert_*.frag`）；**回读导出当前走 CPU `evaluate()`** |
-| **Metal** | `texture3d<float>` 上传为 `MTLPixelFormatRGBA16Float`，输入绑定 `texture(4)`，回读 Compute 绑定 `texture(3)` | 按 `(hash, edge_size)` 缓存（回读侧 LRU 上限 8 项，未启用时绑定 1³ 占位纹理） | 输入 `ColorNormalizeOp` + 回读 Compute（`mf_readback_to_u8` / `nv12` / `p010`） |
-| **CPU** | 直接遍历 `BakedColorLut3D::rgba` 执行 `evaluate()` 精确三线性插值 | 直接持有 `std::shared_ptr<const BakedColorLut3D>` | 无 GPU 兜底、Vulkan ODT LUT 回读、单测对账 |
+| **Vulkan** | `sampler3D`：输入绑定 `set = 0, binding = 4`（PushConstants `flags` bit 13/14）；回读/导出 Compute 绑定 `binding = 1`；预览 SwapChain 绑定 `binding = 2`（`present.frag` 级联于 `binding = 1` Windows ICC `display_lut` 之前） | 按 `hash` 缓存（Compute LRU 上限 8 项，未启用时绑定 1³ 占位纹理） | 输入 `ColorNormalizeOp` + 回读/零拷贝硬编 Compute（`readback.comp`）+ 实时预览（`VulkanSwapchain`） |
+| **Metal** | `texture3d<float>`：输入绑定 `texture(4)`；回读/导出 Compute 绑定 `texture(3)`；预览 `mf_present_fs` 绑定 `texture(1)` | 按 `(hash, edge_size)` 缓存（未启用时绑定 1³ 占位纹理） | 输入 `ColorNormalizeOp` + 回读/零拷贝硬编 Compute（`mf_readback_to_*` / `mf_export_to_*_tex`）+ 实时预览（`cocoa_metal_presenter.mm`） |
+| **CPU** | 直接遍历 `BakedColorLut3D::rgba` 执行 `evaluate()` 精确三线性插值 | 直接持有 `std::shared_ptr<const BakedColorLut3D>` | 无 GPU 兜底（含 Per-Asset IDT 与 ODT）、单测对账 |
 
 ---
 
@@ -328,12 +328,11 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 
 | 导出路径 | 触发条件 | ODT / 3D LUT 与 YUV 转换执行位置 | 性能特征 |
 | --- | --- | --- | --- |
-| **Apple 零拷贝直通** (`MetalGpuContext::export_platform_buffer`) | 同尺寸、非 `preserve_alpha`、**无 `output_color_lut`**、编码器支持 `platform_buffer`（VideoToolbox） | **Metal Compute**（`mf_export_to_nv12_tex` / `p010` / `p210`）直写 IOSurface 背后的 `CVPixelBuffer` 纹理，支持 ProRes 10-bit 4:2:2 (`p210`) | 零 CPU 像素拷贝，最高吞吐 |
-| **Apple GPU Compute 回读** (`MetalGpuContext::readback`) | 启用 `output_color_lut`（ACEScg / `.cube`）、`preserve_alpha`、缩放重采样或软编 | **Metal Compute**（`mf_readback_to_u8` / `nv12` / `p010`）在 GPU 完成 3D LUT 硬件三线性采样 + OETF/PQ/HLG + TPDF 抖动 + RGB→YUV，仅将结果从 Shared `MTLBuffer` 拷出 | 全 GPU 色彩计算，Unified Memory 拷贝极快 |
-| **Vulkan 极速 F16 SDR 回读** (`vulkan_readback.cpp`) | 线性 `RGBA16F` → SDR (`sRGB`/`BT.709`) `BGRA8`/`RGBA8`/`NV12`，且无跨色域、无反预乘、无 3D LUT | `vkCmdCopyImageToBuffer` 至双槽 `HOST_CACHED` staging buffer + **CPU 65536 项精确 `F16LinearReadbackLuts`** 查表 | 消除每帧数百万次 `powf`/`lround`，1080p SDR 回读开销低 |
-| **Vulkan 通用 / ODT LUT / HDR P010 回读** (`vulkan_readback.cpp`) | 启用 `output_color_lut`（ACEScg / `.cube`）、HDR `P010`、跨色域或反预乘 | `vkCmdCopyImageToBuffer` 至 `HOST_CACHED` staging buffer + **CPU 标量逐像素 `fetch_encoded_rgb()` + `active_lut->evaluate()` + RGB→YUV** | **已知瓶颈（`KI-01`）**：1080p 带 65³ ODT LUT 实测 ~303.4 ms（~3.3 fps），对比 Metal GPU `texture3d` 回读仅 ~0.506 ms（~1,974 fps） |
+| **Apple 零拷贝直通** (`MetalGpuContext::export_platform_buffer`) | 同尺寸、非 `preserve_alpha`、编码器支持 `platform_buffer`（VideoToolbox，**含 ACES 2.0 / `.cube` `output_color_lut`**） | **Metal Compute**（`mf_export_to_nv12_tex` / `p010` / `p210`）在 GPU 完成 ODT 3D LUT + OETF/PQ/HLG + TPDF 抖动并直写 IOSurface `CVPixelBuffer`（支持 ProRes 10-bit 4:2:2 `p210`） | 零 CPU 像素拷贝，最高吞吐 |
+| **Win/Linux 零拷贝直通** (`VulkanGpuContext::export_platform_buffer`) | 同尺寸、非 `preserve_alpha`、编码器支持 `platform_buffer`（`AV_PIX_FMT_D3D11` / `AV_PIX_FMT_VAAPI`，**含 ACES 2.0 / `.cube` `output_color_lut`**） | **Vulkan Compute**（`readback.comp` NV12/P010）在 GPU 完成 ODT 3D LUT + OETF/PQ/HLG + TPDF 抖动并直接拷贝至共享 D3D11 NT Handle / DMA-BUF 2-plane 纹理 | 零 CPU 像素拷贝，直通硬件编码器 |
+| **GPU Compute 回读** (`MetalGpuContext::readback` / `VulkanGpuContext::readback`) | `preserve_alpha`、缩放重采样、软编或不支持 `platform_buffer` 的硬编 | **Metal / Vulkan Compute** 在 GPU 完成 3D LUT 硬件三线性采样 + OETF/PQ/HLG + TPDF 抖动 + RGB→YUV 紧凑打包，仅回读目标格式字节流 | 全 GPU 色彩计算；1080p ACES 2.0 65³ ODT LUT Vulkan 实测 **0.995 ms / 1,004.8 fps**，Metal 实测 **0.506 ms / 1,974 fps** |
 
-> **关键细节**：`src/yacut/editor/exporter.cpp` 在初始化 `VideoCommitter` 时通过 `prefer_platform_export_(!cfg_.preserve_alpha && cfg_.output_color_lut == nullptr && cfg_.encoder.accepts_platform_buffer())` 控制是否走零拷贝；因此当前 Apple 平台在 ACEScg / `.cube` 导出时会主动退回 Metal Compute `readback`（虽仍在 GPU 执行 LUT，但多一次 CPU 侧 `memcpy` 与 `CVPixelBuffer` 封装）。
+> **关键细节**：`src/yacut/editor/exporter.cpp` 在初始化 `VideoCommitter` 时仅在 `!cfg_.preserve_alpha && cfg_.encoder.accepts_platform_buffer()` 下开启零拷贝直通，并将 `cfg_.output_color_lut` 直接透传给 `IGpuContext::export_platform_buffer()`，使 ACES 2.0 / `.cube` 导出与普通导出同样享受全链路零 CPU 拷贝硬编直通。
 
 ---
 
@@ -343,16 +342,14 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 
 ### 7.1 近期优先演进项
 
-1. **Vulkan GPU Compute ODT LUT 与 Win/Linux 零拷贝硬编（`KI-01` / `KI-02` 已落地；剩余 Apple `export_platform_buffer` 透传 LUT）**
-   - **已落地**：Vulkan 回读已落地 `readback.comp`（U8 / NV12 / P010 三档）Compute Pass（1080p ACES 2.0 65³ ODT LUT 从 303.4 ms 降至 **0.995 ms / 1,004.8 fps**），并基于同一 Compute Pass 打通了 Windows（Vulkan → 共享 D3D11 NT Handle → `AV_PIX_FMT_D3D11`）与 Linux（Vulkan → DMA-BUF → `AV_PIX_FMT_VAAPI`）GPU 纹理零拷贝直通硬编；
-   - **后续**：为 `MetalGpuContext::export_platform_buffer` 透传 `output_color_lut` 打通 Apple 平台 ACES 导出全链路零拷贝。
+1. **Vulkan / Metal GPU Compute ODT LUT 与全桌面零拷贝硬编（`KI-01` / `KI-02` 已全部落地）**
+   - **已落地**：Vulkan 回读已落地 `readback.comp`（U8 / NV12 / P010 三档）Compute Pass（1080p ACES 2.0 65³ ODT LUT 从 303.4 ms 降至 **0.995 ms / 1,004.8 fps**）；`IGpuContext::export_platform_buffer()`（Vulkan + Metal）均已支持直接透传 `output_color_lut`，`Exporter` `VideoCommitter` 已全面解除 `output_color_lut == nullptr` 限制，Windows（D3D11 NT Handle）、Linux（DMA-BUF）与 macOS（IOSurface `CVPixelBuffer`）在 ACES 2.0 / `.cube` 导出下均保持全链路零 CPU 拷贝硬编直通。
 
 2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（`KI-08` 已全部落地）**
    - **已落地**：草稿 L3 层支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称），以及在 `assets[id].color_override` 声明纯元数据 `{ "primaries", "transfer", "matrix", "range" }`（用于修正缺失或错误容器色彩标签）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并经 `OpContext` 缓存同时注入 **GPU 与 CPU 兜底路径 `ColorNormalizeOp`**（仓库不打包任何厂商 `.cube` 文件）。
 
-3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT**
-   - **现状**：`bake_output_lut()` 目前仅在 `exporter.cpp` 与 `grabber.cpp` 中调用；实时预览上屏（`cocoa_metal_presenter.mm`、`vulkan_swapchain.cpp`）仅使用解析矩阵 + BT.2390 / EDR / PQ / scRGB（以及 Windows ICC 33³ 3D LUT），在 `aces_cg` 工程或挂载 `creative_lut_cube_path` 时，实时预览尚未应用完整的 ACES 2.0 RRT+ODT 或创意 LUT，与最终导出存在观感差异；
-   - **方向**：将 `output_color_lut` 注入 Metal/Vulkan Presenter，在预览片元着色器中支持 `ACEScct Log Shaper + 65³ ODT 3D LUT`（并与 Windows 显示器校色 LUT 级联或合并烘焙），实现预览与导出的所见即所得（WYSIWYG）；同时补齐 Windows 物理 HDR 显示器点亮回归验收（`KI-05`）。
+3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT（已全部落地）**
+   - **已落地**：`hal::VideoSurface` 新增 `display_color_space()` 与 `set_output_color_lut()`；`YACutEditor::attach_surface()` 自动调用 `color_backend->bake_output_lut(working_primaries, surface.display_color_space())`，直通 GPU Surface 下发至 `VulkanSwapchain`（`present.frag` `binding = 2`，`ACEScct` Shaper + 65³ `sampler3D`，级联于 Windows ICC `display_lut` `binding = 1` 之前且仅作用于视频帧、不污染 UI 叠层）与 `cocoa_metal_presenter.mm`（`mf_present_fs` `texture(1)`）；非直通 CPU Surface 由 `ReadbackPresenterAdapter` 在回读阶段应用 `output_color_lut` 防止双重套用，实现预览与导出的所见即所得（WYSIWYG）。Windows 物理 HDR 显示器点亮回归验收归入 Milestone 5（`KI-05`）。
 
 4. **移动端内置 Log 曲线与精简 ACES ODT（对应 `KI-09`）**
    - **现状**：iOS / Android 构建不引入 OpenColorIO v2，走 `BuiltinColorBackend`（仅支持标准 EOTF + Bradford CAT + 外部 `.cube`）；

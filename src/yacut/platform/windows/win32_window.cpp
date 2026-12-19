@@ -1098,6 +1098,34 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   return {};
 }
 
+void DesktopWindow::set_vulkan_output_color_lut(
+    std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
+  std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
+  if (impl_->vulkan_swapchain) {
+    impl_->vulkan_swapchain->set_output_color_lut(std::move(lut));
+  }
+}
+
+hal::ColorInfo DesktopWindow::vulkan_display_color_space() const noexcept {
+  std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
+  if (impl_->vulkan_swapchain) {
+    const core::HdrDisplayMode mode = impl_->vulkan_swapchain->active_display_mode();
+    if (mode == core::HdrDisplayMode::hdr10_pq) {
+      return hal::ColorInfo{hal::ColorPrimaries::bt2020, hal::TransferFunction::pq,
+                            hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                            hal::BitDepth::bit10};
+    }
+    if (mode == core::HdrDisplayMode::extended_linear) {
+      return hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::linear,
+                            hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                            hal::BitDepth::float16};
+    }
+  }
+  return hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+                        hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                        hal::BitDepth::bit8};
+}
+
 void DesktopWindow::release_vulkan_cached_frame() noexcept {
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
   if (impl_->vulkan_swapchain) {

@@ -178,8 +178,8 @@ struct VulkanGpuContext::Impl {
   core::Status readback_native(const core::FrameRef& frame,
                                const hal::ReadbackTarget& target) noexcept;
   core::Expected<core::FrameRef> export_platform_buffer_native(
-      const core::FrameRef& frame, hal::PixelFormat format,
-      const hal::ColorInfo& output_color) noexcept;
+      const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
+      const core::BakedColorLut3D* output_color_lut) noexcept;
   bool create_image_plane(VkFormat format, std::uint32_t width, std::uint32_t height,
                           VkImageUsageFlags usage, VulkanPlane& out) noexcept;
   bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,

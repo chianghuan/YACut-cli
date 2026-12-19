@@ -407,10 +407,12 @@ struct PresentFragmentUniforms {
   uint32_t src_transfer; // 0=linear, 1=bt709, 2=srgb
   uint32_t dst_mode;     // 0=sdr_srgb, 1=sdr_bt709, 2=edr_linear (RGBA16F 无裁剪直通)
   uint32_t apply_gamut;  // 0=直通, 1=应用 gamut_row0..2 线性色域 3x3 矩阵
-  uint32_t pad0;
+  uint32_t odt_shaper;   // 0=linear/domain, 1=ACEScct log shaper
   float4 gamut_row0;
   float4 gamut_row1;
   float4 gamut_row2;
+  float4 odt_domain_min;      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT 3D LUT)
+  float4 odt_domain_inv_span; // xyz = 1 / (domain_max - domain_min), w = 0
 };
 
 struct PresentVertexOut {
@@ -509,11 +511,46 @@ static inline float mf_dither_tpdf(float2 frag_xy) {
   return (r1 - r2) / 255.0;
 }
 
+static inline float mf_acescct_encode_ch(float lin) {
+  if (lin <= 0.0078125) {
+    return 10.5402377416545 * lin + 0.0729055341958355;
+  }
+  return (log2(lin) + 9.72) / 17.52;
+}
+
+static inline float3 mf_acescct_encode_vec3(float3 c) {
+  return float3(mf_acescct_encode_ch(c.r), mf_acescct_encode_ch(c.g), mf_acescct_encode_ch(c.b));
+}
+
 fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                               texture2d<float> tex [[texture(0)]],
+                              texture3d<float> odt_lut [[texture(1)]],
                               sampler s [[sampler(0)]],
                               constant PresentFragmentUniforms& u [[buffer(0)]]) {
   float3 rgb = tex.sample(s, in.uv).rgb;
+
+  // 显式 ODT 3D LUT 路径（如 ACES 2.0 Display View / 全局 .cube LUT）
+  const float odt_lut_size = u.odt_domain_min.w;
+  if (odt_lut_size > 1.0) {
+    float3 inp = rgb;
+    if (u.odt_shaper != 0u) {
+      if (u.src_transfer == 2u) {
+        inp = float3(mf_srgb_to_linear(inp.r), mf_srgb_to_linear(inp.g), mf_srgb_to_linear(inp.b));
+      } else if (u.src_transfer == 1u) {
+        inp = float3(mf_bt709_to_linear(inp.r), mf_bt709_to_linear(inp.g), mf_bt709_to_linear(inp.b));
+      }
+      inp = mf_acescct_encode_vec3(inp);
+    } else {
+      inp = (inp - u.odt_domain_min.xyz) * u.odt_domain_inv_span.xyz;
+    }
+    float3 uvw = (clamp(inp, 0.0, 1.0) * (odt_lut_size - 1.0) + 0.5) / odt_lut_size;
+    float3 mapped = odt_lut.sample(s, uvw).rgb;
+    if (u.dst_mode == 2u) {
+      return float4(mapped, 1.0);
+    }
+    mapped = clamp(mapped + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
+    return float4(mapped, 1.0);
+  }
   // EDR 线性直通路径（MTLPixelFormatRGBA16Float + ExtendedLinear*）：不截断 >1.0 高光、不做 8-bit 抖动。
   if (u.dst_mode == 2u) {
     float3 lin = max(rgb, float3(0.0));

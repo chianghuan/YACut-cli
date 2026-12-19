@@ -17,6 +17,7 @@
 #include <optional>
 #include <vector>
 
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
@@ -73,6 +74,8 @@ class VulkanSwapchain {
   bool valid() const noexcept;
   void set_prefer_hdr_output(bool enable) noexcept;
   void set_hdr_metadata(std::optional<hal::HdrStaticMetadata> metadata) noexcept;
+  // 设置/清除实时预览 ODT 3D LUT（如 ACES 2.0 / .cube，级联于显示器 ICC LUT 之前，仅作用于视频帧）。
+  void set_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
   bool hdr_passthrough_active() const noexcept;
   core::HdrDisplayMode active_display_mode() const noexcept;
 

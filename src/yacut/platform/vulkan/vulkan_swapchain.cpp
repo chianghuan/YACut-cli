@@ -34,12 +34,14 @@ struct PresentPushConstants {
   std::uint32_t apply_gamut;
   std::uint32_t is_overlay;
   float lut_size;
-  std::uint32_t color_flags;  // bit0: src_is_linear; bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB)
+  std::uint32_t color_flags;  // bit0: src_is_linear; bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB); bit3: odt_shaper
   float gamut_row0[4];
   float gamut_row1[4];
   float gamut_row2[4];
+  float odt_domain_min[4];      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT LUT)
+  float odt_domain_inv_span[4]; // xyz = 1 / (domain_max - domain_min), w = 0
 };
-static_assert(sizeof(PresentPushConstants) == 80);
+static_assert(sizeof(PresentPushConstants) == 112);
 
 void set_gamut_matrix(PresentPushConstants& pc, const core::color_math::Mat3& gm) noexcept {
   pc.apply_gamut = 1U;
@@ -102,7 +104,7 @@ struct VulkanSwapchain::Impl {
       return false;
     }
 
-    VkDescriptorSetLayoutBinding bindings[2]{};
+    VkDescriptorSetLayoutBinding bindings[3]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = 1;
@@ -111,9 +113,13 @@ struct VulkanSwapchain::Impl {
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].binding = 2;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo dsl_info{};
     dsl_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_info.bindingCount = 2;
+    dsl_info.bindingCount = 3;
     dsl_info.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(dev, &dsl_info, nullptr, &set_layout) != VK_SUCCESS) {
       return false;
@@ -154,7 +160,7 @@ struct VulkanSwapchain::Impl {
 
       VkDescriptorPoolSize pool_size{};
       pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      pool_size.descriptorCount = 8;
+      pool_size.descriptorCount = 12;
       VkDescriptorPoolCreateInfo dp_info{};
       dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
       dp_info.maxSets = 4;
@@ -188,9 +194,38 @@ struct VulkanSwapchain::Impl {
     if (!upload_lut3d_image(2U, identity_lut.data(), identity_lut.size() * sizeof(std::uint16_t))) {
       return false;
     }
+    const float dummy_odt_rgba[4] = {0.0F, 0.0F, 0.0F, 1.0F};
+    if (!vk_upload_lut3d_entry(*ctx_impl, 1U, dummy_odt_rgba, 0U,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, dummy_odt_lut)) {
+      return false;
+    }
     lut_generation = 0;
     has_custom_lut = false;
     return true;
+  }
+
+  VkImageView sync_odt_lut_locked() noexcept {
+    if (!pending_odt_lut || !pending_odt_lut->valid()) {
+      return dummy_odt_lut.view;
+    }
+    if (active_odt_lut.view != VK_NULL_HANDLE &&
+        active_odt_lut.hash == pending_odt_lut->hash &&
+        active_odt_lut.edge_size == pending_odt_lut->edge_size) {
+      return active_odt_lut.view;
+    }
+    if (active_odt_lut.view != VK_NULL_HANDLE) {
+      {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        vkDeviceWaitIdle(ctx_impl->device);
+      }
+      vk_destroy_lut3d_entry(ctx_impl->device, active_odt_lut);
+    }
+    if (!vk_upload_lut3d_entry(*ctx_impl, pending_odt_lut->edge_size, pending_odt_lut->rgba.data(),
+                               pending_odt_lut->hash, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                               active_odt_lut)) {
+      return dummy_odt_lut.view;
+    }
+    return active_odt_lut.view;
   }
 
   void destroy_lut3d_image() noexcept {
@@ -435,6 +470,9 @@ struct VulkanSwapchain::Impl {
       }
     }
     destroy_lut3d_image();
+    vk_destroy_lut3d_entry(dev, active_odt_lut);
+    vk_destroy_lut3d_entry(dev, dummy_odt_lut);
+    pending_odt_lut.reset();
     destroy_overlay_image();
     destroy_swapchain_only();
     if (cmd_pool != VK_NULL_HANDLE) {
@@ -888,7 +926,12 @@ struct VulkanSwapchain::Impl {
     vkResetCommandBuffer(sync.cmd, 0);
     vkResetDescriptorPool(dev, sync.desc_pool, 0);
 
-    auto make_set = [&](VkImageView view) -> VkDescriptorSet {
+    const VkImageView odt_lut_view = sync_odt_lut_locked();
+    const bool odt_lut_active =
+        (pending_odt_lut != nullptr && pending_odt_lut->valid() &&
+         odt_lut_view != VK_NULL_HANDLE && odt_lut_view != dummy_odt_lut.view);
+
+    auto make_set = [&](VkImageView view, VkImageView odt_view) -> VkDescriptorSet {
       VkDescriptorSetAllocateInfo ai{};
       ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
       ai.descriptorPool = sync.desc_pool;
@@ -906,8 +949,12 @@ struct VulkanSwapchain::Impl {
       ii1.sampler = sampler;
       ii1.imageView = lut_view;
       ii1.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      VkDescriptorImageInfo ii2{};
+      ii2.sampler = sampler;
+      ii2.imageView = odt_view;
+      ii2.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-      VkWriteDescriptorSet writes[2]{};
+      VkWriteDescriptorSet writes[3]{};
       writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[0].dstSet = set;
       writes[0].dstBinding = 0;
@@ -922,7 +969,14 @@ struct VulkanSwapchain::Impl {
       writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
       writes[1].pImageInfo = &ii1;
 
-      vkUpdateDescriptorSets(dev, 2, writes, 0, nullptr);
+      writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[2].dstSet = set;
+      writes[2].dstBinding = 2;
+      writes[2].descriptorCount = 1;
+      writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[2].pImageInfo = &ii2;
+
+      vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
       return set;
     };
 
@@ -964,7 +1018,7 @@ struct VulkanSwapchain::Impl {
       const auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(video_frame.payload());
       if (storage != nullptr && storage->plane_count > 0 &&
           storage->planes[0].view != VK_NULL_HANDLE) {
-        VkDescriptorSet vid_set = make_set(storage->planes[0].view);
+        VkDescriptorSet vid_set = make_set(storage->planes[0].view, odt_lut_view);
         if (vid_set != VK_NULL_HANDLE) {
           vkCmdBindPipeline(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_video);
           vkCmdBindDescriptorSets(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1,
@@ -983,37 +1037,64 @@ struct VulkanSwapchain::Impl {
           pc.color_flags = core::pack_vulkan_present_color_flags(src_is_linear, active_mode);
           pc.is_overlay = 0U;
 
-          const hal::ColorPrimaries eff_src_prim =
-              core::color_math::effective_primaries(storage->color.primaries);
-          if (active_mode == core::HdrDisplayMode::hdr10_pq) {
-            if (eff_src_prim != hal::ColorPrimaries::bt2020) {
-              set_gamut_matrix(
-                  pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt2020));
-            } else {
-              pc.apply_gamut = 0U;
+          if (odt_lut_active) {
+            if (pending_odt_lut->shaper == core::ColorShaperMode::acescct) {
+              pc.color_flags |= (1U << 3U);
             }
-          } else if (active_mode == core::HdrDisplayMode::extended_linear) {
-            // scRGB 固定为 BT.709/sRGB 原色（允许负值表达 BT.2020 / Display P3 广色域）。
-            if (eff_src_prim != hal::ColorPrimaries::bt709) {
+            for (int i = 0; i < 3; ++i) {
+              pc.odt_domain_min[i] = pending_odt_lut->domain_min[static_cast<std::size_t>(i)];
+              const float span = pending_odt_lut->domain_max[static_cast<std::size_t>(i)] -
+                                 pending_odt_lut->domain_min[static_cast<std::size_t>(i)];
+              pc.odt_domain_inv_span[i] = (span > 1e-6F) ? (1.0F / span) : 1.0F;
+            }
+            pc.odt_domain_min[3] = static_cast<float>(pending_odt_lut->edge_size);
+            if (active_mode == core::HdrDisplayMode::sdr) {
+              if (has_custom_lut && lut_size >= 2U) {
+                pc.apply_gamut = 2U;
+                pc.lut_size = static_cast<float>(lut_size);
+              } else {
+                pc.apply_gamut = display_color.enabled ? 1U : 0U;
+                pc.lut_size = 0.0F;
+                for (int i = 0; i < 4; ++i) {
+                  pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
+                  pc.gamut_row1[i] = display_color.row1[static_cast<std::size_t>(i)];
+                  pc.gamut_row2[i] = display_color.row2[static_cast<std::size_t>(i)];
+                }
+              }
+            }
+          } else {
+            const hal::ColorPrimaries eff_src_prim =
+                core::color_math::effective_primaries(storage->color.primaries);
+            if (active_mode == core::HdrDisplayMode::hdr10_pq) {
+              if (eff_src_prim != hal::ColorPrimaries::bt2020) {
+                set_gamut_matrix(
+                    pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt2020));
+              } else {
+                pc.apply_gamut = 0U;
+              }
+            } else if (active_mode == core::HdrDisplayMode::extended_linear) {
+              // scRGB 固定为 BT.709/sRGB 原色（允许负值表达 BT.2020 / Display P3 广色域）。
+              if (eff_src_prim != hal::ColorPrimaries::bt709) {
+                set_gamut_matrix(
+                    pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709));
+              } else {
+                pc.apply_gamut = 0U;
+              }
+            } else if (eff_src_prim != hal::ColorPrimaries::bt709) {
+              // SDR SwapChain 接收广色域工作空间（BT.2020 / Display P3）时先转换至 BT.709。
               set_gamut_matrix(
                   pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709));
+            } else if (has_custom_lut && lut_size >= 2U) {
+              pc.apply_gamut = 2U;
+              pc.lut_size = static_cast<float>(lut_size);
             } else {
-              pc.apply_gamut = 0U;
-            }
-          } else if (eff_src_prim != hal::ColorPrimaries::bt709) {
-            // SDR SwapChain 接收广色域工作空间（BT.2020 / Display P3）时先转换至 BT.709。
-            set_gamut_matrix(
-                pc, core::color_math::gamut_matrix(eff_src_prim, hal::ColorPrimaries::bt709));
-          } else if (has_custom_lut && lut_size >= 2U) {
-            pc.apply_gamut = 2U;
-            pc.lut_size = static_cast<float>(lut_size);
-          } else {
-            pc.apply_gamut = display_color.enabled ? 1U : 0U;
-            pc.lut_size = 0.0F;
-            for (int i = 0; i < 4; ++i) {
-              pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
-              pc.gamut_row1[i] = display_color.row1[static_cast<std::size_t>(i)];
-              pc.gamut_row2[i] = display_color.row2[static_cast<std::size_t>(i)];
+              pc.apply_gamut = display_color.enabled ? 1U : 0U;
+              pc.lut_size = 0.0F;
+              for (int i = 0; i < 4; ++i) {
+                pc.gamut_row0[i] = display_color.row0[static_cast<std::size_t>(i)];
+                pc.gamut_row1[i] = display_color.row1[static_cast<std::size_t>(i)];
+                pc.gamut_row2[i] = display_color.row2[static_cast<std::size_t>(i)];
+              }
             }
           }
           vkCmdPushConstants(sync.cmd, pipe_layout,
@@ -1026,7 +1107,7 @@ struct VulkanSwapchain::Impl {
     }
 
     if (has_overlay_uploaded && overlay_plane.view != VK_NULL_HANDLE) {
-      VkDescriptorSet ov_set = make_set(overlay_plane.view);
+      VkDescriptorSet ov_set = make_set(overlay_plane.view, dummy_odt_lut.view);
       if (ov_set != VK_NULL_HANDLE) {
         vkCmdBindPipeline(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_overlay);
         vkCmdBindDescriptorSets(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1,
@@ -1149,6 +1230,10 @@ struct VulkanSwapchain::Impl {
   std::uint64_t lut_generation = 0;
   bool has_custom_lut = false;
 
+  VulkanLut3DEntry dummy_odt_lut{};
+  VulkanLut3DEntry active_odt_lut{};
+  std::shared_ptr<const core::BakedColorLut3D> pending_odt_lut;
+
   core::FrameRef last_video_frame;
   std::uint32_t last_rect_x = 0;
   std::uint32_t last_rect_y = 0;
@@ -1179,6 +1264,15 @@ void VulkanSwapchain::set_hdr_metadata(std::optional<hal::HdrStaticMetadata> met
   std::lock_guard<std::mutex> lock(impl_->present_mutex);
   impl_->last_hdr_metadata = metadata;
   impl_->apply_hdr_metadata_locked(impl_->last_hdr_metadata);
+}
+
+void VulkanSwapchain::set_output_color_lut(
+    std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
+  if (!impl_) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->present_mutex);
+  impl_->pending_odt_lut = std::move(lut);
 }
 
 bool VulkanSwapchain::hdr_passthrough_active() const noexcept {

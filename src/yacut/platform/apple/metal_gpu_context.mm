@@ -1247,7 +1247,8 @@ core::FrameBufferPool& MetalGpuContext::Impl::export_cv_pool(const ExportCvKey& 
 }
 
 core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
-    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color) {
+    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
+    const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut) {
   if (!frame.valid() || impl_ == nullptr || impl_->device == nil || impl_->command_queue == nil ||
       impl_->cv_cache == nullptr) {
     return core::ErrorCode::unsupported_format;
@@ -1291,7 +1292,18 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
   dst->color = output_color;
   attach_cv_color_info(dst->box.pixel_buffer, output_color);
 
-  const ReadbackUniformsCpu u = build_readback_uniforms(*storage, format, output_color);
+  const core::BakedColorLut3D* active_lut =
+      (output_color_lut != nullptr && output_color_lut->valid()) ? output_color_lut.get() : nullptr;
+  id<MTLTexture> lut_tex = impl_->dummy_readback_lut_3d;
+  bool lut_bound = false;
+  if (active_lut != nullptr) {
+    std::lock_guard<std::mutex> rlock(impl_->readback_mutex);
+    lut_tex = impl_->ensure_readback_lut_texture_locked(active_lut);
+    lut_bound = (lut_tex != nil && lut_tex != impl_->dummy_readback_lut_3d);
+  }
+  const ReadbackUniformsCpu u = build_readback_uniforms(
+      *storage, format, output_color, /*unpremultiply_alpha=*/false,
+      lut_bound ? active_lut : nullptr);
   const bool is_10bit = (format == hal::PixelFormat::p010 || format == hal::PixelFormat::p210);
 
   @autoreleasepool {
@@ -1349,7 +1361,7 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
     [enc setTexture:storage->planes[0] atIndex:0];
     [enc setTexture:y_tex atIndex:1];
     [enc setTexture:uv_tex atIndex:2];
-    [enc setTexture:impl_->dummy_readback_lut_3d atIndex:3];
+    [enc setTexture:lut_tex atIndex:3];
     [enc setSamplerState:impl_->readback_lut_sampler atIndex:0];
     [enc setBytes:&u length:sizeof(u) atIndex:0];
     const MTLSize tg = MTLSizeMake(16, 16, 1);

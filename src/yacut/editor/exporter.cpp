@@ -420,8 +420,7 @@ class VideoCommitter final : public core::IFrameCommitter {
  public:
   explicit VideoCommitter(VideoCommitterConfig cfg)
       : cfg_(std::move(cfg)),
-        prefer_platform_export_(!cfg_.preserve_alpha && cfg_.output_color_lut == nullptr &&
-                                cfg_.encoder.accepts_platform_buffer()),
+        prefer_platform_export_(!cfg_.preserve_alpha && cfg_.encoder.accepts_platform_buffer()),
         prefer_yuv_readback_(!cfg_.preserve_alpha) {}
 
   core::Status commit(const core::VideoToken& token, const core::FrameRef& frame) override {
@@ -495,8 +494,8 @@ class VideoCommitter final : public core::IFrameCommitter {
   core::Status prepare_same_size_gpu_frame(const core::FrameRef& frame, core::FrameRef& to_encode,
                                            bool& tried_platform_export) {
     if (prefer_platform_export_) {
-      auto exported = cfg_.gpu_ctx.export_platform_buffer(frame, cfg_.platform_export_fmt,
-                                                          cfg_.export_color);
+      auto exported = cfg_.gpu_ctx.export_platform_buffer(
+          frame, cfg_.platform_export_fmt, cfg_.export_color, cfg_.output_color_lut);
       if (exported) {
         to_encode = std::move(exported.value());
         tried_platform_export = true;

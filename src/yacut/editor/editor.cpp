@@ -953,11 +953,19 @@ Status YACutEditor::attach_player_impl(std::shared_ptr<hal::VideoSurface> surfac
   }
 
   const bool direct_gpu = surface->attach_renderer(renderer_);
+  if (direct_gpu && runtime_->color_backend != nullptr) {
+    auto preview_odt_lut = runtime_->color_backend->bake_output_lut(
+        runtime_->working_primaries, surface->display_color_space());
+    surface->set_output_color_lut(std::move(preview_odt_lut));
+  } else {
+    surface->set_output_color_lut(nullptr);
+  }
   const Status activated =
       player_->activate(runtime_, surface, content_, shared_pipeline_, std::move(audio_output),
                         config_.drain_timeout, config_.refresh_timeout, direct_gpu,
                         config.allow_silent_audio_fallback);
   if (!activated.ok()) {
+    surface->set_output_color_lut(nullptr);
     surface->detach_renderer();
     return activated;
   }

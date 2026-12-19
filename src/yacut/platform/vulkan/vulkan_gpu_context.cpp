@@ -1412,7 +1412,8 @@ core::Status VulkanGpuContext::readback(const core::FrameRef& frame,
 }
 
 core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
-    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color) {
+    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
+    const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut) {
   if (!frame.valid() || impl_ == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
@@ -1420,7 +1421,9 @@ core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
   if (tex == nullptr || tex->kind != hal::TextureKind::native_texture) {
     return core::ErrorCode::unsupported_format;
   }
-  return impl_->export_platform_buffer_native(frame, format, output_color);
+  const core::BakedColorLut3D* active_lut =
+      (output_color_lut != nullptr && output_color_lut->valid()) ? output_color_lut.get() : nullptr;
+  return impl_->export_platform_buffer_native(frame, format, output_color, active_lut);
 }
 
 void VulkanGpuContext::clear_pools() noexcept { impl_->clear_pools(); }

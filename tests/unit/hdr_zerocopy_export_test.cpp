@@ -624,6 +624,25 @@ TEST(HdrZeroCopy, VulkanToD3D11HwEncoderZeroCopyPlatformBufferExport) {
   EXPECT_EQ(pb_tex->kind, hal::TextureKind::platform_buffer);
   EXPECT_EQ(pb_tex->format, hal::PixelFormat::nv12);
 
+  // 1b) 携带 ODT 3D LUT（如 ACES 2.0 / .cube）同样保持零拷贝 platform_buffer 直通，不回落 readback()。
+  auto odt_lut = std::make_shared<core::BakedColorLut3D>();
+  odt_lut->edge_size = 2U;
+  odt_lut->shaper = core::ColorShaperMode::none;
+  odt_lut->hash = 0x59414355544F4454ULL;
+  odt_lut->rgba = {
+      0.0F, 0.0F, 0.0F, 1.0F,  1.0F, 0.0F, 0.0F, 1.0F,
+      0.0F, 1.0F, 0.0F, 1.0F,  1.0F, 1.0F, 0.0F, 1.0F,
+      0.0F, 0.0F, 1.0F, 1.0F,  1.0F, 0.0F, 1.0F, 1.0F,
+      0.0F, 1.0F, 1.0F, 1.0F,  1.0F, 1.0F, 1.0F, 1.0F,
+  };
+  auto exported_pb_lut = renderer.context().export_platform_buffer(
+      converted.value().frame, hal::PixelFormat::nv12, bt709_sdr, odt_lut);
+  ASSERT_TRUE(exported_pb_lut.has_value());
+  const auto* pb_lut_tex = exported_pb_lut.value().as<hal::GpuTexture>();
+  ASSERT_TRUE(pb_lut_tex != nullptr);
+  EXPECT_EQ(pb_lut_tex->kind, hal::TextureKind::platform_buffer);
+  EXPECT_EQ(pb_lut_tex->format, hal::PixelFormat::nv12);
+
   // 2) FFmpegHwVideoEncoder 以 AV_PIX_FMT_D3D11 打开，零拷贝直吞 platform_buffer 并产出有效码流。
   ffmpeg::FFmpegHwVideoEncoder enc;
   hal::VideoEncoderConfig cfg;

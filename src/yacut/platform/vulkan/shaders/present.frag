@@ -5,16 +5,19 @@ layout(location = 0) out vec4 out_color;
 
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 0, binding = 1) uniform sampler3D display_lut;
+layout(set = 0, binding = 2) uniform sampler3D odt_lut;
 
 layout(push_constant) uniform PresentPC {
   vec4 rect_norm;
   uint apply_gamut;  // 0 = 直通, 1 = 3x3 线性光矩阵, 2 = 完整 ICC/EDID 3D LUT
   uint is_overlay;
   float lut_size;
-  uint color_flags;  // bit0: src_is_linear(rgba16f); bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB)
+  uint color_flags;  // bit0: src_is_linear(rgba16f); bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB); bit3: odt_shaper (0=linear, 1=ACEScct)
   vec4 gamut_row0;
   vec4 gamut_row1;
   vec4 gamut_row2;
+  vec4 odt_domain_min;      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT 3D LUT)
+  vec4 odt_domain_inv_span; // xyz = 1 / (domain_max - domain_min), w = reserved
 } pc;
 
 float srgb_to_linear_ch(float v) {
@@ -88,6 +91,17 @@ vec3 srgb_to_linear_vec3(vec3 c) {
   return vec3(srgb_to_linear_ch(c.r), srgb_to_linear_ch(c.g), srgb_to_linear_ch(c.b));
 }
 
+float acescct_encode_ch(float lin) {
+  if (lin <= 0.0078125) {
+    return 10.5402377416545 * lin + 0.0729055341958355;
+  }
+  return (log2(lin) + 9.72) / 17.52;
+}
+
+vec3 acescct_encode_vec3(vec3 c) {
+  return vec3(acescct_encode_ch(c.r), acescct_encode_ch(c.g), acescct_encode_ch(c.b));
+}
+
 void main() {
   const uint src_is_linear = pc.color_flags & 1u;
   const uint dst_mode = (pc.color_flags >> 1u) & 3u;
@@ -116,6 +130,51 @@ void main() {
   }
 
   vec3 rgb = c.rgb;
+
+  // 路径 A：显式 ODT 3D LUT（如 ACES 2.0 Display View / 全局 .cube LUT）→ 级联可选 ICC display_lut
+  const float odt_lut_size = pc.odt_domain_min.w;
+  if (odt_lut_size > 1.0) {
+    const uint odt_shaper = (pc.color_flags >> 3u) & 1u;
+    vec3 inp = rgb;
+    if (odt_shaper != 0u) {
+      if (src_is_linear == 0u) {
+        inp = srgb_to_linear_vec3(inp);
+      }
+      inp = acescct_encode_vec3(inp);
+    } else {
+      inp = (inp - pc.odt_domain_min.xyz) * pc.odt_domain_inv_span.xyz;
+    }
+    vec3 uvw = (clamp(inp, 0.0, 1.0) * (odt_lut_size - 1.0) + 0.5) / odt_lut_size;
+    vec3 mapped = texture(odt_lut, uvw).rgb;
+
+    if (dst_mode == 1u) {
+      vec3 pq = clamp(mapped + vec3(dither_tpdf(gl_FragCoord.xy, 1.0 / 1023.0)), 0.0, 1.0);
+      out_color = vec4(pq, 1.0);
+      return;
+    }
+    if (dst_mode == 2u) {
+      out_color = vec4(mapped * (203.0 / 80.0), 1.0);
+      return;
+    }
+
+    mapped = clamp(mapped, 0.0, 1.0);
+    if (pc.apply_gamut == 2u && pc.lut_size > 1.0) {
+      vec3 duvw = (mapped * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
+      mapped = clamp(texture(display_lut, duvw).rgb, 0.0, 1.0);
+    } else if (pc.apply_gamut == 1u) {
+      vec3 dlin = srgb_to_linear_vec3(mapped);
+      dlin = clamp(vec3(dot(pc.gamut_row0.xyz, dlin),
+                        dot(pc.gamut_row1.xyz, dlin),
+                        dot(pc.gamut_row2.xyz, dlin)),
+                   0.0, 1.0);
+      mapped = vec3(linear_to_srgb_ch(dlin.r),
+                    linear_to_srgb_ch(dlin.g),
+                    linear_to_srgb_ch(dlin.b));
+    }
+    mapped = clamp(mapped + vec3(dither_tpdf(gl_FragCoord.xy, 1.0 / 255.0)), 0.0, 1.0);
+    out_color = vec4(mapped, 1.0);
+    return;
+  }
 
   // 路径 1：HDR10 ST.2084 PQ 直通（A2B10G10R10_UNORM + VK_COLOR_SPACE_HDR10_ST2084_EXT）
   if (dst_mode == 1u) {

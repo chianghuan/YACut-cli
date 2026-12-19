@@ -20,6 +20,7 @@
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/grabber.hpp"
+#include "yacut/hal/surface.hpp"
 
 #if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
@@ -710,3 +711,82 @@ TEST(AcesOcioColor, VulkanGpuComputeReadback3dLutNv12AndP010MatchesCpu) {
   }
 }
 #endif
+
+TEST(AcesOcioColor, EditorAttachSurfaceDeliversBakedOdtLut) {
+  struct RecordingSurface final : public yacut::hal::VideoSurface {
+    explicit RecordingSurface(bool passthrough) : passthrough_(passthrough) {}
+
+    yacut::core::Status present(const yacut::core::VideoToken&,
+                                const yacut::core::FrameRef&) override {
+      return {};
+    }
+    yacut::hal::SurfaceInfo info() const override { return {64U, 64U}; }
+    bool attach_renderer(std::shared_ptr<yacut::hal::IRenderer>) override { return passthrough_; }
+    void set_output_color_lut(
+        std::shared_ptr<const yacut::core::BakedColorLut3D> lut) noexcept override {
+      ++set_lut_calls;
+      last_lut = std::move(lut);
+    }
+
+    bool passthrough_ = true;
+    int set_lut_calls = 0;
+    std::shared_ptr<const yacut::core::BakedColorLut3D> last_lut;
+  };
+
+  TempColorDir dir("editor_surface_odt");
+  write_text(
+      dir.path / "patch.svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+  <rect width="64" height="64" fill="#CC8844"/>
+</svg>)svg");
+
+  yacut::editor::EditorConfig cfg;
+  cfg.resource_root = dir.path.string();
+  cfg.asset_opener = std::make_shared<LocalAssetOpener>();
+  cfg.working_color_space = yacut::editor::WorkingColorSpace::aces_cg;
+  cfg.prefer_gpu = false;
+  auto ed_res = yacut::editor::YACutEditor::create(std::move(cfg));
+  ASSERT_TRUE(ed_res.has_value());
+  auto& ed = *ed_res.value();
+
+  const std::string draft = R"json({
+    "version": 2,
+    "canvas": {"width": 64, "height": 64},
+    "assets": {"img1": "patch.svg"},
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "image",
+            "asset": "img1",
+            "layer": 0,
+            "timeline": {"start": 0, "end": 500}
+          }
+        ]
+      }
+    ]
+  })json";
+  ASSERT_TRUE(ed.load(draft).ok());
+
+  // 1) 直通 Surface：编辑器自动烘焙 ODT 3D LUT 并下发给 Surface。
+  auto direct_surface = std::make_shared<RecordingSurface>(true);
+  ASSERT_TRUE(ed.attach_surface(direct_surface).ok());
+  EXPECT_TRUE(direct_surface->set_lut_calls >= 1);
+#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+  ASSERT_TRUE(direct_surface->last_lut != nullptr);
+  EXPECT_TRUE(direct_surface->last_lut->valid());
+  EXPECT_EQ(direct_surface->last_lut->edge_size, 65U);
+  EXPECT_EQ(direct_surface->last_lut->shaper, yacut::core::ColorShaperMode::acescct);
+#endif
+  ASSERT_TRUE(ed.detach_target().ok());
+
+  // 2) 非直通 Surface：ODT 3D LUT 交由 ReadbackPresenterAdapter 在回读阶段执行，Surface 收到 nullptr 防双重套用。
+  auto cpu_surface = std::make_shared<RecordingSurface>(false);
+  ASSERT_TRUE(ed.attach_surface(cpu_surface).ok());
+  EXPECT_TRUE(cpu_surface->set_lut_calls >= 1);
+  EXPECT_TRUE(cpu_surface->last_lut == nullptr);
+  ASSERT_TRUE(ed.detach_target().ok());
+}

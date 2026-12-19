@@ -44,8 +44,13 @@ core::BufferTraits readback_cpu_traits(std::uint32_t width, std::uint32_t height
 // 在呈现边界通过 IGpuContext::readback() 回读为 cpu_buffer BGRA8 后再交给底层 presenter。
 class ReadbackPresenterAdapter final : public core::IFramePresenter {
  public:
-  ReadbackPresenterAdapter(hal::IRenderer& renderer, core::IFramePresenter& inner) noexcept
-      : renderer_(renderer), inner_(inner) {}
+  ReadbackPresenterAdapter(hal::IRenderer& renderer, core::IFramePresenter& inner,
+                           hal::ColorInfo output_color,
+                           std::shared_ptr<const core::BakedColorLut3D> output_color_lut) noexcept
+      : renderer_(renderer),
+        inner_(inner),
+        output_color_(output_color),
+        output_color_lut_(std::move(output_color_lut)) {}
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override {
     const auto* tex = frame.as<hal::GpuTexture>();
@@ -62,9 +67,15 @@ class ReadbackPresenterAdapter final : public core::IFramePresenter {
       return core::ErrorCode::render_failed;
     }
     auto* dst = hal::texture_storage_cast<ReadbackCpuTexture>(handle.data());
-    dst->color = tex->color;
-    const hal::ReadbackTarget target{dst->pixels.data(), 0, tex->width, tex->height,
-                                     hal::PixelFormat::bgra8};
+    dst->color = output_color_;
+    hal::ReadbackTarget target{};
+    target.data = dst->pixels.data();
+    target.stride = 0;
+    target.width = tex->width;
+    target.height = tex->height;
+    target.format = hal::PixelFormat::bgra8;
+    target.output_color = output_color_;
+    target.color_lut = output_color_lut_;
     if (const core::Status st = renderer_.context().readback(frame, target); !st.ok()) {
       return st;
     }
@@ -86,6 +97,8 @@ class ReadbackPresenterAdapter final : public core::IFramePresenter {
 
   hal::IRenderer& renderer_;
   core::IFramePresenter& inner_;
+  hal::ColorInfo output_color_{};
+  std::shared_ptr<const core::BakedColorLut3D> output_color_lut_;
   std::mutex pool_mutex_;
   std::unordered_map<std::uint64_t, std::unique_ptr<core::FrameBufferPool>> pools_;
 };
@@ -274,12 +287,15 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
   return result;
 }
 
-core::Status VideoPipeline::attach_preview_sink(core::IFramePresenter& presenter,
-                                                bool direct_gpu_passthrough) {
+core::Status VideoPipeline::attach_preview_sink(
+    core::IFramePresenter& presenter, bool direct_gpu_passthrough,
+    const hal::ColorInfo& output_color,
+    std::shared_ptr<const core::BakedColorLut3D> output_color_lut) {
   // 先保活旧适配器，待 rebuild_sink() 销毁引用它的旧 sink_ 后再释放。
   std::unique_ptr<core::IFramePresenter> old_adapter = std::move(presenter_adapter_);
   if (!direct_gpu_passthrough && renderer_.color_convert_renderer() != nullptr) {
-    presenter_adapter_ = std::make_unique<ReadbackPresenterAdapter>(renderer_, presenter);
+    presenter_adapter_ = std::make_unique<ReadbackPresenterAdapter>(
+        renderer_, presenter, output_color, std::move(output_color_lut));
     preview_presenter_ = presenter_adapter_.get();
   } else {
     preview_presenter_ = &presenter;

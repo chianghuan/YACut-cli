@@ -69,9 +69,15 @@ class VideoPipeline final : public EpochParticipant {
   core::Task<core::VideoResult> execute(const core::VideoToken& token);
 
   // 末端 Sink 原位热替换（不销毁任何热 ClipSession 与 RenderNodeEvaluator）。
-  // direct_gpu_passthrough=false 且当前为 GPU 渲染器时，自动在末端套 ReadbackPresenterAdapter 回读为 cpu_buffer。
-  core::Status attach_preview_sink(core::IFramePresenter& presenter,
-                                   bool direct_gpu_passthrough = true);
+  // direct_gpu_passthrough=false 且当前为 GPU 渲染器时，自动在末端套 ReadbackPresenterAdapter 回读为 cpu_buffer，
+  // 并在回读时应用可选的 output_color / output_color_lut（ODT 3D LUT）。
+  core::Status attach_preview_sink(
+      core::IFramePresenter& presenter, bool direct_gpu_passthrough = true,
+      const hal::ColorInfo& output_color =
+          hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+                         hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                         hal::BitDepth::bit8},
+      std::shared_ptr<const core::BakedColorLut3D> output_color_lut = nullptr);
   core::Status attach_export_sink(
       core::IFrameCommitter& committer,
       core::ExportSink::TransparentFrameFactory transparent_frame = {});

@@ -173,10 +173,13 @@ class IGpuContext {
   virtual bool wait_cpu(core::FrameSync /*sync*/) { return true; }
 
   // 可选零拷贝硬件导出路径：将 GPU 渲染纹理在 GPU 侧直接转码写入平台硬件缓冲
-  // （如 Apple IOSurface-backed CVPixelBuffer），返回 kind == TextureKind::platform_buffer 的帧
-  // 供硬件编码器零 CPU 拷贝直吞；不支持时返回 unsupported_format，调用方无感降级到 readback()。
+  // （如 Apple IOSurface-backed CVPixelBuffer / Windows D3D11 / Linux DMA-BUF），
+  // 返回 kind == TextureKind::platform_buffer 的帧供硬件编码器零 CPU 拷贝直吞；
+  // 可选传入 output_color_lut（如 ACES 2.0 / .cube ODT 3D LUT）在转码前直接应用；
+  // 不支持时返回 unsupported_format，调用方无感降级到 readback()。
   virtual core::Expected<core::FrameRef> export_platform_buffer(
-      const core::FrameRef& /*frame*/, PixelFormat /*format*/, const ColorInfo& /*output_color*/) {
+      const core::FrameRef& /*frame*/, PixelFormat /*format*/, const ColorInfo& /*output_color*/,
+      const std::shared_ptr<const core::BakedColorLut3D>& /*output_color_lut*/ = nullptr) {
     return core::ErrorCode::unsupported_format;
   }
 

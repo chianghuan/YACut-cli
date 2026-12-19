@@ -59,6 +59,18 @@ hal::SurfaceInfo DesktopVideoSurface::info() const {
   return hal::SurfaceInfo{width, height};
 }
 
+hal::ColorInfo DesktopVideoSurface::display_color_space() const noexcept {
+  if (using_metal()) {
+    return window_.metal_display_color_space();
+  }
+  return hal::VideoSurface::display_color_space();
+}
+
+void DesktopVideoSurface::set_output_color_lut(
+    std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
+  window_.set_metal_output_color_lut(std::move(lut));
+}
+
 bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) {
   if (!prefer_metal_ || !renderer) {
     detach_renderer();
@@ -81,6 +93,7 @@ bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> render
 }
 
 void DesktopVideoSurface::detach_renderer() noexcept {
+  window_.set_metal_output_color_lut(nullptr);
   std::shared_ptr<hal::IRenderer> released_renderer;
   {
     std::lock_guard<std::mutex> lock(renderer_mutex_);

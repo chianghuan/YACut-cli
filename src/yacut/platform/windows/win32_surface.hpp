@@ -66,6 +66,8 @@ class DesktopVideoSurface final : public hal::VideoSurface {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return fill_mode_;
   }
+  hal::ColorInfo display_color_space() const noexcept override;
+  void set_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept override;
   bool attach_renderer(std::shared_ptr<hal::IRenderer> renderer) override;
   void detach_renderer() noexcept override;
 

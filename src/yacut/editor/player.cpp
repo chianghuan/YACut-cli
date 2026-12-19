@@ -436,8 +436,15 @@ class YACutPlayer::Impl {
 
   Status initialize() {
     if (session_->surface != nullptr) {
+      const hal::ColorInfo display_color = session_->surface->display_color_space();
+      std::shared_ptr<const core::BakedColorLut3D> readback_odt_lut;
+      if (!direct_gpu_passthrough_ && runtime_->color_backend != nullptr) {
+        readback_odt_lut =
+            runtime_->color_backend->bake_output_lut(runtime_->working_primaries, display_color);
+      }
       if (const Status sink_ok = session_->graph->video().attach_preview_sink(
-              *session_->surface, direct_gpu_passthrough_);
+              *session_->surface, direct_gpu_passthrough_, display_color,
+              std::move(readback_odt_lut));
           !sink_ok.ok()) {
         return sink_ok;
       }

@@ -37,6 +37,19 @@ class VideoSurface : public core::IFramePresenter {
   virtual void set_fill_mode(core::FillMode /*mode*/) noexcept {}
   virtual core::FillMode fill_mode() const noexcept { return core::FillMode::aspect_fit; }
 
+  // 当前显示输出面的目标色彩空间（供编辑器色彩管理后端烘焙对应的预览 ODT 3D LUT）。
+  // 默认 BT.709 / SDR / Full Range 8-bit；HDR / 广色域窗口（如 macOS P3 / Windows HDR10）覆写。
+  virtual ColorInfo display_color_space() const noexcept {
+    return ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr, MatrixCoefficients::identity,
+                     ColorRange::full, BitDepth::bit8};
+  }
+
+  // 可选实时预览 ODT / Look 3D LUT（如 ACES 2.0 Display View 或全局 .cube LUT）。
+  // 传 nullptr 表示清除 ODT LUT，退回内置解析色域/OETF 路径。
+  // 仅作用于视频帧（不作用于 UI 叠加层），且在操作系统 ICC display_lut 之前级联。
+  virtual void set_output_color_lut(
+      std::shared_ptr<const core::BakedColorLut3D> /*lut*/) noexcept {}
+
   // 尝试绑定编辑器持有的共享渲染器（用于零回读 GPU-to-GPU 直通上屏）。
   // 返回 true 表示本 Surface 接管直通上屏并强持有该 shared_ptr 直至 detach_renderer()；
   // 返回 false 表示不支持直通，上游自动回读为 cpu_buffer 后喂给 present()。

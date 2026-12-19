@@ -52,6 +52,24 @@ hal::SurfaceInfo DesktopVideoSurface::info() const {
   return hal::SurfaceInfo{width, height};
 }
 
+hal::ColorInfo DesktopVideoSurface::display_color_space() const noexcept {
+#if defined(YACUT_HAS_VULKAN)
+  if (using_vulkan()) {
+    return window_.vulkan_display_color_space();
+  }
+#endif
+  return hal::VideoSurface::display_color_space();
+}
+
+void DesktopVideoSurface::set_output_color_lut(
+    std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
+#if defined(YACUT_HAS_VULKAN)
+  window_.set_vulkan_output_color_lut(std::move(lut));
+#else
+  (void)lut;
+#endif
+}
+
 bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) {
 #if defined(YACUT_HAS_VULKAN)
   if (!prefer_vulkan_ || !renderer) {

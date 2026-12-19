@@ -674,6 +674,29 @@ bool VulkanGpuContext::Impl::ensure_readback_slot_gpu(ReadbackSlot& slot,
   return true;
 }
 
+namespace {
+
+VkImageView bind_readback_lut_ubo(VulkanGpuContext::Impl& impl, ReadbackUniforms& ubo,
+                                  const core::BakedColorLut3D* active_lut) noexcept {
+  VkImageView lut_view = impl.readback_compute.dummy_lut.view;
+  if (active_lut != nullptr && active_lut->valid()) {
+    lut_view = impl.ensure_readback_lut_view(active_lut);
+    if (lut_view != impl.readback_compute.dummy_lut.view) {
+      ubo.lut_size = static_cast<float>(active_lut->edge_size);
+      ubo.lut_shaper = (active_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
+      for (int i = 0; i < 3; ++i) {
+        ubo.lut_domain_min[i] = active_lut->domain_min[static_cast<std::size_t>(i)];
+        const float span = active_lut->domain_max[static_cast<std::size_t>(i)] -
+                           active_lut->domain_min[static_cast<std::size_t>(i)];
+        ubo.lut_domain_inv_span[i] = (span > 1e-6F) ? (1.0F / span) : 1.0F;
+      }
+    }
+  }
+  return lut_view;
+}
+
+}  // namespace
+
 VkImageView VulkanGpuContext::Impl::ensure_readback_lut_view(
     const core::BakedColorLut3D* lut) noexcept {
   auto& rc = readback_compute;
@@ -826,20 +849,7 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
         }
       }
 
-      VkImageView lut_view = readback_compute.dummy_lut.view;
-      if (active_lut != nullptr) {
-        lut_view = ensure_readback_lut_view(active_lut);
-        if (lut_view != readback_compute.dummy_lut.view) {
-          ubo.lut_size = static_cast<float>(active_lut->edge_size);
-          ubo.lut_shaper = (active_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
-          for (int i = 0; i < 3; ++i) {
-            ubo.lut_domain_min[i] = active_lut->domain_min[static_cast<std::size_t>(i)];
-            const float span = active_lut->domain_max[static_cast<std::size_t>(i)] -
-                               active_lut->domain_min[static_cast<std::size_t>(i)];
-            ubo.lut_domain_inv_span[i] = (span > 1e-6F) ? (1.0F / span) : 1.0F;
-          }
-        }
-      }
+      const VkImageView lut_view = bind_readback_lut_ubo(*this, ubo, active_lut);
       std::memcpy(slot.ubo_mapped, &ubo, sizeof(ubo));
 
       VkDescriptorImageInfo src_info{};
@@ -1037,8 +1047,8 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
 }
 
 core::Expected<core::FrameRef> VulkanGpuContext::Impl::export_platform_buffer_native(
-    const core::FrameRef& frame, hal::PixelFormat format,
-    const hal::ColorInfo& output_color) noexcept {
+    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
+    const core::BakedColorLut3D* output_color_lut) noexcept {
   if (device == VK_NULL_HANDLE || graphics_queue == VK_NULL_HANDLE || !has_compute) {
     return core::ErrorCode::unsupported_format;
   }
@@ -1110,7 +1120,8 @@ core::Expected<core::FrameRef> VulkanGpuContext::Impl::export_platform_buffer_na
   ubo.apply_gamut = cspec.apply_gamut ? 1U : 0U;
   ubo.y_stride_u32 = y_stride_u32;
   ubo.uv_stride_u32 = uv_stride_u32;
-  ubo.dither_enabled = (storage->format == hal::PixelFormat::rgba16f || cspec.apply_gamut ||
+  ubo.dither_enabled = (storage->format == hal::PixelFormat::rgba16f ||
+                        output_color_lut != nullptr || cspec.apply_gamut ||
                         cspec.src_tf != cspec.dst_tf)
                            ? 1U
                            : 0U;
@@ -1128,11 +1139,12 @@ core::Expected<core::FrameRef> VulkanGpuContext::Impl::export_platform_buffer_na
       ubo.gamut_row2[i] = cspec.gm.m[2][i];
     }
   }
+  const VkImageView lut_view = bind_readback_lut_ubo(*this, ubo, output_color_lut);
   std::memcpy(slot.ubo_mapped, &ubo, sizeof(ubo));
 
   VkDescriptorImageInfo src_info{readback_compute.linear_sampler, storage->planes[0].view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkDescriptorImageInfo lut_info{readback_compute.linear_sampler, readback_compute.dummy_lut.view,
+  VkDescriptorImageInfo lut_info{readback_compute.linear_sampler, lut_view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   VkDescriptorBufferInfo y_buf_info{slot.device_buffer, 0, gpu_y_bytes};
   VkDescriptorBufferInfo uv_buf_info{slot.device_buffer, gpu_uv_offset, gpu_uv_bytes};

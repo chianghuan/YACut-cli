@@ -46,6 +46,24 @@ float DesktopWindow::display_edr_headroom() const noexcept {
   }
 }
 
+void DesktopWindow::set_metal_output_color_lut(
+    std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->metal_pending_odt_lut = std::move(lut);
+}
+
+hal::ColorInfo DesktopWindow::metal_display_color_space() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if (impl_->metal_hdr_edr_active) {
+    return hal::ColorInfo{impl_->metal_layer_primaries, hal::TransferFunction::linear,
+                          hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                          hal::BitDepth::float16};
+  }
+  return hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+                        hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                        hal::BitDepth::bit8};
+}
+
 core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
                                                   const void* mtl_command_queue,
                                                   core::FrameRef frame, std::uint32_t rect_x,
@@ -62,6 +80,8 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     id<MTLRenderPipelineState> pso_sdr = nil;
     id<MTLRenderPipelineState> pso_hdr = nil;
     id<MTLSamplerState> sampler = nil;
+    id<MTLTexture> odt_lut_tex = nil;
+    std::shared_ptr<const core::BakedColorLut3D> active_odt_lut;
     std::uint32_t vp_w = 0;
     std::uint32_t vp_h = 0;
     bool need_activate = false;
@@ -120,14 +140,69 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
         sdesc.magFilter = MTLSamplerMinMagFilterLinear;
         sdesc.sAddressMode = MTLSamplerAddressModeClampToEdge;
         sdesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        sdesc.rAddressMode = MTLSamplerAddressModeClampToEdge;
         impl_->metal_present_sampler = [device newSamplerStateWithDescriptor:sdesc];
+
+        MTLTextureDescriptor* ddesc = [[MTLTextureDescriptor alloc] init];
+        ddesc.textureType = MTLTextureType3D;
+        ddesc.pixelFormat = MTLPixelFormatRGBA32Float;
+        ddesc.width = 1;
+        ddesc.height = 1;
+        ddesc.depth = 1;
+        ddesc.usage = MTLTextureUsageShaderRead;
+        ddesc.storageMode = MTLStorageModeShared;
+        id<MTLTexture> dummy_tex = [device newTextureWithDescriptor:ddesc];
+        if (dummy_tex != nil) {
+          const float zero_rgba[4] = {0.0F, 0.0F, 0.0F, 1.0F};
+          [dummy_tex replaceRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1)
+                       mipmapLevel:0
+                             slice:0
+                         withBytes:zero_rgba
+                       bytesPerRow:sizeof(zero_rgba)
+                     bytesPerImage:sizeof(zero_rgba)];
+          impl_->metal_dummy_odt_lut = dummy_tex;
+        }
       }
       pso_sdr = impl_->metal_present_pso_sdr;
       pso_hdr = impl_->metal_present_pso_hdr;
       sampler = impl_->metal_present_sampler;
+      active_odt_lut = impl_->metal_pending_odt_lut;
+      if (active_odt_lut != nullptr && active_odt_lut->valid()) {
+        if (impl_->metal_odt_lut_tex == nil || impl_->metal_odt_lut_hash != active_odt_lut->hash ||
+            impl_->metal_odt_lut_edge != active_odt_lut->edge_size) {
+          const NSUInteger edge = static_cast<NSUInteger>(active_odt_lut->edge_size);
+          MTLTextureDescriptor* ldesc = [[MTLTextureDescriptor alloc] init];
+          ldesc.textureType = MTLTextureType3D;
+          ldesc.pixelFormat = MTLPixelFormatRGBA32Float;
+          ldesc.width = edge;
+          ldesc.height = edge;
+          ldesc.depth = edge;
+          ldesc.usage = MTLTextureUsageShaderRead;
+          ldesc.storageMode = MTLStorageModeShared;
+          id<MTLTexture> uploaded = [device newTextureWithDescriptor:ldesc];
+          if (uploaded != nil) {
+            const NSUInteger bpr = edge * 4U * sizeof(float);
+            const NSUInteger bpi = bpr * edge;
+            [uploaded replaceRegion:MTLRegionMake3D(0, 0, 0, edge, edge, edge)
+                        mipmapLevel:0
+                              slice:0
+                          withBytes:active_odt_lut->rgba.data()
+                        bytesPerRow:bpr
+                      bytesPerImage:bpi];
+            impl_->metal_odt_lut_tex = uploaded;
+            impl_->metal_odt_lut_hash = active_odt_lut->hash;
+            impl_->metal_odt_lut_edge = active_odt_lut->edge_size;
+          }
+        }
+        odt_lut_tex = impl_->metal_odt_lut_tex;
+      }
+      if (odt_lut_tex == nil) {
+        odt_lut_tex = impl_->metal_dummy_odt_lut;
+        active_odt_lut.reset();
+      }
     }
 
-    if (pso_sdr == nil || sampler == nil) {
+    if (pso_sdr == nil || sampler == nil || odt_lut_tex == nil) {
       return core::ErrorCode::render_failed;
     }
 
@@ -236,12 +311,14 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
       std::uint32_t src_transfer = 2U;
       std::uint32_t dst_mode = 0U;
       std::uint32_t apply_gamut = 0U;
-      std::uint32_t pad0 = 0U;
+      std::uint32_t odt_shaper = 0U;
       float gamut_row0[4] = {1.0F, 0.0F, 0.0F, 0.0F};
       float gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
       float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
+      float odt_domain_min[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+      float odt_domain_inv_span[4] = {1.0F, 1.0F, 1.0F, 0.0F};
     } frag_u{};
-    static_assert(sizeof(PresentFragUniforms) == 64);
+    static_assert(sizeof(PresentFragUniforms) == 96);
 
     if (src_is_fp16 || src_color.transfer == hal::TransferFunction::linear) {
       frag_u.src_transfer = 0U;
@@ -252,25 +329,37 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
     }
     frag_u.dst_mode = drawable_is_fp16 ? 2U : 0U;
 
-    const hal::ColorPrimaries dst_prim =
-        drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
-    if (eff_src_prim != dst_prim) {
-      const core::color_math::Mat3 gm = core::color_math::gamut_matrix(eff_src_prim, dst_prim);
-      frag_u.apply_gamut = 1U;
-      frag_u.gamut_row0[0] = gm.m[0][0];
-      frag_u.gamut_row0[1] = gm.m[0][1];
-      frag_u.gamut_row0[2] = gm.m[0][2];
-      frag_u.gamut_row1[0] = gm.m[1][0];
-      frag_u.gamut_row1[1] = gm.m[1][1];
-      frag_u.gamut_row1[2] = gm.m[1][2];
-      frag_u.gamut_row2[0] = gm.m[2][0];
-      frag_u.gamut_row2[1] = gm.m[2][1];
-      frag_u.gamut_row2[2] = gm.m[2][2];
+    if (active_odt_lut != nullptr && active_odt_lut->valid()) {
+      frag_u.odt_shaper = (active_odt_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
+      for (std::size_t i = 0; i < 3U; ++i) {
+        frag_u.odt_domain_min[i] = active_odt_lut->domain_min[i];
+        const float span = std::max(active_odt_lut->domain_max[i] - active_odt_lut->domain_min[i],
+                                    1e-6F);
+        frag_u.odt_domain_inv_span[i] = 1.0F / span;
+      }
+      frag_u.odt_domain_min[3] = static_cast<float>(active_odt_lut->edge_size);
+    } else {
+      const hal::ColorPrimaries dst_prim =
+          drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
+      if (eff_src_prim != dst_prim) {
+        const core::color_math::Mat3 gm = core::color_math::gamut_matrix(eff_src_prim, dst_prim);
+        frag_u.apply_gamut = 1U;
+        frag_u.gamut_row0[0] = gm.m[0][0];
+        frag_u.gamut_row0[1] = gm.m[0][1];
+        frag_u.gamut_row0[2] = gm.m[0][2];
+        frag_u.gamut_row1[0] = gm.m[1][0];
+        frag_u.gamut_row1[1] = gm.m[1][1];
+        frag_u.gamut_row1[2] = gm.m[1][2];
+        frag_u.gamut_row2[0] = gm.m[2][0];
+        frag_u.gamut_row2[1] = gm.m[2][1];
+        frag_u.gamut_row2[2] = gm.m[2][2];
+      }
     }
 
     [enc setRenderPipelineState:active_pso];
     [enc setVertexBytes:rect_norm length:sizeof(rect_norm) atIndex:0];
     [enc setFragmentTexture:src_tex atIndex:0];
+    [enc setFragmentTexture:odt_lut_tex atIndex:1];
     [enc setFragmentSamplerState:sampler atIndex:0];
     [enc setFragmentBytes:&frag_u length:sizeof(frag_u) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];

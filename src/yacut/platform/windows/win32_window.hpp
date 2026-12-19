@@ -11,7 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/runtime/frame_output.hpp"
+#include "yacut/hal/media_info.hpp"
 
 #if defined(YACUT_HAS_VULKAN)
 namespace yacut::hal {
@@ -81,6 +83,8 @@ class DesktopWindow {
   core::Status present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
                                     std::uint32_t rect_y, std::uint32_t rect_w,
                                     std::uint32_t rect_h);
+  void set_vulkan_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
+  hal::ColorInfo vulkan_display_color_space() const noexcept;
 #endif
 
  private:

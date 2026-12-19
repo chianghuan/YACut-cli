@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/runtime/frame_output.hpp"
 #include "yacut/hal/media_info.hpp"
 
@@ -94,6 +95,8 @@ class DesktopWindow {
                                      std::uint32_t rect_h,
                                      std::shared_ptr<void> completion_guard = {},
                                      const hal::ColorInfo& src_color = {});
+  void set_metal_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
+  hal::ColorInfo metal_display_color_space() const noexcept;
 
  private:
   std::shared_ptr<DesktopWindowImpl> impl_;
