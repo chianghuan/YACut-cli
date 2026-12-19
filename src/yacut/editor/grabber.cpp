@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -191,9 +193,19 @@ class YACutGrabber::Impl {
   Status wait_batch() {
     std::thread to_join;
     {
-      std::lock_guard<std::mutex> lock(mutex_);
+      std::unique_lock<std::mutex> lock(mutex_);
+      // 回调在批处理线程上执行；在 on_finish 内等待自身会 join 当前线程。
+      // 这是一种可检测的误用，直接返回错误而不是 std::terminate()。
+      if (batch_thread_id_ == std::this_thread::get_id()) {
+        return ErrorCode::invalid_argument;
+      }
+      // 覆盖 grab_batch_async() 在锁外构造 worker 的窗口：发布完成前不返回。
+      batch_cv_.wait(lock, [this] { return !batch_starting_; });
       if (batch_thread_.joinable()) {
         to_join = std::move(batch_thread_);
+      } else if (batch_running_) {
+        // 另一个 wait_batch() 已经取走线程对象；等这批真正结束再返回。
+        batch_cv_.wait(lock, [this] { return !batch_running_; });
       }
     }
     if (to_join.joinable()) {
@@ -266,6 +278,12 @@ class YACutGrabber::Impl {
   }
 
   Status deactivate() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (batch_thread_id_ == std::this_thread::get_id()) {
+        return ErrorCode::invalid_argument;
+      }
+    }
     static_cast<void>(cancel_batch());
     static_cast<void>(wait_batch());
     std::lock_guard<std::mutex> lock(mutex_);
@@ -621,6 +639,8 @@ class YACutGrabber::Impl {
                           GrabBatchItemCallback on_item, GrabBatchFinishCallback on_finish,
                           const GrabOptions& options) {
     std::thread prev_thread;
+    std::promise<void> start_promise;
+    std::shared_future<void> start_future = start_promise.get_future().share();
     std::shared_ptr<EditorRuntime> runtime;
     std::shared_ptr<EditorPipeline> graph;
     std::shared_ptr<GrabBatchSignal> signal;
@@ -636,7 +656,11 @@ class YACutGrabber::Impl {
       if (!active_ || !graph_ || !runtime_) {
         return ErrorCode::not_ready;
       }
-      if (batch_running_ || timestamps.empty()) {
+      if (batch_running_ || batch_starting_ || timestamps.empty()) {
+        return ErrorCode::invalid_argument;
+      }
+      // on_finish 在批处理线程上执行；禁止在回调内再次启动批次，否则会自我 join。
+      if (batch_thread_id_ == std::this_thread::get_id()) {
         return ErrorCode::invalid_argument;
       }
       target_size = resolve_grab_size(options.width, options.height, content_.canvas_width,
@@ -656,6 +680,7 @@ class YACutGrabber::Impl {
       graph = graph_;
       signal = std::make_shared<GrabBatchSignal>();
       active_batch_signal_ = signal;
+      batch_starting_ = true;
       batch_running_ = true;
       prev_thread = std::move(batch_thread_);
     }
@@ -664,43 +689,69 @@ class YACutGrabber::Impl {
       prev_thread.join();
     }
 
-    std::thread worker([this, runtime = std::move(runtime), graph = std::move(graph),
-                        signal = std::move(signal), groups = std::move(groups), target_size,
-                        options, force_reposition, batch_epoch, first_token_id, requested_count,
-                        on_item = std::move(on_item), on_finish = std::move(on_finish)]() mutable {
-      std::size_t completed_items = 0;
-      std::size_t committed_groups = 0;
+    std::thread worker;
+    try {
+      worker = std::thread([this, start_future = std::move(start_future),
+                            runtime = std::move(runtime), graph = std::move(graph),
+                            signal = std::move(signal), groups = std::move(groups), target_size,
+                            options, force_reposition, batch_epoch, first_token_id, requested_count,
+                            on_item = std::move(on_item),
+                            on_finish = std::move(on_finish)]() mutable {
+        // 等 batch_thread_ / batch_thread_id_ 发布完成后再触碰 this，消除线程发布锁间隙。
+        start_future.wait();
+        std::size_t completed_items = 0;
+        std::size_t committed_groups = 0;
 
-      const Status status = execute_batch_pipeline(
-          runtime, graph, groups, target_size, options, force_reposition, batch_epoch,
-          first_token_id, signal, committed_groups,
-          [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
-            return detail::dispatch_batch_group_items(group.requests, std::move(frame), *signal,
-                                                      on_item, completed_items);
-          });
+        const Status status = execute_batch_pipeline(
+            runtime, graph, groups, target_size, options, force_reposition, batch_epoch,
+            first_token_id, signal, committed_groups,
+            [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
+              return detail::dispatch_batch_group_items(group.requests, std::move(frame), *signal,
+                                                        on_item, completed_items);
+            });
 
-      GrabBatchSummary summary;
-      summary.status = status;
-      summary.requested_count = requested_count;
-      summary.completed_count = completed_items;
-      summary.unique_decoded_count = committed_groups;
+        GrabBatchSummary summary;
+        summary.status = status;
+        summary.requested_count = requested_count;
+        summary.completed_count = completed_items;
+        summary.unique_decoded_count = committed_groups;
 
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          has_grabbed_ = status.ok() && !options.keyframe_only;
+          active_batch_signal_.reset();
+        }
+
+        if (on_finish) {
+          on_finish(summary);
+        }
+
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          batch_thread_id_ = {};
+          batch_running_ = false;
+          batch_cv_.notify_all();
+        }
+      });
+    } catch (...) {
       {
         std::lock_guard<std::mutex> lock(mutex_);
-        has_grabbed_ = status.ok() && !options.keyframe_only;
-        active_batch_signal_.reset();
+        batch_starting_ = false;
         batch_running_ = false;
+        active_batch_signal_.reset();
+        batch_cv_.notify_all();
       }
-
-      if (on_finish) {
-        on_finish(summary);
-      }
-    });
+      return ErrorCode::backend_creation_failed;
+    }
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
       batch_thread_ = std::move(worker);
+      batch_thread_id_ = batch_thread_.get_id();
+      batch_starting_ = false;
+      batch_cv_.notify_all();
     }
+    start_promise.set_value();
     return {};
   }
 
@@ -804,8 +855,11 @@ class YACutGrabber::Impl {
   core::TokenId next_token_id_ = 1;
   bool has_grabbed_ = false;
   bool batch_running_ = false;
+  bool batch_starting_ = false;
   std::shared_ptr<GrabBatchSignal> active_batch_signal_;
   std::thread batch_thread_;
+  std::thread::id batch_thread_id_{};
+  std::condition_variable batch_cv_;
 };
 
 YACutGrabber::YACutGrabber() : impl_(std::make_unique<Impl>()) {}

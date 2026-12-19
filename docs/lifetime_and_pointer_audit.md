@@ -31,13 +31,13 @@
 ### 1.2 执行摘要
 
 - **整体结论**：当前代码库在核心运行时、播放器停机排空、帧池引用计数、协程帧池、无锁音频环缓与跨平台 GPU 句柄壳等关键基础设施上已建立严谨的所有权与生命周期不变量，**未发现活跃 P0 必现崩溃或已知释放后使用（UAF）缺陷**。
-- **新发现与待收口项**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**，其中最值得优先修复的是 Apple 零拷贝导出路径的 `CVPixelBuffer` 池化提前回收竞争（`LA-01`）与 `Grabber`/`MediaGrabber` 异步批抓线程发布竞态（`LA-03`）。
+- **新发现与收口进展**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**。其中 Apple 零拷贝导出路径的 `CVPixelBuffer` 池化提前回收竞争（`LA-01`）与 `Grabber`/`MediaGrabber` 异步批抓线程发布竞态（`LA-03`）已于 2026-12-19 收口；剩余 `LA-04`~`LA-06` 与 Info 观察项仍在跟踪。
 
 | 编号 | 级别 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
-| `LA-01` | 🟡 P1 | GPU/编码数据竞争 | `platform/apple` / `editor` | Apple 零拷贝导出 `VTCompressionSessionEncodeFrame` 未保活 `FrameRef`，`CVPixelBuffer` 提前归还 `export_cv_pool` 被下一帧覆写 |
+| `LA-01` | ✅ 已解决 | GPU/编码数据竞争 | `platform/apple` / `editor` | 已用 `sourceFrameRefCon` 保活 `FrameRef` 到编码回调，并在 `destroy_session()` 前 `CompleteFrames` 冲刷在途帧（2026-12-19 收口） |
 | `LA-02` | ✅ 已解决 | 裸指针生命周期 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
-| `LA-03` | 🟡 P1 | 线程发布竞态/自死锁 | `editor/grabber` / `media_grabber` | `grab_batch_async()` 在锁外启动 `std::thread` 再回填 `batch_thread_` 存在关闭竞态；`on_finish` 在工作线程执行，回调内销毁/等待会自 join 死锁 |
+| `LA-03` | ✅ 已解决 | 线程发布竞态/自死锁 | `editor/grabber` / `media_grabber` | 已用启动门闩 + `batch_starting_` 发布线程；`wait_batch()`/回调内重启检测当前批处理线程并返回 `invalid_argument`（2026-12-19 收口） |
 | `LA-04` | 🟢 P2 | 资源池污染 | `platform/apple/metal` | `export_cv_traits` 在 `CVPixelBufferCreate` 失败时仍返回空指针槽位，导致损坏槽位回收到 `export_cv_pool` |
 | `LA-05` | 🟢 P2 | 析构排空契约 | `pipeline/packet_prefetch` | `~PacketPrefetcher()` 不等待 `in_flight == 0`，独立复用时若未先排空 `io_executor` 即销毁 `IEncodedPacketSource` 会触发 UAF |
 | `LA-06` | 🟢 P2 | 协程引用捕获 | `pipeline` / `core/runtime` | `ClipDecoder::decode` 与 `AudioSink::consume` 的转发 lambda 按引用捕获 `&token` / `&request`，若脱离单表达式 `co_await` 存在悬垂风险 |
@@ -127,13 +127,13 @@
 
 ## 3. 发现的剩余隐患与修复建议
 
-### `LA-01`（🟡 P1）：Apple 零拷贝导出 `CVPixelBuffer` 池化提前回收导致的写后读数据竞争
+### `LA-01`（✅ 已解决 · 2026-12-19）：Apple 零拷贝导出 `CVPixelBuffer` 池化提前回收导致的写后读数据竞争
 
 - **涉及文件**：
   - [`src/yacut/platform/apple/videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp#L797-L852)
   - [`src/yacut/platform/apple/metal_gpu_context.mm`](../src/yacut/platform/apple/metal_gpu_context.mm#L1231-L1365)
   - [`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L436-L450)
-- **问题分析**：
+- **修复前问题分析**：
   1. `MetalGpuContext::export_platform_buffer()` 从 `export_cv_pool`（容量 4）借出一个 `ExportCvPixelBufferStorage`（内部持有可变 IOSurface 支持的 `CVPixelBufferRef`），用 Metal Compute Shader 写入 NV12/P010/P210 像素并等待 `[cmd waitUntilCompleted]` 后封装为 `core::FrameRef` 返回；
   2. `VideoCommitter::commit()` 将该 `FrameRef`（局部变量 `to_encode`）传给 `VideoToolboxVideoEncoder::submit_frame_ticks()`；
   3. `videotoolbox_encoder.cpp:838-839` 调用：
@@ -143,10 +143,11 @@
      其中 `sourceFrameRefCon` 传入了 `nullptr`，**并未复制保活 `frame`（`core::FrameRef`）**；
   4. `commit()` 返回后，`to_encode` 析构，`BufferHandle` 引用计数立即归零，`ExportCvPixelBufferStorage`（及其 `CVPixelBufferRef`）立刻被归还到 `export_cv_pool` 空闲链表；
   5. 尽管 VideoToolbox 内部会对 `ext_pb` 执行 `CFRetain`（因此不会发生内存释放 UAF），但 `CVPixelBuffer` 内容是**可变的**。当 VideoToolbox 开启异步硬编或 B 帧重排（`allow_reordering_ == true`）时，下一帧调用 `export_platform_buffer()` 会从 `export_cv_pool` 再次取出同一个 `CVPixelBufferRef` 并通过 Metal Compute Shader 覆写同一 IOSurface，与 VideoToolbox 硬件编码器仍在读取的上一帧发生写后读数据竞争，导致导出视频出现静默画面撕裂、局部花屏或错帧。
-- **修复建议**：
-  1. 在 `VideoToolboxVideoEncoder::Impl::submit_frame_ticks()` 的 `platform_buffer` 分支中，将 `auto* held = new core::FrameRef(frame);` 作为 `sourceFrameRefCon` 传入 `VTCompressionSessionEncodeFrame()`；
-  2. 若 `VTCompressionSessionEncodeFrame()` 返回失败，立即 `delete held;`；否则在 `output_callback()` 入口（无论编码成功、丢帧或报错）统一 `delete static_cast<core::FrameRef*>(source_frame_ref_con);`（同时确保 `VTCompressionSessionInvalidate` 会完整冲刷/取消所有在途回调，或配合 `std::mutex` 登记表在 `destroy_session()` 兜底清理）；
-  3. 将 `export_cv_pool` 的 `max_retained` 从 `4` 适当放宽至 `8~12`，覆盖 B 帧重排窗口深度，避免频繁分配新 `CVPixelBuffer`。
+- **修复记录（2026-12-19）**：
+  1. `submit_frame_ticks()` 的 `platform_buffer` 分支现在用 `new (std::nothrow) core::FrameRef(frame)` 作为 `sourceFrameRefCon` 保活输入帧；分配失败或 `VTCompressionSessionEncodeFrame()` 返回失败时立即释放；
+  2. `output_callback()` 在成功、丢帧和报错路径统一 `delete static_cast<core::FrameRef*>(source_frame_ref_con)`，确保编码回调完成前 `CVPixelBuffer` 不会回到 `export_cv_pool`；
+  3. `destroy_session()` 在 `VTCompressionSessionInvalidate()` 前调用 `VTCompressionSessionCompleteFrames(..., kCMTimePositiveInfinity)`，冲刷所有在途帧，避免关闭会话时遗留保活对象。
+- **后续可选优化**：将 `export_cv_pool` 的 `max_retained` 从 `4` 放宽到 `8~12`，降低 B 帧重排窗口下的池抖动；当前修复不依赖该调整。
 
 ---
 
@@ -162,17 +163,19 @@
 
 ---
 
-### `LA-03`（🟡 P1）：`YACutGrabber` 与 `MediaGrabber` 异步批抓存在线程发布锁间隙竞态与回调自 join 死锁
+### `LA-03`（✅ 已解决 · 2026-12-19）：`YACutGrabber` 与 `MediaGrabber` 异步批抓存在线程发布锁间隙竞态与回调自 join 死锁
 
 - **涉及文件**：
   - [`src/yacut/editor/grabber.cpp`](../src/yacut/editor/grabber.cpp#L191-L203)、[`src/yacut/editor/grabber.cpp`](../src/yacut/editor/grabber.cpp#L661-L705)
   - [`src/yacut/editor/media_grabber.cpp`](../src/yacut/editor/media_grabber.cpp#L223-L253)、[`src/yacut/editor/media_grabber.cpp`](../src/yacut/editor/media_grabber.cpp#L370-L416)
-- **问题分析**：
+- **修复前问题分析**：
   1. **线程发布锁间隙竞态**：两者的 `grab_batch_async()` 均先释放 `mutex_`，再在锁外启动捕获 `[this, ...]` 的 `std::thread worker(...)`，最后才重新加锁执行 `batch_thread_ = std::move(worker)`。若另一线程在锁间隙调用 `close()` / `deactivate()` / `wait_batch()`，由于 `batch_thread_` 尚未赋值，`wait_batch()` 会误判无在途线程而直接返回，随后 `close()`/`~Impl()` 销毁 `Impl`，而 `worker` 仍在后台访问 `this->mutex_`、`has_grabbed_`、`batch_running_` 等成员（UAF），且 `worker` 析构时未 join 将触发 `std::terminate()`。
   2. **完成回调自 join 死锁**：`worker` 结束前直接在自身线程调用用户回调 `on_finish(summary)`（`grabber.cpp:696`、`media_grabber.cpp:407`）。若宿主在 `on_finish` 内调用 `wait_batch()`、`close()`、`deactivate()` 或释放所属 `YACutGrabber`/`MediaGrabber` 对象，`wait_batch()` 会对当前线程执行 `to_join.join()`，抛出 `std::system_error(resource_deadlock_would_occur)`（在 `noexcept` 的 `close()`/`~Impl()` 中直接 `std::terminate()`）。
-- **修复建议**：
-  1. 先在锁外 `join` 上一轮 `prev_thread`，随后在**持有 `mutex_`** 期间再次确认 `!closed_`（或 `active_`）并直接原地构造 `batch_thread_ = std::thread(...)`，消除线程句柄发布窗口；
-  2. 在 `wait_batch()` 中检查 `to_join.get_id() == std::this_thread::get_id()` 防止自 join（返回 `ErrorCode::invalid_argument` 并在公共头文件明确契约：禁止在 `on_item`/`on_finish` 回调内同步销毁或 `wait_batch()`）。
+- **修复记录（2026-12-19）**：
+  1. `grab_batch_async()` 引入启动门闩与 `batch_starting_` 状态，`wait_batch()` 会等待线程句柄发布完成，消除锁外构造 `std::thread` 的关闭竞态；
+  2. `wait_batch()` 与 `grab_batch_async()` 都通过 `batch_thread_id_` 检测当前是否位于批处理线程；在 `on_finish` 内等待自身或再次启动批次会返回 `ErrorCode::invalid_argument`，不再自 join；
+  3. `batch_running_` 保持到 `on_finish` 返回后再清除，`close()`/`deactivate()` 也会在批处理线程上提前返回，避免误拆资源；
+  4. 新增回归测试 `YACutGrabber.WaitBatchAndRestartFromFinishReturnInvalidArgumentWithoutDeadlock` 与 `MediaGrabber.WaitBatchAndRestartFromFinishReturnInvalidArgumentWithoutDeadlock`。
 
 ---
 

@@ -1,8 +1,9 @@
 # YACut.CLI 已知问题与工程缺口审计（2026-12-17）
 
-> **审计日期**：2026-12-17  
-> **审计基线**：`master`（commit `0774a50` 之后；桌面端 macOS arm64 / Windows x64 全量单测与引擎压测均通过，无活跃 P0 崩溃/UAF/死锁缺陷）  
-> **说明**：本文档基于当前仓库源码与实测基准从零重新审计编写，**仅记录当前真实存在且未解决的性能瓶颈、潜伏架构隐患、能力缺口与实机验证缺口**；历史已收口问题不再保留。
+> **审计日期**：2026-12-17
+> **最后更新**：2026-12-19
+> **审计基线**：`master`（本文件最后更新时 `b17b8f4`；桌面端 macOS arm64 / Windows x64 全量单测与引擎压测均通过，无活跃 P0 崩溃/UAF/死锁缺陷）
+> **说明**：本文档记录**当前仍未解决的性能瓶颈、潜伏架构隐患、能力缺口与实机验证缺口**，并保留本轮已收口项的验收结论用于追溯；状态以总览表为准。
 
 ---
 
@@ -55,13 +56,14 @@
 
 ---
 
-### `KI-04`（🟡 P1）：`SequenceSpec` 仍持有非拥有裸指针，启用复合片段缓存前须收口
+### `KI-04`（✅ 已解决，2026-12-18 收口）：`SequenceSpec` 生命周期已改为不可变共享快照
 
-- **涉及文件**：[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L163-L175)、[`src/yacut/core/runtime/render_plan.cpp`](../src/yacut/core/runtime/render_plan.cpp#L508)
-- **问题描述**：
-  - `SequenceSpec::compound_clips` 已使用 `std::shared_ptr<const SequenceSpec>`，但 `SequenceSpec` 内部的 `timeline`（`const Timeline*`）与 `effect_params`（`const EffectParams*`）仍为非拥有裸指针；
-  - 目前因草稿层尚未产生 `compound_clips` 且 `CachedRenderPlanBuilder` 在 `!spec.compound_clips.empty()` 时绕过缓存，暂未触发悬垂；一旦复合片段接入产品路径并开启跨帧缓存，存在明确的生命周期悬垂风险。
-- **建议方向**：启用复合片段产品路径前，将 `SequenceSpec` 内的 `timeline` 与 `effect_params` 升级为 `std::shared_ptr<const ...>`（或改为只读值快照所有权）。
+- **涉及文件**：[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L196-L211)、[`src/yacut/core/runtime/render_plan.hpp`](../src/yacut/core/runtime/render_plan.hpp#L229-L262)
+- **收口结果**：
+  - `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，整个 `SequenceSpec` 通过 `SequenceSpecSnapshot` 跨线程共享；
+  - 快变 `EffectParams` 不再保存在 `SequenceSpec` 内，改为每帧随 `EffectParamsVersion::acquire()` 快照独立传入；
+  - `CachedRenderPlanBuilder` 已改用 `std::weak_ptr<const SequenceSpec>` 识别同代快照，避免裸指针悬空与 ABA 地址复用。
+- **剩余工作**：复合片段（`compound_clips`）的草稿入口与跨帧缓存仍属于 `KI-13` 的产品化范围，不再是生命周期阻塞项。
 
 ---
 

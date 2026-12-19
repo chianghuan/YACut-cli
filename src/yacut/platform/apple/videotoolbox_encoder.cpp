@@ -17,6 +17,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <span>
 #include <string>
 #include <utility>
@@ -835,9 +836,20 @@ class VideoToolboxVideoEncoder::Impl {
       const CMTime duration =
           CMTimeMake(time_base_.ticks_per_frame, static_cast<CMTimeScale>(time_base_.timescale));
       VTEncodeInfoFlags info_flags = 0;
-      const OSStatus st = VTCompressionSessionEncodeFrame(session_, ext_pb, pts, duration, nullptr,
-                                                          nullptr, &info_flags);
+      // VideoToolbox 异步编码会保留输入 CVPixelBuffer 直到回调完成；这里必须把 FrameRef
+      // 作为 sourceFrameRefCon 保活，否则 export_cv_pool 会在下一帧复用同一 IOSurface。
+      auto* held_frame = new (std::nothrow) core::FrameRef(frame);
+      if (held_frame == nullptr) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!submitted_pts_.empty()) {
+          submitted_pts_.pop_back();
+        }
+        return core::ErrorCode::encode_failed;
+      }
+      const OSStatus st = VTCompressionSessionEncodeFrame(
+          session_, ext_pb, pts, duration, nullptr, held_frame, &info_flags);
       if (st != noErr) {
+        delete held_frame;
         std::lock_guard<std::mutex> lock(mutex_);
         if (!submitted_pts_.empty()) {
           submitted_pts_.pop_back();
@@ -1051,14 +1063,16 @@ class VideoToolboxVideoEncoder::Impl {
     return {};
   }
 
-  static void output_callback(void* output_callback_ref_con, void* /*source_frame_ref_con*/,
+  static void output_callback(void* output_callback_ref_con, void* source_frame_ref_con,
                               OSStatus status, VTEncodeInfoFlags info_flags,
                               CMSampleBufferRef sample_buffer) {
     auto* self = static_cast<Impl*>(output_callback_ref_con);
-    if (self == nullptr) {
-      return;
+    if (self != nullptr) {
+      self->on_encoded_sample(status, info_flags, sample_buffer);
     }
-    self->on_encoded_sample(status, info_flags, sample_buffer);
+    // 与 submit_frame_ticks() 的 platform_buffer 分支配对：无论成功、丢帧还是报错，
+    // 都必须在这里释放保活的输入帧，才能让 CVPixelBuffer 安全回到 export_cv_pool。
+    delete static_cast<core::FrameRef*>(source_frame_ref_con);
   }
 
   void on_encoded_sample(OSStatus status, VTEncodeInfoFlags info_flags,
@@ -1208,6 +1222,9 @@ class VideoToolboxVideoEncoder::Impl {
 
   void destroy_session() noexcept {
     if (session_ != nullptr) {
+      // 先冲刷所有在途帧，确保 output_callback 有机会释放 sourceFrameRefCon 保活的
+      // FrameRef，避免关闭会话时泄漏或让 CVPixelBuffer 在编码器读取期间被复用。
+      (void)VTCompressionSessionCompleteFrames(session_, kCMTimePositiveInfinity);
       VTCompressionSessionInvalidate(session_);
       CFRelease(session_);
       session_ = nullptr;

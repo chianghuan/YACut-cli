@@ -150,7 +150,8 @@ class YACutGrabber {
 
   // 异步批量抓取多个时间戳（非阻塞返回，内部排序去重后同 epoch 多槽流水请求）：
   // - 对每个原始请求项触发一次 on_item（理论上按 pts 升序到达，但不作顺序契约，请按 request_index 归位）；
-  // - 全部请求完成或取消/出错排空后，保证恰好触发一次 on_finish（严格晚于所有 on_item）。
+  // - 全部请求完成或取消/出错排空后，保证恰好触发一次 on_finish（严格晚于所有 on_item）；
+  // - on_item / on_finish 在内部批处理线程上执行，回调内禁止调用 wait_batch()、close() 或销毁本对象。
   core::Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
                                 GrabBatchItemCallback on_item,
                                 GrabBatchFinishCallback on_finish,
@@ -160,6 +161,7 @@ class YACutGrabber {
   core::Status cancel_batch() noexcept;
 
   // 等待当前异步批量抓帧结束（含 on_finish 返回）；无运行中批次时立即返回 ok。
+  // 若从 on_finish 的批处理线程调用，返回 invalid_argument，而不是 join 自身。
   core::Status wait_batch();
 
   // 抓取多帧并拼成 N×M 网格拼图（Contact Sheet，可选左上角 5×7 点阵时间码）。

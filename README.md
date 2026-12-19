@@ -4,6 +4,16 @@
 
 > **当前状态**：仓库已提供平台无关的引擎核心、Windows / macOS / Linux 后端、桌面预览程序，以及**独立无头命令行工具 `yacut`（`apps/yacut_cli`，Milestone 2 已收口）**——支持结构化 `--json` / JSONL 协议、Draft v1 JSON Schema 与字段级校验器、Workflow/Export Preset 与单遍音频感知，可供 AI Agent 直接编排与交付。
 >
+> **状态速览**：
+>
+> | 能力 | 状态 |
+> | --- | --- |
+> | `yacut` 无头 CLI（`probe` / `validate` / `inspect-video` / `extract-audio` / `audio analyze` / `export`） | ✅ 可用 |
+> | Draft v1 JSON Schema、字段级校验器与 Preflight | ✅ 可用 |
+> | Windows / macOS / Linux 桌面与嵌入式后端 | ✅ 已落地（Linux 全链路待实机回归） |
+> | iOS / Android / HarmonyOS 后端 | 🟡 仅目录占位 |
+> | 遮罩 / 调节层 / 复合片段 / 字幕轨 / 运动跟踪 | 🟡 未完成，详见 [known_issues](docs/known_issues_2026-12-17.md) |
+>
 > **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时已完成**统一三段式草稿模型（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Merge Patch 热更）、泛型关键帧动画系统（`core::AnimTrack<T>` + `ValueInterpolator<T>`，含比例缓动 / Value Graph 相对手柄 / `Vec2·3` 弧长空间路径）、动态 `.yafx` 转场资源包 Phase 1–5 全链路（离线 `pack_yafx.py` 跨平台 SPIR-V/MSL 多着色器打包与加载期 SPIR-V 门禁校验 + 内置 Lua 5.4.7 纯函数脚本沙箱 `LuaEffectParamEvaluator` + Phase 5 Multi-Pass 声明式 GPU 编排 `shaders{}` / `"rt_*"` 临时 RT 乒乓与早释放 / `builtin:*` 条件短路 + `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 样板包 + Metal/Vulkan `ICustomShaderRenderer` + `EffectGpuCache` + 声明式 `track.transitions[]` `handle`/`ripple`/`overflow` 展开 + `params.effects[id]` L1 关键帧热更与 `bypass` + `YACutEditor::register_effect_package`）、全端合成器旋转/锚点/透明度/四边 UV 裁剪（CPU / Metal / Vulkan）、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、以及线程安全的图层包围盒与点击拾取 API（`query_clip_bounds` / `hit_test` / `query_layer_bounds`）**；并覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、特效资源包设计、草稿实现计划、全平台能力矩阵、色彩管理设计、合规方案与性能演进基线详见 [docs/effect_package_design.md](docs/effect_package_design.md)、[docs/draft_implementation_plan.md](docs/draft_implementation_plan.md)、[docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/color_management.md](docs/color_management.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
 
 ---

@@ -154,8 +154,8 @@ flowchart LR
 - [ ] **跨平台实机回归与边界加固（`KI-05`、`KI-11`）**：
   - 完成 Linux 宿主机全链路单测/压测/基准回归（含 DMA-BUF→VA-API 零拷贝硬编实机验收）、Windows 物理 HDR 显示器点亮验收与基准补跑；
   - WAV 导出补齐 >4 GB RF64 支持或前置超限防护；持续扩充手机录屏剧烈 VFR、坏帧恢复与超长 Edit List 脏素材回归集。
-- [ ] **高阶 NLE 工程能力（`KI-04`、`KI-13`）**：
-  - **复合片段（Compound Clip）产品化**：`SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>` 且 `CachedRenderPlanBuilder` 已切至 `std::weak_ptr<const SequenceSpec>`；剩余打通草稿入口与跨帧 `RenderPlan` 缓存；
+- [ ] **高阶 NLE 工程能力（`KI-13`）**：
+  - **复合片段（Compound Clip）产品化**：`SequenceSpec` 生命周期已收口（`std::shared_ptr<const Timeline>` + `std::weak_ptr<const SequenceSpec>`）；剩余打通草稿入口与跨帧 `RenderPlan` 缓存；
   - **增量编辑命令 API 与 Undo/Redo 历史栈**（面向重度交互式 UI 宿主）；
   - **4K / 长 GOP 自动代理剪辑（Proxy Media）**与缓存管理（支持关联无人机/运动相机 `.LRF`/`.LRV` 机内代理）；
   - **导出断点续导**（基于 fMP4 / 关键帧分段合并）、球面元数据 `sv3d`/`st3d` 透传，以及调色节点级 `ACEScg ↔ ACEScct` 实时调色原语。
@@ -178,4 +178,4 @@ flowchart LR
 | 编辑表现力 | 字幕与文字轨（SRT/ASS、CJK 排版/描边/阴影/背景框） | `KI-07` | Milestone 4 |
 | 跨平台原生落地 | iOS / Android / 鸿蒙 OHOS 原生音频、渲染、硬编硬解与移动端精简内置 Log/ODT | `KI-06` · `KI-09` | Milestone 5 |
 | 跨平台验证与边界 | Linux 全链路实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 5 |
-| 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑、断点续导 | `KI-04` · `KI-13` | Milestone 5 |
+| 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑、断点续导 | `KI-13` | Milestone 5 |

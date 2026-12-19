@@ -603,6 +603,48 @@ TEST(MediaGrabber, AsyncBatchDedupFaultToleranceCancelAndRecovery) {
   EXPECT_EQ(recovered.value().height, 90U);
 }
 
+TEST(MediaGrabber, WaitBatchAndRestartFromFinishReturnInvalidArgumentWithoutDeadlock) {
+  const std::filesystem::path video = data_path("media-720p/BigBuckBunny-720p-av.mp4");
+  ASSERT_TRUE(std::filesystem::exists(video));
+
+  MediaGrabber grabber(video.string());
+  ASSERT_TRUE(grabber.valid());
+
+  MediaGrabOptions opts;
+  opts.width = 160;
+  std::atomic<bool> finish_called{false};
+  std::atomic<int> wait_error{static_cast<int>(ErrorCode::none)};
+  std::atomic<int> restart_error{static_cast<int>(ErrorCode::none)};
+
+  ASSERT_TRUE(grabber
+                  .grab_batch_async(
+                      {std::chrono::milliseconds(0)},
+                      [](GrabBatchItem) {},
+                      [&](const GrabBatchSummary&) {
+                        wait_error.store(static_cast<int>(grabber.wait_batch().error()),
+                                         std::memory_order_release);
+                        restart_error.store(
+                            static_cast<int>(grabber
+                                                 .grab_batch_async(
+                                                     {std::chrono::milliseconds(0)},
+                                                     [](GrabBatchItem) {},
+                                                     [](const GrabBatchSummary&) {}, opts)
+                                                 .error()),
+                            std::memory_order_release);
+                        finish_called.store(true, std::memory_order_release);
+                      },
+                      opts)
+                  .ok());
+
+  ASSERT_TRUE(grabber.wait_batch().ok());
+  EXPECT_TRUE(finish_called.load(std::memory_order_acquire));
+  EXPECT_EQ(wait_error.load(std::memory_order_acquire),
+            static_cast<int>(ErrorCode::invalid_argument));
+  EXPECT_EQ(restart_error.load(std::memory_order_acquire),
+            static_cast<int>(ErrorCode::invalid_argument));
+  EXPECT_FALSE(grabber.batch_running());
+}
+
 TEST(MediaGrabber, CrossValidateRotatedOrientationAgainstEditorGrabber) {
   TempDir dir("cross_rotate");
   const std::filesystem::path rotated_mp4 = dir.path / "rot90.mp4";

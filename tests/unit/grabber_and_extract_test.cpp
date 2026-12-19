@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -903,6 +904,62 @@ TEST(YACutGrabber, GrabBatchAsyncDeliversAllRequestsDedupedAndCallsFinishAfterIt
   auto after_cancel = editor.grabber().grab(std::chrono::milliseconds(1000), gopts);
   ASSERT_TRUE(after_cancel.has_value());
   EXPECT_EQ(after_cancel.value().width, 160U);
+
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(YACutGrabber, WaitBatchAndRestartFromFinishReturnInvalidArgumentWithoutDeadlock) {
+  auto opener = std::make_shared<FileAssetOpener>();
+  EditorConfig ed_cfg;
+  ed_cfg.resource_root = data_path("media-720p").string();
+  ed_cfg.asset_opener = opener;
+  auto created = YACutEditor::create(ed_cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  const std::string draft =
+      R"({"version":2,"canvas":{"width":640,"height":360},"assets":{"a1":"BigBuckBunny-720p.mp4"},"tracks":[{"id":"v1","kind":"video","clips":[{"id":"c1","asset":"a1","start_ms":0,"source_in_ms":0,"source_out_ms":10000}]}]})";
+  ASSERT_TRUE(editor.load(draft).ok());
+  ASSERT_TRUE(editor.attach_grabber().ok());
+
+  GrabOptions gopts;
+  gopts.width = 160;
+  gopts.height = 90;
+
+  std::atomic<bool> finish_called{false};
+  std::atomic<int> wait_error{static_cast<int>(ErrorCode::none)};
+  std::atomic<int> restart_error{static_cast<int>(ErrorCode::none)};
+
+  ASSERT_TRUE(editor.grabber()
+                  .grab_batch_async(
+                      {std::chrono::milliseconds(0)},
+                      [](yacut::editor::GrabBatchItem) {},
+                      [&](const yacut::editor::GrabBatchSummary&) {
+                        // 在 on_finish 内等待自身必须返回错误，而不是 join 当前线程。
+                        wait_error.store(static_cast<int>(editor.grabber().wait_batch().error()),
+                                         std::memory_order_release);
+                        // 在 on_finish 内再次启动批次同样应被拒绝。
+                        restart_error.store(
+                            static_cast<int>(editor.grabber()
+                                                 .grab_batch_async(
+                                                     {std::chrono::milliseconds(0)},
+                                                     [](yacut::editor::GrabBatchItem) {},
+                                                     [](const yacut::editor::GrabBatchSummary&) {},
+                                                     gopts)
+                                                 .error()),
+                            std::memory_order_release);
+                        finish_called.store(true, std::memory_order_release);
+                      },
+                      gopts)
+                  .ok());
+
+  ASSERT_TRUE(editor.grabber().wait_batch().ok());
+  EXPECT_TRUE(finish_called.load(std::memory_order_acquire));
+  EXPECT_EQ(wait_error.load(std::memory_order_acquire),
+            static_cast<int>(ErrorCode::invalid_argument));
+  EXPECT_EQ(restart_error.load(std::memory_order_acquire),
+            static_cast<int>(ErrorCode::invalid_argument));
+  EXPECT_FALSE(editor.grabber().batch_running());
 
   ASSERT_TRUE(editor.release_resources().ok());
 }

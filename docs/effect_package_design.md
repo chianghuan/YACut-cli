@@ -354,7 +354,7 @@ void main() {
 }
 ```
 
-- 复用现有 [anim_track.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/animation/anim_track.hpp) 的 `core::AnimValue` / `core::EvaluatedValue` / `core::ParamSchema`。
+- 复用现有 [anim_track.hpp](../src/yacut/core/animation/anim_track.hpp) 的 `core::AnimValue` / `core::EvaluatedValue` / `core::ParamSchema`。
 - **转场时间域**：`t ∈ [0.0, 1.0]`（归一化进度），在 L2 调整转场总时长时关键帧曲线自动等比缩放，无需修改 L1。
 - **类型绑定、色彩空间与 `bypass` 语义（已定稿）**：
   - 草稿未填的参数自动回退 `manifest.params[].default`；类型不匹配时记录 warning 并回退默认值，绝不破坏 Uniform Buffer 内存布局；
@@ -456,11 +456,11 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 
 ### 6.1 核心层（`src/yacut/core/` & `src/yacut/draft/`）
 
-1. **`DraftIdRegistry::intern_effect(std::string_view id) -> core::EffectId`**（[draft_loader.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/draft/draft_loader.hpp)）：为每个转场/特效实例分配单调稳定整数 ID。
-2. **`EffectParams`**（[effect_params.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/effect_params.hpp)）：新增 `effects` 表（`EffectId → AnimatedEffectParams { bool bypass; std::vector<NamedAnimParam>; }`），随 `EffectParamsVersion` 原子快照发布。
-3. **`TrackModifierSpec` 多转场表升级**（[render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp)）：
+1. **`DraftIdRegistry::intern_effect(std::string_view id) -> core::EffectId`**（[draft_loader.hpp](../src/yacut/draft/draft_loader.hpp)）：为每个转场/特效实例分配单调稳定整数 ID。
+2. **`EffectParams`**（[effect_params.hpp](../src/yacut/core/runtime/effect_params.hpp)）：新增 `effects` 表（`EffectId → AnimatedEffectParams { bool bypass; std::vector<NamedAnimParam>; }`），随 `EffectParamsVersion` 原子快照发布。
+3. **`TrackModifierSpec` 多转场表升级**（[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp)）：
    - 将现有单轨道单 `transition_mode` 升级为 `std::vector<TransitionBindingSpec> transitions`（每条绑定 `{ ClipId from_clip; ClipId to_clip; EffectId instance_id; AssetId package_asset_id; std::string mode; }`），`build_render_plan()` 按交叠的两片段 `(clip_a.id, clip_b.id)` 精确匹配，支持同一视频轨存在多个不同转场；未命中时回退默认 `cross_dissolve`。
-4. **`TransitionOp`**（[render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp)）：扩展携带 `EffectId instance_id`、`AssetId package_asset_id`、`bool bypass`、`double duration_sec`、`std::vector<NamedEvaluatedParam> evaluated_args`（每帧 `build_render_plan()` / `CachedRenderPlanBuilder` 求值后的静态定值，保持 `RenderPlan` 纯值无锁）。
+4. **`TransitionOp`**（[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp)）：扩展携带 `EffectId instance_id`、`AssetId package_asset_id`、`bool bypass`、`double duration_sec`、`std::vector<NamedEvaluatedParam> evaluated_args`（每帧 `build_render_plan()` / `CachedRenderPlanBuilder` 求值后的静态定值，保持 `RenderPlan` 纯值无锁）。
 
 ### 6.2 资源包与缓存层（新增 `src/yacut/effect/`）
 
@@ -476,7 +476,7 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
   - 缓存已加载的 `ShaderProgramHandle`（按 `(package_sha256, shader_name, output_format)`）；
   - 懒解码并上传包内 `package_asset` 为只读 GPU 纹理（遵守 `color_mode: data | working_color`），LRU 淘汰并在 `IGpuContext` 析构前释放。
 
-### 6.3 HAL 自定义 Shader 渲染接口（[renderer.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/hal/renderer.hpp)）
+### 6.3 HAL 自定义 Shader 渲染接口（[renderer.hpp](../src/yacut/hal/renderer.hpp)）
 
 在 `hal::IRenderer` 上仿照 `color_convert_renderer()` 增加可选能力 `custom_shader_renderer()`：
 
@@ -571,11 +571,11 @@ class ICustomShaderRenderer {
 ### 阶段 2（✅ 已完成）：HAL `ICustomShaderRenderer` 与 GPU 纹理/管线缓存
 
 - **Step 2.1（✅ HAL 接口与内置占位纹理）**：
-  - 在 [renderer.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/hal/renderer.hpp) 新增 `ShaderProgramHandle`、`SamplerFilter`、`SamplerAddress`、`StaticTextureColorMode`、`BuiltinTextureKind`、`ShaderProgramDesc`、`StaticTextureDesc`、`ShaderTextureBinding`、`CustomShaderRequest`、`hal::ICustomShaderRenderer`（`load_program`、`unload_program`、`upload_static_texture`、`builtin_texture`、`render`）及 `IRenderer::custom_shader_renderer()`（CPU/Mock 返回 `nullptr`）。
+  - 在 [renderer.hpp](../src/yacut/hal/renderer.hpp) 新增 `ShaderProgramHandle`、`SamplerFilter`、`SamplerAddress`、`StaticTextureColorMode`、`BuiltinTextureKind`、`ShaderProgramDesc`、`StaticTextureDesc`、`ShaderTextureBinding`、`CustomShaderRequest`、`hal::ICustomShaderRenderer`（`load_program`、`unload_program`、`upload_static_texture`、`builtin_texture`、`render`）及 `IRenderer::custom_shader_renderer()`（CPU/Mock 返回 `nullptr`）。
 - **Step 2.2（✅ Metal 后端实现）**：
   - 在 `src/yacut/platform/apple/` 新增共享 `metal_texture_storage.hpp` 与 `metal_custom_shader_renderer.mm`：优先加载 `.metallib`，无匹配目标时回退加载离线转译的 `metal_msl` 并原子落盘 `MTLBinaryArchive` 缓存；内置 Full-screen Triangle 顶点着色器；强制 1:1 槽位/UBO 16 KB 上限校验与动态 `binding` 纹理 + 缓存 Sampler 状态 + `setFragmentBytes:`/`MTLBuffer` 提交。
 - **Step 2.3（✅ Vulkan 后端实现）**：
-  - 在 `src/yacut/platform/vulkan/` 新增 `shaders/custom_fullscreen.vert` 与 `vulkan_custom_shader_renderer.cpp`：按 `manifest` 动态构建 `VkDescriptorSetLayout`（UBO binding 0 + N 个 `COMBINED_IMAGE_SAMPLER`）与共享工厂创建的 `VkPipeline`（清屏为 `(0,0,0,0)` 与 Metal 对齐）；从可重置 `CommandSlot::desc_pool` 分配描述符集提交全屏三角形绘制；同步将 [src/yacut/platform/vulkan/CMakeLists.txt](file:///Users/guangnian/extra/YACut-cli/src/yacut/platform/vulkan/CMakeLists.txt) 着色器编译锁定 `--target-env vulkan1.1 --target-env spirv1.3` 并全量通过 `spirv-val --target-env vulkan1.1`。
+  - 在 `src/yacut/platform/vulkan/` 新增 `shaders/custom_fullscreen.vert` 与 `vulkan_custom_shader_renderer.cpp`：按 `manifest` 动态构建 `VkDescriptorSetLayout`（UBO binding 0 + N 个 `COMBINED_IMAGE_SAMPLER`）与共享工厂创建的 `VkPipeline`（清屏为 `(0,0,0,0)` 与 Metal 对齐）；从可重置 `CommandSlot::desc_pool` 分配描述符集提交全屏三角形绘制；同步将 [src/yacut/platform/vulkan/CMakeLists.txt](../src/yacut/platform/vulkan/CMakeLists.txt) 着色器编译锁定 `--target-env vulkan1.1 --target-env spirv1.3` 并全量通过 `spirv-val --target-env vulkan1.1`。
 - **Step 2.4（✅ `EffectGpuCache` 与 `OpContext` 集成）**：
   - 新增 `src/yacut/editor/effect_gpu_cache.{hpp,cpp}` 并接入 `OpContext::effect_packages` 与 `OpContext::effect_gpu_cache()`：按 `(package_sha256, shader_name, output_format)` 缓存 `ShaderProgramHandle`（兼容 Phase 5 多 Pass 与 iOS Simulator MSL 回退），按有界 LRU 懒解码上传包内素材（严格区分 `data` 与 `working_color`），在 `OpContext::shutdown()` 中早于渲染器安全卸载释放。
 - **验收状态**：`build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `metal_custom_shader` / `effect_gpu_cache` + `yacut_engine_smoke_tests`）及 `build/asan` 全通；`build/bench` 实测 `metal_custom_shader_burn_wipe_1080p`（Apple M1 Max, 1080p `rgba16f`）Median `0.29 ms`（~3485 fps）。
@@ -585,14 +585,14 @@ class ICustomShaderRenderer {
 ### 阶段 3（✅ 已完成）：草稿 L2/L1 模型、`Timeline` 展开与 `RenderPlan` 接通
 
 - **Step 3.1（✅ L2 `DraftTransition` 解析与编译展开）**：
-  - 在 [draft_model.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/draft/draft_model.hpp) 新增 `TransitionLayout`、`DraftTransition`（`id`, `from_clip`, `to_clip`, `asset_id`, `duration_ms`, `alignment`, `layout: handle|ripple`, `overflow: freeze_edge|transparent|loop`）与 `DraftTrack::transitions` + `normalize_transitions()`；
+  - 在 [draft_model.hpp](../src/yacut/draft/draft_model.hpp) 新增 `TransitionLayout`、`DraftTransition`（`id`, `from_clip`, `to_clip`, `asset_id`, `duration_ms`, `alignment`, `layout: handle|ripple`, `overflow: freeze_edge|transparent|loop`）与 `DraftTrack::transitions` + `normalize_transitions()`；
   - 在 `compile_draft()` 实现严谨的 `duration + alignment` 展开逻辑（推导 `pre`/`post`、按有符号速率外推源时刻、相邻边界与比例三路交叠裁剪、`overflow_policy` 透传、伴随音频同窗同步与交叉淡化底线），同时支持 L3 路径型资源包与逻辑 `package_id` 注册绑定，并向下兼容无 `transitions[]` 的隐式 `cross_dissolve`。
 - **Step 3.2（✅ L1 `params.effects[id]` 与 `DraftIdRegistry::intern_effect`）**：
   - 补全 `DraftIdRegistry::intern_effect()` / `find_effect()`；
-  - 在 `DraftParams`（`DraftEffectParams`）与 [effect_params.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/effect_params.hpp)（`NamedAnimParam` / `AnimatedEffectParams` / `NamedEvaluatedParam` / `EvaluatedEffectParams` / `set_effect` / `find_effect` / `eval_effect`）新增 `effects` 表，支持 `bypass` 与全部 9 种 `AnimValueType`（显式 `"type"` 标签与裸字面量推断、关键帧曲线与 RFC 7396 Patch），走 `EffectParamsVersion` 原子快照零 rebuild 热更并保活伴随音频交叉淡化底线。
+  - 在 `DraftParams`（`DraftEffectParams`）与 [effect_params.hpp](../src/yacut/core/runtime/effect_params.hpp)（`NamedAnimParam` / `AnimatedEffectParams` / `NamedEvaluatedParam` / `EvaluatedEffectParams` / `set_effect` / `find_effect` / `eval_effect`）新增 `effects` 表，支持 `bypass` 与全部 9 种 `AnimValueType`（显式 `"type"` 标签与裸字面量推断、关键帧曲线与 RFC 7396 Patch），走 `EffectParamsVersion` 原子快照零 rebuild 热更并保活伴随音频交叉淡化底线。
 - **Step 3.3（✅ `RenderPlan`、`TransitionOp` 与 `YACutEditor` 全链路闭环）**：
-  - 在 [render_plan.hpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/core/runtime/render_plan.hpp) 扩展 `ClipDecodeOp::overflow_policy`、`TransitionBindingSpec`、`TrackModifierSpec::transitions`、`TransitionOp`（`instance_id`、`package_asset_id`、`bypass`、`duration_sec`、`evaluated_args`）并升级 `CachedRenderPlanBuilder` 原地刷新；
-  - 在 [clip_decode_op.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/ops/clip_decode_op.cpp) 与 [render_node_evaluator.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/render_node_evaluator.cpp) 落地共享确定性 `overflow_policy` 采样夹紧/循环；在 [transition_op.cpp](file:///Users/guangnian/extra/YACut-cli/src/yacut/editor/ops/transition_op.cpp) 落地 `bypass` 硬切、A/B 多分辨率画布 `fit_transform` 归一化、`IEffectParamEvaluator` UBO 打包与多 Pass `"rt_*"` 循环提交 `custom_shader_renderer()`（CPU/Mock 或失败时优雅降级为 `cross_dissolve`）；
+  - 在 [render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp) 扩展 `ClipDecodeOp::overflow_policy`、`TransitionBindingSpec`、`TrackModifierSpec::transitions`、`TransitionOp`（`instance_id`、`package_asset_id`、`bypass`、`duration_sec`、`evaluated_args`）并升级 `CachedRenderPlanBuilder` 原地刷新；
+  - 在 [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) 与 [render_node_evaluator.cpp](../src/yacut/editor/render_node_evaluator.cpp) 落地共享确定性 `overflow_policy` 采样夹紧/循环；在 [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) 落地 `bypass` 硬切、A/B 多分辨率画布 `fit_transform` 归一化、`IEffectParamEvaluator` UBO 打包与多 Pass `"rt_*"` 循环提交 `custom_shader_renderer()`（CPU/Mock 或失败时优雅降级为 `cross_dissolve`）；
   - 在 `YACutEditor` 接通 `register_effect_package()` / `unregister_effect_package()`、共享 `EffectPackageRegistry`（跨 Player / Exporter / Grabber 与 `clone()`）及 preview 样板草稿 `tests/data/drafts/17-preview-yafx-burn-wipe-720p.json`。
 - **验收状态**：
   - `build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `RenderPlan` / `EffectParams` / `DraftTransition` / `TransitionYafxE2E` + `yacut_engine_smoke_tests`）及 `build/asan` / `build/tsan`（零项目代码竞态）全通；
