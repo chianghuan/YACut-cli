@@ -315,12 +315,8 @@ std::shared_ptr<const effect::EffectPackage> OpContext::resolve_effect_package(
 
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {
   std::lock_guard<std::mutex> lock(mutex);
-  const auto it = image_cache_index_.find(asset_id);
-  if (it == image_cache_index_.end()) {
-    return std::nullopt;
-  }
-  image_cache_lru_.splice(image_cache_lru_.begin(), image_cache_lru_, it->second);
-  return it->second->frame;
+  core::FrameRef* hit = image_cache_.find(asset_id);
+  return hit != nullptr ? std::optional<core::FrameRef>(*hit) : std::nullopt;
 }
 
 void OpContext::put_cached_image(core::AssetId asset_id, core::FrameRef frame,
@@ -328,28 +324,7 @@ void OpContext::put_cached_image(core::AssetId asset_id, core::FrameRef frame,
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    if (const auto it = image_cache_index_.find(asset_id); it != image_cache_index_.end()) {
-      image_cache_bytes_ -= it->second->approx_bytes;
-      evicted.push_back(std::move(it->second->frame));
-      it->second->frame = std::move(frame);
-      it->second->approx_bytes = approx_bytes;
-      image_cache_bytes_ += approx_bytes;
-      image_cache_lru_.splice(image_cache_lru_.begin(), image_cache_lru_, it->second);
-    } else {
-      image_cache_lru_.push_front(ImageCacheEntry{asset_id, std::move(frame), approx_bytes});
-      image_cache_index_.emplace(asset_id, image_cache_lru_.begin());
-      image_cache_bytes_ += approx_bytes;
-    }
-
-    const std::size_t max_entries = std::max<std::size_t>(1U, image_cache_max_entries_);
-    while (image_cache_lru_.size() > max_entries ||
-           (image_cache_bytes_ > image_cache_max_bytes_ && image_cache_lru_.size() > 1U)) {
-      ImageCacheEntry& tail = image_cache_lru_.back();
-      image_cache_bytes_ -= tail.approx_bytes;
-      evicted.push_back(std::move(tail.frame));
-      image_cache_index_.erase(tail.asset_id);
-      image_cache_lru_.pop_back();
-    }
+    image_cache_.put(asset_id, std::move(frame), approx_bytes, evicted);
   }
 }
 
@@ -357,13 +332,7 @@ void OpContext::clear_image_cache() noexcept {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    evicted.reserve(image_cache_lru_.size());
-    for (auto& entry : image_cache_lru_) {
-      evicted.push_back(std::move(entry.frame));
-    }
-    image_cache_index_.clear();
-    image_cache_lru_.clear();
-    image_cache_bytes_ = 0;
+    image_cache_.clear(evicted);
   }
 }
 
@@ -371,27 +340,18 @@ void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
-    image_cache_max_entries_ = std::max<std::size_t>(1U, max_entries);
-    image_cache_max_bytes_ = max_bytes;
-    while (image_cache_lru_.size() > image_cache_max_entries_ ||
-           (image_cache_bytes_ > image_cache_max_bytes_ && image_cache_lru_.size() > 1U)) {
-      ImageCacheEntry& tail = image_cache_lru_.back();
-      image_cache_bytes_ -= tail.approx_bytes;
-      evicted.push_back(std::move(tail.frame));
-      image_cache_index_.erase(tail.asset_id);
-      image_cache_lru_.pop_back();
-    }
+    image_cache_.set_budget(max_entries, max_bytes, evicted);
   }
 }
 
 std::size_t OpContext::image_cache_size() const noexcept {
   std::lock_guard<std::mutex> lock(mutex);
-  return image_cache_lru_.size();
+  return image_cache_.size();
 }
 
 std::size_t OpContext::image_cache_bytes() const noexcept {
   std::lock_guard<std::mutex> lock(mutex);
-  return image_cache_bytes_;
+  return image_cache_.bytes();
 }
 
 void OpContext::shutdown() noexcept {

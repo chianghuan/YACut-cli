@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include "yacut/core/numeric_cast.hpp"
 #include "yacut/draft/draft_loader.hpp"
 
 // 异常可能被关闭（Android -fno-exceptions）：解析一律走非抛出重载，字段访问
@@ -87,8 +88,46 @@ std::optional<bool> read_bool(const json& object, const char* key) {
   return value->get<bool>();
 }
 
+std::int64_t saturating_add_i64(std::int64_t a, std::int64_t b) noexcept {
+  if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  if (b < 0 && a < std::numeric_limits<std::int64_t>::min() - b) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  return a + b;
+}
+
+std::int64_t saturating_sub_i64(std::int64_t a, std::int64_t b) noexcept {
+  if (b < 0 && a > std::numeric_limits<std::int64_t>::max() + b) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  if (b > 0 && a < std::numeric_limits<std::int64_t>::min() + b) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  return a - b;
+}
+
+std::int64_t safe_round_to_i64(double v) noexcept {
+  constexpr double kTwoPow63 = 9223372036854775808.0;
+  if (!std::isfinite(v)) {
+    return 0;
+  }
+  if (v >= kTwoPow63) {
+    return std::numeric_limits<std::int64_t>::max();
+  }
+  if (v <= -kTwoPow63) {
+    return std::numeric_limits<std::int64_t>::min();
+  }
+  return static_cast<std::int64_t>(std::llround(v));
+}
+
 Timestamp ms_to_ns(std::int64_t ms) noexcept {
-  return Timestamp{static_cast<std::int64_t>(ms * 1'000'000)};
+  constexpr std::int64_t kNsPerMs = 1'000'000;
+  constexpr std::int64_t kMaxSafeMs = std::numeric_limits<std::int64_t>::max() / kNsPerMs;
+  constexpr std::int64_t kMinSafeMs = std::numeric_limits<std::int64_t>::min() / kNsPerMs;
+  const std::int64_t clamped = std::clamp(ms, kMinSafeMs, kMaxSafeMs);
+  return Timestamp{clamped * kNsPerMs};
 }
 
 void push_warning(std::vector<std::string>* warnings, std::string msg) {
@@ -394,12 +433,15 @@ void parse_keyframe_timing_fields(const json& item, core::AnimKeyframe<T>& kf,
     if (ease_field->is_array() && ease_field->size() == 4U &&
         (*ease_field)[0].is_number() && (*ease_field)[1].is_number() &&
         (*ease_field)[2].is_number() && (*ease_field)[3].is_number()) {
-      kf.ease = {
-          (*ease_field)[0].get<float>(),
-          (*ease_field)[1].get<float>(),
-          (*ease_field)[2].get<float>(),
-          (*ease_field)[3].get<float>(),
-      };
+      const auto x1 = core::try_double_to_float((*ease_field)[0].get<double>());
+      const auto y1 = core::try_double_to_float((*ease_field)[1].get<double>());
+      const auto x2 = core::try_double_to_float((*ease_field)[2].get<double>());
+      const auto y2 = core::try_double_to_float((*ease_field)[3].get<double>());
+      if (x1 && y1 && x2 && y2) {
+        kf.ease = {*x1, *y1, *x2, *y2};
+      } else {
+        push_warning(warnings, kf_label + ": ease values out of float range; ignored");
+      }
     } else {
       push_warning(warnings, kf_label + ": ease must be [x1,y1,x2,y2]; ignored");
     }
@@ -440,6 +482,254 @@ void serialize_keyframe_timing_fields(const core::AnimKeyframe<T>& kf, json& ite
   }
 }
 
+// ---------- 泛型 AnimValue JSON 解析与序列化（覆盖全部 9 种 AnimValueType） ----------
+
+template <typename T>
+std::optional<T> parse_scalar_json(const json& val);
+
+template <>
+std::optional<double> parse_scalar_json<double>(const json& val) {
+  if (!val.is_number()) {
+    return std::nullopt;
+  }
+  const double d = val.get<double>();
+  return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
+}
+
+template <std::size_t N>
+std::optional<std::array<double, N>> parse_double_array(const json& val) {
+  if (!val.is_array() || val.size() != N) {
+    return std::nullopt;
+  }
+  std::array<double, N> out{};
+  for (std::size_t i = 0; i < N; ++i) {
+    const auto elem = parse_scalar_json<double>(val[i]);
+    if (!elem.has_value()) {
+      return std::nullopt;
+    }
+    out[i] = *elem;
+  }
+  return out;
+}
+
+template <>
+std::optional<std::int64_t> parse_scalar_json<std::int64_t>(const json& val) {
+  if (val.is_number_unsigned()) {
+    const auto raw = val.get<std::uint64_t>();
+    if (raw > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(raw);
+  }
+  if (!val.is_number_integer()) {
+    return std::nullopt;
+  }
+  return val.get<std::int64_t>();
+}
+
+template <>
+std::optional<core::BigNumber> parse_scalar_json<core::BigNumber>(const json& val) {
+  if (val.is_string()) {
+    return core::BigNumber::from_string(val.get<std::string>());
+  }
+  // 优先检查无符号整型，避免 (INT64_MAX, UINT64_MAX] 转 int64_t 发生负回绕。
+  if (val.is_number_unsigned()) {
+    return core::BigNumber::from_string(std::to_string(val.get<std::uint64_t>()));
+  }
+  if (val.is_number_integer()) {
+    return core::BigNumber::from_int64(val.get<std::int64_t>());
+  }
+  if (val.is_number()) {
+    return core::BigNumber::from_string(val.dump());
+  }
+  return std::nullopt;
+}
+
+template <>
+std::optional<bool> parse_scalar_json<bool>(const json& val) {
+  if (!val.is_boolean()) {
+    return std::nullopt;
+  }
+  return val.get<bool>();
+}
+
+template <>
+std::optional<core::Vec2> parse_scalar_json<core::Vec2>(const json& val) {
+  const auto arr = parse_double_array<2U>(val);
+  return arr ? std::optional<core::Vec2>(core::Vec2{(*arr)[0], (*arr)[1]}) : std::nullopt;
+}
+
+template <>
+std::optional<core::Vec3> parse_scalar_json<core::Vec3>(const json& val) {
+  const auto arr = parse_double_array<3U>(val);
+  return arr ? std::optional<core::Vec3>(core::Vec3{(*arr)[0], (*arr)[1], (*arr)[2]})
+             : std::nullopt;
+}
+
+template <>
+std::optional<core::Vec4> parse_scalar_json<core::Vec4>(const json& val) {
+  const auto arr = parse_double_array<4U>(val);
+  return arr ? std::optional<core::Vec4>(core::Vec4{(*arr)[0], (*arr)[1], (*arr)[2], (*arr)[3]})
+             : std::nullopt;
+}
+
+template <>
+std::optional<core::ColorRGBA> parse_scalar_json<core::ColorRGBA>(const json& val) {
+  const auto arr = parse_double_array<4U>(val);
+  if (!arr) {
+    return std::nullopt;
+  }
+  const auto r = core::try_double_to_float((*arr)[0]);
+  const auto g = core::try_double_to_float((*arr)[1]);
+  const auto b = core::try_double_to_float((*arr)[2]);
+  const auto a = core::try_double_to_float((*arr)[3]);
+  if (!r || !g || !b || !a) {
+    return std::nullopt;
+  }
+  return core::ColorRGBA{*r, *g, *b, *a};
+}
+
+template <>
+std::optional<std::string> parse_scalar_json<std::string>(const json& val) {
+  if (!val.is_string()) {
+    return std::nullopt;
+  }
+  return val.get<std::string>();
+}
+
+json serialize_scalar_json(double v) { return json(v); }
+json serialize_scalar_json(std::int64_t v) { return json(v); }
+json serialize_scalar_json(const core::BigNumber& v) { return json(v.to_string()); }
+json serialize_scalar_json(bool v) { return json(v); }
+json serialize_scalar_json(const core::Vec2& v) { return json::array({v.x, v.y}); }
+json serialize_scalar_json(const core::Vec3& v) { return json::array({v.x, v.y, v.z}); }
+json serialize_scalar_json(const core::Vec4& v) { return json::array({v.x, v.y, v.z, v.w}); }
+json serialize_scalar_json(const core::ColorRGBA& v) {
+  return json::array({v.r, v.g, v.b, v.a});
+}
+json serialize_scalar_json(const std::string& v) { return json(v); }
+
+template <typename T>
+std::optional<std::uint8_t> parse_interp_mode(const json& mode_field) {
+  if (mode_field.is_number_unsigned() || mode_field.is_number_integer()) {
+    const auto raw = mode_field.get<std::int64_t>();
+    if (raw >= 0 && raw <= 255) {
+      return static_cast<std::uint8_t>(raw);
+    }
+    return std::nullopt;
+  }
+  if (mode_field.is_string()) {
+    const std::string s = mode_field.get<std::string>();
+    if constexpr (std::is_same_v<T, core::ColorRGBA>) {
+      if (s == "linear_rgba") return static_cast<std::uint8_t>(core::ColorInterpMode::linear_rgba);
+      if (s == "oklab") return static_cast<std::uint8_t>(core::ColorInterpMode::oklab);
+      if (s == "hsv") return static_cast<std::uint8_t>(core::ColorInterpMode::hsv);
+      if (s == "srgb") return static_cast<std::uint8_t>(core::ColorInterpMode::srgb);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+      if (s == "hold") return static_cast<std::uint8_t>(core::StringInterpMode::hold);
+      if (s == "prefix") return static_cast<std::uint8_t>(core::StringInterpMode::prefix);
+      if (s == "edit") return static_cast<std::uint8_t>(core::StringInterpMode::edit);
+      if (s == "lex") return static_cast<std::uint8_t>(core::StringInterpMode::lex);
+    } else if constexpr (std::is_same_v<T, std::int64_t>) {
+      if (s == "linear") return std::uint8_t{0};
+      if (s == "hold") return std::uint8_t{1};
+    }
+  }
+  return std::nullopt;
+}
+
+template <typename T>
+std::vector<core::AnimKeyframe<T>> parse_anim_keyframes_array(const json& kfs_arr,
+                                                              const std::string& label,
+                                                              std::vector<std::string>* warnings,
+                                                              bool clamp_non_negative = false) {
+  std::vector<core::AnimKeyframe<T>> frames;
+  frames.reserve(kfs_arr.size());
+  for (std::size_t i = 0; i < kfs_arr.size(); ++i) {
+    const json& item = kfs_arr[i];
+    const std::string kf_label = label + ".keyframes[" + std::to_string(i) + "]";
+    if (!item.is_object()) {
+      push_warning(warnings, kf_label + ": must be an object; skipped");
+      continue;
+    }
+    const json* t_field = find_field(item, "t");
+    const json* v_field = find_field(item, "v");
+    if (t_field == nullptr || !t_field->is_number() || v_field == nullptr) {
+      push_warning(warnings, kf_label + ": missing t or v; skipped");
+      continue;
+    }
+    const double t_val = t_field->get<double>();
+    if (!std::isfinite(t_val)) {
+      push_warning(warnings, kf_label + ": non-finite t; skipped");
+      continue;
+    }
+    auto parsed_v = parse_scalar_json<T>(*v_field);
+    if (!parsed_v.has_value()) {
+      push_warning(warnings, kf_label + ": invalid v for declared type; skipped");
+      continue;
+    }
+    core::AnimKeyframe<T> kf;
+    kf.t = t_val;
+    if constexpr (std::is_same_v<T, double>) {
+      kf.value = (clamp_non_negative && *parsed_v < 0.0) ? 0.0 : *parsed_v;
+    } else {
+      (void)clamp_non_negative;
+      kf.value = std::move(*parsed_v);
+    }
+    parse_keyframe_timing_fields(item, kf, kf_label, warnings);
+
+    if (const json* mode_field = find_field(item, "mode"); mode_field != nullptr) {
+      if (const auto parsed_mode = parse_interp_mode<T>(*mode_field); parsed_mode.has_value()) {
+        kf.mode = *parsed_mode;
+      } else {
+        push_warning(warnings, kf_label + ": invalid mode; ignored");
+      }
+    }
+
+    if constexpr (std::is_same_v<T, core::Vec2> || std::is_same_v<T, core::Vec3>) {
+      if (const json* in_sp = find_field(item, "in_spatial"); in_sp != nullptr) {
+        if (auto parsed_sp = parse_scalar_json<T>(*in_sp); parsed_sp.has_value()) {
+          kf.in_spatial = *parsed_sp;
+          kf.has_spatial = true;
+        } else {
+          push_warning(warnings, kf_label + ".in_spatial: invalid vector; ignored");
+        }
+      }
+      if (const json* out_sp = find_field(item, "out_spatial"); out_sp != nullptr) {
+        if (auto parsed_sp = parse_scalar_json<T>(*out_sp); parsed_sp.has_value()) {
+          kf.out_spatial = *parsed_sp;
+          kf.has_spatial = true;
+        } else {
+          push_warning(warnings, kf_label + ".out_spatial: invalid vector; ignored");
+        }
+      }
+    }
+
+    frames.push_back(std::move(kf));
+  }
+  return frames;
+}
+
+template <typename T>
+json serialize_anim_keyframes_json(const std::vector<core::AnimKeyframe<T>>& keyframes) {
+  json arr = json::array();
+  for (const auto& kf : keyframes) {
+    json item = json{{"t", kf.t}, {"v", serialize_scalar_json(kf.value)}};
+    serialize_keyframe_timing_fields(kf, item);
+    if (kf.mode != 0U) {
+      item["mode"] = static_cast<std::uint32_t>(kf.mode);
+    }
+    if constexpr (std::is_same_v<T, core::Vec2> || std::is_same_v<T, core::Vec3>) {
+      if (kf.has_spatial) {
+        item["in_spatial"] = serialize_scalar_json(kf.in_spatial);
+        item["out_spatial"] = serialize_scalar_json(kf.out_spatial);
+      }
+    }
+    arr.push_back(std::move(item));
+  }
+  return arr;
+}
+
 std::optional<core::AnimTrack<double>> parse_anim_double(const json& field, double default_val,
                                                          bool clamp_non_negative,
                                                          const std::string& label,
@@ -448,12 +738,12 @@ std::optional<core::AnimTrack<double>> parse_anim_double(const json& field, doub
     return core::AnimTrack<double>(default_val);
   }
   if (field.is_number()) {
-    const double raw = field.get<double>();
-    if (!std::isfinite(raw)) {
+    const auto parsed = parse_scalar_json<double>(field);
+    if (!parsed.has_value()) {
       push_warning(warnings, label + ": non-finite number ignored");
       return std::nullopt;
     }
-    const double v = (clamp_non_negative && raw < 0.0) ? 0.0 : raw;
+    const double v = (clamp_non_negative && *parsed < 0.0) ? 0.0 : *parsed;
     return core::AnimTrack<double>(v);
   }
   if (field.is_object()) {
@@ -462,33 +752,7 @@ std::optional<core::AnimTrack<double>> parse_anim_double(const json& field, doub
       push_warning(warnings, label + ": keyframe object must contain a keyframes array; ignored");
       return std::nullopt;
     }
-    std::vector<core::AnimKeyframe<double>> frames;
-    frames.reserve(kfs->size());
-    for (std::size_t i = 0; i < kfs->size(); ++i) {
-      const json& item = (*kfs)[i];
-      const std::string kf_label = label + ".keyframes[" + std::to_string(i) + "]";
-      if (!item.is_object()) {
-        push_warning(warnings, kf_label + ": must be an object; skipped");
-        continue;
-      }
-      const json* t_field = find_field(item, "t");
-      const json* v_field = find_field(item, "v");
-      if (t_field == nullptr || !t_field->is_number() || v_field == nullptr || !v_field->is_number()) {
-        push_warning(warnings, kf_label + ": missing numeric t/v; skipped");
-        continue;
-      }
-      const double t_val = t_field->get<double>();
-      const double v_raw = v_field->get<double>();
-      if (!std::isfinite(t_val) || !std::isfinite(v_raw)) {
-        push_warning(warnings, kf_label + ": non-finite t/v; skipped");
-        continue;
-      }
-      core::AnimKeyframe<double> kf;
-      kf.t = t_val;
-      kf.value = (clamp_non_negative && v_raw < 0.0) ? 0.0 : v_raw;
-      parse_keyframe_timing_fields(item, kf, kf_label, warnings);
-      frames.push_back(std::move(kf));
-    }
+    auto frames = parse_anim_keyframes_array<double>(*kfs, label, warnings, clamp_non_negative);
     if (frames.empty()) {
       return core::AnimTrack<double>(default_val);
     }
@@ -502,13 +766,7 @@ json serialize_anim_double(const core::AnimTrack<double>& track) {
   if (track.is_constant()) {
     return json(track.constant);
   }
-  json arr = json::array();
-  for (const core::AnimKeyframe<double>& kf : track.keyframes) {
-    json item = json{{"t", kf.t}, {"v", kf.value}};
-    serialize_keyframe_timing_fields(kf, item);
-    arr.push_back(std::move(item));
-  }
-  return json{{"keyframes", std::move(arr)}};
+  return json{{"keyframes", serialize_anim_keyframes_json(track.keyframes)}};
 }
 
 core::AnimTrack<double> scale_anim_track(const core::AnimTrack<double>& track, double factor) {
@@ -950,139 +1208,6 @@ void parse_transitions(const json& track_obj, const std::string& track_id, Track
   out_track.normalize_transitions();
 }
 
-// ---------- 泛型 AnimValue JSON 解析与序列化（覆盖全部 9 种 AnimValueType） ----------
-
-template <typename T>
-std::optional<T> parse_scalar_json(const json& val);
-
-template <>
-std::optional<double> parse_scalar_json<double>(const json& val) {
-  if (!val.is_number()) {
-    return std::nullopt;
-  }
-  const double d = val.get<double>();
-  return std::isfinite(d) ? std::optional<double>(d) : std::nullopt;
-}
-
-template <>
-std::optional<std::int64_t> parse_scalar_json<std::int64_t>(const json& val) {
-  if (val.is_number_unsigned()) {
-    const auto raw = val.get<std::uint64_t>();
-    if (raw > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
-      return std::nullopt;
-    }
-    return static_cast<std::int64_t>(raw);
-  }
-  if (!val.is_number_integer()) {
-    return std::nullopt;
-  }
-  return val.get<std::int64_t>();
-}
-
-template <>
-std::optional<core::BigNumber> parse_scalar_json<core::BigNumber>(const json& val) {
-  if (val.is_string()) {
-    return core::BigNumber::from_string(val.get<std::string>());
-  }
-  // 优先检查无符号整型，避免 (INT64_MAX, UINT64_MAX] 转 int64_t 发生负回绕。
-  if (val.is_number_unsigned()) {
-    return core::BigNumber::from_string(std::to_string(val.get<std::uint64_t>()));
-  }
-  if (val.is_number_integer()) {
-    return core::BigNumber::from_int64(val.get<std::int64_t>());
-  }
-  if (val.is_number()) {
-    return core::BigNumber::from_string(val.dump());
-  }
-  return std::nullopt;
-}
-
-template <>
-std::optional<bool> parse_scalar_json<bool>(const json& val) {
-  if (!val.is_boolean()) {
-    return std::nullopt;
-  }
-  return val.get<bool>();
-}
-
-template <>
-std::optional<core::Vec2> parse_scalar_json<core::Vec2>(const json& val) {
-  if (!val.is_array() || val.size() != 2U) {
-    return std::nullopt;
-  }
-  const auto x = parse_scalar_json<double>(val[0]);
-  const auto y = parse_scalar_json<double>(val[1]);
-  if (!x || !y) {
-    return std::nullopt;
-  }
-  return core::Vec2{*x, *y};
-}
-
-template <>
-std::optional<core::Vec3> parse_scalar_json<core::Vec3>(const json& val) {
-  if (!val.is_array() || val.size() != 3U) {
-    return std::nullopt;
-  }
-  const auto x = parse_scalar_json<double>(val[0]);
-  const auto y = parse_scalar_json<double>(val[1]);
-  const auto z = parse_scalar_json<double>(val[2]);
-  if (!x || !y || !z) {
-    return std::nullopt;
-  }
-  return core::Vec3{*x, *y, *z};
-}
-
-template <>
-std::optional<core::Vec4> parse_scalar_json<core::Vec4>(const json& val) {
-  if (!val.is_array() || val.size() != 4U) {
-    return std::nullopt;
-  }
-  const auto x = parse_scalar_json<double>(val[0]);
-  const auto y = parse_scalar_json<double>(val[1]);
-  const auto z = parse_scalar_json<double>(val[2]);
-  const auto w = parse_scalar_json<double>(val[3]);
-  if (!x || !y || !z || !w) {
-    return std::nullopt;
-  }
-  return core::Vec4{*x, *y, *z, *w};
-}
-
-template <>
-std::optional<core::ColorRGBA> parse_scalar_json<core::ColorRGBA>(const json& val) {
-  if (!val.is_array() || val.size() != 4U) {
-    return std::nullopt;
-  }
-  const auto r = parse_scalar_json<double>(val[0]);
-  const auto g = parse_scalar_json<double>(val[1]);
-  const auto b = parse_scalar_json<double>(val[2]);
-  const auto a = parse_scalar_json<double>(val[3]);
-  if (!r || !g || !b || !a) {
-    return std::nullopt;
-  }
-  return core::ColorRGBA{static_cast<float>(*r), static_cast<float>(*g),
-                         static_cast<float>(*b), static_cast<float>(*a)};
-}
-
-template <>
-std::optional<std::string> parse_scalar_json<std::string>(const json& val) {
-  if (!val.is_string()) {
-    return std::nullopt;
-  }
-  return val.get<std::string>();
-}
-
-json serialize_scalar_json(double v) { return json(v); }
-json serialize_scalar_json(std::int64_t v) { return json(v); }
-json serialize_scalar_json(const core::BigNumber& v) { return json(v.to_string()); }
-json serialize_scalar_json(bool v) { return json(v); }
-json serialize_scalar_json(const core::Vec2& v) { return json::array({v.x, v.y}); }
-json serialize_scalar_json(const core::Vec3& v) { return json::array({v.x, v.y, v.z}); }
-json serialize_scalar_json(const core::Vec4& v) { return json::array({v.x, v.y, v.z, v.w}); }
-json serialize_scalar_json(const core::ColorRGBA& v) {
-  return json::array({v.r, v.g, v.b, v.a});
-}
-json serialize_scalar_json(const std::string& v) { return json(v); }
-
 std::optional<core::AnimValueType> infer_anim_value_type(const json& val) noexcept {
   if (val.is_boolean()) {
     return core::AnimValueType::boolean;
@@ -1112,35 +1237,6 @@ std::optional<core::AnimValueType> infer_anim_value_type(const json& val) noexce
 }
 
 template <typename T>
-std::optional<std::uint8_t> parse_interp_mode(const json& mode_field) {
-  if (mode_field.is_number_unsigned() || mode_field.is_number_integer()) {
-    const auto raw = mode_field.get<std::int64_t>();
-    if (raw >= 0 && raw <= 255) {
-      return static_cast<std::uint8_t>(raw);
-    }
-    return std::nullopt;
-  }
-  if (mode_field.is_string()) {
-    const std::string s = mode_field.get<std::string>();
-    if constexpr (std::is_same_v<T, core::ColorRGBA>) {
-      if (s == "linear_rgba") return static_cast<std::uint8_t>(core::ColorInterpMode::linear_rgba);
-      if (s == "oklab") return static_cast<std::uint8_t>(core::ColorInterpMode::oklab);
-      if (s == "hsv") return static_cast<std::uint8_t>(core::ColorInterpMode::hsv);
-      if (s == "srgb") return static_cast<std::uint8_t>(core::ColorInterpMode::srgb);
-    } else if constexpr (std::is_same_v<T, std::string>) {
-      if (s == "hold") return static_cast<std::uint8_t>(core::StringInterpMode::hold);
-      if (s == "prefix") return static_cast<std::uint8_t>(core::StringInterpMode::prefix);
-      if (s == "edit") return static_cast<std::uint8_t>(core::StringInterpMode::edit);
-      if (s == "lex") return static_cast<std::uint8_t>(core::StringInterpMode::lex);
-    } else if constexpr (std::is_same_v<T, std::int64_t>) {
-      if (s == "linear") return std::uint8_t{0};
-      if (s == "hold") return std::uint8_t{1};
-    }
-  }
-  return std::nullopt;
-}
-
-template <typename T>
 std::optional<core::AnimTrack<T>> parse_typed_anim_track(const json& field, bool is_wrapped_obj,
                                                          const std::string& label,
                                                          std::vector<std::string>* warnings) {
@@ -1158,65 +1254,7 @@ std::optional<core::AnimTrack<T>> parse_typed_anim_track(const json& field, bool
       push_warning(warnings, label + ": keyframes must be an array; ignored");
       return std::nullopt;
     }
-    std::vector<core::AnimKeyframe<T>> frames;
-    frames.reserve(kfs->size());
-    for (std::size_t i = 0; i < kfs->size(); ++i) {
-      const json& item = (*kfs)[i];
-      const std::string kf_label = label + ".keyframes[" + std::to_string(i) + "]";
-      if (!item.is_object()) {
-        push_warning(warnings, kf_label + ": must be an object; skipped");
-        continue;
-      }
-      const json* t_field = find_field(item, "t");
-      const json* v_field = find_field(item, "v");
-      if (t_field == nullptr || !t_field->is_number() || v_field == nullptr) {
-        push_warning(warnings, kf_label + ": missing t or v; skipped");
-        continue;
-      }
-      const double t_val = t_field->get<double>();
-      if (!std::isfinite(t_val)) {
-        push_warning(warnings, kf_label + ": non-finite t; skipped");
-        continue;
-      }
-      auto parsed_v = parse_scalar_json<T>(*v_field);
-      if (!parsed_v.has_value()) {
-        push_warning(warnings, kf_label + ": invalid v for declared type; skipped");
-        continue;
-      }
-      core::AnimKeyframe<T> kf;
-      kf.t = t_val;
-      kf.value = std::move(*parsed_v);
-      parse_keyframe_timing_fields(item, kf, kf_label, warnings);
-
-      if (const json* mode_field = find_field(item, "mode"); mode_field != nullptr) {
-        if (const auto parsed_mode = parse_interp_mode<T>(*mode_field); parsed_mode.has_value()) {
-          kf.mode = *parsed_mode;
-        } else {
-          push_warning(warnings, kf_label + ": invalid mode; ignored");
-        }
-      }
-
-      if constexpr (std::is_same_v<T, core::Vec2> || std::is_same_v<T, core::Vec3>) {
-        if (const json* in_sp = find_field(item, "in_spatial"); in_sp != nullptr) {
-          if (auto parsed_sp = parse_scalar_json<T>(*in_sp); parsed_sp.has_value()) {
-            kf.in_spatial = *parsed_sp;
-            kf.has_spatial = true;
-          } else {
-            push_warning(warnings, kf_label + ".in_spatial: invalid vector; ignored");
-          }
-        }
-        if (const json* out_sp = find_field(item, "out_spatial"); out_sp != nullptr) {
-          if (auto parsed_sp = parse_scalar_json<T>(*out_sp); parsed_sp.has_value()) {
-            kf.out_spatial = *parsed_sp;
-            kf.has_spatial = true;
-          } else {
-            push_warning(warnings, kf_label + ".out_spatial: invalid vector; ignored");
-          }
-        }
-      }
-
-      frames.push_back(std::move(kf));
-    }
+    auto frames = parse_anim_keyframes_array<T>(*kfs, label, warnings);
     if (frames.empty()) {
       push_warning(warnings, label + ": keyframes array has no valid entries; ignored");
       return std::nullopt;
@@ -1323,31 +1361,13 @@ json serialize_anim_value_json(const core::AnimValue& value) {
   const std::string type_name(core::anim_value_type_name(core::anim_value_type(value)));
   return std::visit(
       [&](const auto& track) -> json {
-        using TrackT = std::decay_t<decltype(track)>;
-        using T = std::decay_t<decltype(track.constant)>;
         json out = json::object();
         out["type"] = type_name;
         if (track.is_constant()) {
           out["value"] = serialize_scalar_json(track.constant);
           return out;
         }
-        json arr = json::array();
-        for (const auto& kf : track.keyframes) {
-          json item = json{{"t", kf.t}, {"v", serialize_scalar_json(kf.value)}};
-          serialize_keyframe_timing_fields(kf, item);
-          if (kf.mode != 0U) {
-            item["mode"] = static_cast<std::uint32_t>(kf.mode);
-          }
-          if constexpr (std::is_same_v<T, core::Vec2> || std::is_same_v<T, core::Vec3>) {
-            if (kf.has_spatial) {
-              item["in_spatial"] = serialize_scalar_json(kf.in_spatial);
-              item["out_spatial"] = serialize_scalar_json(kf.out_spatial);
-            }
-          }
-          arr.push_back(std::move(item));
-        }
-        (void)sizeof(TrackT);
-        out["keyframes"] = std::move(arr);
+        out["keyframes"] = serialize_anim_keyframes_json(track.keyframes);
         return out;
       },
       value);
@@ -1483,17 +1503,20 @@ TrackExpansionResult expand_track_clips_and_transitions(
       continue;
     }
 
-    const std::int64_t dur_ms = clip_spec.timeline_end_ms - clip_spec.timeline_start_ms;
+    const std::int64_t dur_ms =
+        saturating_sub_i64(clip_spec.timeline_end_ms, clip_spec.timeline_start_ms);
     const Timestamp window_ns = ms_to_ns(dur_ms);
     const double span_value = static_cast<double>(window_ns.count()) * speed;
-    if (!(span_value >= 1.0) ||
-        span_value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+    constexpr double kTwoPow63 = 9223372036854775808.0;
+    if (!(span_value >= 1.0) || !std::isfinite(span_value) || span_value >= kTwoPow63) {
       push_warning(warnings, label + ": timeline window is too short for the given speed; skipped");
       continue;
     }
-    const auto span_ns = static_cast<std::int64_t>(std::llround(span_value));
+    const std::int64_t span_ns = safe_round_to_i64(span_value);
     const Timestamp source_in = ms_to_ns(source_begin);
-    const Timestamp source_out = Timestamp{source_in.count() + (reversed ? -span_ns : span_ns)};
+    const Timestamp source_out =
+        Timestamp{reversed ? saturating_sub_i64(source_in.count(), span_ns)
+                           : saturating_add_i64(source_in.count(), span_ns)};
 
     ExpandedTrackClip exp;
     exp.spec = &clip_spec;
@@ -1589,9 +1612,9 @@ TrackExpansionResult expand_track_clips_and_transitions(
       }
       et.effective_dur_ms = eff;
     } else {
-      std::int64_t pre =
-          static_cast<std::int64_t>(std::llround(static_cast<double>(tr.duration_ms) * alignment));
-      std::int64_t post = tr.duration_ms - pre;
+      std::int64_t pre = safe_round_to_i64(static_cast<double>(tr.duration_ms) * alignment);
+      pre = std::clamp<std::int64_t>(pre, 0, tr.duration_ms);
+      std::int64_t post = saturating_sub_i64(tr.duration_ms, pre);
       if (pre > out.clips[from_idx].orig_dur_ms) {
         push_warning(warnings, label + ": handle pre window exceeds from_clip duration; clamped");
         pre = out.clips[from_idx].orig_dur_ms;
@@ -1602,7 +1625,7 @@ TrackExpansionResult expand_track_clips_and_transitions(
       }
       et.pre_ms = pre;
       et.post_ms = post;
-      et.effective_dur_ms = pre + post;
+      et.effective_dur_ms = saturating_add_i64(pre, post);
     }
 
     if (et.effective_dur_ms <= 0) {
@@ -1628,24 +1651,26 @@ TrackExpansionResult expand_track_clips_and_transitions(
     const std::int64_t consume_r =
         (right_tr.spec->layout == TransitionLayout::ripple) ? right_tr.effective_dur_ms : right_tr.pre_ms;
     const std::int64_t avail = out.clips[i].orig_dur_ms;
-    if (consume_l + consume_r > avail) {
+    if (saturating_add_i64(consume_l, consume_r) > avail) {
       push_warning(warnings, "track '" + track_spec.id + "' clip '" + out.clips[i].spec->id +
                                  "': adjacent transitions overlap; clamped to prevent 3-way overlap");
-      const double total = static_cast<double>(consume_l + consume_r);
-      const std::int64_t new_l = static_cast<std::int64_t>(
-          std::floor(static_cast<double>(avail) * static_cast<double>(consume_l) / total));
-      const std::int64_t new_r = avail - new_l;
+      const double total = static_cast<double>(consume_l) + static_cast<double>(consume_r);
+      const std::int64_t new_l = std::clamp<std::int64_t>(
+          safe_round_to_i64(std::floor(static_cast<double>(avail) *
+                                       static_cast<double>(consume_l) / total)),
+          0, avail);
+      const std::int64_t new_r = saturating_sub_i64(avail, new_l);
       if (left_tr.spec->layout == TransitionLayout::ripple) {
         left_tr.effective_dur_ms = new_l;
       } else {
         left_tr.post_ms = new_l;
-        left_tr.effective_dur_ms = left_tr.pre_ms + left_tr.post_ms;
+        left_tr.effective_dur_ms = saturating_add_i64(left_tr.pre_ms, left_tr.post_ms);
       }
       if (right_tr.spec->layout == TransitionLayout::ripple) {
         right_tr.effective_dur_ms = new_r;
       } else {
         right_tr.pre_ms = new_r;
-        right_tr.effective_dur_ms = right_tr.pre_ms + right_tr.post_ms;
+        right_tr.effective_dur_ms = saturating_add_i64(right_tr.pre_ms, right_tr.post_ms);
       }
     }
   }
@@ -1672,10 +1697,11 @@ TrackExpansionResult expand_track_clips_and_transitions(
       const std::int64_t to_orig_start = to.orig_start_ms;
       for (std::size_t k = 0; k < out.clips.size(); ++k) {
         if (k == et.to_idx || (k != et.from_idx && out.clips[k].orig_start_ms >= to_orig_start)) {
-          out.clips[k].timeline_start_ms =
-              std::max<std::int64_t>(0, out.clips[k].timeline_start_ms - et.effective_dur_ms);
+          out.clips[k].timeline_start_ms = std::max<std::int64_t>(
+              0, saturating_sub_i64(out.clips[k].timeline_start_ms, et.effective_dur_ms));
           out.clips[k].timeline_end_ms = std::max<std::int64_t>(
-              out.clips[k].timeline_start_ms + 1, out.clips[k].timeline_end_ms - et.effective_dur_ms);
+              saturating_add_i64(out.clips[k].timeline_start_ms, 1),
+              saturating_sub_i64(out.clips[k].timeline_end_ms, et.effective_dur_ms));
         }
       }
     } else {
@@ -1684,26 +1710,28 @@ TrackExpansionResult expand_track_clips_and_transitions(
         return incoming != core::EdgeOverflowPolicy::transparent ? incoming : current;
       };
       if (et.post_ms > 0) {
-        from.timeline_end_ms += et.post_ms;
+        from.timeline_end_ms = saturating_add_i64(from.timeline_end_ms, et.post_ms);
         const Timestamp post_ns = ms_to_ns(et.post_ms);
         if (from.is_image) {
-          from.source_out += post_ns;
+          from.source_out = Timestamp{saturating_add_i64(from.source_out.count(), post_ns.count())};
         } else {
           const double signed_rate = from.reversed ? -from.speed : from.speed;
-          from.source_out += Timestamp{static_cast<std::int64_t>(
-              std::llround(static_cast<double>(post_ns.count()) * signed_rate))};
+          const std::int64_t delta_ns =
+              safe_round_to_i64(static_cast<double>(post_ns.count()) * signed_rate);
+          from.source_out = Timestamp{saturating_add_i64(from.source_out.count(), delta_ns)};
         }
         from.overflow_policy = merge_overflow(from.overflow_policy, et.spec->overflow);
       }
       if (et.pre_ms > 0) {
-        to.timeline_start_ms -= et.pre_ms;
+        to.timeline_start_ms = saturating_sub_i64(to.timeline_start_ms, et.pre_ms);
         const Timestamp pre_ns = ms_to_ns(et.pre_ms);
         if (to.is_image) {
-          to.source_out += pre_ns;
+          to.source_out = Timestamp{saturating_add_i64(to.source_out.count(), pre_ns.count())};
         } else {
           const double signed_rate = to.reversed ? -to.speed : to.speed;
-          to.source_in -= Timestamp{static_cast<std::int64_t>(
-              std::llround(static_cast<double>(pre_ns.count()) * signed_rate))};
+          const std::int64_t delta_ns =
+              safe_round_to_i64(static_cast<double>(pre_ns.count()) * signed_rate);
+          to.source_in = Timestamp{saturating_sub_i64(to.source_in.count(), delta_ns)};
         }
         to.overflow_policy = merge_overflow(to.overflow_policy, et.spec->overflow);
       }
@@ -2089,6 +2117,40 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
   return indent < 0 ? root.dump() : root.dump(indent);
 }
 
+namespace {
+
+void populate_track_audio_params(EffectParams& out, TrackId track_id, const DraftTrackParams& tp) {
+  if (tp != DraftTrackParams{}) {
+    out.set_track_audio(track_id, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
+  }
+}
+
+void populate_clip_effect_params(EffectParams& out, TrackId track_id, ClipId clip_id,
+                                 TrackKind track_kind, const DraftClipParams& cp,
+                                 const DraftCanvas& canvas, bool is_image,
+                                 std::int64_t effective_fade_in_ms,
+                                 std::int64_t effective_fade_out_ms) {
+  if (track_kind == TrackKind::video && clip_has_visual_override(cp)) {
+    out.set(track_id, clip_id, compile_animated_layer_params(cp, canvas));
+  }
+  const bool need_clip_audio_entry =
+      !is_image &&
+      (clip_has_audio_override(cp) || effective_fade_in_ms > 0 || effective_fade_out_ms > 0);
+  if (need_clip_audio_entry) {
+    out.set_clip_audio(track_id, clip_id,
+                       core::AnimatedClipAudioParams{cp.volume, cp.mute, effective_fade_in_ms,
+                                                     effective_fade_out_ms});
+  }
+}
+
+void populate_effect_entry(EffectParams& out, EffectId effect_id, const DraftEffectParams& dep) {
+  if (dep != DraftEffectParams{}) {
+    out.set_effect(effect_id, compile_animated_effect_params(dep));
+  }
+}
+
+}  // namespace
+
 Expected<LoadResult> compile_draft(const DraftDocument& document, const PathResolver& paths,
                                    AssetOpener& opener, DraftIdRegistry* id_registry) {
   if (!document.media || !document.topology) {
@@ -2161,10 +2223,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     result.track_order.push_back(track);
 
     const DraftTrackParams& tp = params.track_params(track_spec.id);
-    if (tp != DraftTrackParams{}) {
-      result.effect_params.set_track_audio(
-          track, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
-    }
+    populate_track_audio_params(result.effect_params, track, tp);
     const bool track_static_zero = (tp.volume.is_constant() && tp.volume.constant <= 0.0);
     const double raw_track_vol = tp.volume.is_constant() ? tp.volume.constant : 1.0;
     const float track_volume = (!std::isfinite(raw_track_vol) || raw_track_vol <= 0.0)
@@ -2234,18 +2293,9 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       }
       expanded_clip_ids[idx] = clip.id;
 
-      if (track_spec.kind == TrackKind::video && clip_has_visual_override(cp)) {
-        result.effect_params.set(track, clip.id, compile_animated_layer_params(cp, media.canvas));
-      }
-      const bool need_clip_audio_entry =
-          !exp.is_image &&
-          (clip_has_audio_override(cp) || effective_fade_in_ms > 0 || effective_fade_out_ms > 0);
-      if (need_clip_audio_entry) {
-        result.effect_params.set_clip_audio(
-            track, clip.id,
-            core::AnimatedClipAudioParams{cp.volume, cp.mute, effective_fade_in_ms,
-                                          effective_fade_out_ms});
-      }
+      populate_clip_effect_params(result.effect_params, track, clip.id, track_spec.kind, cp,
+                                  media.canvas, exp.is_image, effective_fade_in_ms,
+                                  effective_fade_out_ms);
     }
 
     if (!expanded.transitions.empty()) {
@@ -2291,10 +2341,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         binding.mode = std::move(mode);
         modifier.transitions.push_back(std::move(binding));
 
-        const DraftEffectParams& dep = params.effect_params(tr.id);
-        if (dep != DraftEffectParams{}) {
-          result.effect_params.set_effect(effect_id, compile_animated_effect_params(dep));
-        }
+        populate_effect_entry(result.effect_params, effect_id, params.effect_params(tr.id));
       }
       if (modifier.transitions.empty()) {
         result.track_modifiers.erase(track);
@@ -2325,10 +2372,7 @@ EffectParams build_effect_params(const DraftDocument& document,
     if (!track_id) {
       continue;
     }
-    const DraftTrackParams& tp = params.track_params(track_spec.id);
-    if (tp != DraftTrackParams{}) {
-      out.set_track_audio(*track_id, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
-    }
+    populate_track_audio_params(out, *track_id, params.track_params(track_spec.id));
 
     const TrackExpansionResult expanded =
         expand_track_clips_and_transitions(track_spec, seen_transition_ids, nullptr);
@@ -2340,33 +2384,21 @@ EffectParams build_effect_params(const DraftDocument& document,
       if (!clip_id) {
         continue;
       }
-      if (track_spec.kind == TrackKind::video && clip_has_visual_override(cp)) {
-        out.set(*track_id, *clip_id, compile_animated_layer_params(cp, canvas));
-      }
       const std::int64_t effective_fade_in_ms =
           exp.is_image ? 0 : std::max(cp.fade_in_ms, exp.transition_fade_in_ms);
       const std::int64_t effective_fade_out_ms =
           exp.is_image ? 0 : std::max(cp.fade_out_ms, exp.transition_fade_out_ms);
-      const bool need_clip_audio_entry =
-          !exp.is_image &&
-          (clip_has_audio_override(cp) || effective_fade_in_ms > 0 || effective_fade_out_ms > 0);
-      if (need_clip_audio_entry) {
-        out.set_clip_audio(*track_id, *clip_id,
-                           core::AnimatedClipAudioParams{cp.volume, cp.mute, effective_fade_in_ms,
-                                                         effective_fade_out_ms});
-      }
+      populate_clip_effect_params(out, *track_id, *clip_id, track_spec.kind, cp, canvas,
+                                  exp.is_image, effective_fade_in_ms, effective_fade_out_ms);
     }
   }
 
   for (const auto& [effect_key, dep] : params.effects) {
-    if (dep == DraftEffectParams{}) {
-      continue;
-    }
     const auto effect_id = id_registry.find_effect(effect_key);
     if (!effect_id) {
       continue;
     }
-    out.set_effect(*effect_id, compile_animated_effect_params(dep));
+    populate_effect_entry(out, *effect_id, dep);
   }
   return out;
 }

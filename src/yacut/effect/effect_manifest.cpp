@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "yacut/core/numeric_cast.hpp"
 #include "yacut/effect/spirv_validator.hpp"
 
 namespace yacut::effect {
@@ -146,8 +147,12 @@ std::optional<EvaluatedValue> parse_default_value(const json& v, AnimValueType t
       const auto b = read_number(v[2]);
       const auto a = read_number(v[3]);
       if (!r || !g || !b || !a) return std::nullopt;
-      return EvaluatedValue{ColorRGBA{static_cast<float>(*r), static_cast<float>(*g),
-                                      static_cast<float>(*b), static_cast<float>(*a)}};
+      const auto rf = core::try_double_to_float(*r);
+      const auto gf = core::try_double_to_float(*g);
+      const auto bf = core::try_double_to_float(*b);
+      const auto af = core::try_double_to_float(*a);
+      if (!rf || !gf || !bf || !af) return std::nullopt;
+      return EvaluatedValue{ColorRGBA{*rf, *gf, *bf, *af}};
     }
     case AnimValueType::string: {
       if (!v.is_string()) return std::nullopt;

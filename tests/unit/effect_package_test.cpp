@@ -549,7 +549,7 @@ TEST(effect_package, PathTraversalRejectionInvalidSpirvInZipAndRegistryConcurren
   EffectPackageRegistry registry;
 
   // 1. Path traversal / absolute paths inside ZIP must be rejected.
-  for (const std::string& bad_entry :
+  for (const char* bad_entry :
        {"../evil.txt", "/etc/passwd", "shaders/../../escape.spv", "assets\\backslash.png"}) {
     const auto bad_zip = build_store_zip({
         {"manifest.json", manifest},

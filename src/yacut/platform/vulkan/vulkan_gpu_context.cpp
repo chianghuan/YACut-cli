@@ -618,7 +618,11 @@ bool VulkanGpuContext::Impl::submit_locked(VkCommandBuffer cmd, VkFence fence,
       submit.pWaitDstStageMask = &wait_stage;
     }
   }
-  return vkQueueSubmit(graphics_queue, 1, &submit, fence) == VK_SUCCESS;
+  const bool submitted = (vkQueueSubmit(graphics_queue, 1, &submit, fence) == VK_SUCCESS);
+  if (!submitted && signal_seq > 0 && signal_seq == timeline_value) {
+    --timeline_value;
+  }
+  return submitted;
 }
 
 bool VulkanGpuContext::Impl::wait_timeline(std::uint64_t seq) noexcept {

@@ -489,10 +489,25 @@ TEST(TransitionYafxE2E, CorruptYafxFailsOnceAtLoadAndDoesNotRetryDiskPerFrame) {
 
   const std::filesystem::path media_dir =
       std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p";
-  std::filesystem::create_symlink(media_dir / "BigBuckBunny-720p-av.mp4", temp_root / "bbb.mp4",
-                                  ec);
+  const auto stage_media_file = [](const std::filesystem::path& src,
+                                   const std::filesystem::path& dst,
+                                   std::error_code& stage_ec) {
+    std::filesystem::create_symlink(src, dst, stage_ec);
+    if (!stage_ec) {
+      return;
+    }
+    stage_ec.clear();
+    std::filesystem::create_hard_link(src, dst, stage_ec);
+    if (!stage_ec) {
+      return;
+    }
+    stage_ec.clear();
+    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing,
+                               stage_ec);
+  };
+  stage_media_file(media_dir / "BigBuckBunny-720p-av.mp4", temp_root / "bbb.mp4", ec);
   ASSERT_FALSE(ec);
-  std::filesystem::create_symlink(media_dir / "Sintel-720p.mp4", temp_root / "sintel.mp4", ec);
+  stage_media_file(media_dir / "Sintel-720p.mp4", temp_root / "sintel.mp4", ec);
   ASSERT_FALSE(ec);
 
   const std::filesystem::path broken_path = temp_root / "broken.yafx";

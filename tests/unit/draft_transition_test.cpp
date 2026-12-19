@@ -219,7 +219,12 @@ TEST(DraftTransition, ApplyParamsPatchEffectsRfc7396) {
   DraftTrack v1;
   v1.id = "v1";
   v1.kind = TrackKind::video;
-  v1.transitions.push_back(DraftTransition{.id = "tr_1", .from_clip = "c1", .to_clip = "c2", .duration_ms = 1000});
+  DraftTransition tr;
+  tr.id = "tr_1";
+  tr.from_clip = "c1";
+  tr.to_clip = "c2";
+  tr.duration_ms = 1000;
+  v1.transitions.push_back(std::move(tr));
   topo.tracks.push_back(std::move(v1));
 
   DraftParams params;
@@ -704,4 +709,81 @@ TEST(DraftTransition, BigNumberUnsignedAboveInt64MaxAndOverflowPolicyPreference)
       loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
   ASSERT_TRUE(c2 != nullptr);
   EXPECT_EQ(c2->overflow_policy, EdgeOverflowPolicy::freeze_edge);
+}
+
+TEST(DraftTransition, ExtremeUntrustedTimestampsAndFloatOverflowAreSafe) {
+  const std::string json_text = R"({
+    "version": 2,
+    "canvas": { "width": 640, "height": 360 },
+    "assets": { "a": { "path": "a.mp4" } },
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "video",
+            "asset": "a",
+            "timeline": { "start": 0, "end": 9223372036854775807 },
+            "source": { "in": 9223372036854775807, "speed": 100.0 }
+          },
+          {
+            "id": "c2",
+            "type": "video",
+            "asset": "a",
+            "timeline": { "start": 0, "end": 1000 },
+            "source": { "in": 0 }
+          },
+          {
+            "id": "c3",
+            "type": "video",
+            "asset": "a",
+            "timeline": { "start": 1000, "end": 2000 },
+            "source": { "in": 0 }
+          }
+        ],
+        "transitions": [
+          {
+            "id": "tr_huge",
+            "from_clip": "c2",
+            "to_clip": "c3",
+            "duration": 9223372036854775807,
+            "alignment": 0.5,
+            "layout": "handle",
+            "overflow": "freeze_edge"
+          }
+        ]
+      }
+    ],
+    "params": {
+      "effects": {
+        "tr_huge": {
+          "args": {
+            "bad_color": { "type": "rgba", "value": [1e300, 0.5, 0.5, 1.0] },
+            "bad_ease": {
+              "type": "f64",
+              "keyframes": [
+                { "t": 0.0, "v": 0.0, "easing": "bezier", "ease": [1e300, 0.0, 1.0, 1.0] },
+                { "t": 1.0, "v": 1.0 }
+              ]
+            }
+          }
+        }
+      }
+    }
+  })";
+
+  PathResolver paths("/tmp/yacut_test_root");
+  FakeAssetOpener opener;
+  DraftIdRegistry reg;
+  const auto loaded = load_draft(json_text, paths, opener, &reg);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_FALSE(loaded.value().warnings.empty());
+  const EffectId tr_id = loaded.value().effect_ids.at("tr_huge");
+  const auto eval = loaded.value().effect_params.eval_effect(tr_id, 0.5);
+  ASSERT_TRUE(eval.has_value());
+  // bad_color 因超出 float 范围被拒绝，仅保留合法的 bad_ease。
+  EXPECT_EQ(eval->args.size(), std::size_t{1});
+  EXPECT_EQ(eval->args[0].name, std::string("bad_ease"));
 }

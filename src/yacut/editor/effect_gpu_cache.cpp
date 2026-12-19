@@ -162,12 +162,6 @@ core::Expected<std::vector<std::uint8_t>> decoded_image_to_tight_rgba8(
 
 }  // namespace
 
-std::size_t EffectGpuCache::ProgramKeyHash::operator()(const ProgramKey& k) const noexcept {
-  std::size_t h = std::hash<std::string>{}(k.cache_key);
-  h = hash_combine(h, static_cast<std::size_t>(k.output_format));
-  return h;
-}
-
 std::size_t EffectGpuCache::AssetTextureKeyHash::operator()(
     const AssetTextureKey& k) const noexcept {
   std::size_t h = std::hash<std::string>{}(k.package_sha256);
@@ -209,7 +203,7 @@ core::Expected<hal::ShaderProgramHandle> EffectGpuCache::get_or_load_program(
   cache_key.push_back(':');
   cache_key.append(shader_name);
 
-  const ProgramKey key{cache_key, output_format};
+  const hal::ProgramCacheKey key{cache_key, output_format};
 
   std::lock_guard<std::mutex> lock(mutex_);
   if (const auto hit = program_cache_.find(key);
@@ -275,9 +269,8 @@ core::Expected<core::FrameRef> EffectGpuCache::get_or_load_asset_texture(
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (const auto hit = texture_index_.find(key); hit != texture_index_.end()) {
-      texture_lru_.splice(texture_lru_.begin(), texture_lru_, hit->second);
-      return hit->second->frame;
+    if (core::FrameRef* hit = texture_cache_.find(key); hit != nullptr) {
+      return *hit;
     }
   }
 
@@ -322,9 +315,8 @@ core::Expected<core::FrameRef> EffectGpuCache::get_or_load_asset_texture(
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (const auto hit = texture_index_.find(key); hit != texture_index_.end()) {
-      texture_lru_.splice(texture_lru_.begin(), texture_lru_, hit->second);
-      return hit->second->frame;
+    if (core::FrameRef* hit = texture_cache_.find(key); hit != nullptr) {
+      return *hit;
     }
 
     hal::StaticTextureDesc tex_desc;
@@ -345,10 +337,7 @@ core::Expected<core::FrameRef> EffectGpuCache::get_or_load_asset_texture(
     }
 
     result = uploaded.value();
-    texture_lru_.push_front(TextureCacheEntry{key, std::move(uploaded.value()), approx_bytes});
-    texture_index_.emplace(texture_lru_.front().key, texture_lru_.begin());
-    texture_bytes_ += approx_bytes;
-    evict_lru_locked(evicted);
+    texture_cache_.put(key, std::move(uploaded.value()), approx_bytes, evicted);
   }
 
   return result;
@@ -362,26 +351,12 @@ core::Expected<core::FrameRef> EffectGpuCache::get_builtin_texture(hal::BuiltinT
   return custom->builtin_texture(kind);
 }
 
-void EffectGpuCache::evict_lru_locked(std::vector<core::FrameRef>& evicted) noexcept {
-  const std::size_t max_entries = std::max<std::size_t>(1U, max_texture_entries_);
-  while (texture_lru_.size() > max_entries ||
-         (texture_bytes_ > max_texture_bytes_ && texture_lru_.size() > 1U)) {
-    TextureCacheEntry& tail = texture_lru_.back();
-    texture_bytes_ -= tail.approx_bytes;
-    evicted.push_back(std::move(tail.frame));
-    texture_index_.erase(tail.key);
-    texture_lru_.pop_back();
-  }
-}
-
 void EffectGpuCache::set_texture_cache_budget(std::size_t max_entries,
                                               std::size_t max_bytes) noexcept {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    max_texture_entries_ = std::max<std::size_t>(1U, max_entries);
-    max_texture_bytes_ = max_bytes;
-    evict_lru_locked(evicted);
+    texture_cache_.set_budget(max_entries, max_bytes, evicted);
   }
 }
 
@@ -392,12 +367,12 @@ std::size_t EffectGpuCache::program_cache_size() const noexcept {
 
 std::size_t EffectGpuCache::texture_cache_size() const noexcept {
   std::lock_guard<std::mutex> lock(mutex_);
-  return texture_lru_.size();
+  return texture_cache_.size();
 }
 
 std::size_t EffectGpuCache::texture_cache_bytes() const noexcept {
   std::lock_guard<std::mutex> lock(mutex_);
-  return texture_bytes_;
+  return texture_cache_.bytes();
 }
 
 void EffectGpuCache::clear() noexcept {
@@ -416,14 +391,7 @@ void EffectGpuCache::clear() noexcept {
       }
     }
     program_cache_.clear();
-
-    evicted_frames.reserve(texture_lru_.size());
-    for (auto& entry : texture_lru_) {
-      evicted_frames.push_back(std::move(entry.frame));
-    }
-    texture_index_.clear();
-    texture_lru_.clear();
-    texture_bytes_ = 0;
+    texture_cache_.clear(evicted_frames);
   }
 }
 

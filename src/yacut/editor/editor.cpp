@@ -175,7 +175,9 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
   copy->runtime_->color_backend = runtime_->color_backend;
-  copy->runtime_->effect_packages = runtime_->effect_packages;
+  copy->runtime_->effect_packages =
+      runtime_->effect_packages ? runtime_->effect_packages->clone_snapshot()
+                                : std::make_shared<effect::EffectPackageRegistry>();
   runtime_->backends.copy_to(copy->runtime_->backends);
   if (core::EffectParamsVersion::Snapshot snap = runtime_->params.acquire()) {
     auto cloned_params = std::make_shared<core::EffectParams>(*snap);
@@ -399,6 +401,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
 
   // 播放器激活态由 rebuild 在管线编译成功后、首帧同步/预热前原子发布新参数，
   // 消除发布晚于 rebuild 的首帧竞态，同时避免 rebuild 失败时污染在播参数。
+  bool content_moved = false;
   if (target_ == EditorTarget::player) {
     if (const Status rebuilt = player_->rebuild(next, std::move(params)); !rebuilt.ok()) {
       return rebuilt;
@@ -420,6 +423,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       return ErrorCode::invalid_argument;
     }
     content_ = std::move(next);
+    content_moved = true;
     runtime_->params.publish(std::move(params));
     if (saved_cfg.has_value()) {
       const Status reattached = attach_exporter(*saved_cfg);
@@ -448,7 +452,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
                          std::make_move_iterator(result.warnings.begin()),
                          std::make_move_iterator(result.warnings.end()));
 
-  if (target_ != EditorTarget::exporter) {
+  if (!content_moved) {
     content_ = std::move(next);
   }
   document_ = std::move(result.document);

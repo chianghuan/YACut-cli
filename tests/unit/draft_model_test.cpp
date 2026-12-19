@@ -271,6 +271,7 @@ TEST(DraftModel, DiffDraftLevelClassifiesL1L2L3Accurately) {
                           .asset_id = "a1",
                           .timeline_start_ms = 0,
                           .timeline_end_ms = 2000}},
+      .transitions = {},
   });
   base.media = media;
   base.topology = topology;
@@ -321,6 +322,7 @@ TEST(DraftModel, CompileDraftDirectlyFromInMemoryDocument) {
                           .timeline_end_ms = 3000,
                           .source_in_ms = 500,
                           .speed = 2.0}},
+      .transitions = {},
   });
   auto params = std::make_shared<DraftParams>();
   params->set_clip_params("v1", "c1",

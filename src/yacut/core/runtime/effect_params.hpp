@@ -8,7 +8,7 @@
 // - EffectParams 保存视频图层参数曲线（transform / rotation / anchor / opacity / crop）
 //   以及音频 L1 参数曲线（track/clip volume、mute、fade_in/fade_out）；
 // - EffectParamsVersion 是控制面持有、RenderPlan 构建器与 AudioPipeline 每拍/每块取用一次的
-//   不可变快照版本源。发布后严格只读，多线程并发读完全无锁安全。
+//   不可变快照版本源。发布后严格只读，多线程并发读安全。
 
 #include <algorithm>
 #include <cmath>

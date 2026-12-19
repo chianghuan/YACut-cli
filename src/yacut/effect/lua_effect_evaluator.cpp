@@ -385,19 +385,21 @@ bool read_float_vec_from_table(lua_State* L, int table_idx, int count, float* ou
     double v0 = 0.0;
     const bool ok0 = read_strict_number(L, -1, v0);
     lua_pop(L, 1);
-    if (!ok0) {
+    const auto f0 = ok0 ? core::try_double_to_float(v0) : std::nullopt;
+    if (!f0.has_value()) {
       return false;
     }
-    out[0] = static_cast<float>(v0);
+    out[0] = *f0;
     for (int i = 2; i <= count; ++i) {
       lua_rawgeti(L, abs_idx, i);
       double vi = 0.0;
       const bool oki = read_strict_number(L, -1, vi);
       lua_pop(L, 1);
-      if (!oki) {
+      const auto fi = oki ? core::try_double_to_float(vi) : std::nullopt;
+      if (!fi.has_value()) {
         return false;
       }
-      out[i - 1] = static_cast<float>(vi);
+      out[i - 1] = *fi;
     }
     return true;
   }
@@ -413,49 +415,36 @@ bool read_float_vec_from_table(lua_State* L, int table_idx, int count, float* ou
       double vi = 0.0;
       const bool ok = read_strict_number(L, -1, vi);
       lua_pop(L, 1);
-      if (!ok) {
+      const auto fi = ok ? core::try_double_to_float(vi) : std::nullopt;
+      if (!fi.has_value()) {
         return false;
       }
-      out[i] = static_cast<float>(vi);
+      out[i] = *fi;
     }
     return true;
   };
   return try_keys(kXyzw) || try_keys(kRgba);
 }
 
-bool read_i32_vec_from_table(lua_State* L, int table_idx, int count, std::int32_t* out) {
+template <typename T, std::size_t N, typename ElemReader>
+bool pack_int_vec_from_table(lua_State* L, int table_idx, ElemReader reader,
+                             std::vector<std::byte>& dst, std::uint32_t offset) {
   if (lua_type(L, table_idx) != LUA_TTABLE) {
     return false;
   }
   const int abs_idx = lua_absindex(L, table_idx);
-  for (int i = 1; i <= count; ++i) {
-    lua_rawgeti(L, abs_idx, i);
-    std::int32_t vi = 0;
-    const bool ok = read_strict_i32(L, -1, vi);
+  T out[N]{};
+  for (std::size_t i = 0; i < N; ++i) {
+    lua_rawgeti(L, abs_idx, static_cast<lua_Integer>(i + 1U));
+    T vi{};
+    const bool ok = reader(L, -1, vi);
     lua_pop(L, 1);
     if (!ok) {
       return false;
     }
-    out[i - 1] = vi;
+    out[i] = vi;
   }
-  return true;
-}
-
-bool read_u32_vec_from_table(lua_State* L, int table_idx, int count, std::uint32_t* out) {
-  if (lua_type(L, table_idx) != LUA_TTABLE) {
-    return false;
-  }
-  const int abs_idx = lua_absindex(L, table_idx);
-  for (int i = 1; i <= count; ++i) {
-    lua_rawgeti(L, abs_idx, i);
-    std::uint32_t vi = 0;
-    const bool ok = read_strict_u32(L, -1, vi);
-    lua_pop(L, 1);
-    if (!ok) {
-      return false;
-    }
-    out[i - 1] = vi;
-  }
+  detail::write_bytes(dst, offset, out);
   return true;
 }
 
@@ -472,10 +461,11 @@ bool read_float_mat_from_table(lua_State* L, int table_idx, int cols, int rows,
     double vi = 0.0;
     const bool ok = read_strict_number(L, -1, vi);
     lua_pop(L, 1);
-    if (!ok) {
+    const auto fi = ok ? core::try_double_to_float(vi) : std::nullopt;
+    if (!fi.has_value()) {
       return false;
     }
-    raw[i - 1] = static_cast<float>(vi);
+    raw[i - 1] = *fi;
   }
   // std140 matrix columns are aligned to vec4 (16 bytes) each.
   for (int c = 0; c < cols; ++c) {
@@ -497,8 +487,11 @@ bool pack_lua_value(lua_State* L, int val_idx, const EffectManifest& manifest,
       if (!read_strict_number(L, val_idx, dv)) {
         return false;
       }
-      const auto fv = static_cast<float>(dv);
-      detail::write_bytes(dst, field.offset, fv);
+      const auto fv = core::try_double_to_float(dv);
+      if (!fv.has_value()) {
+        return false;
+      }
+      detail::write_bytes(dst, field.offset, *fv);
       return true;
     }
     case UniformFieldType::i32: {
@@ -549,9 +542,7 @@ bool pack_lua_value(lua_State* L, int val_idx, const EffectManifest& manifest,
         return false;
       }
       if (detail::field_needs_srgb_to_linear(manifest, field, working_color_is_linear)) {
-        out[0] = core::color_math::srgb_to_linear(out[0]);
-        out[1] = core::color_math::srgb_to_linear(out[1]);
-        out[2] = core::color_math::srgb_to_linear(out[2]);
+        detail::apply_srgb_to_linear_rgb(out);
       }
       detail::write_bytes(dst, field.offset, out);
       return true;
@@ -562,61 +553,29 @@ bool pack_lua_value(lua_State* L, int val_idx, const EffectManifest& manifest,
         return false;
       }
       if (detail::field_needs_srgb_to_linear(manifest, field, working_color_is_linear)) {
-        out[0] = core::color_math::srgb_to_linear(out[0]);
-        out[1] = core::color_math::srgb_to_linear(out[1]);
-        out[2] = core::color_math::srgb_to_linear(out[2]);
+        detail::apply_srgb_to_linear_rgb(out);
       }
       detail::write_bytes(dst, field.offset, out);
       return true;
     }
-    case UniformFieldType::ivec2: {
-      std::int32_t out[2]{};
-      if (!read_i32_vec_from_table(L, val_idx, 2, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
-    case UniformFieldType::ivec3: {
-      std::int32_t out[3]{};
-      if (!read_i32_vec_from_table(L, val_idx, 3, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
-    case UniformFieldType::ivec4: {
-      std::int32_t out[4]{};
-      if (!read_i32_vec_from_table(L, val_idx, 4, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
-    case UniformFieldType::uvec2: {
-      std::uint32_t out[2]{};
-      if (!read_u32_vec_from_table(L, val_idx, 2, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
-    case UniformFieldType::uvec3: {
-      std::uint32_t out[3]{};
-      if (!read_u32_vec_from_table(L, val_idx, 3, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
-    case UniformFieldType::uvec4: {
-      std::uint32_t out[4]{};
-      if (!read_u32_vec_from_table(L, val_idx, 4, out)) {
-        return false;
-      }
-      detail::write_bytes(dst, field.offset, out);
-      return true;
-    }
+    case UniformFieldType::ivec2:
+      return pack_int_vec_from_table<std::int32_t, 2U>(L, val_idx, read_strict_i32, dst,
+                                                       field.offset);
+    case UniformFieldType::ivec3:
+      return pack_int_vec_from_table<std::int32_t, 3U>(L, val_idx, read_strict_i32, dst,
+                                                       field.offset);
+    case UniformFieldType::ivec4:
+      return pack_int_vec_from_table<std::int32_t, 4U>(L, val_idx, read_strict_i32, dst,
+                                                       field.offset);
+    case UniformFieldType::uvec2:
+      return pack_int_vec_from_table<std::uint32_t, 2U>(L, val_idx, read_strict_u32, dst,
+                                                        field.offset);
+    case UniformFieldType::uvec3:
+      return pack_int_vec_from_table<std::uint32_t, 3U>(L, val_idx, read_strict_u32, dst,
+                                                        field.offset);
+    case UniformFieldType::uvec4:
+      return pack_int_vec_from_table<std::uint32_t, 4U>(L, val_idx, read_strict_u32, dst,
+                                                        field.offset);
     case UniformFieldType::mat2:
       return read_float_mat_from_table(L, val_idx, 2, 2, dst, field.offset);
     case UniformFieldType::mat3:
@@ -636,9 +595,7 @@ ErrorCode pack_uniform_table(lua_State* L, int table_idx, const EffectManifest& 
   const int abs_table_idx = (table_idx != 0) ? lua_absindex(L, table_idx) : 0;
 
   for (const UniformFieldLayout& field : ubo.fields) {
-    const std::uint32_t required = uniform_field_std140_size(field.type);
-    if (static_cast<std::uint64_t>(field.offset) + static_cast<std::uint64_t>(required) >
-        static_cast<std::uint64_t>(dst.size())) {
+    if (!detail::field_fits_in_ubo(field, dst.size())) {
       return ErrorCode::invalid_argument;
     }
 
@@ -1119,15 +1076,25 @@ struct LuaEffectParamEvaluator::Impl {
           }
           lua_pop(L, 1);
 
+          const auto safe_float_to_u32 = [](float v) noexcept -> std::uint32_t {
+            if (!std::isfinite(v) || v <= 0.0F) {
+              return 0U;
+            }
+            constexpr double kMaxU32 =
+                static_cast<double>(std::numeric_limits<std::uint32_t>::max());
+            const double d = static_cast<double>(v);
+            if (d >= kMaxU32 - 0.5) {
+              return std::numeric_limits<std::uint32_t>::max();
+            }
+            return static_cast<std::uint32_t>(std::llround(d));
+          };
           SystemUniforms pass_sys = *ctx->sys;
           if (ctx->sys->width > 0.0F) {
-            const auto base_w =
-                static_cast<std::uint32_t>(std::lround(static_cast<double>(ctx->sys->width)));
+            const std::uint32_t base_w = safe_float_to_u32(ctx->sys->width);
             pass_sys.width = static_cast<float>(scale_pass_dimension(base_w, pass.scale));
           }
           if (ctx->sys->height > 0.0F) {
-            const auto base_h =
-                static_cast<std::uint32_t>(std::lround(static_cast<double>(ctx->sys->height)));
+            const std::uint32_t base_h = safe_float_to_u32(ctx->sys->height);
             pass_sys.height = static_cast<float>(scale_pass_dimension(base_h, pass.scale));
           }
 
@@ -1216,7 +1183,7 @@ struct LuaEffectParamEvaluator::Impl {
       return;
     }
     lua_gc(L, LUA_GCCOLLECT, 0);
-    if (vm_state.used_bytes > (vm_state.max_memory_bytes * 3U) / 4U) {
+    if (vm_state.used_bytes > (vm_state.max_memory_bytes / 4U) * 3U) {
       destroy_vm_locked();
     }
   }

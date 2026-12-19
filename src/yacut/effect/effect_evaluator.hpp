@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,10 @@ inline constexpr std::uint32_t scale_pass_dimension(std::uint32_t dim, float sca
   const double scaled = static_cast<double>(dim) * static_cast<double>(scale);
   if (!(scaled > 0.0)) {
     return 1U;
+  }
+  constexpr double kMaxDim = static_cast<double>(std::numeric_limits<std::uint32_t>::max());
+  if (scaled >= kMaxDim - 0.5) {
+    return std::numeric_limits<std::uint32_t>::max();
   }
   const auto rounded = static_cast<std::uint32_t>(scaled + 0.5);
   return rounded < 1U ? 1U : rounded;

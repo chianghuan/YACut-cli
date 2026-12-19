@@ -318,7 +318,7 @@ TEST(effect_gpu_cache, ProgramCachingDeduplicationAndMultiPassSelection) {
     blur_manifest_entry.uniform_buffer = blur_ubo;
     blur_manifest_entry.textures = std::vector<yacut::effect::EffectTextureSlot>{
         yacut::effect::EffectTextureSlot{
-            .binding = 1U, .name = "u_src", .source = yacut::effect::TextureSource::prev_pass},
+            .binding = 1U, .name = "u_src", .source = yacut::effect::TextureSource::prev_pass, .path = {}},
     };
     multi_pkg.manifest.shaders.emplace("blur_h", std::move(blur_manifest_entry));
   }

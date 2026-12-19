@@ -36,6 +36,7 @@
 #include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/executor/executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/hal/custom_shader_common.hpp"
 
 namespace yacut::platform::apple {
 namespace {
@@ -68,7 +69,6 @@ vertex CustomShaderVertexOut mf_custom_shader_vertex(uint vid [[vertex_id]]) {
 )MSL";
 
 inline constexpr std::size_t kMaxInlineFragmentBytes = 4096U;
-inline constexpr std::uint32_t kMaxCustomUboBytes = 16384U;
 inline constexpr std::uint32_t kMaxFragmentBufferIndex = 31U;
 inline constexpr std::uint32_t kMaxFragmentSamplerIndex = 16U;
 
@@ -99,22 +99,6 @@ MTLSamplerAddressMode to_mtl_address(hal::SamplerAddress address) noexcept {
     case hal::SamplerAddress::clamp_to_edge:
     default:
       return MTLSamplerAddressModeClampToEdge;
-  }
-}
-
-std::size_t filter_index(hal::SamplerFilter filter) noexcept {
-  return filter == hal::SamplerFilter::nearest ? 1U : 0U;
-}
-
-std::size_t address_index(hal::SamplerAddress address) noexcept {
-  switch (address) {
-    case hal::SamplerAddress::repeat:
-      return 1U;
-    case hal::SamplerAddress::mirrored_repeat:
-      return 2U;
-    case hal::SamplerAddress::clamp_to_edge:
-    default:
-      return 0U;
   }
 }
 
@@ -153,21 +137,6 @@ core::BufferTraits standalone_texture_traits() {
   return traits;
 }
 
-struct ProgramCacheKey {
-  std::string cache_key;
-  hal::PixelFormat output_format = hal::PixelFormat::rgba16f;
-
-  bool operator==(const ProgramCacheKey& other) const noexcept = default;
-};
-
-struct ProgramCacheKeyHash {
-  std::size_t operator()(const ProgramCacheKey& k) const noexcept {
-    const std::size_t h1 = std::hash<std::string>{}(k.cache_key);
-    const std::size_t h2 = static_cast<std::size_t>(k.output_format);
-    return h1 ^ (h2 * 0x9e3779b97f4a7c15ULL + 0x9e3779b9U + (h1 << 6U) + (h1 >> 2U));
-  }
-};
-
 struct ProgramEntry {
   id<MTLRenderPipelineState> pso = nil;
   hal::PixelFormat output_format = hal::PixelFormat::rgba16f;
@@ -176,6 +145,7 @@ struct ProgramEntry {
   std::uint32_t expected_texture_mask = 0;
   std::size_t texture_binding_count = 0;
   std::string cache_key;
+  std::size_t ref_count = 1U;
 };
 
 class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
@@ -261,7 +231,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     if (desc.metal_lib.empty() && desc.metal_msl.empty()) {
       return core::ErrorCode::invalid_argument;
     }
-    if (desc.ubo_size_bytes > kMaxCustomUboBytes) {
+    if (desc.ubo_size_bytes > hal::kMaxCustomShaderUboBytes) {
       return core::ErrorCode::invalid_argument;
     }
     if (desc.ubo_size_bytes > 0U && desc.ubo_binding >= kMaxFragmentBufferIndex) {
@@ -286,8 +256,11 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     const bool has_cache_key = !desc.cache_key.empty();
     if (has_cache_key) {
       std::lock_guard<std::mutex> lock(programs_mutex_);
-      const auto it = key_to_handle_.find(ProgramCacheKey{desc.cache_key, desc.output_format});
+      const auto it = key_to_handle_.find(hal::ProgramCacheKey{desc.cache_key, desc.output_format});
       if (it != key_to_handle_.end()) {
+        if (const auto pit = programs_.find(it->second); pit != programs_.end()) {
+          ++pit->second.ref_count;
+        }
         return it->second;
       }
     }
@@ -364,15 +337,18 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
 
     std::lock_guard<std::mutex> lock(programs_mutex_);
     if (has_cache_key) {
-      const ProgramCacheKey cache_key{desc.cache_key, desc.output_format};
+      const hal::ProgramCacheKey cache_key{desc.cache_key, desc.output_format};
       const auto it = key_to_handle_.find(cache_key);
       if (it != key_to_handle_.end()) {
+        if (const auto pit = programs_.find(it->second); pit != programs_.end()) {
+          ++pit->second.ref_count;
+        }
         return it->second;
       }
       const hal::ShaderProgramHandle handle = next_handle_++;
       programs_.emplace(
           handle, ProgramEntry{pso, desc.output_format, desc.ubo_binding, desc.ubo_size_bytes,
-                               expected_tex_mask, desc.texture_bindings.size(), desc.cache_key});
+                               expected_tex_mask, desc.texture_bindings.size(), desc.cache_key, 1U});
       key_to_handle_.emplace(cache_key, handle);
       return handle;
     }
@@ -380,7 +356,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     const hal::ShaderProgramHandle handle = next_handle_++;
     programs_.emplace(handle,
                       ProgramEntry{pso, desc.output_format, desc.ubo_binding, desc.ubo_size_bytes,
-                                   expected_tex_mask, desc.texture_bindings.size(), {}});
+                                   expected_tex_mask, desc.texture_bindings.size(), {}, 1U});
     return handle;
   }
 
@@ -396,8 +372,12 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
         if (it == programs_.end()) {
           return;
         }
+        if (it->second.ref_count > 1U) {
+          --it->second.ref_count;
+          return;
+        }
         if (!it->second.cache_key.empty()) {
-          const ProgramCacheKey key{it->second.cache_key, it->second.output_format};
+          const hal::ProgramCacheKey key{it->second.cache_key, it->second.output_format};
           const auto kit = key_to_handle_.find(key);
           if (kit != key_to_handle_.end() && kit->second == handle) {
             key_to_handle_.erase(kit);
@@ -415,19 +395,12 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     if (!ready_ || device_ == nil) {
       return core::ErrorCode::not_ready;
     }
-    if (desc.width == 0 || desc.height == 0 || desc.width > kMaxTextureSize ||
-        desc.height > kMaxTextureSize) {
-      return core::ErrorCode::invalid_argument;
-    }
-    const std::uint64_t expected_bytes =
-        static_cast<std::uint64_t>(desc.width) * static_cast<std::uint64_t>(desc.height) * 4ULL;
-    if (desc.rgba8_pixels.size() != expected_bytes) {
-      return core::ErrorCode::invalid_argument;
+    if (const core::ErrorCode desc_err = hal::validate_static_texture_desc(desc, kMaxTextureSize);
+        desc_err != core::ErrorCode::none) {
+      return desc_err;
     }
 
-    const bool hardware_srgb_decode =
-        (desc.color_mode == hal::StaticTextureColorMode::working_color &&
-         desc.target_working_color.transfer == hal::TransferFunction::linear);
+    const bool hardware_srgb_decode = hal::should_use_hardware_srgb_decode(desc);
     const MTLPixelFormat mtl_fmt =
         hardware_srgb_decode ? MTLPixelFormatRGBA8Unorm_sRGB : MTLPixelFormatRGBA8Unorm;
 
@@ -477,24 +450,12 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     if (!ready_ || device_ == nil) {
       return core::ErrorCode::not_ready;
     }
-    std::size_t idx = 0;
-    std::array<std::uint8_t, 4> px{0, 0, 0, 255};
-    switch (kind) {
-      case hal::BuiltinTextureKind::black:
-        idx = 0;
-        px = {0, 0, 0, 255};
-        break;
-      case hal::BuiltinTextureKind::white:
-        idx = 1;
-        px = {255, 255, 255, 255};
-        break;
-      case hal::BuiltinTextureKind::transparent:
-        idx = 2;
-        px = {0, 0, 0, 0};
-        break;
-      default:
-        return core::ErrorCode::invalid_argument;
+    const auto info = hal::lookup_builtin_texture_info(kind);
+    if (!info.has_value()) {
+      return core::ErrorCode::invalid_argument;
     }
+    const std::size_t idx = info->index;
+    const auto& px = info->rgba8_pixel;
 
     std::lock_guard<std::mutex> lock(builtin_mutex_);
     if (builtin_textures_[idx].valid()) {
@@ -526,23 +487,10 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     }
 
     const hal::TextureDescriptor out_desc = request.output;
-    if (out_desc.width == 0 || out_desc.height == 0 || out_desc.width > kMaxTextureSize ||
-        out_desc.height > kMaxTextureSize) {
-      co_return core::ErrorCode::invalid_argument;
-    }
-    if (custom_output_mtl_format(out_desc.format) == MTLPixelFormatInvalid) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (out_desc.kind != hal::TextureKind::native_texture &&
-        out_desc.kind != hal::TextureKind::cpu_buffer) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (out_desc.kind == hal::TextureKind::cpu_buffer &&
-        out_desc.format == hal::PixelFormat::rgba16f) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (request.output_color.hdr()) {
-      co_return core::ErrorCode::unsupported_format;
+    if (const core::ErrorCode out_err =
+            hal::validate_custom_shader_output(out_desc, request.output_color, kMaxTextureSize);
+        out_err != core::ErrorCode::none) {
+      co_return out_err;
     }
 
     ProgramEntry program;
@@ -589,21 +537,18 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
       co_return core::ErrorCode::render_failed;
     }
     auto* out_gpu = out_handle.as<hal::GpuTexture>();
-    out_gpu->color = request.output_color;
-    out_gpu->color.alpha = hal::AlphaMode::premultiplied;
-    if (out_desc.format == hal::PixelFormat::rgba16f) {
-      out_gpu->color.bit_depth = hal::BitDepth::float16;
-      if (out_gpu->color.transfer == hal::TransferFunction::unspecified) {
-        out_gpu->color.transfer = hal::TransferFunction::linear;
-      }
-    }
+    out_gpu->color =
+        hal::normalize_custom_shader_output_color(request.output_color, out_desc.format);
     out_gpu->completion_fence = 0;
 
     core::FrameRef out_frame(std::move(out_handle));
     const bool async =
         context_.timeline_available() && out_desc.kind != hal::TextureKind::cpu_buffer;
     std::uint64_t seq = 0;
-    auto done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
+    std::shared_ptr<core::CallbackAwaiter> done;
+    if (!async) {
+      done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
+    }
     bool committed = false;
 
     @autoreleasepool {
@@ -662,7 +607,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
       for (const hal::ShaderTextureBinding& b : request.textures) {
         id<MTLTexture> tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(b.texture, 0);
         id<MTLSamplerState> sampler =
-            samplers_[filter_index(b.filter)][address_index(b.address)];
+            samplers_[hal::sampler_filter_index(b.filter)][hal::sampler_address_index(b.address)];
         [enc setFragmentTexture:tex atIndex:b.binding];
         [enc setFragmentSamplerState:sampler atIndex:b.binding];
       }
@@ -816,10 +761,11 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
   std::mutex programs_mutex_;
   hal::ShaderProgramHandle next_handle_ = 1;
   std::unordered_map<hal::ShaderProgramHandle, ProgramEntry> programs_;
-  std::unordered_map<ProgramCacheKey, hal::ShaderProgramHandle, ProgramCacheKeyHash> key_to_handle_;
+  std::unordered_map<hal::ProgramCacheKey, hal::ShaderProgramHandle, hal::ProgramCacheKeyHash>
+      key_to_handle_;
 
   std::mutex builtin_mutex_;
-  std::array<core::FrameRef, 3> builtin_textures_;
+  std::array<core::FrameRef, hal::kBuiltinTextureCount> builtin_textures_;
 };
 
 }  // namespace

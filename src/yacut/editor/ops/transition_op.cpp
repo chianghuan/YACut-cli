@@ -60,52 +60,18 @@ bool is_transparent_eos(core::ExecStatus status) noexcept {
   return status == core::ExecStatus::end_of_stream || status == core::ExecStatus::no_material;
 }
 
-core::Task<core::NodeOutputs> render_single_dissolve(OpContext& ctx, const core::FrameRef& frame,
-                                                     float opacity, std::uint32_t canvas_width,
-                                                     std::uint32_t canvas_height,
-                                                     const core::VideoToken& token) {
+core::Task<core::Expected<core::FrameRef>> render_single_layer_to_canvas(
+    OpContext& ctx, const core::FrameRef& frame, float opacity, std::uint32_t canvas_width,
+    std::uint32_t canvas_height, const core::VideoToken& token) {
   const auto* tex = frame.as<hal::GpuTexture>();
   if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
-    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+    co_return core::ErrorCode::invalid_argument;
   }
   hal::RenderLayer layer{};
   layer.texture = frame;
   layer.transform = fit_transform_matrix(core::LayerTransform{}, tex->width, tex->height,
                                          canvas_width, canvas_height);
   layer.opacity = std::clamp(opacity, 0.0F, 1.0F);
-  layer.blend = hal::BlendMode::source_over;
-  const hal::RenderRequest req{
-      .layers = std::span<const hal::RenderLayer>(&layer, 1),
-      .output = ctx.output_descriptor(canvas_width, canvas_height),
-      .output_color = ctx.working_color(),
-      .pts = token.timeline_ts,
-      .epoch = token.context.epoch,
-      .clear_transparent = true,
-  };
-  auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
-  if (!rendered || !rendered.value().frame.valid()) {
-    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
-  }
-  co_return core::NodeOutputs::single(std::move(rendered.value().frame));
-}
-
-// 多分辨率 A/B 归一化：若输入纹理尺寸与画布不一致，经 compositor_renderer 按 aspect_fit
-// 归一化到 (canvas_width, canvas_height)，确保自定义 Shader 中 v_uv ∈ [0, 1] 严格对齐画布且零畸变。
-core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
-    OpContext& ctx, const core::FrameRef& frame, std::uint32_t canvas_width,
-    std::uint32_t canvas_height, const core::VideoToken& token) {
-  const auto* tex = frame.as<hal::GpuTexture>();
-  if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-  if (tex->width == canvas_width && tex->height == canvas_height) {
-    co_return frame;
-  }
-  hal::RenderLayer layer{};
-  layer.texture = frame;
-  layer.transform = fit_transform_matrix(core::LayerTransform{}, tex->width, tex->height,
-                                         canvas_width, canvas_height);
-  layer.opacity = 1.0F;
   layer.blend = hal::BlendMode::source_over;
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(&layer, 1),
@@ -123,6 +89,35 @@ core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
     co_return core::ErrorCode::render_failed;
   }
   co_return std::move(rendered.value().frame);
+}
+
+core::Task<core::NodeOutputs> render_single_dissolve(OpContext& ctx, const core::FrameRef& frame,
+                                                     float opacity, std::uint32_t canvas_width,
+                                                     std::uint32_t canvas_height,
+                                                     const core::VideoToken& token) {
+  auto rendered =
+      co_await render_single_layer_to_canvas(ctx, frame, opacity, canvas_width, canvas_height,
+                                             token);
+  if (!rendered) {
+    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+  }
+  co_return core::NodeOutputs::single(std::move(rendered.value()));
+}
+
+// 多分辨率 A/B 归一化：若输入纹理尺寸与画布不一致，经 compositor_renderer 按 aspect_fit
+// 归一化到 (canvas_width, canvas_height)，确保自定义 Shader 中 v_uv ∈ [0, 1] 严格对齐画布且零畸变。
+core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
+    OpContext& ctx, const core::FrameRef& frame, std::uint32_t canvas_width,
+    std::uint32_t canvas_height, const core::VideoToken& token) {
+  const auto* tex = frame.as<hal::GpuTexture>();
+  if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
+    co_return core::ErrorCode::invalid_argument;
+  }
+  if (tex->width == canvas_width && tex->height == canvas_height) {
+    co_return frame;
+  }
+  co_return co_await render_single_layer_to_canvas(ctx, frame, 1.0F, canvas_width, canvas_height,
+                                                   token);
 }
 
 hal::SamplerFilter to_hal_filter(effect::SamplerFilter filter) noexcept {

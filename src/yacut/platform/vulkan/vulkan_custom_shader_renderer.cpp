@@ -32,6 +32,7 @@
 
 #include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/executor/executor.hpp"
+#include "yacut/hal/custom_shader_common.hpp"
 
 // 由 glslangValidator (--target-env vulkan1.1 --target-env spirv1.3) 在构建期生成的全屏三角形顶点着色器。
 #include "custom_fullscreen_vert_spv.hpp"
@@ -41,33 +42,7 @@ namespace {
 
 constexpr std::uint32_t kSpirvMagic = 0x07230203U;
 constexpr std::size_t kSpirvMinBytes = 5U * sizeof(std::uint32_t);
-constexpr std::uint32_t kMaxCustomUboBytes = 16384U;
 constexpr std::size_t kMaxCustomTextureBindings = 16U;
-constexpr std::size_t kSamplerCount = 6U;
-constexpr std::size_t kBuiltinTextureCount = 3U;
-
-constexpr bool is_supported_output_format(hal::PixelFormat fmt) noexcept {
-  return fmt == hal::PixelFormat::bgra8 || fmt == hal::PixelFormat::rgba8 ||
-         fmt == hal::PixelFormat::rgba16f;
-}
-
-constexpr std::size_t sampler_index(hal::SamplerFilter filter,
-                                    hal::SamplerAddress address) noexcept {
-  const std::size_t f = (filter == hal::SamplerFilter::nearest) ? 1U : 0U;
-  std::size_t a = 0U;
-  switch (address) {
-    case hal::SamplerAddress::clamp_to_edge:
-      a = 0U;
-      break;
-    case hal::SamplerAddress::repeat:
-      a = 1U;
-      break;
-    case hal::SamplerAddress::mirrored_repeat:
-      a = 2U;
-      break;
-  }
-  return f * 3U + a;
-}
 
 VkFilter to_vk_filter(hal::SamplerFilter filter) noexcept {
   return (filter == hal::SamplerFilter::nearest) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
@@ -127,22 +102,6 @@ bool ensure_slot_ubo(VulkanGpuContext::Impl& ctx, CommandSlot& slot,
   return true;
 }
 
-struct ProgramCacheKey {
-  std::string cache_key;
-  hal::PixelFormat output_format = hal::PixelFormat::rgba16f;
-
-  friend bool operator==(const ProgramCacheKey&, const ProgramCacheKey&) noexcept = default;
-};
-
-struct ProgramCacheKeyHash {
-  std::size_t operator()(const ProgramCacheKey& key) const noexcept {
-    const std::size_t h1 = std::hash<std::string>{}(key.cache_key);
-    const std::size_t h2 =
-        std::hash<std::size_t>{}(static_cast<std::size_t>(key.output_format));
-    return h1 ^ (h2 + 0x9e3779b9U + (h1 << 6U) + (h1 >> 2U));
-  }
-};
-
 // 单个自定义着色器程序持有的全部 Vulkan 管线对象；经 shared_ptr 供在途命令保活，
 // 避免异步提交尚未完成时 unload_program 过早销毁 VkPipeline。
 struct ProgramResources {
@@ -157,6 +116,7 @@ struct ProgramResources {
   bool has_ubo = false;
   std::vector<std::uint32_t> texture_bindings;
   std::string cache_key;
+  std::size_t ref_count = 1U;
 
   ~ProgramResources() {
     if (device == VK_NULL_HANDLE) {
@@ -227,7 +187,7 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
           destroy_all();
           return false;
         }
-        samplers_[sampler_index(f, a)] = sampler;
+        samplers_[hal::sampler_grid_index(f, a)] = sampler;
       }
     }
 
@@ -259,7 +219,7 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
         vert_shader_module_ == VK_NULL_HANDLE) {
       return core::ErrorCode::not_ready;
     }
-    if (!is_supported_output_format(desc.output_format)) {
+    if (!hal::is_supported_custom_shader_output_format(desc.output_format)) {
       return core::ErrorCode::unsupported_format;
     }
     if (desc.vulkan_spv.size() < kSpirvMinBytes ||
@@ -271,7 +231,7 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
     if (magic != kSpirvMagic) {
       return core::ErrorCode::unsupported_format;
     }
-    if (desc.ubo_size_bytes > kMaxCustomUboBytes) {
+    if (desc.ubo_size_bytes > hal::kMaxCustomShaderUboBytes) {
       return core::ErrorCode::invalid_argument;
     }
     if (desc.texture_bindings.size() > kMaxCustomTextureBindings) {
@@ -293,9 +253,12 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
 
     if (!desc.cache_key.empty()) {
       std::lock_guard<std::mutex> lock(program_mutex_);
-      const ProgramCacheKey key{desc.cache_key, desc.output_format};
+      const hal::ProgramCacheKey key{desc.cache_key, desc.output_format};
       const auto it = cache_index_.find(key);
       if (it != cache_index_.end()) {
+        if (const auto pit = programs_.find(it->second); pit != programs_.end() && pit->second) {
+          ++pit->second->ref_count;
+        }
         return it->second;
       }
     }
@@ -379,11 +342,14 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
     {
       std::lock_guard<std::mutex> lock(program_mutex_);
       if (!desc.cache_key.empty()) {
-        const ProgramCacheKey key{desc.cache_key, desc.output_format};
+        const hal::ProgramCacheKey key{desc.cache_key, desc.output_format};
         const auto it = cache_index_.find(key);
         if (it != cache_index_.end()) {
           duplicate_discard = std::move(prog);
           assigned = it->second;
+          if (const auto pit = programs_.find(assigned); pit != programs_.end() && pit->second) {
+            ++pit->second->ref_count;
+          }
         } else {
           assigned = next_handle_++;
           programs_.emplace(assigned, std::move(prog));
@@ -409,10 +375,14 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
       if (it == programs_.end()) {
         return;
       }
+      if (it->second && it->second->ref_count > 1U) {
+        --it->second->ref_count;
+        return;
+      }
       removed = std::move(it->second);
       programs_.erase(it);
       if (removed && !removed->cache_key.empty()) {
-        const ProgramCacheKey key{removed->cache_key, removed->output_format};
+        const hal::ProgramCacheKey key{removed->cache_key, removed->output_format};
         const auto cache_it = cache_index_.find(key);
         if (cache_it != cache_index_.end() && cache_it->second == handle) {
           cache_index_.erase(cache_it);
@@ -429,20 +399,13 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
         static_texture_pool_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
-    if (desc.width == 0 || desc.height == 0 || desc.width > kMaxTextureSize ||
-        desc.height > kMaxTextureSize) {
-      return core::ErrorCode::invalid_argument;
-    }
-    const std::size_t expected_bytes =
-        static_cast<std::size_t>(desc.width) * static_cast<std::size_t>(desc.height) * 4U;
-    if (desc.rgba8_pixels.size() != expected_bytes) {
-      return core::ErrorCode::invalid_argument;
+    if (const core::ErrorCode desc_err = hal::validate_static_texture_desc(desc, kMaxTextureSize);
+        desc_err != core::ErrorCode::none) {
+      return desc_err;
     }
 
     VulkanGpuContext::Impl* gpu_ctx = renderer_impl_.ctx_impl;
-    const bool use_srgb =
-        (desc.color_mode == hal::StaticTextureColorMode::working_color &&
-         desc.target_working_color.transfer == hal::TransferFunction::linear);
+    const bool use_srgb = hal::should_use_hardware_srgb_decode(desc);
     const VkFormat vk_fmt = use_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -494,24 +457,12 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
   }
 
   core::Expected<core::FrameRef> builtin_texture(hal::BuiltinTextureKind kind) override {
-    std::size_t idx = 0;
-    std::array<std::uint8_t, 4> pixel{};
-    switch (kind) {
-      case hal::BuiltinTextureKind::black:
-        idx = 0;
-        pixel = {0U, 0U, 0U, 255U};
-        break;
-      case hal::BuiltinTextureKind::white:
-        idx = 1;
-        pixel = {255U, 255U, 255U, 255U};
-        break;
-      case hal::BuiltinTextureKind::transparent:
-        idx = 2;
-        pixel = {0U, 0U, 0U, 0U};
-        break;
-      default:
-        return core::ErrorCode::invalid_argument;
+    const auto info = hal::lookup_builtin_texture_info(kind);
+    if (!info.has_value()) {
+      return core::ErrorCode::invalid_argument;
     }
+    const std::size_t idx = info->index;
+    const auto& pixel = info->rgba8_pixel;
 
     {
       std::lock_guard<std::mutex> lock(builtin_mutex_);
@@ -552,23 +503,10 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
     }
 
     const hal::TextureDescriptor out_desc = request.output;
-    if (out_desc.width == 0 || out_desc.height == 0 || out_desc.width > kMaxTextureSize ||
-        out_desc.height > kMaxTextureSize) {
-      co_return core::ErrorCode::invalid_argument;
-    }
-    if (!is_supported_output_format(out_desc.format)) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (out_desc.kind != hal::TextureKind::native_texture &&
-        out_desc.kind != hal::TextureKind::cpu_buffer) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (out_desc.kind == hal::TextureKind::cpu_buffer &&
-        out_desc.format == hal::PixelFormat::rgba16f) {
-      co_return core::ErrorCode::unsupported_format;
-    }
-    if (request.output_color.hdr()) {
-      co_return core::ErrorCode::unsupported_format;
+    if (const core::ErrorCode out_err =
+            hal::validate_custom_shader_output(out_desc, request.output_color, kMaxTextureSize);
+        out_err != core::ErrorCode::none) {
+      co_return out_err;
     }
 
     std::shared_ptr<ProgramResources> prog;
@@ -626,14 +564,8 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
       co_return core::ErrorCode::render_failed;
     }
     auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
-    out_storage->color = request.output_color;
-    out_storage->color.alpha = hal::AlphaMode::premultiplied;
-    if (out_desc.format == hal::PixelFormat::rgba16f) {
-      out_storage->color.bit_depth = hal::BitDepth::float16;
-      if (out_storage->color.transfer == hal::TransferFunction::unspecified) {
-        out_storage->color.transfer = hal::TransferFunction::linear;
-      }
-    }
+    out_storage->color =
+        hal::normalize_custom_shader_output_color(request.output_color, out_desc.format);
     out_storage->completion_fence = 0;
 
     const std::size_t fmt_idx = format_index(out_desc.format);
@@ -699,7 +631,7 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
       const hal::ShaderTextureBinding& tb = *validated_bindings[i];
       const auto* src_storage =
           hal::texture_storage_cast<VulkanTextureStorage>(tb.texture.payload());
-      img_infos[i].sampler = samplers_[sampler_index(tb.filter, tb.address)];
+      img_infos[i].sampler = samplers_[hal::sampler_grid_index(tb.filter, tb.address)];
       img_infos[i].imageView = src_storage->planes[0].view;
       img_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -790,6 +722,7 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
     if (out_desc.kind == hal::TextureKind::cpu_buffer) {
       if (out_storage->readback_buffer == VK_NULL_HANDLE ||
           out_storage->readback_mapped == nullptr) {
+        vkEndCommandBuffer(slot->cmd);
         renderer_impl_.release_slot(slot);
         co_return core::ErrorCode::render_failed;
       }
@@ -924,19 +857,20 @@ class VulkanRenderer::Impl::CustomShaderRenderer final : public hal::ICustomShad
   VulkanRenderer::Impl& renderer_impl_;
 
   VkShaderModule vert_shader_module_ = VK_NULL_HANDLE;
-  std::array<VkSampler, kSamplerCount> samplers_{
+  std::array<VkSampler, hal::kCustomShaderSamplerCount> samplers_{
       VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE,
       VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
 
   std::unique_ptr<core::FrameBufferPool> static_texture_pool_;
 
   std::mutex builtin_mutex_;
-  std::array<core::FrameRef, kBuiltinTextureCount> builtin_textures_{};
+  std::array<core::FrameRef, hal::kBuiltinTextureCount> builtin_textures_{};
 
   std::mutex program_mutex_;
   hal::ShaderProgramHandle next_handle_ = 1;
   std::unordered_map<hal::ShaderProgramHandle, std::shared_ptr<ProgramResources>> programs_;
-  std::unordered_map<ProgramCacheKey, hal::ShaderProgramHandle, ProgramCacheKeyHash> cache_index_;
+  std::unordered_map<hal::ProgramCacheKey, hal::ShaderProgramHandle, hal::ProgramCacheKeyHash>
+      cache_index_;
 };
 
 std::unique_ptr<hal::ICustomShaderRenderer>

@@ -43,9 +43,7 @@ core::Expected<EffectEvalPlan> DirectUniformEvaluator::evaluate(
   pass.uniform_bytes.assign(ubo.size_bytes, std::byte{0});
 
   for (const UniformFieldLayout& field : ubo.fields) {
-    const std::uint32_t required = uniform_field_std140_size(field.type);
-    if (static_cast<std::uint64_t>(field.offset) + static_cast<std::uint64_t>(required) >
-        static_cast<std::uint64_t>(pass.uniform_bytes.size())) {
+    if (!detail::field_fits_in_ubo(field, pass.uniform_bytes.size())) {
       return core::ErrorCode::invalid_argument;
     }
 

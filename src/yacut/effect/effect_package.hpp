@@ -89,6 +89,8 @@ class EffectPackageRegistry {
 
   std::size_t cached_package_count() const;
   std::size_t registered_id_count() const;
+  // 拷贝注册表映射快照（仅递增不可变 EffectPackage 的 shared_ptr 引用计数，用于 YACutEditor::clone 隔离）。
+  std::shared_ptr<EffectPackageRegistry> clone_snapshot() const;
   void clear();
 
  private:

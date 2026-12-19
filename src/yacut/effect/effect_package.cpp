@@ -589,6 +589,15 @@ std::size_t EffectPackageRegistry::registered_id_count() const {
   return by_logical_id_.size();
 }
 
+std::shared_ptr<EffectPackageRegistry> EffectPackageRegistry::clone_snapshot() const {
+  auto copy = std::make_shared<EffectPackageRegistry>();
+  std::lock_guard<std::mutex> lock(mutex_);
+  copy->by_sha256_ = by_sha256_;
+  copy->by_path_ = by_path_;
+  copy->by_logical_id_ = by_logical_id_;
+  return copy;
+}
+
 void EffectPackageRegistry::clear() {
   std::lock_guard<std::mutex> lock(mutex_);
   by_logical_id_.clear();

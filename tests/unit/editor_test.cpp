@@ -1931,6 +1931,7 @@ TEST(Editor, LoadDocumentDirectlyAndAutoDowngradeLevels) {
                                         .asset_id = "a1",
                                         .timeline_start_ms = 0,
                                         .timeline_end_ms = 2000}},
+      .transitions = {},
   });
   doc.media = media;
   doc.topology = topo;

@@ -15,13 +15,30 @@
 #include <vector>
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/core/numeric_cast.hpp"
 #include "yacut/effect/effect_evaluator.hpp"
 
 namespace yacut::effect::detail {
 
+inline bool field_fits_in_ubo(const UniformFieldLayout& field, std::size_t ubo_bytes) noexcept {
+  const std::uint32_t required = uniform_field_std140_size(field.type);
+  return static_cast<std::uint64_t>(field.offset) + static_cast<std::uint64_t>(required) <=
+         static_cast<std::uint64_t>(ubo_bytes);
+}
+
+inline void apply_srgb_to_linear_rgb(float* rgb) noexcept {
+  rgb[0] = core::color_math::srgb_to_linear(rgb[0]);
+  rgb[1] = core::color_math::srgb_to_linear(rgb[1]);
+  rgb[2] = core::color_math::srgb_to_linear(rgb[2]);
+}
+
 template <typename T>
 inline void write_bytes(std::vector<std::byte>& dst, std::uint32_t offset,
                         const T& value) noexcept {
+  if (static_cast<std::size_t>(offset) > dst.size() ||
+      sizeof(T) > dst.size() - static_cast<std::size_t>(offset)) {
+    return;
+  }
   std::memcpy(dst.data() + offset, &value, sizeof(T));
 }
 
@@ -77,7 +94,7 @@ inline bool pack_evaluated_value(const EffectManifest& manifest, const UniformFi
   switch (field.type) {
     case UniformFieldType::f32: {
       if (const auto* d = std::get_if<double>(&value)) {
-        const auto f = static_cast<float>(*d);
+        const float f = core::clamp_double_to_float(*d);
         write_bytes(dst, field.offset, f);
         return true;
       }
@@ -119,7 +136,8 @@ inline bool pack_evaluated_value(const EffectManifest& manifest, const UniformFi
     }
     case UniformFieldType::vec2: {
       if (const auto* v = std::get_if<core::Vec2>(&value)) {
-        const float out[2] = {static_cast<float>(v->x), static_cast<float>(v->y)};
+        const float out[2] = {core::clamp_double_to_float(v->x),
+                              core::clamp_double_to_float(v->y)};
         write_bytes(dst, field.offset, out);
         return true;
       }
@@ -127,12 +145,10 @@ inline bool pack_evaluated_value(const EffectManifest& manifest, const UniformFi
     }
     case UniformFieldType::vec3: {
       if (const auto* v = std::get_if<core::Vec3>(&value)) {
-        float out[3] = {static_cast<float>(v->x), static_cast<float>(v->y),
-                        static_cast<float>(v->z)};
+        float out[3] = {core::clamp_double_to_float(v->x), core::clamp_double_to_float(v->y),
+                        core::clamp_double_to_float(v->z)};
         if (field_needs_srgb_to_linear(manifest, field, working_color_is_linear)) {
-          out[0] = core::color_math::srgb_to_linear(out[0]);
-          out[1] = core::color_math::srgb_to_linear(out[1]);
-          out[2] = core::color_math::srgb_to_linear(out[2]);
+          apply_srgb_to_linear_rgb(out);
         }
         write_bytes(dst, field.offset, out);
         return true;
@@ -143,20 +159,16 @@ inline bool pack_evaluated_value(const EffectManifest& manifest, const UniformFi
       if (const auto* c = std::get_if<core::ColorRGBA>(&value)) {
         float out[4]{c->r, c->g, c->b, c->a};
         if (working_color_is_linear && field.color_space != UniformColorSpace::linear) {
-          out[0] = core::color_math::srgb_to_linear(out[0]);
-          out[1] = core::color_math::srgb_to_linear(out[1]);
-          out[2] = core::color_math::srgb_to_linear(out[2]);
+          apply_srgb_to_linear_rgb(out);
         }
         write_bytes(dst, field.offset, out);
         return true;
       }
       if (const auto* v = std::get_if<core::Vec4>(&value)) {
-        float out[4] = {static_cast<float>(v->x), static_cast<float>(v->y),
-                        static_cast<float>(v->z), static_cast<float>(v->w)};
+        float out[4] = {core::clamp_double_to_float(v->x), core::clamp_double_to_float(v->y),
+                        core::clamp_double_to_float(v->z), core::clamp_double_to_float(v->w)};
         if (field_needs_srgb_to_linear(manifest, field, working_color_is_linear)) {
-          out[0] = core::color_math::srgb_to_linear(out[0]);
-          out[1] = core::color_math::srgb_to_linear(out[1]);
-          out[2] = core::color_math::srgb_to_linear(out[2]);
+          apply_srgb_to_linear_rgb(out);
         }
         write_bytes(dst, field.offset, out);
         return true;

@@ -13,7 +13,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -22,9 +21,11 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/runtime/bounded_lru_cache.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/effect/effect_manifest.hpp"
 #include "yacut/effect/effect_package.hpp"
+#include "yacut/hal/custom_shader_common.hpp"
 #include "yacut/hal/image_decoder.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -70,17 +71,6 @@ class EffectGpuCache {
   void clear() noexcept;
 
  private:
-  struct ProgramKey {
-    std::string cache_key;
-    hal::PixelFormat output_format = hal::PixelFormat::rgba16f;
-
-    bool operator==(const ProgramKey&) const noexcept = default;
-  };
-
-  struct ProgramKeyHash {
-    std::size_t operator()(const ProgramKey& k) const noexcept;
-  };
-
   struct AssetTextureKey {
     std::string package_sha256;
     std::string asset_rel_path;
@@ -94,26 +84,15 @@ class EffectGpuCache {
     std::size_t operator()(const AssetTextureKey& k) const noexcept;
   };
 
-  struct TextureCacheEntry {
-    AssetTextureKey key;
-    core::FrameRef frame;
-    std::size_t approx_bytes = 0;
-  };
-
-  void evict_lru_locked(std::vector<core::FrameRef>& evicted) noexcept;
-
   hal::IRenderer& renderer_;
   const std::vector<std::unique_ptr<hal::IImageDecoder>>& image_decoders_;
 
   mutable std::mutex mutex_;
-  std::unordered_map<ProgramKey, hal::ShaderProgramHandle, ProgramKeyHash> program_cache_;
+  std::unordered_map<hal::ProgramCacheKey, hal::ShaderProgramHandle, hal::ProgramCacheKeyHash>
+      program_cache_;
 
-  std::list<TextureCacheEntry> texture_lru_;
-  std::unordered_map<AssetTextureKey, std::list<TextureCacheEntry>::iterator, AssetTextureKeyHash>
-      texture_index_;
-  std::size_t texture_bytes_ = 0;
-  std::size_t max_texture_entries_ = kDefaultMaxTextureEntries;
-  std::size_t max_texture_bytes_ = kDefaultMaxTextureBytes;
+  core::BoundedLruCache<AssetTextureKey, core::FrameRef, AssetTextureKeyHash> texture_cache_{
+      kDefaultMaxTextureEntries, kDefaultMaxTextureBytes};
 };
 
 }  // namespace yacut::editor

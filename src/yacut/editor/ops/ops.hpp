@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "yacut/core/runtime/bounded_lru_cache.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
@@ -192,20 +193,11 @@ class OpContext {
   std::unordered_map<core::AssetId, AssetEntry> assets;
 
  private:
-  struct ImageCacheEntry {
-    core::AssetId asset_id = 0;
-    core::FrameRef frame;
-    std::size_t approx_bytes = 0;
-  };
-
   EffectGpuCache effect_gpu_cache_;
   EffectPackageBindingTable effect_package_bindings_;
   std::unordered_set<core::AssetId> failed_effect_packages_;
-  std::list<ImageCacheEntry> image_cache_lru_;
-  std::unordered_map<core::AssetId, std::list<ImageCacheEntry>::iterator> image_cache_index_;
-  std::size_t image_cache_bytes_ = 0;
-  std::size_t image_cache_max_entries_ = kDefaultImageCacheMaxEntries;
-  std::size_t image_cache_max_bytes_ = kDefaultImageCacheMaxBytes;
+  core::BoundedLruCache<core::AssetId, core::FrameRef> image_cache_{
+      kDefaultImageCacheMaxEntries, kDefaultImageCacheMaxBytes};
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_io_execs_;
 
