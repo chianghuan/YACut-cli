@@ -346,6 +346,11 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   }
   next.track_modifiers = std::move(result.track_modifiers);
   next.clip_effects = std::move(result.clip_effects);
+  for (const auto& [asset_id, idt] : result.asset_idts) {
+    next.asset_idts.emplace(asset_id,
+                            AssetIdtEntry{idt.resolved_lut_path, idt.output_transfer,
+                                          idt.output_primaries});
+  }
 
   // 收集转场与片段特效显式引用的特效包 AssetId，并为 .yafx 路径素材与逻辑 package_id 建立绑定及预加载。
   std::unordered_set<core::AssetId> referenced_package_ids;
@@ -784,6 +789,9 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
       oss << " path=\"" << p << "\"";
     } else {
       oss << " path=<missing>";
+    }
+    if (const auto idt_it = content_.asset_idts.find(id); idt_it != content_.asset_idts.end()) {
+      oss << " idt_lut=\"" << idt_it->second.lut_path << "\"";
     }
     oss << "\n";
   }

@@ -17,7 +17,7 @@
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
 | `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、Flip/`FillMode`、复合片段草稿入口与文字字幕轨 |
-| `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/runtime` / `editor/ops` | 缺少片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线，无法在混剪时间线上独立还原 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` |
+| `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动烘焙 EOTF + Bradford 矩阵进线性工作空间）已落地 GPU `ColorNormalizeOp`；剩余无 `.cube` 时的 `src_color_override` 与 CPU 兜底路径 LUT 求值 |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
 | `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
@@ -97,12 +97,15 @@
 
 ---
 
-### `KI-08`（🟡 P1）：缺少片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线
+### `KI-08`（🟡 P1）：素材级 `.cube` IDT LUT 已落地 GPU，剩余纯元数据色彩覆盖与 CPU 兜底（2026-12-19 更新）
 
-- **涉及文件**：[`src/yacut/core/runtime/effect_params.hpp`](../src/yacut/core/runtime/effect_params.hpp#L34-L40)、[`src/yacut/hal/renderer.hpp`](../src/yacut/hal/renderer.hpp#L339-L340)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
-- **问题描述**：
-  - 底层 `hal::ColorConvertRequest::color_lut` 已支持按帧传入 3D LUT，但上层 `EffectParams` 与草稿层仅支持全局 `EditorConfig::color_management`，无法按 `(track, clip)` 指定 `src_color_override` 或片段级 `.cube` 输入还原 LUT；
-  - 导致时间线混剪 DJI `D-Log M`、Insta360 `I-Log`、GoPro `GP-Log` 等非 ACES 厂商素材时，无法逐片段独立还原并融合 BT.1886 EOTF + 色域矩阵进入 `RGBA16F` 线性工作空间（详见 [specialty_devices_research.md](specialty_devices_research.md)）。
+- **涉及文件**：[`src/yacut/core/cube_lut.cpp`](../src/yacut/core/cube_lut.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)、[`src/yacut/editor/ops/op_context.cpp`](../src/yacut/editor/ops/op_context.cpp)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
+- **已收口部分**：
+  1. 草稿 L3 `assets[id].idt`（`lut` / `output_transfer` / `output_primaries`）已完成解析、序列化、相对路径解析与 `YACutEditor::dump_plan()` 输出；
+  2. `core::bake_idt_cube_lut()` 在加载期一次性融合 EOTF（`color_math::to_linear`）+ Bradford 3×3 色域矩阵（`color_math::gamut_matrix`）为单个 `BakedColorLut3D`，保证 IDT 输出恒为线性工作空间，并经 `OpContext::resolve_asset_idt_lut()` 按 `(asset_id, working_primaries)` 缓存注入 GPU `ColorNormalizeOp`，支持同一时间线混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` 等不同相机素材。
+- **剩余缺口**：
+  1. 无 `.cube` 文件时对容器色彩标签的纯元数据 `src_color_override` 覆写尚未暴露到草稿层；
+  2. `color_normalize_op.cpp` 的 CPU 兜底路径尚未接入 `BakedColorLut3D` 三线性插值。
 
 ---
 

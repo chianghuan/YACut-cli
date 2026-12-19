@@ -27,6 +27,7 @@
 
 #include "yacut/core/animation/anim_track.hpp"
 #include "yacut/core/timeline/timeline.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::draft {
 
@@ -48,10 +49,21 @@ struct DraftCanvas {
   bool operator==(const DraftCanvas&) const noexcept = default;
 };
 
+// 素材级输入色彩变换（IDT）描述：草稿层不耦合厂商 Preset，
+// 仅显式声明 .cube 3D LUT 相对路径及可选的输出传递函数 / 色域（决定烘焙时是否补转线性与色域矩阵）。
+struct DraftAssetIdt {
+  std::string lut_path;
+  core::TransferFunction output_transfer = core::TransferFunction::unspecified;
+  core::ColorPrimaries output_primaries = core::ColorPrimaries::unspecified;
+
+  bool operator==(const DraftAssetIdt&) const noexcept = default;
+};
+
 struct DraftAsset {
   std::string id;
   // 草稿内相对 POSIX 路径（不绑定本机 resource_root，便于跨机序列化与精确比对）。
   std::string path;
+  std::optional<DraftAssetIdt> idt;
 
   bool operator==(const DraftAsset&) const noexcept = default;
 };

@@ -1921,7 +1921,7 @@ TEST(Editor, LoadDocumentDirectlyAndAutoDowngradeLevels) {
   yacut::draft::DraftDocument doc;
   auto media = std::make_shared<yacut::draft::DraftMediaSpec>();
   media->canvas = {1000, 500};
-  media->assets.emplace("a1", yacut::draft::DraftAsset{"a1", "media/a.mp4"});
+  media->assets.emplace("a1", yacut::draft::DraftAsset{"a1", "media/a.mp4", std::nullopt});
   auto topo = std::make_shared<yacut::draft::DraftTopology>();
   topo->tracks.push_back(yacut::draft::DraftTrack{
       .id = "v1",

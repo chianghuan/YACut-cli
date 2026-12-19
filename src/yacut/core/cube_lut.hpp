@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
 
@@ -54,5 +55,14 @@ Expected<BakedColorLut3D> parse_cube_lut_text(std::string_view text);
 
 // 从本地路径读取并解析 .cube 3D LUT 文件。
 Expected<BakedColorLut3D> load_cube_lut_file(std::string_view path);
+
+// 将外部厂商 IDT .cube 3D LUT 预烘焙为输出至目标线性工作空间的 BakedColorLut3D：
+// - output_transfer == TransferFunction::linear 时不做 EOTF 转换；
+// - output_transfer 为 sdr/srgb/pq/hlg（或 unspecified 时默认 sdr）时补转线性光；
+// - output_primaries != working_primaries 时应用 Bradford 3x3 色域矩阵转换至 working_primaries。
+BakedColorLut3D bake_idt_cube_lut(const BakedColorLut3D& raw_lut,
+                                  TransferFunction output_transfer,
+                                  ColorPrimaries output_primaries,
+                                  ColorPrimaries working_primaries);
 
 }  // namespace yacut::core

@@ -261,9 +261,9 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
     DraftDocument doc;
     auto media = std::make_shared<DraftMediaSpec>();
     media->canvas = DraftCanvas{1280, 720};
-    media->assets.emplace("a1", DraftAsset{"a1", "a.mp4"});
-    media->assets.emplace("a2", DraftAsset{"a2", "b.mp4"});
-    media->assets.emplace("fx", DraftAsset{"fx", "packages/burn_wipe.yafx"});
+    media->assets.emplace("a1", DraftAsset{"a1", "a.mp4", std::nullopt});
+    media->assets.emplace("a2", DraftAsset{"a2", "b.mp4", std::nullopt});
+    media->assets.emplace("fx", DraftAsset{"fx", "packages/burn_wipe.yafx", std::nullopt});
     doc.media = media;
 
     auto topo = std::make_shared<DraftTopology>();

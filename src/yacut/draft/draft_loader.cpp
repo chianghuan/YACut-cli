@@ -157,7 +157,64 @@ std::uint32_t parse_version(const json& root, std::vector<std::string>& warnings
   return static_cast<std::uint32_t>(capped);
 }
 
-// L3：assets 对象 Map（支持 "a1": "media/a.mp4" 简写与 "a1": {"path": "media/a.mp4"} 对象写法）。
+std::optional<core::TransferFunction> parse_idt_transfer(std::string_view name) noexcept {
+  if (name == "linear") return core::TransferFunction::linear;
+  if (name == "bt709" || name == "rec709" || name == "bt1886" || name == "sdr") {
+    return core::TransferFunction::sdr;
+  }
+  if (name == "srgb") return core::TransferFunction::srgb;
+  if (name == "pq") return core::TransferFunction::pq;
+  if (name == "hlg") return core::TransferFunction::hlg;
+  return std::nullopt;
+}
+
+const char* idt_transfer_name(core::TransferFunction tf) noexcept {
+  switch (tf) {
+    case core::TransferFunction::linear:
+      return "linear";
+    case core::TransferFunction::sdr:
+      return "bt709";
+    case core::TransferFunction::srgb:
+      return "srgb";
+    case core::TransferFunction::pq:
+      return "pq";
+    case core::TransferFunction::hlg:
+      return "hlg";
+    default:
+      return nullptr;
+  }
+}
+
+std::optional<core::ColorPrimaries> parse_idt_primaries(std::string_view name) noexcept {
+  if (name == "bt709" || name == "rec709") return core::ColorPrimaries::bt709;
+  if (name == "bt601") return core::ColorPrimaries::bt601;
+  if (name == "display_p3" || name == "p3") return core::ColorPrimaries::display_p3;
+  if (name == "bt2020" || name == "rec2020") return core::ColorPrimaries::bt2020;
+  if (name == "aces_ap0") return core::ColorPrimaries::aces_ap0;
+  if (name == "aces_ap1" || name == "acescg") return core::ColorPrimaries::aces_ap1;
+  return std::nullopt;
+}
+
+const char* idt_primaries_name(core::ColorPrimaries p) noexcept {
+  switch (p) {
+    case core::ColorPrimaries::bt709:
+      return "bt709";
+    case core::ColorPrimaries::bt601:
+      return "bt601";
+    case core::ColorPrimaries::display_p3:
+      return "display_p3";
+    case core::ColorPrimaries::bt2020:
+      return "bt2020";
+    case core::ColorPrimaries::aces_ap0:
+      return "aces_ap0";
+    case core::ColorPrimaries::aces_ap1:
+      return "aces_ap1";
+    default:
+      return nullptr;
+  }
+}
+
+// L3：assets 对象 Map（支持 "a1": "media/a.mp4" 简写与 "a1": {"path": "media/a.mp4", "idt": {...}} 对象写法）。
 void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::string>& warnings) {
   const json* assets = find_field(root, "assets");
   if (assets == nullptr) {
@@ -177,7 +234,7 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
       continue;
     }
     if (val.is_string()) {
-      media.assets.emplace(id, DraftAsset{id, val.get<std::string>()});
+      media.assets.emplace(id, DraftAsset{id, val.get<std::string>(), std::nullopt});
       continue;
     }
     if (val.is_object()) {
@@ -186,7 +243,54 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
         warnings.push_back("asset '" + id + "': missing or invalid path; skipped");
         continue;
       }
-      media.assets.emplace(id, DraftAsset{id, *path});
+      DraftAsset asset;
+      asset.id = id;
+      asset.path = *path;
+      if (const json* idt_obj = find_field(val, "idt"); idt_obj != nullptr && !idt_obj->is_null()) {
+        if (!idt_obj->is_object()) {
+          warnings.push_back("asset '" + id + "'.idt: must be an object; ignored");
+        } else {
+          const auto lut = read_string(*idt_obj, "lut");
+          if (!lut || lut->empty()) {
+            warnings.push_back("asset '" + id + "'.idt: missing or empty 'lut' path; ignored");
+          } else {
+            DraftAssetIdt idt;
+            idt.lut_path = *lut;
+            if (const json* tf_field = find_field(*idt_obj, "output_transfer");
+                tf_field != nullptr && !tf_field->is_null()) {
+              if (tf_field->is_string()) {
+                if (const auto parsed_tf = parse_idt_transfer(tf_field->get<std::string>());
+                    parsed_tf.has_value()) {
+                  idt.output_transfer = *parsed_tf;
+                } else {
+                  warnings.push_back("asset '" + id +
+                                     "'.idt.output_transfer: unknown value; using default bt709");
+                }
+              } else {
+                warnings.push_back("asset '" + id +
+                                   "'.idt.output_transfer: must be a string; ignored");
+              }
+            }
+            if (const json* p_field = find_field(*idt_obj, "output_primaries");
+                p_field != nullptr && !p_field->is_null()) {
+              if (p_field->is_string()) {
+                if (const auto parsed_p = parse_idt_primaries(p_field->get<std::string>());
+                    parsed_p.has_value()) {
+                  idt.output_primaries = *parsed_p;
+                } else {
+                  warnings.push_back("asset '" + id +
+                                     "'.idt.output_primaries: unknown value; using default bt709");
+                }
+              } else {
+                warnings.push_back("asset '" + id +
+                                   "'.idt.output_primaries: must be a string; ignored");
+              }
+            }
+            asset.idt = std::move(idt);
+          }
+        }
+      }
+      media.assets.emplace(id, std::move(asset));
       continue;
     }
     warnings.push_back("asset '" + id + "': must be a string path or object; skipped");
@@ -2019,7 +2123,18 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
   json assets_obj = json::object();
   for (const auto& [asset_key, asset] : media.assets) {
     const std::string& id = asset.id.empty() ? asset_key : asset.id;
-    assets_obj[id] = json{{"path", asset.path}};
+    json entry = json{{"path", asset.path}};
+    if (asset.idt.has_value() && !asset.idt->lut_path.empty()) {
+      json idt_obj = json{{"lut", asset.idt->lut_path}};
+      if (const char* tf = idt_transfer_name(asset.idt->output_transfer); tf != nullptr) {
+        idt_obj["output_transfer"] = tf;
+      }
+      if (const char* p = idt_primaries_name(asset.idt->output_primaries); p != nullptr) {
+        idt_obj["output_primaries"] = p;
+      }
+      entry["idt"] = std::move(idt_obj);
+    }
+    assets_obj[id] = std::move(entry);
   }
   root["assets"] = std::move(assets_obj);
 
@@ -2300,6 +2415,17 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     result.asset_bindings.emplace(
         runtime_id, DraftAssetBinding{runtime_id, id, resolved.value(),
                                       /*is_logical_effect_package=*/false, /*logical_id=*/{}});
+    if (asset.idt.has_value() && !asset.idt->lut_path.empty()) {
+      const auto resolved_lut = paths.resolve(asset.idt->lut_path);
+      if (!resolved_lut) {
+        result.warnings.push_back("asset '" + id + "'.idt.lut: path must be a relative POSIX path");
+      } else {
+        result.asset_idts.emplace(runtime_id,
+                                  DraftAssetIdtBinding{resolved_lut.value(),
+                                                       asset.idt->output_transfer,
+                                                       asset.idt->output_primaries});
+      }
+    }
   }
 
   // L2 + L1：编译轨道、片段、声明式转场展开与参数快照。

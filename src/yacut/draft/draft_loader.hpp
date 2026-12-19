@@ -96,6 +96,14 @@ struct DraftAssetBinding {
   bool operator==(const DraftAssetBinding&) const noexcept = default;
 };
 
+struct DraftAssetIdtBinding {
+  std::string resolved_lut_path;
+  core::TransferFunction output_transfer = core::TransferFunction::unspecified;
+  core::ColorPrimaries output_primaries = core::ColorPrimaries::unspecified;
+
+  bool operator==(const DraftAssetIdtBinding&) const noexcept = default;
+};
+
 // 一次加载的编译产物：同时携带规范化后的结构化 DraftDocument 快照与运行时产物。
 struct LoadResult {
   DraftDocument document;
@@ -108,6 +116,8 @@ struct LoadResult {
   std::unordered_map<std::string, AssetId> assets;
   // 成功打开的素材：AssetId -> 解析后的平台路径。
   std::unordered_map<AssetId, std::string> asset_paths;
+  // 素材级 IDT（.cube 3D LUT + 补转线性语义）解析结果。
+  std::unordered_map<AssetId, DraftAssetIdtBinding> asset_idts;
   // 完整素材与特效包绑定表（同时覆盖 L3 路径型资源包与逻辑注册 package_id 资源包）。
   std::unordered_map<AssetId, DraftAssetBinding> asset_bindings;
   // 逻辑注册特效包快捷索引：AssetId -> logical package_id（供宿主经 EffectPackageRegistry 解析）。

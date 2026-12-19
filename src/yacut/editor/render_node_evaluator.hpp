@@ -56,6 +56,9 @@ class RenderNodeEvaluator final : public core::IRenderNodeEvaluator {
   // 更新当前草稿 AssetId -> .yafx 特效包引用绑定（逻辑 package_id 或本地路径）。
   void set_effect_package_bindings(const EffectPackageBindingTable& bindings);
 
+  // 更新当前草稿 AssetId -> 厂商 IDT .cube 3D LUT 绑定表。
+  void set_asset_idts(const AssetIdtTable& idts);
+
   // 按当前草稿有效视频轨道数动态按比例调节非活跃 cooldown 槽数上限。
   void set_track_count(std::size_t track_count) noexcept;
 

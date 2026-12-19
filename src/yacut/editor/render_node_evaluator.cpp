@@ -85,6 +85,10 @@ void RenderNodeEvaluator::set_effect_package_bindings(
   impl_->ctx.set_effect_package_bindings(bindings);
 }
 
+void RenderNodeEvaluator::set_asset_idts(const AssetIdtTable& idts) {
+  impl_->ctx.set_asset_idts(idts);
+}
+
 void RenderNodeEvaluator::set_track_count(std::size_t track_count) noexcept {
   // 软上限为 0（桌面端默认不限制）时，不额外裁剪闲置 cooldown 槽数，仅靠 TTL 回收。
   if (impl_->config.session_config.soft_max_decoders == 0U) {

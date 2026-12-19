@@ -313,6 +313,55 @@ std::shared_ptr<const effect::EffectPackage> OpContext::resolve_effect_package(
   return nullptr;
 }
 
+void OpContext::set_asset_idts(AssetIdtTable idts) {
+  std::lock_guard<std::mutex> lock(mutex);
+  asset_idts_ = std::move(idts);
+  idt_lut_cache_.clear();
+  failed_idt_luts_.clear();
+}
+
+std::shared_ptr<const core::BakedColorLut3D> OpContext::resolve_asset_idt_lut(
+    core::AssetId asset_id, core::ColorPrimaries working_primaries) {
+  if (asset_id == 0) {
+    return nullptr;
+  }
+  const std::uint64_t cache_key =
+      (static_cast<std::uint64_t>(asset_id) << 8U) | static_cast<std::uint64_t>(working_primaries);
+
+  AssetIdtEntry entry;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (failed_idt_luts_.count(asset_id) > 0U) {
+      return nullptr;
+    }
+    if (const auto hit = idt_lut_cache_.find(cache_key); hit != idt_lut_cache_.end()) {
+      return hit->second;
+    }
+    const auto it = asset_idts_.find(asset_id);
+    if (it == asset_idts_.end() || it->second.lut_path.empty()) {
+      return nullptr;
+    }
+    entry = it->second;
+  }
+
+  auto loaded = core::load_cube_lut_file(entry.lut_path);
+  if (!loaded || !loaded.value().valid()) {
+    std::lock_guard<std::mutex> lock(mutex);
+    failed_idt_luts_.insert(asset_id);
+    return nullptr;
+  }
+  auto baked = std::make_shared<core::BakedColorLut3D>(
+      core::bake_idt_cube_lut(loaded.value(), entry.output_transfer, entry.output_primaries,
+                              working_primaries));
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (failed_idt_luts_.count(asset_id) == 0U) {
+      idt_lut_cache_.insert_or_assign(cache_key, baked);
+    }
+  }
+  return baked;
+}
+
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {
   std::lock_guard<std::mutex> lock(mutex);
   core::FrameRef* hit = image_cache_.find(asset_id);

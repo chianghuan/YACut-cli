@@ -33,7 +33,7 @@
 
 ### 4. 严格专业色彩管理与 GPU 渲染管线
 - **跨后端色彩数学单一事实源（SSOT，零端间色差）**：Metal / Vulkan / CPU 共享同一套严格色彩数学实现（编译期 `constexpr` 查表），涵盖标准 YUV↔RGB 矩阵（BT.601 / BT.709 / BT.2020 NCL × Limited / Full Range）、含 **Bradford CAT（D65↔D60 色适应）** 的 CIE xy 线性色域转换 3×3 矩阵（BT.601 / BT.709 / Display P3 / BT.2020 / ACES AP0·AP1 / 相机广色域）、精确区分 **sRGB vs BT.709** / **PQ (ST 2084)** / **HLG (ARIB STD-B67 + BT.2100 OOTF)** / **ACEScct** 传递函数，以及 ITU-R BT.2390 EETF HDR→SDR 软滚降色调映射。
-- **线性预乘工作空间、显式色彩契约与 ACES 2.0 / OCIO v2**：全管线统一为**预乘 Alpha（Premultiplied Alpha）**并默认在桌面端采用 **`RGBA16F` 线性光工作空间**（彻底消除非线性混合变暗、8-bit 量化色带与透明缩放/旋转黑边；移动端默认 8-bit，可按需通过 `WorkingPrecision` 显式开启 `RGBA16F`）。支持工程级 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光 / **`aces_cg` 强制 `RGBA16F` 线性 AP1 管线**）与显式输入/输出色彩管理契约（`ColorManagementConfig`）：桌面端可选接入 **OpenColorIO v2（BSD-3）**，支持内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置、Look 与 `.cube` 3D LUT，经 **ACEScct Log Shaper + 65³ float 3D LUT** 直通 Vulkan / Metal / CPU 管线（移动端自动跳过 OCIO 保持零重依赖，走轻量内置 Bradford CAT + `.cube` 后端）；静态图片解码内置纯 C++ 无头 **ICC v2/v4** 色彩配置解析，视频支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
+- **线性预乘工作空间、显式色彩契约、素材级 IDT `.cube` 与 ACES 2.0 / OCIO v2**：全管线统一为**预乘 Alpha（Premultiplied Alpha）**并默认在桌面端采用 **`RGBA16F` 线性光工作空间**（彻底消除非线性混合变暗、8-bit 量化色带与透明缩放/旋转黑边；移动端默认 8-bit，可按需通过 `WorkingPrecision` 显式开启 `RGBA16F`）。支持工程级 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` 线性 HDR 直通保留 `>1.0` 高光 / **`aces_cg` 强制 `RGBA16F` 线性 AP1 管线**）、草稿素材级 IDT `.cube` 3D LUT（`assets[id].idt` 声明 `lut` / `output_transfer` / `output_primaries`，加载期自动融合 EOTF + Bradford 色域矩阵烘焙为线性工作空间，支持混剪不同相机 Log 素材）与显式输入/输出色彩管理契约（`ColorManagementConfig`）：桌面端可选接入 **OpenColorIO v2（BSD-3）**，支持内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置、Look 与 `.cube` 3D LUT，经 **ACEScct Log Shaper + 65³ float 3D LUT** 直通 Vulkan / Metal / CPU 管线（移动端自动跳过 OCIO 保持零重依赖，走轻量内置 Bradford CAT + `.cube` 后端）；静态图片解码内置纯 C++ 无头 **ICC v2/v4** 色彩配置解析，视频支持 16 种 8/10-bit 核心像素格式与 12/16-bit 零 `libswscale` 归一化。
 - **多后端 GPU 渲染与外部显存零拷贝**：
   - **macOS（Metal）**：VideoToolbox 8/10-bit 硬解 `CVPixelBuffer → CVMetalTextureCache` 零拷贝导入、GPU 色转与多轨合成、`CAMetalLayer` 零回读上屏（支持 **Metal EDR `RGBA16Float + ExtendedLinear*` HDR 直通预览**，SDR 屏自动 BT.2390 软滚降），以及 **`Metal → IOSurface CVPixelBuffer → VideoToolbox` 导出零回读直通**（NV12 / P010 / P210）。
   - **Windows（Vulkan）**：D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` 外部显存零拷贝导入与 `SharedD3D11TexturePool` 共享纹理池化复用 NT 句柄，不可用自动回落 CPU 上传）、GPU 色转与多轨合成、`NV12`/`P010` 回读、零回读 Vulkan SwapChain（Timeline Semaphore 同步，支持 **HDR10 ST.2084 / scRGB 直通上屏** 与 `VK_EXT_hdr_metadata`）与显示器 ICC Profile 3D LUT 色彩管理。
@@ -123,7 +123,7 @@ ctest --test-dir build/preview --output-on-failure
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/20-preview-yafx-clip-effect-720p.json
 ```
 
-快捷键：`Space` 播放/暂停、`S` 停止并回到开头、`R` 回到开头、`E` 后台导出 MP4（输出到 `exports/<文件名>_export.mp4`）、`M` 静音切换、`Left/Right` 后退/前进 1s。
+快捷键：`Space` 播放/暂停、`S` 停止并回到开头、`R` 回到开头、`E` 后台导出 MP4（输出到 `exports/<文件名>_export.mp4`）、`M` 静音切换、`D` 打印当前时间点 `RenderPlan` 拓扑与素材/特效包路径、`Left/Right` 后退/前进 1s。
 
 ### 性能基准测试与回归（Benchmarks）
 

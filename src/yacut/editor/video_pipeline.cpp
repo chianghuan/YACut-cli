@@ -261,6 +261,7 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     evaluator_->clear_image_cache();
     evaluator_->set_assets(content.assets);
     evaluator_->set_effect_package_bindings(content.effect_package_bindings);
+    evaluator_->set_asset_idts(content.asset_idts);
     evaluator_->set_track_count(next_tracks.size());
   }
 

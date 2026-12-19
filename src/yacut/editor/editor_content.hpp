@@ -16,6 +16,7 @@
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/timeline/timeline.hpp"
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::editor {
 
@@ -32,7 +33,13 @@ struct EffectPackageAssetBinding {
   std::string ref;
   bool is_logical_id = false;
 };
+struct AssetIdtEntry {
+  std::string lut_path;
+  core::TransferFunction output_transfer = core::TransferFunction::unspecified;
+  core::ColorPrimaries output_primaries = core::ColorPrimaries::unspecified;
+};
 using EffectPackageBindingTable = std::unordered_map<core::AssetId, EffectPackageAssetBinding>;
+using AssetIdtTable = std::unordered_map<core::AssetId, AssetIdtEntry>;
 using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifierSpec>;
 using ClipEffectTable = std::unordered_map<core::ClipId, std::vector<core::ClipEffectSpec>>;
 
@@ -44,6 +51,7 @@ struct EditorContent {
   TrackModifierTable track_modifiers;
   ClipEffectTable clip_effects;
   EffectPackageBindingTable effect_package_bindings;
+  AssetIdtTable asset_idts;
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
   std::chrono::nanoseconds duration{0};

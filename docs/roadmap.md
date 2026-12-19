@@ -72,7 +72,7 @@ flowchart LR
 - [ ] **Vulkan GPU ODT 65³ 3D LUT 回读下沉（`KI-01`）**：将 Vulkan 带 `color_lut` 的回读从 CPU 逐像素三线性插值（1080p ~3.3 fps）下沉至 Vulkan Compute/Fragment `sampler3D` Pass，对齐 Metal 端 0.5 ms 级吞吐。
 - [ ] **Windows / Linux GPU 纹理零拷贝直通硬编（`KI-02`）**：在 `VulkanGpuContext` 补齐 `export_platform_buffer()`（Win32 NT Handle / Linux DMA-BUF）并接入 `FFmpegHwVideoEncoder` 的 `AV_HWFRAME` 直通，消除 4K60 导出的 PCIe 往返。
 - [ ] **基于输出约束的反向分辨率推导（`KI-03`）**：在 `RenderPlan` 构建期结合画布分辨率与 `LayerTransform` 缩放比反推上游 `ColorNormalizeOp` 上限尺寸，降低多轨 4K / 8K 源片中间显存占用。
-- [ ] **片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线（`KI-08`）**：在 `EffectParams` 与草稿层支持按 `(track, clip)` 指定 `src_color_override` 与片段级还原 `.cube` LUT（烘焙融合 BT.1886 EOTF + 色域矩阵进 `RGBA16F` 线性工作空间），支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log`（详见 [specialty_devices_research.md](specialty_devices_research.md)）。
+- [ ] **素材级输入色彩覆盖与 CPU LUT 兜底收尾（`KI-08`）**：草稿 L3 `assets[id].idt`（`.cube` + `output_transfer` / `output_primaries`）与 `core::bake_idt_cube_lut()` 线性烘焙已落地 GPU `ColorNormalizeOp`（支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log`）；剩余无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底路径 LUT 求值（详见 [color_management.md](color_management.md)）。
 - [ ] **基础构图能力收尾（`KI-07`）**：四边归一化裁剪（Crop）与旋转/锚点/透明度已全端落地；剩余水平/垂直镜像翻转（Flip）、片段级 `FillMode` 适配。
 - [ ] **跨平台实机回归与边界加固（`KI-05`、`KI-11`）**：完成 Linux 宿主机全链路单测/压测/基准回归、Windows 物理 HDR 显示器点亮验收与基准补跑；WAV 导出补齐 >4 GB RF64 支持或前置超限防护；持续扩充手机录屏剧烈 VFR、坏帧恢复与超长 Edit List 脏素材回归集。
 
@@ -169,7 +169,7 @@ flowchart LR
 | 性能与显存 | Vulkan 带 ACES / ODT 65³ 3D LUT 回读下沉至 GPU `sampler3D` | `KI-01` | Milestone 1 |
 | 性能与显存 | Windows / Linux GPU 纹理零拷贝直通硬编（Win32 NT Handle / DMA-BUF） | `KI-02` | Milestone 1 |
 | 性能与显存 | 基于输出画布与图层缩放的反向分辨率推导（控制 4K/8K 显存） | `KI-03` | Milestone 1 |
-| 色彩管线 | 片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT（`D-Log M` / `I-Log` / `GP-Log`） | `KI-08` | Milestone 1 |
+| 色彩管线 | 无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底 LUT 求值（`assets[id].idt` GPU 管线已落地） | `KI-08` | Milestone 1 |
 | 跨平台验证与边界 | Linux 全链路实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 1 |
 | 基础构图 | 单片段 Flip（水平/垂直镜像）/ 片段级 `FillMode` | `KI-07` | Milestone 1 |
 | Agent 闭环与交付 | Workflow / Export Preset + Preflight 跨层校验 | `KI-12` | Milestone 2 |

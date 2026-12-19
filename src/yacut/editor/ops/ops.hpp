@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "yacut/core/cube_lut.hpp"
 #include "yacut/core/runtime/bounded_lru_cache.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/render_plan_executor.hpp"
@@ -166,6 +167,11 @@ class OpContext {
   // 未找到或加载失败返回 nullptr。
   std::shared_ptr<const effect::EffectPackage> resolve_effect_package(core::AssetId asset_id);
 
+  // 素材级 IDT .cube 3D LUT 表与按 (asset_id, working_primaries) 烘焙缓存。
+  void set_asset_idts(AssetIdtTable idts);
+  std::shared_ptr<const core::BakedColorLut3D> resolve_asset_idt_lut(
+      core::AssetId asset_id, core::ColorPrimaries working_primaries);
+
   // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
   static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;
   static constexpr std::size_t kDefaultImageCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
@@ -196,6 +202,9 @@ class OpContext {
   EffectGpuCache effect_gpu_cache_;
   EffectPackageBindingTable effect_package_bindings_;
   std::unordered_set<core::AssetId> failed_effect_packages_;
+  AssetIdtTable asset_idts_;
+  std::unordered_map<std::uint64_t, std::shared_ptr<const core::BakedColorLut3D>> idt_lut_cache_;
+  std::unordered_set<core::AssetId> failed_idt_luts_;
   core::BoundedLruCache<core::AssetId, core::FrameRef> image_cache_{
       kDefaultImageCacheMaxEntries, kDefaultImageCacheMaxBytes};
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;

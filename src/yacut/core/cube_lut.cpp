@@ -225,4 +225,60 @@ Expected<BakedColorLut3D> load_cube_lut_file(std::string_view path) {
   return parse_cube_lut_text(oss.str());
 }
 
+BakedColorLut3D bake_idt_cube_lut(const BakedColorLut3D& raw_lut,
+                                  TransferFunction output_transfer,
+                                  ColorPrimaries output_primaries,
+                                  ColorPrimaries working_primaries) {
+  BakedColorLut3D out = raw_lut;
+  if (!out.valid()) {
+    return out;
+  }
+
+  const TransferFunction eff_tf =
+      (output_transfer == TransferFunction::unspecified) ? TransferFunction::sdr
+                                                         : output_transfer;
+  const ColorPrimaries eff_src_p =
+      (output_primaries == ColorPrimaries::unspecified) ? ColorPrimaries::bt709
+                                                        : output_primaries;
+  const ColorPrimaries eff_dst_p =
+      (working_primaries == ColorPrimaries::unspecified) ? ColorPrimaries::bt709
+                                                         : working_primaries;
+
+  const std::uint32_t tf_code = color_math::transfer_code(eff_tf);
+  const bool need_eotf = (tf_code != color_math::kTransferLinear);
+  const bool need_gamut = (eff_src_p != eff_dst_p);
+  if (!need_eotf && !need_gamut) {
+    out.compute_hash();
+    return out;
+  }
+
+  const color_math::Mat3 mat = need_gamut ? color_math::gamut_matrix(eff_src_p, eff_dst_p)
+                                          : color_math::Mat3{};
+  const std::size_t voxel_count = out.rgba.size() / 4U;
+  for (std::size_t i = 0; i < voxel_count; ++i) {
+    float r = out.rgba[i * 4U + 0U];
+    float g = out.rgba[i * 4U + 1U];
+    float b = out.rgba[i * 4U + 2U];
+    if (need_eotf) {
+      r = color_math::to_linear(r, tf_code);
+      g = color_math::to_linear(g, tf_code);
+      b = color_math::to_linear(b, tf_code);
+    }
+    if (need_gamut) {
+      const float nr = mat.m[0][0] * r + mat.m[0][1] * g + mat.m[0][2] * b;
+      const float ng = mat.m[1][0] * r + mat.m[1][1] * g + mat.m[1][2] * b;
+      const float nb = mat.m[2][0] * r + mat.m[2][1] * g + mat.m[2][2] * b;
+      r = nr;
+      g = ng;
+      b = nb;
+    }
+    out.rgba[i * 4U + 0U] = r;
+    out.rgba[i * 4U + 1U] = g;
+    out.rgba[i * 4U + 2U] = b;
+  }
+  out.description += " [idt->linear]";
+  out.compute_hash();
+  return out;
+}
+
 }  // namespace yacut::core

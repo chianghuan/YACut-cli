@@ -478,7 +478,7 @@ core::Status normalize_cpu_packet_to_bgra(const DynamicDecodedPacket& pkt,
 
 // ColorNormalizeOp：把解码帧统一到 BGRA8 / BT.709 工作色彩空间，并完成 SAR 缩放与朝向修正。
 // GPU 直接支持输入格式时零回读；否则走 CPU SIMD/标量路径，必要时再上传回 GPU。
-core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::ColorNormalizeOp&,
+core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::ColorNormalizeOp& op,
                                                    std::span<const core::EvaluatedInput> inputs,
                                                    const core::VideoToken& token) {
   if (inputs.empty() || inputs[0].status != core::ExecStatus::ok || !inputs[0].frame.valid()) {
@@ -523,7 +523,10 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
       req.flip_horizontal = pkt->flip_horizontal;
       req.preserve_hdr_linear =
           ctx.runtime.working_hdr_passthrough && (req.output_format == hal::PixelFormat::rgba16f);
-      if (ctx.runtime.color_backend != nullptr && req.output_format == hal::PixelFormat::rgba16f) {
+      if (auto asset_idt = ctx.resolve_asset_idt_lut(op.asset_id, req.output_color.primaries)) {
+        req.color_lut = std::move(asset_idt);
+      } else if (ctx.runtime.color_backend != nullptr &&
+                 req.output_format == hal::PixelFormat::rgba16f) {
         req.color_lut = ctx.runtime.color_backend->bake_input_lut(pkt->color,
                                                                   req.output_color.primaries);
       }

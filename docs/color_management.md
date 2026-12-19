@@ -347,9 +347,9 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
    - **现状**：`vulkan_readback.cpp` 的 ODT 3D LUT、跨色域、PQ/HLG 编码与 P010 打包均在 CPU 标量执行（1080p 带 ODT LUT ~3.3 fps）；
    - **方向**：新增 Vulkan Compute Pass（与 Metal `kMetalReadbackShaderSource` 对齐），在 GPU 侧使用 `sampler3D` 执行 ACES ODT / `.cube` 3D LUT、TPDF 抖动及 NV12/P010 打包后再回读紧凑 YUV 缓冲，将回读带宽与 CPU 耗时降低一个数量级；同时为 `MetalGpuContext::export_platform_buffer` 透传 `output_color_lut`，打通 Apple 平台 ACES 导出全链路零拷贝。
 
-2. **片段级（Per-Clip）输入色彩覆盖与非 ACES Input `.cube` LUT（对应 `KI-08`）**
-   - **现状**：DJI `D-Log M`（Pocket 3 / Action 4·5 / Mini 4 Pro）、Insta360 `I-Log`、GoPro `GP-Log` 等消费级平坦曲线无官方 ACES IDT，且同一时间线常混剪不同相机素材，全局 `ColorManagementConfig` 无法按片段区分；
-   - **方向**（详见 [specialty_devices_research.md](specialty_devices_research.md) 第 3 节）：在 `EffectParams` 与草稿 JSON 中增加按 `(track, clip)` 绑定的 `src_color_override` 与 `input_lut_cube_path`；在 CPU 一次性将厂商 Display-referred `.cube`（输出 Rec.709 Gamma）与 `BT.1886 EOTF + 工作空间 3×3 矩阵` 融合烘焙进 `BakedColorLut3D`，确保正确衔接 `RGBA16F` 线性工作空间；严格遵守版权边界，仓库不打包各厂商 `.cube` 文件。
+2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（对应 `KI-08`，核心已落地）**
+   - **已落地**：草稿 L3 层已支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称，支持 `bt709`/`srgb`/`linear`/`pq`/`hlg` 与 `bt709`/`display_p3`/`bt2020`/`aces_ap1` 等）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并由 `OpContext::resolve_asset_idt_lut()` 按 `(asset_id, working_primaries)` 缓存注入 GPU `ColorNormalizeOp`（支持同一时间线混剪 DJI `D-Log M`、Insta360 `I-Log`、GoPro `GP-Log` 等不同相机素材，仓库不打包任何厂商 `.cube` 文件）。
+   - **剩余可选补齐**：无 `.cube` 时的纯元数据 `src_color_override` 覆写，以及 CPU 兜底路径 `ColorNormalizeOp` 的 3D LUT 求值。
 
 3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT**
    - **现状**：`bake_output_lut()` 目前仅在 `exporter.cpp` 与 `grabber.cpp` 中调用；实时预览上屏（`cocoa_metal_presenter.mm`、`vulkan_swapchain.cpp`）仅使用解析矩阵 + BT.2390 / EDR / PQ / scRGB（以及 Windows ICC 33³ 3D LUT），在 `aces_cg` 工程或挂载 `creative_lut_cube_path` 时，实时预览尚未应用完整的 ACES 2.0 RRT+ODT 或创意 LUT，与最终导出存在观感差异；

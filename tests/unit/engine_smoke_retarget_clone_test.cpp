@@ -638,7 +638,7 @@ TEST(EngineSmokeRetargetClone, ClonesOutliveOriginalEditorAndExternalOwners) {
     if (!next_media->assets.empty()) {
       const std::string sample_path = next_media->assets.begin()->second.path;
       next_media->assets.emplace("__clone_l3_probe__",
-                                 yacut::draft::DraftAsset{"__clone_l3_probe__", sample_path});
+                                 yacut::draft::DraftAsset{"__clone_l3_probe__", sample_path, std::nullopt});
     }
     l3_doc.media = next_media;
     if (!c1->load(l3_doc).ok()) {

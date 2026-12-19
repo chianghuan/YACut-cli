@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "support/test_framework.hpp"
+#include "yacut/core/cube_lut.hpp"
 #include "yacut/draft/draft_loader.hpp"
 
 namespace {
@@ -201,8 +202,8 @@ TEST(DraftModel, SerializeAndParseRoundTripIsLosslessAndCompact) {
   DraftDocument doc;
   auto media = std::make_shared<DraftMediaSpec>();
   media->canvas = {1280, 720};
-  media->assets.emplace("a1", DraftAsset{"a1", "media/a.mp4"});
-  media->assets.emplace("img1", DraftAsset{"img1", "media/overlay.png"});
+  media->assets.emplace("a1", DraftAsset{"a1", "media/a.mp4", std::nullopt});
+  media->assets.emplace("img1", DraftAsset{"img1", "media/overlay.png", std::nullopt});
 
   auto topology = std::make_shared<DraftTopology>();
   DraftTrack video_track;
@@ -263,7 +264,7 @@ TEST(DraftModel, DiffDraftLevelClassifiesL1L2L3Accurately) {
   DraftDocument base;
   auto media = std::make_shared<DraftMediaSpec>();
   media->canvas = {1280, 720};
-  media->assets.emplace("a1", DraftAsset{"a1", "media/a.mp4"});
+  media->assets.emplace("a1", DraftAsset{"a1", "media/a.mp4", std::nullopt});
   auto topology = std::make_shared<DraftTopology>();
   topology->tracks.push_back(DraftTrack{
       .id = "v1",
@@ -312,7 +313,7 @@ TEST(DraftModel, CompileDraftDirectlyFromInMemoryDocument) {
   DraftDocument doc;
   auto media = std::make_shared<DraftMediaSpec>();
   media->canvas = {1000, 500};
-  media->assets.emplace("a1", DraftAsset{"a1", "media/clip.mp4"});
+  media->assets.emplace("a1", DraftAsset{"a1", "media/clip.mp4", std::nullopt});
   auto topology = std::make_shared<DraftTopology>();
   topology->tracks.push_back(DraftTrack{
       .id = "v1",
@@ -491,4 +492,79 @@ TEST(DraftModel, ApplyParamsPatchSupportsPartialMergeNullResetAndOrphanIgnore) {
                   .ok());
   EXPECT_TRUE(patched.tracks.empty());
   EXPECT_TRUE(patched.clips.empty());
+}
+
+TEST(DraftModel, AssetIdtParseSerializeRoundTripAndBakeToLinear) {
+  constexpr const char* kDraft = R"json({
+    "version": 2,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "drone": {
+        "path": "media/dlogm.mp4",
+        "idt": {
+          "lut": "luts/dlogm_to_rec709.cube",
+          "output_transfer": "bt709",
+          "output_primaries": "bt709"
+        }
+      },
+      "lin": {
+        "path": "media/lin.mp4",
+        "idt": {
+          "lut": "luts/linear_idt.cube",
+          "output_transfer": "linear",
+          "output_primaries": "acescg"
+        }
+      }
+    },
+    "tracks": [
+      {"id": "v1", "kind": "video", "clips": [
+        {"id": "c1", "type": "video", "asset": "drone",
+         "timeline": {"start": 0, "end": 2000}, "source": {"in": 0}}
+      ]}
+    ]
+  })json";
+
+  const auto parsed = yacut::draft::parse_draft(kDraft);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_TRUE(parsed.value().warnings.empty());
+  const DraftDocument& doc = parsed.value().document;
+  ASSERT_TRUE(doc.media != nullptr);
+
+  const auto drone_it = doc.media->assets.find("drone");
+  ASSERT_TRUE(drone_it != doc.media->assets.end());
+  ASSERT_TRUE(drone_it->second.idt.has_value());
+  EXPECT_EQ(drone_it->second.idt->lut_path, std::string("luts/dlogm_to_rec709.cube"));
+  EXPECT_EQ(drone_it->second.idt->output_transfer, yacut::core::TransferFunction::sdr);
+  EXPECT_EQ(drone_it->second.idt->output_primaries, yacut::core::ColorPrimaries::bt709);
+
+  const auto lin_it = doc.media->assets.find("lin");
+  ASSERT_TRUE(lin_it != doc.media->assets.end());
+  ASSERT_TRUE(lin_it->second.idt.has_value());
+  EXPECT_EQ(lin_it->second.idt->output_transfer, yacut::core::TransferFunction::linear);
+  EXPECT_EQ(lin_it->second.idt->output_primaries, yacut::core::ColorPrimaries::aces_ap1);
+
+  const std::string serialized = yacut::draft::serialize_draft(doc);
+  const auto reparsed = yacut::draft::parse_draft(serialized);
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(*reparsed.value().document.media, *doc.media);
+
+  // 验证 bake_idt_cube_lut：sRGB 中灰 0.5 补转线性后应约为 0.214，linear 则保持 0.5。
+  yacut::core::BakedColorLut3D raw;
+  raw.edge_size = 2U;
+  raw.rgba.assign(8U * 4U, 0.5F);
+  for (std::size_t i = 0; i < 8U; ++i) {
+    raw.rgba[i * 4U + 3U] = 1.0F;
+  }
+  raw.compute_hash();
+
+  const yacut::core::BakedColorLut3D passthrough = yacut::core::bake_idt_cube_lut(
+      raw, yacut::core::TransferFunction::linear, yacut::core::ColorPrimaries::bt709,
+      yacut::core::ColorPrimaries::bt709);
+  EXPECT_NEAR(passthrough.evaluate(0.5F, 0.5F, 0.5F)[0], 0.5, 1e-4);
+
+  const yacut::core::BakedColorLut3D linearized = yacut::core::bake_idt_cube_lut(
+      raw, yacut::core::TransferFunction::srgb, yacut::core::ColorPrimaries::bt709,
+      yacut::core::ColorPrimaries::bt709);
+  EXPECT_NEAR(linearized.evaluate(0.5F, 0.5F, 0.5F)[0], 0.21404, 1e-3);
+  EXPECT_NE(linearized.hash, passthrough.hash);
 }
