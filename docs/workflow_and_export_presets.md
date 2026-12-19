@@ -1,6 +1,6 @@
 # NLE 行业标准工作流、交付规范审计与 Preset 体系方案
 
-> **状态**：调研与方案设计（尚未落码）  
+> **状态**：已落地（`src/yacut/editor/presets.{hpp,cpp}` 与 `tests/unit/presets_test.cpp`）  
 > **关联模块**：`yacut::editor`、`yacut::core`、`yacut::hal`、`yacut::draft`  
 > **关联文档**：[export.md](export.md)、[media_format_support_matrix.md](media_format_support_matrix.md)、[roadmap.md](roadmap.md)
 

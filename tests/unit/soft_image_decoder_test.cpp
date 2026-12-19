@@ -279,7 +279,7 @@ TEST(SoftImageDecoder, EndToEndImageDraftExportsToMp4) {
   ASSERT_TRUE(write_rgba_png(png_path, 64, 64, rgba));
 
   const std::string draft_json = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 160, "height": 120},
     "assets": {
       "img1": "cover.png"

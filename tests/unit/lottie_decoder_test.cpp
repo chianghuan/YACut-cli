@@ -191,7 +191,7 @@ TEST(LottieDecoder, EditorTimelineGrabsAnimatedLottieFrames) {
   auto& ed = *ed_res.value();
 
   const std::string draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 128, "height": 64},
     "assets": {"lot1": "box.json"},
     "tracks": [
@@ -243,7 +243,7 @@ TEST(LottieDecoder, EditorTimelineLottieEosReturnsTransparent) {
 
   // 1) 正放：1000ms 的 Lottie 放在 2000ms 时间线上，超过 1000ms 应返回透明/清屏黑底，不定格尾帧。
   const std::string forward_draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 128, "height": 64},
     "assets": {"lot1": "box.json"},
     "tracks": [
@@ -281,7 +281,7 @@ TEST(LottieDecoder, EditorTimelineLottieEosReturnsTransparent) {
 
   // 2) 倒放（语义 A）：source.in=500ms，timeline=[0, 1000)；t=100ms 对应 400ms 可见，t=700ms 对应 -200ms 越界透明。
   const std::string reverse_draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 128, "height": 64},
     "assets": {"lot1": "box.json"},
     "tracks": [

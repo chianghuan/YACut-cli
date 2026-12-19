@@ -297,7 +297,7 @@ TEST(AcesOcioColor, EditorAcesCgWorkingSpaceEndToEnd) {
 #endif
 
   const std::string draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 64, "height": 64},
     "assets": {"img1": "patch.svg"},
     "tracks": [
@@ -750,7 +750,7 @@ TEST(AcesOcioColor, EditorAttachSurfaceDeliversBakedOdtLut) {
   auto& ed = *ed_res.value();
 
   const std::string draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 64, "height": 64},
     "assets": {"img1": "patch.svg"},
     "tracks": [

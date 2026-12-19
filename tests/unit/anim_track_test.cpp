@@ -245,7 +245,7 @@ TEST(AnimTrack, ExplicitAnimValueTypeAndEvaluation) {
 
 TEST(AnimTrack, DraftJsonAnimKeyframesRoundTripAndRenderPlanEvaluation) {
   constexpr std::string_view kDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1000, "height": 500},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [

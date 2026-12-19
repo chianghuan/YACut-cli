@@ -208,7 +208,7 @@ TEST(TransitionYafxE2E, Draft17RendersRealVideoBurnWipeAndOptionalContactSheet) 
 
 TEST(TransitionYafxE2E, LogicalPackageRegistrationAndCloneSharing) {
   const std::string logical_draft = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 640, "height": 360 },
     "assets": {
       "bbb": { "path": "../media-720p/BigBuckBunny-720p-av.mp4" },
@@ -398,7 +398,7 @@ TEST(TransitionYafxE2E, FreezeEdgeOverflowLongHandleIsDeterministicAcrossRandomS
   // Clip B: [1000, 2000) source.in=0 -> handle -800ms 外推至 -800ms（越过头边界）
   // 两端均处于严重越界区，overflow="freeze_edge" 必须产出非透明、确定性一致的帧。
   const std::string overflow_draft = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 640, "height": 360 },
     "assets": {
       "bbb": { "path": "../media-720p/BigBuckBunny-720p-av.mp4" },
@@ -522,7 +522,7 @@ TEST(TransitionYafxE2E, CorruptYafxFailsOnceAtLoadAndDoesNotRetryDiskPerFrame) {
   }
 
   const std::string corrupt_draft = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 640, "height": 360 },
     "assets": {
       "bbb": { "path": "bbb.mp4" },
@@ -589,7 +589,7 @@ TEST(TransitionYafxE2E, BypassHardCutWithTransparentOverflowUsesValidAlternateOn
   // alignment=0.0 -> 交叠窗口 [1000ms, 2200ms)，overflow="transparent"，bypass=true。
   // 在 1300ms (progress=0.25 < 0.5) 处 A 为 EOS 而 B 有效，bypass 应回退输出有效 B 帧而非闪黑/透明。
   const std::string bypass_eos_draft = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 640, "height": 360 },
     "assets": {
       "bbb": { "path": "../media-720p/BigBuckBunny-720p-av.mp4" },

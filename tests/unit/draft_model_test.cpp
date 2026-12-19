@@ -39,7 +39,7 @@ class AlwaysOkOpener final : public AssetOpener {
 
 TEST(DraftModel, ParseDraftSeparatesL3L2L1WithoutFileIo) {
   constexpr std::string_view kJson = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1920, "height": 1080},
     "assets": {
       "v1": "media/nonexistent.mp4",
@@ -107,7 +107,7 @@ TEST(DraftModel, ParseDraftSeparatesL3L2L1WithoutFileIo) {
   EXPECT_TRUE(parsed.value().warnings.empty());
 
   const DraftDocument& doc = parsed.value().document;
-  EXPECT_EQ(doc.version, static_cast<std::uint32_t>(2));
+  EXPECT_EQ(doc.version, static_cast<std::uint32_t>(1));
 
   // L3
   ASSERT_TRUE(doc.media != nullptr);
@@ -151,7 +151,7 @@ TEST(DraftModel, ParseDraftSeparatesL3L2L1WithoutFileIo) {
 
 TEST(DraftModel, CanonicalDefaultsEliminateFalseDiffs) {
   constexpr std::string_view kImplicitDefaults = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -164,7 +164,7 @@ TEST(DraftModel, CanonicalDefaultsEliminateFalseDiffs) {
   })json";
 
   constexpr std::string_view kExplicitDefaults = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": {"path": "media/a.mp4"}},
     "tracks": [
@@ -364,7 +364,7 @@ TEST(DraftModel, CompileDraftDirectlyFromInMemoryDocument) {
 
 TEST(DraftModel, ReorderedAssetsAndClipsProduceNoDiffWhileTrackOrderIsSignificant) {
   constexpr std::string_view kOrderA = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/a.mp4",
@@ -389,7 +389,7 @@ TEST(DraftModel, ReorderedAssetsAndClipsProduceNoDiffWhileTrackOrderIsSignifican
 
   // assets 与 v1.clips 顺序全部颠倒，但语义与 kOrderA 完全等价。
   constexpr std::string_view kOrderB = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a2": "media/b.mp4",
@@ -414,7 +414,7 @@ TEST(DraftModel, ReorderedAssetsAndClipsProduceNoDiffWhileTrackOrderIsSignifican
 
   // tracks 顺序颠倒（v2 在前、v1 在后）具有强语义，必须触发 L2。
   constexpr std::string_view kTracksSwapped = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/a.mp4",
@@ -496,7 +496,7 @@ TEST(DraftModel, ApplyParamsPatchSupportsPartialMergeNullResetAndOrphanIgnore) {
 
 TEST(DraftModel, AssetIdtParseSerializeRoundTripAndBakeToLinear) {
   constexpr const char* kDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "drone": {
@@ -571,7 +571,7 @@ TEST(DraftModel, AssetIdtParseSerializeRoundTripAndBakeToLinear) {
 
 TEST(DraftModel, AssetColorOverrideParseSerializeRoundTrip) {
   constexpr std::string_view kDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1920, "height": 1080},
     "assets": {
       "hdr_cam": {

@@ -119,6 +119,9 @@ struct ExportAudioOptions {
   std::uint32_t channel_count = 2;
   core::ChannelLayout channel_layout{};
   std::uint32_t bitrate_bps = 192000;
+  // 可选目标综合响度（ITU-R BS.1770 LUFS，如 YouTube/TikTok -14.0、播客 -16.0）；
+  // Milestone 4 落地响度归一化后由导出音频管线执行，此前由 Preflight 提示占位状态。
+  std::optional<float> target_lufs;
   std::string preferred_backend;        // 空串：优先 BackendRegistry 平台音频编码器
   bool allow_software_fallback = true;  // 平台编码器不可用时允许回落 FFmpeg 软编
 };

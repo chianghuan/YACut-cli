@@ -1,7 +1,7 @@
 # YACut 草稿规范实现计划与进展
 
 > **更新日期**：2026-12-19  
-> **关联设计文档**：[draft_v2_design.md](draft_v2_design.md)  
+> **关联设计文档**：[draft_v1_design.md](draft_v1_design.md)  
 > **格式策略决议**：本项目处于开发期未正式发布，**不再维护多版本草稿兼容**，直接统一采用 **三段式 JSON**（L3 `canvas`/`assets{}` + L2 `tracks[]` + L1 顶层 `params{}`），废弃早期内联 `assets[]` 数组、`attachments[]` 与轨道/片段内联音频参数写法。
 
 ---

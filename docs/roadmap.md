@@ -81,9 +81,9 @@ flowchart LR
 
 目标：在 Linux / macOS / Windows 无头环境下提供开箱即用的标准化 Preset 与结构化命令行工具，让 AI Agent 能够独立完成素材理解、粗剪编排、预检、视觉自检与平台合规交付。
 
-- [ ] **Workflow + Export Preset + Preflight 跨层一致性校验（`KI-12`，详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
-  - 落地 `src/yacut/editor/presets.{hpp,cpp}`：5 档 Editor Workflow Preset（`sdr_rec709` / `short_video_vertical` / `display_p3_wide` / `hdr_bt2020` / `aces_2_0_cinema`）与首批 15 档 Export Preset（YouTube/TikTok/B站 SDR·HDR、ProRes 母版/代理、透明动效、纯音频/ASR）；
-  - 落地 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通、许可/平台不支持的编码器与响度占位提示。
+- [x] **Workflow + Export Preset + Preflight 跨层一致性校验（`KI-12`，详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
+  - 已落地 `src/yacut/editor/presets.{hpp,cpp}`：5 档 Editor Workflow Preset（`sdr_rec709` / `short_video_vertical` / `display_p3_wide` / `hdr_bt2020` / `aces_2_0_cinema`）与 17 档 Export Preset（YouTube/TikTok/B站 SDR·HDR、ProRes 母版/代理、透明动效、纯音频/ASR），以及 `ExportAudioOptions::target_lufs` 契约字段与 `libx265` 10-bit 软编放开；
+  - 已落地 2 参数纯函数 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通、容器/Alpha/许可不兼容与响度占位提示。
 - [ ] **统一 CLI 协议与草稿强校验器（Draft Validator，`KI-12`）**：
   - 统一 `--json` 结构化输出（进度以 JSON Lines 流式输出，退出码与错误码标准化）；
   - 版本化 `draft.schema.json` 与字段级路径错误定位，便于 AI Agent 自动修复草稿。

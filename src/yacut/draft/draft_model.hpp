@@ -296,7 +296,7 @@ enum class DraftChangeLevel : std::uint8_t {
 };
 
 struct DraftDocument {
-  std::uint32_t version = 2;
+  std::uint32_t version = 1;
   std::shared_ptr<const DraftMediaSpec> media = std::make_shared<DraftMediaSpec>();
   std::shared_ptr<const DraftTopology> topology = std::make_shared<DraftTopology>();
   std::shared_ptr<const DraftParams> params = std::make_shared<DraftParams>();

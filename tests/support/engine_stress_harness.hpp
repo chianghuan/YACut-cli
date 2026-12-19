@@ -664,7 +664,7 @@ inline DraftBundle make_rich_multiclip_draft() {
     return {};
   }
   std::string js = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 480, "height": 270},
     "assets": {
       "a": {"path": "media/clip-a.mp4"},

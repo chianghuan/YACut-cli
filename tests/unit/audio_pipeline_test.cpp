@@ -751,7 +751,7 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
   // 2. 音频预渲染到达 400ms 后（audio_eos_），播头仍扣除 200ms 延迟停在 ~200ms 不提前截断；
   // 3. 继续拉走最后 200ms 硬件排空静音后，播头精确抵达 400ms 并正常停在片尾。
   const std::string draft = std::string(R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 320, "height": 180},
     "assets": {"c": ")json") +
                             file + R"json("},

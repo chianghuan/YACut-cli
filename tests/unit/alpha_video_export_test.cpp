@@ -167,7 +167,7 @@ yacut::core::Status run_alpha_export(const std::filesystem::path& dir,
   auto& ed = *ed_res.value();
 
   const std::string draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 120, "height": 60},
     "assets": {"svg1": "tri.svg"},
     "tracks": [

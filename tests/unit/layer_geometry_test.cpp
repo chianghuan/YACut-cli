@@ -78,7 +78,7 @@ TEST(LayerGeometry, EditorQueryClipBoundsHitTestAndAllLayersWithKeyframes) {
 
   // 底图 v_bg (layer=0) 铺满 1000x500；画中画 v_pip (layer=1) 0.5x 缩放，x 从 0.0 -> 0.5 线性移动。
   constexpr std::string_view kDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1000, "height": 500},
     "assets": {"a1": "media/bg.mp4", "a2": "media/pip.mp4"},
     "tracks": [
@@ -163,7 +163,7 @@ TEST(LayerGeometry, EditorQueryClipBoundsHitTestAndAllLayersWithKeyframes) {
 TEST(LayerGeometry, PhaseBFieldsRoundTripDefaultLayerHasAudioAndPreviewDrafts) {
   // 1) 验证 has_audio=false、默认轨道下标 layer 继承、rotation/anchor/opacity/crop 往返与 L1 音频热更。
   constexpr std::string_view kPhaseBDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 640, "height": 360},
     "assets": {"a1": "media/a.mp4", "a2": "media/b.mp4", "bgm": "media/bgm.m4a"},
     "tracks": [
@@ -290,7 +290,7 @@ TEST(LayerGeometry, FlipXAndFlipYReflectInPlaceAndRoundTrip) {
   EXPECT_FALSE(yacut::core::point_in_obb(b, Vec2{250.0, 50.0}));
 
   constexpr std::string_view kDraft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 640, "height": 360},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [

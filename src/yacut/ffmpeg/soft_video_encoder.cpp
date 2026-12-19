@@ -241,7 +241,8 @@ class FFmpegSoftVideoEncoder::Impl {
         config.codec != hal::VideoCodec::vp9) {
       return core::ErrorCode::unsupported_format;
     }
-    const bool allows_10bit = (config.codec == hal::VideoCodec::prores ||
+    const bool allows_10bit = (config.codec == hal::VideoCodec::hevc ||
+                               config.codec == hal::VideoCodec::prores ||
                                config.codec == hal::VideoCodec::vp9 ||
                                config.codec == hal::VideoCodec::av1);
     if (config.input_color.bit_depth == hal::BitDepth::bit10 && !allows_10bit) {

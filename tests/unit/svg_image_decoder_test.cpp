@@ -170,7 +170,7 @@ TEST(SvgImageDecoder, EditorDraftRendersSvgOverlayEndToEnd) {
 </svg>)svg");
 
   const std::string draft_json = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 160, "height": 90 },
     "assets": {
       "svg1": "overlay.svg"

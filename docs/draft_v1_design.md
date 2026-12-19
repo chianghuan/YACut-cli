@@ -42,7 +42,7 @@ flowchart LR
 
 ```json
 {
-  "version": 2,
+  "version": 1,
   "canvas": { "width": 1280, "height": 720 },
   "assets": { ... },
   "tracks": [ ... ],
@@ -289,7 +289,7 @@ flowchart LR
 
 ```json
 {
-  "version": 2,
+  "version": 1,
   "canvas": {
     "width": 1280,
     "height": 720

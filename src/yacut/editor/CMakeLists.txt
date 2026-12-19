@@ -33,6 +33,7 @@ add_library(yacut_editor STATIC
   ops/op_context.cpp
   ops/transition_op.cpp
   player.cpp
+  presets.cpp
   render_node_evaluator.cpp
   video_pipeline.cpp
 )

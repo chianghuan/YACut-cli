@@ -45,7 +45,7 @@ const Clip* find_clip_by_id(const Timeline& tl, ClipId id) {
 
 TEST(DraftTransition, ParseSerializeRoundTripAllAnimTypesAndCanonicalDiff) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1920, "height": 1080 },
     "assets": {
       "a1": { "path": "media/a.mp4" },
@@ -391,7 +391,7 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
 
 TEST(DraftTransition, HandlePreventsThreeWayOverlapWithWarning) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": { "a": "a.mp4" },
     "tracks": [{
@@ -433,7 +433,7 @@ TEST(DraftTransition, HandlePreventsThreeWayOverlapWithWarning) {
 
 TEST(DraftTransition, RippleExpansionShiftsSubsequentClipsAndClampsExcessDuration) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": { "a": "a.mp4" },
     "tracks": [{
@@ -477,7 +477,7 @@ TEST(DraftTransition, RippleExpansionShiftsSubsequentClipsAndClampsExcessDuratio
 
   // ripple 超出相邻片段最短时长时必须 clamp 并产出 warning。
   const std::string excess_json = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": { "a": "a.mp4" },
     "tracks": [{
@@ -504,7 +504,7 @@ TEST(DraftTransition, RippleExpansionShiftsSubsequentClipsAndClampsExcessDuratio
 
 TEST(DraftTransition, CompanionAudioSyncAndCrossfadeFloorPreservedOnL1Update) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": { "a": "a.mp4", "fx": "packages/burn_wipe.yafx" },
     "tracks": [{
@@ -585,7 +585,7 @@ TEST(DraftTransition, CompanionAudioSyncAndCrossfadeFloorPreservedOnL1Update) {
 
 TEST(DraftTransition, AssetBindingsPathBackedLogicalPackageIdAndFallback) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": {
       "a": "a.mp4",
@@ -664,7 +664,7 @@ TEST(DraftTransition, BigNumberUnsignedAboveInt64MaxAndOverflowPolicyPreference)
   // 1. JSON 裸无符号整数 > INT64_MAX 解析为 BigNumber 不得回绕为负数。
   // 2. 同一片段左侧 freeze_edge、右侧 transparent 时保留非 transparent 策略。
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 1280, "height": 720 },
     "assets": { "a": "a.mp4" },
     "tracks": [{
@@ -715,7 +715,7 @@ TEST(DraftTransition, BigNumberUnsignedAboveInt64MaxAndOverflowPolicyPreference)
 
 TEST(DraftTransition, ExtremeUntrustedTimestampsAndFloatOverflowAreSafe) {
   const std::string json_text = R"({
-    "version": 2,
+    "version": 1,
     "canvas": { "width": 640, "height": 360 },
     "assets": { "a": { "path": "a.mp4" } },
     "tracks": [

@@ -50,7 +50,7 @@ struct Fixture {
 };
 
 constexpr std::string_view kMinimalDraft = R"json({
-  "version": 2,
+  "version": 1,
   "canvas": {"width": 1280, "height": 720},
   "assets": {"a1": "media/a.mp4"},
   "tracks": [
@@ -145,7 +145,7 @@ TEST(DraftLoader, IgnoresMistypedOptionalFields) {
 TEST(DraftLoader, SkipsInvalidSourceInAndZeroLengthWindows) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -178,7 +178,7 @@ TEST(DraftLoader, SkipsInvalidSourceInAndZeroLengthWindows) {
 TEST(DraftLoader, NormalizesSpeedAndIgnoresLegacySourceOut) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -209,7 +209,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 
   // 正向：窗口 1000ms、速度 2.0 —— 源区间终点被推导为 2000ms。
   constexpr std::string_view forward = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -233,7 +233,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 
   // 倒放（语义 A）：从 source.in=3000ms 起反向播放，窗口 1000ms、速度 2.0 —— 终点推导为 1000ms。
   constexpr std::string_view reverse = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -260,7 +260,7 @@ TEST(DraftLoader, KeepsSpeedAndDerivesSourceSpanFromWindow) {
 TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -288,7 +288,7 @@ TEST(DraftLoader, TranslatesReverseAndMilliseconds) {
 TEST(DraftLoader, PreservesTrackOrderAndAssignsStableIds) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {},
     "tracks": [
@@ -319,7 +319,7 @@ TEST(DraftLoader, PreservesTrackOrderAndAssignsStableIds) {
 TEST(DraftLoader, TranslatesTransformParams) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -354,7 +354,7 @@ TEST(DraftLoader, TranslatesTransformParams) {
 TEST(DraftLoader, IgnoresOrphanParamsAndKeepsClip) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -380,7 +380,7 @@ TEST(DraftLoader, IgnoresOrphanParamsAndKeepsClip) {
 TEST(DraftLoader, KeepsClipOfflineWhenAssetCannotBeOpened) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a9": "media/missing.mp4"},
     "tracks": [
@@ -410,7 +410,7 @@ TEST(DraftLoader, KeepsClipOfflineWhenAssetCannotBeOpened) {
 TEST(DraftLoader, SkipsClipTypeMismatchAndRejectsInvalidPaths) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "C:\\media\\a.mp4",
@@ -436,7 +436,7 @@ TEST(DraftLoader, SkipsClipTypeMismatchAndRejectsInvalidPaths) {
 TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4", "a2": "media/b.m4a"},
     "tracks": [
@@ -471,7 +471,7 @@ TEST(DraftLoader, ParsesAudioClipsWithoutAddingThemToTimeline) {
 TEST(DraftLoader, KeepsHalfOpenClipBoundaries) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -506,7 +506,7 @@ TEST(DraftLoader, KeepsHalfOpenClipBoundaries) {
 TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/main.mp4",
@@ -577,7 +577,7 @@ TEST(DraftLoader, SmokeThreeSecondDraftWithTwoVideoTracks) {
 TEST(DraftLoader, RequiresUniqueClipIdPerTrackAndAllowsSameClipIdAcrossTracks) {
   Fixture fixture;
   constexpr std::string_view draft = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -620,7 +620,7 @@ TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
   Fixture fixture;
   DraftIdRegistry registry;
   constexpr std::string_view before = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {"a1": "media/a.mp4"},
     "tracks": [
@@ -634,7 +634,7 @@ TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
 
   // 前方插入新素材、新轨道与新片段，并加入易撞 '_' 拼接键的 track="a_b", clip="c"。
   constexpr std::string_view after = R"json({
-    "version": 2,
+    "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "bgm": "media/bgm.m4a",

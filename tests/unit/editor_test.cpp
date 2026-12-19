@@ -160,7 +160,7 @@ struct Fixture {
 };
 
 constexpr std::string_view kDraft = R"json({
-  "version": 2,
+  "version": 1,
   "canvas": {"width": 1280, "height": 720},
   "assets": {"a1": "media/a.mp4"},
   "tracks": [
@@ -1862,7 +1862,7 @@ TEST(EditorPlayer, SingleTrackVideoEosPresentsClearedFrameInPreviewAndRecoversOn
   // clip-a.mp4 约 3s，放进 6000ms 时间线窗口（方案 B：仅传 source.in=0）。
   const std::string draft =
       std::string(R"json({
-        "version": 2,
+        "version": 1,
         "canvas": {"width": 320, "height": 180},
         "assets": {"a1": ")json") +
       std::string(file_utf8.begin(), file_utf8.end()) +

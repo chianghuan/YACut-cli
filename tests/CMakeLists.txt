@@ -117,6 +117,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/transition_yafx_e2e_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
+    unit/presets_test.cpp
     unit/grabber_and_extract_test.cpp
     unit/media_grabber_test.cpp
     unit/present_geometry_test.cpp

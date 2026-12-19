@@ -141,16 +141,16 @@ void push_warning(std::vector<std::string>* warnings, std::string msg) {
 
 std::uint32_t parse_version(const json& root, std::vector<std::string>& warnings) {
   if (find_field(root, "version") == nullptr) {
-    return 2U;
+    return 1U;
   }
   const auto version = read_int(root, "version");
   if (!version) {
-    warnings.push_back("version must be an integer; assuming 2");
-    return 2U;
+    warnings.push_back("version must be an integer; assuming 1");
+    return 1U;
   }
   if (*version < 1) {
-    warnings.push_back("draft version " + std::to_string(*version) + " is invalid; assuming 2");
-    return 2U;
+    warnings.push_back("draft version " + std::to_string(*version) + " is invalid; assuming 1");
+    return 1U;
   }
   const std::int64_t capped =
       std::min<std::int64_t>(*version, std::numeric_limits<std::uint32_t>::max());
