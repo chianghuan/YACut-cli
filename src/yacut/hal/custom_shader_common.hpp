@@ -74,11 +74,11 @@ constexpr std::optional<BuiltinTextureInfo> lookup_builtin_texture_info(
     BuiltinTextureKind kind) noexcept {
   switch (kind) {
     case BuiltinTextureKind::black:
-      return BuiltinTextureInfo{0U, {0U, 0U, 0U, 255U}};
+      return BuiltinTextureInfo{0U, std::array<std::uint8_t, 4>{0U, 0U, 0U, 255U}};
     case BuiltinTextureKind::white:
-      return BuiltinTextureInfo{1U, {255U, 255U, 255U, 255U}};
+      return BuiltinTextureInfo{1U, std::array<std::uint8_t, 4>{255U, 255U, 255U, 255U}};
     case BuiltinTextureKind::transparent:
-      return BuiltinTextureInfo{2U, {0U, 0U, 0U, 0U}};
+      return BuiltinTextureInfo{2U, std::array<std::uint8_t, 4>{0U, 0U, 0U, 0U}};
   }
   return std::nullopt;
 }

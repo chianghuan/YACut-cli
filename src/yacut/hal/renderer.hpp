@@ -16,6 +16,7 @@
 //    平台不支持的路径由调用方显式降级为 CPU 上传。
 // 6. 本层不包含任何平台 SDK 头文件；平台差异经能力查询暴露。
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
