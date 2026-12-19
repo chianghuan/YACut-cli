@@ -179,7 +179,8 @@
 | **矢量与排版** | **SVG 矢量图形** | ✅ 已支持 | 已通过 MIT 源码引入 **LunaSVG v3.5.0 + PlutoVG**（`third_party/{lunasvg,plutovg}`），落地 [`svg_image_decoder.cpp`](../src/yacut/pipeline/svg_image_decoder.cpp)（`hal::IImageDecoder`，按目标画布自适应光栅化 + sRGB Straight BGRA8，支持 `probe_media` / 预览 / 抽帧 / 导出） | **P2** | 已有 |
 | **矢量与排版** | **Lottie 动效矢量** | ✅ 已支持 | 已通过 MIT 源码引入 **ThorVG v1.0.0**（`third_party/thorvg`），落地 [`lottie_decoder.cpp`](../src/yacut/pipeline/lottie_decoder.cpp)（`probe_lottie_file` / `LottieAnimationDecoder` / `LottieImageDecoder`），无缝贯通 `probe_media` / 预览 / Seek / 变速 / 倒放 / 抽帧 / 多轨透明导出 | 已有 | 已有 |
 | **图形合成** | 4×4 仿射变换、透明度、`source_over`/`add`/`multiply`、`dissolve` | ✅ 已支持 | Metal / Vulkan / CPU 全通 | 已有 | 已有 |
-| **图形合成** | **Crop（裁剪）、片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（Mask）、特效管线（EffectOp）** | ⏳ 待补 | `EffectOp`/`MaskApplyOp` 当前透传占位 | **必须支持**（构图 Crop/Flip P0；Effect/Mask/混合模式 P1） | **P0/P1** |
+| **图形合成** | **Crop（裁剪）、单片段 `.yafx` 滤镜管线（`EffectOp`）** | ✅ 已支持 | Crop 与旋转/锚点/透明度全端（CPU/Metal/Vulkan）落地；`EffectOp` 已复用 `execute_yafx_package()` 接入 `clip.effects[]` | 核心 | 已有 |
+| **图形合成** | **片段级 Flip/FillMode、常用混合模式（Screen/Overlay/SoftLight 等）、蒙版（`MaskApplyOp`）** | ⏳ 待补 | `MaskApplyOp` 当前透传占位 | **必须支持**（Flip/`FillMode`、Mask/混合模式 P1） | **P1** |
 | **专业/HDR 图像** | Ultra HDR JPEG（Gain Map）、OpenEXR（`.exr`）、PSD 分层、相机 RAW（DNG/CR3/ARW） | ❌ 不支持 | Gain Map 仅作普通 SDR JPEG 读取已可用；EXR/RAW/PSD 分层属影视 VFX 与修图软件范畴 | **不必支持**（Gain Map 未来做完整 HDR 时再议） | **不做/P3** |
 
 ---

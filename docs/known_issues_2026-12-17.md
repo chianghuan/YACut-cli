@@ -13,10 +13,10 @@
 | `KI-01` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` | Vulkan 带 ACES / ODT 3D LUT 的回读仍在 CPU 逐像素三线性插值，1080p 仅 ~3.3 fps |
 | `KI-02` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径（仅 macOS IOSurface 已打通） |
 | `KI-03` | 🟡 P1 | 性能/显存 | `editor/ops` / `core/runtime` | 缺少基于输出画布与图层缩放的反向分辨率推导，多轨 4K / 8K 源片中间显存开销大 |
-| `KI-04` | 🟡 P1 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec` 仍持有非拥有裸指针 `const Timeline*` / `const EffectParams*`，启用复合片段缓存前须升级 |
+| `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
-| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `EffectOp` / `MaskApplyOp` 仍为透传占位，`TransitionOp` 仅支持 `dissolve`，草稿未接入特效/遮罩/构图/字幕/关键帧 |
+| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、Flip/`FillMode`、复合片段草稿入口与文字字幕轨 |
 | `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/runtime` / `editor/ops` | 缺少片段级（Per-Clip）输入色彩覆盖与 `.cube` 3D LUT 管线，无法在混剪时间线上独立还原 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
@@ -85,13 +85,15 @@
 
 ---
 
-### `KI-07`（🟡 P1）：特效/遮罩算子为透传占位，NLE 表现力与草稿入口待补齐
+### `KI-07`（🟡 P1）：遮罩算子为透传占位，部分 NLE 表现力与草稿入口待补齐（2026-12-19 更新）
 
-- **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp#L9-L29)、[`src/yacut/editor/ops/transition_op.cpp`](../src/yacut/editor/ops/transition_op.cpp#L15-L75)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
-- **问题描述**：
-  1. `eval_effect()` 与 `eval_mask_apply()` 目前为纯直通占位，未接入真实独立 Effect 组件、动态 Shader 反射或多 Pass 渲染；
-  2. `eval_transition()` 目前仅硬编码实现双层 `dissolve` 叠化；
-  3. `draft_loader.cpp` 尚未支持产出 `clip_effects` / `track_modifiers` / `compound_clips`，且缺少单片段构图（Crop / Flip / 片段级 `FillMode`）、通用关键帧与贝塞尔缓动动画、文字与 SRT/ASS 字幕轨。
+- **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
+- **已收口部分**：
+  1. `eval_transition()` 与 `eval_effect()` 已共用 `execute_yafx_package()` 接入 `.yafx` Phase 1–5 自定义单/多 Pass GPU 管线与 Lua 5.4.7 参数脚本沙箱；
+  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
+- **剩余缺口**：
+  1. `eval_mask_apply()` 仍为直通占位，跨轨遮罩（`matte_source_track`）与调节层（`is_adjustment_layer`）尚未接入草稿与着色器；
+  2. 仍缺少水平/垂直镜像（Flip）、片段级 `FillMode`、复合片段（`compound_clips`）草稿入口与文字/SRT·ASS 字幕轨。
 
 ---
 

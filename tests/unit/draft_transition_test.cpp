@@ -273,11 +273,13 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
     v1.clips.push_back(DraftClip{
         .id = "c1", .kind = ClipKind::video, .asset_id = "a1", .layer = 0,
         .timeline_start_ms = 0, .timeline_end_ms = 3000,
-        .source_in_ms = rev_a ? 8000 : 1000, .speed = speed_a, .reversed = rev_a, .has_audio = true});
+        .source_in_ms = rev_a ? 8000 : 1000, .speed = speed_a, .reversed = rev_a, .has_audio = true,
+        .effects = {}});
     v1.clips.push_back(DraftClip{
         .id = "c2", .kind = ClipKind::video, .asset_id = "a2", .layer = 0,
         .timeline_start_ms = 3000, .timeline_end_ms = 6000,
-        .source_in_ms = rev_b ? 7000 : 500, .speed = speed_b, .reversed = rev_b, .has_audio = true});
+        .source_in_ms = rev_b ? 7000 : 500, .speed = speed_b, .reversed = rev_b, .has_audio = true,
+        .effects = {}});
     v1.transitions.push_back(DraftTransition{
         .id = "tr_1", .from_clip = "c1", .to_clip = "c2", .asset_id = "fx",
         .duration_ms = 1200, .alignment = alignment, .layout = TransitionLayout::handle,

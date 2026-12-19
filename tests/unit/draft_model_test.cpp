@@ -218,6 +218,7 @@ TEST(DraftModel, SerializeAndParseRoundTripIsLosslessAndCompact) {
       .source_in_ms = 4000,
       .speed = 1.5,
       .reversed = true,
+      .effects = {},
   });
   video_track.clips.push_back(DraftClip{
       .id = "c2",
@@ -226,6 +227,7 @@ TEST(DraftModel, SerializeAndParseRoundTripIsLosslessAndCompact) {
       .layer = 2,
       .timeline_start_ms = 0,
       .timeline_end_ms = 2000,
+      .effects = {},
   });
   video_track.normalize_clips();
   topology->tracks.push_back(std::move(video_track));
@@ -270,7 +272,8 @@ TEST(DraftModel, DiffDraftLevelClassifiesL1L2L3Accurately) {
                           .kind = ClipKind::video,
                           .asset_id = "a1",
                           .timeline_start_ms = 0,
-                          .timeline_end_ms = 2000}},
+                          .timeline_end_ms = 2000,
+                          .effects = {}}},
       .transitions = {},
   });
   base.media = media;
@@ -321,7 +324,8 @@ TEST(DraftModel, CompileDraftDirectlyFromInMemoryDocument) {
                           .timeline_start_ms = 1000,
                           .timeline_end_ms = 3000,
                           .source_in_ms = 500,
-                          .speed = 2.0}},
+                          .speed = 2.0,
+                          .effects = {}}},
       .transitions = {},
   });
   auto params = std::make_shared<DraftParams>();

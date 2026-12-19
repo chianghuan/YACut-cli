@@ -1130,6 +1130,8 @@ class YACutPlayer::Impl {
       if (const Status synced = drain_and_sync_epoch(state, state.playhead); !synced.ok()) {
         return synced;
       }
+      // 片尾回卷重播前先同步预呈第 0 帧，确保视频解码器就位后再开音频主时钟，避免起播画滞后于声。
+      static_cast<void>(refresh_frame(state, state.playhead));
     }
 
     const Clock::time_point now = Clock::now();

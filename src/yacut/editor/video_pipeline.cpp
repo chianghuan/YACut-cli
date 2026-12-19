@@ -224,6 +224,7 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     next_spec->canvas_width = content_snapshot_.canvas_width;
     next_spec->canvas_height = content_snapshot_.canvas_height;
     next_spec->track_modifiers = content_snapshot_.track_modifiers;
+    next_spec->clip_effects = content_snapshot_.clip_effects;
     spec_snapshot_ = std::move(next_spec);
     plan_builder_.invalidate();
     prewarm_has_last_ = false;

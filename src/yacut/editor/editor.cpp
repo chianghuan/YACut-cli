@@ -342,14 +342,23 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
                                                                     : TrackKind::video);
   }
   next.track_modifiers = std::move(result.track_modifiers);
+  next.clip_effects = std::move(result.clip_effects);
 
-  // 收集转场显式引用的特效包 AssetId，并为 .yafx 路径素材与逻辑 package_id 建立绑定及预加载。
-  std::unordered_set<core::AssetId> transition_package_ids;
+  // 收集转场与片段特效显式引用的特效包 AssetId，并为 .yafx 路径素材与逻辑 package_id 建立绑定及预加载。
+  std::unordered_set<core::AssetId> referenced_package_ids;
   for (const auto& [track_id, modifier] : next.track_modifiers) {
     (void)track_id;
     for (const core::TransitionBindingSpec& tr : modifier.transitions) {
       if (tr.package_asset_id != 0) {
-        transition_package_ids.insert(tr.package_asset_id);
+        referenced_package_ids.insert(tr.package_asset_id);
+      }
+    }
+  }
+  for (const auto& [clip_id, fx_list] : next.clip_effects) {
+    (void)clip_id;
+    for (const core::ClipEffectSpec& fx : fx_list) {
+      if (fx.package_asset_id != 0) {
+        referenced_package_ids.insert(fx.package_asset_id);
       }
     }
   }
@@ -361,11 +370,10 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       if (runtime_->effect_packages == nullptr ||
           !runtime_->effect_packages->find_by_id(binding.logical_id)) {
         result.warnings.push_back("effect package '" + binding.logical_id +
-                                  "' is not registered; falling back to cross_dissolve until "
-                                  "registered");
+                                  "' is not registered; falling back until registered");
       }
     } else if (has_yafx_suffix(binding.resolved_path) ||
-               transition_package_ids.count(asset_id) > 0U) {
+               referenced_package_ids.count(asset_id) > 0U) {
       if (runtime_->effect_packages != nullptr) {
         auto pkg = runtime_->effect_packages->load_from_path(binding.resolved_path);
         if (pkg) {
@@ -375,12 +383,12 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
           failed_package_ids.insert(asset_id);
           result.warnings.push_back("effect package '" + binding.draft_id +
                                     "': failed to load '" + binding.resolved_path +
-                                    "'; falling back to cross_dissolve");
+                                    "'; falling back");
         }
       }
     }
   }
-  // 加载失败的 .yafx 资产直接降级为内置 cross_dissolve，避免播放期每帧重复尝试读取损坏归档。
+  // 加载失败的 .yafx 资产直接降级，避免播放期每帧重复尝试读取损坏归档。
   if (!failed_package_ids.empty()) {
     for (auto& [track_id, modifier] : next.track_modifiers) {
       (void)track_id;
@@ -388,6 +396,14 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
         if (failed_package_ids.count(tr.package_asset_id) > 0U) {
           tr.package_asset_id = 0;
           tr.mode = "cross_dissolve";
+        }
+      }
+    }
+    for (auto& [clip_id, fx_list] : next.clip_effects) {
+      (void)clip_id;
+      for (core::ClipEffectSpec& fx : fx_list) {
+        if (failed_package_ids.count(fx.package_asset_id) > 0U) {
+          fx.package_asset_id = 0;
         }
       }
     }

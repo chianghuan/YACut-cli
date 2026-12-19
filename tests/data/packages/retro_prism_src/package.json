@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.filter.retro_prism",
+  "version": "1.0.0",
+  "kind": "filter",
+  "entry_shader": {
+    "glsl": "shaders/main.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "strength",
+      "type": "f64",
+      "default": 0.8,
+      "min": 0.0,
+      "max": 2.0,
+      "animatable": true
+    },
+    {
+      "name": "vignette",
+      "type": "f64",
+      "default": 0.45,
+      "min": 0.0,
+      "max": 1.0,
+      "animatable": true
+    },
+    {
+      "name": "tint_color",
+      "type": "rgba",
+      "default": [1.0, 0.85, 0.72, 1.0],
+      "animatable": true
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_tex_a",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ],
+  "uniform_map": {
+    "u_strength": "strength",
+    "u_vignette": "vignette",
+    "u_tint_color": "tint_color"
+  }
+}

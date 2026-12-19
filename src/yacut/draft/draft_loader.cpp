@@ -340,6 +340,37 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   clip.reversed = reversed;
   clip.has_audio = has_audio;
 
+  if (const json* effects_arr = find_field(clip_object, "effects");
+      effects_arr != nullptr && !effects_arr->is_null()) {
+    if (track_kind != TrackKind::video) {
+      warnings.push_back(label + ": effects are only supported on video tracks; ignored");
+    } else if (!effects_arr->is_array()) {
+      warnings.push_back(label + ": effects must be an array; ignored");
+    } else {
+      std::unordered_set<std::string> seen_fx_ids;
+      clip.effects.reserve(effects_arr->size());
+      for (std::size_t fx_idx = 0; fx_idx < effects_arr->size(); ++fx_idx) {
+        const json& fx_obj = (*effects_arr)[fx_idx];
+        const std::string fx_label = label + ".effects[" + std::to_string(fx_idx) + "]";
+        if (!fx_obj.is_object()) {
+          warnings.push_back(fx_label + ": must be an object; skipped");
+          continue;
+        }
+        const auto fx_id = read_string(fx_obj, "id");
+        const auto fx_asset = read_string(fx_obj, "asset");
+        if (!fx_id || fx_id->empty() || !fx_asset || fx_asset->empty()) {
+          warnings.push_back(fx_label + ": missing non-empty id or asset; skipped");
+          continue;
+        }
+        if (!seen_fx_ids.insert(*fx_id).second) {
+          warnings.push_back(fx_label + ": duplicate effect id '" + *fx_id + "'; skipped");
+          continue;
+        }
+        clip.effects.push_back(DraftClipEffect{*fx_id, *fx_asset});
+      }
+    }
+  }
+
   out_track.clips.push_back(std::move(clip));
 }
 
@@ -963,6 +994,11 @@ void apply_params_object(const json& params_obj, const DraftTopology& topology,
       ClipTarget t{track.id, track.kind, clip.id, clip.kind};
       by_clip_id[clip.id].push_back(t);
       by_scoped_key.emplace(track.id + "/" + clip.id, std::move(t));
+      for (const DraftClipEffect& fx : clip.effects) {
+        if (!fx.id.empty()) {
+          valid_effects.insert(fx.id);
+        }
+      }
     }
     for (const DraftTransition& tr : track.transitions) {
       if (!tr.id.empty()) {
@@ -1966,6 +2002,13 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
           clip_obj["has_audio"] = false;
         }
       }
+      if (!clip.effects.empty()) {
+        json fx_arr = json::array();
+        for (const DraftClipEffect& fx : clip.effects) {
+          fx_arr.push_back(json{{"id", fx.id}, {"asset", fx.asset_id}});
+        }
+        clip_obj["effects"] = std::move(fx_arr);
+      }
       clips_arr.push_back(std::move(clip_obj));
     }
     track_obj["clips"] = std::move(clips_arr);
@@ -2297,6 +2340,45 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       populate_clip_effect_params(result.effect_params, track, clip.id, track_spec.kind, cp,
                                   media.canvas, exp.is_image, effective_fade_in_ms,
                                   effective_fade_out_ms);
+
+      if (track_spec.kind == TrackKind::video && !clip_spec.effects.empty()) {
+        std::vector<core::ClipEffectSpec> compiled_fx;
+        compiled_fx.reserve(clip_spec.effects.size());
+        for (const DraftClipEffect& fx : clip_spec.effects) {
+          if (fx.id.empty() || fx.asset_id.empty()) {
+            continue;
+          }
+          const EffectId effect_id = registry.intern_effect(fx.id);
+          result.effect_ids.emplace(fx.id, effect_id);
+
+          AssetId package_asset_id = 0;
+          if (const auto opened_it = result.assets.find(fx.asset_id);
+              opened_it != result.assets.end()) {
+            package_asset_id = opened_it->second;
+          } else if (seen_asset_ids.count(fx.asset_id) > 0U) {
+            result.warnings.push_back("clip effect '" + fx.id + "': effect package asset '" +
+                                      fx.asset_id + "' is unavailable; skipped");
+            continue;
+          } else {
+            package_asset_id = registry.intern_asset(fx.asset_id);
+            result.asset_bindings.emplace(
+                package_asset_id,
+                DraftAssetBinding{package_asset_id, fx.asset_id, /*resolved_path=*/{},
+                                  /*is_logical_effect_package=*/true, /*logical_id=*/fx.asset_id});
+            result.logical_effect_packages.emplace(package_asset_id, fx.asset_id);
+          }
+
+          core::ClipEffectSpec spec;
+          spec.kind = "yafx";
+          spec.instance_id = effect_id;
+          spec.package_asset_id = package_asset_id;
+          compiled_fx.push_back(std::move(spec));
+          populate_effect_entry(result.effect_params, effect_id, params.effect_params(fx.id));
+        }
+        if (!compiled_fx.empty()) {
+          result.clip_effects.emplace(clip.id, std::move(compiled_fx));
+        }
+      }
     }
 
     if (!expanded.transitions.empty()) {

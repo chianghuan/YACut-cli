@@ -209,6 +209,24 @@ class OpContext {
   std::unique_ptr<pipeline::ClipSessionManager> session_manager_;
 };
 
+// ---- 共享 .yafx 多 Pass 执行器（TransitionOp / EffectOp 共用） ----------------
+
+struct YafxExecRequest {
+  core::AssetId package_asset_id = 0;
+  std::uint32_t output_width = 0;
+  std::uint32_t output_height = 0;
+  float progress = 0.0F;
+  double duration_sec = 0.0;
+  std::span<const core::NamedEvaluatedParam> evaluated_args;
+  core::FrameRef input_a;
+  core::FrameRef input_b;
+  const char* log_tag = "effect";
+  const char* fallback_desc = "pass-through";
+};
+
+core::Task<core::Expected<core::FrameRef>> execute_yafx_package(
+    OpContext& ctx, const YafxExecRequest& request, const core::VideoToken& token);
+
 // ---- 算子实现（每个 op 一个 .cpp） ------------------------------------
 
 core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipDecodeOp& op,

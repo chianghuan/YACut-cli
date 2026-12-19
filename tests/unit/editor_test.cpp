@@ -1930,7 +1930,8 @@ TEST(Editor, LoadDocumentDirectlyAndAutoDowngradeLevels) {
                                         .kind = yacut::draft::ClipKind::video,
                                         .asset_id = "a1",
                                         .timeline_start_ms = 0,
-                                        .timeline_end_ms = 2000}},
+                                        .timeline_end_ms = 2000,
+                                        .effects = {}}},
       .transitions = {},
   });
   doc.media = media;

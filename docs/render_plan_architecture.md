@@ -168,7 +168,8 @@ stateDiagram-v2
 | `ColorNormalizeOp` | [color_normalize_op.cpp](../src/yacut/editor/ops/color_normalize_op.cpp) | `gpu_or_render_exec()` | 见 4.2：GPU 一步完成格式解包、色彩/HDR/3D LUT IDT 与旋转/镜像/SAR；不支持或无 GPU 时回落 CPU SIMD/标量并按需上传 GPU |
 | `TransitionOp` | [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) | `gpu_or_render_exec()` | `bypass == true` 执行硬切（`progress < 0.5 ? A : B`，单边 EOS 自动回落有效输入）；绑定 `.yafx`（`package_asset_id != 0`）且存在 `custom_shader_renderer()` 时，先对异分辨率 A/B 做画布 `fit_transform` 归一化，经 `LuaEffectParamEvaluator`（Lua 5.4.7 沙箱 / 无脚本直通 `DirectUniformEvaluator`）按每 Shader 独立布局打包 UBO，经 `EffectGpuCache` 绑定各命名 Shader 与纹理并执行 `eval_plan.passes`（Phase 5 Multi-Pass `"rt_*"` 临时 RT 乒乓 + 消费后立即归还池 + `builtin:*` 条件短路）；无包/CPU/失败时平滑降级为 `cross_dissolve` |
 | `CompositorOp` | [compositor_op.cpp](../src/yacut/editor/ops/compositor_op.cpp) | `gpu_or_render_exec()` | 按 `layers` 顺序经 `fit_transform_matrix`（等比居中适配画布 + 用户 `LayerTransform`）与 `source_over` 单次合成输出；支持 `runtime.clear_transparent_canvas` 透明清屏用于透明视频导出 |
-| `EffectOp` / `MaskApplyOp` | [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) | `gpu_or_render_exec()` | **透传占位**（`pass_through`：若 `inputs[0]` 为 `ok` 则原样返回，否则返回 `missing`） |
+| `EffectOp` | [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) | `gpu_or_render_exec()` | `bypass == true` 或未绑定包时直通原帧；绑定 `.yafx`（`package_asset_id != 0`）时按输入纹理原始分辨率调用与 `TransitionOp` 共享的 `execute_yafx_package()` 执行单/多 Pass GPU 滤镜链（含 `params.effects[id]` 局部毫秒关键帧热更）；CPU/异常时平滑透传原帧 |
+| `MaskApplyOp` | [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) | `gpu_or_render_exec()` | **透传占位**（`pass_through`：若 `inputs[0]` 为 `ok` 则原样返回，否则返回 `missing`） |
 
 ### 4.2 工作空间精度、`WorkingColorSpace` 与 3D LUT IDT
 
@@ -198,8 +199,8 @@ stateDiagram-v2
 
 ---
 
-## 6. 已知未实现项与演进约束（2026-12-18）
+## 6. 已知未实现项与演进约束（2026-12-19）
 
-1. **占位算子**：`EffectOp` 与 `MaskApplyOp` 在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中仍为单输入透传实现，单片段 `.yafx` 滤镜链与跨轨遮罩 Shader 尚未接入。
-2. **转场高级扩展**：`.yafx` Phase 1–5 全部能力（单/多 Pass GPU 转场管线、Lua 5.4.7 参数脚本沙箱 `LuaEffectParamEvaluator`、每 Shader 独立布局 `shaders{}`、Phase 5 声明式 Multi-Pass `"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路、`bypass` 与 `overflow` `freeze_edge`/`loop`/`transparent`）均已落地；仅外部第 3/4 视频轨 Matte 输入（`transition_extra_clips`）待按需扩展。
-3. **草稿高阶拓扑接入**：`VideoPipeline::build_plan_for_token()` 已完整接入 `SequenceSpec::track_modifiers` 中的 `transitions`（`TransitionBindingSpec`），但 `clip_effects`、调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与 `compound_clips` 仍待后续草稿阶段开放。
+1. **占位算子**：`EffectOp` 已在 [effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 实装并接入单片段 `clip.effects[]` `.yafx` 滤镜链；仅 `MaskApplyOp` 仍为透传占位，跨轨遮罩 Shader 待接入。
+2. **转场高级扩展**：`.yafx` Phase 1–5 全部能力（单/多 Pass GPU 转场与滤镜管线、Lua 5.4.7 参数脚本沙箱 `LuaEffectParamEvaluator`、每 Shader 独立布局 `shaders{}`、Phase 5 声明式 Multi-Pass `"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路、`bypass` 与 `overflow` `freeze_edge`/`loop`/`transparent`）均已落地；仅外部第 3/4 视频轨 Matte 输入（`transition_extra_clips`）待按需扩展。
+3. **草稿高阶拓扑接入**：`VideoPipeline::build_plan_for_token()` 已完整接入 `SequenceSpec::track_modifiers` 中的 `transitions`（`TransitionBindingSpec`）与 `SequenceSpec::clip_effects`（`ClipEffectSpec`）；调节层（`is_adjustment_layer`）、跨轨遮罩（`matte_source_track`）与 `compound_clips` 仍待后续草稿阶段开放。

@@ -1,0 +1,107 @@
+{
+  "version": 2,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": {
+      "path": "../media-720p/BigBuckBunny-720p-av.mp4"
+    },
+    "sintel": {
+      "path": "../media-720p/Sintel-720p.mp4"
+    },
+    "fx_retro_prism": {
+      "path": "../packages/retro_prism.yafx"
+    }
+  },
+  "tracks": [
+    {
+      "id": "v-main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c1",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": {
+            "start": 0,
+            "end": 3000
+          },
+          "source": {
+            "in": 4000
+          },
+          "effects": [
+            {
+              "id": "fx_prism",
+              "asset": "fx_retro_prism"
+            }
+          ]
+        },
+        {
+          "id": "c2",
+          "type": "video",
+          "asset": "sintel",
+          "has_audio": false,
+          "layer": 0,
+          "timeline": {
+            "start": 3000,
+            "end": 6000
+          },
+          "source": {
+            "in": 3000
+          },
+          "effects": [
+            {
+              "id": "fx_prism_cool",
+              "asset": "fx_retro_prism"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "params": {
+    "effects": {
+      "fx_prism": {
+        "bypass": false,
+        "args": {
+          "strength": {
+            "type": "f64",
+            "keyframes": [
+              { "t": 0.0, "v": 0.0, "easing": "ease_in_out" },
+              { "t": 1500.0, "v": 1.5, "easing": "ease_in_out" },
+              { "t": 3000.0, "v": 0.2 }
+            ]
+          },
+          "vignette": {
+            "type": "f64",
+            "value": 0.55
+          },
+          "tint_color": {
+            "type": "rgba",
+            "value": [1.0, 0.78, 0.58, 1.0]
+          }
+        }
+      },
+      "fx_prism_cool": {
+        "bypass": false,
+        "args": {
+          "strength": {
+            "type": "f64",
+            "value": 1.0
+          },
+          "vignette": {
+            "type": "f64",
+            "value": 0.4
+          },
+          "tint_color": {
+            "type": "rgba",
+            "value": [0.65, 0.88, 1.0, 1.0]
+          }
+        }
+      }
+    }
+  }
+}

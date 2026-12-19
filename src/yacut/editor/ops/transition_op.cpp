@@ -290,33 +290,7 @@ bool rt_read_before_overwrite(const std::vector<effect::PassDispatch>& passes,
 core::Task<core::Expected<core::FrameRef>> render_custom_transition(
     OpContext& ctx, const core::TransitionOp& op, std::span<const core::EvaluatedInput> inputs,
     const core::VideoToken& token) {
-  hal::ICustomShaderRenderer* custom = ctx.renderer.custom_shader_renderer();
-  if (custom == nullptr) {
-    std::fprintf(stderr,
-                 "[transition] warning: custom_shader_renderer unavailable for asset=%llu; "
-                 "falling back to cross_dissolve\n",
-                 static_cast<unsigned long long>(op.package_asset_id));
-    co_return core::ErrorCode::unsupported_format;
-  }
   if (op.canvas_width == 0 || op.canvas_height == 0) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-
-  std::shared_ptr<const effect::EffectPackage> pkg =
-      ctx.resolve_effect_package(op.package_asset_id);
-  if (!pkg) {
-    std::fprintf(stderr,
-                 "[transition] warning: effect package asset=%llu not found; "
-                 "falling back to cross_dissolve\n",
-                 static_cast<unsigned long long>(op.package_asset_id));
-    co_return core::ErrorCode::invalid_argument;
-  }
-
-  if (ctx.effect_evaluator == nullptr) {
-    std::fprintf(stderr,
-                 "[transition] warning: effect_evaluator is null for package='%s'; "
-                 "falling back to cross_dissolve\n",
-                 pkg->manifest.id.c_str());
     co_return core::ErrorCode::invalid_argument;
   }
 
@@ -327,9 +301,9 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
       co_return core::ErrorCode::cancelled;
     }
     std::fprintf(stderr,
-                 "[transition] warning: failed to normalize input_a for package='%s'; "
+                 "[transition] warning: failed to normalize input_a for asset=%llu; "
                  "falling back to cross_dissolve\n",
-                 pkg->manifest.id.c_str());
+                 static_cast<unsigned long long>(op.package_asset_id));
     co_return norm_a.error();
   }
 
@@ -340,22 +314,74 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
       co_return core::ErrorCode::cancelled;
     }
     std::fprintf(stderr,
-                 "[transition] warning: failed to normalize input_b for package='%s'; "
+                 "[transition] warning: failed to normalize input_b for asset=%llu; "
                  "falling back to cross_dissolve\n",
-                 pkg->manifest.id.c_str());
+                 static_cast<unsigned long long>(op.package_asset_id));
     co_return norm_b.error();
   }
 
+  const YafxExecRequest exec_req{
+      .package_asset_id = op.package_asset_id,
+      .output_width = op.canvas_width,
+      .output_height = op.canvas_height,
+      .progress = op.progress,
+      .duration_sec = op.duration_sec,
+      .evaluated_args = op.evaluated_args,
+      .input_a = std::move(norm_a.value()),
+      .input_b = std::move(norm_b.value()),
+      .log_tag = "transition",
+      .fallback_desc = "cross_dissolve",
+  };
+  co_return co_await execute_yafx_package(ctx, exec_req, token);
+}
+
+}  // namespace
+
+core::Task<core::Expected<core::FrameRef>> execute_yafx_package(
+    OpContext& ctx, const YafxExecRequest& request, const core::VideoToken& token) {
+  const char* tag = request.log_tag != nullptr ? request.log_tag : "effect";
+  const char* fallback = request.fallback_desc != nullptr ? request.fallback_desc : "pass-through";
+
+  hal::ICustomShaderRenderer* custom = ctx.renderer.custom_shader_renderer();
+  if (custom == nullptr) {
+    std::fprintf(stderr,
+                 "[%s] warning: custom_shader_renderer unavailable for asset=%llu; "
+                 "falling back to %s\n",
+                 tag, static_cast<unsigned long long>(request.package_asset_id), fallback);
+    co_return core::ErrorCode::unsupported_format;
+  }
+  if (request.output_width == 0 || request.output_height == 0) {
+    co_return core::ErrorCode::invalid_argument;
+  }
+
+  std::shared_ptr<const effect::EffectPackage> pkg =
+      ctx.resolve_effect_package(request.package_asset_id);
+  if (!pkg) {
+    std::fprintf(stderr,
+                 "[%s] warning: effect package asset=%llu not found; "
+                 "falling back to %s\n",
+                 tag, static_cast<unsigned long long>(request.package_asset_id), fallback);
+    co_return core::ErrorCode::invalid_argument;
+  }
+
+  if (ctx.effect_evaluator == nullptr) {
+    std::fprintf(stderr,
+                 "[%s] warning: effect_evaluator is null for package='%s'; "
+                 "falling back to %s\n",
+                 tag, pkg->manifest.id.c_str(), fallback);
+    co_return core::ErrorCode::invalid_argument;
+  }
+
   const effect::SystemUniforms sys{
-      .progress = std::clamp(op.progress, 0.0F, 1.0F),
-      .duration_sec = static_cast<float>(op.duration_sec),
-      .width = static_cast<float>(op.canvas_width),
-      .height = static_cast<float>(op.canvas_height),
+      .progress = std::clamp(request.progress, 0.0F, 1.0F),
+      .duration_sec = static_cast<float>(request.duration_sec),
+      .width = static_cast<float>(request.output_width),
+      .height = static_cast<float>(request.output_height),
   };
 
   effect::EvaluatedArgs eval_args;
-  eval_args.reserve(op.evaluated_args.size());
-  for (const core::NamedEvaluatedParam& param : op.evaluated_args) {
+  eval_args.reserve(request.evaluated_args.size());
+  for (const core::NamedEvaluatedParam& param : request.evaluated_args) {
     eval_args.push_back(effect::NamedEvaluatedArg{param.name, param.value});
   }
 
@@ -364,18 +390,19 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
   auto plan_res = ctx.effect_evaluator->evaluate(*pkg, sys, eval_args, working_is_linear);
   if (!plan_res || plan_res.value().passes.empty()) {
     std::fprintf(stderr,
-                 "[transition] warning: evaluator failed or produced 0 passes for package='%s'; "
-                 "falling back to cross_dissolve\n",
-                 pkg->manifest.id.c_str());
+                 "[%s] warning: evaluator failed or produced 0 passes for package='%s'; "
+                 "falling back to %s\n",
+                 tag, pkg->manifest.id.c_str(), fallback);
     co_return plan_res ? core::ErrorCode::render_failed : plan_res.error();
   }
 
   const effect::EffectEvalPlan& eval_plan = plan_res.value();
   if (eval_plan.passes.size() > effect::kMaxPassesPerEffect) {
     std::fprintf(stderr,
-                 "[transition] warning: pass count %zu exceeds limit %zu for package='%s'; "
-                 "falling back to cross_dissolve\n",
-                 eval_plan.passes.size(), effect::kMaxPassesPerEffect, pkg->manifest.id.c_str());
+                 "[%s] warning: pass count %zu exceeds limit %zu for package='%s'; "
+                 "falling back to %s\n",
+                 tag, eval_plan.passes.size(), effect::kMaxPassesPerEffect,
+                 pkg->manifest.id.c_str(), fallback);
     co_return core::ErrorCode::invalid_argument;
   }
 
@@ -393,22 +420,23 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
     const bool is_final = pass.output.empty() || pass.output == "final";
     if (is_last_pass != is_final) {
       std::fprintf(stderr,
-                   "[transition] warning: invalid pass output '%s' at pass %zu/%zu for "
-                   "package='%s'; falling back to cross_dissolve\n",
-                   pass.output.c_str(), pass_idx + 1U, pass_count, pkg->manifest.id.c_str());
+                   "[%s] warning: invalid pass output '%s' at pass %zu/%zu for "
+                   "package='%s'; falling back to %s\n",
+                   tag, pass.output.c_str(), pass_idx + 1U, pass_count, pkg->manifest.id.c_str(),
+                   fallback);
       co_return core::ErrorCode::invalid_argument;
     }
     const float clamped_scale = is_final ? 1.0F : std::clamp(pass.scale, 0.0625F, 1.0F);
-    const std::uint32_t pass_w = effect::scale_pass_dimension(op.canvas_width, clamped_scale);
-    const std::uint32_t pass_h = effect::scale_pass_dimension(op.canvas_height, clamped_scale);
+    const std::uint32_t pass_w = effect::scale_pass_dimension(request.output_width, clamped_scale);
+    const std::uint32_t pass_h = effect::scale_pass_dimension(request.output_height, clamped_scale);
     const hal::TextureDescriptor out_desc = ctx.output_descriptor(pass_w, pass_h);
 
     auto prog = ctx.effect_gpu_cache().get_or_load_program(*pkg, pass.shader_name, out_desc.format);
     if (!prog || prog.value() == hal::kInvalidShaderProgram) {
       std::fprintf(stderr,
-                   "[transition] warning: failed to load shader '%s' for package='%s'; "
-                   "falling back to cross_dissolve\n",
-                   pass.shader_name.c_str(), pkg->manifest.id.c_str());
+                   "[%s] warning: failed to load shader '%s' for package='%s'; "
+                   "falling back to %s\n",
+                   tag, pass.shader_name.c_str(), pkg->manifest.id.c_str(), fallback);
       co_return prog ? core::ErrorCode::render_failed : prog.error();
     }
 
@@ -418,10 +446,16 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
       core::FrameRef tex_frame;
       switch (tb.source) {
         case effect::TextureSource::input_a:
-          tex_frame = norm_a.value();
+          if (!request.input_a.valid()) {
+            co_return core::ErrorCode::invalid_argument;
+          }
+          tex_frame = request.input_a;
           break;
         case effect::TextureSource::input_b:
-          tex_frame = norm_b.value();
+          if (!request.input_b.valid()) {
+            co_return core::ErrorCode::invalid_argument;
+          }
+          tex_frame = request.input_b;
           break;
         case effect::TextureSource::package_asset: {
           const ResolvedPackageAssetSlot resolved =
@@ -430,9 +464,9 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
               *pkg, resolved.rel_path, resolved.color_mode, working_color);
           if (!loaded_tex || !loaded_tex.value().valid()) {
             std::fprintf(stderr,
-                         "[transition] warning: failed to load package asset '%s' for "
-                         "package='%s'; falling back to cross_dissolve\n",
-                         tb.resource_ref.c_str(), pkg->manifest.id.c_str());
+                         "[%s] warning: failed to load package asset '%s' for "
+                         "package='%s'; falling back to %s\n",
+                         tag, tb.resource_ref.c_str(), pkg->manifest.id.c_str(), fallback);
             co_return loaded_tex ? core::ErrorCode::render_failed : loaded_tex.error();
           }
           tex_frame = std::move(loaded_tex.value());
@@ -443,17 +477,17 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
               parse_builtin_texture_kind(tb.resource_ref);
           if (!kind.has_value()) {
             std::fprintf(stderr,
-                         "[transition] warning: unknown builtin texture '%s' for package='%s'; "
-                         "falling back to cross_dissolve\n",
-                         tb.resource_ref.c_str(), pkg->manifest.id.c_str());
+                         "[%s] warning: unknown builtin texture '%s' for package='%s'; "
+                         "falling back to %s\n",
+                         tag, tb.resource_ref.c_str(), pkg->manifest.id.c_str(), fallback);
             co_return core::ErrorCode::invalid_argument;
           }
           auto builtin_tex = ctx.effect_gpu_cache().get_builtin_texture(*kind);
           if (!builtin_tex || !builtin_tex.value().valid()) {
             std::fprintf(stderr,
-                         "[transition] warning: failed to acquire builtin texture '%s' for "
-                         "package='%s'; falling back to cross_dissolve\n",
-                         tb.resource_ref.c_str(), pkg->manifest.id.c_str());
+                         "[%s] warning: failed to acquire builtin texture '%s' for "
+                         "package='%s'; falling back to %s\n",
+                         tag, tb.resource_ref.c_str(), pkg->manifest.id.c_str(), fallback);
             co_return builtin_tex ? core::ErrorCode::render_failed : builtin_tex.error();
           }
           tex_frame = std::move(builtin_tex.value());
@@ -468,9 +502,9 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
           }
           if (!tex_frame.valid()) {
             std::fprintf(stderr,
-                         "[transition] warning: missing intermediate RT '%s' for package='%s'; "
-                         "falling back to cross_dissolve\n",
-                         tb.resource_ref.c_str(), pkg->manifest.id.c_str());
+                         "[%s] warning: missing intermediate RT '%s' for package='%s'; "
+                         "falling back to %s\n",
+                         tag, tb.resource_ref.c_str(), pkg->manifest.id.c_str(), fallback);
             co_return core::ErrorCode::invalid_argument;
           }
           break;
@@ -503,16 +537,16 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
         co_return core::ErrorCode::cancelled;
       }
       std::fprintf(stderr,
-                   "[transition] warning: custom shader render failed for package='%s'; "
-                   "falling back to cross_dissolve\n",
-                   pkg->manifest.id.c_str());
+                   "[%s] warning: custom shader render failed for package='%s'; "
+                   "falling back to %s\n",
+                   tag, pkg->manifest.id.c_str(), fallback);
       co_return rendered.error();
     }
     if (!rendered.value().frame.valid()) {
       std::fprintf(stderr,
-                   "[transition] warning: custom shader returned invalid frame for package='%s'; "
-                   "falling back to cross_dissolve\n",
-                   pkg->manifest.id.c_str());
+                   "[%s] warning: custom shader returned invalid frame for package='%s'; "
+                   "falling back to %s\n",
+                   tag, pkg->manifest.id.c_str(), fallback);
       co_return core::ErrorCode::render_failed;
     }
 
@@ -540,8 +574,6 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
   }
   co_return std::move(last_output);
 }
-
-}  // namespace
 
 // TransitionOp：2/3/4 输入交叠转场，支持 bypass 硬切、.yafx 自定义 GPU 着色器与内置叠化降级。
 core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::TransitionOp& op,

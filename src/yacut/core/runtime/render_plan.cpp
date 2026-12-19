@@ -82,18 +82,43 @@ class PlanCompiler {
     plan_.valid_end = hi;
   }
 
-  PortRef apply_clip_effects(const SequenceSpec& spec, ClipId clip_id, Timestamp local_ts,
-                             PortRef current) {
-    const auto it = spec.clip_effects.find(clip_id);
+  PortRef apply_clip_effects(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
+                             Timestamp local_ts, PortRef current) {
+    const auto it = spec.clip_effects.find(clip.id);
     if (it == spec.clip_effects.end()) {
       return current;
     }
+    const Timestamp end = clip_end(clip);
+    float progress = 0.0F;
+    double duration_sec = 0.0;
+    if (end > clip.timeline_start) {
+      const auto dur_ns = (end - clip.timeline_start).count();
+      duration_sec = static_cast<double>(dur_ns) / 1'000'000'000.0;
+      const double ratio =
+          static_cast<double>((pts - clip.timeline_start).count()) / static_cast<double>(dur_ns);
+      progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+    }
+    const double local_ms =
+        static_cast<double>((pts - clip.timeline_start).count()) / 1'000'000.0;
+
     for (const ClipEffectSpec& fx : it->second) {
       EffectOp op;
       op.kind = fx.kind;
       op.instance_id = fx.instance_id;
+      op.package_asset_id = fx.package_asset_id;
       op.local_ts = local_ts;
+      op.clip_timeline_start = clip.timeline_start;
+      op.progress = progress;
+      op.duration_sec = duration_sec;
       op.intensity = fx.intensity;
+      if (effect_params_ != nullptr && op.instance_id != 0) {
+        if (std::optional<EvaluatedEffectParams> evaluated =
+                effect_params_->eval_effect(op.instance_id, local_ms);
+            evaluated.has_value()) {
+          op.bypass = evaluated->bypass;
+          op.evaluated_args = std::move(evaluated->args);
+        }
+      }
       current = PortRef{add_node({current}, std::move(op), fx.output_count), 0};
     }
     return current;
@@ -141,7 +166,7 @@ class PlanCompiler {
       current = PortRef{add_node({PortRef{dec_node, 0}}, std::move(norm), 1), 0};
     }
 
-    return apply_clip_effects(spec, clip.id, local_ts, *current);
+    return apply_clip_effects(spec, clip, pts, local_ts, *current);
   }
 
   struct TrackCompiled {
@@ -595,6 +620,17 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           trans->evaluated_args = std::move(evaluated->args);
         }
       }
+    } else if (auto* fx = std::get_if<EffectOp>(&node.op)) {
+      if (fx->instance_id != 0) {
+        const double local_ms =
+            static_cast<double>((pts - fx->clip_timeline_start).count()) / 1'000'000.0;
+        if (std::optional<EvaluatedEffectParams> evaluated =
+                effect_params->eval_effect(fx->instance_id, local_ms);
+            evaluated.has_value()) {
+          fx->bypass = evaluated->bypass;
+          fx->evaluated_args = std::move(evaluated->args);
+        }
+      }
     }
   }
 }
@@ -630,7 +666,18 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
     }
     for (const CachedEffectBinding& binding : effect_bindings_) {
       auto& fx = std::get<EffectOp>(out.nodes[binding.node_id].op);
-      fx.local_ts = binding.clip.has_value() ? warp(*binding.clip, pts) : pts;
+      if (binding.clip.has_value()) {
+        fx.local_ts = warp(*binding.clip, pts);
+        const Timestamp end = clip_end(*binding.clip);
+        if (end > binding.clip->timeline_start) {
+          const double ratio =
+              static_cast<double>((pts - binding.clip->timeline_start).count()) /
+              static_cast<double>((end - binding.clip->timeline_start).count());
+          fx.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+        }
+      } else {
+        fx.local_ts = pts;
+      }
     }
     apply_effect_params(out, pts, effect_params);
     return out;

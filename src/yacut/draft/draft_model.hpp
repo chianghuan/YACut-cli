@@ -66,6 +66,14 @@ struct DraftMediaSpec {
 
 // ---- L2：轨道与片段拓扑骨架 ----------------------------------------------
 
+struct DraftClipEffect {
+  std::string id;
+  // 对应 L3 assets{} 的 .yafx 素材 ID 或通过 EffectPackageRegistry 注册的逻辑 package_id。
+  std::string asset_id;
+
+  bool operator==(const DraftClipEffect&) const noexcept = default;
+};
+
 struct DraftClip {
   std::string id;
   ClipKind kind = ClipKind::video;
@@ -80,6 +88,8 @@ struct DraftClip {
   bool reversed = false;
   // 音画分离开关（仅 video 片段有效）：置 false 时视频片段不产生伴随音频。
   bool has_audio = true;
+  // 片段级视觉特效算子链（按声明顺序串联执行，仅 video 轨片段有效）。
+  std::vector<DraftClipEffect> effects;
 
   bool operator==(const DraftClip&) const noexcept = default;
 };

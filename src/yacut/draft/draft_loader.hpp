@@ -113,6 +113,8 @@ struct LoadResult {
   std::vector<TrackId> track_order;
   // 轨道级修饰（含由 DraftTrack::transitions 编译出的 TransitionBindingSpec 列表）。
   std::unordered_map<TrackId, core::TrackModifierSpec> track_modifiers;
+  // 片段级特效链（由 DraftClip::effects 编译出的 ClipEffectSpec 列表）。
+  std::unordered_map<ClipId, std::vector<core::ClipEffectSpec>> clip_effects;
   // 转场/特效 id 原值 -> 运行时 EffectId。
   std::unordered_map<std::string, EffectId> effect_ids;
   EffectParams effect_params;

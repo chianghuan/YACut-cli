@@ -34,6 +34,7 @@ struct EffectPackageAssetBinding {
 };
 using EffectPackageBindingTable = std::unordered_map<core::AssetId, EffectPackageAssetBinding>;
 using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifierSpec>;
+using ClipEffectTable = std::unordered_map<core::ClipId, std::vector<core::ClipEffectSpec>>;
 
 // 播放器与编辑器所需的全部内容快照，创建/重建时整份拷贝，运行期只读。
 struct EditorContent {
@@ -41,6 +42,7 @@ struct EditorContent {
   AssetTable assets;
   TrackKindTable track_kinds;
   TrackModifierTable track_modifiers;
+  ClipEffectTable clip_effects;
   EffectPackageBindingTable effect_package_bindings;
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;

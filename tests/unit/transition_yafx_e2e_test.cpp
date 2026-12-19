@@ -24,6 +24,8 @@
 
 #if defined(__APPLE__)
 #include "yacut/platform/apple/apple_backends.hpp"
+#elif defined(_WIN32)
+#include "yacut/platform/windows/windows_backends.hpp"
 #endif
 
 namespace {
@@ -85,6 +87,8 @@ std::unique_ptr<YACutEditor> make_editor(const std::filesystem::path& resource_r
   }
 #if defined(__APPLE__)
   static_cast<void>(yacut::platform::apple::register_apple_backends(created.value()->backends()));
+#elif defined(_WIN32)
+  static_cast<void>(yacut::platform::windows::register_windows_backends(created.value()->backends()));
 #endif
   return std::move(created.value());
 }
@@ -843,4 +847,60 @@ TEST(TransitionYafxE2E, Draft19MultiPassGlowBurnWipeRendersShortCircuitsAndReuse
   auto mid_after_stress = editor->grabber().grab(3000ms, grab_opts);
   ASSERT_TRUE(mid_after_stress.has_value());
   EXPECT_TRUE(mean_abs_rgb_diff(forward_frames[2], mid_after_stress.value()) < 1.0);
+}
+
+TEST(ClipEffectYafxE2E, Draft20RetroPrismRendersAndHotUpdatesBypass) {
+  const std::filesystem::path drafts_dir =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "drafts";
+  const std::filesystem::path draft_path = drafts_dir / "20-preview-yafx-clip-effect-720p.json";
+  std::ifstream ifs(draft_path, std::ios::binary);
+  ASSERT_TRUE(ifs.is_open());
+  const std::string draft_json((std::istreambuf_iterator<char>(ifs)),
+                               std::istreambuf_iterator<char>());
+
+  auto editor = make_editor(drafts_dir, /*prefer_gpu=*/true);
+  ASSERT_TRUE(editor != nullptr);
+  ASSERT_TRUE(editor->load(draft_json).ok());
+  EXPECT_TRUE(editor->warnings().empty());
+  ASSERT_TRUE(editor->attach_grabber().ok());
+
+  const std::uint64_t rebuilds_after_load = editor->rebuild_count();
+
+  GrabOptions grab_opts{};
+  grab_opts.width = 640;
+  grab_opts.height = 360;
+
+  auto filtered_1500 = editor->grabber().grab(1500ms, grab_opts);
+  ASSERT_TRUE(filtered_1500.has_value());
+  EXPECT_TRUE(analyze_frame(filtered_1500.value()).mean_alpha > 250.0);
+
+  auto filtered_4000 = editor->grabber().grab(4000ms, grab_opts);
+  ASSERT_TRUE(filtered_4000.has_value());
+  EXPECT_TRUE(analyze_frame(filtered_4000.value()).mean_alpha > 250.0);
+
+  // L1 热更 bypass=true（零 rebuild），应回退为未加滤镜的原画帧。
+  ASSERT_TRUE(editor->update_params(R"({
+    "effects": {
+      "fx_prism": { "bypass": true }
+    }
+  })").ok());
+  EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+
+  auto bypassed_1500 = editor->grabber().grab(1500ms, grab_opts);
+  ASSERT_TRUE(bypassed_1500.has_value());
+  if (editor->using_gpu_renderer()) {
+    EXPECT_TRUE(mean_abs_rgb_diff(filtered_1500.value(), bypassed_1500.value()) > 2.0);
+  }
+
+  // L1 热更恢复 bypass=false，应确定性还原回滤镜输出。
+  ASSERT_TRUE(editor->update_params(R"({
+    "effects": {
+      "fx_prism": { "bypass": false }
+    }
+  })").ok());
+  EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+
+  auto restored_1500 = editor->grabber().grab(1500ms, grab_opts);
+  ASSERT_TRUE(restored_1500.has_value());
+  EXPECT_TRUE(mean_abs_rgb_diff(filtered_1500.value(), restored_1500.value()) < 1.0);
 }

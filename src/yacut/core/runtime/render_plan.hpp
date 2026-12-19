@@ -81,9 +81,15 @@ struct ColorNormalizeOp {
 
 struct EffectOp {
   std::string kind;
-  std::uint64_t instance_id = 0;
+  EffectId instance_id = 0;
+  AssetId package_asset_id = 0;
   Timestamp local_ts{0};
+  Timestamp clip_timeline_start{0};
+  float progress = 0.0F;
+  double duration_sec = 0.0;
   double intensity = 1.0;
+  bool bypass = false;
+  std::vector<NamedEvaluatedParam> evaluated_args;
 };
 
 struct TransitionOp {
@@ -150,9 +156,10 @@ struct SequenceSpec;
 
 struct ClipEffectSpec {
   std::string kind;
-  std::uint64_t instance_id = 0;
+  EffectId instance_id = 0;
   PortIndex output_count = 1;  // 如 AI 抠像设为 2（port 0 = RGB，port 1 = AlphaMask）
   double intensity = 1.0;
+  AssetId package_asset_id = 0;
 };
 
 struct TransitionBindingSpec {

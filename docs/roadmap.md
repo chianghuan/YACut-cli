@@ -106,11 +106,11 @@ flowchart LR
 **已完成项**：
 - [x] **`.yafx` 动态特效/转场包底座、Lua 5.4.7 纯函数沙箱与 Phase 5 Multi-Pass GPU 编排（Phase 1–5 全链路）**：
   - 落地 `src/yacut/effect/`（`.yafx` ZIP/目录加载器、SHA-256 注册表及 `clone_snapshot()` 快照隔离、纯 C++ SPIR-V 能力白名单与配额门禁、`DirectUniformEvaluator` 与 `LuaEffectParamEvaluator` Lua 5.4.7 沙箱含指令熔断/2 MiB 内存限额/冻结白名单 stdlib）、`tools/pack_yafx.py` 跨平台 SPIR-V/MSL/metallib 打包工具、`hal::ICustomShaderRenderer`（Metal + Vulkan，共享 `hal/custom_shader_common.hpp` 与去重程序引用计数）与 `BoundedLruCache` / `EffectGpuCache`；
-  - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` 与 `TransitionOp` 单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 及 Draft 17/18/19 跨 macOS Metal / Windows Vulkan 实测验收（含 UBSan 与整数/浮点溢出加固）。
+  - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、单片段 `clip.effects[]` + `EffectOp`（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器）、`params.effects[id]` L1 关键帧与 `bypass` 热更、`YACutEditor::register_effect_package` 与单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` / `retro_prism.yafx` 及 Draft 17–20 跨 macOS Metal / Windows Vulkan 实测验收（含 UBSan 与整数/浮点溢出加固）。
 
 **当前剩余项**：
-- [ ] **独立 Effect 组件、单片段滤镜链与高级渲染节点（`KI-07`）**：
-  - 复用 `.yafx` 与 `ICustomShaderRenderer` 替换 `EffectOp` / `MaskApplyOp` 透传占位，开放草稿 `clip.effects[]`、`adjustment` 调节层与跨轨遮罩（Track Matte）；
+- [ ] **遮罩、调节层与高级渲染节点（`KI-07`）**：
+  - 复用 `.yafx` 与 `ICustomShaderRenderer` 替换 `MaskApplyOp` 透传占位，开放草稿 `adjustment` 调节层与跨轨遮罩（Track Matte）；
   - 补齐混合模式（Blend Mode）、滤镜与调色原语、持续扩充 `.yafx` 转场/滤镜资产库，并内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
 - [ ] **AI 特效生产 CLI（`yacut-effect`）**：
   - 基于已定稿的 **`.yafx` 特效资产包规范**（含 `manifest.json`、跨平台 SPIR-V / MSL / `.metallib` 及按需扩展的 GLES3 产物与能力协商降级），封装面向 AI Agent 的 `yacut-effect` 命令行闭环：
@@ -175,7 +175,7 @@ flowchart LR
 | Agent 闭环与交付 | Workflow / Export Preset + Preflight 跨层校验 | `KI-12` | Milestone 2 |
 | Agent 闭环与交付 | `yacut-cli` MVP（`probe` / `inspect-video` / `extract-audio` / `validate` / `export`）+ Draft Validator | `KI-12` | Milestone 2 |
 | Agent 闭环与交付 | 音频感知 `audio analyze`（波形峰值 / LUFS 响度 / 静音段检测） | `KI-12` | Milestone 2 |
-| 渲染与特效 | 独立 Effect 组件（替换 `EffectOp`/`MaskApplyOp` 透传、接入 `clip.effects[]`/调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
+| 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
 | 渲染与特效 | 特效生产 CLI（`yacut-effect`：基于 `.yafx` 规范的多目标编译校验 / 无头预览 / 一键打包） | `KI-07` | Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | — | Milestone 3 |
 | 专业音频与语音 | 变速不变调（Time-Stretch）、LUFS 响度归一化、Audio Ducking、SIMD/`vDSP` 混音与音频 CLI | `KI-10` | Milestone 4 |

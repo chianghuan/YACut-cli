@@ -61,7 +61,7 @@
 - **基于输出约束的反向分辨率推导（Demand-Driven Resolution Back-Propagation）**：依据输出画布分辨率与各轨图层变换（如画中画缩放比例），自底向上反推并限制上游轨道输出纹理分辨率，显著降低多轨 4K 场景下的显存占用与内存带宽。
 
 ### 3. 特效、转场与 NLE 表现力（`.yafx` 转场全链路已落地，以下待补齐）
-- **单片段滤镜与调节层扩展（`clip.effects[]` & `adjustment`）**：`.yafx` Phase 1–5（转场包加载器、SPIR-V 门禁、`tools/pack_yafx.py` 多着色器打包、Lua 5.4.7 参数脚本沙箱、Phase 5 Multi-Pass 声明式 GPU 编排、Metal/Vulkan `ICustomShaderRenderer`、`track.transitions[]` 与 `params.effects[id]`）已全链路打通；待接入单片段 `clip.effects[]`（当前 `EffectOp` / `MaskApplyOp` 仍为透传占位）、调节层（`adjustment`）与音频算子链 `clip.audio_effects[]`。
+- **调节层、遮罩与音频特效链扩展（`adjustment` / `MaskApplyOp` / `clip.audio_effects[]`）**：`.yafx` Phase 1–5 转场全链路以及单片段 **`clip.effects[]` + `EffectOp`**（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器，附 `retro_prism.yafx` 与草稿 20）均已打通；待补齐 `MaskApplyOp` 跨轨遮罩、调节层（`adjustment`）与音频算子链 `clip.audio_effects[]`。
 - **构图、字幕、曲线变速与复合片段**：扩充更多内置/`.yafx` 转场与滤镜包；补齐水平/垂直镜像（Flip）、片段级 `FillMode`；文字与 SRT/ASS 字幕轨（CJK 字体排版/描边/阴影/背景框）；曲线变速（`speed_curve` L2 积分 LUT）；复合片段（Compound Clip）。
 
 ### 4. 视觉抠像与运动跟踪（VFX & CV，未开始）
@@ -108,17 +108,19 @@ ctest --test-dir build/preview --output-on-failure
 运行桌面预览（默认 30fps，支持 `--fps <n>`、`--size <宽x高>`、`--cpu`、`--hdr` 覆盖）：
 
 ```bash
-# Windows（同样支持 `.yafx` 预览草稿 17 / 18 / 19，经 Vulkan 后端执行）
+# Windows（同样支持 `.yafx` 预览草稿 17 / 18 / 19 转场与草稿 20 单片段滤镜，经 Vulkan 后端执行）
 ./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/10-preview-video-embedded-audio-720p.json
 ./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/17-preview-yafx-burn-wipe-720p.json
 ./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json
 ./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/19-preview-yafx-multipass-glow-720p.json
+./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/20-preview-yafx-clip-effect-720p.json
 
-# macOS（示例：关键帧变换/裁剪/音量闪避预览草稿 14 / 15 / 16，或 `.yafx` 单 Pass 草稿 17 / Lua 脚本版草稿 18 / Multi-Pass 光晕草稿 19）
+# macOS（示例：关键帧变换/裁剪/音量闪避预览草稿 14 / 15 / 16，`.yafx` 转场草稿 17 / 18 / 19，或单片段滤镜草稿 20）
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/14-preview-phase-b-transform-rotation-720p.json
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/17-preview-yafx-burn-wipe-720p.json
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/19-preview-yafx-multipass-glow-720p.json
+./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/20-preview-yafx-clip-effect-720p.json
 ```
 
 快捷键：`Space` 播放/暂停、`S` 停止并回到开头、`R` 回到开头、`E` 后台导出 MP4（输出到 `exports/<文件名>_export.mp4`）、`M` 静音切换、`Left/Right` 后退/前进 1s。
