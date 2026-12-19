@@ -572,7 +572,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
       return std::nullopt;
     }
     drm_raw->format = AV_PIX_FMT_DRM_PRIME;
-    if (av_hwframe_map(drm_raw, hw_frame_, AV_FRAME_MAP_READ) != 0 || drm_raw->data[0] == nullptr) {
+    if (av_hwframe_map(drm_raw, hw_frame_, AV_HWFRAME_MAP_READ) != 0 || drm_raw->data[0] == nullptr) {
       av_frame_free(&drm_raw);
       return std::nullopt;
     }
