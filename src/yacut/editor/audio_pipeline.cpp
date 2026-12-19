@@ -411,6 +411,13 @@ class AudioTrackDecoder final {
     }
   }
 
+  void reset_decode_windows() noexcept {
+    forward_window_.clear();
+    reverse_window_.clear();
+    stretch_states_.clear();
+    eof_ = false;
+  }
+
   void mark_source_silenced(core::AssetId source, AudioFormat target_format) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -423,10 +430,7 @@ class AudioTrackDecoder final {
     active_source_ = source;
     target_format_ = target_format;
     source_has_no_audio_ = true;
-    forward_window_.clear();
-    reverse_window_.clear();
-    stretch_states_.clear();
-    eof_ = false;
+    reset_decode_windows();
   }
 
   Status ensure_source_open(core::AssetId source, AudioFormat target_format,
@@ -476,10 +480,7 @@ class AudioTrackDecoder final {
       active_source_ = source;
       target_format_ = target_format;
       source_has_no_audio_ = true;
-      forward_window_.clear();
-      reverse_window_.clear();
-      stretch_states_.clear();
-      eof_ = false;
+      reset_decode_windows();
       return {};
     }
     source_has_no_audio_ = false;
@@ -530,10 +531,7 @@ class AudioTrackDecoder final {
     source_channels_ = audio->audio.channel_count;
     source_layout_ = in_layout;
     target_format_ = target_format;
-    forward_window_.clear();
-    reverse_window_.clear();
-    stretch_states_.clear();
-    eof_ = false;
+    reset_decode_windows();
     return {};
   }
 

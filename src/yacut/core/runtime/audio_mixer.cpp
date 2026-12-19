@@ -86,7 +86,7 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     if (limiter_ != nullptr) {
       limiter_->reset();
     }
-    ++mixed_blocks_;
+    mixed_blocks_.fetch_add(1U, std::memory_order_relaxed);
     co_return AudioResult::success(std::move(mixed), request.range);
   }
 
@@ -169,7 +169,7 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     }
   }
 
-  ++mixed_blocks_;
+  mixed_blocks_.fetch_add(1U, std::memory_order_relaxed);
   co_return AudioResult::success(std::move(mixed), request.range);
 }
 

@@ -56,7 +56,9 @@ class AudioMixer final {
     limiter_reset_requested_.store(true, std::memory_order_release);
   }
 
-  std::size_t mixed_blocks() const noexcept { return mixed_blocks_; }
+  std::size_t mixed_blocks() const noexcept {
+    return mixed_blocks_.load(std::memory_order_relaxed);
+  }
 
   // 经 run_on 切至 executor_，并行拉取活动轨道并累加混音。
   Task<AudioResult> mix(const AudioRequest& request, std::vector<TrackId> tracks,
@@ -70,7 +72,7 @@ class AudioMixer final {
   std::string name_;
   Executor& executor_;
   Metrics* metrics_ = nullptr;
-  std::size_t mixed_blocks_ = 0;
+  std::atomic<std::size_t> mixed_blocks_{0};
   std::atomic<bool> true_peak_limiter_enabled_{false};
   std::atomic<float> true_peak_ceiling_dbtp_{-1.0F};
   std::atomic<bool> limiter_reset_requested_{false};

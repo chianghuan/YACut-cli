@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "canvas": {
+    "preset": "720p",
+    "aspect": "16:9"
+  },
+  "assets": {
+    "bbb": "../media-720p/BigBuckBunny-720p.mp4",
+    "bgm": "../media-720p/bgm-11s.m4a"
+  },
+  "tracks": [
+    {
+      "id": "v-bg",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "v-fwd",
+          "type": "video",
+          "asset": "bbb",
+          "has_audio": false,
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 1000 }
+        },
+        {
+          "id": "v-rev-1x",
+          "type": "video",
+          "asset": "bbb",
+          "has_audio": false,
+          "reversed": true,
+          "timeline": { "start": 4000, "end": 8000 },
+          "source": { "in": 5000 }
+        },
+        {
+          "id": "v-rev-fast",
+          "type": "video",
+          "asset": "bbb",
+          "has_audio": false,
+          "reversed": true,
+          "speed": 1.5,
+          "timeline": { "start": 8000, "end": 12000 },
+          "source": { "in": 7000 }
+        }
+      ]
+    },
+    {
+      "id": "a-reverse-demo",
+      "kind": "audio",
+      "clips": [
+        {
+          "id": "a-fwd-1x",
+          "type": "audio",
+          "asset": "bgm",
+          "reversed": false,
+          "speed": 1.0,
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 0 }
+        },
+        {
+          "id": "a-rev-1x",
+          "type": "audio",
+          "asset": "bgm",
+          "reversed": true,
+          "speed": 1.0,
+          "timeline": { "start": 4000, "end": 8000 },
+          "source": { "in": 4000 }
+        },
+        {
+          "id": "a-rev-1.5x-preserve-pitch",
+          "type": "audio",
+          "asset": "bgm",
+          "reversed": true,
+          "speed": 1.5,
+          "preserve_pitch": true,
+          "timeline": { "start": 8000, "end": 12000 },
+          "source": { "in": 6000 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "clips": {
+      "a-fwd-1x": { "volume": 0.9 },
+      "a-rev-1x": { "volume": 0.9 },
+      "a-rev-1.5x-preserve-pitch": { "volume": 0.9 }
+    }
+  }
+}

@@ -116,6 +116,10 @@ class AudioNormalizationStage final {
       const std::function<core::Status(std::span<const float>, std::size_t)>& emit);
 
  private:
+  core::Status emit_after_discard(
+      std::size_t frames,
+      const std::function<core::Status(std::span<const float>, std::size_t)>& emit);
+
   bool enabled_ = false;
   std::uint32_t channels_ = 2;
   float linear_gain_ = 1.0F;

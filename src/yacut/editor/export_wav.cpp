@@ -234,23 +234,9 @@ void AudioNormalizationStage::configure(const LoudnessNormalizationPlan& plan,
   }
 }
 
-core::Status AudioNormalizationStage::process(
-    std::span<const float> interleaved_pcm, std::size_t frames,
+core::Status AudioNormalizationStage::emit_after_discard(
+    std::size_t frames,
     const std::function<core::Status(std::span<const float>, std::size_t)>& emit) {
-  if (frames == 0 || interleaved_pcm.empty()) {
-    return {};
-  }
-  if (!enabled_ || limiter_ == nullptr) {
-    return emit(interleaved_pcm, frames);
-  }
-  const std::size_t total_samples = frames * static_cast<std::size_t>(channels_);
-  scratch_.resize(total_samples);
-  const float g = linear_gain_;
-  for (std::size_t i = 0; i < total_samples; ++i) {
-    scratch_[i] = interleaved_pcm[i] * g;
-  }
-  limiter_->process_interleaved(scratch_, frames);
-
   std::size_t offset_frames = 0;
   if (discard_frames_ > 0) {
     const std::size_t drop = std::min(discard_frames_, frames);
@@ -267,6 +253,25 @@ core::Status AudioNormalizationStage::process(
               out_frames);
 }
 
+core::Status AudioNormalizationStage::process(
+    std::span<const float> interleaved_pcm, std::size_t frames,
+    const std::function<core::Status(std::span<const float>, std::size_t)>& emit) {
+  if (frames == 0 || interleaved_pcm.empty()) {
+    return {};
+  }
+  if (!enabled_ || limiter_ == nullptr) {
+    return emit(interleaved_pcm, frames);
+  }
+  const std::size_t total_samples = frames * static_cast<std::size_t>(channels_);
+  scratch_.resize(total_samples);
+  const float g = linear_gain_;
+  for (std::size_t i = 0; i < total_samples; ++i) {
+    scratch_[i] = interleaved_pcm[i] * g;
+  }
+  limiter_->process_interleaved(scratch_, frames);
+  return emit_after_discard(frames, emit);
+}
+
 core::Status AudioNormalizationStage::flush(
     const std::function<core::Status(std::span<const float>, std::size_t)>& emit) {
   if (!enabled_ || limiter_ == nullptr) {
@@ -278,21 +283,7 @@ core::Status AudioNormalizationStage::flush(
   }
   scratch_.assign(tail_frames * static_cast<std::size_t>(channels_), 0.0F);
   limiter_->process_interleaved(scratch_, tail_frames);
-
-  std::size_t offset_frames = 0;
-  if (discard_frames_ > 0) {
-    const std::size_t drop = std::min(discard_frames_, tail_frames);
-    discard_frames_ -= drop;
-    offset_frames = drop;
-  }
-  const std::size_t out_frames = tail_frames - offset_frames;
-  if (out_frames == 0) {
-    return {};
-  }
-  const std::size_t offset_samples = offset_frames * static_cast<std::size_t>(channels_);
-  return emit(std::span<const float>(scratch_.data() + offset_samples,
-                                     out_frames * static_cast<std::size_t>(channels_)),
-              out_frames);
+  return emit_after_discard(tail_frames, emit);
 }
 
 core::Status pump_audio_range(AudioPipeline& audio, std::int64_t& next_sample,
