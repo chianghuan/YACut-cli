@@ -108,8 +108,11 @@ ctest --test-dir build/preview --output-on-failure
 运行桌面预览（默认 30fps，支持 `--fps <n>`、`--size <宽x高>`、`--cpu`、`--hdr` 覆盖）：
 
 ```bash
-# Windows
+# Windows（同样支持 `.yafx` 预览草稿 17 / 18 / 19，经 Vulkan 后端执行）
 ./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/10-preview-video-embedded-audio-720p.json
+./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/17-preview-yafx-burn-wipe-720p.json
+./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json
+./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/19-preview-yafx-multipass-glow-720p.json
 
 # macOS（示例：关键帧变换/裁剪/音量闪避预览草稿 14 / 15 / 16，或 `.yafx` 单 Pass 草稿 17 / Lua 脚本版草稿 18 / Multi-Pass 光晕草稿 19）
 ./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/14-preview-phase-b-transform-rotation-720p.json

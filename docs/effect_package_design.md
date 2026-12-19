@@ -1,7 +1,7 @@
 # YACut 转场与特效资源包（`.yafx`）MVP 架构设计
 
-> **状态**：Phase 1–5 全部完成（已全链路落地并验收）  
-> **日期**：2026-12-18  
+> **状态**：Phase 1–5 全部完成（已合入 `master` 并完成 macOS Metal / Windows Vulkan 跨平台验收与安全审计加固）  
+> **日期**：2026-12-19  
 > **关联文档**：[draft_v2_design.md](draft_v2_design.md) · [draft_implementation_plan.md](draft_implementation_plan.md) · [render_plan_architecture.md](render_plan_architecture.md) · [color_management.md](color_management.md)
 
 ---

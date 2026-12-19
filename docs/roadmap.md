@@ -2,7 +2,7 @@
 
 > **愿景**：打造一套 **视频 + 音频 + 特效** 三位一体的 **Agent-Native 跨平台 NLE 引擎与 CLI 工具链**——不仅让 AI Agent 能看、能听、能编排剪辑和导出成片，还能基于用户素材自主创作、校验并生产可跨端复用的特效与转场资产。
 >
-> **基线日期**：2026-12-18（严格对照当前仓库真实源码与实测结果维护；当前未收口问题与缺口明细见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
+> **基线日期**：2026-12-19（严格对照当前仓库真实源码与实测结果维护；当前未收口问题与缺口明细见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
 
 ---
 
@@ -17,9 +17,9 @@
 
 ---
 
-## 2. 现有能力盘点（2026-12-18 Real Baseline）
+## 2. 现有能力盘点（2026-12-19 Real Baseline）
 
-截至 2026-12-18，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux 硬件加速管线、统一三段式草稿与泛型关键帧、`.yafx` 动态特效/转场资源包全链路（Phase 1–5，含 Lua 5.4.7 沙箱与 Multi-Pass 声明式 GPU 编排）及基准回归体系均已落地并通过实机全量单测与对抗压测（详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md)、[effect_package_design.md](effect_package_design.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
+截至 2026-12-19，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux 硬件加速管线、统一三段式草稿与泛型关键帧、`.yafx` 动态特效/转场资源包全链路（Phase 1–5，含 Lua 5.4.7 沙箱与 Multi-Pass 声明式 GPU 编排，已合入 `master` 并通过 macOS Metal / Windows Vulkan 全量回归）及基准回归体系均已落地并通过实机全量单测与对抗压测（详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md)、[effect_package_design.md](effect_package_design.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
 
 - **核心运行时与多轨架构**：
   - C++20 无栈协程（`Task` / `when_all`）、分层执行器（通用线程池、轨道独立 Strand、独立音频线程池 `audio_pool`、预热线程池 `prewarm_pool`、`TimerExecutor`）、`TokenAdmission` 背压、`EpochSource` / `CancelView` 代次全链路毫秒级取消与超时后台安全回收。
@@ -105,8 +105,8 @@ flowchart LR
 
 **已完成项**：
 - [x] **`.yafx` 动态特效/转场包底座、Lua 5.4.7 纯函数沙箱与 Phase 5 Multi-Pass GPU 编排（Phase 1–5 全链路）**：
-  - 落地 `src/yacut/effect/`（`.yafx` ZIP/目录加载器、SHA-256 注册表、纯 C++ SPIR-V 能力白名单与配额门禁、`DirectUniformEvaluator` 与 `LuaEffectParamEvaluator` Lua 5.4.7 沙箱含指令熔断/2 MiB 内存限额/冻结白名单 stdlib）、`tools/pack_yafx.py` 跨平台 SPIR-V/MSL/metallib 打包工具、`hal::ICustomShaderRenderer`（Metal + Vulkan）与 `EffectGpuCache`；
-  - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` 与 `TransitionOp` 单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 及 Draft 17/18/19 实测验收。
+  - 落地 `src/yacut/effect/`（`.yafx` ZIP/目录加载器、SHA-256 注册表及 `clone_snapshot()` 快照隔离、纯 C++ SPIR-V 能力白名单与配额门禁、`DirectUniformEvaluator` 与 `LuaEffectParamEvaluator` Lua 5.4.7 沙箱含指令熔断/2 MiB 内存限额/冻结白名单 stdlib）、`tools/pack_yafx.py` 跨平台 SPIR-V/MSL/metallib 打包工具、`hal::ICustomShaderRenderer`（Metal + Vulkan，共享 `hal/custom_shader_common.hpp` 与去重程序引用计数）与 `BoundedLruCache` / `EffectGpuCache`；
+  - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` 与 `TransitionOp` 单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 及 Draft 17/18/19 跨 macOS Metal / Windows Vulkan 实测验收（含 UBSan 与整数/浮点溢出加固）。
 
 **当前剩余项**：
 - [ ] **独立 Effect 组件、单片段滤镜链与高级渲染节点（`KI-07`）**：
@@ -137,7 +137,7 @@ flowchart LR
 - [ ] **文字与字幕轨（Text / Subtitles，`KI-07`）**：
   - 支持 SRT / ASS 字幕导入与声明式文字片段；
   - 字体加载（含 CJK）、排版换行、描边/阴影/背景框与时间轴对齐。
-- [x] **通用关键帧与贝塞尔缓动动画系统（Keyframes & Easing，`KI-07`）**：核心泛型 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`，比例缓动 + Value Graph 相对手柄 + `Vec2·3` 空间路径）与视频（位移/缩放/旋转/锚点/透明度/裁剪）+ 音频（`volume` Sub-block 爬坡）已全通；后续随 Milestone 3/4 扩展特效动态 `args`、曲线变速（`speed_curve` L2 积分 LUT）与 360° Reframe 四元数 SLERP。
+- [x] **通用关键帧与贝塞尔缓动动画系统（Keyframes & Easing，`KI-07`）**：核心泛型 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`，比例缓动 + Value Graph 相对手柄 + `Vec2·3` 空间路径）与视频（位移/缩放/旋转/锚点/透明度/裁剪）、音频（`volume` Sub-block 爬坡）及特效/转场动态 `params.effects[id].args` 已全通；后续随 Milestone 3/4 扩展曲线变速（`speed_curve` L2 积分 LUT）与 360° Reframe 四元数 SLERP。
 
 ---
 
@@ -162,7 +162,7 @@ flowchart LR
 
 ## 4. 当前真实缺口与里程碑映射总览
 
-> 下表仅列出截至 2026-12-18 **尚未完成**的缺口，并与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) 保持对应。
+> 下表仅列出截至 2026-12-19 **尚未完成**的缺口，并与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) 保持对应。
 
 | 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
 | --- | --- | :---: | --- |

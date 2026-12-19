@@ -1,6 +1,6 @@
 # YACut 草稿规范实现计划与进展
 
-> **更新日期**：2026-12-18  
+> **更新日期**：2026-12-19  
 > **关联设计文档**：[draft_v2_design.md](draft_v2_design.md)  
 > **格式策略决议**：本项目处于开发期未正式发布，**不再维护多版本草稿兼容**，直接统一采用 **三段式 JSON**（L3 `canvas`/`assets{}` + L2 `tracks[]` + L1 顶层 `params{}`），废弃早期内联 `assets[]` 数组、`attachments[]` 与轨道/片段内联音频参数写法。
 
@@ -98,7 +98,7 @@
 1. **阶段 A（✅ 已完成）**：统一三段式 JSON 解析/序列化 + `update_params(params_patch_json)` + 全量测试草稿迁移；
 2. **阶段 C（✅ 核心已完成）**：泛型 `AnimTrack<T>` + `ValueInterpolator<T>`（覆盖 `double`/`int64`/`BigNumber`/`Vec2·3·4`/`ColorRGBA`/`bool`/`string`，显式 `AnimValueType`、比例缓动 + Value Graph 相对手柄 + `Vec2/3` 空间路径）已落地并接通视频变换关键帧；
 3. **阶段 B（✅ 已完成）**：打通 `rotation` / `anchor_x·y` / `opacity` + `crop_left/top/right/bottom`（CPU/Metal/Vulkan）+ 音频参数迁入 `EffectParamsVersion`（含 Sub-block 音量关键帧与 ~5ms Gain Ramping）+ `clip.has_audio` + 默认 `tracks[]` 下标叠放顺序；
-4. **阶段 D（🟡 进行中 · `.yafx` 特效/转场/调节层）**：`.yafx` **Phase 1–5 已全部完成**——Phase 1（`.yafx` 资源包核心 `src/yacut/effect/` + 离线打包工具 `tools/pack_yafx.py` + 样板包 `burn_wipe.yafx`）、Phase 2（HAL `ICustomShaderRenderer` + Metal/Vulkan 自定义着色器后端 + `EffectGpuCache` / `OpContext` 集成）、Phase 3（草稿 `DraftIdRegistry::intern_effect`、`track.transitions[]` `handle`/`ripple`/`overflow` 展开、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` 与 `TransitionOp` GPU 执行）、Phase 4（内置 Lua 5.4.7 纯函数沙箱 `LuaEffectParamEvaluator`、无脚本零开销快路径、防死循环/2 MiB 内存上限/冻结白名单 stdlib 隔离、`burn_wipe_lua.yafx` 与 Draft 18）以及 **Phase 5（多着色器 `shaders{}` 每 Shader 布局、声明式 `passes[]` 校验与分辨率缩放、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路、`glow_burn_wipe.yafx` 与 Draft 19 实测闭环）**均已落地验收；阶段 D 剩余项为单片段 `clip.effects[]`、`adjustment` 调节层与 `clip.audio_effects[]`；
+4. **阶段 D（🟡 进行中 · `.yafx` 特效/转场/调节层）**：`.yafx` **Phase 1–5 已全部完成并合入 `master`**——Phase 1（`.yafx` 资源包核心 `src/yacut/effect/` + 离线打包工具 `tools/pack_yafx.py` + 样板包 `burn_wipe.yafx`）、Phase 2（HAL `ICustomShaderRenderer` + 公共契约 `hal/custom_shader_common.hpp` + Metal/Vulkan 自定义着色器后端含程序句柄引用计数 + `BoundedLruCache` / `EffectGpuCache` / `OpContext` 集成）、Phase 3（草稿 `DraftIdRegistry::intern_effect`、`track.transitions[]` `handle`/`ripple`/`overflow` 展开、`params.effects[id]` L1 关键帧热更、`YACutEditor::register_effect_package` / `clone()` 注册表快照隔离与 `TransitionOp` GPU 执行）、Phase 4（内置 Lua 5.4.7 纯函数沙箱 `LuaEffectParamEvaluator`、无脚本零开销快路径、防死循环/2 MiB 内存上限/冻结白名单 stdlib 隔离、`burn_wipe_lua.yafx` 与 Draft 18）以及 **Phase 5（多着色器 `shaders{}` 每 Shader 布局、声明式 `passes[]` 校验与分辨率缩放、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路、`glow_burn_wipe.yafx` 与 Draft 19 跨 macOS Metal / Windows Vulkan 实测闭环，含 UBSan/整数与浮点溢出加固）**均已落地验收；阶段 D 剩余项为单片段 `clip.effects[]`、`adjustment` 调节层与 `clip.audio_effects[]`；
 5. **阶段 E（待做 · 文字与字幕）**：落地 `text` 轨、字体资产加载、`cues[]` / `.srt`·`.ass` 字幕解析与排版光栅化；
 6. **阶段 F（待做 · 曲线变速）**：`speed_curve` L2 编译期积分 LUT + 视频/音频变比率执行（含可选保调 WSOLA）。
 
@@ -246,7 +246,7 @@ using AnimValue = std::variant<
 核心原则：**`EffectParams` 存曲线（`AnimTrack<T>`），`RenderPlan` 存当帧求值后的静态定值 `T`**。
 
 #### 视频管线（帧级求值）
-- `EffectParams` 升级为保存视频/音频/特效的 `AnimTrack<T>` 曲线表，通过 `EffectParamsVersion::publish()` / `acquire()` 做无锁不可变快照替换。
+- `EffectParams` 升级为保存视频/音频/特效的 `AnimTrack<T>` 曲线表，通过 `EffectParamsVersion::publish()` / `acquire()` 做线程安全不可变快照替换。
 - `build_render_plan(spec, pts, effect_params)` 在构建本帧节点时，按各节点的局部时间调用 `eval()`，将结果固化为纯值写入 `CompositorLayerDesc`、`EffectOp`、`TransitionOp`。
 - **收益**：下游所有算子与 GPU/CPU 渲染器无感知关键帧；播放、Scrub、倒放、变速、导出、Grabber 100% 一致；播放态修改曲线仅走 L1 快照发布，零 rebuild。
 - **拓扑缓存约束**：若未来启用 `RenderPlan` 的 `[valid_start, valid_end)` 拓扑复用，原地刷新帧参数时必须同步重算含动画曲线的字段。
