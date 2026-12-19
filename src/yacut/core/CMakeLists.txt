@@ -29,6 +29,7 @@ add_library(yacut_core STATIC
   dsp/time_stretcher.cpp
   ../draft/draft_loader.cpp
   ../draft/draft_path.cpp
+  ../draft/draft_validator.cpp
   executor/local_serial_queue.cpp
   executor/serial_executor.cpp
   executor/thread_pool_executor.cpp

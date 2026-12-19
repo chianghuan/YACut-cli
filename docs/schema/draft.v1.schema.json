@@ -1,0 +1,800 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yacut.dev/schemas/draft.v1.schema.json",
+  "title": "YACut Draft v1",
+  "description": "YACut three-tier (L3 media / L2 topology / L1 params) NLE draft document schema.",
+  "type": "object",
+  "required": ["canvas", "tracks"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "default": 1,
+      "description": "Draft schema version (currently 1)."
+    },
+    "canvas": {
+      "$ref": "#/$defs/Canvas",
+      "description": "L3 output canvas resolution. Supports explicit pixel dimensions or semantic preset + aspect."
+    },
+    "assets": {
+      "$ref": "#/$defs/AssetMap",
+      "description": "L3 asset table mapping unique asset IDs to relative POSIX paths or structured asset descriptors."
+    },
+    "tracks": {
+      "type": "array",
+      "description": "L2 timeline tracks in bottom-to-top display/compositing order.",
+      "items": {
+        "$ref": "#/$defs/Track"
+      }
+    },
+    "params": {
+      "$ref": "#/$defs/Params",
+      "description": "L1 hot-updatable parameter table (tracks, clips, effects). All fields optional with canonical defaults."
+    }
+  },
+  "$defs": {
+    "RelativePosixPath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[^/:\\\\][^:\\\\]*$",
+      "description": "Relative POSIX path (no leading '/', no backslashes, no drive letter ':')."
+    },
+    "Canvas": {
+      "type": "object",
+      "description": "Canvas size: explicit {width, height} (takes precedence if present) or semantic {preset, aspect?}.",
+      "oneOf": [
+        {
+          "required": ["width", "height"],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295,
+              "description": "Canvas width in pixels."
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295,
+              "description": "Canvas height in pixels."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["preset"],
+          "properties": {
+            "preset": {
+              "type": "string",
+              "enum": ["480p", "720p", "1080p", "1440p", "2k", "2K", "2160p", "4k", "4K"],
+              "description": "Semantic short-edge resolution preset (case-insensitive in parser)."
+            },
+            "aspect": {
+              "type": "string",
+              "default": "16:9",
+              "pattern": "^[0-9]+(\\.[0-9]+)?:[0-9]+(\\.[0-9]+)?$",
+              "description": "Aspect ratio formatted as 'W:H' (e.g. '16:9', '9:16', '1:1', '4:3', '2.39:1')."
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TransferFunction": {
+      "type": "string",
+      "enum": ["linear", "bt709", "rec709", "bt1886", "sdr", "srgb", "pq", "hlg"],
+      "description": "Transfer function identifier."
+    },
+    "ColorPrimaries": {
+      "type": "string",
+      "enum": [
+        "bt709",
+        "rec709",
+        "bt601",
+        "display_p3",
+        "p3",
+        "bt2020",
+        "rec2020",
+        "aces_ap0",
+        "aces_ap1",
+        "acescg"
+      ],
+      "description": "Color primaries identifier."
+    },
+    "ColorMatrix": {
+      "type": "string",
+      "enum": ["bt709", "rec709", "bt601", "bt2020", "bt2020_ncl", "identity", "rgb"],
+      "description": "YCbCr matrix coefficients identifier."
+    },
+    "ColorRange": {
+      "type": "string",
+      "enum": ["limited", "tv", "video", "full", "pc"],
+      "description": "Signal quantization range."
+    },
+    "AssetIdt": {
+      "type": "object",
+      "required": ["lut"],
+      "additionalProperties": false,
+      "description": "Input Device Transform (.cube 3D LUT + optional output transfer/primaries).",
+      "properties": {
+        "lut": {
+          "$ref": "#/$defs/RelativePosixPath",
+          "description": "Relative POSIX path to the .cube 3D LUT file."
+        },
+        "output_transfer": {
+          "oneOf": [
+            { "$ref": "#/$defs/TransferFunction" },
+            { "type": "null" }
+          ]
+        },
+        "output_primaries": {
+          "oneOf": [
+            { "$ref": "#/$defs/ColorPrimaries" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "AssetColorOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Pure metadata override for missing or incorrect container nclx color tags.",
+      "properties": {
+        "primaries": {
+          "oneOf": [
+            { "$ref": "#/$defs/ColorPrimaries" },
+            { "type": "null" }
+          ]
+        },
+        "transfer": {
+          "oneOf": [
+            { "$ref": "#/$defs/TransferFunction" },
+            { "type": "null" }
+          ]
+        },
+        "matrix": {
+          "oneOf": [
+            { "$ref": "#/$defs/ColorMatrix" },
+            { "type": "null" }
+          ]
+        },
+        "range": {
+          "oneOf": [
+            { "$ref": "#/$defs/ColorRange" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "AssetDescriptor": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/RelativePosixPath",
+          "description": "Shorthand relative POSIX path to media or .yafx effect package."
+        },
+        {
+          "type": "object",
+          "required": ["path"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/RelativePosixPath"
+            },
+            "idt": {
+              "oneOf": [
+                { "$ref": "#/$defs/AssetIdt" },
+                { "type": "null" }
+              ]
+            },
+            "color_override": {
+              "oneOf": [
+                { "$ref": "#/$defs/AssetColorOverride" },
+                { "type": "null" }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "AssetMap": {
+      "type": "object",
+      "propertyNames": {
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/AssetDescriptor"
+      }
+    },
+    "ClipEffect": {
+      "type": "object",
+      "required": ["id", "asset"],
+      "additionalProperties": false,
+      "description": "Visual effect instance attached to a video track clip.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique effect instance ID within the clip (referenced by params.effects)."
+        },
+        "asset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Asset key in top-level assets{} or registered logical EffectPackageRegistry package_id."
+        }
+      }
+    },
+    "Clip": {
+      "type": "object",
+      "required": ["id", "type", "asset", "timeline"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique clip ID within the track (globally unique recommended)."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["video", "image", "audio"],
+          "description": "Clip media kind. Must match track kind (video/image on video track, audio on audio track)."
+        },
+        "asset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Asset ID declared in top-level assets{}."
+        },
+        "layer": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "description": "Compositing z-order layer. Defaults to track index for video tracks, 0 for audio tracks."
+        },
+        "timeline": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "description": "Half-open timeline interval [start, end) in integer milliseconds (start >= 0, end > start).",
+          "properties": {
+            "start": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "source": {
+          "type": "object",
+          "required": ["in"],
+          "additionalProperties": false,
+          "description": "Source media in-point (required for video and audio clips; omitted for image clips).",
+          "properties": {
+            "in": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Source start offset in milliseconds."
+            },
+            "out": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Legacy field accepted for backward compatibility and ignored by parser."
+            }
+          }
+        },
+        "speed": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 1.0,
+          "description": "Playback speed multiplier (> 0; recommended range [0.25, 4.0]). Ignored for image clips."
+        },
+        "reversed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Play source backwards starting from source.in. Ignored for image clips."
+        },
+        "preserve_pitch": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable pitch-preserving WSOLA time-stretching when speed != 1.0. Ignored for image clips."
+        },
+        "has_audio": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether a video clip emits its embedded audio track. Video clips only."
+        },
+        "effects": {
+          "type": "array",
+          "description": "Ordered visual effect chain applied to this clip (video tracks only).",
+          "items": {
+            "$ref": "#/$defs/ClipEffect"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "type": { "enum": ["video", "audio"] } },
+            "required": ["type"]
+          },
+          "then": {
+            "required": ["source"]
+          }
+        }
+      ]
+    },
+    "Transition": {
+      "type": "object",
+      "required": ["id", "from_clip", "to_clip", "duration"],
+      "additionalProperties": false,
+      "description": "Declarative transition between two logically adjacent clips on a video track.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Globally unique transition ID (referenced by params.effects)."
+        },
+        "from_clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Outgoing clip ID on the same track."
+        },
+        "to_clip": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Incoming clip ID on the same track (from_clip.timeline.end == to_clip.timeline.start)."
+        },
+        "duration": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Transition overlap duration in milliseconds."
+        },
+        "asset": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ],
+          "default": "cross_dissolve",
+          "description": "L3 assets{} key, registered logical package_id, or 'cross_dissolve' (built-in)."
+        },
+        "alignment": {
+          "oneOf": [
+            {
+              "type": "number",
+              "minimum": 0.0,
+              "maximum": 1.0
+            },
+            { "type": "null" }
+          ],
+          "default": 0.5,
+          "description": "Cut point ratio within transition window [0.0, 1.0] (handle layout only: 0.5 centered)."
+        },
+        "layout": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": ["handle", "ripple"]
+            },
+            { "type": "null" }
+          ],
+          "default": "handle",
+          "description": "Expansion strategy: 'handle' borrows source handles; 'ripple' shifts following clips left."
+        },
+        "overflow": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": ["freeze_edge", "transparent", "loop"]
+            },
+            { "type": "null" }
+          ],
+          "default": "freeze_edge",
+          "description": "Edge overflow policy when handle expansion exceeds source bounds."
+        }
+      }
+    },
+    "Track": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Globally unique track ID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["video", "audio"],
+          "description": "Track domain."
+        },
+        "clips": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Clip"
+          }
+        },
+        "transitions": {
+          "type": "array",
+          "description": "Declarative transitions between adjacent clips (video tracks only).",
+          "items": {
+            "$ref": "#/$defs/Transition"
+          }
+        },
+        "modifiers": {
+          "type": "array",
+          "description": "Reserved track-level modifier extension list.",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "EasingKind": {
+      "type": "string",
+      "enum": ["linear", "hold", "ease_in", "ease_out", "ease_in_out", "bezier", "handles"],
+      "description": "Segment easing curve kind."
+    },
+    "BezierControlPoints": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "Normalized cubic-bezier control points [x1, y1, x2, y2]."
+    },
+    "ValueGraphHandle": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Relative value-graph handle [dt, dv]."
+    },
+    "AnimDoubleKeyframe": {
+      "type": "object",
+      "required": ["t", "v"],
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "type": "number",
+          "description": "Keyframe timestamp (clip/track: ms; transition: normalized [0, 1])."
+        },
+        "v": {
+          "type": "number",
+          "description": "Scalar double value at timestamp t."
+        },
+        "easing": {
+          "$ref": "#/$defs/EasingKind"
+        },
+        "interp": {
+          "$ref": "#/$defs/EasingKind",
+          "description": "Alias for easing."
+        },
+        "ease": {
+          "$ref": "#/$defs/BezierControlPoints"
+        },
+        "in_handle": {
+          "$ref": "#/$defs/ValueGraphHandle"
+        },
+        "out_handle": {
+          "$ref": "#/$defs/ValueGraphHandle"
+        },
+        "mode": {
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            { "type": "string" }
+          ]
+        }
+      }
+    },
+    "AnimDouble": {
+      "oneOf": [
+        { "type": "number" },
+        {
+          "type": "object",
+          "required": ["keyframes"],
+          "additionalProperties": false,
+          "properties": {
+            "keyframes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AnimDoubleKeyframe"
+              }
+            }
+          }
+        },
+        { "type": "null" }
+      ],
+      "description": "Constant finite number, keyframe track {keyframes: [...]}, or null (reset to default)."
+    },
+    "AnimValueType": {
+      "type": "string",
+      "enum": [
+        "f64",
+        "float",
+        "double",
+        "i64",
+        "int",
+        "int64",
+        "bignumber",
+        "big_number",
+        "bool",
+        "boolean",
+        "vec2",
+        "vec3",
+        "vec4",
+        "rgba",
+        "color_rgba",
+        "color",
+        "string"
+      ]
+    },
+    "AnimScalarLiteral": {
+      "oneOf": [
+        { "type": "number" },
+        { "type": "boolean" },
+        { "type": "string" },
+        {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 4
+        }
+      ]
+    },
+    "AnimValueKeyframe": {
+      "type": "object",
+      "required": ["t", "v"],
+      "additionalProperties": false,
+      "properties": {
+        "t": { "type": "number" },
+        "v": { "$ref": "#/$defs/AnimScalarLiteral" },
+        "easing": { "$ref": "#/$defs/EasingKind" },
+        "interp": { "$ref": "#/$defs/EasingKind" },
+        "ease": { "$ref": "#/$defs/BezierControlPoints" },
+        "in_handle": { "$ref": "#/$defs/ValueGraphHandle" },
+        "out_handle": { "$ref": "#/$defs/ValueGraphHandle" },
+        "in_spatial": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 3
+        },
+        "out_spatial": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 3
+        },
+        "mode": {
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            {
+              "type": "string",
+              "enum": ["linear_rgba", "oklab", "hsv", "srgb", "hold", "prefix", "edit", "lex", "linear"]
+            }
+          ]
+        }
+      }
+    },
+    "AnimValue": {
+      "oneOf": [
+        { "$ref": "#/$defs/AnimScalarLiteral" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": { "$ref": "#/$defs/AnimValueType" },
+            "value": { "$ref": "#/$defs/AnimScalarLiteral" },
+            "keyframes": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/AnimValueKeyframe" }
+            }
+          },
+          "anyOf": [
+            { "required": ["value"] },
+            { "required": ["keyframes"] }
+          ]
+        },
+        { "type": "null" }
+      ],
+      "description": "Generic animated effect argument supporting all 9 AnimValueType types."
+    },
+    "BlendMode": {
+      "type": "string",
+      "enum": ["normal", "source_over", "add", "multiply", "screen", "overlay", "soft_light"],
+      "default": "source_over",
+      "description": "Porter-Duff / Photoshop-style compositing blend mode ('normal' is an alias for 'source_over')."
+    },
+    "TrackParams": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "volume": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Track-level audio gain multiplier (non-negative, default 1.0)."
+            },
+            "mute": {
+              "type": ["boolean", "null"],
+              "default": false,
+              "description": "Track-level audio mute toggle."
+            }
+          }
+        }
+      ]
+    },
+    "ClipParams": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Normalized horizontal translation relative to canvas width (default 0.0)."
+            },
+            "y": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Normalized vertical translation relative to canvas height (default 0.0)."
+            },
+            "scale": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Uniform scale shorthand expanded to scale_x and scale_y (default 1.0)."
+            },
+            "scale_x": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Horizontal scale factor (overrides scale if both present; default 1.0)."
+            },
+            "scale_y": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Vertical scale factor (overrides scale if both present; default 1.0)."
+            },
+            "rotation": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Clockwise rotation angle in degrees (default 0.0)."
+            },
+            "anchor_x": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Normalized source anchor X in [0, 1] (default 0.5)."
+            },
+            "anchor_y": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Normalized source anchor Y in [0, 1] (default 0.5)."
+            },
+            "flip_x": {
+              "type": ["boolean", "null"],
+              "default": false,
+              "description": "Horizontal mirror flip."
+            },
+            "flip_y": {
+              "type": ["boolean", "null"],
+              "default": false,
+              "description": "Vertical mirror flip."
+            },
+            "opacity": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Layer opacity in [0.0, 1.0] (default 1.0)."
+            },
+            "crop_left": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Left crop ratio in [0.0, 1.0); must satisfy crop_left + crop_right < 1.0."
+            },
+            "crop_top": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Top crop ratio in [0.0, 1.0); must satisfy crop_top + crop_bottom < 1.0."
+            },
+            "crop_right": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Right crop ratio in [0.0, 1.0); must satisfy crop_left + crop_right < 1.0."
+            },
+            "crop_bottom": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Bottom crop ratio in [0.0, 1.0); must satisfy crop_top + crop_bottom < 1.0."
+            },
+            "blend_mode": {
+              "oneOf": [
+                { "$ref": "#/$defs/BlendMode" },
+                { "type": "null" }
+              ]
+            },
+            "volume": {
+              "$ref": "#/$defs/AnimDouble",
+              "description": "Clip-level audio gain multiplier (non-negative, default 1.0; ignored for image clips)."
+            },
+            "mute": {
+              "type": ["boolean", "null"],
+              "default": false,
+              "description": "Clip-level audio mute toggle (ignored for image clips)."
+            },
+            "fade_in": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "description": "Audio fade-in duration in milliseconds (default 0; maps to C++ fade_in_ms)."
+            },
+            "fade_out": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "description": "Audio fade-out duration in milliseconds (default 0; maps to C++ fade_out_ms)."
+            }
+          }
+        }
+      ]
+    },
+    "EffectParams": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "bypass": {
+              "type": ["boolean", "null"],
+              "default": false,
+              "description": "Bypass this effect or transition without modifying L2 topology."
+            },
+            "args": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/AnimValue"
+                  }
+                }
+              ],
+              "description": "Named effect/transition arguments."
+            }
+          }
+        }
+      ]
+    },
+    "Params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tracks": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/TrackParams" }
+            }
+          ]
+        },
+        "clips": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/ClipParams" }
+            }
+          ]
+        },
+        "effects": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/EffectParams" }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
