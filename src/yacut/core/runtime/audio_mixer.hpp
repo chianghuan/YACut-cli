@@ -61,7 +61,8 @@ class AudioMixer final {
   }
 
   // 经 run_on 切至 executor_，并行拉取活动轨道并累加混音。
-  Task<AudioResult> mix(const AudioRequest& request, std::vector<TrackId> tracks,
+  // request 按值持有：转发 lambda 会活过调用语句，引用捕获会在协程挂起期悬垂。
+  Task<AudioResult> mix(AudioRequest request, std::vector<TrackId> tracks,
                         TrackPullFn pull_track);
 
  private:

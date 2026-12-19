@@ -31,16 +31,16 @@
 ### 1.2 执行摘要
 
 - **整体结论**：当前代码库在核心运行时、播放器停机排空、帧池引用计数、协程帧池、无锁音频环缓与跨平台 GPU 句柄壳等关键基础设施上已建立严谨的所有权与生命周期不变量，**未发现活跃 P0 必现崩溃或已知释放后使用（UAF）缺陷**。
-- **新发现与收口进展**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**。其中 Apple 零拷贝导出路径的 `CVPixelBuffer` 池化提前回收竞争（`LA-01`）与 `Grabber`/`MediaGrabber` 异步批抓线程发布竞态（`LA-03`）已于 2026-12-19 收口；剩余 `LA-04`~`LA-06` 与 Info 观察项仍在跟踪。
+- **新发现与收口进展**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**。其中 Apple 零拷贝导出路径的 `CVPixelBuffer` 池化提前回收竞争（`LA-01`）、`Grabber`/`MediaGrabber` 异步批抓线程发布竞态（`LA-03`）与 `export_cv_traits` 失败槽位污染（`LA-04`）已于 2026-12-19 收口；`LA-05` 以「保留析构契约 + 装配点断言」止损；`LA-06` 的 5 处异步转发引用捕获与两条管线 `execute` 引用入参已改为按值持有（剩余 `render_plan_executor` 通配捕获）；Info 观察项仍在跟踪。
 
 | 编号 | 级别 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
 | `LA-01` | ✅ 已解决 | GPU/编码数据竞争 | `platform/apple` / `editor` | 已用 `sourceFrameRefCon` 保活 `FrameRef` 到编码回调，并在 `destroy_session()` 前 `CompleteFrames` 冲刷在途帧（2026-12-19 收口） |
 | `LA-02` | ✅ 已解决 | 裸指针生命周期 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `LA-03` | ✅ 已解决 | 线程发布竞态/自死锁 | `editor/grabber` / `media_grabber` | 已用启动门闩 + `batch_starting_` 发布线程；`wait_batch()`/回调内重启检测当前批处理线程并返回 `invalid_argument`（2026-12-19 收口） |
-| `LA-04` | 🟢 P2 | 资源池污染 | `platform/apple/metal` | `export_cv_traits` 在 `CVPixelBufferCreate` 失败时仍返回空指针槽位，导致损坏槽位回收到 `export_cv_pool` |
-| `LA-05` | 🟢 P2 | 析构排空契约 | `pipeline/packet_prefetch` | `~PacketPrefetcher()` 不等待 `in_flight == 0`，独立复用时若未先排空 `io_executor` 即销毁 `IEncodedPacketSource` 会触发 UAF |
-| `LA-06` | 🟢 P2 | 协程引用捕获 | `pipeline` / `core/runtime` | `ClipDecoder::decode` 与 `AudioSink::consume` 的转发 lambda 按引用捕获 `&token` / `&request`，若脱离单表达式 `co_await` 存在悬垂风险 |
+| `LA-04` | ✅ 已解决 | 资源池污染 | `platform/apple/metal` | `export_cv_traits` 创建失败路径已改为销毁半成品槽位并返回 `nullptr`，坏槽位不再回收到 `export_cv_pool`（2026-12-19 收口） |
+| `LA-05` | 🟡 已止损 | 析构排空契约 | `pipeline/packet_prefetch` | 「析构不等待在途读」保留为显式契约；`RealClipDecodeSession::close()` 排空后新增 `in_flight == 0` 断言，把装配契约破坏转成可诊断失败（2026-12-19） |
+| `LA-06` | 🟡 主体已收口 | 协程引用捕获 | `pipeline` / `core/runtime` | 5 处异步转发 lambda 全部改为按值持有 `token`/`request`，`VideoPipeline::execute`/`AudioPipeline::execute` 改为按值入参；剩余 `render_plan_executor` 的 `[&]` 通配捕获待显式化（2026-12-19） |
 | `LA-07` | ⚪ Info | 边界观察 | `editor` / `ffmpeg` / `core` | ThorVG 静态析构顺序约束、D3D11→Vulkan 跨 API 隐式同步、`YACutExporter::start` 锁外写 `worker_`、OCIO `lut_cache_` 无淘汰上限 |
 
 ---
@@ -179,43 +179,56 @@
 
 ---
 
-### `LA-04`（🟢 P2）：`MetalGpuContext::export_cv_traits` 创建失败时向帧池返回无效槽位
+### `LA-04`（✅ 已解决，2026-12-19 收口）：`MetalGpuContext::export_cv_traits` 创建失败时向帧池返回无效槽位
 
 - **涉及文件**：
   - [`src/yacut/platform/apple/metal_gpu_context.mm`](../src/yacut/platform/apple/metal_gpu_context.mm#L1195-L1227)
   - [`src/yacut/platform/apple/metal_gpu_context.mm`](../src/yacut/platform/apple/metal_gpu_context.mm#L1278-L1285)
-- **问题分析**：
+- **修复前问题分析**：
   - `export_cv_traits()` 的 `create` 回调在 `CVPixelBufferCreate()` 失败时没有销毁 `storage` 并返回 `nullptr`，而是返回了 `box.pixel_buffer == nullptr` 的半成品槽位；
   - `export_platform_buffer()` 在 line 1283 检测到 `dst->box.pixel_buffer == nullptr` 后报错返回，但 `handle` 析构会将该无效槽位回收到 `export_cv_pool` 空闲链表，导致后续 `acquire()` 持续命中同一无效槽位形成池污染。
-- **修复建议**：
-  - 当 `rc != kCVReturnSuccess || pb == nullptr` 时立即 `delete storage; return nullptr;`，遵守 `BufferTraits::create` 返回 `nullptr` 表示分配失败的契约（[`src/yacut/core/runtime/buffer_pool.hpp`](../src/yacut/core/runtime/buffer_pool.hpp#L74-L76)）。
+- **收口结果（2026-12-19）**：
+  - `create` 回调在 `rc != kCVReturnSuccess || pb == nullptr` 时 `delete storage; return nullptr;`，遵守 `BufferTraits::create` 返回 `nullptr` 表示分配失败的契约（[`src/yacut/core/runtime/buffer_pool.hpp`](../src/yacut/core/runtime/buffer_pool.hpp#L74-L76)）；
+  - `FrameBufferPool::acquire()` 对 `create()` 返回 `nullptr` 直接返回无效句柄，因此瞬时显存压力只会让当次导出失败，下次 `acquire()` 会重新创建槽位，不再出现「该 key 永久失败」；
+  - 该路径仅 Apple 平台编译，Windows 侧无构建验证，需在 macOS 实机回归时确认失败分支行为。
 
 ---
 
-### `LA-05`（🟢 P2）：`PacketPrefetcher::~PacketPrefetcher()` 不等待在途 `read_once` 退出
+### `LA-05`（🟡 已止损，2026-12-19）：`PacketPrefetcher::~PacketPrefetcher()` 不等待在途 `read_once` 退出
 
 - **涉及文件**：
   - [`src/yacut/pipeline/packet_prefetch.cpp`](../src/yacut/pipeline/packet_prefetch.cpp#L38-L44)
-  - [`src/yacut/pipeline/packet_prefetch.cpp`](../src/yacut/pipeline/packet_prefetch.cpp#L145-L158)
-  - [`src/yacut/pipeline/packet_prefetch.cpp`](../src/yacut/pipeline/packet_prefetch.cpp#L186-L216)
+  - [`src/yacut/pipeline/packet_prefetch.cpp`](../src/yacut/pipeline/packet_prefetch.cpp#L146-L162)
+  - [`src/yacut/editor/clip_decode_session.cpp`](../src/yacut/editor/clip_decode_session.cpp#L484-L528)
 - **问题分析**：
-  - `PacketPrefetcher::State` 持有非拥有裸指针 `IEncodedPacketSource* source`；`~PacketPrefetcher()` 仅设置 `stopped = true` 并唤醒 `waiter`，不等待已越过入口锁检查、正在 `io_executor` 上执行 `state->source->next(...)`（line 216）的在途无主协程返回；
-  - 当前生产路径在 `RealClipDecodeSession::close()` 中先对串行 `io_exec_` 做了一次 `yield_executor` 排空（[`clip_decode_session.cpp`](../src/yacut/editor/clip_decode_session.cpp#L542-L544)），因此暂安全；但若未来单独复用 `PacketPrefetcher` 或绑定多线程 `Executor`，析构后立即销毁 `source` 将触发 UAF。
-- **修复建议**：
-  - 在 `PacketPrefetcher::State` 中增加 `in_flight_cv`，`~PacketPrefetcher()` 在非 `io_executor` 线程上等待 `in_flight == 0`（或将 `source` 升级为 `std::weak_ptr<IEncodedPacketSource>` 并在 `read_once` 调用 `next()` 前 `lock()`）。
+  - `PacketPrefetcher::State` 持有非拥有裸指针 `IEncodedPacketSource* source`；`~PacketPrefetcher()` 仅设置 `stopped = true` 并唤醒 `waiter`，不等待已越过入口锁检查、正在 `io_executor` 上执行 `state->source->next(...)` 的在途无主协程返回；
+  - 当前生产路径在 `RealClipDecodeSession::close()` 中先对串行 `io_exec_` 做了一次 `yield_executor` 排空，因此暂安全；但若未来单独复用 `PacketPrefetcher` 或绑定多线程 `Executor`，析构后立即销毁 `source` 将触发 UAF。
+- **处置结果（2026-12-19，止损而非完全收口）**：
+  - 复核确认「析构时 `in_flight > 0`」是**既定合法状态**（只要 `source` / `io_executor` 生命周期长于本对象），并非缺陷判定依据；`tests/unit/packet_prefetch_test.cpp` 的 `DestructorSkipsQueuedReadOnceWithoutTouchingSource` 正是该契约的回归保护，因此在析构内断言 `in_flight == 0` 会与该契约冲突；
+  - 断言改放在真正承担排空责任、且能自证装配序的位置：`RealClipDecodeSession::close()` 在 `yield_executor(io_exec_)` 排空且 `active_epoch_ops_ == 0` 后断言 `demux->in_flight() == 0`，把「装配层未排空即析构」转成可诊断的断言失败，而不是静默 UAF；
+  - **残留风险**：脱离 `RealClipDecodeSession` 独立装配 `PacketPrefetcher` 时仍无自证手段，需要后续把 `source` 升级为 `std::weak_ptr` 或引入显式 `drain()` 契约才能真正消除。
 
 ---
 
-### `LA-06`（🟢 P2）：协程转发接口按引用捕获 `const VideoToken&` / `const AudioRequest&`
+### `LA-06`（🟡 主体已收口，2026-12-19）：协程转发接口按引用捕获 `const VideoToken&` / `const AudioRequest&`
 
 - **涉及文件**：
-  - [`src/yacut/pipeline/clip_decoder.cpp`](../src/yacut/pipeline/clip_decoder.cpp#L236-L248)
-  - [`src/yacut/core/runtime/audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L38-L44)、[`src/yacut/core/runtime/audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L76-L82)
-- **问题分析**：
-  - 上述三个接口均非协程函数，内部调用 `core::run_on()` 时以 `[this, &token, ...]` / `[this, &request, ...]` 按引用捕获入参；
-  - 当前全部调用方都在单个 `co_await` 完整表达式内挂起等待，实参存活期覆盖子协程；但一旦未来将返回的 `Task` 存入容器交由 `when_all()` 并发执行，或传入临时构造对象后延迟 `co_await`，协程恢复时将解引用悬垂引用。
-- **修复建议**：
-  - `VideoToken` 与 `AudioRequest` 均为轻量值类型，将转发 lambda 改为按值捕获 `[this, token, ...]` / `[this, request, ...]`，从类型层面根除协程挂起期引用悬垂隐患。
+  - [`src/yacut/pipeline/clip_decoder.cpp`](../src/yacut/pipeline/clip_decoder.cpp#L236-L250)
+  - [`src/yacut/core/runtime/export_sink.cpp`](../src/yacut/core/runtime/export_sink.cpp#L40-L49)（复核时新增）
+  - [`src/yacut/core/runtime/audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L38-L46)、[`audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L78-L86)
+  - [`src/yacut/core/runtime/audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp#L62-L72)（复核时新增）
+  - [`src/yacut/editor/video_pipeline.hpp`](../src/yacut/editor/video_pipeline.hpp#L68-L70)、[`src/yacut/editor/audio_pipeline.hpp`](../src/yacut/editor/audio_pipeline.hpp#L68-L70)
+- **修复前问题分析**：
+  - 转发接口内部调用 `core::run_on()` 时以 `[this, &token, ...]` / `[this, &request, ...]` 按引用捕获入参，而该 lambda 要等 `co_await schedule_on(executor)` 之后才被调用；
+  - `VideoPipeline::execute` / `AudioPipeline::execute` 本身是协程，却用 `const&` 接收 token/request——协程帧对引用参数只保存引用，`co_await execute(make_token())` 会直接悬垂；
+  - 当前全部调用方都在单个 `co_await` 完整表达式内挂起等待，实参存活期恰好覆盖子协程，因此未触发；但把返回的 `Task` 存入容器交由 `when_all()` 并发执行、或传入临时对象后延迟 `co_await` 都会解引用悬垂引用。
+- **收口结果（2026-12-19）**：
+  - 5 处异步转发 lambda 全部改为按值持有入参：`ClipDecoder::decode`、`ExportSink::consume`、`RealtimeAudioSink::consume`、`OfflineAudioSink::consume`、`AudioMixer::mix`（后四者先按值取出 `TokenContext` 再 `std::move`，避免实参求值顺序造成 use-after-move）；
+  - `VideoPipeline::execute(core::VideoToken)` 与 `AudioPipeline::execute(core::AudioRequest)` 改为按值入参，从类型层面堵住“传临时对象给协程引用参数”的入口；
+  - 音频链改为 move 语义：`player.cpp` 的 `run_audio_block` 把按值持有的 request `std::move` 给管线，管线 `mix` 处保留一次拷贝（末端 Sink 仍需同一份 request），`consume` 处 `std::move`，因此每块音频最多一次小对象拷贝，无额外分配；
+  - 全量单测 764 项通过。
+- **剩余项**：
+  - `render_plan_executor.cpp` 的 `[&]()` 通配捕获（`ctx` / `inputs` / `node`）尚未显式化，当前因外层协程正在 `co_await` 而安全，但仍是最易被后续修改破坏的一处。
 
 ---
 

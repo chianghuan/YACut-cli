@@ -40,11 +40,11 @@ void ExportSink::resume(TokenId next_token_id, std::chrono::nanoseconds last_com
 Task<VideoResult> ExportSink::consume(const VideoToken& token, VideoResult upstream) {
   return run_on<VideoResult>(
       executor_, token, name_, metrics(),
-      [this, &token, res = std::move(upstream)]() mutable -> Task<VideoResult> {
-        if (aborted_ || token.cancelled()) {
+      [this, tok = token, res = std::move(upstream)]() mutable -> Task<VideoResult> {
+        if (aborted_ || tok.cancelled()) {
           co_return VideoResult::cancelled();
         }
-        co_return consume_on_executor(token, std::move(res));
+        co_return consume_on_executor(tok, std::move(res));
       });
 }
 

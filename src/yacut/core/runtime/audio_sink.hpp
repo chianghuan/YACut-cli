@@ -47,7 +47,7 @@ class RealtimeAudioSink final {
   void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
   Metrics* metrics() const noexcept { return metrics_; }
 
-  Task<AudioResult> consume(const AudioRequest& request, AudioResult upstream);
+  Task<AudioResult> consume(AudioRequest request, AudioResult upstream);
 
   std::size_t written_blocks() const noexcept { return written_blocks_; }
   std::uint64_t written_frames() const noexcept { return written_frames_; }
@@ -80,7 +80,7 @@ class OfflineAudioSink final {
   void set_metrics(Metrics* metrics) noexcept { metrics_ = metrics; }
   Metrics* metrics() const noexcept { return metrics_; }
 
-  Task<AudioResult> consume(const AudioRequest& request, AudioResult upstream);
+  Task<AudioResult> consume(AudioRequest request, AudioResult upstream);
 
   std::size_t committed_blocks() const noexcept { return committed_blocks_; }
   std::uint64_t committed_frames() const noexcept { return committed_frames_; }

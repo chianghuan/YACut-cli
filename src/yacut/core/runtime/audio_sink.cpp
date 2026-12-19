@@ -35,11 +35,13 @@ RealtimeAudioSink::RealtimeAudioSink(std::string_view name, Executor& executor,
                                      SpscAudioRingBuffer& ring)
     : name_(name), executor_(executor), ring_(ring) {}
 
-Task<AudioResult> RealtimeAudioSink::consume(const AudioRequest& request, AudioResult upstream) {
+Task<AudioResult> RealtimeAudioSink::consume(AudioRequest request, AudioResult upstream) {
+  // request 按值持有：run_on 的转发 lambda 会活过调用语句，引用捕获会在协程挂起期悬垂。
+  const core::TokenContext context = request.context;
   return run_on<AudioResult>(
-      executor_, request, name_, metrics(),
-      [this, &request, res = std::move(upstream)]() mutable -> Task<AudioResult> {
-        co_return consume_on_executor(request, std::move(res));
+      executor_, context, name_, metrics(),
+      [this, req = std::move(request), res = std::move(upstream)]() mutable -> Task<AudioResult> {
+        co_return consume_on_executor(req, std::move(res));
       });
 }
 
@@ -73,11 +75,13 @@ OfflineAudioSink::OfflineAudioSink(std::string_view name, Executor& executor,
                                    IAudioCommitter& committer)
     : name_(name), executor_(executor), committer_(committer) {}
 
-Task<AudioResult> OfflineAudioSink::consume(const AudioRequest& request, AudioResult upstream) {
+Task<AudioResult> OfflineAudioSink::consume(AudioRequest request, AudioResult upstream) {
+  // 同 RealtimeAudioSink：按值持有 request，避免转发 lambda 活过调用语句后引用悬垂。
+  const core::TokenContext context = request.context;
   return run_on<AudioResult>(
-      executor_, request, name_, metrics(),
-      [this, &request, res = std::move(upstream)]() mutable -> Task<AudioResult> {
-        co_return consume_on_executor(request, std::move(res));
+      executor_, context, name_, metrics(),
+      [this, req = std::move(request), res = std::move(upstream)]() mutable -> Task<AudioResult> {
+        co_return consume_on_executor(req, std::move(res));
       });
 }
 

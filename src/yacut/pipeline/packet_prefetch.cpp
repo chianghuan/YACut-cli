@@ -143,6 +143,9 @@ void PacketPrefetcher::clear_abort() noexcept {
 }
 
 PacketPrefetcher::~PacketPrefetcher() {
+  // 契约（见头文件「生命周期」第 5 条）：析构只置停机标志，不等待在途读。
+  // 因此「析构时 in_flight > 0」是合法状态，唯一前提是 source / io_executor 生命周期长于本对象；
+  // 该前提无法在本类内部自证，断言放在承担排空责任的装配点（RealClipDecodeSession::close）。
   std::shared_ptr<core::CallbackAwaiter> waiter;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);

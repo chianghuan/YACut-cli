@@ -167,7 +167,7 @@ core::RenderPlan VideoPipeline::build_plan_for_token(const core::VideoToken& tok
   return plan_builder_.build(spec_snapshot_, token.timeline_ts, params_snap.get());
 }
 
-core::Task<core::VideoResult> VideoPipeline::execute(const core::VideoToken& token) {
+core::Task<core::VideoResult> VideoPipeline::execute(core::VideoToken token) {
   if (token.cancelled()) {
     co_return core::VideoResult::cancelled();
   }

@@ -93,8 +93,9 @@ class ClipDecoder final {
 
   // 在专属解码执行器上受 run_on 治理（三道硬取消门 + PhaseTimer）解码一帧。
   // 生产路径显式传入本片段的 ClipRequest；未传时按 token.timeline_ts 直接解码。
+  // token 按值持有：run_on 的转发 lambda 会活过调用语句，引用捕获会在协程挂起期悬垂。
   core::Task<core::VideoResult> decode(
-      const core::VideoToken& token,
+      core::VideoToken token,
       std::optional<core::ClipRequest> request = std::nullopt);
 
   std::string_view name() const noexcept { return name_; }

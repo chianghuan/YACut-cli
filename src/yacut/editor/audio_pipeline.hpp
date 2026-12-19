@@ -66,7 +66,8 @@ class AudioPipeline final : public EpochParticipant {
   AudioCompileResult compile(const EditorContent& content);
 
   // 执行单块音频：AudioTrackDecoder(并行) -> AudioMixer -> RealtimeAudioSink/OfflineAudioSink。
-  core::Task<core::AudioResult> execute(const core::AudioRequest& request);
+  // request 按值持有：本函数是协程，引用参数在挂起期只保存引用而不复制，传入临时对象即悬垂。
+  core::Task<core::AudioResult> execute(core::AudioRequest request);
 
   // 末端 Sink 原位热替换（不销毁任何 AudioTrackDecoder 及其独占 Reader / Decoder）。
   core::Status attach_realtime_sink();

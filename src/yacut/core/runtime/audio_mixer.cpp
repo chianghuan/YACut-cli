@@ -59,13 +59,15 @@ float soft_limit_sample(float x) noexcept {
 AudioMixer::AudioMixer(std::string_view name, Executor& executor)
     : name_(name), executor_(executor) {}
 
-Task<AudioResult> AudioMixer::mix(const AudioRequest& request, std::vector<TrackId> tracks,
-                                  TrackPullFn pull_track) {
+Task<AudioResult> AudioMixer::mix(AudioRequest request, std::vector<TrackId> tracks,
+                                TrackPullFn pull_track) {
+  // 先按值取出轻量 TokenContext 再移动 request，避免 run_on 实参求值顺序造成 use-after-move。
+  const TokenContext context = request.context;
   return run_on<AudioResult>(
-      executor_, request, name_, metrics(),
-      [this, &request, track_list = std::move(tracks),
+      executor_, context, name_, metrics(),
+      [this, req = std::move(request), track_list = std::move(tracks),
        pull = std::move(pull_track)]() mutable -> Task<AudioResult> {
-        co_return co_await mix_on_executor(request, track_list, pull);
+        co_return co_await mix_on_executor(req, track_list, pull);
       });
 }
 

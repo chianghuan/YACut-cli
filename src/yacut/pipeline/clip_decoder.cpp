@@ -233,16 +233,18 @@ void ClipDecoder::publish_cursor() noexcept {
   cursor_snapshot_ = snap;
 }
 
-core::Task<VideoResult> ClipDecoder::decode(const core::VideoToken& token,
+core::Task<VideoResult> ClipDecoder::decode(core::VideoToken token,
                                             std::optional<core::ClipRequest> request) {
   const core::Metrics* metrics = nullptr;
   {
     std::lock_guard<std::mutex> lock(cursor_mutex_);
     metrics = metrics_;
   }
+  // 先按值取出轻量 TokenContext 再移动 token，避免 run_on 实参求值顺序造成 use-after-move。
+  const core::TokenContext context = token.context;
   return core::run_on<VideoResult>(
-      executor_, token, name_, metrics,
-      [this, &token, req = std::move(request)]() mutable -> core::Task<VideoResult> {
+      executor_, context, name_, metrics,
+      [this, token = std::move(token), req = std::move(request)]() mutable -> core::Task<VideoResult> {
         return decode_on_executor(token, std::move(req));
       });
 }

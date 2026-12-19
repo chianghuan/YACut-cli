@@ -3,6 +3,7 @@
 
 #include "yacut/editor/clip_decode_session.hpp"
 
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <span>
@@ -517,6 +518,12 @@ void RealClipDecodeSession::close() noexcept {
     packets = std::move(packets_);
     reader = std::move(reader_);
     lottie = std::move(lottie_);
+  }
+  // LA-05 止损断言：本函数是唯一被要求「先排空 io_executor 再析构预读器与 source」的装配点。
+  // 若排空后预读器仍有在途读，析构就会与 read_once 并发解引用已销毁的 source；
+  // 这里把装配契约被破坏变成可诊断的断言失败，而不是静默的 UAF。
+  if (demux != nullptr && demux->in_flight() != 0) {
+    assert(false && "RealClipDecodeSession::close 排空后预读器仍有在途 IO");
   }
   dec.reset();
   demux.reset();

@@ -66,7 +66,8 @@ class VideoPipeline final : public EpochParticipant {
   VideoCompileResult compile(const EditorContent& content);
 
   // 执行单帧：RenderPlan -> execute_render_plan -> PreviewSink/ExportSink::consume。
-  core::Task<core::VideoResult> execute(const core::VideoToken& token);
+  // token 按值持有：本函数是协程，引用参数在挂起期只保存引用而不复制，传入临时对象即悬垂。
+  core::Task<core::VideoResult> execute(core::VideoToken token);
 
   // 末端 Sink 原位热替换（不销毁任何热 ClipSession 与 RenderNodeEvaluator）。
   // direct_gpu_passthrough=false 且当前为 GPU 渲染器时，自动在末端套 ReadbackPresenterAdapter 回读为 cpu_buffer，

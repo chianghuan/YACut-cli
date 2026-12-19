@@ -1215,10 +1215,15 @@ core::BufferTraits export_cv_traits(hal::PixelFormat fmt, std::uint32_t width, s
       const CVReturn rc = CVPixelBufferCreate(
           kCFAllocatorDefault, width, height, cv_biplanar_pixel_format(fmt, full_range),
           (__bridge CFDictionaryRef)attrs, &pb);
-      if (rc == kCVReturnSuccess && pb != nullptr) {
-        storage->box.pixel_buffer = pb;
-        storage->native_texture = &storage->box;
+      if (rc != kCVReturnSuccess || pb == nullptr) {
+        // 必须返回空指针：半初始化槽位一旦被 FrameBufferPool 缓存，会在该 key 上被永久复用，
+        // 使 (format, 宽, 高, range) 相同的后续导出全部失败且无法重建。
+        // 池的 acquire() 已把 create 返回 nullptr 视为失败并返回无效句柄。
+        delete storage;
+        return nullptr;
       }
+      storage->box.pixel_buffer = pb;
+      storage->native_texture = &storage->box;
       return hal::to_texture_payload(storage);
     }
   };

@@ -1279,7 +1279,7 @@ AudioCompileResult AudioPipeline::compile(const EditorContent& content) {
   return result;
 }
 
-core::Task<core::AudioResult> AudioPipeline::execute(const core::AudioRequest& request) {
+core::Task<core::AudioResult> AudioPipeline::execute(core::AudioRequest request) {
   if (request.cancelled()) {
     co_return core::AudioResult::cancelled();
   }
@@ -1287,6 +1287,7 @@ core::Task<core::AudioResult> AudioPipeline::execute(const core::AudioRequest& r
     co_return core::AudioResult::failed(core::ExecError::invalid_state);
   }
 
+  // mix 按值持有 request（需保留本函数的一份供末端 Sink 使用），此处一次拷贝即可。
   core::AudioResult mixed = co_await mixer_->mix(
       request, track_order_,
       [this](core::TrackId track,
@@ -1299,10 +1300,10 @@ core::Task<core::AudioResult> AudioPipeline::execute(const core::AudioRequest& r
       });
 
   if (realtime_sink_ != nullptr) {
-    co_return co_await realtime_sink_->consume(request, std::move(mixed));
+    co_return co_await realtime_sink_->consume(std::move(request), std::move(mixed));
   }
   if (offline_sink_ != nullptr) {
-    co_return co_await offline_sink_->consume(request, std::move(mixed));
+    co_return co_await offline_sink_->consume(std::move(request), std::move(mixed));
   }
   co_return mixed;
 }
