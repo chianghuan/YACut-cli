@@ -1,0 +1,456 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include "support/test_framework.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+using nlohmann::json;
+
+struct ProcessResult {
+  int exit_code = -1;
+  std::string stdout_text;
+  std::string stderr_text;
+};
+
+#if defined(_WIN32)
+std::wstring utf8_to_wide(std::string_view utf8) {
+  if (utf8.empty()) {
+    return {};
+  }
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                                         nullptr, 0);
+  if (needed <= 0) {
+    return {};
+  }
+  std::wstring out(static_cast<std::size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
+  return out;
+}
+
+std::wstring quote_win32_arg(std::string_view arg) {
+  const std::wstring w = utf8_to_wide(arg);
+  if (w.empty()) {
+    return L"\"\"";
+  }
+  if (w.find_first_of(L" \t\"") == std::wstring::npos) {
+    return w;
+  }
+  std::wstring out = L"\"";
+  std::size_t backslashes = 0;
+  for (wchar_t ch : w) {
+    if (ch == L'\\') {
+      ++backslashes;
+    } else if (ch == L'"') {
+      out.append(backslashes * 2 + 1, L'\\');
+      out.push_back(L'"');
+      backslashes = 0;
+    } else {
+      out.append(backslashes, L'\\');
+      out.push_back(ch);
+      backslashes = 0;
+    }
+  }
+  out.append(backslashes * 2, L'\\');
+  out.push_back(L'"');
+  return out;
+}
+
+void read_all_handle(HANDLE h, std::string& dst) {
+  char buf[4096];
+  DWORD n = 0;
+  while (ReadFile(h, buf, sizeof(buf), &n, nullptr) && n > 0) {
+    dst.append(buf, static_cast<std::size_t>(n));
+  }
+}
+
+ProcessResult run_cli_process(const std::vector<std::string>& args) {
+  ProcessResult res;
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE out_read = nullptr;
+  HANDLE out_write = nullptr;
+  HANDLE err_read = nullptr;
+  HANDLE err_write = nullptr;
+  if (!CreatePipe(&out_read, &out_write, &sa, 0) || !CreatePipe(&err_read, &err_write, &sa, 0)) {
+    if (out_read) CloseHandle(out_read);
+    if (out_write) CloseHandle(out_write);
+    if (err_read) CloseHandle(err_read);
+    if (err_write) CloseHandle(err_write);
+    return res;
+  }
+  SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
+
+  std::wstring cmdline = quote_win32_arg(YACUT_CLI_EXE_PATH);
+  for (const std::string& a : args) {
+    cmdline.push_back(L' ');
+    cmdline.append(quote_win32_arg(a));
+  }
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = out_write;
+  si.hStdError = err_write;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+  PROCESS_INFORMATION pi{};
+  const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                                 CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  CloseHandle(out_write);
+  CloseHandle(err_write);
+
+  if (!ok) {
+    CloseHandle(out_read);
+    CloseHandle(err_read);
+    return res;
+  }
+
+  read_all_handle(out_read, res.stdout_text);
+  read_all_handle(err_read, res.stderr_text);
+  CloseHandle(out_read);
+  CloseHandle(err_read);
+
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 0;
+  if (GetExitCodeProcess(pi.hProcess, &code)) {
+    res.exit_code = static_cast<int>(code);
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return res;
+}
+#else
+ProcessResult run_cli_process(const std::vector<std::string>& args) {
+  ProcessResult res;
+  int out_pipe[2] = {-1, -1};
+  int err_pipe[2] = {-1, -1};
+  if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
+    return res;
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    close(out_pipe[0]);
+    close(out_pipe[1]);
+    close(err_pipe[0]);
+    close(err_pipe[1]);
+    return res;
+  }
+  if (pid == 0) {
+    dup2(out_pipe[1], STDOUT_FILENO);
+    dup2(err_pipe[1], STDERR_FILENO);
+    close(out_pipe[0]);
+    close(out_pipe[1]);
+    close(err_pipe[0]);
+    close(err_pipe[1]);
+    std::vector<char*> argv;
+    std::string exe(YACUT_CLI_EXE_PATH);
+    argv.push_back(exe.data());
+    std::vector<std::string> copy = args;
+    for (std::string& a : copy) {
+      argv.push_back(a.data());
+    }
+    argv.push_back(nullptr);
+    execv(exe.c_str(), argv.data());
+    _exit(127);
+  }
+  close(out_pipe[1]);
+  close(err_pipe[1]);
+  char buf[4096];
+  ssize_t n = 0;
+  while ((n = read(out_pipe[0], buf, sizeof(buf))) > 0) {
+    res.stdout_text.append(buf, static_cast<std::size_t>(n));
+  }
+  while ((n = read(err_pipe[0], buf, sizeof(buf))) > 0) {
+    res.stderr_text.append(buf, static_cast<std::size_t>(n));
+  }
+  close(out_pipe[0]);
+  close(err_pipe[0]);
+  int status = 0;
+  if (waitpid(pid, &status, 0) >= 0 && WIFEXITED(status)) {
+    res.exit_code = WEXITSTATUS(status);
+  }
+  return res;
+}
+#endif
+
+std::string sample_mp4_path() {
+  return (std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" /
+          "BigBuckBunny-720p.mp4")
+      .generic_string();
+}
+
+std::string sample_av_mp4_path() {
+  return (std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p" /
+          "BigBuckBunny-720p-av.mp4")
+      .generic_string();
+}
+
+std::string sample_media_root() {
+  return (std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p")
+      .generic_string();
+}
+
+struct TempDirGuard {
+  std::filesystem::path dir;
+
+  explicit TempDirGuard(std::string_view tag) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    dir = std::filesystem::temp_directory_path() /
+          ("yacut_cli_test_" + std::string(tag) + "_" + std::to_string(stamp));
+    std::filesystem::create_directories(dir);
+  }
+
+  ~TempDirGuard() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+};
+
+void write_file_text(const std::filesystem::path& path, std::string_view text) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+}
+
+std::string make_short_draft_json(std::string_view asset_rel_path) {
+  const json doc = {
+      {"version", 1},
+      {"canvas", {{"width", 640}, {"height", 360}}},
+      {"assets", {{"a1", {{"path", asset_rel_path}}}}},
+      {"tracks",
+       json::array({
+           {
+               {"id", "v1"},
+               {"kind", "video"},
+               {"clips",
+                json::array({
+                    {
+                        {"id", "c1"},
+                        {"type", "video"},
+                        {"asset", "a1"},
+                        {"layer", 0},
+                        {"timeline", {{"start", 0}, {"end", 1000}}},
+                        {"source", {{"in", 0}}},
+                    },
+                })},
+           },
+       })},
+  };
+  return doc.dump(2);
+}
+
+}  // namespace
+
+TEST(YacutCli, HelpAndVersion) {
+  const ProcessResult help_res = run_cli_process({"--help"});
+  EXPECT_EQ(help_res.exit_code, 0);
+  EXPECT_TRUE(help_res.stdout_text.find("yacut") != std::string::npos);
+
+  const ProcessResult ver_res = run_cli_process({"--version", "--json"});
+  ASSERT_EQ(ver_res.exit_code, 0);
+  const json parsed = json::parse(ver_res.stdout_text);
+  EXPECT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "version");
+  EXPECT_FALSE(parsed.at("data").at("version").get<std::string>().empty());
+}
+
+TEST(YacutCli, BadArgsReturnsExitCode2) {
+  const ProcessResult unknown_cmd = run_cli_process({"nonexistent-cmd", "--json"});
+  ASSERT_EQ(unknown_cmd.exit_code, 2);
+  const json j1 = json::parse(unknown_cmd.stdout_text);
+  EXPECT_FALSE(j1.at("ok").get<bool>());
+  EXPECT_EQ(j1.at("error").at("code").get<std::string>(), "unknown_command");
+
+  const ProcessResult missing_arg = run_cli_process({"probe", "--json"});
+  ASSERT_EQ(missing_arg.exit_code, 2);
+  const json j2 = json::parse(missing_arg.stdout_text);
+  EXPECT_FALSE(j2.at("ok").get<bool>());
+
+  const ProcessResult bad_preset =
+      run_cli_process({"validate", "dummy.json", "--preset", "no_such_preset", "--json"});
+  ASSERT_EQ(bad_preset.exit_code, 2);
+  const json j3 = json::parse(bad_preset.stdout_text);
+  EXPECT_FALSE(j3.at("ok").get<bool>());
+  EXPECT_EQ(j3.at("error").at("code").get<std::string>(), "invalid_preset");
+}
+
+TEST(YacutCli, PresetsJson) {
+  const ProcessResult res = run_cli_process({"presets", "--json"});
+  ASSERT_EQ(res.exit_code, 0);
+  const json parsed = json::parse(res.stdout_text);
+  ASSERT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "presets");
+  const auto& workflows = parsed.at("data").at("workflow_presets");
+  const auto& exports = parsed.at("data").at("export_presets");
+  EXPECT_EQ(workflows.size(), 5U);
+  EXPECT_EQ(exports.size(), 17U);
+  EXPECT_TRUE(workflows[0].contains("reference_width"));
+  EXPECT_TRUE(exports[0].contains("group"));
+  EXPECT_TRUE(exports[0].contains("target_lufs"));
+}
+
+TEST(YacutCli, ProbeMediaJson) {
+  const std::string mp4 = sample_mp4_path();
+  ASSERT_TRUE(std::filesystem::exists(mp4));
+
+  const ProcessResult res = run_cli_process({"probe", mp4, "--json"});
+  ASSERT_EQ(res.exit_code, 0);
+  const json parsed = json::parse(res.stdout_text);
+  ASSERT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "probe");
+
+  const auto& data = parsed.at("data");
+  EXPECT_EQ(data.at("kind").get<std::string>(), "video");
+  EXPECT_TRUE(data.at("duration_ms").get<std::int64_t>() > 0);
+  ASSERT_FALSE(data.at("video").is_null());
+  EXPECT_EQ(data.at("video").at("width").get<std::uint32_t>(), 1280U);
+  EXPECT_EQ(data.at("video").at("height").get<std::uint32_t>(), 720U);
+  EXPECT_EQ(data.at("video").at("display_width").get<std::uint32_t>(), 1280U);
+  EXPECT_EQ(data.at("video").at("display_height").get<std::uint32_t>(), 720U);
+  EXPECT_TRUE(data.at("video").contains("color"));
+  EXPECT_TRUE(data.contains("audio_streams"));
+  EXPECT_TRUE(data.contains("subtitles"));
+
+  // Also probe an A/V file to verify audio stream metadata.
+  const std::string av_mp4 = sample_av_mp4_path();
+  if (std::filesystem::exists(av_mp4)) {
+    const ProcessResult av_res = run_cli_process({"probe", av_mp4, "--json"});
+    ASSERT_EQ(av_res.exit_code, 0);
+    const json av_parsed = json::parse(av_res.stdout_text);
+    ASSERT_TRUE(av_parsed.at("ok").get<bool>());
+    EXPECT_FALSE(av_parsed.at("data").at("audio_streams").empty());
+  }
+}
+
+TEST(YacutCli, ValidateValidAndBrokenDraft) {
+  TempDirGuard tmp("validate");
+  const std::filesystem::path valid_draft = tmp.dir / "valid.json";
+  write_file_text(valid_draft, make_short_draft_json("BigBuckBunny-720p.mp4"));
+
+  const ProcessResult ok_res = run_cli_process(
+      {"validate", valid_draft.generic_string(), "--resource-root", sample_media_root(), "--json"});
+  ASSERT_EQ(ok_res.exit_code, 0);
+  const json ok_json = json::parse(ok_res.stdout_text);
+  EXPECT_TRUE(ok_json.at("ok").get<bool>());
+  EXPECT_TRUE(ok_json.at("data").at("valid").get<bool>());
+
+  // Broken draft: missing asset file -> exit 3
+  const std::filesystem::path missing_asset_draft = tmp.dir / "missing_asset.json";
+  write_file_text(missing_asset_draft, make_short_draft_json("does_not_exist.mp4"));
+  const ProcessResult miss_res = run_cli_process(
+      {"validate", missing_asset_draft.generic_string(), "--resource-root", sample_media_root(),
+       "--json"});
+  ASSERT_EQ(miss_res.exit_code, 3);
+  const json miss_json = json::parse(miss_res.stdout_text);
+  EXPECT_FALSE(miss_json.at("ok").get<bool>());
+  EXPECT_FALSE(miss_json.at("data").at("valid").get<bool>());
+
+  // Broken draft: malformed JSON -> exit 3
+  const std::filesystem::path bad_json_draft = tmp.dir / "broken.json";
+  write_file_text(bad_json_draft, "{ not valid json ");
+  const ProcessResult bad_res =
+      run_cli_process({"validate", bad_json_draft.generic_string(), "--json"});
+  ASSERT_EQ(bad_res.exit_code, 3);
+  const json bad_json = json::parse(bad_res.stdout_text);
+  EXPECT_FALSE(bad_json.at("ok").get<bool>());
+}
+
+TEST(YacutCli, InspectVideoAt500msJson) {
+  TempDirGuard tmp("inspect");
+  const std::filesystem::path out_png = tmp.dir / "frame_500ms.png";
+
+  const ProcessResult res = run_cli_process(
+      {"inspect-video", sample_mp4_path(), "-o", out_png.generic_string(), "--at", "500",
+       "--json"});
+  ASSERT_EQ(res.exit_code, 0);
+  const json parsed = json::parse(res.stdout_text);
+  ASSERT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "inspect-video");
+  EXPECT_EQ(parsed.at("data").at("count").get<std::size_t>(), 1U);
+  ASSERT_TRUE(std::filesystem::exists(out_png));
+  EXPECT_TRUE(std::filesystem::file_size(out_png) > 100U);
+}
+
+TEST(YacutCli, ExtractAudioJson) {
+  TempDirGuard tmp("extract_audio");
+  const std::filesystem::path out_wav = tmp.dir / "asr_16k.wav";
+
+  const ProcessResult res = run_cli_process(
+      {"extract-audio", sample_av_mp4_path(), "-o", out_wav.generic_string(), "--json"});
+  ASSERT_EQ(res.exit_code, 0);
+  const json parsed = json::parse(res.stdout_text);
+  ASSERT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "extract-audio");
+  EXPECT_EQ(parsed.at("data").at("sample_rate").get<std::uint32_t>(), 16000U);
+  EXPECT_EQ(parsed.at("data").at("channels").get<std::uint32_t>(), 1U);
+  ASSERT_TRUE(std::filesystem::exists(out_wav));
+  EXPECT_TRUE(std::filesystem::file_size(out_wav) > 44U);
+}
+
+TEST(YacutCli, ExportShortDraftWebCompatH264Jsonl) {
+  TempDirGuard tmp("export");
+  const std::filesystem::path draft_path = tmp.dir / "short_1s.json";
+  const std::filesystem::path out_mp4 = tmp.dir / "exported.mp4";
+  write_file_text(draft_path, make_short_draft_json("BigBuckBunny-720p.mp4"));
+
+  const ProcessResult res = run_cli_process(
+      {"export", draft_path.generic_string(), "-o", out_mp4.generic_string(), "--preset",
+       "web_compat_h264", "--resource-root", sample_media_root(), "--json"});
+  ASSERT_EQ(res.exit_code, 0);
+
+  // Every non-empty stdout line must be a valid JSON object; final line is event == "result".
+  std::istringstream lines(res.stdout_text);
+  std::string line;
+  std::vector<json> events;
+  while (std::getline(lines, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.empty()) {
+      continue;
+    }
+    events.push_back(json::parse(line));
+  }
+  ASSERT_FALSE(events.empty());
+  const json& final_event = events.back();
+  EXPECT_EQ(final_event.at("event").get<std::string>(), "result");
+  ASSERT_TRUE(final_event.at("ok").get<bool>());
+  EXPECT_EQ(final_event.at("command").get<std::string>(), "export");
+  EXPECT_TRUE(final_event.at("data").at("bytes_written").get<std::uint64_t>() > 0U);
+  EXPECT_TRUE(final_event.at("data").at("committed_frames").get<std::uint64_t>() > 0U);
+  ASSERT_TRUE(std::filesystem::exists(out_mp4));
+  EXPECT_TRUE(std::filesystem::file_size(out_mp4) > 1024U);
+}
+
+TEST(YacutCli, AudioAnalyzeStubReturnsNotImplemented) {
+  const ProcessResult res = run_cli_process({"audio", "analyze", sample_mp4_path(), "--json"});
+  ASSERT_EQ(res.exit_code, 1);
+  const json parsed = json::parse(res.stdout_text);
+  EXPECT_FALSE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("error").at("code").get<std::string>(), "not_implemented");
+}

@@ -143,6 +143,16 @@ if(YACUT_FFMPEG_FOUND)
   )
   target_link_libraries(yacut_unit_tests PRIVATE yacut::editor)
 
+  if(TARGET yacut_cli)
+    target_sources(yacut_unit_tests PRIVATE
+      unit/yacut_cli_test.cpp
+    )
+    target_include_directories(yacut_unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+    target_compile_definitions(yacut_unit_tests PRIVATE
+      YACUT_CLI_EXE_PATH="$<TARGET_FILE:yacut_cli>")
+    add_dependencies(yacut_unit_tests yacut_cli)
+  endif()
+
   if(APPLE)
     target_sources(yacut_unit_tests PRIVATE
       unit/videotoolbox_decoder_test.cpp
