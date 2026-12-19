@@ -26,7 +26,7 @@ add_library(yacut::platform_windows ALIAS yacut_platform_windows)
 target_include_directories(yacut_platform_windows PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(yacut_platform_windows
   PUBLIC yacut::platform_common
-  PRIVATE user32 gdi32 ole32 windowscodecs dxgi mscms mfplat mfuuid)
+  PRIVATE user32 gdi32 ole32 windowscodecs d3d11 dxgi mscms mfplat mfuuid)
 target_compile_definitions(yacut_platform_windows PRIVATE
   UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 if(YACUT_BUILD_DESKTOP_PREVIEW)

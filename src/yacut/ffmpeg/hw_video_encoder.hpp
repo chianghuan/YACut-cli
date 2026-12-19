@@ -50,6 +50,7 @@ class FFmpegHwVideoEncoder final : public hal::IVideoEncoder {
   std::chrono::nanoseconds latency() const noexcept override;
   hal::VideoStreamParams stream_params() const override;
   std::string_view backend_name() const noexcept override;
+  bool accepts_platform_buffer() const noexcept override;
 
  private:
   class Impl;

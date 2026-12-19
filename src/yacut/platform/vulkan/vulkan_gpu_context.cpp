@@ -453,7 +453,9 @@ VulkanTextureStorage::~VulkanTextureStorage() {
 }
 
 VulkanGpuContext::Impl::Impl(VulkanContextOptions opts)
-    : gpu_pool(1, "yacut-vk-gpu"), strand(gpu_pool) {
+    : gpu_pool(1, "yacut-vk-gpu"),
+      strand(gpu_pool),
+      external_export_allocator(std::move(opts.external_export_allocator)) {
   if (init_instance_and_device(opts)) {
     watcher_thread = std::thread([this] { watcher_loop(); });
   }
@@ -1407,6 +1409,18 @@ core::Status VulkanGpuContext::readback(const core::FrameRef& frame,
     return core::ErrorCode::unsupported_format;
   }
   return impl_->readback_native(frame, target);
+}
+
+core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
+    const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color) {
+  if (!frame.valid() || impl_ == nullptr) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const auto* tex = frame.as<hal::GpuTexture>();
+  if (tex == nullptr || tex->kind != hal::TextureKind::native_texture) {
+    return core::ErrorCode::unsupported_format;
+  }
+  return impl_->export_platform_buffer_native(frame, format, output_color);
 }
 
 void VulkanGpuContext::clear_pools() noexcept { impl_->clear_pools(); }

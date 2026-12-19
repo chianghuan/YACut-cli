@@ -10,12 +10,17 @@
 // - 零 OS SDK 头文件、零 <vulkan/vulkan.h>，可被纯 C++ 编译单元包含。
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "yacut/core/executor/serial_executor.hpp"
 #include "yacut/hal/renderer.hpp"
+
+namespace yacut::hal {
+struct ExternalPlatformBufferBox;
+}
 
 namespace yacut::platform::vulkan {
 
@@ -25,6 +30,12 @@ struct VulkanContextOptions {
   std::vector<std::string> optional_instance_extensions;
   // 需要呈现到窗口 SwapChain 时开启（请求 VK_KHR_swapchain 设备扩展）。
   bool enable_swapchain = false;
+  // 可选外部导出纹理分配器（Windows 由 platform/windows 注入共享 D3D11 NV12/P010 纹理与 NT Handle，
+  // 供 Vulkan Compute 零拷贝写入并直送硬件编码器，保持本目录零 OS SDK 头文件依赖）。
+  using ExternalExportSurfaceAllocator =
+      std::function<std::shared_ptr<hal::ExternalPlatformBufferBox>(
+          std::uint32_t width, std::uint32_t height, hal::PixelFormat format)>;
+  ExternalExportSurfaceAllocator external_export_allocator;
 };
 
 class VulkanGpuContext final : public hal::IGpuContext {
@@ -52,6 +63,12 @@ class VulkanGpuContext final : public hal::IGpuContext {
   // 跨线程安全像素回读：支持 native_texture（经独立 staging ring）与 cpu_buffer 透传。
   core::Status readback(const core::FrameRef& frame,
                         const hal::ReadbackTarget& target) override;
+
+  // 零拷贝硬件导出直通：在 GPU 侧将渲染纹理转码写入共享 D3D11（Windows）或 DMA-BUF（Linux）
+  // 2-plane NV12/P010 纹理，返回 kind == platform_buffer 供硬件编码器零 CPU 拷贝直吞。
+  core::Expected<core::FrameRef> export_platform_buffer(
+      const core::FrameRef& frame, hal::PixelFormat format,
+      const hal::ColorInfo& output_color) override;
 
   // 停播排空后调用：等待 GPU 空闲并释放纹理池及上游 FrameRef owner。
   void clear_pools() noexcept;

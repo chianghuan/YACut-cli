@@ -132,6 +132,16 @@ struct VulkanGpuContext::Impl {
     std::vector<VulkanLut3DEntry> lut_cache;
   };
 
+  struct ExportSurfaceSlot {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    hal::PixelFormat format = hal::PixelFormat::nv12;
+    VkImage image = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::shared_ptr<hal::ExternalPlatformBufferBox> box;
+  };
+
   struct ReadbackSlot {
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -167,6 +177,9 @@ struct VulkanGpuContext::Impl {
   void destroy_readback_compute_resources() noexcept;
   core::Status readback_native(const core::FrameRef& frame,
                                const hal::ReadbackTarget& target) noexcept;
+  core::Expected<core::FrameRef> export_platform_buffer_native(
+      const core::FrameRef& frame, hal::PixelFormat format,
+      const hal::ColorInfo& output_color) noexcept;
   bool create_image_plane(VkFormat format, std::uint32_t width, std::uint32_t height,
                           VkImageUsageFlags usage, VulkanPlane& out) noexcept;
   bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,
@@ -230,6 +243,10 @@ struct VulkanGpuContext::Impl {
   std::vector<ReadbackSlot> readback_slots;
   std::size_t readback_cursor = 0;
   ReadbackComputeState readback_compute;
+  VulkanContextOptions::ExternalExportSurfaceAllocator external_export_allocator;
+  std::vector<ExportSurfaceSlot> export_surface_slots;
+  std::size_t export_surface_cursor = 0;
+  std::unique_ptr<core::FrameBufferPool> exported_platform_pool;
 
   std::vector<PoolEntry> pools;
   std::uint64_t pool_access_seq = 0;

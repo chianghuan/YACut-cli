@@ -70,7 +70,7 @@ flowchart LR
 
 **当前剩余收口项**：
 - [x] **Vulkan GPU Compute ODT 65³ 3D LUT 与 NV12/P010/BGRA8 回读下沉（`KI-01`）**：已落地 `readback.comp`（U8/NV12/P010 三档）Compute Pass（硬件 `sampler3D` + TPDF 抖动 + 紧凑打包回读），1080p ACES 2.0 ODT LUT 从 ~3.3 fps 提升至 **1,004.8 fps（0.995 ms）**，`RGBA16F→NV12` **2,462.4 fps（0.406 ms）**。
-- [ ] **Windows / Linux GPU 纹理零拷贝直通硬编（`KI-02`）**：在 `VulkanGpuContext` 补齐 `export_platform_buffer()`（Win32 NT Handle / Linux DMA-BUF）并接入 `FFmpegHwVideoEncoder` 的 `AV_HWFRAME` 直通，消除 4K60 导出的 PCIe 往返。
+- [x] **Windows / Linux GPU 纹理零拷贝直通硬编（`KI-02`）**：已补齐 `VulkanGpuContext::export_platform_buffer()`（Windows 共享 D3D11 NT Handle / Linux DMA-BUF fd，复用 `readback.comp` 零 PCIe 写入）与 `FFmpegHwVideoEncoder::accepts_platform_buffer()`（`AV_PIX_FMT_D3D11` / `AV_PIX_FMT_VAAPI` 零拷贝直通，不支持时自动降级）。
 - [ ] **基于输出约束的反向分辨率推导（`KI-03`）**：在 `RenderPlan` 构建期结合画布分辨率与 `LayerTransform` 缩放比反推上游 `ColorNormalizeOp` 上限尺寸，降低多轨 4K / 8K 源片中间显存占用。
 - [ ] **素材级输入色彩覆盖与 CPU LUT 兜底收尾（`KI-08`）**：草稿 L3 `assets[id].idt`（`.cube` + `output_transfer` / `output_primaries`）与 `core::bake_idt_cube_lut()` 线性烘焙已落地 GPU `ColorNormalizeOp`（支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log`）；剩余无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底路径 LUT 求值（详见 [color_management.md](color_management.md)）。
 - [x] **基础构图能力收尾（`KI-07`）**：四边归一化裁剪（Crop）、旋转/锚点/透明度与水平/垂直镜像翻转（`flip_x`/`flip_y`）已全端落地（片段级 `FillMode` 与 `scale` 不正交，按设计不进入引擎 `LayerTransform`）。
@@ -166,7 +166,6 @@ flowchart LR
 
 | 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
 | --- | --- | :---: | --- |
-| 性能与显存 | Windows / Linux GPU 纹理零拷贝直通硬编（Win32 NT Handle / DMA-BUF） | `KI-02` | Milestone 1 |
 | 性能与显存 | 基于输出画布与图层缩放的反向分辨率推导（控制 4K/8K 显存） | `KI-03` | Milestone 1 |
 | 色彩管线 | 无 `.cube` 时的纯元数据 `src_color_override` 与 CPU 兜底 LUT 求值（`assets[id].idt` GPU 管线已落地） | `KI-08` | Milestone 1 |
 | 跨平台验证与边界 | Linux 全链路实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 1 |

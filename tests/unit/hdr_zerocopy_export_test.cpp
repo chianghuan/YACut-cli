@@ -16,6 +16,11 @@
 #include "support/test_framework.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
+#if defined(_WIN32) && defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_FFMPEG)
+#include "yacut/ffmpeg/hw_video_encoder.hpp"
+#include "yacut/platform/vulkan/vulkan_renderer.hpp"
+#include "yacut/platform/windows/windows_backends.hpp"
+#endif
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/editor/editor.hpp"
@@ -564,3 +569,107 @@ TEST(HdrZeroCopy, EditorBt2020HdrWorkingSpaceExportLoop) {
 }
 
 #endif  // defined(__APPLE__)
+
+#if defined(_WIN32) && defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_FFMPEG)
+TEST(HdrZeroCopy, VulkanToD3D11HwEncoderZeroCopyPlatformBufferExport) {
+  platform::vulkan::VulkanContextOptions vk_opts;
+  vk_opts.external_export_allocator = platform::windows::make_d3d11_export_surface_allocator();
+  platform::vulkan::VulkanRenderer renderer(std::move(vk_opts));
+  if (!renderer.valid()) {
+    return;
+  }
+
+  constexpr std::uint32_t w = 256;
+  constexpr std::uint32_t h = 144;
+  const hal::ColorInfo bt709_sdr{hal::ColorPrimaries::bt709, hal::TransferFunction::sdr,
+                                 hal::MatrixCoefficients::bt709, hal::ColorRange::limited,
+                                 hal::BitDepth::bit8};
+  const hal::ColorInfo linear_bt709{hal::ColorPrimaries::bt709, hal::TransferFunction::linear,
+                                    hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                    hal::BitDepth::float16, hal::AlphaMode::premultiplied};
+
+  std::vector<std::uint8_t> src_bgra(w * h * 4U);
+  for (std::size_t i = 0; i < w * h; ++i) {
+    src_bgra[i * 4U + 0U] = 80U;
+    src_bgra[i * 4U + 1U] = 160U;
+    src_bgra[i * 4U + 2U] = 220U;
+    src_bgra[i * 4U + 3U] = 255U;
+  }
+  hal::ExternalTexture ext;
+  ext.native_handle = src_bgra.data();
+  ext.kind = hal::TextureKind::cpu_buffer;
+  ext.format = hal::PixelFormat::bgra8;
+  ext.width = w;
+  ext.height = h;
+  ext.color = bt709_sdr;
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  hal::ColorConvertRequest creq;
+  creq.input = imported.value().frame;
+  creq.output_width = w;
+  creq.output_height = h;
+  creq.output_format = hal::PixelFormat::rgba16f;
+  creq.output_color = linear_bt709;
+  auto converted = core::sync_wait(
+      renderer.color_convert_renderer()->render(creq, core::VideoToken{}));
+  ASSERT_TRUE(converted.has_value());
+
+  // 1) Vulkan Compute 直接写入共享 D3D11 NV12 纹理，零 CPU 回读。
+  auto exported_pb = renderer.context().export_platform_buffer(
+      converted.value().frame, hal::PixelFormat::nv12, bt709_sdr);
+  ASSERT_TRUE(exported_pb.has_value());
+  const auto* pb_tex = exported_pb.value().as<hal::GpuTexture>();
+  ASSERT_TRUE(pb_tex != nullptr);
+  EXPECT_EQ(pb_tex->kind, hal::TextureKind::platform_buffer);
+  EXPECT_EQ(pb_tex->format, hal::PixelFormat::nv12);
+
+  // 2) FFmpegHwVideoEncoder 以 AV_PIX_FMT_D3D11 打开，零拷贝直吞 platform_buffer 并产出有效码流。
+  ffmpeg::FFmpegHwVideoEncoder enc;
+  hal::VideoEncoderConfig cfg;
+  cfg.selected_capabilities = enc.query_capabilities();
+  cfg.codec = hal::VideoCodec::h264;
+  cfg.width = w;
+  cfg.height = h;
+  cfg.fps_numerator = 30;
+  cfg.fps_denominator = 1;
+  cfg.input_color = bt709_sdr;
+  cfg.max_b_frames = 0;
+  if (!enc.configure(cfg).ok()) {
+    return;  // 无硬件编码器环境跳过
+  }
+  if (!enc.accepts_platform_buffer()) {
+    return;  // 当前硬件编码器未开启 D3D11 硬件输入时跳过
+  }
+
+  const auto tb = hal::compute_export_video_time_base(30, 1);
+  int encoded_packets = 0;
+  for (int i = 0; i < 6; ++i) {
+    auto pb = renderer.context().export_platform_buffer(
+        converted.value().frame, hal::PixelFormat::nv12, bt709_sdr);
+    ASSERT_TRUE(pb.has_value());
+    ASSERT_TRUE(enc.submit_frame_ticks(pb.value(), static_cast<std::int64_t>(i) * tb.ticks_per_frame,
+                                       1U, tb.timescale)
+                    .ok());
+    while (true) {
+      auto pkt = core::sync_wait(enc.retrieve_packet());
+      if (!pkt.has_value()) {
+        ASSERT_EQ(pkt.error(), core::ErrorCode::not_ready);
+        break;
+      }
+      EXPECT_TRUE(!pkt.value().data.empty());
+      ++encoded_packets;
+    }
+  }
+  ASSERT_TRUE(enc.flush().ok());
+  while (true) {
+    auto pkt = core::sync_wait(enc.retrieve_packet());
+    if (!pkt.has_value()) {
+      break;
+    }
+    EXPECT_TRUE(!pkt.value().data.empty());
+    ++encoded_packets;
+  }
+  EXPECT_EQ(encoded_packets, 6);
+}
+#endif

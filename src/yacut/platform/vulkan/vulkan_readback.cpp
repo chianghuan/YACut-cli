@@ -4,11 +4,16 @@
 // Vulkan GPU 纹理异步/跨线程回读与色彩编码输出（BGRA8 / RGBA8 / NV12 / P010）。
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 #include "yacut/platform/vulkan/vulkan_internal.hpp"
 
 #include "readback_nv12_comp_spv.hpp"
 #include "readback_p010_comp_spv.hpp"
 #include "readback_u8_comp_spv.hpp"
+
+#if defined(__linux__)
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -164,6 +169,242 @@ bool submit_and_wait_readback(VulkanGpuContext::Impl& ctx,
   return true;
 }
 
+struct ExportedPlatformTexture : hal::GpuTexture {
+  std::shared_ptr<hal::ExternalPlatformBufferBox> box;
+};
+
+void destroy_export_surface_slot(VkDevice dev,
+                                 VulkanGpuContext::Impl::ExportSurfaceSlot& s) noexcept {
+  if (s.image != VK_NULL_HANDLE) vkDestroyImage(dev, s.image, nullptr);
+  if (s.memory != VK_NULL_HANDLE) vkFreeMemory(dev, s.memory, nullptr);
+  s.box.reset();
+  s = {};
+}
+
+bool ensure_export_surface_slot(VulkanGpuContext::Impl& ctx,
+                                VulkanGpuContext::Impl::ExportSurfaceSlot& slot,
+                                std::uint32_t width, std::uint32_t height,
+                                hal::PixelFormat format) noexcept {
+  if (slot.image != VK_NULL_HANDLE && slot.box != nullptr && slot.width == width &&
+      slot.height == height && slot.format == format) {
+    return true;
+  }
+  destroy_export_surface_slot(ctx.device, slot);
+
+  const bool is_p010 = (format == hal::PixelFormat::p010);
+  const VkFormat multi_fmt =
+      is_p010 ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16
+              : VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+
+#if defined(_WIN32)
+  if (!ctx.has_external_memory_win32 || !ctx.external_export_allocator) {
+    return false;
+  }
+  VkFormatProperties fp{};
+  vkGetPhysicalDeviceFormatProperties(ctx.physical_device, multi_fmt, &fp);
+  if ((fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0U) {
+    return false;
+  }
+  auto box = ctx.external_export_allocator(width, height, format);
+  if (box == nullptr || box->magic != hal::kExternalPlatformBufferMagic ||
+      box->kind != hal::ExternalMemoryHandleKind::win32_nt_handle ||
+      box->win32_nt_handle == nullptr) {
+    return false;
+  }
+
+  VkExternalMemoryImageCreateInfo ext_img{};
+  ext_img.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+  ext_img.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+
+  VkImageCreateInfo img_info{};
+  img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  img_info.pNext = &ext_img;
+  img_info.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+  img_info.imageType = VK_IMAGE_TYPE_2D;
+  img_info.format = multi_fmt;
+  img_info.extent = {width, height, 1};
+  img_info.mipLevels = 1;
+  img_info.arrayLayers = 1;
+  img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+  img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+  if (vkCreateImage(ctx.device, &img_info, nullptr, &slot.image) != VK_SUCCESS) {
+    return false;
+  }
+  VkMemoryRequirements mem_req{};
+  vkGetImageMemoryRequirements(ctx.device, slot.image, &mem_req);
+  const std::uint32_t mem_type =
+      ctx.find_memory_type(mem_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (mem_type == UINT32_MAX) {
+    destroy_export_surface_slot(ctx.device, slot);
+    return false;
+  }
+
+  VkMemoryDedicatedAllocateInfo dedicated{};
+  dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+  dedicated.image = slot.image;
+
+  struct VkImportMemoryWin32HandleInfoCompat {
+    VkStructureType sType;
+    const void* pNext;
+    VkExternalMemoryHandleTypeFlagBits handleType;
+    void* handle;
+    const wchar_t* name;
+  };
+  constexpr VkStructureType kImportWin32SType = static_cast<VkStructureType>(1000073000);
+  VkImportMemoryWin32HandleInfoCompat import_win32{};
+  import_win32.sType = kImportWin32SType;
+  import_win32.pNext = &dedicated;
+  import_win32.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+  import_win32.handle = box->win32_nt_handle;
+  import_win32.name = nullptr;
+
+  VkMemoryAllocateInfo alloc_info{};
+  alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  alloc_info.pNext = &import_win32;
+  alloc_info.allocationSize = std::max<VkDeviceSize>(mem_req.size, box->allocation_size);
+  alloc_info.memoryTypeIndex = mem_type;
+
+  if (vkAllocateMemory(ctx.device, &alloc_info, nullptr, &slot.memory) != VK_SUCCESS ||
+      vkBindImageMemory(ctx.device, slot.image, slot.memory, 0) != VK_SUCCESS) {
+    destroy_export_surface_slot(ctx.device, slot);
+    return false;
+  }
+  slot.width = width;
+  slot.height = height;
+  slot.format = format;
+  slot.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  slot.box = std::move(box);
+  return true;
+#elif defined(__linux__)
+  if (!ctx.has_external_memory_dmabuf) {
+    return false;
+  }
+  auto get_mem_fd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
+      vkGetDeviceProcAddr(ctx.device, "vkGetMemoryFdKHR"));
+  if (get_mem_fd == nullptr) {
+    return false;
+  }
+  VkFormatProperties fp{};
+  vkGetPhysicalDeviceFormatProperties(ctx.physical_device, multi_fmt, &fp);
+  if ((fp.linearTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0U) {
+    return false;
+  }
+
+  VkExternalMemoryImageCreateInfo ext_img{};
+  ext_img.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+  ext_img.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+
+  VkImageCreateInfo img_info{};
+  img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  img_info.pNext = &ext_img;
+  img_info.imageType = VK_IMAGE_TYPE_2D;
+  img_info.format = multi_fmt;
+  img_info.extent = {width, height, 1};
+  img_info.mipLevels = 1;
+  img_info.arrayLayers = 1;
+  img_info.samples = VK_SAMPLE_COUNT_1_BIT;
+  img_info.tiling = VK_IMAGE_TILING_LINEAR;
+  img_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  img_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  img_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+  if (vkCreateImage(ctx.device, &img_info, nullptr, &slot.image) != VK_SUCCESS) {
+    return false;
+  }
+  VkMemoryRequirements mem_req{};
+  vkGetImageMemoryRequirements(ctx.device, slot.image, &mem_req);
+  const std::uint32_t mem_type =
+      ctx.find_memory_type(mem_req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (mem_type == UINT32_MAX) {
+    destroy_export_surface_slot(ctx.device, slot);
+    return false;
+  }
+
+  VkMemoryDedicatedAllocateInfo dedicated{};
+  dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+  dedicated.image = slot.image;
+
+  VkExportMemoryAllocateInfo export_info{};
+  export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+  export_info.pNext = &dedicated;
+  export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+
+  VkMemoryAllocateInfo alloc_info{};
+  alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  alloc_info.pNext = &export_info;
+  alloc_info.allocationSize = mem_req.size;
+  alloc_info.memoryTypeIndex = mem_type;
+
+  if (vkAllocateMemory(ctx.device, &alloc_info, nullptr, &slot.memory) != VK_SUCCESS ||
+      vkBindImageMemory(ctx.device, slot.image, slot.memory, 0) != VK_SUCCESS) {
+    destroy_export_surface_slot(ctx.device, slot);
+    return false;
+  }
+
+  VkMemoryGetFdInfoKHR fd_info{};
+  fd_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+  fd_info.memory = slot.memory;
+  fd_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  int dmabuf_fd = -1;
+  if (get_mem_fd(ctx.device, &fd_info, &dmabuf_fd) != VK_SUCCESS || dmabuf_fd < 0) {
+    destroy_export_surface_slot(ctx.device, slot);
+    return false;
+  }
+
+  VkImageSubresource sub0{VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0};
+  VkImageSubresource sub1{VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0};
+  VkSubresourceLayout lay0{}, lay1{};
+  vkGetImageSubresourceLayout(ctx.device, slot.image, &sub0, &lay0);
+  vkGetImageSubresourceLayout(ctx.device, slot.image, &sub1, &lay1);
+
+  auto box = std::make_shared<hal::ExternalPlatformBufferBox>();
+  box->kind = hal::ExternalMemoryHandleKind::linux_dma_buf;
+  box->width = width;
+  box->height = height;
+  box->format = format;
+  box->object_count = 1;
+  box->object_fds[0] = dmabuf_fd;
+  box->object_sizes[0] = mem_req.size;
+  box->object_modifiers[0] = 0;  // DRM_FORMAT_MOD_LINEAR
+  box->plane_count = 2;
+  box->plane_object_index[0] = 0;
+  box->plane_object_index[1] = 0;
+  box->plane_offset[0] = static_cast<std::uint32_t>(lay0.offset);
+  box->plane_pitch[0] = static_cast<std::uint32_t>(lay0.rowPitch);
+  box->plane_offset[1] = static_cast<std::uint32_t>(lay1.offset);
+  box->plane_pitch[1] = static_cast<std::uint32_t>(lay1.rowPitch);
+  struct FdCloser {
+    int fd = -1;
+    explicit FdCloser(int f) : fd(f) {}
+    FdCloser(const FdCloser&) = delete;
+    FdCloser& operator=(const FdCloser&) = delete;
+    ~FdCloser() {
+      if (fd >= 0) ::close(fd);
+    }
+  };
+  box->native_owner = std::make_shared<FdCloser>(dmabuf_fd);
+
+  slot.width = width;
+  slot.height = height;
+  slot.format = format;
+  slot.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+  slot.box = std::move(box);
+  return true;
+#else
+  (void)ctx;
+  (void)slot;
+  (void)width;
+  (void)height;
+  (void)format;
+  (void)multi_fmt;
+  return false;
+#endif
+}
+
 }  // namespace
 
 bool VulkanGpuContext::Impl::ensure_readback_slot(ReadbackSlot& slot,
@@ -248,6 +489,11 @@ void VulkanGpuContext::Impl::destroy_readback_compute_resources() noexcept {
   if (device == VK_NULL_HANDLE) {
     return;
   }
+  exported_platform_pool.reset();
+  for (ExportSurfaceSlot& es : export_surface_slots) {
+    destroy_export_surface_slot(device, es);
+  }
+  export_surface_slots.clear();
   auto& rc = readback_compute;
   for (VulkanLut3DEntry& e : rc.lut_cache) {
     vk_destroy_lut3d_entry(device, e);
@@ -788,6 +1034,223 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
   copy_plane_2d(target.data, dst_stride, static_cast<const std::uint8_t*>(slot.mapped),
                 src_row_bytes, dst_row_bytes, target.height);
   return {};
+}
+
+core::Expected<core::FrameRef> VulkanGpuContext::Impl::export_platform_buffer_native(
+    const core::FrameRef& frame, hal::PixelFormat format,
+    const hal::ColorInfo& output_color) noexcept {
+  if (device == VK_NULL_HANDLE || graphics_queue == VK_NULL_HANDLE || !has_compute) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const bool is_nv12 = (format == hal::PixelFormat::nv12);
+  const bool is_p010 = (format == hal::PixelFormat::p010);
+  if (!is_nv12 && !is_p010) {
+    return core::ErrorCode::unsupported_format;
+  }
+  const auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(frame.payload());
+  if (storage == nullptr || storage->plane_count == 0 ||
+      storage->planes[0].image == VK_NULL_HANDLE || storage->planes[0].view == VK_NULL_HANDLE) {
+    return core::ErrorCode::invalid_argument;
+  }
+  const bool src_supported =
+      (storage->format == hal::PixelFormat::bgra8 || storage->format == hal::PixelFormat::rgba8 ||
+       storage->format == hal::PixelFormat::rgba16f);
+  if (!src_supported) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  std::lock_guard<std::mutex> rlock(readback_mutex);
+  if (!ensure_readback_compute_pipeline()) {
+    return core::ErrorCode::unsupported_format;
+  }
+  if (readback_slots.empty()) {
+    readback_slots.resize(2);
+  }
+  ReadbackSlot& slot = readback_slots[readback_cursor];
+  readback_cursor = (readback_cursor + 1U) % readback_slots.size();
+
+  if (export_surface_slots.empty()) {
+    export_surface_slots.resize(2);
+  }
+  ExportSurfaceSlot& exp_slot = export_surface_slots[export_surface_cursor];
+  export_surface_cursor = (export_surface_cursor + 1U) % export_surface_slots.size();
+  if (!ensure_export_surface_slot(*this, exp_slot, storage->width, storage->height, format)) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  const std::uint32_t w = storage->width;
+  const std::uint32_t h = storage->height;
+  const std::uint32_t cw = (w + 1U) / 2U;
+  const std::uint32_t ch = (h + 1U) / 2U;
+  const std::uint32_t y_stride_u32 = is_nv12 ? ((w + 3U) / 4U) : cw;
+  const std::uint32_t uv_stride_u32 = is_nv12 ? y_stride_u32 : cw;
+  const VkDeviceSize gpu_y_bytes = static_cast<VkDeviceSize>(y_stride_u32) * 4U * h;
+  const VkDeviceSize align = std::max<VkDeviceSize>(min_ssbo_align, 16U);
+  const VkDeviceSize gpu_uv_offset = ((gpu_y_bytes + align - 1U) / align) * align;
+  const VkDeviceSize gpu_uv_bytes = static_cast<VkDeviceSize>(uv_stride_u32) * 4U * ch;
+  const VkDeviceSize gpu_total_bytes = gpu_uv_offset + gpu_uv_bytes;
+
+  // 只需命令槽 + DEVICE_LOCAL SSBO，无需大块 HOST_VISIBLE staging 缓冲。
+  if (!ensure_readback_slot(slot, 4096U) || !ensure_readback_slot_gpu(slot, gpu_total_bytes)) {
+    return core::ErrorCode::render_failed;
+  }
+
+  hal::ReadbackTarget dummy_target{};
+  dummy_target.width = w;
+  dummy_target.height = h;
+  dummy_target.format = format;
+  dummy_target.output_color = output_color;
+  const ReadbackColorSpec cspec = resolve_readback_color(*storage, dummy_target);
+
+  ReadbackUniforms ubo{};
+  ubo.width = w;
+  ubo.height = h;
+  ubo.src_transfer = cspec.src_tf;
+  ubo.dst_transfer = cspec.dst_tf;
+  ubo.apply_gamut = cspec.apply_gamut ? 1U : 0U;
+  ubo.y_stride_u32 = y_stride_u32;
+  ubo.uv_stride_u32 = uv_stride_u32;
+  ubo.dither_enabled = (storage->format == hal::PixelFormat::rgba16f || cspec.apply_gamut ||
+                        cspec.src_tf != cspec.dst_tf)
+                           ? 1U
+                           : 0U;
+  ubo.y_offset = cspec.r2y.y_offset;
+  ubo.y_scale = cspec.r2y.y_scale;
+  ubo.uv_offset = cspec.r2y.uv_offset;
+  ubo.uv_scale = cspec.r2y.uv_scale;
+  ubo.kr = cspec.r2y.kr;
+  ubo.kg = cspec.r2y.kg;
+  ubo.kb = cspec.r2y.kb;
+  if (cspec.apply_gamut) {
+    for (int i = 0; i < 3; ++i) {
+      ubo.gamut_row0[i] = cspec.gm.m[0][i];
+      ubo.gamut_row1[i] = cspec.gm.m[1][i];
+      ubo.gamut_row2[i] = cspec.gm.m[2][i];
+    }
+  }
+  std::memcpy(slot.ubo_mapped, &ubo, sizeof(ubo));
+
+  VkDescriptorImageInfo src_info{readback_compute.linear_sampler, storage->planes[0].view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo lut_info{readback_compute.linear_sampler, readback_compute.dummy_lut.view,
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkDescriptorBufferInfo y_buf_info{slot.device_buffer, 0, gpu_y_bytes};
+  VkDescriptorBufferInfo uv_buf_info{slot.device_buffer, gpu_uv_offset, gpu_uv_bytes};
+  VkDescriptorBufferInfo ubo_info{slot.ubo_buffer, 0, sizeof(ReadbackUniforms)};
+
+  std::array<VkWriteDescriptorSet, 5> writes{};
+  writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.desc_set, 0, 0, 1,
+               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src_info, nullptr, nullptr};
+  writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.desc_set, 1, 0, 1,
+               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &lut_info, nullptr, nullptr};
+  writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.desc_set, 2, 0, 1,
+               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &y_buf_info, nullptr};
+  writes[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.desc_set, 3, 0, 1,
+               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &uv_buf_info, nullptr};
+  writes[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, slot.desc_set, 4, 0, 1,
+               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ubo_info, nullptr};
+  vkUpdateDescriptorSets(device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0,
+                         nullptr);
+
+  if (vkResetFences(device, 1, &slot.fence) != VK_SUCCESS ||
+      vkResetCommandBuffer(slot.cmd, 0) != VK_SUCCESS) {
+    return core::ErrorCode::render_failed;
+  }
+  VkCommandBufferBeginInfo bi{};
+  bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  if (vkBeginCommandBuffer(slot.cmd, &bi) != VK_SUCCESS) {
+    return core::ErrorCode::render_failed;
+  }
+
+  vk_cmd_transition_image(slot.cmd, storage->planes[0].image,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_ACCESS_SHADER_READ_BIT);
+
+  VkPipeline pipe = is_nv12 ? readback_compute.pipe_nv12 : readback_compute.pipe_p010;
+  vkCmdBindPipeline(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+  vkCmdBindDescriptorSets(slot.cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          readback_compute.pipeline_layout, 0, 1, &slot.desc_set, 0, nullptr);
+  const std::uint32_t dispatch_w = is_nv12 ? y_stride_u32 : cw;
+  vkCmdDispatch(slot.cmd, (dispatch_w + 15U) / 16U, (ch + 15U) / 16U, 1U);
+
+  VkBufferMemoryBarrier buf_barrier{};
+  buf_barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+  buf_barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+  buf_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  buf_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buf_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  buf_barrier.buffer = slot.device_buffer;
+  buf_barrier.offset = 0;
+  buf_barrier.size = gpu_total_bytes;
+  vkCmdPipelineBarrier(slot.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &buf_barrier, 0, nullptr);
+
+  vk_cmd_transition_image(slot.cmd, exp_slot.image, exp_slot.layout,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                          VK_ACCESS_TRANSFER_WRITE_BIT);
+
+  std::array<VkBufferImageCopy, 2> copies{};
+  copies[0].bufferOffset = 0;
+  copies[0].bufferRowLength = is_nv12 ? (y_stride_u32 * 4U) : (y_stride_u32 * 2U);
+  copies[0].bufferImageHeight = h;
+  copies[0].imageSubresource = {VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1};
+  copies[0].imageExtent = {w, h, 1};
+
+  copies[1].bufferOffset = gpu_uv_offset;
+  copies[1].bufferRowLength = is_nv12 ? (uv_stride_u32 * 2U) : uv_stride_u32;
+  copies[1].bufferImageHeight = ch;
+  copies[1].imageSubresource = {VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1};
+  copies[1].imageExtent = {cw, ch, 1};
+
+  vkCmdCopyBufferToImage(slot.cmd, slot.device_buffer, exp_slot.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, copies.data());
+
+  vk_cmd_transition_image(slot.cmd, exp_slot.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+  exp_slot.layout = VK_IMAGE_LAYOUT_GENERAL;
+
+  if (vkEndCommandBuffer(slot.cmd) != VK_SUCCESS) {
+    return core::ErrorCode::render_failed;
+  }
+  if (!submit_and_wait_readback(*this, slot, frame.sync().seq,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)) {
+    return core::ErrorCode::render_failed;
+  }
+
+  if (!exported_platform_pool) {
+    core::BufferTraits traits;
+    traits.create = []() -> void* { return hal::to_texture_payload(new ExportedPlatformTexture{}); };
+    traits.destroy = [](void* p) { delete hal::texture_storage_cast<ExportedPlatformTexture>(p); };
+    traits.reset = [](void* p) {
+      auto* t = hal::texture_storage_cast<ExportedPlatformTexture>(p);
+      t->box.reset();
+      t->native_texture = nullptr;
+    };
+    exported_platform_pool = std::make_unique<core::FrameBufferPool>(traits, 8);
+  }
+
+  core::BufferHandle handle = exported_platform_pool->acquire();
+  if (!handle.valid()) {
+    return core::ErrorCode::render_failed;
+  }
+  auto* out_tex = hal::texture_storage_cast<ExportedPlatformTexture>(handle.data());
+  out_tex->box = exp_slot.box;
+  out_tex->native_texture = out_tex->box.get();
+  out_tex->kind = hal::TextureKind::platform_buffer;
+  out_tex->format = format;
+  out_tex->width = w;
+  out_tex->height = h;
+  out_tex->color = output_color;
+  out_tex->completion_fence = 0;
+  return core::FrameRef(std::move(handle));
 }
 
 }  // namespace yacut::platform::vulkan

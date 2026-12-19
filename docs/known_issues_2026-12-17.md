@@ -11,7 +11,7 @@
 | 编号 | 优先级 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
 | `KI-01` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` | Vulkan 回读已下沉至 Compute Shader（`readback.comp` 编译为 U8/NV12/P010 三档 + `sampler3D` 硬件三线性 LUT + `DEVICE_LOCAL` 紧凑打包），1080p ACES 2.0 65³ ODT LUT 从 303.4 ms（3.3 fps）提速至 **0.995 ms（1,004.8 fps，~305×）**（2026-12-19 收口） |
-| `KI-02` | 🟡 P1 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径（仅 macOS IOSurface 已打通） |
+| `KI-02` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | 已打通 Windows（Vulkan Compute → 共享 D3D11 NT Handle 2-plane NV12/P010 → `FFmpegHwVideoEncoder` `AV_PIX_FMT_D3D11`）与 Linux（Vulkan Compute → DMA-BUF fd → `AV_PIX_FMT_VAAPI`）GPU 纹理零拷贝直通硬编（2026-12-19 收口；Linux 待宿主机实机回归） |
 | `KI-03` | 🟡 P1 | 性能/显存 | `editor/ops` / `core/runtime` | 缺少基于输出画布与图层缩放的反向分辨率推导，多轨 4K / 8K 源片中间显存开销大 |
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
@@ -37,13 +37,12 @@
 
 ---
 
-### `KI-02`（🟡 P1）：Windows / Linux 缺少 GPU 纹理零拷贝直通硬件编码路径
+### `KI-02`（✅ 已解决，2026-12-19 收口）：Windows / Linux GPU 纹理零拷贝直通硬编已打通
 
-- **涉及文件**：[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L424-L505)、[`src/yacut/ffmpeg/hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)、[`src/yacut/platform/vulkan/vulkan_gpu_context.hpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.hpp)
-- **问题描述**：
-  - 当前 `IGpuContext::export_platform_buffer()` 与 `IVideoEncoder::accepts_platform_buffer()` 仅在 macOS 落地（Metal → IOSurface `CVPixelBuffer` → VideoToolbox 零拷贝硬编）；
-  - Windows（Vulkan → D3D11 / NVENC / QSV / AMF / MF）与 Linux（Vulkan → DMA-BUF / VA-API / NVENC）导出仍需经历 `GPU → CPU Staging Readback (NV12/P010) → 重新上传至硬件编码器`，在 4K 60fps 导出时带来额外的 PCIe 往返带宽与延迟。
-- **建议方向**：在 `VulkanGpuContext` 补齐 `export_platform_buffer()`（Windows 走 `VK_KHR_external_memory_win32` 导出 `ID3D11Texture2D`，Linux 走 `VK_KHR_external_memory_fd` 导出 DMA-BUF）并接入 `FFmpegHwVideoEncoder` 的 `AV_HWFRAME` 直通。
+- **涉及文件**：[`src/yacut/platform/vulkan/vulkan_readback.cpp`](../src/yacut/platform/vulkan/vulkan_readback.cpp)、[`src/yacut/platform/windows/windows_backends.cpp`](../src/yacut/platform/windows/windows_backends.cpp)、[`src/yacut/ffmpeg/hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)
+- **收口结果**：
+  - `VulkanGpuContext::export_platform_buffer()` 复用 `readback.comp` Compute Pass 在 `DEVICE_LOCAL` 显存内生成紧凑 NV12/P010，经 `vkCmdCopyBufferToImage` 直接写入 2-plane 外部共享显存（Windows 由 `make_d3d11_export_surface_allocator()` 分配共享 `ID3D11Texture2D` NT Handle 并导入 Vulkan；Linux 导出 `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT` 线性 DMA-BUF fd），零 PCIe 回读、零 CPU 拷贝；
+  - `FFmpegHwVideoEncoder` 实现 `accepts_platform_buffer()`：Windows 下以 `AV_PIX_FMT_D3D11` 打开 NVENC/QSV/AMF，经 `OpenSharedResource1` + GPU 显存内 `CopySubresourceRegion` 直送编码器（驱动不支持时自动降级常规路径）；Linux 下经 `AV_PIX_FMT_DRM_PRIME` → `av_hwframe_map(AV_PIX_FMT_VAAPI)` 零拷贝直送 VA-API（Linux 宿主机实机回归归入 `KI-05`）。
 
 ---
 

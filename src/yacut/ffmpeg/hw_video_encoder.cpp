@@ -21,12 +21,22 @@ extern "C" {
 #include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
+#if defined(_WIN32)
+#include <libavutil/hwcontext_d3d11va.h>
+#elif defined(__linux__)
+#include <libavutil/hwcontext_drm.h>
+#endif
 }
+
+#if defined(_WIN32)
+#include <d3d11_1.h>
+#endif
 
 #include "yacut/core/pixel_pack_utils.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/parameter_sets.hpp"
 #include "yacut/ffmpeg/video_encoder_common.hpp"
+#include "yacut/hal/external_platform_buffer.hpp"
 
 namespace yacut::ffmpeg {
 namespace {
@@ -197,7 +207,9 @@ class FFmpegHwVideoEncoder::Impl {
       if (codec == nullptr) {
         continue;
       }
-      if (try_open_candidate(codec, name, config, color, tb, is_10bit)) {
+      if (try_open_candidate(codec, name, config, color, tb, is_10bit, /*try_d3d11_hw=*/true) ||
+          (close(),
+           try_open_candidate(codec, name, config, color, tb, is_10bit, /*try_d3d11_hw=*/false))) {
         config_ = config;
         effective_color_ = color;
         time_base_ = tb;
@@ -283,16 +295,36 @@ class FFmpegHwVideoEncoder::Impl {
 
   std::string_view backend_name() const noexcept { return backend_name_; }
 
+  bool accepts_platform_buffer() const noexcept {
+    return configured_ &&
+           (hw_upload_mode_ == HwUploadMode::d3d11 || hw_upload_mode_ == HwUploadMode::vaapi);
+  }
+
  private:
+  enum class HwUploadMode : std::uint8_t { none = 0, vaapi, d3d11 };
+
   bool try_open_candidate(const AVCodec* codec, std::string_view name,
                           const hal::VideoEncoderConfig& config, const hal::ColorInfo& color,
-                          const hal::ExportVideoTimeBase& tb, bool is_10bit) {
+                          const hal::ExportVideoTimeBase& tb, bool is_10bit, bool try_d3d11_hw) {
     const bool is_vaapi = ends_with(name, "_vaapi");
     const bool is_nvenc = ends_with(name, "_nvenc");
     const bool is_qsv = ends_with(name, "_qsv");
     const bool is_amf = ends_with(name, "_amf");
     const bool is_mf = ends_with(name, "_mf");
     const bool is_v4l2 = ends_with(name, "_v4l2m2m");
+
+#if defined(_WIN32)
+    const bool want_d3d11 =
+        try_d3d11_hw && (is_nvenc || is_qsv || is_amf) &&
+        codec_supports_pix_fmt(codec, AV_PIX_FMT_D3D11);
+#else
+    (void)try_d3d11_hw;
+    const bool want_d3d11 = false;
+#endif
+    if (!want_d3d11 && try_d3d11_hw && !is_vaapi) {
+      // 无 D3D11 硬件输入可用时，跳过第一次尝试，直接进入常规路径。
+      return false;
+    }
 
     AVPixelFormat sw_fmt = AV_PIX_FMT_NONE;
     if (is_10bit) {
@@ -350,10 +382,40 @@ class FFmpegHwVideoEncoder::Impl {
       }
       context_->hw_frames_ctx = av_buffer_ref(hw_frames_ctx_);
       context_->pix_fmt = AV_PIX_FMT_VAAPI;
-      use_vaapi_upload_ = true;
+      hw_upload_mode_ = HwUploadMode::vaapi;
+    } else if (want_d3d11) {
+#if defined(_WIN32)
+      if (av_hwdevice_ctx_create(&hw_device_ctx_, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) <
+              0 ||
+          hw_device_ctx_ == nullptr) {
+        return false;
+      }
+      hw_frames_ctx_ = av_hwframe_ctx_alloc(hw_device_ctx_);
+      if (hw_frames_ctx_ == nullptr) {
+        return false;
+      }
+      auto* frames_ctx = reinterpret_cast<AVHWFramesContext*>(hw_frames_ctx_->data);
+      frames_ctx->format = AV_PIX_FMT_D3D11;
+      frames_ctx->sw_format = sw_fmt;
+      frames_ctx->width = static_cast<int>(config.width);
+      frames_ctx->height = static_cast<int>(config.height);
+      frames_ctx->initial_pool_size = 0;
+      auto* d3d11_frames = static_cast<AVD3D11VAFramesContext*>(frames_ctx->hwctx);
+      if (d3d11_frames != nullptr) {
+        d3d11_frames->BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      }
+      if (av_hwframe_ctx_init(hw_frames_ctx_) < 0) {
+        return false;
+      }
+      context_->hw_frames_ctx = av_buffer_ref(hw_frames_ctx_);
+      context_->pix_fmt = AV_PIX_FMT_D3D11;
+      hw_upload_mode_ = HwUploadMode::d3d11;
+#else
+      return false;
+#endif
     } else {
       context_->pix_fmt = sw_fmt;
-      use_vaapi_upload_ = false;
+      hw_upload_mode_ = HwUploadMode::none;
     }
 
     apply_gop_and_bframes(context_, config, /*force_all_intra=*/false,
@@ -466,7 +528,7 @@ class FFmpegHwVideoEncoder::Impl {
     if (av_frame_get_buffer(sw_frame_, 32) < 0) {
       return false;
     }
-    if (use_vaapi_upload_) {
+    if (hw_upload_mode_ != HwUploadMode::none) {
       hw_frame_ = av_frame_alloc();
       if (hw_frame_ == nullptr) {
         return false;
@@ -476,12 +538,136 @@ class FFmpegHwVideoEncoder::Impl {
     return extract_encoder_extradata(context_, config.codec, parameter_sets_, raw_extradata_);
   }
 
+  core::Status submit_platform_buffer(const hal::GpuTexture& tex, std::int64_t pts_ticks) {
+    const auto* box = static_cast<const hal::ExternalPlatformBufferBox*>(tex.native_texture);
+    if (box == nullptr || box->magic != hal::kExternalPlatformBufferMagic ||
+        box->width != config_.width || box->height != config_.height) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const bool expect_p010 = (sw_frame_ != nullptr && sw_frame_->format == AV_PIX_FMT_P010LE);
+    const hal::PixelFormat expected_fmt =
+        expect_p010 ? hal::PixelFormat::p010 : hal::PixelFormat::nv12;
+    if (box->format != expected_fmt) {
+      return core::ErrorCode::unsupported_format;
+    }
+
+#if defined(_WIN32)
+    if (hw_upload_mode_ == HwUploadMode::d3d11 &&
+        box->kind == hal::ExternalMemoryHandleKind::win32_nt_handle &&
+        box->win32_nt_handle != nullptr && hw_device_ctx_ != nullptr && hw_frames_ctx_ != nullptr) {
+      auto* dev_ctx_base = reinterpret_cast<AVHWDeviceContext*>(hw_device_ctx_->data);
+      auto* d3d_ctx = static_cast<AVD3D11VADeviceContext*>(dev_ctx_base->hwctx);
+      if (d3d_ctx == nullptr || d3d_ctx->device == nullptr || d3d_ctx->device_context == nullptr) {
+        return core::ErrorCode::unsupported_format;
+      }
+      struct D3D11LockGuard {
+        AVD3D11VADeviceContext* ctx;
+        explicit D3D11LockGuard(AVD3D11VADeviceContext* c) : ctx(c) {
+          if (ctx != nullptr && ctx->lock != nullptr) ctx->lock(ctx->lock_ctx);
+        }
+        ~D3D11LockGuard() {
+          if (ctx != nullptr && ctx->unlock != nullptr) ctx->unlock(ctx->lock_ctx);
+        }
+      } lock_guard(d3d_ctx);
+
+      ID3D11Texture2D* shared_tex = nullptr;
+      for (const D3D11SharedCacheEntry& e : d3d11_shared_cache_) {
+        if (e.nt_handle == box->win32_nt_handle) {
+          shared_tex = e.texture;
+          break;
+        }
+      }
+      if (shared_tex == nullptr) {
+        ID3D11Device1* dev1 = nullptr;
+        if (FAILED(d3d_ctx->device->QueryInterface(__uuidof(ID3D11Device1),
+                                                   reinterpret_cast<void**>(&dev1))) ||
+            dev1 == nullptr) {
+          return core::ErrorCode::unsupported_format;
+        }
+        const HRESULT hr = dev1->OpenSharedResource1(
+            static_cast<HANDLE>(box->win32_nt_handle), __uuidof(ID3D11Texture2D),
+            reinterpret_cast<void**>(&shared_tex));
+        dev1->Release();
+        if (FAILED(hr) || shared_tex == nullptr) {
+          return core::ErrorCode::unsupported_format;
+        }
+        if (d3d11_shared_cache_.size() >= 8U) {
+          if (d3d11_shared_cache_.front().texture != nullptr) {
+            d3d11_shared_cache_.front().texture->Release();
+          }
+          d3d11_shared_cache_.erase(d3d11_shared_cache_.begin());
+        }
+        d3d11_shared_cache_.push_back(D3D11SharedCacheEntry{box->win32_nt_handle, shared_tex});
+      }
+
+      av_frame_unref(hw_frame_);
+      if (av_hwframe_get_buffer(hw_frames_ctx_, hw_frame_, 0) < 0) {
+        return core::ErrorCode::encode_failed;
+      }
+      auto* dst_tex = reinterpret_cast<ID3D11Texture2D*>(hw_frame_->data[0]);
+      const UINT dst_idx = static_cast<UINT>(reinterpret_cast<std::uintptr_t>(hw_frame_->data[1]));
+      if (dst_tex == nullptr) {
+        return core::ErrorCode::encode_failed;
+      }
+      d3d_ctx->device_context->CopySubresourceRegion(dst_tex, dst_idx, 0, 0, 0, shared_tex,
+                                                     box->subresource_index, nullptr);
+      d3d_ctx->device_context->Flush();
+      return stamp_and_send_frame(context_, hw_frame_, pts_ticks, time_base_.ticks_per_frame);
+    }
+#elif defined(__linux__)
+    if (hw_upload_mode_ == HwUploadMode::vaapi &&
+        box->kind == hal::ExternalMemoryHandleKind::linux_dma_buf && box->object_count > 0 &&
+        box->object_fds[0] >= 0 && box->plane_count >= 2 && hw_frames_ctx_ != nullptr) {
+      constexpr std::uint32_t kDrmFormatNv12 = 0x3231564EU;
+      constexpr std::uint32_t kDrmFormatP010 = 0x30313050U;
+      AVDRMFrameDescriptor drm_desc{};
+      drm_desc.nb_objects = 1;
+      drm_desc.objects[0].fd = box->object_fds[0];
+      drm_desc.objects[0].size = static_cast<size_t>(box->object_sizes[0]);
+      drm_desc.objects[0].format_modifier = box->object_modifiers[0];
+      drm_desc.nb_layers = 1;
+      drm_desc.layers[0].format = expect_p010 ? kDrmFormatP010 : kDrmFormatNv12;
+      drm_desc.layers[0].nb_planes = 2;
+      drm_desc.layers[0].planes[0].object_index = 0;
+      drm_desc.layers[0].planes[0].offset = box->plane_offset[0];
+      drm_desc.layers[0].planes[0].pitch = box->plane_pitch[0];
+      drm_desc.layers[0].planes[1].object_index = 0;
+      drm_desc.layers[0].planes[1].offset = box->plane_offset[1];
+      drm_desc.layers[0].planes[1].pitch = box->plane_pitch[1];
+
+      AVFrame* drm_frame = av_frame_alloc();
+      if (drm_frame == nullptr) {
+        return core::ErrorCode::encode_failed;
+      }
+      drm_frame->format = AV_PIX_FMT_DRM_PRIME;
+      drm_frame->width = static_cast<int>(config_.width);
+      drm_frame->height = static_cast<int>(config_.height);
+      drm_frame->data[0] = reinterpret_cast<std::uint8_t*>(&drm_desc);
+
+      av_frame_unref(hw_frame_);
+      hw_frame_->format = AV_PIX_FMT_VAAPI;
+      hw_frame_->hw_frames_ctx = av_buffer_ref(hw_frames_ctx_);
+      const int map_ret = av_hwframe_map(hw_frame_, drm_frame, AV_HWFRAME_MAP_READ);
+      av_frame_free(&drm_frame);
+      if (map_ret < 0) {
+        return core::ErrorCode::unsupported_format;
+      }
+      return stamp_and_send_frame(context_, hw_frame_, pts_ticks, time_base_.ticks_per_frame);
+    }
+#endif
+    return core::ErrorCode::unsupported_format;
+  }
+
   core::Status submit_frame_internal(const core::FrameRef& frame, std::int64_t pts_ticks) {
     if (!configured_ || context_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
     if (flushed_) {
       return core::ErrorCode::invalid_argument;
+    }
+    if (const auto* gpu_tex = frame.as<hal::GpuTexture>();
+        gpu_tex != nullptr && gpu_tex->kind == hal::TextureKind::platform_buffer) {
+      return submit_platform_buffer(*gpu_tex, pts_ticks);
     }
     const core::Expected<const hal::GpuTexture*> validated =
         validate_cpu_video_frame(frame, config_.width, config_.height);
@@ -495,7 +681,7 @@ class FFmpegHwVideoEncoder::Impl {
     }
 
     AVFrame* frame_to_send = sw_frame_;
-    if (use_vaapi_upload_) {
+    if (hw_upload_mode_ != HwUploadMode::none) {
       av_frame_unref(hw_frame_);
       if (av_hwframe_get_buffer(hw_frames_ctx_, hw_frame_, 0) < 0) {
         return core::ErrorCode::encode_failed;
@@ -510,6 +696,14 @@ class FFmpegHwVideoEncoder::Impl {
   }
 
   void close() noexcept {
+#if defined(_WIN32)
+    for (D3D11SharedCacheEntry& e : d3d11_shared_cache_) {
+      if (e.texture != nullptr) {
+        e.texture->Release();
+      }
+    }
+    d3d11_shared_cache_.clear();
+#endif
     if (packet_ != nullptr) {
       av_packet_free(&packet_);
     }
@@ -531,11 +725,18 @@ class FFmpegHwVideoEncoder::Impl {
     parameter_sets_.clear();
     raw_extradata_.clear();
     backend_name_.clear();
-    use_vaapi_upload_ = false;
+    hw_upload_mode_ = HwUploadMode::none;
     flushed_ = false;
     configured_ = false;
   }
 
+#if defined(_WIN32)
+  struct D3D11SharedCacheEntry {
+    void* nt_handle = nullptr;
+    ID3D11Texture2D* texture = nullptr;
+  };
+  std::vector<D3D11SharedCacheEntry> d3d11_shared_cache_;
+#endif
   AVCodecContext* context_ = nullptr;
   AVBufferRef* hw_device_ctx_ = nullptr;
   AVBufferRef* hw_frames_ctx_ = nullptr;
@@ -548,7 +749,7 @@ class FFmpegHwVideoEncoder::Impl {
   hal::ExportVideoTimeBase time_base_{};
   hal::ColorInfo effective_color_;
   std::string backend_name_;
-  bool use_vaapi_upload_ = false;
+  HwUploadMode hw_upload_mode_ = HwUploadMode::none;
   bool flushed_ = false;
   bool configured_ = false;
 };
@@ -593,6 +794,10 @@ hal::VideoStreamParams FFmpegHwVideoEncoder::stream_params() const {
 
 std::string_view FFmpegHwVideoEncoder::backend_name() const noexcept {
   return impl_->backend_name();
+}
+
+bool FFmpegHwVideoEncoder::accepts_platform_buffer() const noexcept {
+  return impl_->accepts_platform_buffer();
 }
 
 }  // namespace yacut::ffmpeg
