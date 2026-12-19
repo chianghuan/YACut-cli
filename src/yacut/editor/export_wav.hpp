@@ -11,10 +11,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "yacut/core/audio_layout.hpp"
+#include "yacut/core/dsp/loudness.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/audio_request.hpp"
 #include "yacut/core/runtime/cancel_view.hpp"
@@ -80,6 +84,45 @@ struct ResolvedAudioFormat {
 
 core::Expected<ResolvedAudioFormat> resolve_audio_output_format(
     const ExportAudioOptions& opts, const core::AudioFormat& source_fmt) noexcept;
+
+struct LoudnessNormalizationPlan {
+  bool enabled = false;
+  float linear_gain = 1.0F;
+  float true_peak_limit_dbtp = -1.0F;
+  double measured_lufs = core::kSilenceLufs;
+};
+
+// 两遍响度归一化 Pass 1：仅快速拉取音频区间 [export_in, export_out] 并计量综合响度，
+// 推导线性增益（钳制至 [-24 dB, +24 dB]；静音或 <= -70 LUFS 时跳过增益补偿）。
+core::Expected<LoudnessNormalizationPlan> measure_export_loudness(
+    EditorPipeline& graph, const ExportAudioOptions& audio_opts,
+    const ResolvedAudioFormat& out_format, std::chrono::nanoseconds export_in,
+    std::chrono::nanoseconds export_out, std::uint64_t run_epoch, core::CancelView cancel_view,
+    const std::atomic<bool>& cancel_requested);
+
+// 两遍响度归一化 Pass 2 复用处理级：线性增益 + 4x 过采样真峰值限幅 + 前瞻延迟对齐补偿。
+class AudioNormalizationStage final {
+ public:
+  void configure(const LoudnessNormalizationPlan& plan, std::uint32_t sample_rate,
+                 std::uint32_t channels);
+
+  bool enabled() const noexcept { return enabled_; }
+
+  core::Status process(
+      std::span<const float> interleaved_pcm, std::size_t frames,
+      const std::function<core::Status(std::span<const float>, std::size_t)>& emit);
+
+  core::Status flush(
+      const std::function<core::Status(std::span<const float>, std::size_t)>& emit);
+
+ private:
+  bool enabled_ = false;
+  std::uint32_t channels_ = 2;
+  float linear_gain_ = 1.0F;
+  std::size_t discard_frames_ = 0;
+  std::unique_ptr<core::TruePeakLimiter> limiter_;
+  std::vector<float> scratch_;
+};
 
 struct AudioPumpProgress {
   std::uint32_t sample_rate = 48000;

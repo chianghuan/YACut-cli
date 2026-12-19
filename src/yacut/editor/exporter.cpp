@@ -353,6 +353,11 @@ class AudioCommitter final : public core::IAudioCommitter {
                                 out_layout);
   }
 
+  void configure_normalization(const detail::LoudnessNormalizationPlan& plan,
+                               std::uint32_t sample_rate) {
+    norm_stage_.configure(plan, sample_rate, out_channels_);
+  }
+
   core::Status commit(const core::AudioRequest& req, std::span<const float> interleaved_pcm,
                       std::size_t frames) override {
     if (frames == 0 || interleaved_pcm.empty()) {
@@ -376,14 +381,30 @@ class AudioCommitter final : public core::IAudioCommitter {
       to_encode = std::span<const float>(
           resampled_.data(), encode_frames * static_cast<std::size_t>(out_channels_));
     }
-    if (const core::Status st = encoder_.submit(to_encode, encode_frames, req.context); !st.ok()) {
-      return st;
-    }
-    return drain_encoder_to_muxer([&] { return encoder_.next_packet(req.context); }, mux_,
-                                  stream_idx_, /*stop_on_eof=*/false, &mux_mtx_);
+    return norm_stage_.process(
+        to_encode, encode_frames,
+        [this, &req](std::span<const float> pcm, std::size_t out_frames) {
+          return submit_and_drain(pcm, out_frames, req.context);
+        });
+  }
+
+  core::Status flush(const core::TokenContext& context) {
+    return norm_stage_.flush(
+        [this, &context](std::span<const float> pcm, std::size_t out_frames) {
+          return submit_and_drain(pcm, out_frames, context);
+        });
   }
 
  private:
+  core::Status submit_and_drain(std::span<const float> pcm, std::size_t frames,
+                                const core::TokenContext& context) {
+    if (const core::Status st = encoder_.submit(pcm, frames, context); !st.ok()) {
+      return st;
+    }
+    return drain_encoder_to_muxer([&] { return encoder_.next_packet(context); }, mux_,
+                                  stream_idx_, /*stop_on_eof=*/false, &mux_mtx_);
+  }
+
   hal::IAudioEncoder& encoder_;
   ffmpeg::Muxer& mux_;
   std::mutex& mux_mtx_;
@@ -391,6 +412,7 @@ class AudioCommitter final : public core::IAudioCommitter {
   bool need_convert_ = false;
   std::uint32_t out_channels_ = 2;
   ffmpeg::SampleConverter converter_;
+  detail::AudioNormalizationStage norm_stage_;
   std::vector<float> resampled_;
 };
 
@@ -1228,16 +1250,33 @@ class YACutExporter::Impl {
                                            std::unique_ptr<hal::IVideoEncoder> video_encoder,
                                            std::uint32_t target_w, std::uint32_t target_h,
                                            std::string active_video_backend) {
-    // 2b. 配置音频编码器（当启用音频且草稿存在有效音轨时）。
+    // 2b. 配置音频编码器（当启用音频且草稿存在有效音轨时），必要时执行 Pass 1 响度计量。
     std::unique_ptr<hal::IAudioEncoder> audio_encoder;
     hal::AudioStreamParams audio_stream_params{};
     detail::ResolvedAudioFormat audio_out_fmt{};
     std::string active_audio_backend;
+    detail::LoudnessNormalizationPlan norm_plan{};
     if (run.has_audio) {
       if (const core::Status st = setup_audio_encoder(run, audio_stream_params, audio_out_fmt,
                                                       active_audio_backend, audio_encoder);
           !st.ok()) {
         return detail::WavExportResult{ExportState::failed, st, 0};
+      }
+      if (run.config.audio.target_lufs.has_value()) {
+        core::Expected<detail::LoudnessNormalizationPlan> measured =
+            detail::measure_export_loudness(*run.graph, run.config.audio, audio_out_fmt,
+                                            run.export_in, run.export_out, run.run_epoch,
+                                            epochs_.view(), cancel_requested_);
+        if (!measured) {
+          const ExportState st =
+              (measured.error() == core::ErrorCode::cancelled ||
+               cancel_requested_.load(std::memory_order_acquire))
+                  ? ExportState::cancelled
+                  : ExportState::failed;
+          return detail::WavExportResult{
+              st, st == ExportState::cancelled ? core::ErrorCode::cancelled : measured.error(), 0};
+        }
+        norm_plan = measured.value();
       }
     }
 
@@ -1295,6 +1334,7 @@ class YACutExporter::Impl {
           !conv_ok.ok()) {
         return detail::WavExportResult{ExportState::failed, conv_ok, 0};
       }
+      audio_committer->configure_normalization(norm_plan, audio_out_fmt.sample_rate);
       if (const core::Status attached =
               run.graph->audio()->attach_offline_sink(*audio_committer);
           !attached.ok()) {
@@ -1339,9 +1379,15 @@ class YACutExporter::Impl {
                                            /*flush_tail=*/true, &prog);
     }
 
-    // 7. 尾部排空：补齐剩余音频 -> 视频/音频编码器 flush -> write_trailer -> close -> 原子重命名。
+    // 7. 尾部排空：补齐剩余音频 -> 响度限幅尾帧排空 -> 视频/音频编码器 flush -> write_trailer -> close -> 原子重命名。
     if (run_error.ok() && run.has_audio) {
       run_error = pump_audio_until(run.export_out, /*flush_tail=*/true);
+      if (run_error.ok() && audio_committer != nullptr) {
+        core::TokenContext flush_ctx{};
+        flush_ctx.epoch = run.run_epoch;
+        flush_ctx.output_kind = core::OutputKind::export_;
+        run_error = audio_committer->flush(flush_ctx);
+      }
     }
     if (run_error.ok() && run.has_video) {
       run_error = video_encoder->flush();

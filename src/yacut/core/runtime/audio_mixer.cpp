@@ -83,6 +83,9 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
 
   // 全局静音时仍返回等长静音块，跳过上游解码与混音开销。
   if (request.master_muted || request.master_gain <= 0.0F) {
+    if (limiter_ != nullptr) {
+      limiter_->reset();
+    }
     ++mixed_blocks_;
     co_return AudioResult::success(std::move(mixed), request.range);
   }
@@ -132,10 +135,38 @@ Task<AudioResult> AudioMixer::mix_on_executor(const AudioRequest& request,
     }
   }
 
-  // 主增益与软拐点峰值限幅（|x| <= 0.95 线性直通，> 0.95 经 tanh 平滑饱和至 [-1.0, 1.0]）。
+  // 主增益与限幅：可选 4x 过采样真峰值砖墙限幅器，否则使用零延迟软拐点峰值限幅。
   const float gain = request.master_gain;
-  for (float& sample : mixed.samples) {
-    sample = soft_limit_sample(sample * gain);
+  if (true_peak_limiter_enabled_.load(std::memory_order_acquire)) {
+    for (float& sample : mixed.samples) {
+      const float scaled = sample * gain;
+      sample = std::isfinite(scaled) ? scaled : 0.0F;
+    }
+    const std::uint32_t sample_rate = request.output_format.sample_rate;
+    const std::uint32_t channels = request.output_format.channel_count;
+    const float ceiling = true_peak_ceiling_dbtp_.load(std::memory_order_acquire);
+    if (limiter_ == nullptr || limiter_->sample_rate() != sample_rate ||
+        limiter_->channels() != channels) {
+      limiter_ = std::make_unique<TruePeakLimiter>(sample_rate, channels, ceiling);
+      limiter_reset_requested_.store(false, std::memory_order_release);
+    } else {
+      if (limiter_->ceiling_dbtp() != ceiling) {
+        limiter_->set_ceiling_dbtp(ceiling);
+      }
+      if (limiter_reset_requested_.exchange(false, std::memory_order_acq_rel)) {
+        limiter_->reset();
+      }
+    }
+    limiter_channel_ptrs_.resize(channels);
+    for (std::uint32_t c = 0; c < channels; ++c) {
+      limiter_channel_ptrs_[c] = mixed.channel_data(c);
+    }
+    limiter_->process_planar(limiter_channel_ptrs_,
+                             static_cast<std::size_t>(request.range.frames));
+  } else {
+    for (float& sample : mixed.samples) {
+      sample = soft_limit_sample(sample * gain);
+    }
   }
 
   ++mixed_blocks_;

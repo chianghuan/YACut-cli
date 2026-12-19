@@ -106,7 +106,7 @@ TEST(Presets, PreflightDetectsColorPlatformLicenseAndLoudness) {
   win_no_gpl.has_hw_h264_encoder = true;
   win_no_gpl.has_hw_hevc_encoder = false;
 
-  // 1) SDR Editor + HDR10 Export -> warning (pseudo-HDR) + warning (no HEVC HW & GPL off) + info (LUFS)
+  // 1) SDR Editor + HDR10 Export -> warning (pseudo-HDR) + warning (no HEVC HW & GPL off), no pending loudness info
   const editor::EditorConfig sdr_ed =
       editor::make_editor_config(editor::WorkflowPreset::sdr_rec709);
   const editor::ExportConfig hdr_exp =
@@ -118,7 +118,8 @@ TEST(Presets, PreflightDetectsColorPlatformLicenseAndLoudness) {
   EXPECT_TRUE(has_diag(r1, editor::PreflightSeverity::warning, "color.sdr_to_hdr_mismatch"));
   EXPECT_TRUE(
       has_diag(r1, editor::PreflightSeverity::warning, "license.gpl_software_encoder_disabled"));
-  EXPECT_TRUE(has_diag(r1, editor::PreflightSeverity::info, "audio.loudness_normalization_pending"));
+  EXPECT_FALSE(
+      has_diag(r1, editor::PreflightSeverity::info, "audio.loudness_normalization_pending"));
 
   // 2) ACES 2.0 Editor + HDR10 Export -> clean (no color mismatch warning)
   editor::PreflightEnvironment mac_hw{};

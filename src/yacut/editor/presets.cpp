@@ -565,15 +565,6 @@ PreflightReport validate_preset_compatibility(const EditorConfig& editor_cfg,
     }
   }
 
-  // 响度归一化占位说明（Milestone 4 落地前避免误判）。
-  if (export_cfg.audio.enabled && export_cfg.audio.target_lufs.has_value()) {
-    push_diag(report, PreflightSeverity::info, "audio.loudness_normalization_pending",
-              "Target loudness is " +
-                  std::to_string(static_cast<int>(*export_cfg.audio.target_lufs)) +
-                  " LUFS; automatic ITU-R BS.1770 loudness normalization is scheduled for "
-                  "Milestone 4 (soft limiter active).");
-  }
-
   return report;
 }
 

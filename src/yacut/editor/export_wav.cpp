@@ -17,6 +17,61 @@
 namespace yacut::editor::detail {
 namespace {
 
+class LoudnessMeasureCommitter final : public core::IAudioCommitter {
+ public:
+  LoudnessMeasureCommitter(std::uint32_t out_rate, core::ChannelLayout out_layout)
+      : out_channels_(out_layout.channels), meter_(out_rate, out_layout) {}
+
+  core::Status configure_converter(const core::AudioFormat& in_fmt, std::uint32_t out_rate,
+                                   core::ChannelLayout out_layout) {
+    const core::ChannelLayout in_layout = in_fmt.effective_layout();
+    if (in_fmt.sample_rate == out_rate && in_fmt.channel_count == out_layout.channels &&
+        in_layout.effective_mask() == out_layout.effective_mask()) {
+      need_convert_ = false;
+      return {};
+    }
+    need_convert_ = true;
+    return converter_.configure(ffmpeg::SampleFormat::f32_interleaved, in_fmt.sample_rate,
+                                in_layout, ffmpeg::SampleFormat::f32_interleaved, out_rate,
+                                out_layout);
+  }
+
+  core::Status commit(const core::AudioRequest&, std::span<const float> interleaved_pcm,
+                      std::size_t frames) override {
+    if (frames == 0 || interleaved_pcm.empty()) {
+      return {};
+    }
+    if (!need_convert_) {
+      meter_.process_interleaved(interleaved_pcm, frames);
+      return {};
+    }
+    const std::size_t max_out =
+        std::max<std::size_t>(converter_.max_output_frames(frames), 1U);
+    resampled_.resize(max_out * static_cast<std::size_t>(out_channels_));
+    core::Expected<std::size_t> got =
+        converter_.convert(interleaved_pcm, frames, resampled_, max_out);
+    if (!got) {
+      return got.error();
+    }
+    if (got.value() > 0) {
+      meter_.process_interleaved(
+          std::span<const float>(resampled_.data(),
+                                 got.value() * static_cast<std::size_t>(out_channels_)),
+          got.value());
+    }
+    return {};
+  }
+
+  const core::LoudnessMeter& meter() const noexcept { return meter_; }
+
+ private:
+  std::uint32_t out_channels_ = 2;
+  bool need_convert_ = false;
+  ffmpeg::SampleConverter converter_;
+  std::vector<float> resampled_;
+  core::LoudnessMeter meter_;
+};
+
 class WavCommitter final : public core::IAudioCommitter {
  public:
   WavCommitter(ffmpeg::SampleConverter& conv, std::ofstream& out, std::uint32_t out_channels,
@@ -26,6 +81,10 @@ class WavCommitter final : public core::IAudioCommitter {
         out_channels_(out_channels),
         use_f32_(use_f32),
         written_bytes_(written_bytes) {}
+
+  void configure_normalization(const LoudnessNormalizationPlan& plan, std::uint32_t sample_rate) {
+    norm_stage_.configure(plan, sample_rate, out_channels_);
+  }
 
   core::Status commit(const core::AudioRequest&, std::span<const float> interleaved_pcm,
                       std::size_t frames) override {
@@ -38,19 +97,38 @@ class WavCommitter final : public core::IAudioCommitter {
     if (!got) {
       return got.error();
     }
-    const std::size_t total_samples = got.value() * out_channels_;
+    if (got.value() == 0) {
+      return {};
+    }
+    const std::span<const float> converted(
+        resampled_.data(), got.value() * static_cast<std::size_t>(out_channels_));
+    return norm_stage_.process(converted, got.value(),
+                               [this](std::span<const float> pcm, std::size_t out_frames) {
+                                 return write_pcm(pcm, out_frames);
+                               });
+  }
+
+  core::Status flush() {
+    return norm_stage_.flush([this](std::span<const float> pcm, std::size_t out_frames) {
+      return write_pcm(pcm, out_frames);
+    });
+  }
+
+ private:
+  core::Status write_pcm(std::span<const float> pcm, std::size_t frames) {
+    const std::size_t total_samples = frames * static_cast<std::size_t>(out_channels_);
     if (total_samples == 0) {
       return {};
     }
     if (use_f32_) {
       const std::size_t bytes = total_samples * sizeof(float);
-      out_.write(reinterpret_cast<const char*>(resampled_.data()),
+      out_.write(reinterpret_cast<const char*>(pcm.data()),
                  static_cast<std::streamsize>(bytes));
       written_bytes_ += bytes;
     } else {
       pcm16_.resize(total_samples);
       for (std::size_t i = 0; i < total_samples; ++i) {
-        const float clamped = std::clamp(resampled_[i], -1.0F, 1.0F);
+        const float clamped = std::clamp(pcm[i], -1.0F, 1.0F);
         pcm16_[i] = static_cast<std::int16_t>(std::lrint(clamped * 32767.0F));
       }
       const std::size_t bytes = total_samples * sizeof(std::int16_t);
@@ -61,12 +139,12 @@ class WavCommitter final : public core::IAudioCommitter {
     return out_.good() ? core::Status{} : core::Status(core::ErrorCode::container_write_failed);
   }
 
- private:
   ffmpeg::SampleConverter& conv_;
   std::ofstream& out_;
   std::uint32_t out_channels_ = 2;
   bool use_f32_ = false;
   std::uint64_t& written_bytes_;
+  AudioNormalizationStage norm_stage_;
   std::vector<float> resampled_;
   std::vector<std::int16_t> pcm16_;
 };
@@ -85,6 +163,136 @@ core::Expected<ResolvedAudioFormat> resolve_audio_output_format(
                         : core::ChannelLayout::default_for_channels(
                               opts.channel_count > 0 ? opts.channel_count : source_fmt.channel_count);
   return resolved;
+}
+
+core::Expected<LoudnessNormalizationPlan> measure_export_loudness(
+    EditorPipeline& graph, const ExportAudioOptions& audio_opts,
+    const ResolvedAudioFormat& out_format, std::chrono::nanoseconds export_in,
+    std::chrono::nanoseconds export_out, std::uint64_t run_epoch, core::CancelView cancel_view,
+    const std::atomic<bool>& cancel_requested) {
+  LoudnessNormalizationPlan plan{};
+  if (!audio_opts.enabled || !audio_opts.target_lufs.has_value() || graph.audio() == nullptr ||
+      !graph.audio()->has_tracks()) {
+    return plan;
+  }
+
+  const core::AudioFormat afmt = graph.audio()->format();
+  LoudnessMeasureCommitter measurer(out_format.sample_rate, out_format.layout);
+  if (const core::Status conv_ok =
+          measurer.configure_converter(afmt, out_format.sample_rate, out_format.layout);
+      !conv_ok.ok()) {
+    return conv_ok.error();
+  }
+
+  AudioSinkDetachGuard sink_guard(&graph, false);
+  if (const core::Status attached = graph.audio()->attach_offline_sink(measurer); !attached.ok()) {
+    return attached.error();
+  }
+  sink_guard.arm();
+
+  if (const core::Status pos_ok = graph.audio()->position_sources(run_epoch, export_in);
+      !pos_ok.ok()) {
+    return pos_ok.error();
+  }
+
+  std::int64_t cur_sample = core::time_to_sample(export_in, afmt.sample_rate);
+  const std::int64_t end_sample = core::time_to_sample(export_out, afmt.sample_rate);
+  if (const core::Status pump_err =
+          pump_audio_range(*graph.audio(), cur_sample, end_sample, run_epoch, cancel_view,
+                           cancel_requested, /*flush_tail=*/true, nullptr);
+      !pump_err.ok()) {
+    return pump_err.error();
+  }
+  sink_guard.detach();
+
+  const double measured = measurer.meter().integrated_lufs();
+  plan.enabled = true;
+  plan.measured_lufs = measured;
+  plan.true_peak_limit_dbtp = audio_opts.true_peak_limit_dbtp;
+  if (std::isfinite(measured) && measured > -70.0) {
+    const double delta_db =
+        std::clamp(static_cast<double>(*audio_opts.target_lufs) - measured, -24.0, 24.0);
+    plan.linear_gain = static_cast<float>(std::pow(10.0, delta_db / 20.0));
+  } else {
+    plan.linear_gain = 1.0F;
+  }
+  return plan;
+}
+
+void AudioNormalizationStage::configure(const LoudnessNormalizationPlan& plan,
+                                        std::uint32_t sample_rate, std::uint32_t channels) {
+  enabled_ = plan.enabled;
+  channels_ = std::max<std::uint32_t>(channels, 1U);
+  linear_gain_ = plan.linear_gain;
+  if (enabled_) {
+    limiter_ = std::make_unique<core::TruePeakLimiter>(sample_rate, channels_,
+                                                       plan.true_peak_limit_dbtp);
+    discard_frames_ = limiter_->latency_frames();
+  } else {
+    limiter_.reset();
+    discard_frames_ = 0;
+  }
+}
+
+core::Status AudioNormalizationStage::process(
+    std::span<const float> interleaved_pcm, std::size_t frames,
+    const std::function<core::Status(std::span<const float>, std::size_t)>& emit) {
+  if (frames == 0 || interleaved_pcm.empty()) {
+    return {};
+  }
+  if (!enabled_ || limiter_ == nullptr) {
+    return emit(interleaved_pcm, frames);
+  }
+  const std::size_t total_samples = frames * static_cast<std::size_t>(channels_);
+  scratch_.resize(total_samples);
+  const float g = linear_gain_;
+  for (std::size_t i = 0; i < total_samples; ++i) {
+    scratch_[i] = interleaved_pcm[i] * g;
+  }
+  limiter_->process_interleaved(scratch_, frames);
+
+  std::size_t offset_frames = 0;
+  if (discard_frames_ > 0) {
+    const std::size_t drop = std::min(discard_frames_, frames);
+    discard_frames_ -= drop;
+    offset_frames = drop;
+  }
+  const std::size_t out_frames = frames - offset_frames;
+  if (out_frames == 0) {
+    return {};
+  }
+  const std::size_t offset_samples = offset_frames * static_cast<std::size_t>(channels_);
+  return emit(std::span<const float>(scratch_.data() + offset_samples,
+                                     out_frames * static_cast<std::size_t>(channels_)),
+              out_frames);
+}
+
+core::Status AudioNormalizationStage::flush(
+    const std::function<core::Status(std::span<const float>, std::size_t)>& emit) {
+  if (!enabled_ || limiter_ == nullptr) {
+    return {};
+  }
+  const std::size_t tail_frames = limiter_->latency_frames();
+  if (tail_frames == 0) {
+    return {};
+  }
+  scratch_.assign(tail_frames * static_cast<std::size_t>(channels_), 0.0F);
+  limiter_->process_interleaved(scratch_, tail_frames);
+
+  std::size_t offset_frames = 0;
+  if (discard_frames_ > 0) {
+    const std::size_t drop = std::min(discard_frames_, tail_frames);
+    discard_frames_ -= drop;
+    offset_frames = drop;
+  }
+  const std::size_t out_frames = tail_frames - offset_frames;
+  if (out_frames == 0) {
+    return {};
+  }
+  const std::size_t offset_samples = offset_frames * static_cast<std::size_t>(channels_);
+  return emit(std::span<const float>(scratch_.data() + offset_samples,
+                                     out_frames * static_cast<std::size_t>(channels_)),
+              out_frames);
 }
 
 core::Status pump_audio_range(AudioPipeline& audio, std::int64_t& next_sample,
@@ -223,6 +431,24 @@ WavExportResult run_wav_export(const WavExportContext& ctx) {
   const bool use_extensible =
       should_use_wav_extensible(out_ch, ctx.config.audio.channel_layout, out_layout);
 
+  // 两遍响度归一化 Pass 1：快速音频响度计量。
+  LoudnessNormalizationPlan norm_plan{};
+  if (ctx.config.audio.enabled && ctx.config.audio.target_lufs.has_value()) {
+    core::Expected<LoudnessNormalizationPlan> measured = measure_export_loudness(
+        ctx.graph, ctx.config.audio, resolved.value(), ctx.export_in, ctx.export_out,
+        ctx.run_epoch, ctx.cancel_view, ctx.cancel_requested);
+    if (!measured) {
+      const ExportState st =
+          (measured.error() == core::ErrorCode::cancelled ||
+           ctx.cancel_requested.load(std::memory_order_acquire))
+              ? ExportState::cancelled
+              : ExportState::failed;
+      return WavExportResult{
+          st, st == ExportState::cancelled ? core::ErrorCode::cancelled : measured.error(), 0};
+    }
+    norm_plan = measured.value();
+  }
+
   ffmpeg::SampleConverter converter;
   if (const core::Status conv_ok = converter.configure(
           ffmpeg::SampleFormat::f32_interleaved, afmt.sample_rate, afmt.effective_layout(),
@@ -245,6 +471,7 @@ WavExportResult run_wav_export(const WavExportContext& ctx) {
 
   std::uint64_t data_bytes = 0;
   WavCommitter wav_committer(converter, wav, out_ch, use_f32, data_bytes);
+  wav_committer.configure_normalization(norm_plan, out_rate);
   AudioSinkDetachGuard sink_guard(&ctx.graph, false);
   if (const core::Status attached = ctx.graph.audio()->attach_offline_sink(wav_committer);
       !attached.ok()) {
@@ -267,6 +494,9 @@ WavExportResult run_wav_export(const WavExportContext& ctx) {
   core::Status wav_err = pump_audio_range(*ctx.graph.audio(), cur_sample, end_sample, ctx.run_epoch,
                                           ctx.cancel_view, ctx.cancel_requested,
                                           /*flush_tail=*/true, &progress);
+  if (wav_err.ok()) {
+    wav_err = wav_committer.flush();
+  }
 
   sink_guard.detach();
   if (wav_err.ok()) {
