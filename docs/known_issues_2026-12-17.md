@@ -16,7 +16,7 @@
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
-| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、Flip/`FillMode`、复合片段草稿入口与文字字幕轨 |
+| `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度/镜像翻转（`flip_x`/`flip_y`）与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、复合片段草稿入口与文字字幕轨 |
 | `KI-08` | 🟡 P1 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动烘焙 EOTF + Bradford 矩阵进线性工作空间）已落地 GPU `ColorNormalizeOp`；剩余无 `.cube` 时的 `src_color_override` 与 CPU 兜底路径 LUT 求值 |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | 音频变速会变调（缺少 Time-Stretch）；缺少响度归一化（ITU-R BS.1770 / EBU R128 LUFS）与 Audio Ducking |
@@ -89,10 +89,10 @@
 - **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
 - **已收口部分**：
   1. `eval_transition()` 与 `eval_effect()` 已共用 `execute_yafx_package()` 接入 `.yafx` Phase 1–5 自定义单/多 Pass GPU 管线与 Lua 5.4.7 参数脚本沙箱；
-  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
+  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度 / 水平垂直镜像（`flip_x`/`flip_y`）以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
 - **剩余缺口**：
   1. `eval_mask_apply()` 仍为直通占位，跨轨遮罩（`matte_source_track`）与调节层（`is_adjustment_layer`）尚未接入草稿与着色器；
-  2. 仍缺少水平/垂直镜像（Flip）、片段级 `FillMode`、复合片段（`compound_clips`）草稿入口与文字/SRT·ASS 字幕轨。
+  2. 仍缺少复合片段（`compound_clips`）草稿入口与文字/SRT·ASS 字幕轨。
 
 ---
 

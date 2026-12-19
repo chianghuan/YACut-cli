@@ -178,6 +178,8 @@ struct DraftTransform {
   core::AnimTrack<double> rotation_deg{0.0};
   core::AnimTrack<double> anchor_x{0.5};
   core::AnimTrack<double> anchor_y{0.5};
+  bool flip_x = false;
+  bool flip_y = false;
 
   bool operator==(const DraftTransform&) const noexcept = default;
 };

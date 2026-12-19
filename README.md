@@ -62,7 +62,7 @@
 
 ### 3. 特效、转场与 NLE 表现力（`.yafx` 转场全链路已落地，以下待补齐）
 - **调节层、遮罩与音频特效链扩展（`adjustment` / `MaskApplyOp` / `clip.audio_effects[]`）**：`.yafx` Phase 1–5 转场全链路以及单片段 **`clip.effects[]` + `EffectOp`**（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器，附 `retro_prism.yafx` 与草稿 20）均已打通；待补齐 `MaskApplyOp` 跨轨遮罩、调节层（`adjustment`）与音频算子链 `clip.audio_effects[]`。
-- **构图、字幕、曲线变速与复合片段**：扩充更多内置/`.yafx` 转场与滤镜包；补齐水平/垂直镜像（Flip）、片段级 `FillMode`；文字与 SRT/ASS 字幕轨（CJK 字体排版/描边/阴影/背景框）；曲线变速（`speed_curve` L2 积分 LUT）；复合片段（Compound Clip）。
+- **构图、字幕、曲线变速与复合片段**：扩充更多内置/`.yafx` 转场与滤镜包；文字与 SRT/ASS 字幕轨（CJK 字体排版/描边/阴影/背景框）；曲线变速（`speed_curve` L2 积分 LUT）；复合片段（Compound Clip）。（注：单片段旋转/锚点/透明度/四边 UV 裁剪与水平垂直镜像 `flip_x`/`flip_y` 已全端落地。）
 
 ### 4. 视觉抠像与运动跟踪（VFX & CV，未开始）
 - **色度抠像与智能抠图（Chroma Key & Video Matting）**：支持绿幕/蓝幕色度抠像（含溢色抑制 Spill Suppression 与边缘羽化）以及基于视觉模型的人像/主体智能抠图（Alpha Matting）。

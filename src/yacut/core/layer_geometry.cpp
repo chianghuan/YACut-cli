@@ -56,6 +56,19 @@ std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
     ty = fit_y * transform.scale_y + transform.translate_y;
   }
 
+  // 先围绕画布空间锚点 A = (ax, ay) 执行水平/垂直原位镜像（与正向 scale/rotation 正交），
+  // 再围绕同一锚点执行顺时针旋转：M = T(A) * R(theta) * S(flip) * T(-A) * Base。
+  const double ax = sx * (transform.anchor_x * static_cast<double>(eff_w)) + tx;
+  const double ay = sy * (transform.anchor_y * static_cast<double>(eff_h)) + ty;
+  if (transform.flip_x && eff_w > 0U) {
+    sx = -sx;
+    tx = 2.0 * ax - tx;
+  }
+  if (transform.flip_y && eff_h > 0U) {
+    sy = -sy;
+    ty = 2.0 * ay - ty;
+  }
+
   if (std::fabs(transform.rotation_deg) <= 1e-9 || eff_w == 0U || eff_h == 0U) {
     return {static_cast<float>(sx), 0.0F, 0.0F, 0.0F,
             0.0F, static_cast<float>(sy), 0.0F, 0.0F,
@@ -63,10 +76,6 @@ std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
             static_cast<float>(tx), static_cast<float>(ty), 0.0F, 1.0F};
   }
 
-  // 围绕画布空间锚点 A = base * (anchor_x * eff_w, anchor_y * eff_h) 顺时针旋转：
-  // M = T(A) * R(theta) * T(-A) * Base
-  const double ax = sx * (transform.anchor_x * static_cast<double>(eff_w)) + tx;
-  const double ay = sy * (transform.anchor_y * static_cast<double>(eff_h)) + ty;
   const double rad = transform.rotation_deg * kDegToRad;
   const double cs = std::cos(rad);
   const double sn = std::sin(rad);

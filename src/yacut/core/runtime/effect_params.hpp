@@ -50,6 +50,8 @@ struct LayerTransform {
   double rotation_deg = 0.0;
   double anchor_x = 0.5;
   double anchor_y = 0.5;
+  bool flip_x = false;
+  bool flip_y = false;
 
   bool operator==(const LayerTransform&) const noexcept = default;
 };
@@ -77,6 +79,8 @@ struct AnimatedLayerTransform {
   AnimTrack<double> crop_top{0.0};
   AnimTrack<double> crop_right{0.0};
   AnimTrack<double> crop_bottom{0.0};
+  bool flip_x = false;
+  bool flip_y = false;
 
   static AnimatedLayerTransform from_static(const LayerTransform& lt, double op = 1.0,
                                             const LayerCrop& cr = {}) {
@@ -93,6 +97,8 @@ struct AnimatedLayerTransform {
     out.crop_top = cr.top;
     out.crop_right = cr.right;
     out.crop_bottom = cr.bottom;
+    out.flip_x = lt.flip_x;
+    out.flip_y = lt.flip_y;
     return out;
   }
 
@@ -112,6 +118,8 @@ struct AnimatedLayerTransform {
         rotation_deg.eval(local_ms),
         anchor_x.eval(local_ms),
         anchor_y.eval(local_ms),
+        flip_x,
+        flip_y,
     };
   }
 

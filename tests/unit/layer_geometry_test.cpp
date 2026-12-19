@@ -268,3 +268,47 @@ TEST(LayerGeometry, PhaseBFieldsRoundTripDefaultLayerHasAudioAndPreviewDrafts) {
     EXPECT_TRUE(rt.value().document == d.value().document);
   }
 }
+
+TEST(LayerGeometry, FlipXAndFlipYReflectInPlaceAndRoundTrip) {
+  LayerTransform lt{};
+  lt.flip_x = true;
+  lt.flip_y = false;
+  const auto m = yacut::core::fit_transform_matrix(lt, 200, 100, 200, 100);
+  // 水平原位镜像：sx = -1, tx = 200；源点 (0,0) -> (200,0)，(200,0) -> (0,0)，中心 (100,50) 不变。
+  EXPECT_NEAR(m[0], -1.0F, 1e-5F);
+  EXPECT_NEAR(m[5], 1.0F, 1e-5F);
+  EXPECT_NEAR(m[12], 200.0F, 1e-5F);
+  EXPECT_NEAR(m[13], 0.0F, 1e-5F);
+
+  const auto b = yacut::core::compute_layer_bounds(200, 100, 200, 100, lt);
+  EXPECT_FALSE(b.clipped_empty);
+  EXPECT_NEAR(b.min_x, 0.0, 1e-5);
+  EXPECT_NEAR(b.max_x, 200.0, 1e-5);
+  EXPECT_NEAR(b.min_y, 0.0, 1e-5);
+  EXPECT_NEAR(b.max_y, 100.0, 1e-5);
+  EXPECT_TRUE(yacut::core::point_in_obb(b, Vec2{100.0, 50.0}));
+  EXPECT_FALSE(yacut::core::point_in_obb(b, Vec2{250.0, 50.0}));
+
+  constexpr std::string_view kDraft = R"json({
+    "version": 2,
+    "canvas": {"width": 640, "height": 360},
+    "assets": {"a1": "media/a.mp4"},
+    "tracks": [
+      {"id": "v0", "kind": "video", "clips": [
+        {"id": "c0", "type": "video", "asset": "a1",
+         "timeline": {"start": 0, "end": 1000}, "source": {"in": 0}}
+      ]}
+    ],
+    "params": {"clips": {"c0": {"flip_x": true, "flip_y": true}}}
+  })json";
+  const auto parsed = yacut::draft::parse_draft(kDraft);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_TRUE(parsed.value().warnings.empty());
+  const auto& cp = parsed.value().document.params->clip_params("v0", "c0");
+  EXPECT_TRUE(cp.transform.flip_x);
+  EXPECT_TRUE(cp.transform.flip_y);
+
+  const auto rt = yacut::draft::parse_draft(yacut::draft::serialize_draft(parsed.value().document));
+  ASSERT_TRUE(rt.has_value());
+  EXPECT_TRUE(rt.value().document == parsed.value().document);
+}

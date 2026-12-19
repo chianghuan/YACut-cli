@@ -926,6 +926,8 @@ core::AnimatedLayerTransform compile_animated_layer_params(const DraftClipParams
   out.rotation_deg = cp.transform.rotation_deg;
   out.anchor_x = cp.transform.anchor_x;
   out.anchor_y = cp.transform.anchor_y;
+  out.flip_x = cp.transform.flip_x;
+  out.flip_y = cp.transform.flip_y;
   out.opacity = cp.opacity;
   out.crop_left = cp.crop_left;
   out.crop_top = cp.crop_top;
@@ -1031,6 +1033,19 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
   read_anim_field("rotation", 0.0, cp.transform.rotation_deg);
   read_anim_field("anchor_x", 0.5, cp.transform.anchor_x);
   read_anim_field("anchor_y", 0.5, cp.transform.anchor_y);
+  auto read_bool_field = [&](const char* key, bool& dst) {
+    if (const json* v = find_field(obj, key); v != nullptr) {
+      if (v->is_null()) {
+        dst = false;
+      } else if (v->is_boolean()) {
+        dst = v->get<bool>();
+      } else {
+        push_warning(warnings, label + "." + key + ": must be a boolean; ignored");
+      }
+    }
+  };
+  read_bool_field("flip_x", cp.transform.flip_x);
+  read_bool_field("flip_y", cp.transform.flip_y);
   read_anim_field("opacity", 1.0, cp.opacity);
   read_anim_field("crop_left", 0.0, cp.crop_left);
   read_anim_field("crop_top", 0.0, cp.crop_top);
@@ -2263,6 +2278,12 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (cp.transform.anchor_y != core::AnimTrack<double>(0.5)) {
           entry["anchor_y"] = serialize_anim_double(cp.transform.anchor_y);
+        }
+        if (cp.transform.flip_x) {
+          entry["flip_x"] = true;
+        }
+        if (cp.transform.flip_y) {
+          entry["flip_y"] = true;
         }
         if (cp.opacity != core::AnimTrack<double>(1.0)) {
           entry["opacity"] = serialize_anim_double(cp.opacity);
