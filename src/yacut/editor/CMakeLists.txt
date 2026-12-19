@@ -21,6 +21,7 @@ add_library(yacut_editor STATIC
   exporter.cpp
   grab_common.cpp
   grabber.cpp
+  media_audio_analyze.cpp
   media_extract.cpp
   media_grabber.cpp
   media_grabber_planner.cpp

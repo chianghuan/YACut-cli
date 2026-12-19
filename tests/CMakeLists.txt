@@ -114,6 +114,7 @@ if(YACUT_FFMPEG_FOUND)
 
   # 编辑器层依赖 ffmpeg 读取/解码，其用例随 ffmpeg 一起注册。
   target_sources(yacut_unit_tests PRIVATE
+    unit/audio_analyze_test.cpp
     unit/audio_pipeline_test.cpp
     unit/display_orientation_test.cpp
     unit/editor_test.cpp
