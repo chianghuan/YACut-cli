@@ -7,6 +7,7 @@ add_executable(yacut_unit_tests
   unit/audio_layout_test.cpp
   unit/audio_output_test.cpp
   unit/audio_effect_test.cpp
+  unit/time_stretch_test.cpp
   unit/cancellation_flow_test.cpp
   unit/timeline_test.cpp
   unit/frame_table_test.cpp

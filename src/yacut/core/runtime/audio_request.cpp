@@ -62,6 +62,7 @@ std::vector<AudioClipRequest> resolve_audio_clip_requests(const Timeline& audio_
     req.fade_out = clip.fade_out;
     req.clip_speed = clip.speed;
     req.effective_speed = clip.speed * effective_transport;
+    req.preserve_pitch = clip.preserve_pitch;
     req.reversed = clip.reversed;
     req.gain = clip.volume;
     requests.push_back(req);

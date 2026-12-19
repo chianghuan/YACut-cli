@@ -49,6 +49,7 @@ struct Clip {
   Timestamp source_in{0};
   Timestamp source_out{0};
   double speed = 1.0;  // 播放速率，必须 > 0
+  bool preserve_pitch = true;  // 变速时保持音频音高（默认开启 WSOLA 变速不变调）
   bool reversed = false;
   // 音频增益：默认 1.0（视频轨默认随视频变速/倒放产出伴随音频）；设为 0 表示静音且不构建音频轨。
   float volume = 1.0F;

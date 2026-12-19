@@ -114,6 +114,7 @@ struct DraftClip {
   // 方案 B：仅保存源起点（毫秒），image 恒为 0；源另一端由 (end - start) * speed 推导。
   std::int64_t source_in_ms = 0;
   double speed = 1.0;
+  bool preserve_pitch = true;
   bool reversed = false;
   // 音画分离开关（仅 video 片段有效）：置 false 时视频片段不产生伴随音频。
   bool has_audio = true;

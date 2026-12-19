@@ -450,6 +450,16 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     }
   }
 
+  bool preserve_pitch = true;
+  if (!is_image && find_field(clip_object, "preserve_pitch") != nullptr) {
+    const auto value = read_bool(clip_object, "preserve_pitch");
+    if (value) {
+      preserve_pitch = *value;
+    } else {
+      warnings.push_back(label + ": preserve_pitch must be boolean; using true");
+    }
+  }
+
   std::uint32_t layer = default_layer;
   if (find_field(clip_object, "layer") != nullptr) {
     const auto value = read_int(clip_object, "layer");
@@ -488,6 +498,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   clip.timeline_end_ms = *end;
   clip.source_in_ms = source_begin;
   clip.speed = speed;
+  clip.preserve_pitch = preserve_pitch;
   clip.reversed = reversed;
   clip.has_audio = has_audio;
 
@@ -2347,6 +2358,9 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         if (clip.speed != 1.0) {
           clip_obj["speed"] = clip.speed;
         }
+        if (!clip.preserve_pitch) {
+          clip_obj["preserve_pitch"] = false;
+        }
         if (clip.reversed) {
           clip_obj["reversed"] = true;
         }
@@ -2703,6 +2717,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       clip.source_in = exp.source_in;
       clip.source_out = exp.source_out;
       clip.speed = exp.speed;
+      clip.preserve_pitch = exp.is_image ? true : clip_spec.preserve_pitch;
       clip.reversed = exp.reversed;
       clip.volume = exp.is_image ? 0.0F : volume;
       clip.fade_in = exp.is_image ? Timestamp{0} : fade_in;

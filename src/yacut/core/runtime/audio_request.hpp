@@ -96,6 +96,7 @@ struct AudioClipRequest {
   std::chrono::nanoseconds fade_out{0};
   double clip_speed = 1.0;
   double effective_speed = 1.0;  // clip_speed * transport_speed
+  bool preserve_pitch = true;
   bool reversed = false;
   bool muted = false;
   float gain = 1.0F;

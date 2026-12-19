@@ -17,6 +17,7 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
+#include "yacut/core/dsp/time_stretcher.hpp"
 #include "yacut/core/runtime/run_on.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
@@ -399,6 +400,7 @@ class AudioTrackDecoder final {
   void reset_local_state() {
     forward_window_.clear();
     reverse_window_.clear();
+    stretch_states_.clear();
     last_clip_gain_.clear();
     eof_ = false;
     if (decoder_ != nullptr && decoder_configured_) {
@@ -423,6 +425,7 @@ class AudioTrackDecoder final {
     source_has_no_audio_ = true;
     forward_window_.clear();
     reverse_window_.clear();
+    stretch_states_.clear();
     eof_ = false;
   }
 
@@ -475,6 +478,7 @@ class AudioTrackDecoder final {
       source_has_no_audio_ = true;
       forward_window_.clear();
       reverse_window_.clear();
+      stretch_states_.clear();
       eof_ = false;
       return {};
     }
@@ -528,6 +532,7 @@ class AudioTrackDecoder final {
     target_format_ = target_format;
     forward_window_.clear();
     reverse_window_.clear();
+    stretch_states_.clear();
     eof_ = false;
     return {};
   }
@@ -629,34 +634,237 @@ class AudioTrackDecoder final {
     return {};
   }
 
+  struct StretchState {
+    core::dsp::TimeStretcher stretcher;
+    bool active = false;
+    core::ClipId clip_id = 0;
+    bool reversed = false;
+    std::chrono::nanoseconds expected_timeline_start{0};
+    std::chrono::nanoseconds fed_source_ts{0};
+    std::vector<std::vector<float>> feed_channels;
+    std::vector<float*> feed_ptrs;
+    std::vector<std::vector<float>> pop_channels;
+    std::vector<float*> pop_ptrs;
+
+    void reset() noexcept {
+      stretcher.reset();
+      active = false;
+      clip_id = 0;
+      reversed = false;
+      expected_timeline_start = std::chrono::nanoseconds::zero();
+      fed_source_ts = std::chrono::nanoseconds::zero();
+    }
+
+    void ensure_scratch(std::uint32_t channels, std::size_t feed_frames, std::size_t pop_frames) {
+      if (feed_channels.size() != channels) {
+        feed_channels.assign(channels, {});
+        feed_ptrs.resize(channels, nullptr);
+      }
+      for (std::uint32_t c = 0; c < channels; ++c) {
+        feed_channels[c].resize(feed_frames);
+        feed_ptrs[c] = feed_channels[c].data();
+      }
+      if (pop_channels.size() != channels) {
+        pop_channels.assign(channels, {});
+        pop_ptrs.resize(channels, nullptr);
+      }
+      for (std::uint32_t c = 0; c < channels; ++c) {
+        pop_channels[c].resize(pop_frames);
+        pop_ptrs[c] = pop_channels[c].data();
+      }
+    }
+  };
+
+  static bool should_time_stretch(const AudioClipRequest& clip) noexcept {
+    return clip.preserve_pitch && std::isfinite(clip.effective_speed) &&
+           std::fabs(clip.effective_speed - 1.0) > 1e-4;
+  }
+
+  static bool is_stretch_continuous(const StretchState& st, const AudioClipRequest& clip,
+                                    AudioFormat fmt) noexcept {
+    if (!st.active || st.clip_id != clip.clip_id || st.reversed != clip.reversed) {
+      return false;
+    }
+    if (st.stretcher.sample_rate() != fmt.sample_rate ||
+        st.stretcher.channel_count() != fmt.channel_count) {
+      return false;
+    }
+    const auto delta = clip.slice_timeline_start - st.expected_timeline_start;
+    const auto abs_delta = (delta >= std::chrono::nanoseconds::zero()) ? delta : -delta;
+    return abs_delta <= std::chrono::milliseconds(5);
+  }
+
+  static void reset_or_update_stretch(StretchState& st, const AudioClipRequest& clip,
+                                      AudioFormat fmt, std::chrono::nanoseconds start_source_ts,
+                                      bool force_reset) {
+    const bool format_changed = st.stretcher.sample_rate() != fmt.sample_rate ||
+                                st.stretcher.channel_count() != fmt.channel_count;
+    if (format_changed) {
+      st.stretcher.configure(fmt.sample_rate, fmt.channel_count);
+    }
+    if (force_reset || format_changed || !is_stretch_continuous(st, clip, fmt)) {
+      st.stretcher.reset();
+      st.stretcher.set_speed(clip.effective_speed);
+      st.active = true;
+      st.clip_id = clip.clip_id;
+      st.reversed = clip.reversed;
+      st.fed_source_ts = start_source_ts;
+    } else {
+      st.stretcher.set_speed(clip.effective_speed);
+    }
+  }
+
+  Status seek_forward_window(std::chrono::nanoseconds target_start) {
+    forward_window_.clear();
+    eof_ = false;
+    if (decoder_ != nullptr) {
+      static_cast<void>(decoder_->flush());
+    }
+    static_cast<void>(converter_.reset());
+    reader_->set_abort(false);
+    const std::chrono::nanoseconds seek_pos =
+        target_start > kDecoderPrerollMargin ? (target_start - kDecoderPrerollMargin)
+                                             : std::chrono::nanoseconds::zero();
+    if (const Status sought = reader_->seek(seek_pos); !sought.ok()) {
+      return sought;
+    }
+    last_reader_reversed_ = false;
+    return {};
+  }
+
+  Status ensure_reverse_window_covers(const AudioRequest& request, const AudioClipRequest& clip,
+                                      std::chrono::nanoseconds need_lo,
+                                      std::chrono::nanoseconds need_hi) {
+    const bool at_file_start = reverse_window_.start_ts() <= std::chrono::milliseconds(5);
+    const bool start_covered =
+        at_file_start ? (reverse_window_.start_ts() <= need_lo)
+                      : (reverse_window_.start_ts() + kDecoderPrerollMargin <= need_lo);
+    const bool covered =
+        reverse_window_.valid && start_covered && reverse_window_.end_ts() >= need_hi;
+    if (covered) {
+      return {};
+    }
+
+    const std::chrono::nanoseconds clip_hi = std::max(clip.clip_source_in, clip.clip_source_out);
+    const std::chrono::nanoseconds win_end =
+        std::min(clip_hi, need_hi + std::chrono::milliseconds(50));
+    const std::chrono::nanoseconds raw_start =
+        win_end > kReverseWindowDuration ? (win_end - kReverseWindowDuration)
+                                         : std::chrono::nanoseconds::zero();
+    const std::chrono::nanoseconds target_lo = std::min(need_lo, raw_start);
+    // 倒放窗向前多预滚 100ms 给 AAC 解码器完成 MDCT 预热，避免切窗时出现衰减咔哒声。
+    const std::chrono::nanoseconds seek_start =
+        target_lo > kDecoderPrerollMargin ? (target_lo - kDecoderPrerollMargin)
+                                          : std::chrono::nanoseconds::zero();
+
+    reverse_window_.clear();
+    eof_ = false;
+    if (decoder_ != nullptr) {
+      static_cast<void>(decoder_->flush());
+    }
+    static_cast<void>(converter_.reset());
+    reader_->set_abort(false);
+    if (const Status sought = reader_->seek(seek_start); !sought.ok()) {
+      return sought;
+    }
+    last_reader_reversed_ = true;
+    return decode_until(request, reverse_window_, win_end);
+  }
+
   Status render_forward_slice(const AudioRequest& request, const AudioClipRequest& clip,
                               AudioBlock& output, const core::EffectParams* params) {
     if (std::max(clip.source_start, clip.source_end) <= std::chrono::nanoseconds::zero()) {
       return {};
     }
-    const std::chrono::nanoseconds need_start = std::max(std::chrono::nanoseconds::zero(),
-                                                         clip.source_start);
+    const std::chrono::nanoseconds need_start =
+        std::max(std::chrono::nanoseconds::zero(), clip.source_start);
     const std::chrono::nanoseconds need_end = std::max(need_start, clip.source_end);
-
     const bool mode_switched = last_reader_reversed_.has_value() && *last_reader_reversed_;
+
+    if (should_time_stretch(clip)) {
+      StretchState& st = stretch_states_[clip.clip_id];
+      const bool continuous = !mode_switched && is_stretch_continuous(st, clip, output.format);
+      const std::chrono::nanoseconds read_start = continuous ? st.fed_source_ts : need_start;
+      const bool need_seek =
+          mode_switched || !forward_window_.valid || read_start < forward_window_.start_ts() ||
+          read_start > forward_window_.end_ts() + kForwardSeekThreshold;
+      if (need_seek) {
+        if (const Status sought = seek_forward_window(need_start); !sought.ok()) {
+          return sought;
+        }
+      }
+      reset_or_update_stretch(st, clip, output.format, need_start,
+                              /*force_reset=*/need_seek || mode_switched);
+
+      const std::uint32_t channels = output.format.channel_count;
+      const std::uint32_t sr = output.format.sample_rate;
+      const auto out_frames = static_cast<std::size_t>(clip.output_frames);
+      const std::chrono::nanoseconds clip_hi =
+          std::max(clip.clip_source_in, clip.clip_source_out);
+      const long double sample_ns = 1'000'000'000.0L / static_cast<long double>(sr);
+      constexpr std::size_t kFeedChunk = 1024U;
+      constexpr int kMaxFeedIterations = 64;
+
+      st.ensure_scratch(channels, kFeedChunk, out_frames);
+      for (int iter = 0; iter < kMaxFeedIterations && st.stretcher.available_frames() < out_frames;
+           ++iter) {
+        if (st.fed_source_ts >= clip_hi) {
+          st.stretcher.flush();
+          break;
+        }
+        const std::int64_t rem_samples =
+            core::time_to_sample(clip_hi - st.fed_source_ts, sr);
+        const std::size_t chunk =
+            std::min<std::size_t>(kFeedChunk, static_cast<std::size_t>(std::max<std::int64_t>(1, rem_samples)));
+        const std::chrono::nanoseconds chunk_end =
+            std::min(clip_hi, st.fed_source_ts + core::sample_to_time(static_cast<std::int64_t>(chunk), sr));
+        if (const Status dec = decode_until(request, forward_window_, chunk_end); !dec.ok()) {
+          return dec;
+        }
+        if (eof_ && (!forward_window_.valid || st.fed_source_ts >= forward_window_.end_ts())) {
+          st.stretcher.flush();
+          break;
+        }
+        const long double base_ns = static_cast<long double>(st.fed_source_ts.count());
+        for (std::size_t i = 0; i < chunk; ++i) {
+          const std::chrono::nanoseconds ts{
+              static_cast<std::int64_t>(base_ns + sample_ns * static_cast<long double>(i))};
+          for (std::uint32_t c = 0; c < channels; ++c) {
+            st.feed_channels[c][i] = forward_window_.sample_at(c, ts);
+          }
+        }
+        st.stretcher.push_planar(st.feed_ptrs.data(), chunk);
+        st.fed_source_ts = chunk_end;
+      }
+
+      const std::size_t popped = st.stretcher.pop_planar(st.pop_ptrs.data(), out_frames);
+      if (popped < out_frames) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
+          std::fill(st.pop_channels[c].begin() + static_cast<std::ptrdiff_t>(popped),
+                    st.pop_channels[c].end(), 0.0F);
+        }
+      }
+
+      mix_samples_into(clip, output, params, last_clip_gain_,
+                       [&](std::uint32_t c, std::int64_t i) noexcept -> float {
+                         return st.pop_channels[c][static_cast<std::size_t>(i)];
+                       });
+      st.expected_timeline_start =
+          clip.slice_timeline_start + core::sample_to_time(clip.output_frames, sr);
+
+      if (st.fed_source_ts > kForwardRetainMargin) {
+        forward_window_.trim_before(st.fed_source_ts - kForwardRetainMargin);
+      }
+      return {};
+    }
+
     const bool need_seek =
         mode_switched || !forward_window_.valid || need_start < forward_window_.start_ts() ||
         need_start > forward_window_.end_ts() + kForwardSeekThreshold;
     if (need_seek) {
-      forward_window_.clear();
-      eof_ = false;
-      if (decoder_ != nullptr) {
-        static_cast<void>(decoder_->flush());
-      }
-      static_cast<void>(converter_.reset());
-      reader_->set_abort(false);
-      const std::chrono::nanoseconds seek_pos =
-          need_start > kDecoderPrerollMargin ? (need_start - kDecoderPrerollMargin)
-                                             : std::chrono::nanoseconds::zero();
-      if (const Status sought = reader_->seek(seek_pos); !sought.ok()) {
+      if (const Status sought = seek_forward_window(need_start); !sought.ok()) {
         return sought;
       }
-      last_reader_reversed_ = false;
     }
 
     if (const Status dec = decode_until(request, forward_window_, need_end); !dec.ok()) {
@@ -681,59 +889,92 @@ class AudioTrackDecoder final {
     const std::chrono::nanoseconds need_hi =
         std::max(need_lo, std::max(clip.source_start, clip.source_end));
 
-    const bool at_file_start = reverse_window_.start_ts() <= std::chrono::milliseconds(5);
-    const bool start_covered =
-        at_file_start ? (reverse_window_.start_ts() <= need_lo)
-                      : (reverse_window_.start_ts() + kDecoderPrerollMargin <= need_lo);
-    const bool covered =
-        reverse_window_.valid && start_covered && reverse_window_.end_ts() >= need_hi;
-    if (!covered) {
-      const std::chrono::nanoseconds clip_hi =
-          std::max(clip.clip_source_in, clip.clip_source_out);
-      const std::chrono::nanoseconds win_end =
-          std::min(clip_hi, need_hi + std::chrono::milliseconds(50));
-      const std::chrono::nanoseconds raw_start =
-          win_end > kReverseWindowDuration ? (win_end - kReverseWindowDuration)
-                                           : std::chrono::nanoseconds::zero();
-      const std::chrono::nanoseconds target_lo = std::min(need_lo, raw_start);
-      // 倒放窗向前多预滚 100ms 给 AAC 解码器完成 MDCT 预热，避免切窗时出现衰减咔哒声。
-      const std::chrono::nanoseconds seek_start =
-          target_lo > kDecoderPrerollMargin ? (target_lo - kDecoderPrerollMargin)
-                                            : std::chrono::nanoseconds::zero();
+    if (should_time_stretch(clip)) {
+      StretchState& st = stretch_states_[clip.clip_id];
+      const bool mode_switched = last_reader_reversed_.has_value() && !*last_reader_reversed_;
+      const std::chrono::nanoseconds start_src =
+          std::max(std::chrono::nanoseconds::zero(), clip.source_start);
+      reset_or_update_stretch(st, clip, output.format, start_src, /*force_reset=*/mode_switched);
 
-      reverse_window_.clear();
-      eof_ = false;
-      if (decoder_ != nullptr) {
-        static_cast<void>(decoder_->flush());
+      const std::uint32_t channels = output.format.channel_count;
+      const std::uint32_t sr = output.format.sample_rate;
+      const auto out_frames = static_cast<std::size_t>(clip.output_frames);
+      const std::chrono::nanoseconds clip_lo =
+          std::max(std::chrono::nanoseconds::zero(),
+                   std::min(clip.clip_source_in, clip.clip_source_out));
+      const long double sample_ns = 1'000'000'000.0L / static_cast<long double>(sr);
+      constexpr std::size_t kFeedChunk = 1024U;
+      constexpr int kMaxFeedIterations = 64;
+
+      st.ensure_scratch(channels, kFeedChunk, out_frames);
+      for (int iter = 0; iter < kMaxFeedIterations && st.stretcher.available_frames() < out_frames;
+           ++iter) {
+        if (st.fed_source_ts <= clip_lo) {
+          st.stretcher.flush();
+          break;
+        }
+        const std::int64_t rem_samples =
+            core::time_to_sample(st.fed_source_ts - clip_lo, sr);
+        const std::size_t chunk =
+            std::min<std::size_t>(kFeedChunk, static_cast<std::size_t>(std::max<std::int64_t>(1, rem_samples)));
+        const std::chrono::nanoseconds step_dur =
+            core::sample_to_time(static_cast<std::int64_t>(chunk), sr);
+        const std::chrono::nanoseconds chunk_lo =
+            (st.fed_source_ts > clip_lo + step_dur) ? (st.fed_source_ts - step_dur) : clip_lo;
+        const std::chrono::nanoseconds chunk_hi = st.fed_source_ts;
+        if (const Status cov = ensure_reverse_window_covers(request, clip, chunk_lo, chunk_hi);
+            !cov.ok()) {
+          return cov;
+        }
+        const long double base_ns = static_cast<long double>(st.fed_source_ts.count());
+        for (std::size_t i = 0; i < chunk; ++i) {
+          const std::chrono::nanoseconds ts{
+              static_cast<std::int64_t>(base_ns - sample_ns * static_cast<long double>(i))};
+          for (std::uint32_t c = 0; c < channels; ++c) {
+            st.feed_channels[c][i] = reverse_window_.sample_at(c, ts);
+          }
+        }
+        st.stretcher.push_planar(st.feed_ptrs.data(), chunk);
+        st.fed_source_ts = chunk_lo;
       }
-      static_cast<void>(converter_.reset());
-      reader_->set_abort(false);
-      if (const Status sought = reader_->seek(seek_start); !sought.ok()) {
-        return sought;
+
+      const std::size_t popped = st.stretcher.pop_planar(st.pop_ptrs.data(), out_frames);
+      if (popped < out_frames) {
+        for (std::uint32_t c = 0; c < channels; ++c) {
+          std::fill(st.pop_channels[c].begin() + static_cast<std::ptrdiff_t>(popped),
+                    st.pop_channels[c].end(), 0.0F);
+        }
       }
-      last_reader_reversed_ = true;
-      if (const Status dec = decode_until(request, reverse_window_, win_end); !dec.ok()) {
-        return dec;
-      }
+
+      mix_samples_into(clip, output, params, last_clip_gain_,
+                       [&](std::uint32_t c, std::int64_t i) noexcept -> float {
+                         return st.pop_channels[c][static_cast<std::size_t>(i)];
+                       });
+      st.expected_timeline_start =
+          clip.slice_timeline_start + core::sample_to_time(clip.output_frames, sr);
+      return {};
+    }
+
+    if (const Status cov = ensure_reverse_window_covers(request, clip, need_lo, need_hi);
+        !cov.ok()) {
+      return cov;
     }
 
     sample_slice_into(reverse_window_, clip, output, params, last_clip_gain_);
     return {};
   }
 
-  static void sample_slice_into(const DecodedPcmWindow& window, const AudioClipRequest& clip,
-                                AudioBlock& output, const core::EffectParams* params,
-                                std::unordered_map<core::ClipId, float>& last_clip_gain) {
+  template <typename SampleFn>
+  static void mix_samples_into(const AudioClipRequest& clip, AudioBlock& output,
+                               const core::EffectParams* params,
+                               std::unordered_map<core::ClipId, float>& last_clip_gain,
+                               SampleFn&& get_sample) {
     const std::uint32_t channels = output.format.channel_count;
     const std::int64_t frames = clip.output_frames;
     if (frames <= 0) {
       return;
     }
     const std::int64_t offset = clip.output_offset;
-    const long double start_ns = static_cast<long double>(clip.source_start.count());
-    const long double span_ns =
-        static_cast<long double>((clip.source_end - clip.source_start).count());
-    const long double step_ns = span_ns / static_cast<long double>(frames);
     const long double out_sample_ns =
         output.format.sample_rate > 0
             ? (1'000'000'000.0L / static_cast<long double>(output.format.sample_rate))
@@ -805,10 +1046,8 @@ class AudioTrackDecoder final {
         const float g = (i < ramp_frames) ? (cur_gain + ramp_step * static_cast<float>(i + 1))
                                           : target_gain;
         const float env = apply_fade(i, g);
-        const std::chrono::nanoseconds src_ts{
-            static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
         for (std::uint32_t c = 0; c < channels; ++c) {
-          output.channel_data(c)[offset + i] += window.sample_at(c, src_ts) * env;
+          output.channel_data(c)[offset + i] += get_sample(c, i) * env;
         }
       }
       last_clip_gain[clip.clip_id] =
@@ -828,15 +1067,32 @@ class AudioTrackDecoder final {
         const std::int64_t i = sb_start + k;
         const float g = cur_gain + step * static_cast<float>(k + 1);
         const float env = apply_fade(i, g);
-        const std::chrono::nanoseconds src_ts{
-            static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
         for (std::uint32_t c = 0; c < channels; ++c) {
-          output.channel_data(c)[offset + i] += window.sample_at(c, src_ts) * env;
+          output.channel_data(c)[offset + i] += get_sample(c, i) * env;
         }
       }
       cur_gain = target_gain;
     }
     last_clip_gain[clip.clip_id] = cur_gain;
+  }
+
+  static void sample_slice_into(const DecodedPcmWindow& window, const AudioClipRequest& clip,
+                                AudioBlock& output, const core::EffectParams* params,
+                                std::unordered_map<core::ClipId, float>& last_clip_gain) {
+    const std::int64_t frames = clip.output_frames;
+    if (frames <= 0) {
+      return;
+    }
+    const long double start_ns = static_cast<long double>(clip.source_start.count());
+    const long double span_ns =
+        static_cast<long double>((clip.source_end - clip.source_start).count());
+    const long double step_ns = span_ns / static_cast<long double>(frames);
+    mix_samples_into(clip, output, params, last_clip_gain,
+                     [&](std::uint32_t c, std::int64_t i) noexcept -> float {
+                       const std::chrono::nanoseconds src_ts{
+                           static_cast<std::int64_t>(start_ns + step_ns * static_cast<long double>(i))};
+                       return window.sample_at(c, src_ts);
+                     });
   }
 
   std::string name_;
@@ -870,6 +1126,7 @@ class AudioTrackDecoder final {
 
   DecodedPcmWindow forward_window_;
   DecodedPcmWindow reverse_window_;
+  std::unordered_map<core::ClipId, StretchState> stretch_states_;
   std::optional<bool> last_reader_reversed_;
   bool eof_ = false;
 

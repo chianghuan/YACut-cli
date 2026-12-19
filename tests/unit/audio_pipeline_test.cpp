@@ -1305,3 +1305,176 @@ TEST(AudioPipeline, CorruptAudioClipDegradesToSilenceInPlaybackAndExport) {
     export_pipeline.shutdown();
   }
 }
+
+TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
+  // 生成临时 48kHz 立体声 440Hz 纯正弦 WAV 文件（2.0s），端到端验证 AudioPipeline 变速不变调与变调路径。
+  constexpr std::uint32_t kSampleRate = 48000;
+  constexpr std::uint16_t kChannels = 2;
+  constexpr std::uint32_t kTotalFrames = kSampleRate * 2;
+  constexpr double kFreqHz = 440.0;
+  constexpr double kTwoPi = 6.28318530717958647692;
+
+  const std::filesystem::path wav_path =
+      std::filesystem::temp_directory_path() / "yacut_time_stretch_440hz.wav";
+  {
+    std::ofstream out(wav_path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(out.good());
+    const std::uint32_t data_bytes = kTotalFrames * kChannels * sizeof(std::int16_t);
+    const std::uint32_t riff_size = 36U + data_bytes;
+    const std::uint32_t fmt_size = 16U;
+    const std::uint16_t audio_fmt = 1U;  // PCM
+    const std::uint32_t byte_rate = kSampleRate * kChannels * sizeof(std::int16_t);
+    const std::uint16_t block_align = kChannels * sizeof(std::int16_t);
+    const std::uint16_t bits_per_sample = 16U;
+
+    out.write("RIFF", 4);
+    out.write(reinterpret_cast<const char*>(&riff_size), 4);
+    out.write("WAVE", 4);
+    out.write("fmt ", 4);
+    out.write(reinterpret_cast<const char*>(&fmt_size), 4);
+    out.write(reinterpret_cast<const char*>(&audio_fmt), 2);
+    out.write(reinterpret_cast<const char*>(&kChannels), 2);
+    out.write(reinterpret_cast<const char*>(&kSampleRate), 4);
+    out.write(reinterpret_cast<const char*>(&byte_rate), 4);
+    out.write(reinterpret_cast<const char*>(&block_align), 2);
+    out.write(reinterpret_cast<const char*>(&bits_per_sample), 2);
+    out.write("data", 4);
+    out.write(reinterpret_cast<const char*>(&data_bytes), 4);
+
+    std::vector<std::int16_t> pcm(kTotalFrames * kChannels);
+    for (std::uint32_t i = 0; i < kTotalFrames; ++i) {
+      const double s = 0.7 * std::sin(kTwoPi * kFreqHz * static_cast<double>(i) /
+                                      static_cast<double>(kSampleRate));
+      const auto sample = static_cast<std::int16_t>(std::llround(s * 32767.0));
+      pcm[i * 2] = sample;
+      pcm[i * 2 + 1] = sample;
+    }
+    out.write(reinterpret_cast<const char*>(pcm.data()),
+              static_cast<std::streamsize>(data_bytes));
+    ASSERT_TRUE(out.good());
+  }
+
+  const std::u8string wav_u8 = wav_path.u8string();
+  const std::string wav_str(wav_u8.begin(), wav_u8.end());
+
+  auto measure_zcr_hz = [](const std::vector<float>& interleaved) -> double {
+    const std::size_t frames = interleaved.size() / 2;
+    const std::size_t begin = frames / 5;
+    const std::size_t end = frames - begin;
+    std::size_t crossings = 0;
+    for (std::size_t i = begin + 1; i < end; ++i) {
+      if (interleaved[(i - 1) * 2] <= 0.0F && interleaved[i * 2] > 0.0F) {
+        ++crossings;
+      }
+    }
+    return static_cast<double>(crossings) /
+           (static_cast<double>(end - begin) / static_cast<double>(kSampleRate));
+  };
+
+  auto render_offline = [&](double speed, bool preserve_pitch, std::int64_t render_frames,
+                            std::vector<float>& out_samples) {
+    EditorRuntime runtime(30);
+    EditorContent content;
+    content.assets.emplace(1, yacut::editor::AssetEntry{wav_str});
+    content.track_kinds.emplace(1, TrackKind::audio);
+    content.duration = std::chrono::milliseconds(1500);
+
+    yacut::core::Clip clip;
+    clip.id = 1;
+    clip.track = 1;
+    clip.asset_id = 1;
+    clip.timeline_start = std::chrono::milliseconds(0);
+    clip.source_in = std::chrono::milliseconds(0);
+    clip.source_out = std::chrono::milliseconds(1800);
+    clip.speed = speed;
+    clip.preserve_pitch = preserve_pitch;
+    ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+    RecordingAudioCommitter committer;
+    AudioPipeline pipeline(runtime, committer);
+    ASSERT_TRUE(pipeline.compile(content).ok());
+
+    constexpr std::int64_t kBlock = 960;
+    for (std::int64_t start = 0; start < render_frames; start += kBlock) {
+      AudioRequest req =
+          pipeline.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
+      const AudioResult res = yacut::core::sync_wait(pipeline.execute(req));
+      ASSERT_TRUE(res.ok());
+    }
+    pipeline.shutdown();
+    out_samples = std::move(committer.samples);
+  };
+
+  // 1) 2.0x + preserve_pitch=true：音高保持 ~440Hz（±3%）。
+  std::vector<float> fast_preserved;
+  render_offline(2.0, true, 38400, fast_preserved);
+  EXPECT_NEAR(measure_zcr_hz(fast_preserved), kFreqHz, kFreqHz * 0.03);
+
+  // 2) 2.0x + preserve_pitch=false：线性插值变调，频率升高至 ~880Hz（±3%）。
+  std::vector<float> fast_shifted;
+  render_offline(2.0, false, 38400, fast_shifted);
+  EXPECT_NEAR(measure_zcr_hz(fast_shifted), kFreqHz * 2.0, kFreqHz * 2.0 * 0.03);
+
+  // 3) 0.5x + preserve_pitch=true：慢放仍保持 ~440Hz（±3%）。
+  std::vector<float> slow_preserved;
+  render_offline(0.5, true, 38400, slow_preserved);
+  EXPECT_NEAR(measure_zcr_hz(slow_preserved), kFreqHz, kFreqHz * 0.03);
+
+  // 4) 实时预览（SpscAudioRingBuffer）与离线导出（OfflineAudioSink）共享完全一致的确定性 DSP 路径。
+  {
+    EditorRuntime runtime(30);
+    EditorContent content;
+    content.assets.emplace(1, yacut::editor::AssetEntry{wav_str});
+    content.track_kinds.emplace(1, TrackKind::audio);
+    content.duration = std::chrono::milliseconds(1000);
+
+    yacut::core::Clip clip;
+    clip.id = 1;
+    clip.track = 1;
+    clip.asset_id = 1;
+    clip.timeline_start = std::chrono::milliseconds(0);
+    clip.source_in = std::chrono::milliseconds(0);
+    clip.source_out = std::chrono::milliseconds(1500);
+    clip.speed = 1.5;
+    clip.preserve_pitch = true;
+    ASSERT_TRUE(content.timeline.add_clip(clip).ok());
+
+    RecordingAudioCommitter offline_committer;
+    AudioPipeline offline_pipeline(runtime, offline_committer);
+    ASSERT_TRUE(offline_pipeline.compile(content).ok());
+
+    AudioPipeline realtime_pipeline(runtime);
+    ASSERT_TRUE(realtime_pipeline.compile(content).ok());
+    realtime_pipeline.ring()->reset(0);
+
+    std::vector<float> realtime_samples;
+    constexpr std::int64_t kBlock = 960;
+    for (std::int64_t start = 0; start < 9600; start += kBlock) {
+      AudioRequest off_req =
+          offline_pipeline.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(offline_pipeline.execute(off_req)).ok());
+
+      AudioRequest rt_req =
+          realtime_pipeline.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(realtime_pipeline.execute(rt_req)).ok());
+
+      std::vector<float> chunk(static_cast<std::size_t>(kBlock) * 2, 0.0F);
+      ASSERT_EQ(realtime_pipeline.ring()->read_or_silence(chunk),
+                static_cast<std::size_t>(kBlock));
+      realtime_samples.insert(realtime_samples.end(), chunk.begin(), chunk.end());
+    }
+
+    ASSERT_EQ(realtime_samples.size(), offline_committer.samples.size());
+    float max_diff = 0.0F;
+    for (std::size_t i = 0; i < realtime_samples.size(); ++i) {
+      max_diff = std::max(max_diff, std::fabs(realtime_samples[i] - offline_committer.samples[i]));
+    }
+    EXPECT_NEAR(max_diff, 0.0F, 1e-6F);
+
+    offline_pipeline.shutdown();
+    realtime_pipeline.shutdown();
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(wav_path, ec);
+}
