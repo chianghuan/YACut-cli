@@ -21,7 +21,7 @@
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | WSOLA 变速不变调（`preserve_pitch`）与 ITU-R BS.1770-4 LUFS 两遍响度归一化 + 4× True Peak Limiter 已落地（2026-12-19）；剩余 Audio Ducking 与混音热路径 SIMD/`vDSP` 向量化 |
 | `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
-| `KI-12` | 🟢 P2 | 工具链与交付 | `apps` / `editor` | 独立 `yacut-cli` 可执行目标、结构化 JSON 协议、草稿强校验器与 Workflow/Export Preset 体系尚未落地 |
+| `KI-12` | ✅ 已解决 | 工具链与交付 | `apps/yacut_cli` / `draft` / `editor` | 已落地 Workflow/Export Preset + Preflight、Draft v1 JSON Schema 与字段级校验器、`analyze_media_audio` 单遍音频感知，以及独立无头 `yacut` CLI（`presets`/`probe`/`inspect-video`/`extract-audio`/`validate`/`export`/`audio analyze` + `--json`/JSONL 协议，2026-12-19 收口） |
 | `KI-13` | 🟢 P2 | 高阶工程能力 | `editor` / `pipeline` | 缺少增量编辑命令与 Undo/Redo、代理剪辑（Proxy Media）自动切换与导出断点续导 |
 
 ---
@@ -131,12 +131,13 @@
 
 ---
 
-### `KI-12`（🟢 P2）：`yacut-cli` 命令行目标与 Workflow / Export Preset 体系尚未落地
+### `KI-12`（✅ 已解决，2026-12-19 收口）：`yacut-cli` 命令行、Draft v1 强校验器、音频感知与 Preset 体系已全部落地
 
-- **涉及文件**：`apps/`、[`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp)、[`src/yacut/editor/exporter.hpp`](../src/yacut/editor/exporter.hpp)
-- **问题描述**：
-  1. 仓库目前仅有 `macos_preview` / `windows_preview` 桌面预览程序，独立的无头 `yacut-cli`（`probe` / `inspect-video` / `extract-audio` / `validate` / `export` / `audio analyze` + `--json` 协议 + 版本化 `draft.schema.json`）尚未实现；
-  2. 尚未收口面向创作与平台交付的 **Workflow Preset + Export Preset + Preflight 跨层校验**（设计详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）。
+- **涉及文件**：[`apps/yacut_cli/`](../apps/yacut_cli/cli_commands.cpp)、[`src/yacut/draft/draft_validator.cpp`](../src/yacut/draft/draft_validator.cpp)、[`src/yacut/editor/media_audio_analyze.cpp`](../src/yacut/editor/media_audio_analyze.cpp)、[`src/yacut/editor/presets.cpp`](../src/yacut/editor/presets.cpp)、[`docs/schema/draft.v1.schema.json`](schema/draft.v1.schema.json)、[`docs/draft_v1_schema_guide.md`](draft_v1_schema_guide.md)
+- **收口结果**：
+  1. 落地独立无头 `yacut` 可执行目标（`YACUT_BUILD_CLI=ON`），覆盖 `presets` / `probe` / `inspect-video` / `extract-audio` / `validate` / `export` / `audio analyze` 子命令、统一 `--json` 结构化信封、JSONL 流式进度/结果事件与标准化退出码（`0`/`1`/`2`/`3`）；
+  2. 落地 Draft v1 JSON Schema 2020-12、AI Agent 编写指南、纯 C++20 字段级校验器 `draft::validate_draft_json()`（JSON Pointer 路径定位、错误码、修复建议与可选素材/LUT 可达性检查）及单遍流式音频感知引擎 `editor::analyze_media_audio()`（LUFS / 4× True Peak / 波形峰值 / 静音段检测）；
+  3. 落地 5 档 Workflow Preset、17 档 Export Preset 与 `validate_preset_compatibility()` Preflight 校验。
 
 ---
 

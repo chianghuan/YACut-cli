@@ -359,7 +359,7 @@ TEST(YacutCli, ValidateValidAndBrokenDraft) {
   EXPECT_TRUE(ok_json.at("ok").get<bool>());
   EXPECT_TRUE(ok_json.at("data").at("valid").get<bool>());
 
-  // Broken draft: missing asset file -> exit 3
+  // Broken draft: missing asset file -> exit 3 with JSON Pointer path
   const std::filesystem::path missing_asset_draft = tmp.dir / "missing_asset.json";
   write_file_text(missing_asset_draft, make_short_draft_json("does_not_exist.mp4"));
   const ProcessResult miss_res = run_cli_process(
@@ -369,6 +369,50 @@ TEST(YacutCli, ValidateValidAndBrokenDraft) {
   const json miss_json = json::parse(miss_res.stdout_text);
   EXPECT_FALSE(miss_json.at("ok").get<bool>());
   EXPECT_FALSE(miss_json.at("data").at("valid").get<bool>());
+  ASSERT_FALSE(miss_json.at("data").at("errors").empty());
+  EXPECT_EQ(miss_json.at("data").at("errors")[0].at("path").get<std::string>(), "/assets/a1/path");
+
+  // Broken draft: invalid timeline range (end <= start) -> exit 3 with field-level JSON Pointer
+  const std::filesystem::path bad_tl_draft = tmp.dir / "bad_timeline.json";
+  const json bad_tl_doc = {
+      {"version", 1},
+      {"canvas", {{"width", 640}, {"height", 360}}},
+      {"assets", {{"a1", {{"path", "BigBuckBunny-720p.mp4"}}}}},
+      {"tracks",
+       json::array({
+           {
+               {"id", "v1"},
+               {"kind", "video"},
+               {"clips",
+                json::array({
+                    {
+                        {"id", "c1"},
+                        {"type", "video"},
+                        {"asset", "a1"},
+                        {"layer", 0},
+                        {"timeline", {{"start", 1000}, {"end", 500}}},
+                        {"source", {{"in", 0}}},
+                    },
+                })},
+           },
+       })},
+  };
+  write_file_text(bad_tl_draft, bad_tl_doc.dump(2));
+  const ProcessResult tl_res = run_cli_process(
+      {"validate", bad_tl_draft.generic_string(), "--resource-root", sample_media_root(),
+       "--json"});
+  ASSERT_EQ(tl_res.exit_code, 3);
+  const json tl_json = json::parse(tl_res.stdout_text);
+  EXPECT_FALSE(tl_json.at("ok").get<bool>());
+  bool found_timeline_ptr = false;
+  for (const auto& err : tl_json.at("data").at("errors")) {
+    const std::string p = err.value("path", "");
+    if (p.find("/tracks/0/clips/0/timeline") != std::string::npos) {
+      found_timeline_ptr = true;
+      EXPECT_FALSE(err.value("code", "").empty());
+    }
+  }
+  EXPECT_TRUE(found_timeline_ptr);
 
   // Broken draft: malformed JSON -> exit 3
   const std::filesystem::path bad_json_draft = tmp.dir / "broken.json";
@@ -447,10 +491,38 @@ TEST(YacutCli, ExportShortDraftWebCompatH264Jsonl) {
   EXPECT_TRUE(std::filesystem::file_size(out_mp4) > 1024U);
 }
 
-TEST(YacutCli, AudioAnalyzeStubReturnsNotImplemented) {
-  const ProcessResult res = run_cli_process({"audio", "analyze", sample_mp4_path(), "--json"});
-  ASSERT_EQ(res.exit_code, 1);
+TEST(YacutCli, AudioAnalyzeJson) {
+  const std::string av_mp4 = sample_av_mp4_path();
+  ASSERT_TRUE(std::filesystem::exists(av_mp4));
+
+  const ProcessResult res = run_cli_process(
+      {"audio", "analyze", av_mp4, "--silence-db", "-40", "--min-silence-ms", "250", "--peak-ms",
+       "100", "--json"});
+  ASSERT_EQ(res.exit_code, 0);
   const json parsed = json::parse(res.stdout_text);
-  EXPECT_FALSE(parsed.at("ok").get<bool>());
-  EXPECT_EQ(parsed.at("error").at("code").get<std::string>(), "not_implemented");
+  ASSERT_TRUE(parsed.at("ok").get<bool>());
+  EXPECT_EQ(parsed.at("command").get<std::string>(), "audio analyze");
+  const auto& data = parsed.at("data");
+  EXPECT_TRUE(data.at("duration_ms").get<std::int64_t>() > 0);
+  EXPECT_TRUE(data.at("sample_rate").get<std::uint32_t>() > 0U);
+  EXPECT_TRUE(data.at("channels").get<std::uint32_t>() > 0U);
+  EXPECT_TRUE(data.contains("integrated_lufs"));
+  EXPECT_TRUE(data.contains("max_short_term_lufs"));
+  EXPECT_TRUE(data.contains("max_momentary_lufs"));
+  EXPECT_TRUE(data.contains("true_peak_dbtp"));
+  ASSERT_TRUE(data.at("waveform_peaks").is_array());
+  EXPECT_FALSE(data.at("waveform_peaks").empty());
+  EXPECT_TRUE(data.at("silence_segments").is_array());
+
+  // Video-only file without audio stream -> exit 1 (runtime_error / unsupported_format).
+  const ProcessResult no_audio = run_cli_process({"audio", "analyze", sample_mp4_path(), "--json"});
+  ASSERT_EQ(no_audio.exit_code, 1);
+  const json err_json = json::parse(no_audio.stdout_text);
+  EXPECT_FALSE(err_json.at("ok").get<bool>());
+  EXPECT_EQ(err_json.at("error").at("code").get<std::string>(), "unsupported_format");
+
+  // Invalid option -> exit 2 (usage_error).
+  const ProcessResult bad_opt =
+      run_cli_process({"audio", "analyze", av_mp4, "--peak-ms", "0", "--json"});
+  ASSERT_EQ(bad_opt.exit_code, 2);
 }

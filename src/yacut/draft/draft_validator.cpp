@@ -166,9 +166,11 @@ bool is_valid_overflow_policy(std::string_view name) noexcept {
 
 bool file_exists_utf8(const std::string& utf8_path) {
   std::error_code ec;
-  const std::u8string_view u8sv(reinterpret_cast<const char8_t*>(utf8_path.data()),
-                                utf8_path.size());
-  return std::filesystem::exists(std::filesystem::path(u8sv), ec) && !ec;
+  std::u8string u8s(utf8_path.size(), u8'\0');
+  for (std::size_t i = 0; i < utf8_path.size(); ++i) {
+    u8s[i] = static_cast<char8_t>(static_cast<unsigned char>(utf8_path[i]));
+  }
+  return std::filesystem::exists(std::filesystem::path(u8s), ec) && !ec;
 }
 
 struct ValidatorContext {

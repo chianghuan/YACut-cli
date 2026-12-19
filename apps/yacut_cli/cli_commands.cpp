@@ -7,7 +7,9 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -30,9 +32,11 @@
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
+#include "yacut/draft/draft_validator.hpp"
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
+#include "yacut/editor/media_audio_analyze.hpp"
 #include "yacut/editor/media_extract.hpp"
 #include "yacut/editor/media_grabber.hpp"
 #include "yacut/editor/media_probe.hpp"
@@ -132,6 +136,19 @@ std::optional<IntT> parse_integer(std::string_view text) {
     return std::nullopt;
   }
   return value;
+}
+
+std::optional<float> parse_float(std::string_view text) {
+  if (text.empty() || std::isspace(static_cast<unsigned char>(text.front())) != 0) {
+    return std::nullopt;
+  }
+  const std::string buf(text);
+  char* end = nullptr;
+  const float val = std::strtof(buf.c_str(), &end);
+  if (end != buf.c_str() + buf.size() || !std::isfinite(val)) {
+    return std::nullopt;
+  }
+  return val;
 }
 
 std::optional<core::RationalFps> parse_fps(std::string_view text) {
@@ -334,6 +351,15 @@ std::string_view severity_name(editor::PreflightSeverity s) noexcept {
   return "info";
 }
 
+std::string_view validation_severity_name(draft::ValidationSeverity s) noexcept {
+  switch (s) {
+    case draft::ValidationSeverity::info: return "info";
+    case draft::ValidationSeverity::warning: return "warning";
+    case draft::ValidationSeverity::error: return "error";
+  }
+  return "error";
+}
+
 std::string_view error_code_slug(core::ErrorCode code) noexcept {
   switch (code) {
     case core::ErrorCode::none: return "ok";
@@ -504,7 +530,8 @@ void print_usage(std::ostream& out) {
       << "      [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
       << "      [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
       << "      [--resource-root <dir>] [--json]\n"
-      << "  yacut audio analyze <file> [options] [--json]\n";
+      << "  yacut audio analyze <file> [--silence-db N] [--min-silence-ms N]\n"
+      << "      [--peak-ms N] [--json]\n";
 }
 
 // ---- Subcommand: presets ---------------------------------------------------
@@ -1266,51 +1293,42 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
 
   const std::string res_root = resolve_resource_root(draft_path, resource_root);
 
+  json issues = json::array();
   json errors = json::array();
   json warnings = json::array();
   json diagnostics = json::array();
 
-  // HOOK(integrator): plug in yacut::draft::validate_draft_json(*draft_json, res_root) here.
-  const core::Expected<draft::ParseResult> parsed = draft::parse_draft(*draft_json);
+  draft::ValidationOptions val_opts{};
+  val_opts.resource_root = res_root;
+  val_opts.check_asset_files = true;
+  const draft::ValidationReport val_report = draft::validate_draft_json(*draft_json, val_opts);
+
+  for (const auto& issue : val_report.issues) {
+    json item = {
+        {"severity", validation_severity_name(issue.severity)},
+        {"path", issue.path},
+        {"code", issue.code},
+        {"message", issue.message},
+    };
+    if (!issue.hint.empty()) {
+      item["hint"] = issue.hint;
+    }
+    issues.push_back(item);
+    if (issue.severity == draft::ValidationSeverity::error) {
+      errors.push_back(std::move(item));
+    } else if (issue.severity == draft::ValidationSeverity::warning) {
+      warnings.push_back(std::move(item));
+    }
+  }
+
   std::uint32_t canvas_w = 0;
   std::uint32_t canvas_h = 0;
-
-  if (!parsed) {
-    errors.push_back({
-        {"code", "draft.parse_failed"},
-        {"message", std::string("failed to parse draft JSON: ") +
-                        std::string(core::error_message(parsed.error()))},
-    });
-  } else {
+  const core::Expected<draft::ParseResult> parsed = draft::parse_draft(*draft_json);
+  if (parsed) {
     const draft::DraftDocument& doc = parsed.value().document;
-    for (const std::string& w : parsed.value().warnings) {
-      warnings.push_back(w);
-    }
     if (doc.media != nullptr) {
       canvas_w = doc.media->canvas.width;
       canvas_h = doc.media->canvas.height;
-      const draft::PathResolver resolver(res_root);
-      for (const auto& [asset_id, asset] : doc.media->assets) {
-        const core::Expected<std::string> resolved = resolver.resolve(asset.path);
-        if (!resolved) {
-          errors.push_back({
-              {"code", "asset.invalid_path"},
-              {"asset_id", asset_id},
-              {"path", asset.path},
-              {"message", "invalid relative asset path for '" + asset_id + "': " + asset.path},
-          });
-          continue;
-        }
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(path_from_utf8(resolved.value()), ec) || ec) {
-          errors.push_back({
-              {"code", "asset.missing_file"},
-              {"asset_id", asset_id},
-              {"path", resolved.value()},
-              {"message", "asset file not found for '" + asset_id + "': " + resolved.value()},
-          });
-        }
-      }
     }
 
     editor::PreflightEnvironment env = editor::default_preflight_environment();
@@ -1320,10 +1338,21 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
         editor::validate_preset_compatibility(editor_cfg, export_cfg, env);
     diagnostics = serialize_diagnostics(preflight);
     for (const auto& d : preflight.diagnostics) {
+      json item = {
+          {"severity", severity_name(d.severity)},
+          {"path", ""},
+          {"code", d.code},
+          {"message", d.message},
+      };
+      if (!d.suggested_preset.empty()) {
+        item["hint"] = "Try preset: " + d.suggested_preset;
+      }
       if (d.severity == editor::PreflightSeverity::error) {
-        errors.push_back({{"code", d.code}, {"message", d.message}});
+        issues.push_back(item);
+        errors.push_back(std::move(item));
       } else if (d.severity == editor::PreflightSeverity::warning) {
-        warnings.push_back(d.code + ": " + d.message);
+        issues.push_back(item);
+        warnings.push_back(std::move(item));
       }
     }
   }
@@ -1335,6 +1364,7 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
       {"resource_root", res_root},
       {"canvas_width", canvas_w},
       {"canvas_height", canvas_h},
+      {"issues", issues},
       {"errors", errors},
       {"warnings", warnings},
       {"diagnostics", diagnostics},
@@ -1349,7 +1379,16 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
     }
     std::cerr << "Validation failed (" << errors.size() << " error(s)):\n";
     for (const auto& e : errors) {
-      std::cerr << "  [error] " << e.value("code", "") << ": " << e.value("message", "") << "\n";
+      const std::string path = e.value("path", "");
+      std::cerr << "  [error] " << e.value("code", "");
+      if (!path.empty()) {
+        std::cerr << " (" << path << ")";
+      }
+      std::cerr << ": " << e.value("message", "") << "\n";
+      const std::string hint = e.value("hint", "");
+      if (!hint.empty()) {
+        std::cerr << "          hint: " << hint << "\n";
+      }
     }
     return ExitCode::validation_error;
   }
@@ -1659,18 +1698,126 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   return ExitCode::ok;
 }
 
-// ---- Subcommand: audio analyze (stub for integrator) -----------------------
+// ---- Subcommand: audio analyze ---------------------------------------------
+
+ExitCode cmd_audio_analyze(const std::vector<std::string>& args) {
+  const bool json_any = has_json_flag(args);
+  bool json_mode = false;
+  std::string file_path;
+  editor::AudioAnalyzeOptions opts{};
+
+  for (std::size_t i = 2; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+    if (arg == "--json") {
+      json_mode = true;
+    } else if (arg == "--help" || arg == "-h") {
+      std::cout << "Usage: yacut audio analyze <file> [--silence-db N] [--min-silence-ms N]\n"
+                   "  [--peak-ms N] [--json]\n";
+      return ExitCode::ok;
+    } else if (arg == "--silence-db" && i + 1 < args.size()) {
+      const auto val = parse_float(args[++i]);
+      if (!val.has_value() || *val > 0.0F) {
+        return emit_error(json_any, "audio analyze", "invalid_argument",
+                          "invalid --silence-db value (expected finite dBFS <= 0)",
+                          ExitCode::usage_error);
+      }
+      opts.silence_threshold_db = *val;
+    } else if (arg == "--min-silence-ms" && i + 1 < args.size()) {
+      const auto val = parse_integer<std::uint32_t>(args[++i]);
+      if (!val.has_value() || *val == 0U) {
+        return emit_error(json_any, "audio analyze", "invalid_argument",
+                          "invalid --min-silence-ms value (expected positive integer)",
+                          ExitCode::usage_error);
+      }
+      opts.min_silence_ms = *val;
+    } else if (arg == "--peak-ms" && i + 1 < args.size()) {
+      const auto val = parse_integer<std::uint32_t>(args[++i]);
+      if (!val.has_value() || *val == 0U) {
+        return emit_error(json_any, "audio analyze", "invalid_argument",
+                          "invalid --peak-ms value (expected positive integer)",
+                          ExitCode::usage_error);
+      }
+      opts.peak_window_ms = *val;
+    } else if (!arg.empty() && arg[0] == '-') {
+      return emit_error(json_any, "audio analyze", "invalid_argument",
+                        "unknown or incomplete option: " + arg, ExitCode::usage_error);
+    } else if (file_path.empty()) {
+      file_path = arg;
+    } else {
+      return emit_error(json_any, "audio analyze", "invalid_argument",
+                        "unexpected extra argument: " + arg, ExitCode::usage_error);
+    }
+  }
+
+  if (file_path.empty()) {
+    return emit_error(json_mode, "audio analyze", "missing_argument",
+                      "missing required <file> argument", ExitCode::usage_error);
+  }
+
+  const core::Expected<editor::AudioAnalysisReport> result =
+      editor::analyze_media_audio(file_path, opts);
+  if (!result) {
+    return emit_error(json_mode, "audio analyze", error_code_slug(result.error()),
+                      std::string("failed to analyze audio: ") +
+                          std::string(core::error_message(result.error())),
+                      ExitCode::runtime_error);
+  }
+
+  const editor::AudioAnalysisReport& r = result.value();
+  if (json_mode) {
+    json peaks = json::array();
+    for (const auto& bin : r.waveform_peaks) {
+      peaks.push_back({
+          {"start_ms", bin.start_ms},
+          {"end_ms", bin.end_ms},
+          {"peak_linear", bin.peak_linear},
+          {"rms_db", bin.rms_db},
+      });
+    }
+    json silences = json::array();
+    for (const auto& seg : r.silence_segments) {
+      silences.push_back({
+          {"start_ms", seg.start_ms},
+          {"end_ms", seg.end_ms},
+          {"duration_ms", seg.duration_ms},
+      });
+    }
+    emit_json_ok("audio analyze", {
+                                      {"path", file_path},
+                                      {"duration_ms", r.duration_ms},
+                                      {"sample_rate", r.sample_rate},
+                                      {"channels", r.channel_count},
+                                      {"integrated_lufs", r.integrated_lufs},
+                                      {"max_short_term_lufs", r.max_short_term_lufs},
+                                      {"max_momentary_lufs", r.max_momentary_lufs},
+                                      {"true_peak_dbtp", r.true_peak_dbtp},
+                                      {"waveform_peaks", std::move(peaks)},
+                                      {"silence_segments", std::move(silences)},
+                                  });
+    return ExitCode::ok;
+  }
+
+  std::cout << std::fixed << std::setprecision(2) << "Audio Analysis: " << file_path << "\n"
+            << "  Duration: " << r.duration_ms << " ms | " << r.sample_rate << " Hz, "
+            << r.channel_count << " ch\n"
+            << "  Loudness: integrated=" << r.integrated_lufs
+            << " LUFS, max_short_term=" << r.max_short_term_lufs
+            << " LUFS, max_momentary=" << r.max_momentary_lufs
+            << " LUFS, true_peak=" << r.true_peak_dbtp << " dBTP\n"
+            << "  Waveform bins: " << r.waveform_peaks.size()
+            << " | Silence segments: " << r.silence_segments.size() << "\n";
+  return ExitCode::ok;
+}
 
 ExitCode cmd_audio(const std::vector<std::string>& args) {
   const bool json_mode = has_json_flag(args);
   if (args.size() < 2 || args[1] == "--help" || args[1] == "-h") {
-    std::cout << "Usage: yacut audio analyze <file> [--json]\n";
+    std::cout << "Usage: yacut audio analyze <file> [--silence-db N] [--min-silence-ms N]\n"
+                 "  [--peak-ms N] [--json]\n";
     return ExitCode::ok;
   }
   if (args[1] == "analyze") {
-    // HOOK(integrator): plug in yacut::editor::analyze_media_audio(...) here.
-    return emit_error(json_mode, "audio analyze", "not_implemented",
-                      "audio analyze is not yet implemented", ExitCode::runtime_error);
+    return cmd_audio_analyze(args);
   }
   return emit_error(json_mode, "audio", "invalid_argument",
                     "unknown audio subcommand: " + args[1], ExitCode::usage_error);

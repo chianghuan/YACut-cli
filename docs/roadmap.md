@@ -11,7 +11,7 @@
 这条路线具备极高的工程内聚度与差异化优势：
 
 1. **底座先行，确保真实素材与专业色彩绝对可靠**：引擎核心已率先打通展示方向纠偏、10-bit HDR（PQ/HLG + BT.2390）、ACES 2.0 / OpenColorIO v2、桌面与嵌入式 Linux 硬件编解码、透明 Alpha 视频导出与性能基准回归体系，确保即将交付的 CLI 面对真实手机/相机/专业后期素材不翻车。
-2. **接下来优先收口 P1 瓶颈并交付 `yacut-cli` MVP**：当前引擎已以 C++ API 形态提供 `probe_media`、抽帧/网格拼图/关键帧扫描、`extract_audio`、声明式草稿加载、多轨剪辑与多格式离线导出；收口 Vulkan LUT 回读等关键瓶颈并封装 Workflow/Export Preset 与无头 CLI 后，即可立刻让 AI Agent 跑通完整的“感知 → 编排 → 预检 → 视觉自检 → 导出”闭环。
+2. **底座与无头 `yacut-cli` MVP 均已就绪**：引擎核心已提供 `probe_media`、抽帧/网格拼图/关键帧扫描、`extract_audio`、声明式草稿加载、多轨剪辑、多格式离线导出、Workflow/Export Preset 与 `analyze_media_audio`，并已封装为独立的跨平台 `yacut` 无头 CLI 与 Draft v1 字段级校验器，让 AI Agent 跑通完整的“感知 → 编排 → 预检 → 视觉/听觉自检 → 导出”闭环。
 3. **把特效做成「独立渲染组件 + 特效生产 CLI」**：以声明式渲染图 JSON + 轻量脚本 + 多目标 Shader（Fat Bundle / SPIR-V / MSL / GLES3）为契约，让 AI Agent 能够根据用户素材**生成 → 编译校验 → 渲染预览图自检 → 迭代修正 → 打包发布**特效与转场，形成持续增长的资产飞轮。
 4. **音视频与特效统一在 Agent-Native 协议之下**：所有 CLI 子命令统一采用结构化 `--json` / JSON Lines 输出、字段级校验错误码与无头视觉/听觉反馈（Contact Sheet / 波形峰值 / LUFS 响度 / 静音段），天然适配大模型工具调用。
 
@@ -39,7 +39,7 @@
   - **macOS**：Metal GPU 色转/合成/65³ LUT 回读、VideoToolbox 8/10-bit 硬解与硬编、`CVMetalTextureCache` 零拷贝导入、**`Metal → IOSurface → VideoToolbox` 零拷贝直通导出**、AudioToolbox、ImageIO、CoreAudio。
   - **Windows**：Vulkan GPU 色转/合成与 `NV12`/`P010`/`BGRA8` 回读、D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` + `SharedD3D11TexturePool` 外部显存零拷贝）、NVENC/QSV/AMF/MF 硬编、MF 音频、WIC、WASAPI。
   - **Linux（桌面 + 嵌入式）**：Vulkan GPU、NVDEC / VA-API（含 `VK_EXT_external_memory_dma_buf`）/ V4L2 M2M 硬解、NVENC / VA-API / V4L2 M2M 硬编、ALSA/PipeWire 动态加载音频输出与无声卡静音降级（待 Linux 宿主机实机回归）。
-  - **多格式导出与感知 API**：`YACUT_ALLOW_GPL_CODECS` 许可分流软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 MP4/MOV/MKV/WebM/M4A/MP3/WAV（44B & 68B）、10-bit HDR10/HLG + `mdcv`/`clli` 写盘、**带 Alpha 透明视频导出**（ProRes 4444/XQ、WebM/MKV VP9 Alpha、macOS HEVC Alpha `'muxa'`）、原子 `.part` 落盘；提供 C++ API 层的 `probe_media`、`YACutGrabber`、`MediaGrabber` 与 `extract_audio`（无头 `yacut-cli` 尚未封装）。
+  - **多格式导出与感知 API / `yacut-cli`**：`YACUT_ALLOW_GPL_CODECS` 许可分流软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 MP4/MOV/MKV/WebM/M4A/MP3/WAV（44B & 68B）、10-bit HDR10/HLG + `mdcv`/`clli` 写盘、**带 Alpha 透明视频导出**（ProRes 4444/XQ、WebM/MKV VP9 Alpha、macOS HEVC Alpha `'muxa'`）、原子 `.part` 落盘；提供 C++ API 层的 `probe_media`、`YACutGrabber`、`MediaGrabber`、`extract_audio`、`analyze_media_audio`、`draft::validate_draft_json` 以及独立无头命令行工具 `yacut`（`apps/yacut_cli`）。
   - **iOS / Android / 鸿蒙（OHOS）**：核心层零平台依赖，`platform/{ios,android,ohos}` 目前为目录与构建占位。
 - **长期性能基准与内存回归体系**：
   - [`benchmarks/`](../benchmarks/README.md) 维护模块化 `yacut_benchmark` 套件（微基准 / GPU 1080p 色转·回读·65³ LUT / Lottie / Headless 播放 TTFF·Seek·掉帧卡顿遥测 / Scrub / 抽帧 / 导出 + VSS·RSS·PSS·GPU Alloc 内存水位）与自动化回归对比工具，各平台基线与历史快照见 [`benchmarks/reports/INDEX.md`](../benchmarks/reports/INDEX.md)。
@@ -77,24 +77,25 @@ flowchart LR
 
 ---
 
-### Milestone 2：Workflow / Export Preset 体系与 `yacut-cli` MVP（⏳ P1，面向 AI Agent 的无头闭环）
+### Milestone 2：Workflow / Export Preset 体系与 `yacut-cli` MVP（✅ 已收口，面向 AI Agent 的无头闭环）
 
 目标：在 Linux / macOS / Windows 无头环境下提供开箱即用的标准化 Preset 与结构化命令行工具，让 AI Agent 能够独立完成素材理解、粗剪编排、预检、视觉自检与平台合规交付。
 
 - [x] **Workflow + Export Preset + Preflight 跨层一致性校验（`KI-12`，详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
   - 已落地 `src/yacut/editor/presets.{hpp,cpp}`：5 档 Editor Workflow Preset（`sdr_rec709` / `short_video_vertical` / `display_p3_wide` / `hdr_bt2020` / `aces_2_0_cinema`）与 17 档 Export Preset（YouTube/TikTok/B站 SDR·HDR、ProRes 母版/代理、透明动效、纯音频/ASR），以及 `ExportAudioOptions::target_lufs` 契约字段与 `libx265` 10-bit 软编放开；
   - 已落地 2 参数纯函数 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通与容器/Alpha/许可不兼容（`target_lufs` 现已由两遍响度归一化真实执行）。
-- [ ] **统一 CLI 协议与草稿强校验器（Draft Validator，`KI-12`）**：
-  - 统一 `--json` 结构化输出（进度以 JSON Lines 流式输出，退出码与错误码标准化）；
-  - 版本化 `draft.schema.json` 与字段级路径错误定位，便于 AI Agent 自动修复草稿。
-- [ ] **核心子命令集（`yacut-cli` MVP）**：
+- [x] **统一 CLI 协议与草稿强校验器（Draft Validator，`KI-12`）**：
+  - 统一 `--json` 结构化信封（`{"ok", "command", "data" | "error"}`、`export --json` JSON Lines 流式进度/结果事件、标准化退出码 `0/1/2/3`）；
+  - 已落地版本化 JSON Schema 2020-12（[docs/schema/draft.v1.schema.json](schema/draft.v1.schema.json)）、人类与 AI Agent 编写指南（[docs/draft_v1_schema_guide.md](draft_v1_schema_guide.md)）及纯 C++20 字段级校验器 `src/yacut/draft/draft_validator.{hpp,cpp}`（JSON Pointer 路径定位、错误码、修复提示与可选素材/LUT 文件可达性检查）。
+- [x] **核心子命令集（`yacut-cli` MVP，`apps/yacut_cli/`）**：
+  - `yacut presets [--json]`：列出全部 5 档 Workflow 与 17 档 Export Preset。
   - `yacut probe <file>`：输出视频/音频/图片完整元数据（含 `rotation_cw`、展示宽高、有理帧率、色彩/HDR/DV 标签、多音轨/字幕流）。
-  - `yacut inspect-video <file|draft.json>`：支持单帧抽图、时间区间批量抽帧、Contact Sheet 网格拼图、全关键帧扫描（`exact` / `nearest_keyframe`）。
+  - `yacut inspect-video <file|draft.json>`：支持单帧抽图、时间区间批量抽帧、Contact Sheet 网格拼图、全关键帧扫描。
   - `yacut extract-audio <file|draft.json>`：快速导出 WAV（默认 16kHz 单声道供 ASR/Whisper 识别）或 M4A。
-  - `yacut validate <draft.json>`：离线校验草稿结构、素材可达性、时间线合法性与 Preset 兼容性，输出字段级诊断。
-  - `yacut export <draft.json> -o <out.mp4>`：离线渲染导出（支持 `--preset` 与分辨率/FPS/码率/透明/纯音频覆写及结构化进度）。
-- [ ] **基础音频感知子命令（MVP 延伸）**：
-  - `yacut audio analyze <file>`：输出音频波形峰值包络（Waveform Peaks）、ITU-R BS.1770 响度（LUFS / True Peak）与静音段区间（Silence Detection），让 Agent 能基于气口/停顿/节拍自动粗剪。
+  - `yacut validate <draft.json>`：串联 `validate_draft_json()` + `validate_preset_compatibility()`，离线校验草稿结构、素材可达性、时间线合法性与 Preset 兼容性，输出字段级 JSON Pointer 诊断。
+  - `yacut export <draft.json> -o <out.mp4>`：离线渲染导出（支持 `--workflow`/`--preset` 与分辨率/FPS/码率/裁剪/透明/纯音频/`--cpu` 覆写及 JSONL 流式进度）。
+- [x] **基础音频感知子命令（MVP 延伸）**：
+  - `yacut audio analyze <file>`（底层 `src/yacut/editor/media_audio_analyze.{hpp,cpp}`）：单遍流式复用 `core::LoudnessMeter`，输出波形峰值/RMS 包络（Waveform Peaks）、ITU-R BS.1770-4 响度（Integrated/Short-Term/Momentary LUFS 与 4× True Peak dBTP）及静音段区间（Silence Detection，含尾部静音），让 Agent 能基于气口/停顿/节拍自动粗剪。
 
 ---
 
@@ -169,9 +170,6 @@ flowchart LR
 
 | 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
 | --- | --- | :---: | --- |
-| Agent 闭环与交付 | Workflow / Export Preset + Preflight 跨层校验 | `KI-12` | Milestone 2 |
-| Agent 闭环与交付 | `yacut-cli` MVP（`probe` / `inspect-video` / `extract-audio` / `validate` / `export`）+ Draft Validator | `KI-12` | Milestone 2 |
-| Agent 闭环与交付 | 音频感知 `audio analyze`（波形峰值 / LUFS 响度 / 静音段检测） | `KI-12` | Milestone 2 |
 | 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
 | 渲染与特效 | 特效生产 CLI（`yacut-effect`：基于 `.yafx` 规范的多目标编译校验 / 无头预览 / 一键打包） | `KI-07` | Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | — | Milestone 3 |
