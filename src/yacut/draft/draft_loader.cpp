@@ -963,6 +963,34 @@ core::AnimTrack<double> scale_anim_track(const core::AnimTrack<double>& track, d
   return out;
 }
 
+std::optional<core::BlendMode> parse_blend_mode(std::string_view name) noexcept {
+  if (name == "normal" || name == "source_over") return core::BlendMode::source_over;
+  if (name == "add") return core::BlendMode::add;
+  if (name == "multiply") return core::BlendMode::multiply;
+  if (name == "screen") return core::BlendMode::screen;
+  if (name == "overlay") return core::BlendMode::overlay;
+  if (name == "soft_light") return core::BlendMode::soft_light;
+  return std::nullopt;
+}
+
+const char* blend_mode_name(core::BlendMode mode) noexcept {
+  switch (mode) {
+    case core::BlendMode::source_over:
+      return "source_over";
+    case core::BlendMode::add:
+      return "add";
+    case core::BlendMode::multiply:
+      return "multiply";
+    case core::BlendMode::screen:
+      return "screen";
+    case core::BlendMode::overlay:
+      return "overlay";
+    case core::BlendMode::soft_light:
+      return "soft_light";
+  }
+  return "source_over";
+}
+
 core::AnimatedLayerTransform compile_animated_layer_params(const DraftClipParams& cp,
                                                            const DraftCanvas& canvas) {
   core::AnimatedLayerTransform out;
@@ -980,6 +1008,7 @@ core::AnimatedLayerTransform compile_animated_layer_params(const DraftClipParams
   out.crop_top = cp.crop_top;
   out.crop_right = cp.crop_right;
   out.crop_bottom = cp.crop_bottom;
+  out.blend_mode = cp.blend_mode;
   return out;
 }
 
@@ -987,7 +1016,8 @@ bool clip_has_visual_override(const DraftClipParams& cp) noexcept {
   const DraftClipParams def{};
   return cp.transform != def.transform || cp.opacity != def.opacity ||
          cp.crop_left != def.crop_left || cp.crop_top != def.crop_top ||
-         cp.crop_right != def.crop_right || cp.crop_bottom != def.crop_bottom;
+         cp.crop_right != def.crop_right || cp.crop_bottom != def.crop_bottom ||
+         cp.blend_mode != def.blend_mode;
 }
 
 bool clip_has_audio_override(const DraftClipParams& cp) noexcept {
@@ -1098,6 +1128,21 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
   read_anim_field("crop_top", 0.0, cp.crop_top);
   read_anim_field("crop_right", 0.0, cp.crop_right);
   read_anim_field("crop_bottom", 0.0, cp.crop_bottom);
+  if (const json* bm = find_field(obj, "blend_mode"); bm != nullptr) {
+    if (!is_video_track) {
+      push_warning(warnings, label + ".blend_mode: blend_mode on audio clip ignored");
+    } else if (bm->is_null()) {
+      cp.blend_mode = core::BlendMode::source_over;
+    } else if (bm->is_string()) {
+      if (const auto parsed = parse_blend_mode(bm->get<std::string>()); parsed.has_value()) {
+        cp.blend_mode = *parsed;
+      } else {
+        push_warning(warnings, label + ".blend_mode: unknown blend mode; ignored");
+      }
+    } else {
+      push_warning(warnings, label + ".blend_mode: must be a string; ignored");
+    }
+  }
 
   // 音频参数：仅非静态图片生效。
   if (!is_image) {
@@ -2421,6 +2466,9 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (cp.crop_bottom != core::AnimTrack<double>(0.0)) {
           entry["crop_bottom"] = serialize_anim_double(cp.crop_bottom);
+        }
+        if (cp.blend_mode != core::BlendMode::source_over) {
+          entry["blend_mode"] = blend_mode_name(cp.blend_mode);
         }
         if (cp.volume != core::AnimTrack<double>(1.0)) {
           entry["volume"] = serialize_anim_double(cp.volume);

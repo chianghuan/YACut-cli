@@ -97,6 +97,21 @@ struct ComposeUniformsCpu {
   float crop_rect[4];  // [u0, v0, u1, v1]
 };
 
+// 可编程 ping-pong 混合片元（overlay / soft_light）的 uniform，须与 MSL ComposeBlendUniforms 一致。
+struct ComposeBlendUniformsCpu {
+  float inv_mat[4];
+  float translate[2];
+  float src_size[2];
+  float dst_size[2];
+  float opacity;
+  std::uint32_t blend_mode;
+  std::uint32_t src_is_straight;
+  std::uint32_t is_linear;
+  float pad0[2];
+  float crop_rect[4];
+};
+static_assert(sizeof(ComposeBlendUniformsCpu) == 80);
+
 struct MetalLut3DEntry {
   std::uint64_t hash = 0;
   std::uint32_t edge_size = 0;
@@ -122,7 +137,8 @@ struct MetalRenderer::Impl {
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuv420p{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_yuva{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_rgb{nil, nil, nil};
-  std::array<std::array<id<MTLRenderPipelineState>, 3>, kFormatCount> pso_compose{};
+  std::array<std::array<id<MTLRenderPipelineState>, 4>, kFormatCount> pso_compose{};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_compose_blend{nil, nil, nil};
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 

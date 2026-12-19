@@ -83,6 +83,21 @@ struct ComposePushConstants {
 };
 static_assert(sizeof(ComposePushConstants) == 112);
 
+// 可编程 ping-pong 混合片元（overlay / soft_light）的 push constant，须与 compose_blend.frag 逐字节一致。
+struct ComposeBlendPushConstants {
+  float inv_mat[4];
+  float translate[2];
+  float src_size[2];
+  float dst_size[2];
+  float opacity;
+  std::uint32_t blend_mode;
+  std::uint32_t src_is_straight;
+  std::uint32_t is_linear;
+  float pad0[2];
+  float crop_rect[4];
+};
+static_assert(sizeof(ComposeBlendPushConstants) == 80);
+
 // 一次提交所需的 Vulkan 对象组；由 Impl 池化复用，GPU 完成后才归还空闲表。
 struct CommandSlot {
   VkDevice device = VK_NULL_HANDLE;
@@ -127,6 +142,7 @@ struct VulkanRenderer::Impl {
 
   VkSampler linear_sampler = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_1 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_2 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_cc_1 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_cc_2 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_cc_3 = VK_NULL_HANDLE;
@@ -137,15 +153,20 @@ struct VulkanRenderer::Impl {
   VkPipelineLayout layout_yuva = VK_NULL_HANDLE;
   VkPipelineLayout layout_rgb = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose = VK_NULL_HANDLE;
+  VkPipelineLayout layout_compose_blend = VK_NULL_HANDLE;
 
   std::array<VkRenderPass, kFormatCount> rp_convert{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkRenderPass, kFormatCount> rp_compose{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  std::array<VkRenderPass, kFormatCount> rp_compose_load{VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                                         VK_NULL_HANDLE};
 
   std::array<VkPipeline, kFormatCount> pso_nv12{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_yuv420p{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_yuva{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_rgb{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
-  std::array<std::array<VkPipeline, 3>, kFormatCount> pso_compose{};
+  std::array<std::array<VkPipeline, 4>, kFormatCount> pso_compose{};
+  std::array<VkPipeline, kFormatCount> pso_compose_blend{VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                                         VK_NULL_HANDLE};
 
   std::mutex lut_mutex;
   Lut3DEntry dummy_lut{};

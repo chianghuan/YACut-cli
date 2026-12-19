@@ -215,6 +215,7 @@ struct DraftClipParams {
   core::AnimTrack<double> crop_top{0.0};
   core::AnimTrack<double> crop_right{0.0};
   core::AnimTrack<double> crop_bottom{0.0};
+  core::BlendMode blend_mode = core::BlendMode::source_over;
   core::AnimTrack<double> volume{1.0};
   bool mute = false;
   std::int64_t fade_in_ms = 0;

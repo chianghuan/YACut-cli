@@ -24,6 +24,7 @@
 
 #include "yacut/core/animation/anim_track.hpp"
 #include "yacut/core/runtime/request.hpp"  // TrackId / ClipId / EffectId
+#include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
 
@@ -61,6 +62,7 @@ struct EvaluatedLayerParams {
   LayerTransform transform{};
   double opacity = 1.0;
   LayerCrop crop{};
+  BlendMode blend_mode = BlendMode::source_over;
 
   bool operator==(const EvaluatedLayerParams&) const noexcept = default;
 };
@@ -81,9 +83,11 @@ struct AnimatedLayerTransform {
   AnimTrack<double> crop_bottom{0.0};
   bool flip_x = false;
   bool flip_y = false;
+  BlendMode blend_mode = BlendMode::source_over;
 
   static AnimatedLayerTransform from_static(const LayerTransform& lt, double op = 1.0,
-                                            const LayerCrop& cr = {}) {
+                                            const LayerCrop& cr = {},
+                                            BlendMode blend = BlendMode::source_over) {
     AnimatedLayerTransform out;
     out.scale_x = lt.scale_x;
     out.scale_y = lt.scale_y;
@@ -99,6 +103,7 @@ struct AnimatedLayerTransform {
     out.crop_bottom = cr.bottom;
     out.flip_x = lt.flip_x;
     out.flip_y = lt.flip_y;
+    out.blend_mode = blend;
     return out;
   }
 
@@ -133,6 +138,7 @@ struct AnimatedLayerTransform {
         std::clamp(crop_right.eval(local_ms), 0.0, 1.0),
         std::clamp(crop_bottom.eval(local_ms), 0.0, 1.0),
     };
+    out.blend_mode = blend_mode;
     return out;
   }
 

@@ -43,6 +43,9 @@ enum class BlendMode : std::uint8_t {
   source_over = 0,
   add,
   multiply,
+  screen,
+  overlay,
+  soft_light,
 };
 
 // 色度坐标的参考原色。

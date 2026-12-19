@@ -97,6 +97,18 @@ inline void fetch_premult_bgra(const std::uint8_t* px, bool src_is_rgba, bool sr
   }
 }
 
+inline float blend_overlay_ch(float b, float s) noexcept {
+  return (b <= 0.5F) ? (2.0F * b * s) : (1.0F - 2.0F * (1.0F - b) * (1.0F - s));
+}
+
+inline float blend_soft_light_ch(float b, float s) noexcept {
+  if (s <= 0.5F) {
+    return b - (1.0F - 2.0F * s) * b * (1.0F - b);
+  }
+  const float d = (b <= 0.25F) ? (((16.0F * b - 12.0F) * b + 4.0F) * b) : std::sqrt(b);
+  return b + (2.0F * s - 1.0F) * (d - b);
+}
+
 inline void blend_premult_pixel_bgra(std::uint8_t* dst, const float src_p[4],
                                      hal::BlendMode mode) noexcept {
   const float sa = std::clamp(src_p[3] * (1.0F / 255.0F), 0.0F, 1.0F);
@@ -118,7 +130,7 @@ inline void blend_premult_pixel_bgra(std::uint8_t* dst, const float src_p[4],
     dst[1] = clamp_u8(static_cast<int>(std::lround(src_p[1] + static_cast<float>(dst[1]))));
     dst[2] = clamp_u8(static_cast<int>(std::lround(src_p[2] + static_cast<float>(dst[2]))));
     dst[3] = clamp_u8(static_cast<int>(std::lround(src_p[3] + static_cast<float>(dst[3]) * inv_sa)));
-  } else {
+  } else if (mode == hal::BlendMode::multiply) {
     // multiply: dst.rgb * (src_p.rgb / 255 + (1 - sa))
     const float fb = src_p[0] * (1.0F / 255.0F) + inv_sa;
     const float fg = src_p[1] * (1.0F / 255.0F) + inv_sa;
@@ -126,6 +138,33 @@ inline void blend_premult_pixel_bgra(std::uint8_t* dst, const float src_p[4],
     dst[0] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(dst[0]) * fb)));
     dst[1] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(dst[1]) * fg)));
     dst[2] = clamp_u8(static_cast<int>(std::lround(static_cast<float>(dst[2]) * fr)));
+  } else if (mode == hal::BlendMode::screen) {
+    // Premultiplied Alpha screen: C_o = C_s * (1 - C_d) + C_d, A_o = A_s + A_d * (1 - A_s)
+    for (int c = 0; c < 3; ++c) {
+      const float dc = static_cast<float>(dst[c]);
+      const float out_c = src_p[c] * (1.0F - dc * (1.0F / 255.0F)) + dc;
+      dst[c] = clamp_u8(static_cast<int>(std::lround(out_c)));
+    }
+    dst[3] = clamp_u8(static_cast<int>(std::lround(src_p[3] + static_cast<float>(dst[3]) * inv_sa)));
+  } else {
+    // overlay / soft_light (W3C Premultiplied Alpha compositing)
+    if (sa <= 1e-6F) {
+      return;
+    }
+    const float da = std::clamp(static_cast<float>(dst[3]) * (1.0F / 255.0F), 0.0F, 1.0F);
+    const float inv_da = 1.0F - da;
+    const bool is_overlay = (mode == hal::BlendMode::overlay);
+    for (int c = 0; c < 3; ++c) {
+      const float cs = std::clamp((src_p[c] * (1.0F / 255.0F)) / sa, 0.0F, 1.0F);
+      const float cd =
+          (da > 1e-6F) ? std::clamp((static_cast<float>(dst[c]) * (1.0F / 255.0F)) / da, 0.0F, 1.0F)
+                       : 0.0F;
+      const float blended = is_overlay ? blend_overlay_ch(cd, cs) : blend_soft_light_ch(cd, cs);
+      const float out_c =
+          sa * da * blended * 255.0F + inv_da * src_p[c] + inv_sa * static_cast<float>(dst[c]);
+      dst[c] = clamp_u8(static_cast<int>(std::lround(out_c)));
+    }
+    dst[3] = clamp_u8(static_cast<int>(std::lround(src_p[3] + static_cast<float>(dst[3]) * inv_sa)));
   }
 }
 

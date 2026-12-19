@@ -41,6 +41,7 @@ yacut_compile_vulkan_shader(color_convert_yuva.frag     kSpvColorConvertYuvaFrag
 yacut_compile_vulkan_shader(color_convert_rgb.frag      kSpvColorConvertRgbFrag   color_convert_rgb_frag_spv.hpp)
 yacut_compile_vulkan_shader(compose.vert                kSpvComposeVert           compose_vert_spv.hpp)
 yacut_compile_vulkan_shader(compose.frag                kSpvComposeFrag           compose_frag_spv.hpp)
+yacut_compile_vulkan_shader(compose_blend.frag          kSpvComposeBlendFrag      compose_blend_frag_spv.hpp)
 yacut_compile_vulkan_shader(present.vert                kSpvPresentVert           present_vert_spv.hpp)
 yacut_compile_vulkan_shader(present.frag                kSpvPresentFrag           present_frag_spv.hpp)
 yacut_compile_vulkan_shader(custom_fullscreen.vert      kSpvCustomFullscreenVert  custom_fullscreen_vert_spv.hpp)

@@ -46,12 +46,13 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
           static_cast<float>(1.0 - desc.crop.right),
           static_cast<float>(1.0 - desc.crop.bottom),
       };
+      layer.blend = desc.blend_mode;
     } else {
       layer.transform = fit_transform_matrix(core::LayerTransform{}, src_w, src_h, op.canvas_width,
                                              op.canvas_height);
       layer.opacity = 1.0F;
+      layer.blend = hal::BlendMode::source_over;
     }
-    layer.blend = hal::BlendMode::source_over;
     render_layers.push_back(std::move(layer));
   }
   if (render_layers.empty() && !all_transparent_eos) {

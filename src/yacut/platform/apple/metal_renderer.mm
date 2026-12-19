@@ -49,6 +49,12 @@ id<MTLRenderPipelineState> build_pso(id<MTLDevice> device, id<MTLLibrary> lib, N
       desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
       desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
       desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    } else if (blend_mode == hal::BlendMode::screen) {
+      // Premultiplied Alpha screen: C_o = C_s * (1 - C_d) + C_d, A_o = A_s + A_d * (1 - A_s)
+      desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOneMinusDestinationColor;
+      desc.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+      desc.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+      desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     } else {
       // multiply：fragment 已输出 premult 混合因子 c.rgb + (1 - c.a)，用 dst * src_out 精确混合。
       desc.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorDestinationColor;
@@ -143,15 +149,22 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
                                     fmts[f], true, hal::BlendMode::add);
       pso_compose[f][2] = build_pso(device, library, @"mf_compose_vertex", @"mf_compose_fragment",
                                     fmts[f], true, hal::BlendMode::multiply);
+      pso_compose[f][3] = build_pso(device, library, @"mf_compose_vertex", @"mf_compose_fragment",
+                                    fmts[f], true, hal::BlendMode::screen);
+      pso_compose_blend[f] =
+          build_pso(device, library, @"mf_color_vertex", @"mf_compose_blend_fragment", fmts[f],
+                    false, hal::BlendMode::source_over);
     }
 
     custom_shader = create_metal_custom_shader_renderer(ctx, device);
 
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
              pso_yuva[0] != nil && pso_rgb[0] != nil && pso_compose[0][0] != nil &&
-             pso_compose[0][1] != nil && pso_compose[0][2] != nil && pso_nv12[1] != nil &&
-             pso_yuva[1] != nil && pso_compose[1][0] != nil && pso_nv12[2] != nil &&
-             pso_yuva[2] != nil && pso_compose[2][0] != nil && custom_shader != nullptr);
+             pso_compose[0][1] != nil && pso_compose[0][2] != nil && pso_compose[0][3] != nil &&
+             pso_compose_blend[0] != nil && pso_nv12[1] != nil && pso_yuva[1] != nil &&
+             pso_compose[1][0] != nil && pso_compose[1][3] != nil && pso_compose_blend[1] != nil &&
+             pso_nv12[2] != nil && pso_yuva[2] != nil && pso_compose[2][0] != nil &&
+             pso_compose[2][3] != nil && pso_compose_blend[2] != nil && custom_shader != nullptr);
   }
 }
 
@@ -163,9 +176,10 @@ MetalRenderer::Impl::~Impl() {
       pso_yuv420p[f] = nil;
       pso_yuva[f] = nil;
       pso_rgb[f] = nil;
-      for (std::size_t b = 0; b < 3; ++b) {
+      for (std::size_t b = 0; b < 4; ++b) {
         pso_compose[f][b] = nil;
       }
+      pso_compose_blend[f] = nil;
     }
     lut3d_cache.clear();
     dummy_lut_3d = nil;

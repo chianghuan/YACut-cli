@@ -393,6 +393,90 @@ fragment float4 mf_compose_fragment(ComposeVertexOut in [[stage_in]],
   }
   return c;
 }
+
+struct ComposeBlendUniforms {
+  float4 inv_mat;        // [inv00, inv01, inv10, inv11]
+  float2 translate;      // [tx, ty]
+  float2 src_size;
+  float2 dst_size;
+  float opacity;
+  uint32_t blend_mode;       // 0 = overlay, 1 = soft_light
+  uint32_t src_is_straight;  // 0 = premultiplied, 1 = straight
+  uint32_t is_linear;        // 0 = SDR [0,1], 1 = linear working space (Linear->sRGB->Blend->Linear)
+  float2 pad0;
+  float4 crop_rect;          // [u0, v0, u1, v1]
+};
+
+static inline float mf_overlay_ch(float b, float s) {
+  return (b <= 0.5) ? (2.0 * b * s) : (1.0 - 2.0 * (1.0 - b) * (1.0 - s));
+}
+
+static inline float mf_soft_light_ch(float b, float s) {
+  if (s <= 0.5) {
+    return b - (1.0 - 2.0 * s) * b * (1.0 - b);
+  }
+  float d = (b <= 0.25) ? (((16.0 * b - 12.0) * b + 4.0) * b) : sqrt(max(b, 0.0));
+  return b + (2.0 * s - 1.0) * (d - b);
+}
+
+fragment float4 mf_compose_blend_fragment(ColorVertexOut in [[stage_in]],
+                                          texture2d<float> src_tex [[texture(0)]],
+                                          texture2d<float> dst_tex [[texture(1)]],
+                                          sampler linear_sampler [[sampler(0)]],
+                                          constant ComposeBlendUniforms& u [[buffer(0)]]) {
+  float4 dst = dst_tex.sample(linear_sampler, in.uv);
+
+  float2 dst_px = in.uv * u.dst_size;
+  float2 d = dst_px - u.translate;
+  float2 src_px = float2(u.inv_mat.x * d.x + u.inv_mat.y * d.y,
+                         u.inv_mat.z * d.x + u.inv_mat.w * d.y);
+  float2 src_uv = src_px / u.src_size;
+  if (src_uv.x < u.crop_rect.x || src_uv.x > u.crop_rect.z ||
+      src_uv.y < u.crop_rect.y || src_uv.y > u.crop_rect.w) {
+    return dst;
+  }
+
+  float4 src = src_tex.sample(linear_sampler, src_uv);
+  if (u.src_is_straight != 0u) {
+    src.rgb *= clamp(src.a, 0.0, 1.0);
+  }
+  float op = clamp(u.opacity, 0.0, 1.0);
+  src *= op;
+
+  float sa = clamp(src.a, 0.0, 1.0);
+  float da = clamp(dst.a, 0.0, 1.0);
+  if (sa <= 1e-6) {
+    return dst;
+  }
+
+  float3 cs = src.rgb / sa;
+  float3 cd = (da > 1e-6) ? (dst.rgb / da) : float3(0.0);
+
+  float3 sb = clamp(cd, 0.0, 1.0);
+  float3 ss = clamp(cs, 0.0, 1.0);
+  if (u.is_linear != 0u) {
+    sb = float3(linear_to_srgb_ch(sb.r), linear_to_srgb_ch(sb.g), linear_to_srgb_ch(sb.b));
+    ss = float3(linear_to_srgb_ch(ss.r), linear_to_srgb_ch(ss.g), linear_to_srgb_ch(ss.b));
+  }
+
+  float3 blended;
+  if (u.blend_mode == 0u) {
+    blended = float3(mf_overlay_ch(sb.r, ss.r), mf_overlay_ch(sb.g, ss.g),
+                     mf_overlay_ch(sb.b, ss.b));
+  } else {
+    blended = float3(mf_soft_light_ch(sb.r, ss.r), mf_soft_light_ch(sb.g, ss.g),
+                     mf_soft_light_ch(sb.b, ss.b));
+  }
+
+  if (u.is_linear != 0u) {
+    blended = float3(srgb_to_linear_ch(blended.r), srgb_to_linear_ch(blended.g),
+                     srgb_to_linear_ch(blended.b));
+  }
+
+  float3 out_rgb = sa * da * blended + (1.0 - da) * src.rgb + (1.0 - sa) * dst.rgb;
+  float out_a = sa + da * (1.0 - sa);
+  return float4(out_rgb, out_a);
+}
 )MSL";
 
 inline constexpr const char* kMetalPresentShaderSource = R"MSL(

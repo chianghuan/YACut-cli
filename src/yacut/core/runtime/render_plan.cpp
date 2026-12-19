@@ -444,6 +444,7 @@ class PlanCompiler {
           desc.transform = lp->transform;
           desc.opacity = lp->opacity;
           desc.crop = lp->crop;
+          desc.blend_mode = lp->blend_mode;
         }
       }
       pending.push_back(PendingLayer{layer_out, desc});
@@ -647,6 +648,7 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           layer.transform = lp->transform;
           layer.opacity = lp->opacity;
           layer.crop = lp->crop;
+          layer.blend_mode = lp->blend_mode;
         }
       }
     } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {

@@ -59,6 +59,7 @@ target_compile_definitions(yacut_unit_tests PRIVATE
 yacut_set_project_options(yacut_unit_tests)
 
 target_sources(yacut_unit_tests PRIVATE
+  unit/blend_mode_test.cpp
   unit/desktop_renderer_test.cpp
 )
 target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_common)
@@ -87,6 +88,7 @@ if(TARGET yacut::platform_vulkan)
     unit/vulkan_renderer_test.cpp
   )
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_vulkan)
+  target_compile_definitions(yacut_unit_tests PRIVATE YACUT_HAS_VULKAN=1)
 endif()
 
 # 容器与软解码用例只在检测到 FFmpeg 时注册；无 FFmpeg 环境下核心模块测试照常运行。

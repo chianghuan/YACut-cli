@@ -123,6 +123,7 @@ struct CompositorLayerDesc {
   LayerTransform transform{};
   double opacity = 1.0;
   LayerCrop crop{};
+  BlendMode blend_mode = BlendMode::source_over;
 };
 
 struct CompositorOp {
