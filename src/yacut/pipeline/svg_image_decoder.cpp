@@ -253,7 +253,7 @@ core::Expected<hal::DecodedImage> SvgImageDecoder::decode_file(
     return core::ErrorCode::decode_failed;
   }
   // SwCanvas::add 成功后由 canvas 接管 Picture 生命周期。
-  static_cast<void>(pic.release());
+  [[maybe_unused]] tvg::Picture* transferred_pic = pic.release();
 
   const tvg::Result upd = canvas->update();
   if (upd != tvg::Result::Success && upd != tvg::Result::InsufficientCondition) {

@@ -1,5 +1,5 @@
-# bugprone-easily-swappable-parameters 对大量数值 API（rescale_pts_ticks / RationalFps 等）
-# 会产生不可收敛的噪声，误报率高于收益，故显式关闭；其余 bugprone 检查保持开启。
-Checks: "-*,bugprone-*,-bugprone-easily-swappable-parameters,performance-*,modernize-use-override,modernize-use-nullptr,modernize-use-auto"
+# bugprone-easily-swappable-parameters 与 modernize-use-auto 噪声过高（数值 API 参数、
+# 显式类型声明），误报率高于收益，故显式关闭；其余 bugprone / performance 检查保持开启。
+Checks: "-*,bugprone-*,-bugprone-easily-swappable-parameters,performance-*,modernize-use-override,modernize-use-nullptr"
 WarningsAsErrors: ""
 HeaderFilterRegex: ".*[\\\\/](src|tests)[\\\\/].*"

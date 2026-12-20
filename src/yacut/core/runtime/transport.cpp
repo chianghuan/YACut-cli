@@ -128,7 +128,7 @@ Task<TransportSnapshot> Transport::advance(std::chrono::nanoseconds elapsed) {
         static_cast<long double>(elapsed.count()) * speed_ + subnanoseconds_;
     const auto whole = static_cast<std::chrono::nanoseconds::rep>(scaled);
     playhead_ += std::chrono::nanoseconds{whole};
-    subnanoseconds_ = scaled - whole;
+    subnanoseconds_ = scaled - static_cast<long double>(whole);
     // 名义推进后重锚，随后的位置查询不会再把同一段墙钟时间算一次。
     if (anchored_) {
       anchor_now_ = now();

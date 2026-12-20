@@ -445,9 +445,9 @@ void apply_icc_to_bgra8(std::uint8_t* bgra, std::size_t pixel_count, const IccRg
 
     const auto clipped = color_math::gamut_clip_preserve_luma_bt709(out_r, out_g, out_b);
 
-    std::uint8_t dst_r = lin_to_u8[static_cast<std::size_t>(clipped[0] * 4095.0F + 0.5F)];
-    std::uint8_t dst_g = lin_to_u8[static_cast<std::size_t>(clipped[1] * 4095.0F + 0.5F)];
-    std::uint8_t dst_b = lin_to_u8[static_cast<std::size_t>(clipped[2] * 4095.0F + 0.5F)];
+    std::uint8_t dst_r = lin_to_u8[static_cast<std::size_t>(std::lround(clipped[0] * 4095.0F))];
+    std::uint8_t dst_g = lin_to_u8[static_cast<std::size_t>(std::lround(clipped[1] * 4095.0F))];
+    std::uint8_t dst_b = lin_to_u8[static_cast<std::size_t>(std::lround(clipped[2] * 4095.0F))];
 
     if (!preserve_straight_alpha && a8 < 255U) {
       dst_b = static_cast<std::uint8_t>((static_cast<unsigned>(dst_b) * a8 + 127U) / 255U);

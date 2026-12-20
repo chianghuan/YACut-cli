@@ -29,7 +29,7 @@ struct LuaSandboxConfig {
   // 单次脚本求值允许执行的最大 Lua VM 指令数（默认 10000，触发 LUA_MASKCOUNT 强制中止）。
   std::uint32_t max_instructions = 10000U;
   // 单个 lua_State 的严格内存上限（字节，默认 2 MiB）。
-  std::size_t max_memory_bytes = 2U * 1024U * 1024U;
+  std::size_t max_memory_bytes = std::size_t{2} * 1024U * 1024U;
   // 每次成功求值后的增量 GC 步长（KiB）。
   int gc_step_size_kb = 4;
   // 单 VM 内缓存的最大已编译脚本数量。

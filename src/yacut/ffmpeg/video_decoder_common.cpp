@@ -33,7 +33,7 @@ std::string to_lower_ascii(std::string_view text) {
 }
 
 std::string canonical_codec_name(std::string_view name) {
-  const std::string lower = to_lower_ascii(name);
+  std::string lower = to_lower_ascii(name);
   if (lower == "h264" || lower == "avc" || lower == "avc1") {
     return "h264";
   }
@@ -125,7 +125,7 @@ bool attach_annexb_extradata(AVCodecContext& context,
       offset += set.size();
     }
   }
-  av_freep(&context.extradata);
+  av_freep(static_cast<void*>(&context.extradata));
   context.extradata = buffer;
   context.extradata_size = static_cast<int>(total);
   return true;
@@ -141,7 +141,7 @@ bool attach_raw_extradata(AVCodecContext& context, std::span<const std::uint8_t>
     return false;
   }
   std::memcpy(buffer, bytes.data(), bytes.size());
-  av_freep(&context.extradata);
+  av_freep(static_cast<void*>(&context.extradata));
   context.extradata = buffer;
   context.extradata_size = static_cast<int>(bytes.size());
   return true;

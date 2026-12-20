@@ -13,7 +13,7 @@ FrameReorderBuffer::Budget reorder_budget_for_resolution(std::uint32_t width, st
   constexpr std::uint64_t k1080p = 1920ull * 1080ull;
   constexpr std::uint64_t k1440p = 2560ull * 1440ull;
   constexpr std::uint64_t k4k = 3840ull * 2160ull;
-  constexpr std::size_t kMb = 1024u * 1024u;
+  constexpr std::size_t kMb = std::size_t{1024} * 1024U;
 
   // 桌面端按「单帧字节 × 约 20 帧」给足倒放窗口（4K60 很常见，窗口太短会频繁重解）；
   // 移动端整体保守一档。8K 单帧近 50MB，512MB 可保住 10 帧。

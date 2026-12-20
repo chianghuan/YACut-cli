@@ -35,7 +35,9 @@ class MockVideoDecoder final : public IVideoDecoder {
     if (config.width == 0 || config.height == 0) {
       return core::ErrorCode::invalid_argument;
     }
-    if (!pool_ || pool_traits_.payload_size != config.width * config.height * 4) {
+    if (!pool_ ||
+        pool_traits_.payload_size !=
+            static_cast<std::size_t>(config.width) * static_cast<std::size_t>(config.height) * 4U) {
       pool_ = std::make_unique<core::FrameBufferPool>(rgba_buffer_traits(config.width, config.height));
     }
     config_ = config;

@@ -22,13 +22,11 @@
 namespace yacut::core::color_math {
 
 // 与 GPU Shader 共享的传递函数编码值（3-bit，范围 0..7）。
-enum TransferCode : std::uint32_t {
-  kTransferLinear = 0U,
-  kTransferBt709 = 1U,
-  kTransferSrgb = 2U,
-  kTransferPq = 3U,
-  kTransferHlg = 4U,
-};
+inline constexpr std::uint32_t kTransferLinear = 0U;
+inline constexpr std::uint32_t kTransferBt709 = 1U;
+inline constexpr std::uint32_t kTransferSrgb = 2U;
+inline constexpr std::uint32_t kTransferPq = 3U;
+inline constexpr std::uint32_t kTransferHlg = 4U;
 
 inline constexpr bool is_hdr_transfer_code(std::uint32_t code) noexcept {
   return code == kTransferPq || code == kTransferHlg;
@@ -341,9 +339,9 @@ inline float u8_to_linear_fast(std::uint8_t v, std::uint32_t code) noexcept {
 inline std::uint8_t linear_to_u8_fast(float v, std::uint32_t code) noexcept {
   const float c = std::clamp(v, 0.0F, 1.0F);
   if (code == kTransferLinear) {
-    return static_cast<std::uint8_t>(c * 255.0F + 0.5F);
+    return static_cast<std::uint8_t>(std::lround(c * 255.0F));
   }
-  const auto idx = static_cast<std::size_t>(c * 4095.0F + 0.5F);
+  const auto idx = static_cast<std::size_t>(std::lround(c * 4095.0F));
   const TransferLuts& luts = transfer_luts();
   return (code == kTransferSrgb) ? luts.linear_to_u8_srgb[idx] : luts.linear_to_u8_bt709[idx];
 }

@@ -167,10 +167,13 @@ void convert_10bit_yuv_to_bgra_cpu(const std::uint8_t* src, std::uint32_t width,
         g *= a;
         b *= a;
       }
-      out_row[x * 4U + 0U] = static_cast<std::uint8_t>(std::clamp(b, 0.0F, 1.0F) * 255.0F + 0.5F);
-      out_row[x * 4U + 1U] = static_cast<std::uint8_t>(std::clamp(g, 0.0F, 1.0F) * 255.0F + 0.5F);
-      out_row[x * 4U + 2U] = static_cast<std::uint8_t>(std::clamp(r, 0.0F, 1.0F) * 255.0F + 0.5F);
-      out_row[x * 4U + 3U] = static_cast<std::uint8_t>(a * 255.0F + 0.5F);
+      out_row[x * 4U + 0U] =
+          static_cast<std::uint8_t>(std::lround(std::clamp(b, 0.0F, 1.0F) * 255.0F));
+      out_row[x * 4U + 1U] =
+          static_cast<std::uint8_t>(std::lround(std::clamp(g, 0.0F, 1.0F) * 255.0F));
+      out_row[x * 4U + 2U] =
+          static_cast<std::uint8_t>(std::lround(std::clamp(r, 0.0F, 1.0F) * 255.0F));
+      out_row[x * 4U + 3U] = static_cast<std::uint8_t>(std::lround(a * 255.0F));
     }
   }
 }
@@ -270,13 +273,13 @@ void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_coun
     const float cg = std::clamp(g, 0.0F, 1.0F);
     const float cb = std::clamp(b, 0.0F, 1.0F);
     if (dst_is_linear) {
-      r_u8 = static_cast<std::uint8_t>(cr * 255.0F + 0.5F);
-      g_u8 = static_cast<std::uint8_t>(cg * 255.0F + 0.5F);
-      b_u8 = static_cast<std::uint8_t>(cb * 255.0F + 0.5F);
+      r_u8 = static_cast<std::uint8_t>(std::lround(cr * 255.0F));
+      g_u8 = static_cast<std::uint8_t>(std::lround(cg * 255.0F));
+      b_u8 = static_cast<std::uint8_t>(std::lround(cb * 255.0F));
     } else {
-      r_u8 = from_lin[static_cast<std::size_t>(cr * 4095.0F + 0.5F)];
-      g_u8 = from_lin[static_cast<std::size_t>(cg * 4095.0F + 0.5F)];
-      b_u8 = from_lin[static_cast<std::size_t>(cb * 4095.0F + 0.5F)];
+      r_u8 = from_lin[static_cast<std::size_t>(std::lround(cr * 4095.0F))];
+      g_u8 = from_lin[static_cast<std::size_t>(std::lround(cg * 4095.0F))];
+      b_u8 = from_lin[static_cast<std::size_t>(std::lround(cb * 4095.0F))];
     }
     if (dst_premult && a_u8 < 255U) {
       b_u8 = static_cast<std::uint8_t>((static_cast<std::uint32_t>(b_u8) * a_u8 + 127U) / 255U);
@@ -372,7 +375,7 @@ void transform_bgra_cpu(const std::uint8_t* src, std::uint32_t src_w, std::uint3
       for (int ch = 0; ch < 4; ++ch) {
         const float val = static_cast<float>(p00[ch]) * w00 + static_cast<float>(p10[ch]) * w10 +
                           static_cast<float>(p01[ch]) * w01 + static_cast<float>(p11[ch]) * w11;
-        dst_row[dx * 4U + static_cast<std::size_t>(ch)] =
+        dst_row[static_cast<std::size_t>(dx) * 4U + static_cast<std::size_t>(ch)] =
             clamp_u8_i32(static_cast<std::int32_t>(std::lround(val)));
       }
     }

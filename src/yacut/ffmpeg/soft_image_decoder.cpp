@@ -330,11 +330,16 @@ bool convert_yuv8_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
   bgra.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
 
   for (int y = 0; y < h; ++y) {
-    const std::uint8_t* y_row = frame->data[0] + y * frame->linesize[0];
-    const std::uint8_t* u_row = frame->data[1] + (y >> shift_y) * frame->linesize[1];
-    const std::uint8_t* v_row = frame->data[2] + (y >> shift_y) * frame->linesize[2];
+    const std::uint8_t* y_row =
+        frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
+    const std::uint8_t* u_row =
+        frame->data[1] + static_cast<std::ptrdiff_t>(y >> shift_y) * frame->linesize[1];
+    const std::uint8_t* v_row =
+        frame->data[2] + static_cast<std::ptrdiff_t>(y >> shift_y) * frame->linesize[2];
     const std::uint8_t* a_row =
-        has_alpha && frame->data[3] != nullptr ? (frame->data[3] + y * frame->linesize[3]) : nullptr;
+        has_alpha && frame->data[3] != nullptr
+            ? (frame->data[3] + static_cast<std::ptrdiff_t>(y) * frame->linesize[3])
+            : nullptr;
     std::uint8_t* dst = bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
 
     for (int x = 0; x < w; ++x) {
@@ -415,14 +420,16 @@ bool convert_yuv10_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
   bgra.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
 
   for (int y = 0; y < h; ++y) {
-    const auto* y_row = reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
-    const auto* u_row =
-        reinterpret_cast<const std::uint16_t*>(frame->data[1] + (y >> shift_y) * frame->linesize[1]);
-    const auto* v_row =
-        reinterpret_cast<const std::uint16_t*>(frame->data[2] + (y >> shift_y) * frame->linesize[2]);
+    const auto* y_row = reinterpret_cast<const std::uint16_t*>(
+        frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0]);
+    const auto* u_row = reinterpret_cast<const std::uint16_t*>(
+        frame->data[1] + static_cast<std::ptrdiff_t>(y >> shift_y) * frame->linesize[1]);
+    const auto* v_row = reinterpret_cast<const std::uint16_t*>(
+        frame->data[2] + static_cast<std::ptrdiff_t>(y >> shift_y) * frame->linesize[2]);
     const auto* a_row =
         has_alpha && frame->data[3] != nullptr
-            ? reinterpret_cast<const std::uint16_t*>(frame->data[3] + y * frame->linesize[3])
+            ? reinterpret_cast<const std::uint16_t*>(
+                  frame->data[3] + static_cast<std::ptrdiff_t>(y) * frame->linesize[3])
             : nullptr;
     std::uint8_t* dst = bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
 
@@ -470,13 +477,14 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     case AV_PIX_FMT_BGRA:
       for (int y = 0; y < h; ++y) {
         std::memcpy(bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U,
-                    frame->data[0] + y * frame->linesize[0],
+                    frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0],
                     static_cast<std::size_t>(w) * 4U);
       }
       return true;
     case AV_PIX_FMT_BGR0:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -491,7 +499,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     case AV_PIX_FMT_RGB0: {
       const bool has_alpha = (fmt == AV_PIX_FMT_RGBA);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -507,7 +516,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     case AV_PIX_FMT_0RGB: {
       const bool has_alpha = (fmt == AV_PIX_FMT_ARGB);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -523,7 +533,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     case AV_PIX_FMT_0BGR: {
       const bool has_alpha = (fmt == AV_PIX_FMT_ABGR);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -537,7 +548,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     }
     case AV_PIX_FMT_RGB24:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -550,7 +562,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       return true;
     case AV_PIX_FMT_BGR24:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -568,10 +581,15 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       }
       const bool has_alpha = (fmt == AV_PIX_FMT_GBRAP && frame->data[3] != nullptr);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* g_row = frame->data[0] + y * frame->linesize[0];
-        const std::uint8_t* b_row = frame->data[1] + y * frame->linesize[1];
-        const std::uint8_t* r_row = frame->data[2] + y * frame->linesize[2];
-        const std::uint8_t* a_row = has_alpha ? (frame->data[3] + y * frame->linesize[3]) : nullptr;
+        const std::uint8_t* g_row =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
+        const std::uint8_t* b_row =
+            frame->data[1] + static_cast<std::ptrdiff_t>(y) * frame->linesize[1];
+        const std::uint8_t* r_row =
+            frame->data[2] + static_cast<std::ptrdiff_t>(y) * frame->linesize[2];
+        const std::uint8_t* a_row =
+            has_alpha ? (frame->data[3] + static_cast<std::ptrdiff_t>(y) * frame->linesize[3])
+                      : nullptr;
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -590,15 +608,16 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       }
       const bool has_alpha = (fmt == AV_PIX_FMT_GBRAP10LE && frame->data[3] != nullptr);
       for (int y = 0; y < h; ++y) {
-        const auto* g_row =
-            reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
-        const auto* b_row =
-            reinterpret_cast<const std::uint16_t*>(frame->data[1] + y * frame->linesize[1]);
-        const auto* r_row =
-            reinterpret_cast<const std::uint16_t*>(frame->data[2] + y * frame->linesize[2]);
+        const auto* g_row = reinterpret_cast<const std::uint16_t*>(
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0]);
+        const auto* b_row = reinterpret_cast<const std::uint16_t*>(
+            frame->data[1] + static_cast<std::ptrdiff_t>(y) * frame->linesize[1]);
+        const auto* r_row = reinterpret_cast<const std::uint16_t*>(
+            frame->data[2] + static_cast<std::ptrdiff_t>(y) * frame->linesize[2]);
         const auto* a_row =
             has_alpha
-                ? reinterpret_cast<const std::uint16_t*>(frame->data[3] + y * frame->linesize[3])
+                ? reinterpret_cast<const std::uint16_t*>(
+                      frame->data[3] + static_cast<std::ptrdiff_t>(y) * frame->linesize[3])
                 : nullptr;
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
@@ -622,7 +641,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
     }
     case AV_PIX_FMT_GRAY8:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -636,8 +656,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       return true;
     case AV_PIX_FMT_GRAY10LE:
       for (int y = 0; y < h; ++y) {
-        const auto* src =
-            reinterpret_cast<const std::uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+        const auto* src = reinterpret_cast<const std::uint16_t*>(
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0]);
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -649,7 +669,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       return true;
     case AV_PIX_FMT_YA8:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -667,7 +688,8 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
         return false;
       }
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -686,11 +708,12 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       const bool be = (fmt == AV_PIX_FMT_RGBA64BE);
       const int hi_off = be ? 0 : 1;
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
-          const std::uint8_t* px = src + x * 8;
+          const std::uint8_t* px = src + static_cast<std::ptrdiff_t>(x) * 8;
           dst[x * 4 + 0] = px[4 + hi_off];
           dst[x * 4 + 1] = px[2 + hi_off];
           dst[x * 4 + 2] = px[0 + hi_off];
@@ -704,11 +727,12 @@ bool convert_frame_to_bgra(const AVFrame* frame, const hal::ColorInfo& color,
       const bool be = (fmt == AV_PIX_FMT_RGB48BE);
       const int hi_off = be ? 0 : 1;
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             bgra.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
-          const std::uint8_t* px = src + x * 6;
+          const std::uint8_t* px = src + static_cast<std::ptrdiff_t>(x) * 6;
           dst[x * 4 + 0] = px[4 + hi_off];
           dst[x * 4 + 1] = px[2 + hi_off];
           dst[x * 4 + 2] = px[0 + hi_off];

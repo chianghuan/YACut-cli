@@ -111,9 +111,9 @@ void return_block_to_state(detail::FramePoolState* state, void* block,
 }  // namespace
 
 CoroutineFramePool::CoroutineFramePool(std::size_t max_blocks_per_class) noexcept
-    : state_(new detail::FramePoolState(max_blocks_per_class < kMaxRetainedPerClass
-                                            ? max_blocks_per_class
-                                            : kMaxRetainedPerClass)) {}
+    : state_(new (std::nothrow) detail::FramePoolState(max_blocks_per_class < kMaxRetainedPerClass
+                                                           ? max_blocks_per_class
+                                                           : kMaxRetainedPerClass)) {}
 
 CoroutineFramePool::~CoroutineFramePool() {
   if (state_ != nullptr) {
@@ -138,6 +138,13 @@ std::size_t CoroutineFramePool::class_index(std::size_t block_size) noexcept {
 
 void* CoroutineFramePool::allocate(std::size_t frame_size) {
   const std::size_t needed = sizeof(BlockHeader) + frame_size;
+  if (state_ == nullptr) {
+    void* block = ::operator new(needed);
+    auto* header = static_cast<BlockHeader*>(block);
+    header->state = nullptr;
+    header->block_size = needed;
+    return static_cast<char*>(block) + sizeof(BlockHeader);
+  }
   const std::size_t block_size = round_up_block(needed);
   const std::size_t index = class_index(block_size);
 
@@ -166,14 +173,17 @@ void* CoroutineFramePool::allocate(std::size_t frame_size) {
 }
 
 std::size_t CoroutineFramePool::heap_allocation_count() const noexcept {
-  return state_->heap_allocations.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->heap_allocations.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t CoroutineFramePool::pooled_allocation_count() const noexcept {
-  return state_->pooled_allocations.load(std::memory_order_relaxed);
+  return state_ != nullptr ? state_->pooled_allocations.load(std::memory_order_relaxed) : 0;
 }
 
 std::size_t CoroutineFramePool::retained_block_count() const {
+  if (state_ == nullptr) {
+    return 0;
+  }
   std::size_t total = 0;
   for (const auto& size_class : state_->classes) {
     std::lock_guard<std::mutex> lock(size_class.mutex);

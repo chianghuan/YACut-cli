@@ -8,6 +8,7 @@
 // 输出 EffectEvalPlan { std::vector<PassDispatch> }，无缝承接 Phase 4 Lua 5.4 脚本与
 // Phase 5 Multi-Pass 声明式编排。
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -27,7 +28,7 @@ inline constexpr std::size_t kMaxPassesPerEffect = 16U;
 
 // 按 Pass 缩放比例计算实际渲染目标维度（四舍五入且保底 >= 1），
 // 由 LuaEffectParamEvaluator、TransitionOp 与基准测试共用单一事实源（SSOT）。
-inline constexpr std::uint32_t scale_pass_dimension(std::uint32_t dim, float scale) noexcept {
+inline std::uint32_t scale_pass_dimension(std::uint32_t dim, float scale) noexcept {
   if (dim == 0U) {
     return 0U;
   }
@@ -39,7 +40,7 @@ inline constexpr std::uint32_t scale_pass_dimension(std::uint32_t dim, float sca
   if (scaled >= kMaxDim - 0.5) {
     return std::numeric_limits<std::uint32_t>::max();
   }
-  const auto rounded = static_cast<std::uint32_t>(scaled + 0.5);
+  const auto rounded = static_cast<std::uint32_t>(std::llround(scaled));
   return rounded < 1U ? 1U : rounded;
 }
 

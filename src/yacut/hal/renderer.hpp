@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -237,9 +238,9 @@ class IGpuContext {
           const float g = static_cast<float>(src_row[x * 4U + 1U]) / 255.0F;
           const float b = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 2U : 0U)]) / 255.0F;
           const auto mapped = target.color_lut->evaluate(r, g, b);
-          const auto ru = static_cast<std::uint8_t>(std::clamp(mapped[0], 0.0F, 1.0F) * 255.0F + 0.5F);
-          const auto gu = static_cast<std::uint8_t>(std::clamp(mapped[1], 0.0F, 1.0F) * 255.0F + 0.5F);
-          const auto bu = static_cast<std::uint8_t>(std::clamp(mapped[2], 0.0F, 1.0F) * 255.0F + 0.5F);
+          const auto ru = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[0], 0.0F, 1.0F) * 255.0F));
+          const auto gu = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[1], 0.0F, 1.0F) * 255.0F));
+          const auto bu = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[2], 0.0F, 1.0F) * 255.0F));
           dst_row[x * 4U + 0] = dst_is_bgra ? bu : ru;
           dst_row[x * 4U + 1] = gu;
           dst_row[x * 4U + 2] = dst_is_bgra ? ru : bu;

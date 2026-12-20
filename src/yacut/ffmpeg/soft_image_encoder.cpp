@@ -90,7 +90,7 @@ void convert_to_yuv420p(const hal::ImageInput& image, bool bt709, bool full_rang
     std::uint8_t* dst_y = y_plane + static_cast<std::size_t>(y) * static_cast<std::size_t>(y_stride);
     for (std::uint32_t x = 0; x < w; ++x) {
       int r = 0, g = 0, b = 0, a = 255;
-      read_rgb_a(src_row + x * 4U, image.format, r, g, b, a);
+      read_rgb_a(src_row + static_cast<std::size_t>(x) * 4U, image.format, r, g, b, a);
       const double y_norm = kr * r + kg * g + kb * b;
       const double y_val = full_range ? y_norm : (16.0 + y_norm * (219.0 / 255.0));
       dst_y[x] = clamp_u8(static_cast<int>(std::lround(y_val)));
@@ -113,10 +113,10 @@ void convert_to_yuv420p(const hal::ImageInput& image, bool bt709, bool full_rang
       int r1 = 0, g1 = 0, b1 = 0, a1 = 255;
       int r2 = 0, g2 = 0, b2 = 0, a2 = 255;
       int r3 = 0, g3 = 0, b3 = 0, a3 = 255;
-      read_rgb_a(row0 + x0 * 4U, image.format, r0, g0, b0, a0);
-      read_rgb_a(row0 + x1 * 4U, image.format, r1, g1, b1, a1);
-      read_rgb_a(row1 + x0 * 4U, image.format, r2, g2, b2, a2);
-      read_rgb_a(row1 + x1 * 4U, image.format, r3, g3, b3, a3);
+      read_rgb_a(row0 + static_cast<std::size_t>(x0) * 4U, image.format, r0, g0, b0, a0);
+      read_rgb_a(row0 + static_cast<std::size_t>(x1) * 4U, image.format, r1, g1, b1, a1);
+      read_rgb_a(row1 + static_cast<std::size_t>(x0) * 4U, image.format, r2, g2, b2, a2);
+      read_rgb_a(row1 + static_cast<std::size_t>(x1) * 4U, image.format, r3, g3, b3, a3);
 
       const double r = 0.25 * (r0 + r1 + r2 + r3);
       const double g = 0.25 * (g0 + g1 + g2 + g3);

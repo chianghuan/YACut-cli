@@ -377,7 +377,7 @@ void build_axis_x_samples(std::int64_t x_begin, std::size_t span_w, float tx, fl
     const auto x0 = static_cast<std::int32_t>(u);
     const std::int32_t x1 = std::min(x0 + 1, sw_max);
     x_samples[i] = {static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(x1),
-                    static_cast<std::uint32_t>((u - static_cast<float>(x0)) * 256.0F + 0.5F)};
+                    static_cast<std::uint32_t>(std::lround((u - static_cast<float>(x0)) * 256.0F))};
   }
 }
 
@@ -506,7 +506,7 @@ void composite_layer_axis_aligned(const OutputCanvas& canvas, const ResolvedLaye
     const auto y0 = static_cast<std::int32_t>(v);
     const std::int32_t y1 = std::min(y0 + 1, sh_max);
     const std::uint32_t fy =
-        static_cast<std::uint32_t>((v - static_cast<float>(y0)) * 256.0F + 0.5F);
+        static_cast<std::uint32_t>(std::lround((v - static_cast<float>(y0)) * 256.0F));
 
     const std::uint8_t* row0 =
         layer.source_pixels + static_cast<std::size_t>(y0) * layer.source_width * 4U;

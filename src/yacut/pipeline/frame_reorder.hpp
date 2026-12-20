@@ -39,7 +39,7 @@ class FrameReorderBuffer {
   // 任一维度为 0 表示不限制该维度；淘汰时至少保留 2 帧（候选帧 + 安全点帧）保证前进。
   struct Budget {
     std::size_t max_frames = 30;
-    std::size_t max_bytes = 32U * 1024U * 1024U;
+    std::size_t max_bytes = std::size_t{32} * 1024U * 1024U;
   };
 
   FrameReorderBuffer() noexcept = default;

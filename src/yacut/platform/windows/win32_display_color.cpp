@@ -176,7 +176,7 @@ double read_s15fixed16(const std::uint8_t* p) noexcept {
   return static_cast<double>(raw) / 65536.0;
 }
 
-bool is_monitor_advanced_color_enabled(const wchar_t* gdi_device_name) noexcept {
+bool is_monitor_advanced_color_enabled(const wchar_t* gdi_device_name) noexcept try {
   std::uint32_t path_count = 0;
   std::uint32_t mode_count = 0;
   if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) !=
@@ -213,6 +213,8 @@ bool is_monitor_advanced_color_enabled(const wchar_t* gdi_device_name) noexcept 
       return color_info.advancedColorEnabled != 0;
     }
   }
+  return false;
+} catch (...) {
   return false;
 }
 
@@ -388,7 +390,7 @@ DisplayColorMatrix3x3 compute_display_color_from_primaries(double rx, double ry,
 }
 
 DisplayColorLut3D bake_display_lut3d_from_icc(const std::uint8_t* icc_data, std::size_t icc_size,
-                                              std::uint32_t size) noexcept {
+                                              std::uint32_t size) noexcept try {
   if (icc_data == nullptr || icc_size < 132 || size < 2 || size > 65) {
     return DisplayColorLut3D{};
   }
@@ -505,10 +507,12 @@ DisplayColorLut3D bake_display_lut3d_from_icc(const std::uint8_t* icc_data, std:
   lut.generation = next_lut_generation();
   lut.rgba16_unorm = std::move(packed);
   return lut;
+} catch (...) {
+  return DisplayColorLut3D{};
 }
 
 DisplayColorLut3D bake_display_lut3d_from_matrix(const DisplayColorMatrix3x3& matrix,
-                                                 std::uint32_t size) noexcept {
+                                                 std::uint32_t size) noexcept try {
   if (!matrix.enabled || size < 2 || size > 65) {
     return DisplayColorLut3D{};
   }
@@ -547,9 +551,11 @@ DisplayColorLut3D bake_display_lut3d_from_matrix(const DisplayColorMatrix3x3& ma
   lut.generation = next_lut_generation();
   lut.rgba16_unorm = std::move(packed);
   return lut;
+} catch (...) {
+  return DisplayColorLut3D{};
 }
 
-DisplayColorProfile query_window_display_color_profile(void* hwnd_raw) noexcept {
+DisplayColorProfile query_window_display_color_profile(void* hwnd_raw) noexcept try {
   DisplayColorProfile profile{};
   HWND hwnd = static_cast<HWND>(hwnd_raw);
   HMONITOR monitor =
@@ -585,7 +591,7 @@ DisplayColorProfile query_window_display_color_profile(void* hwnd_raw) noexcept 
         std::ifstream ifs(path.data(), std::ios::binary | std::ios::ate);
         if (ifs) {
           const auto sz = ifs.tellg();
-          if (sz > 132 && sz < 16 * 1024 * 1024) {
+          if (sz > 132 && sz < std::streamoff{16} * 1024 * 1024) {
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(sz));
             ifs.seekg(0, std::ios::beg);
             if (ifs.read(reinterpret_cast<char*>(bytes.data()), sz)) {
@@ -611,6 +617,8 @@ DisplayColorProfile query_window_display_color_profile(void* hwnd_raw) noexcept 
     return profile;
   }
   return profile;
+} catch (...) {
+  return DisplayColorProfile{};
 }
 
 DisplayColorMatrix3x3 query_window_display_color(void* hwnd_raw) noexcept {

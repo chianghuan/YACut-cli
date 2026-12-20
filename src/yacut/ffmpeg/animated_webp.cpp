@@ -111,7 +111,7 @@ bool read_entire_file(std::string_view path, std::vector<std::uint8_t>& out) {
   }
   const auto file_size = static_cast<std::size_t>(end_pos);
   // 防御异常超大非动图文件撑爆内存（256 MiB 上限）。
-  if (file_size > 256U * 1024U * 1024U) {
+  if (file_size > std::size_t{256} * 1024U * 1024U) {
     return false;
   }
   out.resize(file_size);
@@ -309,13 +309,14 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
     case AV_PIX_FMT_RGBA:
       for (int y = 0; y < h; ++y) {
         std::memcpy(rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U,
-                    frame->data[0] + y * frame->linesize[0],
+                    frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0],
                     static_cast<std::size_t>(w) * 4U);
       }
       return true;
     case AV_PIX_FMT_RGB0:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -330,7 +331,8 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
     case AV_PIX_FMT_BGR0: {
       const bool has_alpha = (fmt == AV_PIX_FMT_BGRA);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -346,7 +348,8 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
     case AV_PIX_FMT_0RGB: {
       const bool has_alpha = (fmt == AV_PIX_FMT_ARGB);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -362,7 +365,8 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
     case AV_PIX_FMT_0BGR: {
       const bool has_alpha = (fmt == AV_PIX_FMT_ABGR);
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -376,7 +380,8 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
     }
     case AV_PIX_FMT_RGB24:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -389,7 +394,8 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
       return true;
     case AV_PIX_FMT_BGR24:
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* src = frame->data[0] + y * frame->linesize[0];
+        const std::uint8_t* src =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {
@@ -422,10 +428,15 @@ bool avframe_to_rgba8(const AVFrame* frame, std::vector<std::uint8_t>& rgba) {
           core::color_math::yuv_to_rgb_coeffs(mat, range, /*is_10bit=*/false);
 
       for (int y = 0; y < h; ++y) {
-        const std::uint8_t* y_row = frame->data[0] + y * frame->linesize[0];
-        const std::uint8_t* u_row = frame->data[1] + (y >> 1) * frame->linesize[1];
-        const std::uint8_t* v_row = frame->data[2] + (y >> 1) * frame->linesize[2];
-        const std::uint8_t* a_row = has_alpha ? (frame->data[3] + y * frame->linesize[3]) : nullptr;
+        const std::uint8_t* y_row =
+            frame->data[0] + static_cast<std::ptrdiff_t>(y) * frame->linesize[0];
+        const std::uint8_t* u_row =
+            frame->data[1] + static_cast<std::ptrdiff_t>(y >> 1) * frame->linesize[1];
+        const std::uint8_t* v_row =
+            frame->data[2] + static_cast<std::ptrdiff_t>(y >> 1) * frame->linesize[2];
+        const std::uint8_t* a_row =
+            has_alpha ? (frame->data[3] + static_cast<std::ptrdiff_t>(y) * frame->linesize[3])
+                      : nullptr;
         std::uint8_t* dst =
             rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U;
         for (int x = 0; x < w; ++x) {

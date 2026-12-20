@@ -41,7 +41,7 @@ using core::Vec4;
 
 struct VmRuntimeState {
   std::size_t used_bytes = 0U;
-  std::size_t max_memory_bytes = 2U * 1024U * 1024U;
+  std::size_t max_memory_bytes = std::size_t{2} * 1024U * 1024U;
   bool instruction_limit_hit = false;
   bool memory_limit_hit = false;
 };

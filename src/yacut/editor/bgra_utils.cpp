@@ -54,7 +54,7 @@ void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint
     const auto y0 = static_cast<std::uint32_t>(sy);
     const std::uint32_t y1 = std::min(y0 + 1U, src_h - 1U);
     const float fy = sy - static_cast<float>(y0);
-    const auto wy1 = static_cast<std::uint32_t>(fy * 256.0F + 0.5F);
+    const auto wy1 = static_cast<std::uint32_t>(std::lround(fy * 256.0F));
     const std::uint32_t wy0 = 256U - wy1;
 
     const std::uint8_t* row0 = src + static_cast<std::size_t>(y0) * src_w * 4U;
@@ -68,7 +68,7 @@ void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint
       const auto x0 = static_cast<std::uint32_t>(sx);
       const std::uint32_t x1 = std::min(x0 + 1U, src_w - 1U);
       const float fx = sx - static_cast<float>(x0);
-      const auto wx1 = static_cast<std::uint32_t>(fx * 256.0F + 0.5F);
+      const auto wx1 = static_cast<std::uint32_t>(std::lround(fx * 256.0F));
       const std::uint32_t wx0 = 256U - wx1;
 
       const std::uint8_t* p00 = row0 + static_cast<std::size_t>(x0) * 4U;
@@ -114,12 +114,10 @@ std::vector<std::unique_ptr<hal::IImageEncoder>> create_image_encoders(
     if (!created || !created.value()) {
       return;
     }
-    auto* raw = dynamic_cast<hal::IImageEncoder*>(created.value().get());
-    if (raw == nullptr) {
+    if (dynamic_cast<hal::IImageEncoder*>(created.value().get()) == nullptr) {
       return;
     }
-    created.value().release();
-    encoders.emplace_back(raw);
+    encoders.emplace_back(static_cast<hal::IImageEncoder*>(created.value().release()));
   };
 
   if (!preferred.empty()) {
@@ -252,7 +250,7 @@ void draw_timecode_badge(std::uint8_t* canvas, std::uint32_t canvas_w, std::uint
     std::uint8_t* row =
         canvas + (static_cast<std::size_t>(origin_y + y) * canvas_w + origin_x) * 4U;
     for (std::uint32_t x = 0; x < box_w && origin_x + x < canvas_w; ++x) {
-      std::uint8_t* px = row + x * 4U;
+      std::uint8_t* px = row + static_cast<std::size_t>(x) * 4U;
       px[0] = static_cast<std::uint8_t>((px[0] * 80U) / 255U);
       px[1] = static_cast<std::uint8_t>((px[1] * 80U) / 255U);
       px[2] = static_cast<std::uint8_t>((px[2] * 80U) / 255U);

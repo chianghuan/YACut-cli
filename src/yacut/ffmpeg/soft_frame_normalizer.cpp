@@ -378,9 +378,10 @@ bool normalize_high_bit_depth_frame(const AVFrame& frame, const YuvLayout& layou
           std::uint16_t* dst_row = plane_dst + static_cast<std::size_t>(r) * pw;
           if (is_be) {
             for (std::uint32_t x = 0; x < pw; ++x) {
+              const std::size_t sx = static_cast<std::size_t>(x) * 2U;
               const std::uint16_t v =
-                  static_cast<std::uint16_t>((static_cast<std::uint16_t>(src_row[x * 2U]) << 8U) |
-                                             src_row[x * 2U + 1U]);
+                  static_cast<std::uint16_t>((static_cast<std::uint16_t>(src_row[sx]) << 8U) |
+                                             src_row[sx + 1U]);
               dst_row[x] = std::min<std::uint16_t>(v, 1023U);
             }
           } else {

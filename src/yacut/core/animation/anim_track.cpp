@@ -321,10 +321,7 @@ std::vector<std::uint32_t> utf8_to_codepoints(std::string_view s) {
   std::size_t i = 0;
   while (i < s.size()) {
     const auto b0 = static_cast<unsigned char>(s[i]);
-    if ((b0 & 0x80U) == 0U) {
-      cps.push_back(b0);
-      ++i;
-    } else if ((b0 & 0xE0U) == 0xC0U && i + 1U < s.size()) {
+    if ((b0 & 0xE0U) == 0xC0U && i + 1U < s.size()) {
       const auto b1 = static_cast<unsigned char>(s[i + 1U]);
       cps.push_back(((b0 & 0x1FU) << 6U) | (b1 & 0x3FU));
       i += 2U;

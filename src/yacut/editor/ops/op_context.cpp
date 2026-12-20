@@ -23,9 +23,8 @@ std::vector<std::unique_ptr<hal::IImageDecoder>> create_image_decoders(
   for (const core::BackendInfo& info : backends.available(core::BackendKind::image_decoder)) {
     auto created = backends.create(core::BackendKind::image_decoder, info.name);
     if (created && created.value() != nullptr) {
-      if (auto* raw = dynamic_cast<hal::IImageDecoder*>(created.value().get()); raw != nullptr) {
-        created.value().release();
-        decoders.emplace_back(raw);
+      if (dynamic_cast<hal::IImageDecoder*>(created.value().get()) != nullptr) {
+        decoders.emplace_back(static_cast<hal::IImageDecoder*>(created.value().release()));
       }
     }
   }

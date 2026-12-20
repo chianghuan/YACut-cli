@@ -114,7 +114,7 @@ struct ContainerInfo {
 struct ReaderOptions {
   // 队列字节硬上限：达到上限后不再 av_read_frame，next_packet 返回 not_ready。
   // 上游必须按背压等待，不得把超限当作可忽略的告警（design D4）。
-  std::size_t memory_budget = 64U * 1024U * 1024U;
+  std::size_t memory_budget = std::size_t{64} * 1024U * 1024U;
   // 订阅的流类别掩码（1 << StreamKind）。未订阅的流在打开时设为 AVDISCARD_ALL，
   // 不产生包、不占预算；纯视频会话因此不会把整片音频缓存进内存。
   std::uint32_t subscribed_kinds = 0x0FU;
