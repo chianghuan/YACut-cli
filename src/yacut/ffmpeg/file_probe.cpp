@@ -5,6 +5,7 @@
 #include "yacut/ffmpeg/animated_webp.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,26 +69,6 @@ std::chrono::nanoseconds rescale_duration(std::int64_t duration, AVRational time
   }
   return std::chrono::nanoseconds{
       av_rescale_q(duration, time_base, AVRational{1, 1'000'000'000})};
-}
-
-core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
-  const std::uint32_t nb_channels =
-      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
-  if (nb_channels == 0) {
-    return core::ChannelLayout{};
-  }
-  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
-    return core::ChannelLayout{nb_channels, av_layout.u.mask};
-  }
-  return core::ChannelLayout::default_for_channels(nb_channels);
-}
-
-std::string dict_value(const AVDictionary* dict, const char* key) {
-  if (dict == nullptr || key == nullptr) {
-    return {};
-  }
-  const AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
-  return (entry != nullptr && entry->value != nullptr) ? std::string(entry->value) : std::string{};
 }
 
 ProbedAudioStream build_probed_audio(const AVStream* stream, std::chrono::nanoseconds fallback_dur) {

@@ -27,21 +27,13 @@ extern "C" {
 
 #include "yacut/core/color_math.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 
 namespace yacut::ffmpeg {
 namespace {
 
-constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000;
 constexpr std::int32_t kAacFrameSamples = 1024;
 constexpr std::int32_t kMp3FrameSamples = 1152;
-
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
-
-constexpr AVRational kNanosecondsTimeBase{1, kNanosecondsPerSecond};
 
 // AAC-LC 采样率索引表（ISO/IEC 14496-3）。
 int aac_frequency_index(std::uint32_t sample_rate) noexcept {
@@ -69,15 +61,6 @@ bool build_aac_asc(std::uint32_t sample_rate, std::uint32_t channel_count,
       (static_cast<std::uint16_t>(channel_config) << 3));
   out = {static_cast<std::uint8_t>(asc >> 8), static_cast<std::uint8_t>(asc & 0xFF)};
   return true;
-}
-
-void set_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
-  av_channel_layout_uninit(&out);
-  const std::uint64_t mask = layout.effective_mask();
-  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
-    return;
-  }
-  av_channel_layout_default(&out, static_cast<int>(layout.channels));
 }
 
 int frame_samples_from_duration(std::chrono::nanoseconds frame_duration,
@@ -332,8 +315,7 @@ class Muxer::Impl {
   };
 
   core::Status fail(const char* operation, int error) {
-    tracer_.logf(core::LogLevel::error, core::TraceContext{}, "mux: %s failed: %s", operation,
-                 error_text(error).c_str());
+    log_ffmpeg_error(tracer_, "mux", operation, error);
     return core::ErrorCode::container_write_failed;
   }
 

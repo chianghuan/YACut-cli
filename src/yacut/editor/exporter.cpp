@@ -12,7 +12,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -29,11 +28,11 @@
 #include "yacut/core/runtime/token_pump.hpp"
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/export_committers.hpp"
 #include "yacut/editor/export_wav.hpp"
 #include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
-#include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/ffmpeg/soft_video_encoder.hpp"
 #include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/renderer.hpp"
@@ -46,7 +45,6 @@ constexpr std::chrono::nanoseconds kAudioInterleaveLead = std::chrono::milliseco
 
 using core::atomic_replace_file;
 using detail::align_even_min2;
-using detail::resample_bgra_frame;
 using detail::round_to_even_min2;
 
 bool resolve_target_dimensions(const ExportVideoOptions& video, std::uint32_t canvas_w,
@@ -91,74 +89,12 @@ bool resolve_target_dimensions(const ExportVideoOptions& video, std::uint32_t ca
   return true;
 }
 
-struct ExportCpuTexture : hal::GpuTexture {
-  std::vector<std::uint8_t> pixels;
-};
-
-core::BufferTraits cpu_texture_traits(std::uint32_t width, std::uint32_t height,
-                                      hal::PixelFormat format, bool fill_black) {
-  core::BufferTraits traits;
-  traits.create = [width, height, format, fill_black]() -> void* {
-    auto* tex = new ExportCpuTexture{};
-    if (format == hal::PixelFormat::nv12) {
-      const std::size_t y_bytes = static_cast<std::size_t>(width) * height;
-      const std::size_t uv_bytes =
-          static_cast<std::size_t>((width + 1U) / 2U) * 2U * ((height + 1U) / 2U);
-      tex->pixels.resize(y_bytes + uv_bytes, 0);
-    } else if (format == hal::PixelFormat::p010) {
-      const std::size_t y_bytes = static_cast<std::size_t>(width) * height * 2U;
-      const std::size_t uv_bytes =
-          static_cast<std::size_t>((width + 1U) / 2U) * 4U * ((height + 1U) / 2U);
-      tex->pixels.resize(y_bytes + uv_bytes, 0);
-    } else {
-      tex->pixels.resize(static_cast<std::size_t>(width) * height * 4, 0);
-      if (fill_black) {
-        auto* words = reinterpret_cast<std::uint32_t*>(tex->pixels.data());
-        std::fill_n(words, static_cast<std::size_t>(width) * height, 0xFF000000U);
-      }
-    }
-    tex->native_texture = tex->pixels.data();
-    tex->width = width;
-    tex->height = height;
-    tex->format = format;
-    tex->kind = hal::TextureKind::cpu_buffer;
-    return hal::to_texture_payload(tex);
-  };
-  traits.destroy = [](void* ptr) { delete hal::texture_storage_cast<ExportCpuTexture>(ptr); };
-  return traits;
-}
-
 std::filesystem::path make_staging_path(const std::filesystem::path& output_path) {
   static std::atomic<std::uint64_t> counter{0};
   const std::uint64_t seq = counter.fetch_add(1, std::memory_order_relaxed);
   std::filesystem::path staged = output_path;
   staged += ".mf_" + std::to_string(seq) + ".part";
   return staged;
-}
-
-template <typename PullPacketFn>
-core::Status drain_encoder_to_muxer(PullPacketFn&& pull_packet, ffmpeg::Muxer& mux,
-                                    std::uint8_t stream_idx, bool stop_on_eof,
-                                    std::mutex* mux_mtx = nullptr) {
-  for (;;) {
-    auto pkt = pull_packet();
-    if (!pkt) {
-      if (pkt.error() == core::ErrorCode::not_ready ||
-          (stop_on_eof && pkt.error() == core::ErrorCode::container_eof)) {
-        return {};
-      }
-      return pkt.error();
-    }
-    pkt.value().stream_index = stream_idx;
-    if (mux_mtx != nullptr) {
-      std::lock_guard<std::mutex> lock(*mux_mtx);
-      if (const core::Status written = mux.submit_packet(pkt.value()); !written.ok()) {
-        return written;
-      }
-    } else if (const core::Status written = mux.submit_packet(pkt.value()); !written.ok()) {
-      return written;
-    }
-  }
 }
 
 struct ExportTokenSignal {
@@ -328,291 +264,6 @@ std::unique_ptr<hal::IAudioEncoder> create_configured_audio_encoder(
   return fallback;
 }
 
-// 音频提交器（由 OfflineAudioSink 回调）：必要时先重采样/重映射声道布局 -> 音频编码 -> 串行写盘。
-class AudioCommitter final : public core::IAudioCommitter {
- public:
-  AudioCommitter(hal::IAudioEncoder& enc, ffmpeg::Muxer& mux, std::mutex& mux_mtx,
-                 std::uint8_t stream_idx, std::uint32_t out_channels)
-      : encoder_(enc),
-        mux_(mux),
-        mux_mtx_(mux_mtx),
-        stream_idx_(stream_idx),
-        out_channels_(out_channels) {}
-
-  core::Status configure_converter(const core::AudioFormat& in_fmt, std::uint32_t out_rate,
-                                   core::ChannelLayout out_layout) {
-    const core::ChannelLayout in_layout = in_fmt.effective_layout();
-    if (in_fmt.sample_rate == out_rate && in_fmt.channel_count == out_layout.channels &&
-        in_layout.effective_mask() == out_layout.effective_mask()) {
-      need_convert_ = false;
-      return {};
-    }
-    need_convert_ = true;
-    return converter_.configure(ffmpeg::SampleFormat::f32_interleaved, in_fmt.sample_rate,
-                                in_layout, ffmpeg::SampleFormat::f32_interleaved, out_rate,
-                                out_layout);
-  }
-
-  void configure_normalization(const detail::LoudnessNormalizationPlan& plan,
-                               std::uint32_t sample_rate) {
-    norm_stage_.configure(plan, sample_rate, out_channels_);
-  }
-
-  core::Status commit(const core::AudioRequest& req, std::span<const float> interleaved_pcm,
-                      std::size_t frames) override {
-    if (frames == 0 || interleaved_pcm.empty()) {
-      return {};
-    }
-    std::span<const float> to_encode = interleaved_pcm;
-    std::size_t encode_frames = frames;
-    if (need_convert_) {
-      const std::size_t max_out =
-          std::max<std::size_t>(converter_.max_output_frames(frames), 1U);
-      resampled_.resize(max_out * static_cast<std::size_t>(out_channels_));
-      core::Expected<std::size_t> got =
-          converter_.convert(interleaved_pcm, frames, resampled_, max_out);
-      if (!got) {
-        return got.error();
-      }
-      if (got.value() == 0) {
-        return {};
-      }
-      encode_frames = got.value();
-      to_encode = std::span<const float>(
-          resampled_.data(), encode_frames * static_cast<std::size_t>(out_channels_));
-    }
-    return norm_stage_.process(
-        to_encode, encode_frames,
-        [this, &req](std::span<const float> pcm, std::size_t out_frames) {
-          return submit_and_drain(pcm, out_frames, req.context);
-        });
-  }
-
-  core::Status flush(const core::TokenContext& context) {
-    return norm_stage_.flush(
-        [this, &context](std::span<const float> pcm, std::size_t out_frames) {
-          return submit_and_drain(pcm, out_frames, context);
-        });
-  }
-
- private:
-  core::Status submit_and_drain(std::span<const float> pcm, std::size_t frames,
-                                const core::TokenContext& context) {
-    if (const core::Status st = encoder_.submit(pcm, frames, context); !st.ok()) {
-      return st;
-    }
-    return drain_encoder_to_muxer([&] { return encoder_.next_packet(context); }, mux_,
-                                  stream_idx_, /*stop_on_eof=*/false, &mux_mtx_);
-  }
-
-  hal::IAudioEncoder& encoder_;
-  ffmpeg::Muxer& mux_;
-  std::mutex& mux_mtx_;
-  std::uint8_t stream_idx_ = 0;
-  bool need_convert_ = false;
-  std::uint32_t out_channels_ = 2;
-  ffmpeg::SampleConverter converter_;
-  detail::AudioNormalizationStage norm_stage_;
-  std::vector<float> resampled_;
-};
-
-struct VideoCommitterConfig {
-  const std::atomic<bool>& cancel_requested;
-  hal::IGpuContext& gpu_ctx;
-  hal::IVideoEncoder& encoder;
-  ffmpeg::Muxer& mux;
-  std::mutex& mux_mtx;
-  core::FrameBufferPool& resample_pool;
-  core::FrameBufferPool& yuv_pool;
-  hal::PixelFormat yuv_readback_fmt = hal::PixelFormat::nv12;
-  hal::PixelFormat platform_export_fmt = hal::PixelFormat::nv12;
-  hal::ColorInfo export_color{};
-  std::shared_ptr<const core::BakedColorLut3D> output_color_lut;
-  bool preserve_alpha = false;
-  std::uint32_t target_w = 0;
-  std::uint32_t target_h = 0;
-  core::FillMode fill_mode = core::FillMode::aspect_fit;
-  std::uint8_t stream_idx = 0;
-  std::chrono::nanoseconds export_in{0};
-  std::chrono::nanoseconds export_duration{0};
-  hal::ExportVideoTimeBase video_tb{};
-  std::uint64_t& committed_frames;
-  std::function<void(std::uint64_t done_frames, std::chrono::nanoseconds pts, double progress,
-                     bool has_progress)>
-      on_frame_committed;
-};
-
-class VideoCommitter final : public core::IFrameCommitter {
- public:
-  explicit VideoCommitter(VideoCommitterConfig cfg)
-      : cfg_(std::move(cfg)),
-        prefer_platform_export_(!cfg_.preserve_alpha && cfg_.encoder.accepts_platform_buffer()),
-        prefer_yuv_readback_(!cfg_.preserve_alpha) {}
-
-  core::Status commit(const core::VideoToken& token, const core::FrameRef& frame) override {
-    if (cfg_.cancel_requested.load(std::memory_order_acquire)) {
-      return core::ErrorCode::cancelled;
-    }
-    const auto* src_tex = frame.as<hal::GpuTexture>();
-    if (src_tex == nullptr || src_tex->native_texture == nullptr) {
-      return core::ErrorCode::invalid_argument;
-    }
-
-    core::FrameRef to_encode = frame;
-    bool tried_platform_export = false;
-    if (const core::Status prep =
-            prepare_frame(frame, *src_tex, to_encode, tried_platform_export);
-        !prep.ok()) {
-      return prep;
-    }
-
-    const std::chrono::nanoseconds rel_pts =
-        std::max(std::chrono::nanoseconds::zero(), token.timeline_ts - cfg_.export_in);
-    const std::int64_t pts_ticks =
-        static_cast<std::int64_t>(token.context.id) * cfg_.video_tb.ticks_per_frame;
-    const core::Status sub =
-        cfg_.encoder.submit_frame_ticks(to_encode, pts_ticks, 1U, cfg_.video_tb.timescale);
-    if (!sub.ok() && tried_platform_export && sub.error() == core::ErrorCode::unsupported_format) {
-      // 若编码器在运行期拒绝该 platform_buffer 格式（如软件降级），自动关闭直通并回落读回。
-      prefer_platform_export_ = false;
-      return commit(token, frame);
-    }
-    if (!sub.ok()) {
-      return sub;
-    }
-
-    if (const core::Status drained = drain_encoder_to_muxer(
-            [&] { return core::sync_wait(cfg_.encoder.retrieve_packet()); }, cfg_.mux,
-            cfg_.stream_idx, /*stop_on_eof=*/false, &cfg_.mux_mtx);
-        !drained.ok()) {
-      return drained;
-    }
-
-    const std::uint64_t done_frames = ++cfg_.committed_frames;
-    const bool has_prog = cfg_.export_duration.count() > 0;
-    const double ratio =
-        has_prog ? std::clamp(static_cast<double>(rel_pts.count()) /
-                                  static_cast<double>(cfg_.export_duration.count()),
-                              0.0, 0.99)
-                 : 0.0;
-    if (cfg_.on_frame_committed) {
-      // 编码期间封顶 0.99，确保 1.0 仅在 flush + write_trailer + 原子重命名成功后发出。
-      cfg_.on_frame_committed(done_frames, token.timeline_ts, ratio, has_prog);
-    }
-    return {};
-  }
-
- private:
-  core::Status prepare_frame(const core::FrameRef& frame, const hal::GpuTexture& src_tex,
-                             core::FrameRef& to_encode, bool& tried_platform_export) {
-    const bool need_readback = (src_tex.kind != hal::TextureKind::cpu_buffer);
-    const bool same_size = (src_tex.width == cfg_.target_w && src_tex.height == cfg_.target_h);
-
-    if (need_readback && same_size) {
-      return prepare_same_size_gpu_frame(frame, to_encode, tried_platform_export);
-    }
-    if (!same_size) {
-      return prepare_resampled_frame(frame, src_tex, need_readback, to_encode);
-    }
-    return {};
-  }
-
-  core::Status prepare_same_size_gpu_frame(const core::FrameRef& frame, core::FrameRef& to_encode,
-                                           bool& tried_platform_export) {
-    if (prefer_platform_export_) {
-      auto exported = cfg_.gpu_ctx.export_platform_buffer(
-          frame, cfg_.platform_export_fmt, cfg_.export_color, cfg_.output_color_lut);
-      if (exported) {
-        to_encode = std::move(exported.value());
-        tried_platform_export = true;
-        return {};
-      }
-      if (exported.error() != core::ErrorCode::unsupported_format) {
-        return exported.error();
-      }
-      prefer_platform_export_ = false;
-    }
-    if (prefer_yuv_readback_) {
-      core::BufferHandle yuv_handle = cfg_.yuv_pool.acquire();
-      if (!yuv_handle.valid()) {
-        return core::ErrorCode::encode_failed;
-      }
-      auto* yuv_tex = hal::texture_storage_cast<ExportCpuTexture>(yuv_handle.data());
-      yuv_tex->format = cfg_.yuv_readback_fmt;
-      const bool is_p010 = (cfg_.yuv_readback_fmt == hal::PixelFormat::p010);
-      const std::size_t sample_bytes = is_p010 ? 2U : 1U;
-      const std::size_t y_stride = static_cast<std::size_t>(cfg_.target_w) * sample_bytes;
-      const std::size_t uv_stride =
-          static_cast<std::size_t>((cfg_.target_w + 1U) / 2U) * 2U * sample_bytes;
-      std::uint8_t* y_ptr = yuv_tex->pixels.data();
-      std::uint8_t* uv_ptr = y_ptr + y_stride * cfg_.target_h;
-      const hal::ReadbackTarget rb{y_ptr,      y_stride,  cfg_.target_w,
-                                   cfg_.target_h, cfg_.yuv_readback_fmt,
-                                   uv_ptr,     uv_stride, cfg_.export_color,
-                                   cfg_.output_color_lut};
-      const core::Status st = cfg_.gpu_ctx.readback(frame, rb);
-      if (st.ok()) {
-        to_encode = core::FrameRef(std::move(yuv_handle));
-        return {};
-      }
-      if (st.error() != core::ErrorCode::unsupported_format) {
-        return st;
-      }
-      prefer_yuv_readback_ = false;
-    }
-    core::BufferHandle handle = cfg_.resample_pool.acquire();
-    if (!handle.valid()) {
-      return core::ErrorCode::encode_failed;
-    }
-    auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
-    dst_tex->format = hal::PixelFormat::bgra8;
-    dst_tex->color = cfg_.export_color;
-    const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, cfg_.target_w, cfg_.target_h,
-                                 hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
-                                 cfg_.output_color_lut, cfg_.preserve_alpha};
-    if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
-      return st;
-    }
-    to_encode = core::FrameRef(std::move(handle));
-    return {};
-  }
-
-  core::Status prepare_resampled_frame(const core::FrameRef& frame, const hal::GpuTexture& src_tex,
-                                       bool need_readback, core::FrameRef& to_encode) {
-    core::BufferHandle handle = cfg_.resample_pool.acquire();
-    if (!handle.valid()) {
-      return core::ErrorCode::encode_failed;
-    }
-    auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
-    if (need_readback) {
-      readback_scratch_.resize(static_cast<std::size_t>(src_tex.width) * src_tex.height * 4U);
-      const hal::ReadbackTarget rb{readback_scratch_.data(), 0, src_tex.width, src_tex.height,
-                                   hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
-                                   cfg_.output_color_lut, cfg_.preserve_alpha};
-      if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
-        return st;
-      }
-      dst_tex->format = hal::PixelFormat::bgra8;
-      dst_tex->color = cfg_.export_color;
-      resample_bgra_frame(readback_scratch_.data(), src_tex.width, src_tex.height,
-                          dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h, cfg_.fill_mode);
-    } else {
-      dst_tex->format = src_tex.format;
-      dst_tex->color = src_tex.color;
-      resample_bgra_frame(static_cast<const std::uint8_t*>(src_tex.native_texture), src_tex.width,
-                          src_tex.height, dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h,
-                          cfg_.fill_mode);
-    }
-    to_encode = core::FrameRef(std::move(handle));
-    return {};
-  }
-
-  VideoCommitterConfig cfg_;
-  std::vector<std::uint8_t> readback_scratch_;
-  bool prefer_platform_export_ = true;
-  bool prefer_yuv_readback_ = true;
-};
-
 struct VideoSinkDetachGuard {
   EditorPipeline* graph = nullptr;
   ~VideoSinkDetachGuard() {
@@ -777,12 +428,26 @@ class YACutExporter::Impl {
   }
 
   core::Status start(ProgressCallback on_progress) {
+    // 若上一轮已完成/取消但尚未回收旧线程，先在锁外安全 join 再持锁发布新线程。
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!active_) {
         return core::ErrorCode::not_ready;
       }
       if (snapshot_.state == ExportState::running) {
+        return core::ErrorCode::invalid_argument;
+      }
+      if (worker_id_ == std::this_thread::get_id()) {
+        return core::ErrorCode::invalid_argument;
+      }
+    }
+    join_worker();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!active_) {
+        return core::ErrorCode::not_ready;
+      }
+      if (snapshot_.state == ExportState::running || worker_.joinable() || joining_) {
         return core::ErrorCode::invalid_argument;
       }
       if (on_progress) {
@@ -795,9 +460,16 @@ class YACutExporter::Impl {
       snapshot_.exported_pts = export_in_;
       snapshot_.progress = 0.0;
       snapshot_.error = {};
+      try {
+        worker_ = std::thread([this] { run_export(); });
+        worker_id_ = worker_.get_id();
+      } catch (...) {
+        snapshot_.state = ExportState::failed;
+        snapshot_.error = core::ErrorCode::backend_creation_failed;
+        worker_id_ = std::thread::id{};
+        return core::ErrorCode::backend_creation_failed;
+      }
     }
-    join_worker();
-    worker_ = std::thread([this] { run_export(); });
     return {};
   }
 
@@ -850,8 +522,38 @@ class YACutExporter::Impl {
   };
 
   void join_worker() {
-    if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) {
-      worker_.join();
+    std::thread to_join;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (worker_id_ == std::this_thread::get_id()) {
+        return;
+      }
+      if (worker_.joinable()) {
+        to_join = std::move(worker_);
+        joining_ = true;
+      } else if (joining_) {
+        worker_cv_.wait(lock, [this] { return !joining_; });
+        return;
+      } else {
+        return;
+      }
+    }
+    struct JoinGuard {
+      std::mutex& m;
+      std::condition_variable& cv;
+      bool& flag;
+      std::thread::id& id;
+      ~JoinGuard() {
+        {
+          std::lock_guard<std::mutex> lk(m);
+          id = std::thread::id{};
+          flag = false;
+        }
+        cv.notify_all();
+      }
+    } guard{mutex_, worker_cv_, joining_, worker_id_};
+    if (to_join.joinable()) {
+      to_join.join();
     }
   }
 
@@ -914,7 +616,7 @@ class YACutExporter::Impl {
       base_epoch = epoch_;
     }
     ctx.export_duration = ctx.export_out - ctx.export_in;
-    ctx.output_path = std::filesystem::path(ctx.config.output_path);
+    ctx.output_path = core::utf8_to_path(ctx.config.output_path);
     ctx.staged_path = make_staging_path(ctx.output_path);
     if (ctx.output_path.has_parent_path()) {
       std::error_code ec;
@@ -1039,7 +741,7 @@ class YACutExporter::Impl {
     mux_opts.fast_start = run.config.container.fast_start && is_mp4_family;
     mux_opts.metadata = run.config.container.metadata;
     if (const core::Status opened =
-            muxer.open(run.staged_path.string(), mux_format, streams, mux_opts);
+            muxer.open(core::path_to_utf8(run.staged_path), mux_format, streams, mux_opts);
         !opened.ok()) {
       return opened;
     }
@@ -1116,17 +818,17 @@ class YACutExporter::Impl {
     }
 
     core::FrameBufferPool resample_pool(
-        cpu_texture_traits(target_w, target_h, hal::PixelFormat::bgra8, false), 2);
+        detail::cpu_texture_traits(target_w, target_h, hal::PixelFormat::bgra8, false), 2);
     core::FrameBufferPool yuv_pool(
-        cpu_texture_traits(target_w, target_h, yuv_readback_fmt, false), 2);
+        detail::cpu_texture_traits(target_w, target_h, yuv_readback_fmt, false), 2);
     core::FrameBufferPool black_pool(
-        cpu_texture_traits(effective_render_w, effective_render_h, hal::PixelFormat::bgra8,
-                           /*fill_black=*/!preserve_alpha),
+        detail::cpu_texture_traits(effective_render_w, effective_render_h, hal::PixelFormat::bgra8,
+                                   /*fill_black=*/!preserve_alpha),
         2);
 
     const hal::ExportVideoTimeBase video_tb =
         hal::compute_export_video_time_base(export_fps.num, export_fps.den);
-    VideoCommitter video_committer(VideoCommitterConfig{
+    detail::VideoCommitter video_committer(detail::VideoCommitterConfig{
         cancel_requested_,
         run.graph->renderer().context(),
         video_encoder,
@@ -1320,15 +1022,14 @@ class YACutExporter::Impl {
       notify_progress(init_snap);
     }
 
-    std::unique_ptr<AudioCommitter> audio_committer;
+    std::unique_ptr<detail::AudioCommitter> audio_committer;
     detail::AudioSinkDetachGuard audio_sink_guard(run.graph.get(), false);
     std::int64_t audio_next_sample = 0;
     std::int64_t audio_end_sample = 0;
     if (run.has_audio) {
       const core::AudioFormat afmt = run.graph->audio()->format();
-      audio_committer = std::make_unique<AudioCommitter>(*audio_encoder, muxer, mux_mutex,
-                                                         audio_stream_idx,
-                                                         audio_out_fmt.layout.channels);
+      audio_committer = std::make_unique<detail::AudioCommitter>(
+          *audio_encoder, muxer, mux_mutex, audio_stream_idx, audio_out_fmt.layout.channels);
       if (const core::Status conv_ok = audio_committer->configure_converter(
               afmt, audio_out_fmt.sample_rate, audio_out_fmt.layout);
           !conv_ok.ok()) {
@@ -1392,7 +1093,7 @@ class YACutExporter::Impl {
     if (run_error.ok() && run.has_video) {
       run_error = video_encoder->flush();
       if (run_error.ok()) {
-        run_error = drain_encoder_to_muxer(
+        run_error = detail::drain_encoder_to_muxer(
             [&] { return core::sync_wait(video_encoder->retrieve_packet()); }, muxer,
             video_stream_idx, /*stop_on_eof=*/true);
       }
@@ -1400,8 +1101,8 @@ class YACutExporter::Impl {
     if (run_error.ok() && run.has_audio) {
       run_error = audio_encoder->flush();
       if (run_error.ok()) {
-        run_error = drain_encoder_to_muxer([&] { return audio_encoder->next_packet(); }, muxer,
-                                           audio_stream_idx, /*stop_on_eof=*/true);
+        run_error = detail::drain_encoder_to_muxer([&] { return audio_encoder->next_packet(); },
+                                                   muxer, audio_stream_idx, /*stop_on_eof=*/true);
       }
     }
 
@@ -1503,6 +1204,9 @@ class YACutExporter::Impl {
   ExportSnapshot snapshot_{};
   ProgressCallback progress_callback_;
   std::thread worker_;
+  std::thread::id worker_id_{};
+  bool joining_ = false;
+  std::condition_variable worker_cv_;
 };
 
 YACutExporter::YACutExporter() : impl_(std::make_unique<Impl>()) {}

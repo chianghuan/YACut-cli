@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <mutex>
-#include <vector>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -21,6 +20,7 @@
 #endif
 
 #include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 #include "yacut/ffmpeg/video_decoder_common.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
 
@@ -40,7 +40,6 @@ namespace {
 
 #if defined(_WIN32)
 
-constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxDimension = 8192;
 
 // 显式定义标准 DXVA / D3D11 解码 Profile GUID，兼容不同版本的 MinGW / Windows SDK 头。
@@ -329,7 +328,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 
     const int opened = avcodec_open2(context_, codec, nullptr);
     if (opened < 0) {
-      log_error("avcodec_open2(d3d11va)", opened);
+      log_ffmpeg_error(options_.tracer, "d3d11va", "avcodec_open2(d3d11va)", opened);
       reset_session();
       return core::ErrorCode::unsupported_format;
     }
@@ -454,7 +453,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         return core::ErrorCode::container_eof;
       }
       if (received != AVERROR(EAGAIN)) {
-        log_error("avcodec_receive_frame(d3d11va)", received);
+        log_ffmpeg_error(options_.tracer, "d3d11va", "avcodec_receive_frame(d3d11va)", received);
         return core::ErrorCode::decode_failed;
       }
       if (queue_.empty()) {
@@ -465,7 +464,8 @@ class FFmpegD3D11VAVideoDecoder::Impl {
             return core::ErrorCode::container_eof;
           }
           if (sent < 0 && sent != AVERROR(EAGAIN)) {
-            log_error("avcodec_send_packet(d3d11va drain)", sent);
+            log_ffmpeg_error(options_.tracer, "d3d11va", "avcodec_send_packet(d3d11va drain)",
+                             sent);
             return core::ErrorCode::decode_failed;
           }
           continue;
@@ -502,7 +502,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         continue;
       }
       if (sent < 0) {
-        log_error("avcodec_send_packet(d3d11va)", sent);
+        log_ffmpeg_error(options_.tracer, "d3d11va", "avcodec_send_packet(d3d11va)", sent);
         return core::ErrorCode::decode_failed;
       }
       last_submitted_pts_ = pending.pts;
@@ -802,7 +802,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
       av_frame_unref(sw_frame_);
       const int xfer = av_hwframe_transfer_data(sw_frame_, hw_frame_, 0);
       if (xfer < 0) {
-        log_error("av_hwframe_transfer_data(d3d11va)", xfer);
+        log_ffmpeg_error(options_.tracer, "d3d11va", "av_hwframe_transfer_data(d3d11va)", xfer);
         return core::ErrorCode::decode_failed;
       }
       sw_frame_->pts = hw_frame_->pts;
@@ -854,11 +854,6 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         std::chrono::steady_clock::now() - started);
     latency_ = decoded.decode_latency;
     return decoded;
-  }
-
-  void log_error(const char* operation, int error) const {
-    options_.tracer.logf(core::LogLevel::error, core::TraceContext{},
-                         "d3d11va: %s failed: %s", operation, error_text(error).c_str());
   }
 #endif
 

@@ -5,6 +5,7 @@
 #include "yacut/ffmpeg/animated_webp.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
 #include "yacut/ffmpeg/display_orientation.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 
 #include <algorithm>
 #include <array>
@@ -31,12 +32,6 @@ namespace {
 
 constexpr std::size_t kKindCount = 4;
 
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
-
 std::chrono::nanoseconds rational_to_nanoseconds(AVRational rate) noexcept {
   if (rate.num <= 0 || rate.den <= 0) {
     return std::chrono::nanoseconds{0};
@@ -47,26 +42,6 @@ std::chrono::nanoseconds rational_to_nanoseconds(AVRational rate) noexcept {
 std::size_t packet_footprint(const EncodedPacket& packet) noexcept {
   return packet.data.size() + packet.side_data.size() * sizeof(SideDataEntry) +
          sizeof(EncodedPacket);
-}
-
-core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
-  const std::uint32_t nb_channels =
-      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
-  if (nb_channels == 0) {
-    return core::ChannelLayout{};
-  }
-  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
-    return core::ChannelLayout{nb_channels, av_layout.u.mask};
-  }
-  return core::ChannelLayout::default_for_channels(nb_channels);
-}
-
-std::string dict_value(const AVDictionary* dict, const char* key) {
-  if (dict == nullptr || key == nullptr) {
-    return {};
-  }
-  const AVDictionaryEntry* entry = av_dict_get(dict, key, nullptr, 0);
-  return (entry != nullptr && entry->value != nullptr) ? std::string(entry->value) : std::string{};
 }
 
 bool stream_has_alpha(const AVStream* stream) noexcept {
@@ -129,7 +104,7 @@ class MediaStreamReader::Impl {
     AVFormatContext* format = nullptr;
     int result = avformat_open_input(&format, path.c_str(), nullptr, nullptr);
     if (result < 0) {
-      log_error("avformat_open_input", result);
+      log_ffmpeg_error(options_.tracer, "container", "avformat_open_input", result);
       return core::ErrorCode::container_open_failed;
     }
     format_ = format;
@@ -139,7 +114,7 @@ class MediaStreamReader::Impl {
 
     result = avformat_find_stream_info(format_, nullptr);
     if (result < 0) {
-      log_error("avformat_find_stream_info", result);
+      log_ffmpeg_error(options_.tracer, "container", "avformat_find_stream_info", result);
       close();
       return core::ErrorCode::container_open_failed;
     }
@@ -346,7 +321,7 @@ class MediaStreamReader::Impl {
           io_interrupted_.store(true, std::memory_order_relaxed);
           return core::ErrorCode::cancelled;
         }
-        log_error("av_read_frame", result);
+        log_ffmpeg_error(options_.tracer, "container", "av_read_frame", result);
         return core::ErrorCode::container_read_failed;
       }
 
@@ -849,7 +824,7 @@ class MediaStreamReader::Impl {
       AVFormatContext* reopened = nullptr;
       int res = avformat_open_input(&reopened, opened_path_.c_str(), nullptr, nullptr);
       if (res < 0) {
-        log_error("avformat_open_input(apng_seek)", res);
+        log_ffmpeg_error(options_.tracer, "container", "avformat_open_input(apng_seek)", res);
         return core::ErrorCode::container_seek_failed;
       }
       reopened->interrupt_callback.callback = &Impl::interrupt_callback;
@@ -857,7 +832,7 @@ class MediaStreamReader::Impl {
       res = avformat_find_stream_info(reopened, nullptr);
       if (res < 0) {
         avformat_close_input(&reopened);
-        log_error("avformat_find_stream_info(apng_seek)", res);
+        log_ffmpeg_error(options_.tracer, "container", "avformat_find_stream_info(apng_seek)", res);
         return core::ErrorCode::container_seek_failed;
       }
       for (const StreamState& state : streams_) {
@@ -914,7 +889,7 @@ class MediaStreamReader::Impl {
       if (result == AVERROR_EXIT) {
         return core::ErrorCode::cancelled;
       }
-      log_error("av_seek_frame", result);
+      log_ffmpeg_error(options_.tracer, "container", "av_seek_frame", result);
       return core::ErrorCode::container_seek_failed;
     }
     clear_queues();
@@ -940,11 +915,6 @@ class MediaStreamReader::Impl {
       queue.clear();
     }
     queue_bytes_.fill(0);
-  }
-
-  void log_error(const char* operation, int error) const {
-    options_.tracer.logf(core::LogLevel::error, core::TraceContext{}, "container: %s failed: %s",
-                         operation, error_text(error).c_str());
   }
 
   ReaderOptions options_;

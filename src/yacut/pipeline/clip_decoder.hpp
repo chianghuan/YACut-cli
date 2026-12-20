@@ -18,7 +18,6 @@
 // 6. 倒放复用正放的选择规则（pts <= source_ts 最近一帧），数据获取按 GOP 回退；
 //    重排缓冲始终保留当前帧：倒放、变速 < 1 与源帧率低于输出帧率都会重复请求同一帧。
 
-#include <atomic>
 #include <chrono>
 #include <coroutine>
 #include <cstddef>
@@ -29,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/executor/executor.hpp"
@@ -116,12 +116,62 @@ class ClipDecoder final {
   }
 
  private:
+  struct DecodeStepContext;
+
+  enum class LoopStepAction : std::uint8_t {
+    proceed = 0,
+    retry_loop,
+    finished,
+  };
+
+  struct LoopStepResult {
+    LoopStepAction action = LoopStepAction::proceed;
+    std::optional<core::VideoResult> result;
+
+    static LoopStepResult proceed() noexcept { return LoopStepResult{LoopStepAction::proceed, {}}; }
+    static LoopStepResult retry() noexcept {
+      return LoopStepResult{LoopStepAction::retry_loop, {}};
+    }
+    static LoopStepResult finish(core::VideoResult res) {
+      return LoopStepResult{LoopStepAction::finished, std::move(res)};
+    }
+  };
+
   void increment_flush_count() noexcept {
     std::lock_guard<std::mutex> lock(cursor_mutex_);
     ++flush_count_;
   }
   core::Task<core::VideoResult> decode_on_executor(const core::VideoToken& token,
                                                    std::optional<core::ClipRequest> request);
+  DecodeStepContext build_step_context(const core::VideoToken& token,
+                                       const std::optional<core::ClipRequest>& request,
+                                       std::chrono::nanoseconds source_ts) const noexcept;
+  std::optional<core::VideoResult> try_select_cached_frame(
+      const core::VideoToken& token, const std::optional<core::ClipRequest>& request,
+      const DecodeStepContext& ctx);
+  core::Task<std::optional<core::VideoResult>> prepare_decode_position(
+      const core::VideoToken& token, const std::optional<core::ClipRequest>& request,
+      const DecodeStepContext& ctx);
+  core::Task<core::VideoResult> decode_keyframe_only(const core::VideoToken& token,
+                                                     const DecodeStepContext& ctx);
+  core::Task<core::VideoResult> decode_loop(const core::VideoToken& token, DecodeStepContext& ctx);
+  core::Task<std::optional<core::VideoResult>> flush_and_reseek(
+      const core::VideoToken& token, DecodeStepContext& ctx, std::chrono::nanoseconds seek_target);
+  std::optional<core::VideoResult> try_select_buffered_frame(const core::VideoToken& token,
+                                                             const DecodeStepContext& ctx);
+  core::Task<LoopStepResult> handle_below_segment_fallback(const core::VideoToken& token,
+                                                           DecodeStepContext& ctx,
+                                                           bool below_segment_start,
+                                                           bool evicted_before_target);
+  core::Task<std::optional<core::VideoResult>> drain_at_eos(const core::VideoToken& token,
+                                                            const DecodeStepContext& ctx);
+  core::Task<LoopStepResult> handle_keyframe_gate(const core::VideoToken& token,
+                                                  DecodeStepContext& ctx,
+                                                  const hal::EncodedPacket& packet);
+  bool should_skip_and_update_discard_hint(const core::VideoToken& token, DecodeStepContext& ctx,
+                                           const hal::EncodedPacket& packet) noexcept;
+  void record_decoded_frame(hal::DecodedFrame frame, const core::VideoToken& token,
+                            const DecodeStepContext& ctx);
   void publish_cursor() noexcept;
 
   std::string name_;

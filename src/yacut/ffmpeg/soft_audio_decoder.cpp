@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 
 #include <array>
 #include <cstring>
@@ -27,14 +28,7 @@ extern "C" {
 namespace yacut::ffmpeg {
 namespace {
 
-constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr int kStackChannelLimit = 32;
-
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
 
 AVCodecID codec_id_from_alias(std::string_view name) noexcept {
   if (name == "mp3" || name == "mp3float") return AV_CODEC_ID_MP3;
@@ -91,27 +85,6 @@ const AVCodec* resolve_audio_decoder(const std::string& name) noexcept {
     return codec;
   }
   return nullptr;
-}
-
-core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
-  const std::uint32_t nb_channels =
-      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
-  if (nb_channels == 0) {
-    return core::ChannelLayout{};
-  }
-  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
-    return core::ChannelLayout{nb_channels, av_layout.u.mask};
-  }
-  return core::ChannelLayout::default_for_channels(nb_channels);
-}
-
-void set_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
-  av_channel_layout_uninit(&out);
-  const std::uint64_t mask = layout.effective_mask();
-  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
-    return;
-  }
-  av_channel_layout_default(&out, static_cast<int>(layout.channels));
 }
 
 // 音频附属数据原样拼接；不添加起始码。
@@ -206,7 +179,7 @@ class FFmpegSoftAudioDecoder::Impl {
     }
     const int opened = avcodec_open2(context_, codec, nullptr);
     if (opened < 0) {
-      log_error("avcodec_open2", opened);
+      log_ffmpeg_error(options_.tracer, "audio decode", "avcodec_open2", opened);
       reset_session();
       return core::ErrorCode::decode_failed;
     }
@@ -283,7 +256,7 @@ class FFmpegSoftAudioDecoder::Impl {
         return core::ErrorCode::container_eof;
       }
       if (received != AVERROR(EAGAIN)) {
-        log_error("avcodec_receive_frame", received);
+        log_ffmpeg_error(options_.tracer, "audio decode", "avcodec_receive_frame", received);
         return core::ErrorCode::decode_failed;
       }
       if (queue_.empty()) {
@@ -294,7 +267,7 @@ class FFmpegSoftAudioDecoder::Impl {
             return core::ErrorCode::container_eof;
           }
           if (sent < 0 && sent != AVERROR(EAGAIN)) {
-            log_error("avcodec_send_packet(drain)", sent);
+            log_ffmpeg_error(options_.tracer, "audio decode", "avcodec_send_packet(drain)", sent);
             return core::ErrorCode::decode_failed;
           }
           continue;
@@ -311,7 +284,7 @@ class FFmpegSoftAudioDecoder::Impl {
       av_packet_unref(packet_);
       const int allocated = av_new_packet(packet_, static_cast<int>(pending.data.size()));
       if (allocated < 0) {
-        log_error("av_new_packet", allocated);
+        log_ffmpeg_error(options_.tracer, "audio decode", "av_new_packet", allocated);
         return core::ErrorCode::decode_failed;
       }
       std::memcpy(packet_->data, pending.data.data(), pending.data.size());
@@ -338,7 +311,7 @@ class FFmpegSoftAudioDecoder::Impl {
         continue;
       }
       if (sent < 0) {
-        log_error("avcodec_send_packet", sent);
+        log_ffmpeg_error(options_.tracer, "audio decode", "avcodec_send_packet", sent);
         return core::ErrorCode::decode_failed;
       }
       last_submitted_pts_ = pending.pts;
@@ -409,13 +382,13 @@ class FFmpegSoftAudioDecoder::Impl {
       if (swr != nullptr) {
         swr_free(&swr);
       }
-      log_error("swr_alloc_set_opts2", allocated);
+      log_ffmpeg_error(options_.tracer, "audio decode", "swr_alloc_set_opts2", allocated);
       return false;
     }
     const int initialized = swr_init(swr);
     if (initialized < 0) {
       swr_free(&swr);
-      log_error("swr_init", initialized);
+      log_ffmpeg_error(options_.tracer, "audio decode", "swr_init", initialized);
       return false;
     }
     if (av_channel_layout_copy(&swr_layout_, &layout) < 0) {
@@ -489,7 +462,7 @@ class FFmpegSoftAudioDecoder::Impl {
           swr_convert(swr_, out_planes, static_cast<int>(frame_count),
                       const_cast<const std::uint8_t**>(frame_->extended_data), frame_->nb_samples);
       if (converted < 0) {
-        log_error("swr_convert", converted);
+        log_ffmpeg_error(options_.tracer, "audio decode", "swr_convert", converted);
         return core::ErrorCode::decode_failed;
       }
       if (static_cast<std::size_t>(converted) != frame_count) {
@@ -529,11 +502,6 @@ class FFmpegSoftAudioDecoder::Impl {
       return last_submitted_pts_;
     }
     return std::chrono::nanoseconds{timestamp};
-  }
-
-  void log_error(const char* operation, int error) const {
-    options_.tracer.logf(core::LogLevel::error, core::TraceContext{},
-                         "audio decode: %s failed: %s", operation, error_text(error).c_str());
   }
 
   SoftAudioDecoderOptions options_;

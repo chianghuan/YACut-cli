@@ -5,32 +5,16 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <optional>
 #include <utility>
 
+#include "yacut/core/debug_trace.hpp"
 #include "yacut/editor/clip_decode_session.hpp"
 #include "yacut/editor/ops/ops.hpp"
 
 namespace yacut::editor {
 
 namespace {
-
-// 诊断开关：打印每条轨道每 token 的请求源时刻与解码产出的实际帧时刻，供对账。
-bool trace_pts_enabled() noexcept {
-  static const bool enabled = [] {
-    const char* env = std::getenv("YACUT_TRACE_PTS");
-    return env != nullptr && env[0] != '\0' && env[0] != '0';
-  }();
-  return enabled;
-}
-
-// 与 preview_sink / render_plan_executor 同一时基的墙钟毫秒。
-double dbg_ms() noexcept {
-  static const auto origin = std::chrono::steady_clock::now();
-  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin)
-      .count();
-}
 
 // freeze_edge / loop 重写 source_ts 后，确保 ClipRequest 的 [source_in, source_out) 覆盖目标时刻，
 // 防止 ClipDecoder::outside_clip() 将合法定格/循环采样误判为 no_material。
@@ -116,7 +100,7 @@ core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipD
     }
   }
 
-  if (trace_pts_enabled()) {
+  if (core::trace_pts_enabled()) {
     std::fprintf(stderr,
                  "[pts] decode tl=%.3fs track=%u layer=%u req_src=%.3fs got=%.3fs status=%d "
                  "id=%llu t=%.1f\n",
@@ -126,7 +110,7 @@ core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipD
                  static_cast<double>(effective_op.source_ts.count()) / 1e9,
                  static_cast<double>(decoded.pts.count()) / 1e9,
                  static_cast<int>(decoded.status),
-                 static_cast<unsigned long long>(token.context.id), dbg_ms());
+                 static_cast<unsigned long long>(token.context.id), core::trace_elapsed_ms());
   }
   if (decoded.status != core::ExecStatus::ok) {
     co_return core::NodeOutputs::status_only(decoded.status, decoded.error);

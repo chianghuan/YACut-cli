@@ -12,8 +12,8 @@
 #include "yacut/platform/apple/metal_renderer_internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -22,29 +22,9 @@
 
 #include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/executor/executor.hpp"
+#include "yacut/platform/common/compositor_blend.hpp"
 
 namespace yacut::platform::apple {
-namespace {
-
-bool is_programmable_blend(hal::BlendMode mode) noexcept {
-  return mode == hal::BlendMode::overlay || mode == hal::BlendMode::soft_light;
-}
-
-std::size_t fixed_blend_index(hal::BlendMode mode) noexcept {
-  switch (mode) {
-    case hal::BlendMode::add:
-      return 1U;
-    case hal::BlendMode::multiply:
-      return 2U;
-    case hal::BlendMode::screen:
-      return 3U;
-    case hal::BlendMode::source_over:
-    default:
-      return 0U;
-  }
-}
-
-}  // namespace
 
 core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     const hal::RenderRequest& request, const core::VideoToken& token) {
@@ -101,9 +81,7 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   bool committed = false;
 
   const bool is_linear_working =
-      (request.output_color.transfer == hal::TransferFunction::linear) ||
-      (out_desc.format == hal::PixelFormat::rgba16f &&
-       request.output_color.transfer == hal::TransferFunction::unspecified);
+      common::is_linear_working_color(out_desc, request.output_color);
 
   @autoreleasepool {
     id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context_.native_command_queue();
@@ -162,15 +140,12 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
         co_return core::ErrorCode::unsupported_format;
       }
 
-      const float crop_u0 = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
-      const float crop_v0 = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
-      const float crop_u1 = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
-      const float crop_v1 = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
-      if (crop_u1 <= crop_u0 || crop_v1 <= crop_v0) {
+      std::array<float, 4> crop{};
+      if (!common::try_clamp_crop_rect(layer.crop_rect, crop)) {
         continue;
       }
 
-      if (!is_programmable_blend(layer.blend)) {
+      if (!common::is_programmable_blend(layer.blend)) {
         if (enc == nil) {
           enc = begin_fixed_pass(false);
           if (enc == nil) {
@@ -178,28 +153,12 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
           }
         }
 
-        const std::size_t blend_idx = fixed_blend_index(layer.blend);
+        const std::size_t blend_idx = common::fixed_blend_index(layer.blend);
         [enc setRenderPipelineState:impl_->pso_compose[fmt_idx][blend_idx]];
 
         ComposeUniformsCpu u{};
-        for (int i = 0; i < 4; ++i) {
-          u.col0[i] = layer.transform[static_cast<std::size_t>(0 + i)];
-          u.col1[i] = layer.transform[static_cast<std::size_t>(4 + i)];
-          u.col2[i] = layer.transform[static_cast<std::size_t>(8 + i)];
-          u.col3[i] = layer.transform[static_cast<std::size_t>(12 + i)];
-        }
-        u.src_size[0] = static_cast<float>(src_meta->width);
-        u.src_size[1] = static_cast<float>(src_meta->height);
-        u.dst_size[0] = static_cast<float>(out_desc.width);
-        u.dst_size[1] = static_cast<float>(out_desc.height);
-        u.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
-        u.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
-        u.src_is_straight = (src_meta->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
-        u.pad1 = 0U;
-        u.crop_rect[0] = crop_u0;
-        u.crop_rect[1] = crop_v0;
-        u.crop_rect[2] = crop_u1;
-        u.crop_rect[3] = crop_v1;
+        common::fill_compose_uniforms(u, layer, src_meta->width, src_meta->height,
+                                      src_meta->color.alpha, out_desc.width, out_desc.height, crop);
 
         [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
@@ -209,17 +168,12 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       }
 
       // 可编程 ping-pong 混合路径（overlay / soft_light）：仅在遇到该类图层时按需懒分配第二 RT。
-      const float m00 = layer.transform[0];
-      const float m10 = layer.transform[1];
-      const float m01 = layer.transform[4];
-      const float m11 = layer.transform[5];
-      const float tx = layer.transform[12];
-      const float ty = layer.transform[13];
-      const float det = m00 * m11 - m01 * m10;
-      if (std::abs(det) < 1e-8F) {
+      ComposeBlendUniformsCpu bu{};
+      if (!common::try_fill_compose_blend_uniforms(
+              bu, layer, src_meta->width, src_meta->height, src_meta->color.alpha, out_desc.width,
+              out_desc.height, is_linear_working, crop)) {
         continue;
       }
-      const float inv_det = 1.0F / det;
 
       if (enc != nil) {
         [enc endEncoding];
@@ -249,28 +203,6 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       if (blend_enc == nil) {
         co_return core::ErrorCode::render_failed;
       }
-
-      ComposeBlendUniformsCpu bu{};
-      bu.inv_mat[0] = m11 * inv_det;
-      bu.inv_mat[1] = -m01 * inv_det;
-      bu.inv_mat[2] = -m10 * inv_det;
-      bu.inv_mat[3] = m00 * inv_det;
-      bu.translate[0] = tx;
-      bu.translate[1] = ty;
-      bu.src_size[0] = static_cast<float>(src_meta->width);
-      bu.src_size[1] = static_cast<float>(src_meta->height);
-      bu.dst_size[0] = static_cast<float>(out_desc.width);
-      bu.dst_size[1] = static_cast<float>(out_desc.height);
-      bu.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
-      bu.blend_mode = (layer.blend == hal::BlendMode::overlay) ? 0U : 1U;
-      bu.src_is_straight = (src_meta->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
-      bu.is_linear = is_linear_working ? 1U : 0U;
-      bu.pad0[0] = 0.0F;
-      bu.pad0[1] = 0.0F;
-      bu.crop_rect[0] = crop_u0;
-      bu.crop_rect[1] = crop_v0;
-      bu.crop_rect[2] = crop_u1;
-      bu.crop_rect[3] = crop_v1;
 
       [blend_enc setRenderPipelineState:impl_->pso_compose_blend[fmt_idx]];
       [blend_enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];

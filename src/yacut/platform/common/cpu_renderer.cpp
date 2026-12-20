@@ -168,6 +168,500 @@ inline void blend_premult_pixel_bgra(std::uint8_t* dst, const float src_p[4],
   }
 }
 
+struct OutputCanvas {
+  std::uint8_t* pixels = nullptr;
+  std::size_t width = 0;
+  std::size_t height = 0;
+  bool clear_transparent = false;
+};
+
+struct ResolvedLayer {
+  const std::uint8_t* source_pixels = nullptr;
+  std::size_t source_width = 0;
+  std::size_t source_height = 0;
+  bool source_is_rgba = false;
+  bool source_is_straight = false;
+  hal::BlendMode blend = hal::BlendMode::source_over;
+  float m00 = 1.0F;
+  float m10 = 0.0F;
+  float m01 = 0.0F;
+  float m11 = 1.0F;
+  float tx = 0.0F;
+  float ty = 0.0F;
+  float opacity = 1.0F;
+  std::uint32_t opacity_u8 = 255U;
+  float crop_x0 = 0.0F;
+  float crop_y0 = 0.0F;
+  float crop_x1 = 0.0F;
+  float crop_y1 = 0.0F;
+  bool is_cropped = false;
+  bool dst_is_black = false;
+};
+
+struct AxisSample {
+  std::uint32_t i0 = 0;
+  std::uint32_t i1 = 0;
+  std::uint32_t f = 0;  // [0, 256]; 257 = out of crop
+};
+
+core::ErrorCode validate_render_request(const hal::RenderRequest& request,
+                                        hal::TextureDescriptor& out_desc) noexcept {
+  if (request.layers.size() > kMaxLayerCount) {
+    return core::ErrorCode::invalid_argument;
+  }
+  // 输出形态完全由请求决定，本次校验取代此前的会话级 configure。
+  out_desc = request.output;
+  if (out_desc.width == 0 || out_desc.height == 0 || out_desc.width > kMaxTextureSize ||
+      out_desc.height > kMaxTextureSize) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (!contains(kOutputFormats, out_desc.format) ||
+      out_desc.kind != hal::TextureKind::cpu_buffer) {
+    return core::ErrorCode::unsupported_format;
+  }
+  if (request.output_color.transfer != hal::TransferFunction::unspecified &&
+      !contains(kTransferFunctions, request.output_color.transfer)) {
+    return core::ErrorCode::unsupported_format;
+  }
+  // GDI 与呈现层统一消费 BGRA；请求写 rgba8 只表示接受 RGBA 输入，不改变输出布局。
+  out_desc.format = hal::PixelFormat::bgra8;
+  for (const hal::RenderLayer& layer : request.layers) {
+    if (!layer.texture.valid()) {
+      continue;
+    }
+    const auto* texture = layer.texture.as<hal::GpuTexture>();
+    if (texture == nullptr) {
+      return core::ErrorCode::invalid_argument;
+    }
+    if (texture->kind != hal::TextureKind::cpu_buffer ||
+        !contains(kOutputFormats, texture->format)) {
+      return core::ErrorCode::unsupported_format;
+    }
+    const float det =
+        layer.transform[0] * layer.transform[5] - layer.transform[4] * layer.transform[1];
+    if (texture->native_texture == nullptr || texture->width == 0 || texture->height == 0 ||
+        std::abs(det) < 1e-8F) {
+      return core::ErrorCode::invalid_argument;
+    }
+  }
+  return core::ErrorCode::none;
+}
+
+// 首有效层 1:1 铺满整个不透明画布时可跳过整画布清黑。
+bool can_skip_initial_clear(const hal::RenderRequest& request, std::size_t output_width,
+                            std::size_t output_height, std::size_t& first_active) noexcept {
+  first_active = request.layers.size();
+  if (request.clear_transparent) {
+    return false;
+  }
+  for (std::size_t i = 0; i < request.layers.size(); ++i) {
+    const hal::RenderLayer& layer = request.layers[i];
+    if (!layer.texture.valid() || layer.opacity <= 0.0F) {
+      continue;
+    }
+    first_active = i;
+    const auto* source = layer.texture.as<hal::GpuTexture>();
+    const bool full_crop = (layer.crop_rect[0] <= 0.0F && layer.crop_rect[1] <= 0.0F &&
+                            layer.crop_rect[2] >= 1.0F && layer.crop_rect[3] >= 1.0F);
+    return full_crop && layer.blend == hal::BlendMode::source_over && layer.opacity >= 1.0F &&
+           layer.transform[0] == 1.0F && layer.transform[1] == 0.0F &&
+           layer.transform[4] == 0.0F && layer.transform[5] == 1.0F &&
+           layer.transform[12] == 0.0F && layer.transform[13] == 0.0F &&
+           source->width >= output_width && source->height >= output_height;
+  }
+  return false;
+}
+
+bool row_is_all_opaque_bgra(const std::uint8_t* src_ptr, std::size_t row_pixels) noexcept {
+  const std::size_t pairs = row_pixels / 2U;
+  std::uint64_t mask = 0xFF000000FF000000ULL;
+  for (std::size_t p = 0; p < pairs; ++p) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, src_ptr + p * sizeof(word), sizeof(word));
+    mask &= word;
+  }
+  if (mask != 0xFF000000FF000000ULL) {
+    return false;
+  }
+  if ((row_pixels & 1U) != 0U) {
+    return src_ptr[(row_pixels - 1U) * 4U + 3U] == 255U;
+  }
+  return true;
+}
+
+void blit_row_premult_1to1(std::uint8_t* dst_ptr, const std::uint8_t* src_ptr,
+                           std::size_t row_pixels, bool source_is_rgba,
+                           bool dst_is_black) noexcept {
+  if (!source_is_rgba && row_is_all_opaque_bgra(src_ptr, row_pixels)) {
+    // 若整行全不透明（绝大多数视频帧），无论 dst 是否全黑均可直接 memcpy。
+    std::memcpy(dst_ptr, src_ptr, row_pixels * 4U);
+    return;
+  }
+  for (std::size_t px = 0; px < row_pixels; ++px) {
+    const std::uint8_t* sp = src_ptr + px * 4U;
+    std::uint8_t* dp = dst_ptr + px * 4U;
+    if (sp[3] == 255U) {
+      const auto u = *reinterpret_cast<const std::uint32_t*>(sp);
+      *reinterpret_cast<std::uint32_t*>(dp) = source_is_rgba ? swap_rb_u32(u) : u;
+    } else if (sp[3] == 0U) {
+      if (dst_is_black) {
+        *reinterpret_cast<std::uint32_t*>(dp) = 0xFF000000U;
+      }
+    } else {
+      float spf[4];
+      fetch_premult_bgra(sp, source_is_rgba, false, spf);
+      if (dst_is_black) {
+        dp[0] = clamp_u8(static_cast<int>(std::lround(spf[0])));
+        dp[1] = clamp_u8(static_cast<int>(std::lround(spf[1])));
+        dp[2] = clamp_u8(static_cast<int>(std::lround(spf[2])));
+        dp[3] = 255U;
+      } else {
+        blend_premult_pixel_bgra(dp, spf, hal::BlendMode::source_over);
+      }
+    }
+  }
+}
+
+// A) 单位缩放 + 整数平移 + 无裁剪 + 不透明 source_over：快速路径。
+void composite_layer_1to1_fast(const OutputCanvas& canvas, const ResolvedLayer& layer) noexcept {
+  const auto offset_x = static_cast<std::int64_t>(layer.tx);
+  const auto offset_y = static_cast<std::int64_t>(layer.ty);
+  const std::int64_t x_begin = std::max<std::int64_t>(0, offset_x);
+  const std::int64_t x_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.width),
+      offset_x + static_cast<std::int64_t>(layer.source_width));
+  const std::int64_t y_begin = std::max<std::int64_t>(0, offset_y);
+  const std::int64_t y_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.height),
+      offset_y + static_cast<std::int64_t>(layer.source_height));
+  if (x_begin >= x_end || y_begin >= y_end) {
+    return;
+  }
+
+  const std::size_t row_pixels = static_cast<std::size_t>(x_end - x_begin);
+  const std::size_t src_x_off = static_cast<std::size_t>(x_begin - offset_x);
+  const std::size_t dst_x_off = static_cast<std::size_t>(x_begin);
+  for (std::int64_t y = y_begin; y < y_end; ++y) {
+    const std::size_t src_row = static_cast<std::size_t>(y - offset_y) * layer.source_width;
+    const std::size_t dst_row = static_cast<std::size_t>(y) * canvas.width;
+    std::uint8_t* dst_ptr = canvas.pixels + (dst_row + dst_x_off) * 4U;
+    const std::uint8_t* src_ptr = layer.source_pixels + (src_row + src_x_off) * 4U;
+    if (layer.source_is_straight) {
+      core::simd::blit_row_1to1_source_over(dst_ptr, src_ptr, row_pixels, layer.source_is_rgba,
+                                            layer.dst_is_black);
+    } else {
+      blit_row_premult_1to1(dst_ptr, src_ptr, row_pixels, layer.source_is_rgba, layer.dst_is_black);
+    }
+  }
+}
+
+void build_axis_x_samples(std::int64_t x_begin, std::size_t span_w, float tx, float inv_sx,
+                          float crop_x0, float crop_x1, std::int32_t sw_max,
+                          std::vector<AxisSample>& x_samples, std::size_t& valid_x_begin,
+                          std::size_t& valid_x_end) {
+  x_samples.resize(span_w);
+  valid_x_begin = span_w;
+  valid_x_end = 0;
+  for (std::size_t i = 0; i < span_w; ++i) {
+    const float sx =
+        (static_cast<float>(x_begin + static_cast<std::int64_t>(i)) + 0.5F - tx) * inv_sx;
+    if (sx < crop_x0 || sx >= crop_x1) {
+      x_samples[i] = {0U, 0U, 257U};
+      continue;
+    }
+    if (valid_x_begin == span_w) {
+      valid_x_begin = i;
+    }
+    valid_x_end = i + 1;
+    const float u = std::clamp(sx - 0.5F, 0.0F, static_cast<float>(sw_max));
+    const auto x0 = static_cast<std::int32_t>(u);
+    const std::int32_t x1 = std::min(x0 + 1, sw_max);
+    x_samples[i] = {static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(x1),
+                    static_cast<std::uint32_t>((u - static_cast<float>(x0)) * 256.0F + 0.5F)};
+  }
+}
+
+void blend_axis_aligned_row(std::uint8_t* dst_row, const std::uint8_t* row0,
+                            const std::uint8_t* row1, std::uint32_t fy,
+                            const std::vector<AxisSample>& x_samples, std::size_t valid_x_begin,
+                            std::size_t valid_x_end, std::int64_t x_begin,
+                            const ResolvedLayer& layer) noexcept {
+  const std::uint32_t ify = 256U - fy;
+  const auto* row0_u32 = reinterpret_cast<const std::uint32_t*>(row0);
+  const auto* row1_u32 = reinterpret_cast<const std::uint32_t*>(row1);
+  auto* dst_u32 = reinterpret_cast<std::uint32_t*>(dst_row);
+  const bool fast_over = (layer.blend == hal::BlendMode::source_over && layer.opacity_u8 == 255U);
+  const std::uint32_t r_shift = layer.source_is_rgba ? 0U : 16U;
+  const std::uint32_t b_shift = layer.source_is_rgba ? 16U : 0U;
+
+  for (std::size_t i = valid_x_begin; i < valid_x_end; ++i) {
+    const AxisSample& xs = x_samples[i];
+    if (xs.f > 256U) {
+      continue;
+    }
+    const std::uint32_t fx = xs.f;
+    const std::uint32_t ifx = 256U - fx;
+    const std::uint32_t w00 = ifx * ify;
+    const std::uint32_t w10 = fx * ify;
+    const std::uint32_t w01 = ifx * fy;
+    const std::uint32_t w11 = fx * fy;
+
+    const std::uint32_t u00 = row0_u32[xs.i0];
+    const std::uint32_t u10 = row0_u32[xs.i1];
+    const std::uint32_t u01 = row1_u32[xs.i0];
+    const std::uint32_t u11 = row1_u32[xs.i1];
+    const std::size_t dst_x = static_cast<std::size_t>(x_begin + static_cast<std::int64_t>(i));
+
+    // 全不透明快速路径（绝大多数视频帧）：仅 4 次 32-bit 读 + 1 次 32-bit 写。
+    if (((u00 & u10 & u01 & u11) & 0xFF000000U) == 0xFF000000U) {
+      const std::uint32_t b =
+          (((u00 >> b_shift) & 0xFFU) * w00 + ((u10 >> b_shift) & 0xFFU) * w10 +
+           ((u01 >> b_shift) & 0xFFU) * w01 + ((u11 >> b_shift) & 0xFFU) * w11 + 32768U) >>
+          16U;
+      const std::uint32_t g =
+          (((u00 >> 8U) & 0xFFU) * w00 + ((u10 >> 8U) & 0xFFU) * w10 +
+           ((u01 >> 8U) & 0xFFU) * w01 + ((u11 >> 8U) & 0xFFU) * w11 + 32768U) >>
+          16U;
+      const std::uint32_t r =
+          (((u00 >> r_shift) & 0xFFU) * w00 + ((u10 >> r_shift) & 0xFFU) * w10 +
+           ((u01 >> r_shift) & 0xFFU) * w01 + ((u11 >> r_shift) & 0xFFU) * w11 + 32768U) >>
+          16U;
+      if (fast_over) {
+        dst_u32[dst_x] = 0xFF000000U | (r << 16U) | (g << 8U) | b;
+      } else {
+        const float sp[4] = {static_cast<float>(b) * layer.opacity,
+                             static_cast<float>(g) * layer.opacity,
+                             static_cast<float>(r) * layer.opacity, 255.0F * layer.opacity};
+        blend_premult_pixel_bgra(dst_row + dst_x * 4U, sp, layer.blend);
+      }
+      continue;
+    }
+
+    const std::uint8_t* p00 = row0 + static_cast<std::size_t>(xs.i0) * 4U;
+    const std::uint8_t* p10 = row0 + static_cast<std::size_t>(xs.i1) * 4U;
+    const std::uint8_t* p01 = row1 + static_cast<std::size_t>(xs.i0) * 4U;
+    const std::uint8_t* p11 = row1 + static_cast<std::size_t>(xs.i1) * 4U;
+
+    float c00[4], c10[4], c01[4], c11[4];
+    fetch_premult_bgra(p00, layer.source_is_rgba, layer.source_is_straight, c00);
+    fetch_premult_bgra(p10, layer.source_is_rgba, layer.source_is_straight, c10);
+    fetch_premult_bgra(p01, layer.source_is_rgba, layer.source_is_straight, c01);
+    fetch_premult_bgra(p11, layer.source_is_rgba, layer.source_is_straight, c11);
+    const float scale = layer.opacity * (1.0F / 65536.0F);
+    const float sp[4] = {
+        (c00[0] * static_cast<float>(w00) + c10[0] * static_cast<float>(w10) +
+         c01[0] * static_cast<float>(w01) + c11[0] * static_cast<float>(w11)) *
+            scale,
+        (c00[1] * static_cast<float>(w00) + c10[1] * static_cast<float>(w10) +
+         c01[1] * static_cast<float>(w01) + c11[1] * static_cast<float>(w11)) *
+            scale,
+        (c00[2] * static_cast<float>(w00) + c10[2] * static_cast<float>(w10) +
+         c01[2] * static_cast<float>(w01) + c11[2] * static_cast<float>(w11)) *
+            scale,
+        (c00[3] * static_cast<float>(w00) + c10[3] * static_cast<float>(w10) +
+         c01[3] * static_cast<float>(w01) + c11[3] * static_cast<float>(w11)) *
+            scale,
+    };
+    blend_premult_pixel_bgra(dst_row + dst_x * 4U, sp, layer.blend);
+  }
+}
+
+// B1) 轴对齐缩放/平移（无旋转/错切）：预计算行列 Q8 定点双线性权重，消除逐像素浮点与 floor/lround，
+//     在保持完整 Premultiplied 双线性采样质量的同时大幅提升 CPU 兜底吞吐。
+void composite_layer_axis_aligned(const OutputCanvas& canvas, const ResolvedLayer& layer) {
+  const float inv_sx = 1.0F / layer.m00;
+  const float inv_sy = 1.0F / layer.m11;
+  const auto sw_max = static_cast<std::int32_t>(layer.source_width - 1U);
+  const auto sh_max = static_cast<std::int32_t>(layer.source_height - 1U);
+
+  const std::int64_t x_begin = std::max<std::int64_t>(
+      0, static_cast<std::int64_t>(std::floor(layer.m00 * layer.crop_x0 + layer.tx)));
+  const std::int64_t x_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.width),
+      static_cast<std::int64_t>(std::ceil(layer.m00 * layer.crop_x1 + layer.tx)));
+  const std::int64_t y_begin = std::max<std::int64_t>(
+      0, static_cast<std::int64_t>(std::floor(layer.m11 * layer.crop_y0 + layer.ty)));
+  const std::int64_t y_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.height),
+      static_cast<std::int64_t>(std::ceil(layer.m11 * layer.crop_y1 + layer.ty)));
+  if (x_begin >= x_end || y_begin >= y_end) {
+    return;
+  }
+
+  std::vector<AxisSample> x_samples;
+  std::size_t valid_x_begin = 0;
+  std::size_t valid_x_end = 0;
+  build_axis_x_samples(x_begin, static_cast<std::size_t>(x_end - x_begin), layer.tx, inv_sx,
+                       layer.crop_x0, layer.crop_x1, sw_max, x_samples, valid_x_begin, valid_x_end);
+  if (valid_x_begin >= valid_x_end) {
+    return;
+  }
+
+  for (std::int64_t y = y_begin; y < y_end; ++y) {
+    const float sy = (static_cast<float>(y) + 0.5F - layer.ty) * inv_sy;
+    if (sy < layer.crop_y0 || sy >= layer.crop_y1) {
+      continue;
+    }
+    const float v = std::clamp(sy - 0.5F, 0.0F, static_cast<float>(sh_max));
+    const auto y0 = static_cast<std::int32_t>(v);
+    const std::int32_t y1 = std::min(y0 + 1, sh_max);
+    const std::uint32_t fy =
+        static_cast<std::uint32_t>((v - static_cast<float>(y0)) * 256.0F + 0.5F);
+
+    const std::uint8_t* row0 =
+        layer.source_pixels + static_cast<std::size_t>(y0) * layer.source_width * 4U;
+    const std::uint8_t* row1 =
+        layer.source_pixels + static_cast<std::size_t>(y1) * layer.source_width * 4U;
+    std::uint8_t* dst_row = canvas.pixels + static_cast<std::size_t>(y) * canvas.width * 4U;
+    blend_axis_aligned_row(dst_row, row0, row1, fy, x_samples, valid_x_begin, valid_x_end, x_begin,
+                           layer);
+  }
+}
+
+inline void sample_bilinear_premult(const ResolvedLayer& layer, float sx, float sy,
+                                    std::int32_t sw_max, std::int32_t sh_max,
+                                    float out[4]) noexcept {
+  // 双线性采样（中心对齐 sx - 0.5, sy - 0.5，ClampToEdge）。
+  const float u = std::clamp(sx - 0.5F, 0.0F, static_cast<float>(sw_max));
+  const float v = std::clamp(sy - 0.5F, 0.0F, static_cast<float>(sh_max));
+  const auto x0 = static_cast<std::int32_t>(std::floor(u));
+  const auto y0 = static_cast<std::int32_t>(std::floor(v));
+  const std::int32_t x1 = std::min(x0 + 1, sw_max);
+  const std::int32_t y1 = std::min(y0 + 1, sh_max);
+  const float fx = u - static_cast<float>(x0);
+  const float fy = v - static_cast<float>(y0);
+
+  const std::uint8_t* p00 =
+      layer.source_pixels +
+      (static_cast<std::size_t>(y0) * layer.source_width + static_cast<std::size_t>(x0)) * 4U;
+  const std::uint8_t* p10 =
+      layer.source_pixels +
+      (static_cast<std::size_t>(y0) * layer.source_width + static_cast<std::size_t>(x1)) * 4U;
+  const std::uint8_t* p01 =
+      layer.source_pixels +
+      (static_cast<std::size_t>(y1) * layer.source_width + static_cast<std::size_t>(x0)) * 4U;
+  const std::uint8_t* p11 =
+      layer.source_pixels +
+      (static_cast<std::size_t>(y1) * layer.source_width + static_cast<std::size_t>(x1)) * 4U;
+
+  float c00[4], c10[4], c01[4], c11[4];
+  fetch_premult_bgra(p00, layer.source_is_rgba, layer.source_is_straight, c00);
+  fetch_premult_bgra(p10, layer.source_is_rgba, layer.source_is_straight, c10);
+  fetch_premult_bgra(p01, layer.source_is_rgba, layer.source_is_straight, c01);
+  fetch_premult_bgra(p11, layer.source_is_rgba, layer.source_is_straight, c11);
+
+  const float w00 = (1.0F - fx) * (1.0F - fy);
+  const float w10 = fx * (1.0F - fy);
+  const float w01 = (1.0F - fx) * fy;
+  const float w11 = fx * fy;
+  for (int ch = 0; ch < 4; ++ch) {
+    out[ch] = (c00[ch] * w00 + c10[ch] * w10 + c01[ch] * w01 + c11[ch] * w11) * layer.opacity;
+  }
+}
+
+// B2) 完整 2D 仿射变换 + Premultiplied Alpha 双线性采样：
+// 先把源图四角投影到目标画布求紧凑包围盒，跳过画布空白区。
+void composite_layer_affine(const OutputCanvas& canvas, const ResolvedLayer& layer) noexcept {
+  const float sw = static_cast<float>(layer.source_width);
+  const float sh = static_cast<float>(layer.source_height);
+  const float cx[4] = {layer.tx, layer.m00 * sw + layer.tx, layer.m01 * sh + layer.tx,
+                       layer.m00 * sw + layer.m01 * sh + layer.tx};
+  const float cy[4] = {layer.ty, layer.m10 * sw + layer.ty, layer.m11 * sh + layer.ty,
+                       layer.m10 * sw + layer.m11 * sh + layer.ty};
+  const float min_x = std::min({cx[0], cx[1], cx[2], cx[3]});
+  const float max_x = std::max({cx[0], cx[1], cx[2], cx[3]});
+  const float min_y = std::min({cy[0], cy[1], cy[2], cy[3]});
+  const float max_y = std::max({cy[0], cy[1], cy[2], cy[3]});
+
+  const std::int64_t x_begin =
+      std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(min_x)));
+  const std::int64_t x_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.width), static_cast<std::int64_t>(std::ceil(max_x)));
+  const std::int64_t y_begin =
+      std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(min_y)));
+  const std::int64_t y_end = std::min<std::int64_t>(
+      static_cast<std::int64_t>(canvas.height), static_cast<std::int64_t>(std::ceil(max_y)));
+  if (x_begin >= x_end || y_begin >= y_end) {
+    return;
+  }
+
+  const float det = layer.m00 * layer.m11 - layer.m01 * layer.m10;
+  const float inv_det = 1.0F / det;
+  const float ia = layer.m11 * inv_det;
+  const float ib = -layer.m01 * inv_det;
+  const float ic = -layer.m10 * inv_det;
+  const float id = layer.m00 * inv_det;
+
+  const auto sw_max = static_cast<std::int32_t>(layer.source_width - 1U);
+  const auto sh_max = static_cast<std::int32_t>(layer.source_height - 1U);
+
+  for (std::int64_t y = y_begin; y < y_end; ++y) {
+    const float dy = static_cast<float>(y) + 0.5F - layer.ty;
+    std::uint8_t* dst_row_bytes = canvas.pixels + static_cast<std::size_t>(y) * canvas.width * 4U;
+    for (std::int64_t x = x_begin; x < x_end; ++x) {
+      const float dx = static_cast<float>(x) + 0.5F - layer.tx;
+      const float sx = ia * dx + ib * dy;
+      const float sy = ic * dx + id * dy;
+      if (sx < layer.crop_x0 || sx >= layer.crop_x1 || sy < layer.crop_y0 || sy >= layer.crop_y1) {
+        continue;
+      }
+      float sp[4];
+      sample_bilinear_premult(layer, sx, sy, sw_max, sh_max, sp);
+      blend_premult_pixel_bgra(dst_row_bytes + static_cast<std::size_t>(x) * 4U, sp, layer.blend);
+    }
+  }
+}
+
+void composite_layer_into_output(const OutputCanvas& canvas, const hal::RenderLayer& render_layer,
+                                 bool dst_is_black) {
+  const auto* source = render_layer.texture.as<hal::GpuTexture>();
+  const float crop_u0 = std::clamp(render_layer.crop_rect[0], 0.0F, 1.0F);
+  const float crop_v0 = std::clamp(render_layer.crop_rect[1], 0.0F, 1.0F);
+  const float crop_u1 = std::clamp(render_layer.crop_rect[2], 0.0F, 1.0F);
+  const float crop_v1 = std::clamp(render_layer.crop_rect[3], 0.0F, 1.0F);
+  if (crop_u1 <= crop_u0 || crop_v1 <= crop_v0) {
+    return;
+  }
+
+  ResolvedLayer layer;
+  layer.source_pixels = static_cast<const std::uint8_t*>(source->native_texture);
+  layer.source_width = source->width;
+  layer.source_height = source->height;
+  layer.source_is_rgba = (source->format == hal::PixelFormat::rgba8);
+  layer.source_is_straight = (source->color.alpha == hal::AlphaMode::straight);
+  layer.blend = render_layer.blend;
+  layer.m00 = render_layer.transform[0];
+  layer.m10 = render_layer.transform[1];
+  layer.m01 = render_layer.transform[4];
+  layer.m11 = render_layer.transform[5];
+  layer.tx = render_layer.transform[12];
+  layer.ty = render_layer.transform[13];
+  layer.opacity = std::clamp(render_layer.opacity, 0.0F, 1.0F);
+  layer.opacity_u8 = static_cast<std::uint32_t>(std::lround(layer.opacity * 255.0F));
+  layer.crop_x0 = crop_u0 * static_cast<float>(layer.source_width);
+  layer.crop_y0 = crop_v0 * static_cast<float>(layer.source_height);
+  layer.crop_x1 = crop_u1 * static_cast<float>(layer.source_width);
+  layer.crop_y1 = crop_v1 * static_cast<float>(layer.source_height);
+  layer.is_cropped = (crop_u0 > 0.0F || crop_v0 > 0.0F || crop_u1 < 1.0F || crop_v1 < 1.0F);
+  layer.dst_is_black = dst_is_black;
+
+  const bool is_identity_linear =
+      (layer.m00 == 1.0F && layer.m10 == 0.0F && layer.m01 == 0.0F && layer.m11 == 1.0F);
+  if (!layer.is_cropped && layer.blend == hal::BlendMode::source_over &&
+      layer.opacity_u8 == 255U && is_identity_linear && layer.tx == std::floor(layer.tx) &&
+      layer.ty == std::floor(layer.ty) && !canvas.clear_transparent) {
+    composite_layer_1to1_fast(canvas, layer);
+    return;
+  }
+
+  if (layer.m10 == 0.0F && layer.m01 == 0.0F && layer.m00 > 0.0F && layer.m11 > 0.0F) {
+    composite_layer_axis_aligned(canvas, layer);
+    return;
+  }
+
+  composite_layer_affine(canvas, layer);
+}
+
 }  // namespace
 
 core::SerialExecutor& DesktopGpuContext::executor() noexcept { return strand_; }
@@ -233,43 +727,10 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
   if (token.cancelled()) {
     co_return core::Expected<hal::RenderResult>(core::ErrorCode::cancelled);
   }
-  if (request.layers.size() > kMaxLayerCount) {
-    co_return core::Expected<hal::RenderResult>(core::ErrorCode::invalid_argument);
-  }
-  // 输出形态完全由请求决定，本次校验取代此前的会话级 configure。
-  hal::TextureDescriptor out_desc = request.output;
-  if (out_desc.width == 0 || out_desc.height == 0 || out_desc.width > kMaxTextureSize ||
-      out_desc.height > kMaxTextureSize) {
-    co_return core::Expected<hal::RenderResult>(core::ErrorCode::invalid_argument);
-  }
-  if (!contains(kOutputFormats, out_desc.format) ||
-      out_desc.kind != hal::TextureKind::cpu_buffer) {
-    co_return core::Expected<hal::RenderResult>(core::ErrorCode::unsupported_format);
-  }
-  if (request.output_color.transfer != hal::TransferFunction::unspecified &&
-      !contains(kTransferFunctions, request.output_color.transfer)) {
-    co_return core::Expected<hal::RenderResult>(core::ErrorCode::unsupported_format);
-  }
-  // GDI 与呈现层统一消费 BGRA；请求写 rgba8 只表示接受 RGBA 输入，不改变输出布局。
-  out_desc.format = hal::PixelFormat::bgra8;
-  for (const hal::RenderLayer& layer : request.layers) {
-    if (!layer.texture.valid()) {
-      continue;
-    }
-    const auto* texture = layer.texture.as<hal::GpuTexture>();
-    if (texture == nullptr) {
-      co_return core::Expected<hal::RenderResult>(core::ErrorCode::invalid_argument);
-    }
-    if (texture->kind != hal::TextureKind::cpu_buffer ||
-        !contains(kOutputFormats, texture->format)) {
-      co_return core::Expected<hal::RenderResult>(core::ErrorCode::unsupported_format);
-    }
-    const float det =
-        layer.transform[0] * layer.transform[5] - layer.transform[4] * layer.transform[1];
-    if (texture->native_texture == nullptr || texture->width == 0 || texture->height == 0 ||
-        std::abs(det) < 1e-8F) {
-      co_return core::Expected<hal::RenderResult>(core::ErrorCode::invalid_argument);
-    }
+  hal::TextureDescriptor out_desc{};
+  if (const core::ErrorCode err = validate_render_request(request, out_desc);
+      err != core::ErrorCode::none) {
+    co_return core::Expected<hal::RenderResult>(err);
   }
 
   const auto started = std::chrono::steady_clock::now();
@@ -283,38 +744,20 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
   output->color = request.output_color;
   output->color.alpha = hal::AlphaMode::premultiplied;
 
-  const std::size_t output_width = out_desc.width;
-  const std::size_t output_height = out_desc.height;
-  auto* output_pixels = output->pixels.data();
+  const OutputCanvas canvas{
+      .pixels = output->pixels.data(),
+      .width = out_desc.width,
+      .height = out_desc.height,
+      .clear_transparent = request.clear_transparent,
+  };
 
-  // 首有效层 1:1 铺满整个不透明画布时可跳过整画布清黑。
   std::size_t first_active = request.layers.size();
-  bool skip_initial_clear = false;
-  if (!request.clear_transparent) {
-    for (std::size_t i = 0; i < request.layers.size(); ++i) {
-      const hal::RenderLayer& layer = request.layers[i];
-      if (!layer.texture.valid() || layer.opacity <= 0.0F) {
-        continue;
-      }
-      first_active = i;
-      const auto* source = layer.texture.as<hal::GpuTexture>();
-      const bool full_crop = (layer.crop_rect[0] <= 0.0F && layer.crop_rect[1] <= 0.0F &&
-                              layer.crop_rect[2] >= 1.0F && layer.crop_rect[3] >= 1.0F);
-      if (full_crop && layer.blend == hal::BlendMode::source_over && layer.opacity >= 1.0F &&
-          layer.transform[0] == 1.0F && layer.transform[1] == 0.0F &&
-          layer.transform[4] == 0.0F && layer.transform[5] == 1.0F &&
-          layer.transform[12] == 0.0F && layer.transform[13] == 0.0F &&
-          source->width >= output_width && source->height >= output_height) {
-        skip_initial_clear = true;
-      }
-      break;
-    }
-  }
-
+  const bool skip_initial_clear =
+      can_skip_initial_clear(request, canvas.width, canvas.height, first_active);
   if (!skip_initial_clear) {
-    auto* words = reinterpret_cast<std::uint32_t*>(output_pixels);
+    auto* words = reinterpret_cast<std::uint32_t*>(canvas.pixels);
     const std::uint32_t clear_px = request.clear_transparent ? 0x00000000U : 0xFF000000U;
-    std::fill_n(words, output_width * output_height, clear_px);
+    std::fill_n(words, canvas.width * canvas.height, clear_px);
   }
 
   for (std::size_t layer_index = 0; layer_index < request.layers.size(); ++layer_index) {
@@ -323,339 +766,7 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
       continue;
     }
     const bool dst_is_black = skip_initial_clear && (layer_index == first_active);
-    const auto* source = layer.texture.as<hal::GpuTexture>();
-    const float m00 = layer.transform[0];
-    const float m10 = layer.transform[1];
-    const float m01 = layer.transform[4];
-    const float m11 = layer.transform[5];
-    const float tx = layer.transform[12];
-    const float ty = layer.transform[13];
-    const float opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
-    const std::uint32_t opacity_u8 = static_cast<std::uint32_t>(std::lround(opacity * 255.0F));
-    const bool source_is_rgba = source->format == hal::PixelFormat::rgba8;
-    const bool source_is_straight = (source->color.alpha == hal::AlphaMode::straight);
-    const auto* source_pixels = static_cast<const std::uint8_t*>(source->native_texture);
-    const std::size_t source_width = source->width;
-    const std::size_t source_height = source->height;
-
-    const float crop_u0 = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
-    const float crop_v0 = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
-    const float crop_u1 = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
-    const float crop_v1 = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
-    if (crop_u1 <= crop_u0 || crop_v1 <= crop_v0) {
-      continue;
-    }
-    const float crop_x0 = crop_u0 * static_cast<float>(source_width);
-    const float crop_y0 = crop_v0 * static_cast<float>(source_height);
-    const float crop_x1 = crop_u1 * static_cast<float>(source_width);
-    const float crop_y1 = crop_v1 * static_cast<float>(source_height);
-    const bool is_cropped = (crop_u0 > 0.0F || crop_v0 > 0.0F || crop_u1 < 1.0F || crop_v1 < 1.0F);
-
-    const bool is_identity_linear =
-        (m00 == 1.0F && m10 == 0.0F && m01 == 0.0F && m11 == 1.0F);
-
-    // A) 单位缩放 + 整数平移 + 无裁剪 + 不透明 source_over：快速路径。
-    if (!is_cropped && layer.blend == hal::BlendMode::source_over && opacity_u8 == 255U &&
-        is_identity_linear && tx == std::floor(tx) && ty == std::floor(ty) &&
-        !request.clear_transparent) {
-      const auto offset_x = static_cast<std::int64_t>(tx);
-      const auto offset_y = static_cast<std::int64_t>(ty);
-      const std::int64_t x_begin = std::max<std::int64_t>(0, offset_x);
-      const std::int64_t x_end = std::min<std::int64_t>(
-          static_cast<std::int64_t>(output_width),
-          offset_x + static_cast<std::int64_t>(source_width));
-      const std::int64_t y_begin = std::max<std::int64_t>(0, offset_y);
-      const std::int64_t y_end = std::min<std::int64_t>(
-          static_cast<std::int64_t>(output_height),
-          offset_y + static_cast<std::int64_t>(source_height));
-      if (x_begin < x_end && y_begin < y_end) {
-        const std::size_t row_pixels = static_cast<std::size_t>(x_end - x_begin);
-        const std::size_t src_x_off = static_cast<std::size_t>(x_begin - offset_x);
-        const std::size_t dst_x_off = static_cast<std::size_t>(x_begin);
-        for (std::int64_t y = y_begin; y < y_end; ++y) {
-          const std::size_t src_row = static_cast<std::size_t>(y - offset_y) * source_width;
-          const std::size_t dst_row = static_cast<std::size_t>(y) * output_width;
-          if (source_is_straight) {
-            core::simd::blit_row_1to1_source_over(
-                output_pixels + (dst_row + dst_x_off) * 4,
-                source_pixels + (src_row + src_x_off) * 4, row_pixels, source_is_rgba,
-                dst_is_black);
-          } else {
-            std::uint8_t* dst_ptr = output_pixels + (dst_row + dst_x_off) * 4;
-            const std::uint8_t* src_ptr = source_pixels + (src_row + src_x_off) * 4;
-            if (!source_is_rgba) {
-              // 若整行全不透明（绝大多数视频帧），无论 dst 是否全黑均可直接 memcpy。
-              const auto* s64 = reinterpret_cast<const std::uint64_t*>(src_ptr);
-              const std::size_t pairs = row_pixels / 2U;
-              std::uint64_t mask = 0xFF000000FF000000ULL;
-              for (std::size_t p = 0; p < pairs; ++p) {
-                mask &= s64[p];
-              }
-              bool all_opaque = (mask == 0xFF000000FF000000ULL);
-              if (all_opaque && (row_pixels & 1U) != 0U) {
-                all_opaque = (src_ptr[(row_pixels - 1U) * 4U + 3U] == 255U);
-              }
-              if (all_opaque) {
-                std::memcpy(dst_ptr, src_ptr, row_pixels * 4U);
-                continue;
-              }
-            }
-            for (std::size_t px = 0; px < row_pixels; ++px) {
-              const std::uint8_t* sp = src_ptr + px * 4;
-              std::uint8_t* dp = dst_ptr + px * 4;
-              if (sp[3] == 255U) {
-                const auto u = *reinterpret_cast<const std::uint32_t*>(sp);
-                *reinterpret_cast<std::uint32_t*>(dp) = source_is_rgba ? swap_rb_u32(u) : u;
-              } else if (sp[3] == 0U) {
-                if (dst_is_black) {
-                  *reinterpret_cast<std::uint32_t*>(dp) = 0xFF000000U;
-                }
-              } else {
-                float spf[4];
-                fetch_premult_bgra(sp, source_is_rgba, false, spf);
-                if (dst_is_black) {
-                  dp[0] = clamp_u8(static_cast<int>(std::lround(spf[0])));
-                  dp[1] = clamp_u8(static_cast<int>(std::lround(spf[1])));
-                  dp[2] = clamp_u8(static_cast<int>(std::lround(spf[2])));
-                  dp[3] = 255U;
-                } else {
-                  blend_premult_pixel_bgra(dp, spf, hal::BlendMode::source_over);
-                }
-              }
-            }
-          }
-        }
-      }
-      continue;
-    }
-
-    // B1) 轴对齐缩放/平移（无旋转/错切）：预计算行列 Q8 定点双线性权重，消除逐像素浮点与 floor/lround，
-    //     在保持完整 Premultiplied 双线性采样质量的同时大幅提升 CPU 兜底吞吐。
-    if (m10 == 0.0F && m01 == 0.0F && m00 > 0.0F && m11 > 0.0F) {
-      const float inv_sx = 1.0F / m00;
-      const float inv_sy = 1.0F / m11;
-      const auto sw_max = static_cast<std::int32_t>(source_width - 1U);
-      const auto sh_max = static_cast<std::int32_t>(source_height - 1U);
-
-      const std::int64_t x_begin =
-          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(m00 * crop_x0 + tx)));
-      const std::int64_t x_end = std::min<std::int64_t>(
-          static_cast<std::int64_t>(output_width),
-          static_cast<std::int64_t>(std::ceil(m00 * crop_x1 + tx)));
-      const std::int64_t y_begin =
-          std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(m11 * crop_y0 + ty)));
-      const std::int64_t y_end = std::min<std::int64_t>(
-          static_cast<std::int64_t>(output_height),
-          static_cast<std::int64_t>(std::ceil(m11 * crop_y1 + ty)));
-      if (x_begin >= x_end || y_begin >= y_end) {
-        continue;
-      }
-
-      struct AxisSample {
-        std::uint32_t i0;
-        std::uint32_t i1;
-        std::uint32_t f;  // [0, 256]
-      };
-      const std::size_t span_w = static_cast<std::size_t>(x_end - x_begin);
-      std::vector<AxisSample> x_samples(span_w);
-      std::size_t valid_x_begin = span_w;
-      std::size_t valid_x_end = 0;
-      for (std::size_t i = 0; i < span_w; ++i) {
-        const float sx = (static_cast<float>(x_begin + static_cast<std::int64_t>(i)) + 0.5F - tx) *
-                         inv_sx;
-        if (sx < crop_x0 || sx >= crop_x1) {
-          x_samples[i] = {0U, 0U, 257U};
-          continue;
-        }
-        if (valid_x_begin == span_w) valid_x_begin = i;
-        valid_x_end = i + 1;
-        const float u = std::clamp(sx - 0.5F, 0.0F, static_cast<float>(sw_max));
-        const auto x0 = static_cast<std::int32_t>(u);
-        const std::int32_t x1 = std::min(x0 + 1, sw_max);
-        x_samples[i] = {static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(x1),
-                        static_cast<std::uint32_t>((u - static_cast<float>(x0)) * 256.0F + 0.5F)};
-      }
-      if (valid_x_begin >= valid_x_end) {
-        continue;
-      }
-
-      const bool fast_over = (layer.blend == hal::BlendMode::source_over && opacity_u8 == 255U);
-      const std::uint32_t r_shift = source_is_rgba ? 0U : 16U;
-      const std::uint32_t b_shift = source_is_rgba ? 16U : 0U;
-
-      for (std::int64_t y = y_begin; y < y_end; ++y) {
-        const float sy = (static_cast<float>(y) + 0.5F - ty) * inv_sy;
-        if (sy < crop_y0 || sy >= crop_y1) {
-          continue;
-        }
-        const float v = std::clamp(sy - 0.5F, 0.0F, static_cast<float>(sh_max));
-        const auto y0 = static_cast<std::int32_t>(v);
-        const std::int32_t y1 = std::min(y0 + 1, sh_max);
-        const std::uint32_t fy =
-            static_cast<std::uint32_t>((v - static_cast<float>(y0)) * 256.0F + 0.5F);
-        const std::uint32_t ify = 256U - fy;
-
-        const std::uint8_t* row0 = source_pixels + static_cast<std::size_t>(y0) * source_width * 4U;
-        const std::uint8_t* row1 = source_pixels + static_cast<std::size_t>(y1) * source_width * 4U;
-        const auto* row0_u32 = reinterpret_cast<const std::uint32_t*>(row0);
-        const auto* row1_u32 = reinterpret_cast<const std::uint32_t*>(row1);
-        std::uint8_t* dst_row =
-            output_pixels + static_cast<std::size_t>(y) * output_width * 4U;
-        auto* dst_u32 = reinterpret_cast<std::uint32_t*>(dst_row);
-
-        for (std::size_t i = valid_x_begin; i < valid_x_end; ++i) {
-          const AxisSample& xs = x_samples[i];
-          if (xs.f > 256U) continue;
-          const std::uint32_t fx = xs.f;
-          const std::uint32_t ifx = 256U - fx;
-          const std::uint32_t w00 = ifx * ify;
-          const std::uint32_t w10 = fx * ify;
-          const std::uint32_t w01 = ifx * fy;
-          const std::uint32_t w11 = fx * fy;
-
-          const std::uint32_t u00 = row0_u32[xs.i0];
-          const std::uint32_t u10 = row0_u32[xs.i1];
-          const std::uint32_t u01 = row1_u32[xs.i0];
-          const std::uint32_t u11 = row1_u32[xs.i1];
-          const std::size_t dst_x = static_cast<std::size_t>(x_begin + static_cast<std::int64_t>(i));
-
-          // 全不透明快速路径（绝大多数视频帧）：仅 4 次 32-bit 读 + 1 次 32-bit 写。
-          if (((u00 & u10 & u01 & u11) & 0xFF000000U) == 0xFF000000U) {
-            const std::uint32_t b =
-                (((u00 >> b_shift) & 0xFFU) * w00 + ((u10 >> b_shift) & 0xFFU) * w10 +
-                 ((u01 >> b_shift) & 0xFFU) * w01 + ((u11 >> b_shift) & 0xFFU) * w11 + 32768U) >>
-                16U;
-            const std::uint32_t g =
-                (((u00 >> 8U) & 0xFFU) * w00 + ((u10 >> 8U) & 0xFFU) * w10 +
-                 ((u01 >> 8U) & 0xFFU) * w01 + ((u11 >> 8U) & 0xFFU) * w11 + 32768U) >>
-                16U;
-            const std::uint32_t r =
-                (((u00 >> r_shift) & 0xFFU) * w00 + ((u10 >> r_shift) & 0xFFU) * w10 +
-                 ((u01 >> r_shift) & 0xFFU) * w01 + ((u11 >> r_shift) & 0xFFU) * w11 + 32768U) >>
-                16U;
-            if (fast_over) {
-              dst_u32[dst_x] = 0xFF000000U | (r << 16U) | (g << 8U) | b;
-            } else {
-              const float sp[4] = {static_cast<float>(b) * opacity, static_cast<float>(g) * opacity,
-                                   static_cast<float>(r) * opacity, 255.0F * opacity};
-              blend_premult_pixel_bgra(dst_row + dst_x * 4U, sp, layer.blend);
-            }
-            continue;
-          }
-
-          const std::uint8_t* p00 = row0 + static_cast<std::size_t>(xs.i0) * 4U;
-          const std::uint8_t* p10 = row0 + static_cast<std::size_t>(xs.i1) * 4U;
-          const std::uint8_t* p01 = row1 + static_cast<std::size_t>(xs.i0) * 4U;
-          const std::uint8_t* p11 = row1 + static_cast<std::size_t>(xs.i1) * 4U;
-          std::uint8_t* dp = dst_row + dst_x * 4U;
-
-          float c00[4], c10[4], c01[4], c11[4];
-          fetch_premult_bgra(p00, source_is_rgba, source_is_straight, c00);
-          fetch_premult_bgra(p10, source_is_rgba, source_is_straight, c10);
-          fetch_premult_bgra(p01, source_is_rgba, source_is_straight, c01);
-          fetch_premult_bgra(p11, source_is_rgba, source_is_straight, c11);
-          const float scale = opacity * (1.0F / 65536.0F);
-          const float sp[4] = {
-              (c00[0] * static_cast<float>(w00) + c10[0] * static_cast<float>(w10) +
-               c01[0] * static_cast<float>(w01) + c11[0] * static_cast<float>(w11)) *
-                  scale,
-              (c00[1] * static_cast<float>(w00) + c10[1] * static_cast<float>(w10) +
-               c01[1] * static_cast<float>(w01) + c11[1] * static_cast<float>(w11)) *
-                  scale,
-              (c00[2] * static_cast<float>(w00) + c10[2] * static_cast<float>(w10) +
-               c01[2] * static_cast<float>(w01) + c11[2] * static_cast<float>(w11)) *
-                  scale,
-              (c00[3] * static_cast<float>(w00) + c10[3] * static_cast<float>(w10) +
-               c01[3] * static_cast<float>(w01) + c11[3] * static_cast<float>(w11)) *
-                  scale,
-          };
-          blend_premult_pixel_bgra(dp, sp, layer.blend);
-        }
-      }
-      continue;
-    }
-
-    // B2) 完整 2D 仿射变换 + Premultiplied Alpha 双线性采样：
-    // 先把源图四角投影到目标画布求紧凑包围盒，跳过画布空白区。
-    const float sw = static_cast<float>(source_width);
-    const float sh = static_cast<float>(source_height);
-    const float cx[4] = {tx, m00 * sw + tx, m01 * sh + tx, m00 * sw + m01 * sh + tx};
-    const float cy[4] = {ty, m10 * sw + ty, m11 * sh + ty, m10 * sw + m11 * sh + ty};
-    const float min_x = std::min({cx[0], cx[1], cx[2], cx[3]});
-    const float max_x = std::max({cx[0], cx[1], cx[2], cx[3]});
-    const float min_y = std::min({cy[0], cy[1], cy[2], cy[3]});
-    const float max_y = std::max({cy[0], cy[1], cy[2], cy[3]});
-
-    const std::int64_t x_begin =
-        std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(min_x)));
-    const std::int64_t x_end = std::min<std::int64_t>(
-        static_cast<std::int64_t>(output_width), static_cast<std::int64_t>(std::ceil(max_x)));
-    const std::int64_t y_begin =
-        std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(min_y)));
-    const std::int64_t y_end = std::min<std::int64_t>(
-        static_cast<std::int64_t>(output_height), static_cast<std::int64_t>(std::ceil(max_y)));
-    if (x_begin >= x_end || y_begin >= y_end) {
-      continue;
-    }
-
-    const float det = m00 * m11 - m01 * m10;
-    const float inv_det = 1.0F / det;
-    const float ia = m11 * inv_det;
-    const float ib = -m01 * inv_det;
-    const float ic = -m10 * inv_det;
-    const float id = m00 * inv_det;
-
-    const auto sw_max = static_cast<std::int32_t>(source_width - 1U);
-    const auto sh_max = static_cast<std::int32_t>(source_height - 1U);
-
-    for (std::int64_t y = y_begin; y < y_end; ++y) {
-      const float dy = static_cast<float>(y) + 0.5F - ty;
-      std::uint8_t* dst_row_bytes =
-          output_pixels + static_cast<std::size_t>(y) * output_width * 4U;
-      for (std::int64_t x = x_begin; x < x_end; ++x) {
-        const float dx = static_cast<float>(x) + 0.5F - tx;
-        const float sx = ia * dx + ib * dy;
-        const float sy = ic * dx + id * dy;
-        if (sx < crop_x0 || sx >= crop_x1 || sy < crop_y0 || sy >= crop_y1) {
-          continue;
-        }
-        // 双线性采样（中心对齐 sx - 0.5, sy - 0.5，ClampToEdge）。
-        const float u = std::clamp(sx - 0.5F, 0.0F, static_cast<float>(sw_max));
-        const float v = std::clamp(sy - 0.5F, 0.0F, static_cast<float>(sh_max));
-        const auto x0 = static_cast<std::int32_t>(std::floor(u));
-        const auto y0 = static_cast<std::int32_t>(std::floor(v));
-        const std::int32_t x1 = std::min(x0 + 1, sw_max);
-        const std::int32_t y1 = std::min(y0 + 1, sh_max);
-        const float fx = u - static_cast<float>(x0);
-        const float fy = v - static_cast<float>(y0);
-
-        const std::uint8_t* p00 =
-            source_pixels + (static_cast<std::size_t>(y0) * source_width + static_cast<std::size_t>(x0)) * 4U;
-        const std::uint8_t* p10 =
-            source_pixels + (static_cast<std::size_t>(y0) * source_width + static_cast<std::size_t>(x1)) * 4U;
-        const std::uint8_t* p01 =
-            source_pixels + (static_cast<std::size_t>(y1) * source_width + static_cast<std::size_t>(x0)) * 4U;
-        const std::uint8_t* p11 =
-            source_pixels + (static_cast<std::size_t>(y1) * source_width + static_cast<std::size_t>(x1)) * 4U;
-
-        float c00[4], c10[4], c01[4], c11[4];
-        fetch_premult_bgra(p00, source_is_rgba, source_is_straight, c00);
-        fetch_premult_bgra(p10, source_is_rgba, source_is_straight, c10);
-        fetch_premult_bgra(p01, source_is_rgba, source_is_straight, c01);
-        fetch_premult_bgra(p11, source_is_rgba, source_is_straight, c11);
-
-        const float w00 = (1.0F - fx) * (1.0F - fy);
-        const float w10 = fx * (1.0F - fy);
-        const float w01 = (1.0F - fx) * fy;
-        const float w11 = fx * fy;
-
-        float sp[4];
-        for (int ch = 0; ch < 4; ++ch) {
-          sp[ch] = (c00[ch] * w00 + c10[ch] * w10 + c01[ch] * w01 + c11[ch] * w11) * opacity;
-        }
-        blend_premult_pixel_bgra(dst_row_bytes + static_cast<std::size_t>(x) * 4U, sp, layer.blend);
-      }
-    }
+    composite_layer_into_output(canvas, layer, dst_is_black);
   }
 
   hal::RenderResult result;

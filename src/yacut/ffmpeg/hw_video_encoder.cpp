@@ -34,6 +34,7 @@ extern "C" {
 
 #include "yacut/core/pixel_pack_utils.hpp"
 #include "yacut/ffmpeg/color_mapping.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 #include "yacut/ffmpeg/parameter_sets.hpp"
 #include "yacut/ffmpeg/video_encoder_common.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
@@ -41,8 +42,6 @@ extern "C" {
 namespace yacut::ffmpeg {
 namespace {
 
-constexpr std::int64_t kNanosecondsPerSecond = 1'000'000'000LL;
-constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxHwWidth = 8192;
 constexpr std::uint32_t kMaxHwHeight = 4320;
 constexpr std::uint32_t kMaxHwSessions = 8;
@@ -228,9 +227,7 @@ class FFmpegHwVideoEncoder::Impl {
     if (!configured_ || context_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
-    const std::int64_t pts_ticks =
-        av_rescale_q_rnd(pts.count(), kNanosecondsTimeBase, context_->time_base, AV_ROUND_NEAR_INF);
-    return submit_frame_internal(frame, pts_ticks);
+    return submit_frame_internal(frame, rescale_ns_to_ticks(pts, context_->time_base));
   }
 
   core::Status submit_frame_ticks(const core::FrameRef& frame, std::int64_t pts_ticks,
@@ -241,13 +238,8 @@ class FFmpegHwVideoEncoder::Impl {
     if (time_base_num == 0 || time_base_den == 0) {
       return core::ErrorCode::invalid_argument;
     }
-    const std::int64_t scaled =
-        (time_base_num == 1U && time_base_den == time_base_.timescale)
-            ? pts_ticks
-            : av_rescale_q_rnd(pts_ticks,
-                               AVRational{static_cast<int>(time_base_num),
-                                          static_cast<int>(time_base_den)},
-                               context_->time_base, AV_ROUND_NEAR_INF);
+    const std::int64_t scaled = rescale_pts_ticks(pts_ticks, time_base_num, time_base_den,
+                                                  time_base_.timescale, context_->time_base);
     return submit_frame_internal(frame, scaled);
   }
 
@@ -265,24 +257,19 @@ class FFmpegHwVideoEncoder::Impl {
     if (flushed_) {
       return {};
     }
-    const int sent = avcodec_send_frame(context_, nullptr);
-    if (sent < 0 && sent != AVERROR_EOF) {
-      return core::ErrorCode::encode_failed;
+    if (const core::Status st = flush_video_encoder_context(context_); !st.ok()) {
+      return st;
     }
     flushed_ = true;
     return {};
   }
 
   std::chrono::nanoseconds latency() const noexcept {
-    if (!configured_ || config_.fps_numerator == 0) {
+    if (!configured_) {
       return std::chrono::nanoseconds::zero();
     }
-    const std::int64_t frame_ns =
-        kNanosecondsPerSecond * static_cast<std::int64_t>(config_.fps_denominator) /
-        static_cast<std::int64_t>(config_.fps_numerator);
-    const std::int64_t delay_frames =
-        (context_ != nullptr && context_->max_b_frames > 0) ? (context_->max_b_frames + 2) : 2;
-    return std::chrono::nanoseconds{frame_ns * delay_frames};
+    return estimate_video_encoder_latency(config_.fps_numerator, config_.fps_denominator, context_,
+                                          /*min_delay_frames=*/2);
   }
 
   hal::VideoStreamParams stream_params() const {

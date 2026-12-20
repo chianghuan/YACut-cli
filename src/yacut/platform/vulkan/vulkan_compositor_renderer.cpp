@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -23,27 +22,10 @@
 
 #include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/executor/executor.hpp"
+#include "yacut/platform/common/compositor_blend.hpp"
 
 namespace yacut::platform::vulkan {
 namespace {
-
-bool is_programmable_blend(hal::BlendMode mode) noexcept {
-  return mode == hal::BlendMode::overlay || mode == hal::BlendMode::soft_light;
-}
-
-std::size_t fixed_blend_index(hal::BlendMode mode) noexcept {
-  switch (mode) {
-    case hal::BlendMode::add:
-      return 1U;
-    case hal::BlendMode::multiply:
-      return 2U;
-    case hal::BlendMode::screen:
-      return 3U;
-    case hal::BlendMode::source_over:
-    default:
-      return 0U;
-  }
-}
 
 void cmd_set_viewport_scissor(VkCommandBuffer cmd, std::uint32_t width,
                               std::uint32_t height) noexcept {
@@ -152,9 +134,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   };
 
   const bool is_linear_working =
-      (request.output_color.transfer == hal::TransferFunction::linear) ||
-      (out_desc.format == hal::PixelFormat::rgba16f &&
-       request.output_color.transfer == hal::TransferFunction::unspecified);
+      common::is_linear_working_color(out_desc, request.output_color);
 
   VulkanTextureStorage* cur_storage = out_storage;
   VkFramebuffer cur_fb = fb;
@@ -185,15 +165,12 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
       co_return core::ErrorCode::unsupported_format;
     }
 
-    const float crop_u0 = std::clamp(layer.crop_rect[0], 0.0F, 1.0F);
-    const float crop_v0 = std::clamp(layer.crop_rect[1], 0.0F, 1.0F);
-    const float crop_u1 = std::clamp(layer.crop_rect[2], 0.0F, 1.0F);
-    const float crop_v1 = std::clamp(layer.crop_rect[3], 0.0F, 1.0F);
-    if (crop_u1 <= crop_u0 || crop_v1 <= crop_v0) {
+    std::array<float, 4> crop{};
+    if (!common::try_clamp_crop_rect(layer.crop_rect, crop)) {
       continue;
     }
 
-    if (!is_programmable_blend(layer.blend)) {
+    if (!common::is_programmable_blend(layer.blend)) {
       if (!pass_active) {
         begin_pass(impl_->rp_compose_load[fmt_idx], cur_fb, /*with_clear=*/false);
         pass_active = true;
@@ -225,31 +202,16 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
       write.pImageInfo = &img_info;
       vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
 
-      const std::size_t blend_idx = fixed_blend_index(layer.blend);
+      const std::size_t blend_idx = common::fixed_blend_index(layer.blend);
       vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                         impl_->pso_compose[fmt_idx][blend_idx]);
       vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout_compose, 0,
                               1, &desc_set, 0, nullptr);
 
       ComposePushConstants pc{};
-      for (int i = 0; i < 4; ++i) {
-        pc.col0[i] = layer.transform[static_cast<std::size_t>(0 + i)];
-        pc.col1[i] = layer.transform[static_cast<std::size_t>(4 + i)];
-        pc.col2[i] = layer.transform[static_cast<std::size_t>(8 + i)];
-        pc.col3[i] = layer.transform[static_cast<std::size_t>(12 + i)];
-      }
-      pc.src_size[0] = static_cast<float>(src_storage->width);
-      pc.src_size[1] = static_cast<float>(src_storage->height);
-      pc.dst_size[0] = static_cast<float>(out_desc.width);
-      pc.dst_size[1] = static_cast<float>(out_desc.height);
-      pc.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
-      pc.multiply_mode = layer.blend == hal::BlendMode::multiply ? 1U : 0U;
-      pc.src_is_straight = (src_storage->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
-      pc.pad1 = 0U;
-      pc.crop_rect[0] = crop_u0;
-      pc.crop_rect[1] = crop_v0;
-      pc.crop_rect[2] = crop_u1;
-      pc.crop_rect[3] = crop_v1;
+      common::fill_compose_uniforms(pc, layer, src_storage->width, src_storage->height,
+                                    src_storage->color.alpha, out_desc.width, out_desc.height,
+                                    crop);
 
       vkCmdPushConstants(slot->cmd, impl_->layout_compose,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
@@ -260,17 +222,12 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     }
 
     // 可编程 ping-pong 混合路径（overlay / soft_light）：仅在遇到该类图层时按需懒分配第二 RT。
-    const float m00 = layer.transform[0];
-    const float m10 = layer.transform[1];
-    const float m01 = layer.transform[4];
-    const float m11 = layer.transform[5];
-    const float tx = layer.transform[12];
-    const float ty = layer.transform[13];
-    const float det = m00 * m11 - m01 * m10;
-    if (std::abs(det) < 1e-8F) {
+    ComposeBlendPushConstants bpc{};
+    if (!common::try_fill_compose_blend_uniforms(
+            bpc, layer, src_storage->width, src_storage->height, src_storage->color.alpha,
+            out_desc.width, out_desc.height, is_linear_working, crop)) {
       continue;
     }
-    const float inv_det = 1.0F / det;
 
     if (pass_active) {
       vkCmdEndRenderPass(slot->cmd);
@@ -329,28 +286,6 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
                       impl_->pso_compose_blend[fmt_idx]);
     vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                             impl_->layout_compose_blend, 0, 1, &desc_set, 0, nullptr);
-
-    ComposeBlendPushConstants bpc{};
-    bpc.inv_mat[0] = m11 * inv_det;
-    bpc.inv_mat[1] = -m01 * inv_det;
-    bpc.inv_mat[2] = -m10 * inv_det;
-    bpc.inv_mat[3] = m00 * inv_det;
-    bpc.translate[0] = tx;
-    bpc.translate[1] = ty;
-    bpc.src_size[0] = static_cast<float>(src_storage->width);
-    bpc.src_size[1] = static_cast<float>(src_storage->height);
-    bpc.dst_size[0] = static_cast<float>(out_desc.width);
-    bpc.dst_size[1] = static_cast<float>(out_desc.height);
-    bpc.opacity = std::clamp(layer.opacity, 0.0F, 1.0F);
-    bpc.blend_mode = (layer.blend == hal::BlendMode::overlay) ? 0U : 1U;
-    bpc.src_is_straight = (src_storage->color.alpha == hal::AlphaMode::straight) ? 1U : 0U;
-    bpc.is_linear = is_linear_working ? 1U : 0U;
-    bpc.pad0[0] = 0.0F;
-    bpc.pad0[1] = 0.0F;
-    bpc.crop_rect[0] = crop_u0;
-    bpc.crop_rect[1] = crop_v0;
-    bpc.crop_rect[2] = crop_u1;
-    bpc.crop_rect[3] = crop_v1;
 
     vkCmdPushConstants(slot->cmd, impl_->layout_compose_blend, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof(bpc), &bpc);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/soft_video_decoder.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 #include "yacut/ffmpeg/soft_frame_normalizer.hpp"
 #include "yacut/ffmpeg/video_decoder_common.hpp"
 
@@ -29,7 +30,6 @@ extern "C" {
 namespace yacut::ffmpeg {
 namespace {
 
-constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::uint32_t kMaxDimension = 8192;
 
 bool is_nalu_codec(AVCodecID id) noexcept {
@@ -253,7 +253,7 @@ class FFmpegSoftVideoDecoder::Impl {
 
     const int opened = avcodec_open2(context_, codec, nullptr);
     if (opened < 0) {
-      log_error("avcodec_open2", opened);
+      log_ffmpeg_error(options_.tracer, "decode", "avcodec_open2", opened);
       reset_session();
       return core::ErrorCode::decode_failed;
     }
@@ -411,7 +411,7 @@ class FFmpegSoftVideoDecoder::Impl {
         return core::ErrorCode::container_eof;
       }
       if (received != AVERROR(EAGAIN)) {
-        log_error("avcodec_receive_frame", received);
+        log_ffmpeg_error(options_.tracer, "decode", "avcodec_receive_frame", received);
         return core::ErrorCode::decode_failed;
       }
       if (queue_.empty()) {
@@ -422,7 +422,7 @@ class FFmpegSoftVideoDecoder::Impl {
             return core::ErrorCode::container_eof;
           }
           if (sent < 0 && sent != AVERROR(EAGAIN)) {
-            log_error("avcodec_send_packet(drain)", sent);
+            log_ffmpeg_error(options_.tracer, "decode", "avcodec_send_packet(drain)", sent);
             return core::ErrorCode::decode_failed;
           }
           continue;
@@ -440,7 +440,7 @@ class FFmpegSoftVideoDecoder::Impl {
         av_packet_unref(packet_);
         const int allocated = av_new_packet(packet_, static_cast<int>(pending.data.size()));
         if (allocated < 0) {
-          log_error("av_new_packet", allocated);
+          log_ffmpeg_error(options_.tracer, "decode", "av_new_packet", allocated);
           return core::ErrorCode::decode_failed;
         }
         std::memcpy(packet_->data, pending.data.data(), pending.data.size());
@@ -466,7 +466,7 @@ class FFmpegSoftVideoDecoder::Impl {
         continue;
       }
       if (sent < 0) {
-        log_error("avcodec_send_packet", sent);
+        log_ffmpeg_error(options_.tracer, "decode", "avcodec_send_packet", sent);
         return core::ErrorCode::decode_failed;
       }
       last_submitted_pts_ = pending.pts;
@@ -615,11 +615,6 @@ class FFmpegSoftVideoDecoder::Impl {
         std::chrono::steady_clock::now() - started);
     latency_ = decoded.decode_latency;
     return decoded;
-  }
-
-  void log_error(const char* operation, int error) const {
-    options_.tracer.logf(core::LogLevel::error, core::TraceContext{},
-                         "decode: %s failed: %s", operation, error_text(error).c_str());
   }
 
   SoftDecoderOptions options_;

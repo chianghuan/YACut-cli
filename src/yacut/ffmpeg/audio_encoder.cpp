@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/ffmpeg/audio_encoder.hpp"
+#include "yacut/ffmpeg/ffmpeg_common.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,14 +27,7 @@ extern "C" {
 namespace yacut::ffmpeg {
 namespace {
 
-constexpr AVRational kNanosecondsTimeBase{1, 1'000'000'000};
 constexpr std::size_t kDefaultVariableFrameSize = 1024;
-
-std::string error_text(int error) {
-  char buffer[AV_ERROR_MAX_STRING_SIZE] = {};
-  av_strerror(error, buffer, sizeof(buffer));
-  return std::string(buffer);
-}
 
 std::chrono::nanoseconds to_nanoseconds(std::int64_t timestamp,
                                         const AVRational& time_base) noexcept {
@@ -140,27 +134,6 @@ AVSampleFormat choose_sample_format(const AVCodec* codec, hal::AudioCodec audio_
   return supported[0];
 }
 
-void set_av_channel_layout(core::ChannelLayout layout, AVChannelLayout& out) noexcept {
-  av_channel_layout_uninit(&out);
-  const std::uint64_t mask = layout.effective_mask();
-  if (mask != 0 && av_channel_layout_from_mask(&out, mask) == 0) {
-    return;
-  }
-  av_channel_layout_default(&out, static_cast<int>(layout.channels));
-}
-
-core::ChannelLayout extract_channel_layout(const AVChannelLayout& av_layout) noexcept {
-  const std::uint32_t nb_channels =
-      av_layout.nb_channels > 0 ? static_cast<std::uint32_t>(av_layout.nb_channels) : 0U;
-  if (nb_channels == 0) {
-    return core::ChannelLayout{};
-  }
-  if (av_layout.order == AV_CHANNEL_ORDER_NATIVE && av_layout.u.mask != 0) {
-    return core::ChannelLayout{nb_channels, av_layout.u.mask};
-  }
-  return core::ChannelLayout::default_for_channels(nb_channels);
-}
-
 }  // namespace
 
 class AudioEncoder::Impl {
@@ -235,7 +208,8 @@ class AudioEncoder::Impl {
 
     const int opened = avcodec_open2(context_, codec, nullptr);
     if (opened < 0) {
-      log_error("avcodec_open2", opened, context);
+      log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                       "avcodec_open2", opened);
       close();
       return core::ErrorCode::audio_encode_config_unsupported;
     }
@@ -256,7 +230,8 @@ class AudioEncoder::Impl {
           &swr_, &context_->ch_layout, context_->sample_fmt, context_->sample_rate,
           &context_->ch_layout, AV_SAMPLE_FMT_FLT, context_->sample_rate, 0, nullptr);
       if (swr_alloc < 0 || swr_ == nullptr || swr_init(swr_) < 0) {
-        log_error("swr_init", swr_alloc < 0 ? swr_alloc : AVERROR(EINVAL), context);
+        log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                         "swr_init", swr_alloc < 0 ? swr_alloc : AVERROR(EINVAL));
         close();
         return core::ErrorCode::audio_encode_failed;
       }
@@ -401,7 +376,8 @@ class AudioEncoder::Impl {
         continue;
       }
       if (sent < 0 && sent != AVERROR_EOF) {
-        log_error("avcodec_send_frame(flush)", sent, context);
+        log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                         "avcodec_send_frame(flush)", sent);
         return core::ErrorCode::audio_encode_failed;
       }
       break;
@@ -467,12 +443,14 @@ class AudioEncoder::Impl {
     }
     const int layout = av_channel_layout_copy(&frame_->ch_layout, &context_->ch_layout);
     if (layout < 0) {
-      log_error("av_channel_layout_copy", layout, context);
+      log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                       "av_channel_layout_copy", layout);
       return core::ErrorCode::audio_encode_failed;
     }
     const int allocated = av_frame_get_buffer(frame_, 0);
     if (allocated < 0) {
-      log_error("av_frame_get_buffer", allocated, context);
+      log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                       "av_frame_get_buffer", allocated);
       return core::ErrorCode::audio_encode_failed;
     }
 
@@ -496,7 +474,8 @@ class AudioEncoder::Impl {
           swr_convert(swr_, frame_->extended_data, static_cast<int>(frames), &in_ptr,
                       static_cast<int>(frames));
       if (converted < 0) {
-        log_error("swr_convert", converted, context);
+        log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                         "swr_convert", converted);
         av_frame_unref(frame_);
         return core::ErrorCode::audio_encode_failed;
       }
@@ -512,7 +491,8 @@ class AudioEncoder::Impl {
         continue;
       }
       if (sent < 0) {
-        log_error("avcodec_send_frame", sent, context);
+        log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                         "avcodec_send_frame", sent);
         av_frame_unref(frame_);
         return core::ErrorCode::audio_encode_failed;
       }
@@ -530,7 +510,8 @@ class AudioEncoder::Impl {
         return {};
       }
       if (received < 0) {
-        log_error("avcodec_receive_packet", received, context);
+        log_ffmpeg_error(options_.tracer, core::TraceContext::from_context(context), "audio encode",
+                         "avcodec_receive_packet", received);
         return core::ErrorCode::audio_encode_failed;
       }
 
@@ -574,11 +555,6 @@ class AudioEncoder::Impl {
       packets_.push_back(std::move(packet));
       av_packet_unref(packet_);
     }
-  }
-
-  void log_error(const char* operation, int error, const core::TokenContext& context) const {
-    options_.tracer.logf(core::LogLevel::error, core::TraceContext::from_context(context),
-                         "audio encode: %s failed: %s", operation, error_text(error).c_str());
   }
 
   AudioEncoderOptions options_;
