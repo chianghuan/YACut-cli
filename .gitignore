@@ -1,7 +1,8 @@
 # 构建产物
 /build/
 /out/
-/exports/
+dist/
+exports/
 compile_commands.json
 *.o
 *.obj
@@ -23,3 +24,7 @@ compile_commands.json
 .screenshots/
 temp_memo/
 *.user
+
+# Python 缓存
+__pycache__/
+*.pyc

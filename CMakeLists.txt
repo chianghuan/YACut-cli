@@ -31,11 +31,12 @@ endif()
 include(ProjectOptions)
 include(StaticAnalysis)
 
-add_subdirectory(third_party/lunasvg)
 add_subdirectory(third_party/thorvg)
 add_subdirectory(third_party/miniz)
 add_subdirectory(third_party/lua54)
 add_subdirectory(src/yacut)
+
+include(Version)
 
 if(YACUT_BUILD_DESKTOP_PREVIEW)
   if(WIN32)
@@ -70,3 +71,5 @@ if(CMAKE_EXPORT_COMPILE_COMMANDS)
     COMMENT "Syncing compile_commands.json to project root for language servers"
     VERBATIM)
 endif()
+
+include(Packaging)

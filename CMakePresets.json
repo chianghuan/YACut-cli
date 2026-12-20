@@ -1,0 +1,77 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "YACUT_BUILD_CLI": "ON",
+        "YACUT_BUILD_DESKTOP_PREVIEW": "OFF",
+        "YACUT_WARNINGS_AS_ERRORS": "ON"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "Development (RelWithDebInfo + Tests)",
+      "description": "Local development & CI build with unit tests and AGPL codecs enabled",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_TESTS": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "ON"
+      }
+    },
+    {
+      "name": "release-agpl",
+      "displayName": "Release (AGPL)",
+      "description": "Optimized release build with AGPL-3.0-or-later software codecs enabled",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_ALLOW_GPL_CODECS": "ON"
+      }
+    },
+    {
+      "name": "release-commercial",
+      "displayName": "Release (Commercial)",
+      "description": "Optimized commercial release build with GPL codecs disabled (LGPL/native only)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_ALLOW_GPL_CODECS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
+    {
+      "name": "release-agpl",
+      "configurePreset": "release-agpl"
+    },
+    {
+      "name": "release-commercial",
+      "configurePreset": "release-commercial"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

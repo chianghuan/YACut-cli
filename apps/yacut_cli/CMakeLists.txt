@@ -6,6 +6,11 @@ endif()
 add_executable(yacut_cli
   main.cpp
   cli_commands.cpp
+  cli_common.cpp
+  cmd_info.cpp
+  cmd_media.cpp
+  cmd_draft.cpp
+  cmd_audio.cpp
 )
 
 set_target_properties(yacut_cli PROPERTIES
@@ -15,7 +20,7 @@ set_target_properties(yacut_cli PROPERTIES
 target_include_directories(yacut_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(yacut_cli SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
-target_link_libraries(yacut_cli PRIVATE yacut::editor)
+target_link_libraries(yacut_cli PRIVATE yacut::editor yacut::build_info)
 
 if(WIN32)
   target_link_libraries(yacut_cli PRIVATE yacut::platform_windows)
