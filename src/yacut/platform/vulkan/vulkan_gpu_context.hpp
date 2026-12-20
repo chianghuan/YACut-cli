@@ -88,4 +88,9 @@ class VulkanGpuContext final : public hal::IGpuContext {
   std::unique_ptr<Impl> impl_;
 };
 
+// 通过动态加载的 Vulkan Runtime 解析实例级函数指针（供平台窗口壳创建/销毁 VkSurfaceKHR，
+// 保持本头文件零 <vulkan/vulkan.h> 与零 vulkan-1.dll / libvulkan.so.1 静态依赖）。
+using VulkanProcAddr = void (*)();
+VulkanProcAddr get_instance_proc_addr(void* instance, const char* name) noexcept;
+
 }  // namespace yacut::platform::vulkan

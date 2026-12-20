@@ -34,12 +34,11 @@ if(YACUT_BUILD_DESKTOP_PREVIEW)
 endif()
 
 if(YACUT_VULKAN_FOUND)
-  find_package(Vulkan REQUIRED)
-  target_link_libraries(yacut_platform_windows
-    PUBLIC yacut::platform_vulkan
-    PRIVATE Vulkan::Vulkan)
-  target_include_directories(yacut_platform_windows SYSTEM PRIVATE ${Vulkan_INCLUDE_DIRS})
-  target_compile_definitions(yacut_platform_windows PUBLIC YACUT_HAS_VULKAN=1)
+  target_link_libraries(yacut_platform_windows PUBLIC yacut::platform_vulkan)
+  target_include_directories(yacut_platform_windows SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
+  target_compile_definitions(yacut_platform_windows
+    PUBLIC  YACUT_HAS_VULKAN=1
+    PRIVATE VK_NO_PROTOTYPES)
 endif()
 
 if(YACUT_FFMPEG_FOUND)

@@ -19,12 +19,11 @@ if(YACUT_FFMPEG_FOUND)
 endif()
 
 if(YACUT_VULKAN_FOUND)
-  find_package(Vulkan REQUIRED)
-  target_link_libraries(yacut_platform_linux
-    PUBLIC yacut::platform_vulkan
-    PRIVATE Vulkan::Vulkan)
-  target_include_directories(yacut_platform_linux SYSTEM PRIVATE ${Vulkan_INCLUDE_DIRS})
-  target_compile_definitions(yacut_platform_linux PUBLIC YACUT_HAS_VULKAN=1)
+  target_link_libraries(yacut_platform_linux PUBLIC yacut::platform_vulkan)
+  target_include_directories(yacut_platform_linux SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
+  target_compile_definitions(yacut_platform_linux
+    PUBLIC  YACUT_HAS_VULKAN=1
+    PRIVATE VK_NO_PROTOTYPES)
 endif()
 
 yacut_set_project_options(yacut_platform_linux)

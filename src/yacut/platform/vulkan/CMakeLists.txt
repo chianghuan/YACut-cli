@@ -1,11 +1,23 @@
 # 跨平台 Vulkan GPU 渲染后端（Windows / Linux / Android / 鸿蒙共用；Apple 继续使用 Metal）。
-# 约束：本目录源码禁止包含任何 OS SDK 头文件（无 <windows.h> / X11 / Android 依赖）。
+# 约束：仅 vulkan_loader.cpp 按需动态加载 vulkan-1.dll / libvulkan.so.1，其余源码零 OS SDK 头文件依赖。
 
 find_package(Vulkan QUIET)
 find_program(YACUT_GLSLANG_VALIDATOR NAMES glslangValidator)
 
-if(NOT Vulkan_FOUND)
-  message(STATUS "Vulkan SDK 未找到，跳过 yacut_platform_vulkan 目标（回落 CPU 渲染）。")
+set(_YACUT_VULKAN_INC_DIRS "")
+if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
+  set(_YACUT_VULKAN_INC_DIRS "${Vulkan_INCLUDE_DIRS}")
+elseif(TARGET Vulkan::Headers)
+  get_target_property(_YACUT_VULKAN_INC_DIRS Vulkan::Headers INTERFACE_INCLUDE_DIRECTORIES)
+else()
+  find_path(_YACUT_VULKAN_HEADER_DIR NAMES vulkan/vulkan.h)
+  if(_YACUT_VULKAN_HEADER_DIR)
+    set(_YACUT_VULKAN_INC_DIRS "${_YACUT_VULKAN_HEADER_DIR}")
+  endif()
+endif()
+
+if(NOT _YACUT_VULKAN_INC_DIRS)
+  message(STATUS "Vulkan 头文件未找到，跳过 yacut_platform_vulkan 目标（回落 CPU 渲染）。")
   return()
 endif()
 
@@ -15,6 +27,7 @@ if(NOT YACUT_GLSLANG_VALIDATOR)
 endif()
 
 set(YACUT_VULKAN_FOUND TRUE PARENT_SCOPE)
+set(YACUT_VULKAN_INCLUDE_DIRS "${_YACUT_VULKAN_INC_DIRS}" PARENT_SCOPE)
 
 set(VULKAN_SHADER_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated_shaders")
 file(MAKE_DIRECTORY "${VULKAN_SHADER_OUT_DIR}")
@@ -50,6 +63,7 @@ yacut_compile_vulkan_shader(readback.comp               kSpvReadbackNv12Comp    
 yacut_compile_vulkan_shader(readback.comp               kSpvReadbackP010Comp      readback_p010_comp_spv.hpp  -DREADBACK_MODE=2)
 
 add_library(yacut_platform_vulkan STATIC
+  vulkan_loader.cpp
   vulkan_gpu_context.cpp
   vulkan_external_memory.cpp
   vulkan_readback.cpp
@@ -67,9 +81,10 @@ target_include_directories(yacut_platform_vulkan
   PUBLIC  ${PROJECT_SOURCE_DIR}/src
   PRIVATE "${VULKAN_SHADER_OUT_DIR}"
 )
-target_include_directories(yacut_platform_vulkan SYSTEM PRIVATE ${Vulkan_INCLUDE_DIRS})
+target_include_directories(yacut_platform_vulkan SYSTEM PRIVATE ${_YACUT_VULKAN_INC_DIRS})
+target_compile_definitions(yacut_platform_vulkan PRIVATE VK_NO_PROTOTYPES)
 target_link_libraries(yacut_platform_vulkan
   PUBLIC  yacut::core yacut::hal
-  PRIVATE Vulkan::Vulkan
+  PRIVATE ${CMAKE_DL_LIBS}
 )
 yacut_set_project_options(yacut_platform_vulkan)

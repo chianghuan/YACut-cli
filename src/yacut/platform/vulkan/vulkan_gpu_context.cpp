@@ -58,7 +58,8 @@ int device_type_score(VkPhysicalDeviceType type) noexcept {
 // timeline semaphore 为 Vulkan 1.2 核心特性：实例与设备都必须声明 1.2 才能启用。
 bool timeline_supported(VkPhysicalDevice dev, const VkPhysicalDeviceProperties& props,
                         std::uint32_t instance_api_version) noexcept {
-  if (instance_api_version < VK_API_VERSION_1_2 || props.apiVersion < VK_API_VERSION_1_2) {
+  if (instance_api_version < VK_API_VERSION_1_2 || props.apiVersion < VK_API_VERSION_1_2 ||
+      vkGetPhysicalDeviceFeatures2 == nullptr) {
     return false;
   }
   VkPhysicalDeviceVulkan12Features features12{};
@@ -479,7 +480,9 @@ VulkanGpuContext::Impl::~Impl() {
   if (device != VK_NULL_HANDLE) {
     std::lock_guard<std::mutex> rlock(readback_mutex);
     std::lock_guard<std::mutex> qlock(queue_mutex);
-    vkDeviceWaitIdle(device);
+    if (vkDeviceWaitIdle != nullptr) {
+      vkDeviceWaitIdle(device);
+    }
     for (ReadbackSlot& slot : readback_slots) {
       if (slot.ubo_mapped != nullptr && slot.ubo_memory != VK_NULL_HANDLE) {
         vkUnmapMemory(device, slot.ubo_memory);
@@ -568,6 +571,10 @@ VulkanGpuContext::Impl::~Impl() {
 }
 
 bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions& opts) {
+  if (!load_vulkan_global_functions()) {
+    return false;
+  }
+
   std::uint32_t ext_count = 0;
   if (vkEnumerateInstanceExtensionProperties(nullptr, &ext_count, nullptr) != VK_SUCCESS) {
     return false;
@@ -634,6 +641,13 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
     instance = VK_NULL_HANDLE;
   }
   if (instance == VK_NULL_HANDLE) {
+    return false;
+  }
+  if (!load_vulkan_instance_functions(instance)) {
+    if (vkDestroyInstance != nullptr) {
+      vkDestroyInstance(instance, nullptr);
+    }
+    instance = VK_NULL_HANDLE;
     return false;
   }
   device_holder = std::make_shared<VkDeviceHolder>();
@@ -799,6 +813,22 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
     return false;
   }
   device_holder->device = device;
+  if (!load_vulkan_device_functions(device)) {
+    return false;
+  }
+  if (has_timeline && vkWaitSemaphores == nullptr) {
+    has_timeline = false;
+  }
+  if (has_swapchain &&
+      (vkCreateSwapchainKHR == nullptr || vkDestroySwapchainKHR == nullptr ||
+       vkGetSwapchainImagesKHR == nullptr || vkAcquireNextImageKHR == nullptr ||
+       vkQueuePresentKHR == nullptr ||
+       vkGetPhysicalDeviceSurfaceCapabilitiesKHR == nullptr ||
+       vkGetPhysicalDeviceSurfaceFormatsKHR == nullptr ||
+       vkGetPhysicalDeviceSurfacePresentModesKHR == nullptr ||
+       vkGetPhysicalDeviceSurfaceSupportKHR == nullptr)) {
+    has_swapchain = false;
+  }
 
   vkGetDeviceQueue(device, graphics_queue_family, 0, &graphics_queue);
   return create_timeline_semaphore();
@@ -1282,7 +1312,9 @@ void VulkanGpuContext::Impl::clear_pools() noexcept {
   std::vector<core::FrameRef> released_uploads;
   if (device != VK_NULL_HANDLE) {
     std::lock_guard<std::mutex> qlock(queue_mutex);
-    vkDeviceWaitIdle(device);
+    if (vkDeviceWaitIdle != nullptr) {
+      vkDeviceWaitIdle(device);
+    }
     for (UploadSlot& slot : upload_slots) {
       slot.in_flight = false;
       if (slot.held_target.valid()) {

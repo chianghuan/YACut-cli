@@ -21,6 +21,9 @@
 #include <windowsx.h>
 
 #if defined(YACUT_HAS_VULKAN)
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 
@@ -38,6 +41,19 @@ constexpr wchar_t kWindowClassName[] = L"YACutDesktopPreview";
 constexpr UINT kPresentMessage = WM_APP + 1;
 constexpr UINT_PTR kOverlayTimer = 1;
 constexpr UINT kOverlayIntervalMs = 16;
+
+#if defined(YACUT_HAS_VULKAN)
+template <typename Fn>
+Fn load_vk_instance_proc(VkInstance instance, const char* name) noexcept {
+  const vulkan::VulkanProcAddr raw = vulkan::get_instance_proc_addr(instance, name);
+  Fn out = nullptr;
+  if (raw != nullptr) {
+    static_assert(sizeof(out) == sizeof(raw));
+    std::memcpy(&out, &raw, sizeof(out));
+  }
+  return out;
+}
+#endif
 // 左上角叠层区域：读秒器刷新只重绘这一块，避免整帧重传。
 constexpr RECT kOverlayRegion{8, 6, 360, 44};
 // 底部进度条几何参数（仅在宿主注册 progress_provider 后绘制）。
@@ -373,8 +389,8 @@ struct DesktopWindow::Impl {
         vulkan_swapchain.reset();
       }
       if (vk_surface != VK_NULL_HANDLE && vk_instance != VK_NULL_HANDLE) {
-        auto destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
-            vkGetInstanceProcAddr(vk_instance, "vkDestroySurfaceKHR"));
+        auto destroy_surface =
+            load_vk_instance_proc<PFN_vkDestroySurfaceKHR>(vk_instance, "vkDestroySurfaceKHR");
         if (destroy_surface != nullptr) {
           destroy_surface(vk_instance, vk_surface, nullptr);
         }
@@ -575,15 +591,15 @@ struct DesktopWindow::Impl {
         return 0;
       }
       case WM_DESTROY: {
-#if defined(YACUT_HAS_VULKAN)
-        self->detach_vulkan();
-        self->destroy_overlay_dib();
-#endif
         {
           std::lock_guard<std::mutex> lock(self->mutex);
           self->open = false;
           self->hwnd = nullptr;
         }
+#if defined(YACUT_HAS_VULKAN)
+        self->detach_vulkan();
+        self->destroy_overlay_dib();
+#endif
         KillTimer(hwnd, kOverlayTimer);
         PostQuitMessage(0);
         return 0;
@@ -929,9 +945,6 @@ DesktopWindow::DesktopWindow(DesktopWindowConfig config)
     : impl_(std::make_shared<Impl>(std::move(config))) {}
 
 DesktopWindow::~DesktopWindow() {
-#if defined(YACUT_HAS_VULKAN)
-  impl_->detach_vulkan();
-#endif
   HWND hwnd = nullptr;
   DWORD creator_tid = 0;
   {
@@ -945,6 +958,9 @@ DesktopWindow::~DesktopWindow() {
     impl_->progress_provider = {};
     impl_->on_scrub = {};
   }
+#if defined(YACUT_HAS_VULKAN)
+  impl_->detach_vulkan();
+#endif
   if (hwnd != nullptr) {
     if (creator_tid == 0 || GetCurrentThreadId() == creator_tid) {
       DestroyWindow(hwnd);
@@ -1035,14 +1051,6 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
   if (!renderer_owner || !context.valid() || !context.swapchain_supported()) {
     return core::ErrorCode::not_ready;
   }
-  HWND hwnd = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (!impl_->open || impl_->hwnd == nullptr) {
-      return core::ErrorCode::not_ready;
-    }
-    hwnd = impl_->hwnd;
-  }
 
   bool need_detach = false;
   {
@@ -1058,14 +1066,25 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
     impl_->detach_vulkan();
   }
 
+  // 统一锁序：vulkan_mutex -> mutex（全文件无反向持锁，避免与 WM_DESTROY / detach_vulkan 死锁）。
+  // 先持 vulkan_mutex 再读窗口存活状态，防止 WM_DESTROY 完成 detach_vulkan 后继续对失效 HWND 挂载。
   std::lock_guard<std::mutex> vlock(impl_->vulkan_mutex);
   if (impl_->vulkan_swapchain != nullptr) {
     return {};
   }
 
+  HWND hwnd = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->open || impl_->hwnd == nullptr) {
+      return core::ErrorCode::not_ready;
+    }
+    hwnd = impl_->hwnd;
+  }
+
   auto instance = static_cast<VkInstance>(context.native_instance());
-  auto create_win32_surface = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(
-      vkGetInstanceProcAddr(instance, "vkCreateWin32SurfaceKHR"));
+  auto create_win32_surface =
+      load_vk_instance_proc<PFN_vkCreateWin32SurfaceKHR>(instance, "vkCreateWin32SurfaceKHR");
   if (instance == VK_NULL_HANDLE || create_win32_surface == nullptr) {
     return core::ErrorCode::backend_creation_failed;
   }
@@ -1082,12 +1101,28 @@ core::Status DesktopWindow::attach_vulkan(std::shared_ptr<hal::IRenderer> render
 
   auto swapchain = std::make_unique<vulkan::VulkanSwapchain>(context, vk_handle_to_u64(surface));
   if (!swapchain->valid()) {
-    auto destroy_surface = reinterpret_cast<PFN_vkDestroySurfaceKHR>(
-        vkGetInstanceProcAddr(instance, "vkDestroySurfaceKHR"));
+    auto destroy_surface =
+        load_vk_instance_proc<PFN_vkDestroySurfaceKHR>(instance, "vkDestroySurfaceKHR");
     if (destroy_surface != nullptr) {
       destroy_surface(instance, surface, nullptr);
     }
     return core::ErrorCode::backend_creation_failed;
+  }
+
+  bool still_open = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    still_open = impl_->open && impl_->hwnd == hwnd;
+  }
+  if (!still_open) {
+    swapchain->destroy();
+    swapchain.reset();
+    auto destroy_surface =
+        load_vk_instance_proc<PFN_vkDestroySurfaceKHR>(instance, "vkDestroySurfaceKHR");
+    if (destroy_surface != nullptr) {
+      destroy_surface(instance, surface, nullptr);
+    }
+    return core::ErrorCode::not_ready;
   }
 
   impl_->vulkan_renderer_owner = std::move(renderer_owner);

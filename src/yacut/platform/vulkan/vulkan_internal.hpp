@@ -5,7 +5,7 @@
 
 // Vulkan 平台层内部共享头：仅供 src/yacut/platform/vulkan/*.cpp 使用。
 
-#include <vulkan/vulkan.h>
+#include "yacut/platform/vulkan/vulkan_loader.hpp"
 
 #include <array>
 #include <condition_variable>
@@ -47,12 +47,18 @@ struct VkDeviceHolder {
 
   ~VkDeviceHolder() {
     if (device != VK_NULL_HANDLE) {
-      vkDeviceWaitIdle(device);
-      vkDestroyDevice(device, nullptr);
+      if (vkDeviceWaitIdle != nullptr) {
+        vkDeviceWaitIdle(device);
+      }
+      if (vkDestroyDevice != nullptr) {
+        vkDestroyDevice(device, nullptr);
+      }
       device = VK_NULL_HANDLE;
     }
     if (instance != VK_NULL_HANDLE) {
-      vkDestroyInstance(instance, nullptr);
+      if (vkDestroyInstance != nullptr) {
+        vkDestroyInstance(instance, nullptr);
+      }
       instance = VK_NULL_HANDLE;
     }
   }
