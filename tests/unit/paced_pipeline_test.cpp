@@ -137,10 +137,10 @@ struct CompletionCounter {
   std::vector<std::pair<TokenId, ExecStatus>> finished;
 
   void record(TokenId id, ExecStatus status) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      finished.emplace_back(id, status);
-    }
+    // 持锁通知，避免 unlock 后调用方 wait_for() 立刻返回并析构栈上的 CompletionCounter，
+    // 导致 pthread_cond_destroy 与 pthread_cond_broadcast 竞态。
+    std::lock_guard<std::mutex> lock(mutex);
+    finished.emplace_back(id, status);
     cv.notify_all();
   }
 

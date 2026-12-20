@@ -21,6 +21,20 @@
 
 // 全局替换 operator new/delete 以便统计堆分配次数。
 // 只在计数窗口内累加，行为与默认实现一致（malloc/free）。
+// 注意：Clang TSan 的 libclang_rt.tsan_cxx 以强符号定义全局 operator new/delete，
+// TSan 构建下跳过全局替换，仅验证池化计数与跨线程销毁并发安全。
+#if defined(__SANITIZE_THREAD__)
+#define YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW 0
+#else
+#define YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW 1
+#endif
+#else
+#define YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW 1
+#endif
+
 namespace {
 
 std::atomic<bool> g_counting{false};
@@ -36,6 +50,7 @@ std::size_t end_counting() {
   return g_heap_allocations.load(std::memory_order_relaxed);
 }
 
+#if YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW
 void* counted_allocate(std::size_t size) {
   if (g_counting.load(std::memory_order_relaxed)) {
     g_heap_allocations.fetch_add(1, std::memory_order_relaxed);
@@ -47,10 +62,23 @@ void* counted_allocate(std::size_t size) {
   return memory;
 }
 
+void* counted_allocate_nothrow(std::size_t size) noexcept {
+  if (g_counting.load(std::memory_order_relaxed)) {
+    g_heap_allocations.fetch_add(1, std::memory_order_relaxed);
+  }
+  return std::malloc(size);
+}
+#endif
+
 }  // namespace
 
+#if YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW
 void* operator new(std::size_t size) {
   return counted_allocate(size);
+}
+
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  return counted_allocate_nothrow(size);
 }
 
 void operator delete(void* memory) noexcept {
@@ -61,8 +89,16 @@ void operator delete(void* memory, std::size_t) noexcept {
   std::free(memory);
 }
 
+void operator delete(void* memory, const std::nothrow_t&) noexcept {
+  std::free(memory);
+}
+
 void* operator new[](std::size_t size) {
   return counted_allocate(size);
+}
+
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+  return counted_allocate_nothrow(size);
 }
 
 void operator delete[](void* memory) noexcept {
@@ -72,6 +108,11 @@ void operator delete[](void* memory) noexcept {
 void operator delete[](void* memory, std::size_t) noexcept {
   std::free(memory);
 }
+
+void operator delete[](void* memory, const std::nothrow_t&) noexcept {
+  std::free(memory);
+}
+#endif
 
 namespace {
 
@@ -141,7 +182,12 @@ TEST(FrameAllocator, FallsBackToHeapWithoutScope) {
   begin_counting();
   auto task = leaf(3);
   EXPECT_EQ(sync_wait(std::move(task)), 6);
-  EXPECT_TRUE(end_counting() >= static_cast<std::size_t>(1));
+  const std::size_t measured = end_counting();
+#if YACUT_FRAME_ALLOC_TEST_CAN_OVERRIDE_NEW
+  EXPECT_TRUE(measured >= static_cast<std::size_t>(1));
+#else
+  (void)measured;
+#endif
 }
 
 TEST(FrameAllocator, FramesCanBeDestroyedOnAnotherThread) {

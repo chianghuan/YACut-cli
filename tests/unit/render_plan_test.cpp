@@ -408,7 +408,7 @@ TEST(RenderPlan, CachedBuilderRespectsTransitionExtraClipIntervalAndCanvasChange
   spec->canvas_height = 720;
   TrackModifierSpec mod;
   mod.transition_mode = "luma_wipe";
-  mod.transition_extra_clips = {make_clip(99, 1, 900, 1500, 1000, 0)};
+  mod.transition_extra_clips.push_back(make_clip(99, 1, 900, 1500, 1000, 0));
   spec->track_modifiers[1] = mod;
 
   CachedRenderPlanBuilder builder;

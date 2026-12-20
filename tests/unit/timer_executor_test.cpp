@@ -64,21 +64,24 @@ Task<bool> sleeps_on_strand(SerialExecutor& strand, TimerExecutor& timer) {
 }  // namespace
 
 TEST(TimerExecutor, FiresAfterDelayOnBaseExecutor) {
-  ThreadPoolExecutor pool(2);
-  TimerExecutor timer(pool);
   auto log = std::make_shared<FireLog>();
+  Task<void>::handle_type frame;
+  {
+    ThreadPoolExecutor pool(2);
+    TimerExecutor timer(pool);
 
-  const auto start = std::chrono::steady_clock::now();
-  auto task = fire_probe(log, 0, pool);
-  auto frame = task.release();
-  auto handle = timer.post_after(std::chrono::milliseconds(20), frame);
+    const auto start = std::chrono::steady_clock::now();
+    auto task = fire_probe(log, 0, pool);
+    frame = task.release();
+    auto handle = timer.post_after(std::chrono::milliseconds(20), frame);
 
-  EXPECT_TRUE(log->wait_for_count(1, std::chrono::milliseconds(2000)));
-  const auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_TRUE(log->wait_for_count(1, std::chrono::milliseconds(2000)));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
 
-  EXPECT_TRUE(elapsed >= std::chrono::milliseconds(20));
-  EXPECT_TRUE(log->fired_on_base.load());
-  EXPECT_TRUE(handle.valid());
+    EXPECT_TRUE(elapsed >= std::chrono::milliseconds(20));
+    EXPECT_TRUE(log->fired_on_base.load());
+    EXPECT_TRUE(handle.valid());
+  }
 
   frame.destroy();
 }
@@ -102,24 +105,26 @@ TEST(TimerExecutor, CancelledTimerNeverFires) {
 }
 
 TEST(TimerExecutor, FiresInDeadlineOrder) {
-  ThreadPoolExecutor pool(2);
-  TimerExecutor timer(pool);
   auto log = std::make_shared<FireLog>();
-
   std::vector<Task<void>::handle_type> frames;
-  std::vector<TimerExecutor::Handle> handles;
-  const int delays[] = {60, 20, 40};
-  for (int index = 0; index < 3; ++index) {
-    auto task = fire_probe(log, index, pool);
-    frames.push_back(task.release());
-    handles.push_back(timer.post_after(std::chrono::milliseconds(delays[index]), frames.back()));
-  }
+  {
+    ThreadPoolExecutor pool(2);
+    TimerExecutor timer(pool);
 
-  EXPECT_TRUE(log->wait_for_count(3, std::chrono::milliseconds(3000)));
-  ASSERT_EQ(log->order.size(), static_cast<std::size_t>(3));
-  EXPECT_EQ(log->order[0], 1);
-  EXPECT_EQ(log->order[1], 2);
-  EXPECT_EQ(log->order[2], 0);
+    std::vector<TimerExecutor::Handle> handles;
+    const int delays[] = {60, 20, 40};
+    for (int index = 0; index < 3; ++index) {
+      auto task = fire_probe(log, index, pool);
+      frames.push_back(task.release());
+      handles.push_back(timer.post_after(std::chrono::milliseconds(delays[index]), frames.back()));
+    }
+
+    EXPECT_TRUE(log->wait_for_count(3, std::chrono::milliseconds(3000)));
+    ASSERT_EQ(log->order.size(), static_cast<std::size_t>(3));
+    EXPECT_EQ(log->order[0], 1);
+    EXPECT_EQ(log->order[1], 2);
+    EXPECT_EQ(log->order[2], 0);
+  }
 
   for (const auto& frame : frames) {
     frame.destroy();

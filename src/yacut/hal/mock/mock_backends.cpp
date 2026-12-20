@@ -37,10 +37,12 @@ core::Status register_mock_backends(core::BackendRegistry& registry) {
                                                   std::chrono::milliseconds(2))));
   };
   auto encoder_factory = []() -> Result {
-    return Result(wrap(BackendKind::encoder, std::make_unique<MockVideoEncoder>()));
+    return Result(
+        wrap<IVideoEncoder>(BackendKind::encoder, std::make_unique<MockVideoEncoder>()));
   };
   auto audio_factory = []() -> Result {
-    return Result(wrap(BackendKind::audio_device, std::make_unique<MockAudioOutput>()));
+    return Result(
+        wrap<IAudioOutput>(BackendKind::audio_device, std::make_unique<MockAudioOutput>()));
   };
 
   core::Status status =

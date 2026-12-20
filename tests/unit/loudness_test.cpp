@@ -312,7 +312,7 @@ TEST(Loudness, AudioMixerOptionalTruePeakLimiterBoundsOutput) {
     req.range = SampleRange{static_cast<std::int64_t>(b) * kBlockFrames, kBlockFrames};
     req.output_format = AudioFormat{kRate, 2, ChannelLayout::stereo()};
     req.master_gain = 2.0F;
-    auto pull = [b, kBlockFrames](TrackId, AudioRequest sub) -> Task<AudioResult> {
+    auto pull = [b](TrackId, AudioRequest sub) -> Task<AudioResult> {
       AudioBlock blk = AudioBlock::silence(sub.output_format, sub.range.frames);
       for (std::int64_t i = 0; i < sub.range.frames; ++i) {
         const std::size_t idx = static_cast<std::size_t>(b * kBlockFrames + i);

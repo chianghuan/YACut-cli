@@ -21,3 +21,6 @@ leak:libOpenColorIO
 leak:libfontconfig
 leak:libglib
 leak:libgobject
+
+# libx265 global thread-pool / NUMA / lookahead process-lifetime tables (pulled by system FFmpeg).
+leak:libx265
