@@ -27,7 +27,9 @@ add_library(yacut_core STATIC
   coroutine/frame_allocator.cpp
   dsp/loudness.cpp
   dsp/time_stretcher.cpp
-  ../draft/draft_loader.cpp
+  ../draft/draft_anim_codec.cpp
+  ../draft/draft_compiler.cpp
+  ../draft/draft_json_codec.cpp
   ../draft/draft_path.cpp
   ../draft/draft_validator.cpp
   executor/local_serial_queue.cpp
