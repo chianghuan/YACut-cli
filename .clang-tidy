@@ -1,3 +1,5 @@
-Checks: "-*,bugprone-*,performance-*,modernize-use-override,modernize-use-nullptr,modernize-use-auto"
+# bugprone-easily-swappable-parameters 对大量数值 API（rescale_pts_ticks / RationalFps 等）
+# 会产生不可收敛的噪声，误报率高于收益，故显式关闭；其余 bugprone 检查保持开启。
+Checks: "-*,bugprone-*,-bugprone-easily-swappable-parameters,performance-*,modernize-use-override,modernize-use-nullptr,modernize-use-auto"
 WarningsAsErrors: ""
 HeaderFilterRegex: ".*[\\\\/](src|tests)[\\\\/].*"

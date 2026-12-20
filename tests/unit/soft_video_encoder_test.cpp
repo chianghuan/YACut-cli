@@ -128,7 +128,7 @@ std::filesystem::path temp_mp4_path(const std::string& name) {
   const std::filesystem::path dir =
       std::filesystem::temp_directory_path() / "yacut_soft_video_encoder_tests";
   std::filesystem::create_directories(dir);
-  const std::filesystem::path path = dir / name;
+  std::filesystem::path path = dir / name;
   std::error_code ec;
   std::filesystem::remove(path, ec);
   return path;
@@ -508,14 +508,14 @@ Mp4RationalTiming inspect_mp4_rational_timing(const std::filesystem::path& mp4) 
   }
   AVPacket* pkt = av_packet_alloc();
   while (pkt != nullptr && av_read_frame(fmt, pkt) >= 0) {
-    if (pkt->stream_index == video_idx) {
-      out.video.pts.push_back(pkt->pts);
-      out.video.dts.push_back(pkt->dts);
-      out.video.durations.push_back(pkt->duration);
-    } else if (pkt->stream_index == audio_idx) {
-      out.audio.pts.push_back(pkt->pts);
-      out.audio.dts.push_back(pkt->dts);
-      out.audio.durations.push_back(pkt->duration);
+    // video/audio 两个分支的结构完全一致，合并为「选中目标流再统一收集」，避免重复代码。
+    auto* track = pkt->stream_index == video_idx ? &out.video
+                 : pkt->stream_index == audio_idx ? &out.audio
+                                                  : nullptr;
+    if (track != nullptr) {
+      track->pts.push_back(pkt->pts);
+      track->dts.push_back(pkt->dts);
+      track->durations.push_back(pkt->duration);
     }
     av_packet_unref(pkt);
   }
