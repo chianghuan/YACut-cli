@@ -91,7 +91,7 @@ class IRenderNodeEvaluator {
 };
 
 // 执行一整帧 RenderPlan（从 plan.root 拉模式并发求值，返回根节点 port 0 结果）。
-Task<VideoResult> execute_render_plan(const RenderPlan& plan, const VideoToken& token,
+Task<VideoResult> execute_render_plan(const RenderPlan& plan, VideoToken token,
                                       IRenderNodeEvaluator& evaluator, Executor& caller_executor,
                                       const Metrics* metrics = nullptr);
 

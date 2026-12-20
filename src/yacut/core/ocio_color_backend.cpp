@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <initializer_list>
+#include <list>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -436,11 +437,8 @@ class OcioColorBackend final : public IColorManagementBackend {
                                        : ColorShaperMode::none;
     const std::string cache_key =
         "in|" + src_cs + "->" + dst_cs + "|" + std::to_string(static_cast<int>(shaper));
-    {
-      std::lock_guard<std::mutex> lock(cache_mutex_);
-      if (const auto it = lut_cache_.find(cache_key); it != lut_cache_.end()) {
-        return it->second;
-      }
+    if (auto cached = find_cached_lut(cache_key)) {
+      return cached;
     }
 
     OCIO::ConstCPUProcessorRcPtr cpu = build_input_cpu_processor(src_cs, dst_cs);
@@ -452,8 +450,7 @@ class OcioColorBackend final : public IColorManagementBackend {
     if (!baked) {
       return nullptr;
     }
-    std::lock_guard<std::mutex> lock(cache_mutex_);
-    lut_cache_.emplace(cache_key, baked);
+    store_cached_lut(cache_key, baked);
     return baked;
   }
 
@@ -473,11 +470,8 @@ class OcioColorBackend final : public IColorManagementBackend {
 
     const std::string cache_key =
         "out|" + src_cs + "->" + dv.display + "/" + dv.view + "|look=" + config_.look_name;
-    {
-      std::lock_guard<std::mutex> lock(cache_mutex_);
-      if (const auto it = lut_cache_.find(cache_key); it != lut_cache_.end()) {
-        return it->second;
-      }
+    if (auto cached = find_cached_lut(cache_key)) {
+      return cached;
     }
 
     OCIO::ConstCPUProcessorRcPtr cpu = build_output_cpu_processor(src_cs, dv.display, dv.view);
@@ -490,8 +484,7 @@ class OcioColorBackend final : public IColorManagementBackend {
     if (!baked) {
       return nullptr;
     }
-    std::lock_guard<std::mutex> lock(cache_mutex_);
-    lut_cache_.emplace(cache_key, baked);
+    store_cached_lut(cache_key, baked);
     return baked;
   }
 
@@ -643,12 +636,43 @@ class OcioColorBackend final : public IColorManagementBackend {
     }
   }
 
+  static constexpr std::size_t kMaxCachedLuts = 32U;
+  using LutLruList = std::list<std::pair<std::string, std::shared_ptr<const BakedColorLut3D>>>;
+
+  std::shared_ptr<const BakedColorLut3D> find_cached_lut(const std::string& key) const {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    const auto it = lut_cache_.find(key);
+    if (it == lut_cache_.end()) {
+      return nullptr;
+    }
+    lut_lru_.splice(lut_lru_.begin(), lut_lru_, it->second);
+    return it->second->second;
+  }
+
+  void store_cached_lut(const std::string& key,
+                        const std::shared_ptr<const BakedColorLut3D>& baked) const {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    const auto it = lut_cache_.find(key);
+    if (it != lut_cache_.end()) {
+      it->second->second = baked;
+      lut_lru_.splice(lut_lru_.begin(), lut_lru_, it->second);
+      return;
+    }
+    if (lut_lru_.size() >= kMaxCachedLuts) {
+      lut_cache_.erase(lut_lru_.back().first);
+      lut_lru_.pop_back();
+    }
+    lut_lru_.emplace_front(key, baked);
+    lut_cache_.emplace(key, lut_lru_.begin());
+  }
+
   OCIO::ConstConfigRcPtr ocio_config_;
   std::string config_name_;
   ColorManagementConfig config_;
   std::shared_ptr<const BakedColorLut3D> creative_lut_;
   mutable std::mutex cache_mutex_;
-  mutable std::unordered_map<std::string, std::shared_ptr<const BakedColorLut3D>> lut_cache_;
+  mutable LutLruList lut_lru_;
+  mutable std::unordered_map<std::string, LutLruList::iterator> lut_cache_;
 };
 
 }  // namespace

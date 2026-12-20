@@ -3,35 +3,18 @@
 
 #include "yacut/core/runtime/render_plan_executor.hpp"
 
-#include <chrono>
 #include <coroutine>
 #include <cstdio>
-#include <cstdlib>
 #include <mutex>
 #include <utility>
 #include <vector>
 
 #include "yacut/core/coroutine/when_all.hpp"
+#include "yacut/core/debug_trace.hpp"
 #include "yacut/core/runtime/run_on.hpp"
 
 namespace yacut::core {
 namespace {
-
-// 诊断开关：打印每个 token 的请求时刻与最终上屏时刻，供拖动/播放对账。
-bool trace_pts_enabled() noexcept {
-  static const bool enabled = [] {
-    const char* env = std::getenv("YACUT_TRACE_PTS");
-    return env != nullptr && env[0] != '\0' && env[0] != '0';
-  }();
-  return enabled;
-}
-
-// 与解码/呈现侧同一时基的墙钟毫秒，用于把一条 token 的各阶段日志串到同一时间轴上。
-double dbg_ms() noexcept {
-  static const auto origin = std::chrono::steady_clock::now();
-  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - origin)
-      .count();
-}
 
 struct EvalWaiter {
   std::coroutine_handle<> handle{};
@@ -57,7 +40,7 @@ struct FrameEvalContext {
       : plan(p), token(t), evaluator(eval), metrics(m), slots(p.nodes.size()) {}
 
   const RenderPlan& plan;
-  const VideoToken& token;
+  VideoToken token;
   IRenderNodeEvaluator& evaluator;
   const Metrics* metrics = nullptr;
   std::vector<NodeEvalSlot> slots;
@@ -85,6 +68,47 @@ class SlotWaitAwaiter {
  private:
   NodeEvalSlot& slot_;
   Executor& resume_executor_;
+};
+
+void finish_slot_and_wake(NodeEvalSlot& slot, NodeOutputs outputs) {
+  std::vector<EvalWaiter> waiters_to_wake;
+  {
+    std::lock_guard<std::mutex> lock(slot.mutex);
+    slot.outputs = std::move(outputs);
+    slot.state = NodeEvalSlot::State::done;
+    waiters_to_wake.swap(slot.waiters);
+  }
+  for (const EvalWaiter& w : waiters_to_wake) {
+    if (w.executor != nullptr && w.handle) {
+      w.executor->post(w.handle);
+    }
+  }
+}
+
+// RAII 守卫：若持有 in_flight 槽位的协程在正常发布前异常退出或提前销毁，
+// 自动将槽位标记为 failed 并唤醒所有等待者，防止扇出协程永久挂死。
+class InFlightSlotGuard {
+ public:
+  explicit InFlightSlotGuard(NodeEvalSlot& slot) noexcept : slot_(&slot) {}
+
+  InFlightSlotGuard(const InFlightSlotGuard&) = delete;
+  InFlightSlotGuard& operator=(const InFlightSlotGuard&) = delete;
+
+  void commit(NodeOutputs outputs) {
+    if (slot_ != nullptr) {
+      NodeEvalSlot* target = std::exchange(slot_, nullptr);
+      finish_slot_and_wake(*target, std::move(outputs));
+    }
+  }
+
+  ~InFlightSlotGuard() {
+    if (slot_ != nullptr) {
+      finish_slot_and_wake(*slot_, NodeOutputs::failed(ExecError::execution_failed));
+    }
+  }
+
+ private:
+  NodeEvalSlot* slot_ = nullptr;
 };
 
 std::string_view op_metric_name(const RenderOp& op) noexcept {
@@ -144,6 +168,8 @@ Task<EvaluatedInput> eval_port(std::shared_ptr<FrameEvalContext> ctx, PortRef re
     co_return extract_port(slot.outputs, ref.port);
   }
 
+  InFlightSlotGuard slot_guard(slot);
+
   const RenderNode& node = ctx->plan.nodes[ref.node];
   Executor& target_exec = ctx->evaluator.executor_for(node);
   NodeOutputs produced = NodeOutputs::cancelled();
@@ -168,30 +194,21 @@ Task<EvaluatedInput> eval_port(std::shared_ptr<FrameEvalContext> ctx, PortRef re
     } else {
       produced = co_await run_on<NodeOutputs>(
           target_exec, ctx->token, op_metric_name(node.op), ctx->metrics,
-          [&]() { return ctx->evaluator.evaluate(node, inputs, ctx->token); });
+          [ctx, node_ptr = &node, inputs_vec = std::move(inputs)]() {
+            return ctx->evaluator.evaluate(*node_ptr, inputs_vec, ctx->token);
+          });
     }
   }
 
   // 发布结果并唤醒所有挂起在本节点上的扇出等待者（无论成功/失败/取消必唤醒，杜绝挂死）。
-  std::vector<EvalWaiter> waiters_to_wake;
-  {
-    std::lock_guard<std::mutex> lock(slot.mutex);
-    slot.outputs = std::move(produced);
-    slot.state = NodeEvalSlot::State::done;
-    waiters_to_wake.swap(slot.waiters);
-  }
-  for (const EvalWaiter& w : waiters_to_wake) {
-    if (w.executor != nullptr && w.handle) {
-      w.executor->post(w.handle);
-    }
-  }
+  slot_guard.commit(std::move(produced));
 
   co_return extract_port(slot.outputs, ref.port);
 }
 
 }  // namespace
 
-Task<VideoResult> execute_render_plan(const RenderPlan& plan, const VideoToken& token,
+Task<VideoResult> execute_render_plan(const RenderPlan& plan, VideoToken token,
                                       IRenderNodeEvaluator& evaluator, Executor& caller_executor,
                                       const Metrics* metrics) {
   if (token.cancelled()) {
@@ -201,7 +218,7 @@ Task<VideoResult> execute_render_plan(const RenderPlan& plan, const VideoToken& 
     std::fprintf(stderr, "[pts] token tl=%.3fs epoch=%llu kind=%s t=%.1f\n",
                  static_cast<double>(token.timeline_ts.count()) / 1e9,
                  static_cast<unsigned long long>(token.context.epoch),
-                 token.scrub.active ? "scrub" : "play", dbg_ms());
+                 token.scrub.active ? "scrub" : "play", trace_elapsed_ms());
   }
   if (plan.empty()) {
     co_return VideoResult::no_material();

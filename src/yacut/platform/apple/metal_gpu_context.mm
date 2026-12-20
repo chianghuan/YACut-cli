@@ -1247,7 +1247,7 @@ core::FrameBufferPool& MetalGpuContext::Impl::export_cv_pool(const ExportCvKey& 
   }
   export_cv_pools.push_back(ExportCvPoolEntry{
       key, std::make_unique<core::FrameBufferPool>(
-               export_cv_traits(key.format, key.width, key.height, key.full_range), 4)});
+               export_cv_traits(key.format, key.width, key.height, key.full_range), 8)});
   return *export_cv_pools.back().pool;
 }
 

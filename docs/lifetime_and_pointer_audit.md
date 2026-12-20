@@ -31,17 +31,17 @@
 ### 1.2 执行摘要
 
 - **整体结论**：当前代码库在核心运行时、播放器停机排空、帧池引用计数、协程帧池、无锁音频环缓与跨平台 GPU 句柄壳等关键基础设施上已建立严谨的所有权与生命周期不变量，**未发现活跃 P0 必现崩溃或已知释放后使用（UAF）缺陷**。
-- **新发现与收口进展**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**。其中 Apple 零拷贝导出路径的 `CVPixelBuffer` 池化提前回收竞争（`LA-01`）、`Grabber`/`MediaGrabber` 异步批抓线程发布竞态（`LA-03`）与 `export_cv_traits` 失败槽位污染（`LA-04`）已于 2026-12-19 收口；`LA-05` 以「保留析构契约 + 装配点断言」止损；`LA-06` 的 5 处异步转发引用捕获与两条管线 `execute` 引用入参已改为按值持有（剩余 `render_plan_executor` 通配捕获）；Info 观察项仍在跟踪。
+- **新发现与收口进展**：本次从零重审共识别 **3 项 P1 风险**、**3 项 P2 风险** 与 **4 项 Info 边界观察**。其中 `LA-01`~`LA-04` 与 `LA-06` 均已全面收口（`LA-01` 亦已于 2026-12-20 顺带将 `export_cv_pool` 容量放宽至 8）；`LA-05` 以「保留析构契约 + 装配点断言」止损；`LA-07` 中 3 项（`LA-07.1` 单点初始化、`LA-07.3` 线程成员锁内写、`LA-07.4` OCIO LUT 32 条 LRU 上限）已于 2026-12-20 收口，仅剩 `LA-07.2`（D3D11→Vulkan 跨 API 显式同步）留作长期演进观察。
 
 | 编号 | 级别 | 类别 | 模块 | 问题简述 |
 | :--- | :---: | :--- | :--- | :--- |
-| `LA-01` | ✅ 已解决 | GPU/编码数据竞争 | `platform/apple` / `editor` | 已用 `sourceFrameRefCon` 保活 `FrameRef` 到编码回调，并在 `destroy_session()` 前 `CompleteFrames` 冲刷在途帧（2026-12-19 收口） |
+| `LA-01` | ✅ 已解决 | GPU/编码数据竞争 | `platform/apple` / `editor` | 已用 `sourceFrameRefCon` 保活 `FrameRef` 到编码回调，并在 `destroy_session()` 前 `CompleteFrames` 冲刷在途帧（2026-12-19 收口；2026-12-20 已将 `export_cv_pool` 容量放宽至 8） |
 | `LA-02` | ✅ 已解决 | 裸指针生命周期 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
 | `LA-03` | ✅ 已解决 | 线程发布竞态/自死锁 | `editor/grabber` / `media_grabber` | 已用启动门闩 + `batch_starting_` 发布线程；`wait_batch()`/回调内重启检测当前批处理线程并返回 `invalid_argument`（2026-12-19 收口） |
 | `LA-04` | ✅ 已解决 | 资源池污染 | `platform/apple/metal` | `export_cv_traits` 创建失败路径已改为销毁半成品槽位并返回 `nullptr`，坏槽位不再回收到 `export_cv_pool`（2026-12-19 收口） |
 | `LA-05` | 🟡 已止损 | 析构排空契约 | `pipeline/packet_prefetch` | 「析构不等待在途读」保留为显式契约；`RealClipDecodeSession::close()` 排空后新增 `in_flight == 0` 断言，把装配契约破坏转成可诊断失败（2026-12-19） |
-| `LA-06` | 🟡 主体已收口 | 协程引用捕获 | `pipeline` / `core/runtime` | 5 处异步转发 lambda 全部改为按值持有 `token`/`request`，`VideoPipeline::execute`/`AudioPipeline::execute` 改为按值入参；剩余 `render_plan_executor` 的 `[&]` 通配捕获待显式化（2026-12-19） |
-| `LA-07` | ⚪ Info | 边界观察 | `editor` / `ffmpeg` / `core` | ThorVG 静态析构顺序约束、D3D11→Vulkan 跨 API 隐式同步、`YACutExporter::start` 锁外写 `worker_`、OCIO `lut_cache_` 无淘汰上限 |
+| `LA-06` | ✅ 已解决 | 协程引用捕获 | `pipeline` / `core/runtime` | 5 处异步转发 lambda 与 `VideoPipeline`/`AudioPipeline`/`execute_render_plan` 均已改为按值持有；`render_plan_executor` 消除 `[&]()` 通配捕获并按值持有 `VideoToken`（2026-12-20 完全收口） |
+| `LA-07` | ⚪ Info（3/4 已收口） | 边界观察 | `editor` / `ffmpeg` / `core` | `LA-07.1` ThorVG 初始化已收口至 `thorvg_init.hpp`、`LA-07.3` `worker_` 已纳入 `mutex_`、`LA-07.4` OCIO `lut_cache_` 已加 32 条 LRU 上限（2026-12-20）；剩余 `LA-07.2` D3D11→Vulkan 跨 API 显式同步留作长期观察 |
 
 ---
 
@@ -147,7 +147,7 @@
   1. `submit_frame_ticks()` 的 `platform_buffer` 分支现在用 `new (std::nothrow) core::FrameRef(frame)` 作为 `sourceFrameRefCon` 保活输入帧；分配失败或 `VTCompressionSessionEncodeFrame()` 返回失败时立即释放；
   2. `output_callback()` 在成功、丢帧和报错路径统一 `delete static_cast<core::FrameRef*>(source_frame_ref_con)`，确保编码回调完成前 `CVPixelBuffer` 不会回到 `export_cv_pool`；
   3. `destroy_session()` 在 `VTCompressionSessionInvalidate()` 前调用 `VTCompressionSessionCompleteFrames(..., kCMTimePositiveInfinity)`，冲刷所有在途帧，避免关闭会话时遗留保活对象。
-- **后续可选优化**：将 `export_cv_pool` 的 `max_retained` 从 `4` 放宽到 `8~12`，降低 B 帧重排窗口下的池抖动；当前修复不依赖该调整。
+- **后续优化（2026-12-20 已落地）**：已将 `metal_gpu_context.mm` 中 `export_cv_pool` 的 `max_retained` 从 `4` 放宽到 `8`，降低 B 帧重排窗口下的池抖动。
 
 ---
 
@@ -210,7 +210,7 @@
 
 ---
 
-### `LA-06`（🟡 主体已收口，2026-12-19）：协程转发接口按引用捕获 `const VideoToken&` / `const AudioRequest&`
+### `LA-06`（✅ 已解决，2026-12-20 完全收口）：协程转发接口按引用捕获 `const VideoToken&` / `const AudioRequest&`
 
 - **涉及文件**：
   - [`src/yacut/pipeline/clip_decoder.cpp`](../src/yacut/pipeline/clip_decoder.cpp#L236-L250)
@@ -218,26 +218,25 @@
   - [`src/yacut/core/runtime/audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L38-L46)、[`audio_sink.cpp`](../src/yacut/core/runtime/audio_sink.cpp#L78-L86)
   - [`src/yacut/core/runtime/audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp#L62-L72)（复核时新增）
   - [`src/yacut/editor/video_pipeline.hpp`](../src/yacut/editor/video_pipeline.hpp#L68-L70)、[`src/yacut/editor/audio_pipeline.hpp`](../src/yacut/editor/audio_pipeline.hpp#L68-L70)
+  - [`src/yacut/core/runtime/render_plan_executor.hpp`](../src/yacut/core/runtime/render_plan_executor.hpp)、[`src/yacut/core/runtime/render_plan_executor.cpp`](../src/yacut/core/runtime/render_plan_executor.cpp)
 - **修复前问题分析**：
   - 转发接口内部调用 `core::run_on()` 时以 `[this, &token, ...]` / `[this, &request, ...]` 按引用捕获入参，而该 lambda 要等 `co_await schedule_on(executor)` 之后才被调用；
-  - `VideoPipeline::execute` / `AudioPipeline::execute` 本身是协程，却用 `const&` 接收 token/request——协程帧对引用参数只保存引用，`co_await execute(make_token())` 会直接悬垂；
+  - `VideoPipeline::execute` / `AudioPipeline::execute` / `execute_render_plan` 本身是协程，却用 `const&` 接收 token/request——协程帧对引用参数只保存引用，`co_await execute(make_token())` 会直接悬垂；
   - 当前全部调用方都在单个 `co_await` 完整表达式内挂起等待，实参存活期恰好覆盖子协程，因此未触发；但把返回的 `Task` 存入容器交由 `when_all()` 并发执行、或传入临时对象后延迟 `co_await` 都会解引用悬垂引用。
-- **收口结果（2026-12-19）**：
+- **收口结果（2026-12-19 ~ 2026-12-20）**：
   - 5 处异步转发 lambda 全部改为按值持有入参：`ClipDecoder::decode`、`ExportSink::consume`、`RealtimeAudioSink::consume`、`OfflineAudioSink::consume`、`AudioMixer::mix`（后四者先按值取出 `TokenContext` 再 `std::move`，避免实参求值顺序造成 use-after-move）；
-  - `VideoPipeline::execute(core::VideoToken)` 与 `AudioPipeline::execute(core::AudioRequest)` 改为按值入参，从类型层面堵住“传临时对象给协程引用参数”的入口；
-  - 音频链改为 move 语义：`player.cpp` 的 `run_audio_block` 把按值持有的 request `std::move` 给管线，管线 `mix` 处保留一次拷贝（末端 Sink 仍需同一份 request），`consume` 处 `std::move`，因此每块音频最多一次小对象拷贝，无额外分配；
-  - 全量单测 764 项通过。
-- **剩余项**：
-  - `render_plan_executor.cpp` 的 `[&]()` 通配捕获（`ctx` / `inputs` / `node`）尚未显式化，当前因外层协程正在 `co_await` 而安全，但仍是最易被后续修改破坏的一处。
+  - `VideoPipeline::execute(core::VideoToken)`、`AudioPipeline::execute(core::AudioRequest)` 与 `execute_render_plan(..., VideoToken, ...)` 均改为按值入参，从类型层面堵住“传临时对象给协程引用参数”的入口；
+  - `render_plan_executor.cpp` 中 `FrameEvalContext::token` 改为按值持有，`run_on` 回调消除 `[&]()` 通配捕获，改为显式捕获 `[ctx, node_ptr = &node, inputs_vec = std::move(inputs)]()`；
+  - 音频链改为 move 语义：`player.cpp` 的 `run_audio_block` 把按值持有的 request `std::move` 给管线，管线 `mix` 处保留一次拷贝（末端 Sink 仍需同一份 request），`consume` 处 `std::move`，因此每块音频最多一次小对象拷贝，无额外分配。
 
 ---
 
-### `LA-07`（⚪ Info）：边界约束与长期演进观察
+### `LA-07`（⚪ Info · 3/4 已于 2026-12-20 收口）：边界约束与长期演进观察
 
-1. **ThorVG 进程级静态析构顺序约束**（[`src/yacut/pipeline/lottie_decoder.cpp`](../src/yacut/pipeline/lottie_decoder.cpp#L29-L36)）：`ensure_thorvg_initialized()` 使用函数内 `static const Guard` 在进程退出时执行 `tvg::Initializer::term()`。当前 `LottieAnimationDecoder` 均为实例级所有权（早于静态析构），但后续若引入进程级 Lottie 解码器缓存，须确保所有 `tvg::SwCanvas`/`tvg::Animation` 实例在 `term()` 之前销毁，或改用显式引用计数初始化器。
-2. **D3D11VA → Vulkan 外部共享纹理跨 API 同步边界**（[`src/yacut/ffmpeg/d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp#L689-L697)）：当前 `CopySubresourceRegion` 后仅调用 `device_context->Flush()` 即交付 NT Handle 给 Vulkan 采样，依赖同适配器 WDDM 隐式同步；多 GPU 或高并发调度场景下建议补齐 `IDXGIKeyedMutex` 或 D3D11/Vulkan 外部 Timeline Semaphore。
-3. **`YACutExporter::Impl::start()` 线程成员写保护**（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L774-L775)）：`join_worker()` 与 `worker_ = std::thread([this] { run_export(); })` 在 `mutex_` 外执行，符合 `YACutEditor` 的 Thread-Compatible 外部串行契约（[`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp#L12-L15)），建议在 `mutex_` 内直接构造 `worker_`（仅锁外 `join` 旧线程），进一步降低误用风险。
-4. **OCIO LUT 缓存无淘汰上限**（[`src/yacut/core/ocio_color_backend.cpp`](../src/yacut/core/ocio_color_backend.cpp#L646-L652)）：`OcioColorBackend` 自身所有权与线程安全（`cache_mutex_` + `std::shared_ptr<const BakedColorLut3D>`）均无缺陷，但 `lut_cache_` 无容量上限；若长会话频繁切换动态 `display/view` 组合，建议增加轻量 LRU 上限（例如 16~32 条）。
+1. **ThorVG 进程级静态析构顺序约束（✅ 已统一单点初始化 · 2026-12-20）**（[`src/yacut/pipeline/thorvg_init.hpp`](../src/yacut/pipeline/thorvg_init.hpp)）：已将 `lottie_decoder.cpp` 与 `svg_image_decoder.cpp` 中重复的 `ensure_thorvg_initialized()` 收口为单一共享内联函数，保证全进程只触发一次 `tvg::Initializer::init(0)` / `term()`。当前 Lottie/SVG 解码器均为实例级所有权（早于静态析构）；后续若引入进程级缓存，仍须确保在 `term()` 之前释放。
+2. **D3D11VA → Vulkan 外部共享纹理跨 API 同步边界（⚪ 长期观察）**（[`src/yacut/ffmpeg/d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp#L689-L697)）：当前 `CopySubresourceRegion` 后仅调用 `device_context->Flush()` 即交付 NT Handle 给 Vulkan 采样，依赖同适配器 WDDM 隐式同步；多 GPU 或高并发调度场景下建议补齐 `IDXGIKeyedMutex` 或 D3D11/Vulkan 外部 Timeline Semaphore。
+3. **`YACutExporter::Impl::start()` 线程成员写保护（✅ 已收口 · 2026-12-20）**（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)）：`join_worker()` 与 `start()` 已改为在 `mutex_` 内摘取旧 `worker_`（仅锁外 `join()`），随后重新持 `mutex_` 构造新的 `worker_ = std::thread([this] { run_export(); })`，彻底消除锁外读写 `worker_` 的隐患。
+4. **OCIO LUT 缓存上限治理（✅ 已收口 · 2026-12-20）**（[`src/yacut/core/ocio_color_backend.cpp`](../src/yacut/core/ocio_color_backend.cpp)）：已为 `OcioColorBackend::lut_cache_` 增加 32 条有界 LRU（`kMaxCachedLuts = 32`），在 `cache_mutex_` 保护下按最近使用顺序淘汰，防止长会话切换 `display/view` 组合导致内存无限增长。
 
 ---
 
