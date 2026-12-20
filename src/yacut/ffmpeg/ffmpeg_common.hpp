@@ -78,6 +78,25 @@ inline std::string dict_value(const AVDictionary* dict, const char* key) {
   return (entry != nullptr && entry->value != nullptr) ? std::string(entry->value) : std::string{};
 }
 
+// ISO 639-2 有「书目用(B)」与「术语用(T)」两套三字母代码（如 chi/zho、ger/deu）。
+// 不同 FFmpeg 版本在 muxer 侧可能写出任一套，这里统一归一化为术语用(T)，
+// 避免同一素材因 FFmpeg 版本不同而解析出不同语言标记。
+inline std::string normalize_language_tag(std::string tag) {
+  static constexpr std::pair<std::string_view, std::string_view> kToTerminological[] = {
+      {"alb", "sqi"}, {"arm", "hye"}, {"baq", "eus"}, {"bur", "mya"}, {"chi", "zho"},
+      {"cze", "ces"}, {"dut", "nld"}, {"fre", "fra"}, {"geo", "kat"}, {"ger", "deu"},
+      {"gre", "ell"}, {"ice", "isl"}, {"mac", "mkd"}, {"mao", "mri"}, {"may", "msa"},
+      {"per", "fas"}, {"rum", "ron"}, {"scc", "srp"}, {"scr", "hrv"}, {"slo", "slk"},
+      {"tib", "bod"}, {"wel", "cym"},
+  };
+  for (const auto& [from, to] : kToTerminological) {
+    if (tag == from) {
+      return std::string(to);
+    }
+  }
+  return tag;
+}
+
 // 将纳秒时间戳按最近舍入换算到目标 AVRational 时间基 ticks。
 inline std::int64_t rescale_ns_to_ticks(std::chrono::nanoseconds pts,
                                         AVRational dst_time_base) noexcept {

@@ -82,7 +82,7 @@ ProbedAudioStream build_probed_audio(const AVStream* stream, std::chrono::nanose
   if (const char* cname = avcodec_get_name(par->codec_id); cname != nullptr) {
     a.codec_name = cname;
   }
-  a.language = dict_value(stream->metadata, "language");
+  a.language = normalize_language_tag(dict_value(stream->metadata, "language"));
   a.title = dict_value(stream->metadata, "title");
   a.is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
   if (par->bit_rate > 0) {
@@ -189,7 +189,7 @@ core::Expected<ProbedFileInfo> probe_file(std::string_view path) {
       if (const char* cname = avcodec_get_name(stream->codecpar->codec_id); cname != nullptr) {
         sub.codec_name = cname;
       }
-      sub.language = dict_value(stream->metadata, "language");
+      sub.language = normalize_language_tag(dict_value(stream->metadata, "language"));
       sub.title = dict_value(stream->metadata, "title");
       sub.is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
       info.subtitle_streams.push_back(std::move(sub));

@@ -673,7 +673,11 @@ TEST(FFmpegSoftVideoEncoder, NtscSubmitFrameTicksAndMuxExactCfrWithBFrames) {
         has_b_reorder = true;
       }
     }
+    // 仅在构建允许 GPL 编码器（libx264，具备 B 帧重排）时断言重排；
+    // 关闭 GPL 时回退 OpenH264，其 RC_QUALITY_MODE 不产生 B 帧，DTS == PTS 属正确行为。
+#if defined(YACUT_ALLOW_GPL_CODECS) && (YACUT_ALLOW_GPL_CODECS != 0)
     EXPECT_TRUE(has_b_reorder);
+#endif
 
     std::vector<std::int64_t> sorted_pts = timing.video.pts;
     std::sort(sorted_pts.begin(), sorted_pts.end());

@@ -422,7 +422,8 @@ class MediaStreamReader::Impl {
       info.stream_index = static_cast<std::uint8_t>(i);
       info.kind = kind;
 
-      const std::string language = dict_value(stream->metadata, "language");
+      const std::string language =
+          normalize_language_tag(dict_value(stream->metadata, "language"));
       const std::string title = dict_value(stream->metadata, "title");
       const bool is_default = (stream->disposition & AV_DISPOSITION_DEFAULT) != 0;
 
