@@ -7,6 +7,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "yacut/config.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/render_plan.hpp"
@@ -14,7 +15,7 @@
 #include "yacut/editor/ops/ops.hpp"
 #include "yacut/editor/render_node_evaluator.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 #include "support/test_framework.hpp"
@@ -226,7 +227,7 @@ TEST(RenderGraphE2E, PrewarmWindowCapsOnePerTrackAndScalesWithSpeed) {
   eval.shutdown();
 }
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 TEST(RenderGraphE2E, VulkanGpuZeroReadbackOverlapTransitionAndDiffSourceSwitch) {
   const std::filesystem::path bbb =
       std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data/media-720p/BigBuckBunny-720p-av.mp4";

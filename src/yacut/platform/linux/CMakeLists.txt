@@ -15,15 +15,12 @@ target_link_libraries(yacut_platform_linux
 
 if(YACUT_FFMPEG_FOUND)
   target_link_libraries(yacut_platform_linux PRIVATE yacut::ffmpeg)
-  target_compile_definitions(yacut_platform_linux PRIVATE YACUT_HAS_LINUX_HW_CODEC=1)
 endif()
 
 if(YACUT_VULKAN_FOUND)
   target_link_libraries(yacut_platform_linux PUBLIC yacut::platform_vulkan)
   target_include_directories(yacut_platform_linux SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
-  target_compile_definitions(yacut_platform_linux
-    PUBLIC  YACUT_HAS_VULKAN=1
-    PRIVATE VK_NO_PROTOTYPES)
+  target_compile_definitions(yacut_platform_linux PRIVATE VK_NO_PROTOTYPES)
 endif()
 
 yacut_set_project_options(yacut_platform_linux)

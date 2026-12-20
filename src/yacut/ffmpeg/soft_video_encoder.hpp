@@ -16,11 +16,8 @@
 #include <string>
 #include <string_view>
 
+#include "yacut/config.hpp"
 #include "yacut/hal/video_encoder.hpp"
-
-#ifndef YACUT_ALLOW_GPL_CODECS
-#define YACUT_ALLOW_GPL_CODECS 1
-#endif
 
 namespace yacut::ffmpeg {
 

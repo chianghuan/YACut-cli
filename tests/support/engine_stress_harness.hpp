@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/config.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/core/runtime/video_token.hpp"
@@ -44,7 +45,7 @@
 #include "yacut/hal/audio_output.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/surface.hpp"
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+#if defined(_WIN32) && YACUT_HAS_VULKAN
 #include "yacut/platform/windows/windows_backends.hpp"
 #endif
 #include "support/test_framework.hpp"
@@ -762,7 +763,7 @@ inline yacut::core::Expected<std::unique_ptr<yacut::editor::YACutEditor>> make_e
   cfg.decode_session_soft_limit = decode_session_soft_limit;
   cfg.prefer_gpu = prefer_gpu;
   auto created = yacut::editor::YACutEditor::create(std::move(cfg));
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+#if defined(_WIN32) && YACUT_HAS_VULKAN
   if (created && prefer_gpu) {
     yacut::platform::windows::register_windows_backends(created.value()->backends());
   }

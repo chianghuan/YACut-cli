@@ -52,10 +52,6 @@ target_link_libraries(yacut_ffmpeg
 if(WIN32)
   target_link_libraries(yacut_ffmpeg PRIVATE d3d11)
 endif()
-target_compile_definitions(yacut_ffmpeg PUBLIC
-  YACUT_HAS_FFMPEG=1
-  YACUT_ALLOW_GPL_CODECS=$<IF:$<BOOL:${YACUT_ALLOW_GPL_CODECS}>,1,0>
-)
 if(YACUT_BUILD_TESTS)
   target_compile_definitions(yacut_ffmpeg PUBLIC YACUT_AUDIO_ENCODER_TESTING=1)
 endif()

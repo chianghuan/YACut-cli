@@ -14,9 +14,10 @@
 #include <vector>
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_FFMPEG)
+#if defined(_WIN32) && YACUT_HAS_VULKAN && YACUT_HAS_FFMPEG
 #include "yacut/ffmpeg/hw_video_encoder.hpp"
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #include "yacut/platform/windows/windows_backends.hpp"
@@ -570,7 +571,7 @@ TEST(HdrZeroCopy, EditorBt2020HdrWorkingSpaceExportLoop) {
 
 #endif  // defined(__APPLE__)
 
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_FFMPEG)
+#if defined(_WIN32) && YACUT_HAS_VULKAN && YACUT_HAS_FFMPEG
 TEST(HdrZeroCopy, VulkanToD3D11HwEncoderZeroCopyPlatformBufferExport) {
   platform::vulkan::VulkanContextOptions vk_opts;
   vk_opts.external_export_allocator = platform::windows::make_d3d11_export_surface_allocator();

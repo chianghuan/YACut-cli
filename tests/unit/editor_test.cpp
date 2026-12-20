@@ -15,6 +15,7 @@
 #include <string_view>
 #include <thread>
 
+#include "yacut/config.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/editor/editor.hpp"
@@ -24,7 +25,7 @@
 #include "yacut/hal/surface.hpp"
 #include "yacut/editor/video_pipeline.hpp"
 #include "yacut/hal/mock/mock_renderer.hpp"
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+#if defined(_WIN32) && YACUT_HAS_VULKAN
 #include "yacut/platform/windows/windows_backends.hpp"
 #endif
 #include "support/test_framework.hpp"
@@ -1720,7 +1721,7 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
   verify_playback_fps(yacut::core::RationalFps{24, 1});
 }
 
-#if defined(_WIN32) && defined(YACUT_HAS_VULKAN)
+#if defined(_WIN32) && YACUT_HAS_VULKAN
 TEST(EditorPlayer, VulkanOffscreenHotRetargetPlayerGrabberExporter) {
   const std::optional<std::filesystem::path> media = resolve_repo_media();
   ASSERT_TRUE(media.has_value());

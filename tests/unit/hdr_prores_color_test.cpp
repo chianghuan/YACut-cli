@@ -26,6 +26,7 @@ extern "C" {
 }
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
@@ -46,7 +47,7 @@ extern "C" {
 #include "yacut/platform/windows/windows_backends.hpp"
 #endif
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 
@@ -488,7 +489,7 @@ TEST(ProResDecode, ProRes422AndProRes4444AlphaEndToEndCpuAndVulkan) {
   // 预乘校验：半透区 RGB 约为不透明区的一半。
   EXPECT_NEAR(static_cast<double>(px_mid[2]), static_cast<double>(px_right[2]) * 0.5, 16.0);
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   yacut::platform::vulkan::VulkanRenderer renderer;
   if (renderer.valid()) {
     EXPECT_TRUE(renderer.supports_input(PixelFormat::yuva444p10le));
@@ -602,7 +603,7 @@ TEST(Hdr10AndHlgDecode, HevcMain10PqAndHlgAndAv1Vp9And12BitWithGpuAndCpuToneMap)
       EXPECT_TRUE(c_bot > c_mid + 15U);
       EXPECT_TRUE(c_bot >= 240U);
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
       yacut::platform::vulkan::VulkanRenderer renderer;
       if (renderer.valid()) {
         EXPECT_TRUE(renderer.supports_input(PixelFormat::p010));

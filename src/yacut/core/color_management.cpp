@@ -10,9 +10,10 @@
 #include <unordered_map>
 #include <utility>
 
+#include "yacut/config.hpp"
 #include "yacut/core/color_math.hpp"
 
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
 #include "yacut/core/ocio_color_backend.hpp"
 #endif
 
@@ -173,7 +174,7 @@ class BuiltinColorBackend final : public IColorManagementBackend {
 }  // namespace
 
 bool ocio_backend_available() noexcept {
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
   return true;
 #else
   return false;
@@ -191,7 +192,7 @@ Expected<std::unique_ptr<IColorManagementBackend>> create_color_management_backe
     creative_lut = std::make_shared<BakedColorLut3D>(std::move(loaded.value()));
   }
 
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
   return create_ocio_color_backend(config, std::move(creative_lut));
 #else
   if (!config.ocio_config_path.empty()) {

@@ -11,11 +11,12 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/config.hpp"
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/runtime/frame_output.hpp"
 #include "yacut/hal/media_info.hpp"
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 namespace yacut::hal {
 class IRenderer;
 }  // namespace yacut::hal
@@ -73,7 +74,7 @@ class DesktopWindow {
   using ScrubCallback = std::function<void(ScrubPhase phase, double fraction)>;
   void set_scrub_callback(ScrubCallback callback);
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   // 挂载 Vulkan SwapChain 呈现通道（窗口 create() 后调用）；强持有 renderer_owner 直至 detach_vulkan()，
   // 保证 VkDevice / VkInstance 晚于 SwapChain 与 VkSurfaceKHR 析构。
   core::Status attach_vulkan(std::shared_ptr<hal::IRenderer> renderer_owner,

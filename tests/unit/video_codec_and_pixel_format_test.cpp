@@ -24,6 +24,7 @@ extern "C" {
 }
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/executor/serial_executor.hpp"
@@ -42,7 +43,7 @@ extern "C" {
 #if defined(_WIN32)
 #include "yacut/platform/windows/windows_backends.hpp"
 #endif
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 
@@ -1081,7 +1082,7 @@ TEST(WindowsD3D11VA, ZeroCopySharedTexturePoolReusesNtHandlesAcrossFrames) {
 }
 #endif
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 TEST(VulkanColorConvert, Supports422P444PAnd4PlaneYuvaPremultipliedAlpha) {
   yacut::platform::vulkan::VulkanRenderer renderer;
   if (!renderer.valid()) {

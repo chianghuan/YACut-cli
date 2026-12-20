@@ -11,17 +11,18 @@
 #include <mutex>
 #include <string>
 
+#include "yacut/config.hpp"
 #include "yacut/hal/audio_decoder.hpp"
 #include "yacut/hal/audio_encoder.hpp"
 #include "yacut/hal/external_platform_buffer.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/hal/video_encoder.hpp"
-#if defined(YACUT_HAS_D3D11VA_DECODER)
+#if YACUT_HAS_D3D11VA_DECODER
 #include "yacut/ffmpeg/d3d11va_video_decoder.hpp"
 #include "yacut/ffmpeg/hw_video_encoder.hpp"
 #endif
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 #include "yacut/platform/windows/mf_audio_decoder.hpp"
@@ -176,7 +177,7 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
     return s;
   }
 
-#if defined(YACUT_HAS_D3D11VA_DECODER)
+#if YACUT_HAS_D3D11VA_DECODER
   if (ffmpeg::probe_d3d11va_capabilities().available) {
     if (const core::Status s = registry.register_backend(
             BackendKind::decoder, std::string(ffmpeg::kD3D11VAVideoDecoderName), []() -> Result {
@@ -199,7 +200,7 @@ core::Status register_windows_backends(core::BackendRegistry& registry) {
   }
 #endif
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   if (const core::Status s = registry.register_backend(
           BackendKind::renderer, std::string(vulkan::kVulkanRendererName), []() -> Result {
             // 乐观协商 Win32 Surface / SwapChain 扩展：有显示服务时一次建好即支持后续热挂窗口；

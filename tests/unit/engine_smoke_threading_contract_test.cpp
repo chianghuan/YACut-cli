@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "support/engine_stress_harness.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/core/runtime/transport.hpp"
@@ -36,7 +37,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
 
-#if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
+#if defined(_WIN32) && YACUT_HAS_WIN32_DESKTOP_WINDOW
 #include "yacut/platform/windows/win32_surface.hpp"
 #include "yacut/platform/windows/win32_window.hpp"
 #ifndef NOMINMAX
@@ -886,7 +887,7 @@ TEST(EngineSmokeThreading, CallbackLifetimeAndNoFireAfterShutdown) {
 TEST(EngineSmokeThreading, Win32UiThreadVsHostThreadAndOffUiDestruction) {
   StressSession session("EngineSmokeThreading.Win32UiThreadVsHostThreadAndOffUiDestruction",
                         std::chrono::seconds{30}, 405);
-#if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
+#if defined(_WIN32) && YACUT_HAS_WIN32_DESKTOP_WINDOW
   const DraftBundle draft = make_short_av_draft(1200);
   ASSERT_TRUE(draft.valid());
 
@@ -1021,7 +1022,7 @@ TEST(EngineSmokeThreading, Win32UiThreadVsHostThreadAndOffUiDestruction) {
 TEST(EngineSmokeThreading, Win32WindowAttachDetachVulkanPresentStress) {
   StressSession session("EngineSmokeThreading.Win32WindowAttachDetachVulkanPresentStress",
                         std::chrono::seconds{30}, 406);
-#if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
+#if defined(_WIN32) && YACUT_HAS_WIN32_DESKTOP_WINDOW
   const DraftBundle draft = make_short_av_draft(1500);
   ASSERT_TRUE(draft.valid());
 

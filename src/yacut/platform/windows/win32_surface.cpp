@@ -5,8 +5,9 @@
 
 #include <utility>
 
+#include "yacut/config.hpp"
 #include "yacut/platform/common/present_blit.hpp"
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_gpu_context.hpp"
 #endif
 
@@ -53,7 +54,7 @@ hal::SurfaceInfo DesktopVideoSurface::info() const {
 }
 
 hal::ColorInfo DesktopVideoSurface::display_color_space() const noexcept {
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   if (using_vulkan()) {
     return window_.vulkan_display_color_space();
   }
@@ -63,7 +64,7 @@ hal::ColorInfo DesktopVideoSurface::display_color_space() const noexcept {
 
 void DesktopVideoSurface::set_output_color_lut(
     std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   window_.set_vulkan_output_color_lut(std::move(lut));
 #else
   (void)lut;
@@ -71,7 +72,7 @@ void DesktopVideoSurface::set_output_color_lut(
 }
 
 bool DesktopVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) {
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   if (!prefer_vulkan_ || !renderer) {
     detach_renderer();
     return false;
@@ -102,7 +103,7 @@ void DesktopVideoSurface::detach_renderer() noexcept {
     std::lock_guard<std::mutex> lock(state_mutex_);
     use_vulkan_ = false;
   }
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   window_.detach_vulkan();
 #endif
 }
@@ -138,7 +139,7 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
     last_rect_ = rect;
   }
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   // Vulkan 零回读上屏快路径：通过 timeline semaphore 做 GPU-to-GPU 同步，呈现线程零 wait_cpu。
   if (texture->kind == hal::TextureKind::native_texture && use_vulkan) {
     const core::Status submitted =

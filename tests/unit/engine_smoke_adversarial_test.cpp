@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "yacut/config.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
@@ -27,7 +28,7 @@
 #include "yacut/editor/media_extract.hpp"
 #include "yacut/editor/media_grabber.hpp"
 #include "yacut/editor/player.hpp"
-#if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
+#if defined(_WIN32) && YACUT_HAS_WIN32_DESKTOP_WINDOW
 #include "yacut/platform/windows/win32_surface.hpp"
 #endif
 #include "support/engine_stress_harness.hpp"
@@ -506,7 +507,7 @@ TEST(EngineSmokeAdversarial, MediaExtractConcurrentWithActiveEditorPlaybackAndEx
 TEST(EngineSmokeAdversarial, Win32WindowAbruptCloseMidVulkanPlayback) {
   StressSession session("EngineSmokeAdversarial.Win32WindowAbruptCloseMidVulkanPlayback", 30s,
                         505);
-#if defined(_WIN32) && defined(YACUT_HAS_WIN32_DESKTOP_WINDOW)
+#if defined(_WIN32) && YACUT_HAS_WIN32_DESKTOP_WINDOW
   using yacut::platform::windows::DesktopSurfaceConfig;
   using yacut::platform::windows::DesktopVideoSurface;
 

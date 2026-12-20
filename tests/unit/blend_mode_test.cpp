@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
@@ -22,7 +23,7 @@
 #include "yacut/draft/draft_model.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/platform/common/cpu_renderer.hpp"
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 
@@ -405,7 +406,7 @@ TEST(BlendMode, CpuRendererAllSixModesPixelAccuracy) {
   }
 }
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 namespace {
 
 using yacut::platform::vulkan::VulkanRenderer;

@@ -6,17 +6,18 @@
 #include <memory>
 #include <string>
 
+#include "yacut/config.hpp"
 #include "yacut/hal/audio_output.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/hal/video_encoder.hpp"
 #include "yacut/platform/linux/alsa_audio_output.hpp"
 
-#if defined(YACUT_HAS_LINUX_HW_CODEC)
+#if YACUT_HAS_LINUX_HW_CODEC
 #include "yacut/ffmpeg/hw_video_encoder.hpp"
 #include "yacut/ffmpeg/linux_hw_video_decoder.hpp"
 #endif
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 
@@ -36,7 +37,7 @@ core::Status register_linux_backends(core::BackendRegistry& registry) {
     return s;
   }
 
-#if defined(YACUT_HAS_LINUX_HW_CODEC)
+#if YACUT_HAS_LINUX_HW_CODEC
   if (ffmpeg::probe_linux_hw_decoder_capabilities().available) {
     if (const core::Status s = registry.register_backend(
             BackendKind::decoder, std::string(ffmpeg::kLinuxHwVideoDecoderName), []() -> Result {
@@ -59,7 +60,7 @@ core::Status register_linux_backends(core::BackendRegistry& registry) {
   }
 #endif
 
-#if defined(YACUT_HAS_VULKAN)
+#if YACUT_HAS_VULKAN
   if (const core::Status s = registry.register_backend(
           BackendKind::renderer, std::string(vulkan::kVulkanRendererName), []() -> Result {
             vulkan::VulkanContextOptions opts;

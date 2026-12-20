@@ -29,21 +29,15 @@ target_link_libraries(yacut_platform_windows
   PRIVATE user32 gdi32 ole32 windowscodecs d3d11 dxgi mscms mfplat mfuuid)
 target_compile_definitions(yacut_platform_windows PRIVATE
   UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00)
-if(YACUT_BUILD_DESKTOP_PREVIEW)
-  target_compile_definitions(yacut_platform_windows PUBLIC YACUT_HAS_WIN32_SURFACE=1)
-endif()
 
 if(YACUT_VULKAN_FOUND)
   target_link_libraries(yacut_platform_windows PUBLIC yacut::platform_vulkan)
   target_include_directories(yacut_platform_windows SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
-  target_compile_definitions(yacut_platform_windows
-    PUBLIC  YACUT_HAS_VULKAN=1
-    PRIVATE VK_NO_PROTOTYPES)
+  target_compile_definitions(yacut_platform_windows PRIVATE VK_NO_PROTOTYPES)
 endif()
 
 if(YACUT_FFMPEG_FOUND)
   target_link_libraries(yacut_platform_windows PRIVATE yacut::ffmpeg)
-  target_compile_definitions(yacut_platform_windows PRIVATE YACUT_HAS_D3D11VA_DECODER=1)
 endif()
 
 yacut_set_project_options(yacut_platform_windows)

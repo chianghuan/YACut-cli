@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
@@ -22,7 +23,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/hal/surface.hpp"
 
-#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
+#if YACUT_HAS_VULKAN
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 #if defined(__APPLE__)
@@ -135,7 +136,7 @@ DOMAIN_MAX 1.0 1.0 1.0
   EXPECT_TRUE(std::abs(out[2] - 0.25F) < 1e-5F);
 }
 
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
 TEST(AcesOcioColor, OcioV2BuiltinAces2AndBakedLutMatchCpuProcessor) {
   ASSERT_TRUE(yacut::core::ocio_backend_available());
 
@@ -292,7 +293,7 @@ TEST(AcesOcioColor, EditorAcesCgWorkingSpaceEndToEnd) {
   ASSERT_TRUE(ed_res.has_value());
   auto& ed = *ed_res.value();
   ASSERT_TRUE(ed.color_management() != nullptr);
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
   EXPECT_TRUE(ed.color_management()->is_ocio());
 #endif
 
@@ -328,7 +329,7 @@ TEST(AcesOcioColor, EditorAcesCgWorkingSpaceEndToEnd) {
   EXPECT_TRUE(p[2] > 80U);
 }
 
-#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN && defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_VULKAN && YACUT_HAS_OCIO
 TEST(AcesOcioColor, VulkanGpuColorConvert3dLutIdtAndReadbackOdtRoundTrip) {
   yacut::platform::vulkan::VulkanRenderer renderer;
   if (!renderer.valid()) {
@@ -548,7 +549,7 @@ TEST(AcesOcioColor, MetalGpuReadback3dLutAndUnpremultiplyMatchesCpu) {
 }
 #endif
 
-#if defined(YACUT_HAS_VULKAN) && YACUT_HAS_VULKAN
+#if YACUT_HAS_VULKAN
 TEST(AcesOcioColor, VulkanGpuComputeReadback3dLutNv12AndP010MatchesCpu) {
   yacut::platform::vulkan::VulkanRenderer renderer;
   if (!renderer.valid()) {
@@ -775,7 +776,7 @@ TEST(AcesOcioColor, EditorAttachSurfaceDeliversBakedOdtLut) {
   auto direct_surface = std::make_shared<RecordingSurface>(true);
   ASSERT_TRUE(ed.attach_surface(direct_surface).ok());
   EXPECT_TRUE(direct_surface->set_lut_calls >= 1);
-#if defined(YACUT_HAS_OCIO) && YACUT_HAS_OCIO
+#if YACUT_HAS_OCIO
   ASSERT_TRUE(direct_surface->last_lut != nullptr);
   EXPECT_TRUE(direct_surface->last_lut->valid());
   EXPECT_EQ(direct_surface->last_lut->edge_size, 65U);

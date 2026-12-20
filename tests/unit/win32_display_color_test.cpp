@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include "yacut/config.hpp"
 #include "yacut/platform/windows/win32_display_color.hpp"
 #include "yacut/platform/windows/win32_surface.hpp"
 
@@ -13,7 +14,7 @@
 
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/hal/renderer.hpp"
-#if defined(YACUT_HAS_VULKAN) && defined(YACUT_HAS_WIN32_SURFACE)
+#if YACUT_HAS_VULKAN && YACUT_HAS_WIN32_SURFACE
 #include "yacut/platform/vulkan/vulkan_renderer.hpp"
 #endif
 #include "support/test_framework.hpp"
@@ -151,7 +152,7 @@ TEST(Win32DisplayColor, Bakes3DLutFromDisplayP3MatrixAndSkipsIdentity) {
   EXPECT_TRUE(std::abs(red[2] - 0.135F) < 0.02F);
 }
 
-#if defined(YACUT_HAS_VULKAN) && defined(YACUT_HAS_WIN32_SURFACE)
+#if YACUT_HAS_VULKAN && YACUT_HAS_WIN32_SURFACE
 TEST(Win32VulkanSurface, PresentsNativeTextureViaSwapchainAndCleansUpSafely) {
   using namespace yacut::hal;
   using yacut::platform::vulkan::VulkanContextOptions;
