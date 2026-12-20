@@ -282,4 +282,10 @@ bool vk_upload_lut3d_entry(VulkanGpuContext::Impl& ctx, std::uint32_t edge,
                            const float* rgba_floats, std::uint64_t hash,
                            VkPipelineStageFlags dst_stage, VulkanLut3DEntry& out) noexcept;
 
+// 工具函数：初始化命令槽（CommandPool + Primary CommandBuffer + Fence）与释放已映射主机缓冲（Upload / Readback 共用）。
+bool vk_ensure_cmd_slot(VkDevice device, std::uint32_t queue_family, VkCommandPool& cmd_pool,
+                        VkCommandBuffer& cmd, VkFence& fence) noexcept;
+void vk_destroy_mapped_buffer(VkDevice device, VkBuffer& buffer, VkDeviceMemory& memory,
+                              void*& mapped, VkDeviceSize& capacity) noexcept;
+
 }  // namespace yacut::platform::vulkan

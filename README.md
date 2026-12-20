@@ -8,13 +8,13 @@
 >
 > | 能力 | 状态 |
 > | --- | --- |
-> | `yacut` 无头 CLI（`probe` / `validate` / `inspect-video` / `extract-audio` / `audio analyze` / `export`） | ✅ 可用 |
+> | `yacut` 无头 CLI（`presets` / `doctor` / `--version` / `probe` / `validate` / `inspect-video` / `extract-audio` / `audio analyze` / `export`） | ✅ 可用 |
 > | Draft v1 JSON Schema、字段级校验器与 Preflight | ✅ 可用 |
-> | Windows / macOS / Linux 桌面与嵌入式后端 | ✅ 已落地（Linux 全链路待实机回归） |
+> | Windows / macOS / Linux 桌面与嵌入式后端 | ✅ 已落地（Ubuntu 24.04 无头构建/单测/压测/Sanitizers/Fuzz/`clang-tidy-diff` 已通过，仅余物理 Linux GPU/VA-API/NVDEC/V4L2/ALSA 硬件回归） |
 > | iOS / Android / HarmonyOS 后端 | 🟡 仅目录占位 |
 > | 遮罩 / 调节层 / 复合片段 / 字幕轨 / 运动跟踪 | 🟡 未完成，详见 [known_issues](docs/known_issues_2026-12-17.md) |
 >
-> **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时已完成**统一三段式草稿模型（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Merge Patch 热更）、泛型关键帧动画系统（`core::AnimTrack<T>` + `ValueInterpolator<T>`，含比例缓动 / Value Graph 相对手柄 / `Vec2·3` 弧长空间路径）、动态 `.yafx` 转场资源包 Phase 1–5 全链路（离线 `pack_yafx.py` 跨平台 SPIR-V/MSL 多着色器打包与加载期 SPIR-V 门禁校验 + 内置 Lua 5.4.7 纯函数脚本沙箱 `LuaEffectParamEvaluator` + Phase 5 Multi-Pass 声明式 GPU 编排 `shaders{}` / `"rt_*"` 临时 RT 乒乓与早释放 / `builtin:*` 条件短路 + `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 样板包 + Metal/Vulkan `ICustomShaderRenderer` + `EffectGpuCache` + 声明式 `track.transitions[]` `handle`/`ripple`/`overflow` 展开 + `params.effects[id]` L1 关键帧热更与 `bypass` + `YACutEditor::register_effect_package`）、全端合成器旋转/锚点/透明度/四边 UV 裁剪（CPU / Metal / Vulkan）、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、以及线程安全的图层包围盒与点击拾取 API（`query_clip_bounds` / `hit_test` / `query_layer_bounds`）**；并覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG（LunaSVG + PlutoVG）与 Lottie（ThorVG v1.0.0）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、特效资源包设计、草稿实现计划、全平台能力矩阵、色彩管理设计、合规方案与性能演进基线详见 [docs/effect_package_design.md](docs/effect_package_design.md)、[docs/draft_implementation_plan.md](docs/draft_implementation_plan.md)、[docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/color_management.md](docs/color_management.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
+> **近期重点**：音视频、图形与**严格专业级色彩管理**底座已全面夯实——跨 Metal / Vulkan / CPU 共享色彩数学单一事实源（SSOT），采用 **`RGBA16F` 线性预乘 Alpha 工作空间**、精确区分 sRGB / BT.709 / PQ / HLG / ACEScct 传递函数与 Bradford CAT 色域矩阵，内置 **ACES 2.0 (`WorkingColorSpace::aces_cg`) + 桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）**、无头图片 ICC v2/v4 解析与 10-bit HDR 监视器直通预览（`Metal EDR` / `Vulkan HDR10·scRGB`）及 `mdcv`/`clli` 导出闭环；同时已完成**统一三段式草稿模型（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Merge Patch 热更）、泛型关键帧动画系统（`core::AnimTrack<T>` + `ValueInterpolator<T>`，含比例缓动 / Value Graph 相对手柄 / `Vec2·3` 弧长空间路径）、动态 `.yafx` 转场资源包 Phase 1–5 全链路（离线 `pack_yafx.py` 跨平台 SPIR-V/MSL 多着色器打包与加载期 SPIR-V 门禁校验 + 内置 Lua 5.4.7 纯函数脚本沙箱 `LuaEffectParamEvaluator` + Phase 5 Multi-Pass 声明式 GPU 编排 `shaders{}` / `"rt_*"` 临时 RT 乒乓与早释放 / `builtin:*` 条件短路 + `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` 样板包 + Metal/Vulkan `ICustomShaderRenderer` + `EffectGpuCache` + 声明式 `track.transitions[]` `handle`/`ripple`/`overflow` 展开 + `params.effects[id]` L1 关键帧热更与 `bypass` + `YACutEditor::register_effect_package`）、全端合成器旋转/锚点/透明度/四边 UV 裁剪（CPU / Metal / Vulkan）、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、以及线程安全的图层包围盒与点击拾取 API（`query_clip_bounds` / `hit_test` / `query_layer_bounds`）**；并覆盖全平台硬件编解码与许可分流软编、**带 Alpha 透明视频导出**（`ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`）、Apple/Win/Linux 外部显存零拷贝直通与 D3D11VA 共享纹理池化、WebP 图片编码、跨平台 **SVG 与 Lottie（均由内置 MIT ThorVG v1.0.0 解码）**矢量动效解码、APNG/Animated WebP 多帧播放、Linux ALSA/PipeWire 音频输出与静音自动降级，以及体系化的 **端到端性能基准与内存水位回归套件（[benchmarks/](benchmarks/README.md)）**。完整现状盘点、特效资源包设计、草稿实现计划、全平台能力矩阵、色彩管理设计、合规方案与性能演进基线详见 [docs/effect_package_design.md](docs/effect_package_design.md)、[docs/draft_implementation_plan.md](docs/draft_implementation_plan.md)、[docs/media_support_audit.md](docs/media_support_audit.md)、[docs/media_format_support_matrix.md](docs/media_format_support_matrix.md)、[docs/color_management.md](docs/color_management.md)、[docs/video_encoding_plan.md](docs/video_encoding_plan.md) 与 [benchmarks/reports/INDEX.md](benchmarks/reports/INDEX.md)。
 
 ---
 
@@ -37,7 +37,7 @@
 - **展示方向自动纠偏**：全链路解析容器 Display Matrix（90°/180°/270°、镜像翻转、非均匀矩阵缩放行范数并入有效 SAR 与 `rotate` 标签）及 SAR，确保手机竖拍与变形像素素材在预览、抽帧与导出中方向与比例一致。
 
 ### 3. 多轨编排、播控与音画同步
-- **声明式三段式草稿、泛型关键帧与多轨时间线**：采用统一三段式 JSON（Draft v1：L3 `canvas` 支持精确宽高或语义化 `preset`/`aspect` 快捷写法 + `assets{}` + L2 `tracks[]` + L1 顶层 `params{}`）与不可变内存模型 `DraftDocument`，支持 `load()` L3/L2/L1 自动降级、防假 Diff 规范化及 `update_params(json)` RFC 7396 播放态热更（暂停态自动刷静帧，`Exporter` 非运行态自动 `detach→attach`）；内置泛型关键帧系统 `core::AnimTrack<T>`（支持 `double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`、比例缓动 / Value Graph 相对手柄 / `Vec2·3` 弧长空间路径）；覆盖多视频轨（默认轨道下标继承 `layer`、`has_audio` 音画分离）、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT **LunaSVG + PlutoVG** SVG 矢量图解码，含 10-bit HEIC/AVIF 主图挑选与无头 ICC v2/v4 色彩管理）、动图与矢量动效多帧时间轴（GIF / APNG / Animated WebP + 内置 MIT **ThorVG v1.0.0** Lottie 解码）、片段变速/倒放（内置零依赖纯 C++20 WSOLA **变速不变调 `preserve_pitch`**，默认开启，正放/倒放与预览/导出同源确定性）、画中画（位移/缩放/旋转/锚点/透明度/水平垂直镜像 `flip_x`/`flip_y`/四边 UV 裁剪，以及 Clip 级 L1 扩展混合模式 `source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`，全端 CPU·Metal·Vulkan 与关键帧全通）、**声明式 `track.transitions[]` 与动态 `.yafx` GPU 转场资源包（Phase 1–5 全通）**（支持 `handle`/`ripple` 展开、`alignment` 对齐、`overflow` 定格/循环/透明、伴随音频交叉淡化、内置 Lua 5.4.7 纯函数参数脚本沙箱、Phase 5 Multi-Pass 声明式 GPU 编排 `shaders{}` / `"rt_*"` 临时 RT 乒乓 / `builtin:*` 条件短路与 `glow_burn_wipe.yafx`、Metal/Vulkan `ICustomShaderRenderer`、`params.effects[id]` L1 关键帧热更与 `bypass` 硬切、`YACutEditor::register_effect_package` 逻辑 ID 注册，兼容隐式 `cross_dissolve` 叠化）、音频 L1 热更（`volume` 64-sample Sub-block 关键帧与 ~5ms Gain Ramping 防爆音 + `mute` / `fade_in` / `fade_out`）、离线占位片段，以及线程安全的纯 CPU 包围盒与画布点击拾取 API（`query_clip_bounds` / `hit_test` / `query_layer_bounds`）。
+- **声明式三段式草稿、泛型关键帧与多轨时间线**：采用统一三段式 JSON（Draft v1：L3 `canvas` 支持精确宽高或语义化 `preset`/`aspect` 快捷写法 + `assets{}` + L2 `tracks[]` + L1 顶层 `params{}`）与不可变内存模型 `DraftDocument`，支持 `load()` L3/L2/L1 自动降级、防假 Diff 规范化及 `update_params(json)` RFC 7396 播放态热更（暂停态自动刷静帧，`Exporter` 非运行态自动 `detach→attach`）；内置泛型关键帧系统 `core::AnimTrack<T>`（支持 `double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`、比例缓动 / Value Graph 相对手柄 / `Vec2·3` 弧长空间路径）；覆盖多视频轨（默认轨道下标继承 `layer`、`has_audio` 音画分离）、多音频轨、静态图片轨（WIC / ImageIO / FFmpeg + 内置 MIT **ThorVG v1.0.0** SVG 矢量图解码，含 10-bit HEIC/AVIF 主图挑选与无头 ICC v2/v4 色彩管理）、动图与矢量动效多帧时间轴（GIF / APNG / Animated WebP + 内置 MIT **ThorVG v1.0.0** Lottie 解码；SVG 与 Lottie 均由内置 ThorVG 解码）、片段变速/倒放（内置零依赖纯 C++20 WSOLA **变速不变调 `preserve_pitch`**，默认开启，正放/倒放与预览/导出同源确定性）、画中画（位移/缩放/旋转/锚点/透明度/水平垂直镜像 `flip_x`/`flip_y`/四边 UV 裁剪，以及 Clip 级 L1 扩展混合模式 `source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`，全端 CPU·Metal·Vulkan 与关键帧全通）、**声明式 `track.transitions[]` 与动态 `.yafx` GPU 转场资源包（Phase 1–5 全通）**（支持 `handle`/`ripple` 展开、`alignment` 对齐、`overflow` 定格/循环/透明、伴随音频交叉淡化、内置 Lua 5.4.7 纯函数参数脚本沙箱、Phase 5 Multi-Pass 声明式 GPU 编排 `shaders{}` / `"rt_*"` 临时 RT 乒乓 / `builtin:*` 条件短路与 `glow_burn_wipe.yafx`、Metal/Vulkan `ICustomShaderRenderer`、`params.effects[id]` L1 关键帧热更与 `bypass` 硬切、`YACutEditor::register_effect_package` 逻辑 ID 注册，兼容隐式 `cross_dissolve` 叠化）、音频 L1 热更（`volume` 64-sample Sub-block 关键帧与 ~5ms Gain Ramping 防爆音 + `mute` / `fade_in` / `fade_out`）、离线占位片段，以及线程安全的纯 CPU 包围盒与画布点击拾取 API（`query_clip_bounds` / `hit_test` / `query_layer_bounds`）。
 - **播控与连续 Scrub**：支持播放/暂停/停止/Seek/循环、异步预热（`prepare`）、`core::TransportSnapshot`（含 `duration` / `progress`）进度推送以及连续拖动优化（Scrub 期间保留双向解码窗口，来回微调零 Flush/零 Seek 命中缓存）。
 - **硬件主时钟 AV Sync 与无声卡降级**：`PlaybackClock` 在实时播放期由音频硬件回调接管主时钟（自动扣除声卡/蓝牙延迟、静音期保持晶振锁定、断流平滑回落墙钟、片尾排空硬件缓冲），无声卡环境下自动静音播放降级；音频解码窗对 ±2ms 外的正向空洞自动补静音、负向重叠自动截断，防止静默漂移。
 
@@ -82,7 +82,7 @@
 - **专业音频 DSP**：零依赖纯 C++20 WSOLA **变速不变调（Time-Stretch / `clip.preserve_pitch`）**、**ITU-R BS.1770-4 响度归一化（LUFS 两遍导出 + 4× True Peak Limiter）**与 C1 Soft Limiter 均已落地；待补齐背景音乐自动闪避（Audio Ducking）、SIMD / `vDSP` 混音优化与独立音频处理 CLI。
 
 ### 6. 跨平台原生落地与高阶工程能力（未开始）
-- **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出（待 Linux 宿主机实机回归）。
+- **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出，Ubuntu 24.04（CMake 3.28 / GCC 13 / Clang 18 / FFmpeg 6）无头构建、单元/冒烟/Fuzz 测试、ASan+UBSan+LSan（`tests/lsan.supp`）、TSan（`tests/tsan.supp`）与 `clang-tidy-diff` 均已通过，仅余物理 Linux GPU/VA-API/NVDEC/V4L2/ALSA 硬件回归。
 - **广色域 / HDR 直通与 ACES 2.0 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + **`aces_cg` 强制 `RGBA16F` AP1 线性管线**）+ 桌面端 OpenColorIO v2（内置 ACES 2.0 Studio/CG 配置、外部 `.ocio`、Look 与 `.cube` 3D LUT 串联，ACEScct Log Shaper + 65³ 3D LUT GPU/CPU 管线）+ Metal EDR / Vulkan HDR10·scRGB 监视器直通预览 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘；后续按需扩展调色节点级 `ACEScg ↔ ACEScct` 实时调色原语与移动端精简内置 Log/ODT。
 - **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导。
 
@@ -92,10 +92,16 @@
 
 ### 依赖
 
-- 支持 **C++20** 的编译器（GCC 13+ / Clang 16+ / MSVC 19.36+）
+- 支持 **C++20** 的编译器（GCC 13+ / Clang 16+ / MSVC 19.36+，支持 MSVC `/W4 /WX` 零警告构建，Windows 本地可通过 `scripts/env/activate-msvc.ps1` 激活环境）
 - **CMake >= 3.25**、**Ninja**
 - **FFmpeg** 开发库
-- **OpenColorIO v2**（可选，BSD-3；桌面端 `YACUT_ENABLE_OCIO=ON` 自动探测启用 ACES 2.0 与外部 `.ocio` 支持，未安装或 iOS/Android 移动端自动回落轻量内置色彩后端）
+- **OpenColorIO v2**（可选，BSD-3；桌面端 `YACUT_ENABLE_OCIO=ON` 自动探测启用 ACES 2.0 与外部 `.ocio` 支持，未安装或 iOS/Android 移动端自动回落轻量内置色彩后端；发版预设默认开启 `YACUT_RELEASE_ASSERT_OCIO=ON` 强制校验）
+
+### 预设、C++20 SDK 与质量门禁
+
+- **CMakePresets.json（7 档预设）**：提供 `dev`、`release-agpl`、`release-commercial`（后两者启用 `YACUT_RELEASE_ASSERT_OCIO=ON`）、`asan-ubsan`、`tsan`、`fuzz` 与 `windows-msvc`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
+- **单目标 C++20 SDK（`YACut::yacut`）**：支持动态/静态库切换（`YACUT_BUILD_SHARED`，统一导出宏 `YACUT_API`），外部 CMake 工程可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut` 并调用 `yacut::register_default_backends()` 一键注册平台默认后端。
+- **静态分析、重复率与 Sanitizer 门禁**：全仓 `clang-tidy` 零告警并接入 CI `clang-tidy-diff` 增量门禁；可选 CI `jscpd` 双门禁（`scripts/ci/jscpd-check.py`，仅扫 `src`、`min-lines=30` / `min-tokens=150`，全量阈值 **0.5%** + `--base` 变更行 **0 新增重复块**，无 Node.js 环境自动跳过并返回 0）；Linux 下 ASan+UBSan+LSan（`tests/lsan.supp`）、TSan（`tests/tsan.supp`）与 6 个 Fuzz 目标均已通过验证。
 
 ### 构建与运行
 
@@ -169,7 +175,7 @@ ctest --test-dir build/preview --output-on-failure
 ```bash
 # 构建 Release 基准测试（禁用预览窗口以减少无关目标）
 cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DYACUT_BUILD_BENCHMARKS=ON -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_DESKTOP_PREVIEW=OFF
+  -DYACUT_BUILD_BENCHMARKS=ON -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_FUZZERS=OFF -DYACUT_BUILD_DESKTOP_PREVIEW=OFF
 cmake --build build/bench --target yacut_benchmark
 
 # 运行全量基准并生成 JSON 快照，再与当前平台基线做 A/B 回归门禁对比

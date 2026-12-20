@@ -1,0 +1,287 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include "yacut/draft/draft_validator_internal.hpp"
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace yacut::draft::validator_detail {
+
+namespace {
+
+void validate_crop_pair(const std::optional<core::AnimTrack<double>>& first_track,
+                        const std::optional<core::AnimTrack<double>>& second_track,
+                        const std::string& first_ptr, const std::string& second_ptr,
+                        const char* sum_code, const char* axis_name, ValidatorContext& ctx) {
+  auto check_single_range = [&](const std::optional<core::AnimTrack<double>>& track,
+                                const std::string& ptr) {
+    if (!track.has_value()) {
+      return;
+    }
+    if (track->is_constant()) {
+      if (track->constant < 0.0 || track->constant >= 1.0) {
+        ctx.add_error(ptr, "INVALID_CROP_RANGE",
+                      "Crop ratio must be in [0.0, 1.0).",
+                      "Set crop value >= 0.0 and < 1.0.");
+      }
+      return;
+    }
+    for (std::size_t i = 0; i < track->keyframes.size(); ++i) {
+      const double v = track->keyframes[i].value;
+      if (v < 0.0 || v >= 1.0) {
+        ctx.add_error(join_ptr(join_index(join_ptr(ptr, "keyframes"), i), "v"),
+                      "INVALID_CROP_RANGE",
+                      "Crop keyframe ratio must be in [0.0, 1.0).",
+                      "Set crop value >= 0.0 and < 1.0.");
+      }
+    }
+  };
+
+  check_single_range(first_track, first_ptr);
+  check_single_range(second_track, second_ptr);
+
+  if (!first_track.has_value() || !second_track.has_value()) {
+    return;
+  }
+
+  if (first_track->is_constant() && second_track->is_constant()) {
+    if (first_track->constant + second_track->constant >= 1.0) {
+      ctx.add_error(first_ptr, sum_code,
+                    std::string(axis_name) + " crop sum (" +
+                        std::to_string(first_track->constant + second_track->constant) +
+                        ") must be strictly less than 1.0.",
+                    "Reduce crop ratios so opposite edges sum to < 1.0.");
+    }
+    return;
+  }
+
+  std::vector<double> sample_times;
+  for (const auto& kf : first_track->keyframes) {
+    sample_times.push_back(kf.t);
+  }
+  for (const auto& kf : second_track->keyframes) {
+    sample_times.push_back(kf.t);
+  }
+  if (sample_times.empty()) {
+    sample_times.push_back(0.0);
+  }
+  for (const double t : sample_times) {
+    const double sum = first_track->eval(t) + second_track->eval(t);
+    if (sum >= 1.0) {
+      ctx.add_error(first_ptr, sum_code,
+                    std::string(axis_name) + " animated crop sum at t=" + std::to_string(t) +
+                        " (" + std::to_string(sum) + ") must be strictly less than 1.0.",
+                    "Ensure opposite crop tracks sum to < 1.0 at all times.");
+      break;
+    }
+  }
+}
+
+void validate_track_params_section(const json& params, ValidatorContext& ctx) {
+  const json* p_tracks = find_field(params, "tracks");
+  if (p_tracks == nullptr || p_tracks->is_null()) {
+    return;
+  }
+  if (!p_tracks->is_object()) {
+    ctx.add_error("/params/tracks", "INVALID_PARAMS_TYPE", "'params.tracks' must be an object.",
+                  "Map track IDs to {volume, mute}.");
+    return;
+  }
+
+  for (auto it = p_tracks->begin(); it != p_tracks->end(); ++it) {
+    const std::string entry_ptr = join_ptr("/params/tracks", it.key());
+    if (it.value().is_null()) {
+      continue;
+    }
+    if (!it.value().is_object()) {
+      ctx.add_error(entry_ptr, "INVALID_PARAMS_TYPE",
+                    "Track params entry must be an object or null.",
+                    "Provide {\"volume\": 1.0, \"mute\": false}.");
+      continue;
+    }
+    if (const json* vol = find_field(it.value(), "volume"); vol != nullptr) {
+      validate_anim_double(*vol, join_ptr(entry_ptr, "volume"), 1.0,
+                           /*require_non_negative=*/true, ctx);
+    }
+    if (const json* mute = find_field(it.value(), "mute");
+        mute != nullptr && !mute->is_null() && !mute->is_boolean()) {
+      ctx.add_error(join_ptr(entry_ptr, "mute"), "INVALID_BOOLEAN_FIELD",
+                    "Track params 'mute' must be a boolean or null.", "Set true or false.");
+    }
+  }
+}
+
+void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
+                                 ValidatorContext& ctx) {
+  if (cp.is_null()) {
+    return;
+  }
+  if (!cp.is_object()) {
+    ctx.add_error(entry_ptr, "INVALID_PARAMS_TYPE",
+                  "Clip params entry must be an object or null.",
+                  "Provide clip parameter fields inside an object.");
+    return;
+  }
+
+  for (const char* key :
+       {"x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "opacity"}) {
+    if (const json* f = find_field(cp, key); f != nullptr) {
+      validate_anim_double(*f, join_ptr(entry_ptr, key), 0.0,
+                           /*require_non_negative=*/false, ctx);
+    }
+  }
+
+  std::optional<core::AnimTrack<double>> crop_l;
+  std::optional<core::AnimTrack<double>> crop_r;
+  std::optional<core::AnimTrack<double>> crop_t;
+  std::optional<core::AnimTrack<double>> crop_b;
+  if (const json* f = find_field(cp, "crop_left"); f != nullptr) {
+    crop_l = validate_anim_double(*f, join_ptr(entry_ptr, "crop_left"), 0.0, false, ctx);
+  }
+  if (const json* f = find_field(cp, "crop_right"); f != nullptr) {
+    crop_r = validate_anim_double(*f, join_ptr(entry_ptr, "crop_right"), 0.0, false, ctx);
+  }
+  if (const json* f = find_field(cp, "crop_top"); f != nullptr) {
+    crop_t = validate_anim_double(*f, join_ptr(entry_ptr, "crop_top"), 0.0, false, ctx);
+  }
+  if (const json* f = find_field(cp, "crop_bottom"); f != nullptr) {
+    crop_b = validate_anim_double(*f, join_ptr(entry_ptr, "crop_bottom"), 0.0, false, ctx);
+  }
+  validate_crop_pair(crop_l, crop_r, join_ptr(entry_ptr, "crop_left"),
+                     join_ptr(entry_ptr, "crop_right"), "INVALID_CROP_HORIZONTAL",
+                     "Horizontal (crop_left + crop_right)", ctx);
+  validate_crop_pair(crop_t, crop_b, join_ptr(entry_ptr, "crop_top"),
+                     join_ptr(entry_ptr, "crop_bottom"), "INVALID_CROP_VERTICAL",
+                     "Vertical (crop_top + crop_bottom)", ctx);
+
+  for (const char* bkey : {"flip_x", "flip_y", "mute"}) {
+    if (const json* bf = find_field(cp, bkey);
+        bf != nullptr && !bf->is_null() && !bf->is_boolean()) {
+      ctx.add_error(join_ptr(entry_ptr, bkey), "INVALID_BOOLEAN_FIELD",
+                    std::string("Clip param '") + bkey + "' must be a boolean or null.",
+                    "Set true or false.");
+    }
+  }
+
+  if (const json* bm = find_field(cp, "blend_mode"); bm != nullptr && !bm->is_null()) {
+    if (!bm->is_string() || !is_valid_blend_mode(bm->get<std::string>())) {
+      ctx.add_error(join_ptr(entry_ptr, "blend_mode"), "INVALID_BLEND_MODE",
+                    "Invalid blend_mode value.",
+                    "Use one of: normal, source_over, add, multiply, screen, overlay, soft_light.");
+    }
+  }
+
+  if (const json* vol = find_field(cp, "volume"); vol != nullptr) {
+    validate_anim_double(*vol, join_ptr(entry_ptr, "volume"), 1.0,
+                         /*require_non_negative=*/true, ctx);
+  }
+
+  for (const char* fkey : {"fade_in", "fade_out"}) {
+    const json* ff = find_field(cp, fkey);
+    if (ff == nullptr || ff->is_null()) {
+      continue;
+    }
+    const auto ms = as_i64(*ff);
+    if (!ms.has_value() || *ms < 0) {
+      ctx.add_error(join_ptr(entry_ptr, fkey), "INVALID_FADE_DURATION",
+                    std::string("Clip param '") + fkey +
+                        "' must be a non-negative integer (ms) or null.",
+                    "Set a non-negative integer duration in milliseconds.");
+    }
+  }
+}
+
+void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
+  const json* p_clips = find_field(params, "clips");
+  if (p_clips == nullptr || p_clips->is_null()) {
+    return;
+  }
+  if (!p_clips->is_object()) {
+    ctx.add_error("/params/clips", "INVALID_PARAMS_TYPE", "'params.clips' must be an object.",
+                  "Map clip IDs to clip parameter objects.");
+    return;
+  }
+  for (auto it = p_clips->begin(); it != p_clips->end(); ++it) {
+    validate_single_clip_params(it.value(), join_ptr("/params/clips", it.key()), ctx);
+  }
+}
+
+void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
+                                   ValidatorContext& ctx) {
+  if (ep.is_null()) {
+    return;
+  }
+  if (!ep.is_object()) {
+    ctx.add_error(entry_ptr, "INVALID_PARAMS_TYPE",
+                  "Effect params entry must be an object or null.",
+                  "Provide {\"bypass\": false, \"args\": {...}}.");
+    return;
+  }
+
+  if (const json* bp = find_field(ep, "bypass");
+      bp != nullptr && !bp->is_null() && !bp->is_boolean()) {
+    ctx.add_error(join_ptr(entry_ptr, "bypass"), "INVALID_BOOLEAN_FIELD",
+                  "Effect param 'bypass' must be a boolean or null.", "Set true or false.");
+  }
+
+  const json* args = find_field(ep, "args");
+  if (args == nullptr || args->is_null()) {
+    return;
+  }
+  const std::string args_ptr = join_ptr(entry_ptr, "args");
+  if (!args->is_object()) {
+    ctx.add_error(args_ptr, "INVALID_PARAMS_TYPE",
+                  "Effect param 'args' must be an object or null.",
+                  "Provide named argument key-value pairs.");
+    return;
+  }
+  for (auto ait = args->begin(); ait != args->end(); ++ait) {
+    const std::string arg_ptr = join_ptr(args_ptr, ait.key());
+    if (ait.key().empty()) {
+      ctx.add_error(arg_ptr, "INVALID_PARAM_VALUE",
+                    "Effect arg key must not be empty.",
+                    "Use a non-empty argument name.");
+      continue;
+    }
+    validate_anim_value(ait.value(), arg_ptr, ctx);
+  }
+}
+
+void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
+  const json* p_effects = find_field(params, "effects");
+  if (p_effects == nullptr || p_effects->is_null()) {
+    return;
+  }
+  if (!p_effects->is_object()) {
+    ctx.add_error("/params/effects", "INVALID_PARAMS_TYPE",
+                  "'params.effects' must be an object.",
+                  "Map effect/transition IDs to {bypass, args}.");
+    return;
+  }
+  for (auto it = p_effects->begin(); it != p_effects->end(); ++it) {
+    validate_single_effect_params(it.value(), join_ptr("/params/effects", it.key()), ctx);
+  }
+}
+
+}  // namespace
+
+void validate_params(const json& root, ValidatorContext& ctx) {
+  const json* params = find_field(root, "params");
+  if (params == nullptr) {
+    return;
+  }
+  if (!params->is_object()) {
+    ctx.add_error("/params", "INVALID_PARAMS_TYPE", "'params' must be a JSON object.",
+                  "Provide {\"tracks\": {...}, \"clips\": {...}, \"effects\": {...}}.");
+    return;
+  }
+
+  validate_track_params_section(*params, ctx);
+  validate_clip_params_section(*params, ctx);
+  validate_effect_params_section(*params, ctx);
+}
+
+}  // namespace yacut::draft::validator_detail

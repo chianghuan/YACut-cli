@@ -34,6 +34,10 @@ add_library(yacut_editor STATIC
   ops/op_context.cpp
   ops/transition_op.cpp
   player.cpp
+  player_audio.cpp
+  player_scrub.cpp
+  player_session.cpp
+  player_state.cpp
   presets.cpp
   render_node_evaluator.cpp
   video_pipeline.cpp

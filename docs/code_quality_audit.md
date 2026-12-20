@@ -1,7 +1,7 @@
 # YACut.CLI 代码质量、重复代码与怪兽代码审计及整治计划（2026-12-20）
 
 > **审计日期**：2026-12-20  
-> **审计范围**：`src/yacut/` 全量源码（**363 个文件，95,864 LOC**，不含 `third_party/` 与 `tests/`）  
+> **审计范围**：`src/yacut/` 全量源码（初版审计快照为 **363 个文件，95,864 LOC**；整治收口后当前规模为 **412 个文件，88,527 LOC**，不含 `third_party/` 与 `tests/`）  
 > **审计目标**：识别高维护成本的巨型文件（God Files）、超长深嵌套函数（Monster Functions）、上帝类（God Impl）及跨文件重复代码（Copy-Paste / 结构性重复），并制定分阶段、低风险、高 ROI 的整治计划。  
 > **关联文档**：内存安全与生命周期审计见 [lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)。
 
@@ -9,15 +9,15 @@
 
 ## 1. 总体规模与健康度摘要
 
-- **总体评价**：当前代码库在 `-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Werror` 下保持零告警，核心架构分层清晰；但随着功能快速演进，已出现若干 **1,500~3,000 行级巨型单文件**、**400~800 行级超长函数** 以及 **多处整块复制的公共逻辑**，开始影响增量编译速度、代码可读性与并发逻辑的单点维护性。
-- **规模分布**：
-  - 总计 **363 个源码文件 / 95,864 LOC**；
-  - 超过 1,000 行的文件共 **20 个**（合计约 28,200 LOC，占全仓 **~29%**）；
-  - 超过 1,500 行的文件共 **4 个**：
-    - [`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)（**2,927 行**）
-    - [`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp)（**1,918 行**）
-    - [`src/yacut/draft/draft_validator.cpp`](../src/yacut/draft/draft_validator.cpp)（**1,726 行**）
-    - [`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)（**1,562 行**）
+- **总体评价**：当前代码库在 GCC/Clang `-Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Werror` 与 MSVC `/W4 /WX` 下均保持零告警，并已达成全仓 138 个 TU `clang-tidy` 零告警 + CI `clang-tidy-diff` 增量门禁，核心架构分层清晰；但初版审计快照时随着功能快速演进，已出现若干 **1,500~3,000 行级巨型单文件**、**400~800 行级超长函数** 以及 **多处整块复制的公共逻辑**，开始影响增量编译速度、代码可读性与并发逻辑的单点维护性。
+- **规模分布（初版审计快照 → 整治后现状）**：
+  - 初版审计快照总计 **363 个源码文件 / 95,864 LOC**（整治收口后为 **412 个源码文件 / 88,527 LOC**）；
+  - 初版快照中超过 1,000 行的文件共 **20 个**（合计约 28,200 LOC，占全仓 **~29%**）；
+  - 初版快照中超过 1,500 行的文件共 **4 个**（现状均已大幅收敛）：
+    - 原 `src/yacut/draft/draft_loader.cpp`（初版 **2,927 行** → 已拆分为 [`draft_loader_internal.hpp`](../src/yacut/draft/draft_loader_internal.hpp)、[`draft_anim_codec.cpp`](../src/yacut/draft/draft_anim_codec.cpp)、[`draft_json_codec.cpp`](../src/yacut/draft/draft_json_codec.cpp)、[`draft_compiler.cpp`](../src/yacut/draft/draft_compiler.cpp)）
+    - [`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp)（初版 **1,918 行** → 2026-12-21 已拆为 [`player_internal.hpp`](../src/yacut/editor/player_internal.hpp)、[`player_session.cpp`](../src/yacut/editor/player_session.cpp)、[`player_state.cpp`](../src/yacut/editor/player_state.cpp)、[`player_audio.cpp`](../src/yacut/editor/player_audio.cpp)、[`player_scrub.cpp`](../src/yacut/editor/player_scrub.cpp) 与 `player.cpp` **1,146 行**）
+    - [`src/yacut/draft/draft_validator.cpp`](../src/yacut/draft/draft_validator.cpp)（初版 **1,726 行** → 2026-12-21 已拆为 [`draft_validator_internal.hpp`](../src/yacut/draft/draft_validator_internal.hpp)、[`draft_validator_anim.cpp`](../src/yacut/draft/draft_validator_anim.cpp)、[`draft_validator_tracks.cpp`](../src/yacut/draft/draft_validator_tracks.cpp)、[`draft_validator_params.cpp`](../src/yacut/draft/draft_validator_params.cpp) 与 `draft_validator.cpp` **496 行**）
+    - [`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)（初版 **1,562 行** → 现状 **1,156 行**）
 
 ### 审计项总览
 
@@ -93,7 +93,7 @@
 
 #### `CQ-05`（P2）：`draft_loader.cpp`（2,927 行）与 `draft_validator.cpp`（1,726 行）
 - **位置**：
-  - [`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)（2,927 行，含 `expand_track_clips_and_transitions` 288 行、`serialize_draft` 252 行、`parse_clip` 187 行）
+  - 原 `src/yacut/draft/draft_loader.cpp`（2,927 行，含 `expand_track_clips_and_transitions` 288 行、`serialize_draft` 252 行、`parse_clip` 187 行；现已拆分为 [`draft_loader_internal.hpp`](../src/yacut/draft/draft_loader_internal.hpp)、[`draft_anim_codec.cpp`](../src/yacut/draft/draft_anim_codec.cpp)、[`draft_json_codec.cpp`](../src/yacut/draft/draft_json_codec.cpp)、[`draft_compiler.cpp`](../src/yacut/draft/draft_compiler.cpp)）
   - [`src/yacut/draft/draft_validator.cpp`](../src/yacut/draft/draft_validator.cpp#L843-L1273)（1,726 行，`validate_tracks` **431 行 / 10 层嵌套**，`validate_params` **176 行 / 8 层嵌套**）
 - **问题说明**：
   - `draft_loader.cpp` 单个 TU 含大量 `nlohmann/json` 模板实例化，改动任意字段需重编近 3,000 行；
@@ -163,3 +163,4 @@
 | 2026-12-20 | 初版基线 | 完成 `src/yacut/` 全量静态扫描（363 文件 / 95,864 LOC），建立 `CQ-01`~`CQ-10` 台账与三阶段整治计划 |
 | 2026-12-20 | Phase 1~3 (`CQ-01`~`CQ-08`, 部分 `CQ-09`) | 完成 `CQ-01`~`CQ-08` 全量重构及 `CQ-09`（Metal/Vulkan `compositor_blend.hpp`、FFmpeg `ffmpeg_common.hpp` 视频编码器去重、`core/debug_trace.hpp`）；`cmake --build build/host -j 16` 零告警通过，`ctest --test-dir build/host --output-on-failure -j 4`（`yacut_unit_tests` + `yacut_engine_smoke_tests`）100% 通过 |
 | 2026-12-20 | Round-2 深度审计与加固修复 | 完成全仓第二轮并发/UB/异常安全/交付链审计与定点修复：（1）`core`/`pipeline`/`draft`：`clip_decoder` seek 失败连续性标记与 `sat_sub` 防溢出、`draft_json_codec` 去除异常依赖改用 `std::from_chars` 与 `round_even` 上界钳位、`render_plan_executor` `InFlightSlotGuard` 防协程永久挂起；（2）`platform`：`vulkan_gpu_context` 空函数指针保护、`vulkan_loader` 库句柄防泄漏与多设备 proc 重解析、`cpu_renderer` `std::memcpy` 消除未对齐/严格别名 UB、`win32_window` `attach_vulkan`/`WM_DESTROY` 竞态与锁序固化；（3）`editor`/`cli`：`exporter` UTF-8 路径、线程构造异常恢复与并发 `wait()` 门闩、`player` `OrphanedSession` 共享管线保留、自 join 防护及 `prepare()`/`shutdown()` 竞态消除、`grab_common`/`grabber`/`media_grabber` 启停与 `deactivate`/`close` TOCTOU 闭环、CLI `cmd_media` 帧数上限与溢出保护、`cmd_draft` 错误前缀统一、`cmd_audio` 空子命令返回用法错误；（4）交付链：`glslangValidator` 依赖与环境检查、`verify-license.py` commercial 模式 fail-closed、`bundle.py` macOS/Linux 工具 `check=True`、`install-yacut.sh` zsh/macOS PATH 适配。全量 `-Werror` 零告警编译、`ctest` 2/2（100%）、`check-env.py`、`bundle.py` + 剥离 PATH `smoke-test-dist.py` 7/7、`verify-license.py --flavor agpl` 全部通过 |
+| 2026-12-21 | 物理拆分与 `jscpd` 门禁 | （1）完成 3 个大文件零行为变更物理拆分（对外公共头均未改动）：`player.cpp`（2,055 行 → `player_internal.hpp` 426 + `player_session.cpp` 259 + `player_state.cpp` 183 + `player_audio.cpp` 163 + `player_scrub.cpp` 165 + `player.cpp` 1,146）、`draft_validator.cpp`（1,798 行 → `draft_validator_internal.hpp` 216 + `draft_validator_anim.cpp` 392 + `draft_validator_tracks.cpp` 501 + `draft_validator_params.cpp` 287 + `draft_validator.cpp` 496）、`vulkan_gpu_context.cpp`（1,479 行 → 复用 `vulkan_internal.hpp`，拆为 `vulkan_gpu_context.cpp` 735 + `vulkan_resources.cpp` 410 + `vulkan_upload_pool.cpp` 361）；（2）模板化去重 `core/pixel_pack_utils.hpp`（-118 行，内部重复块 13 → 2，`cpp-header` 重复率 2.97% → **1.78%**）；（3）抽离 Vulkan Upload/Readback 公共命令槽与映射缓冲释放辅助（`vk_ensure_cmd_slot` / `vk_destroy_mapped_buffer`），消除 `vulkan_upload_pool.cpp` 与 `vulkan_readback.cpp` 的 42 行重复；（4）新增可选 CI 重复率双门禁脚本 `scripts/ci/jscpd-check.py` 并接入 `.github/workflows/ci.yml`（仅扫描 `src`，`min-lines=30` / `min-tokens=150`，默认忽略 `**/build/**,**/third_party/**,**/shaders/**,**/*_shaders.hpp,**/cocoa_window.hpp,**/win32_window.hpp`，全量阈值 **0.5%** + `--base` 结合 `git diff -U0` 行号交集的 `--max-new-clones 0` 增量门禁；无 Node.js 环境时跳过并返回 0）。当前 `src` 总重复率 **0.07%**（359 文件 / 96,416 行 / 2 块，71 重复行；`cmake` 0.00%、`cpp` 0.05%、`cpp-header` 0.15%、`objectivec` 0.00%）。拆分后 `yacut_unit_tests` + `yacut_engine_smoke_tests` 2/2 通过；`pixel_pack_utils.hpp` 改动后 `yacut_unit_tests` 763/764 通过，`HdrZeroCopy.VulkanToD3D11HwEncoderZeroCopyPlatformBufferExport` 首次偶发失败（单独重跑通过，与重构无关） |

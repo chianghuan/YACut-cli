@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#pragma once
+
+// draft_validator 内部共享声明：仅供 draft_validator*.cpp 包含，
+// 将 nlohmann/json.hpp 与校验上下文隔离在校验器实现内部。
+
+#include "yacut/draft/draft_validator.hpp"
+
+#include "yacut/core/animation/anim_track.hpp"
+#include "yacut/draft/draft_loader.hpp"
+#include "yacut/draft/draft_path.hpp"
+
+#if !defined(__cpp_exceptions) && !defined(__EXCEPTIONS) && !defined(_CPPUNWIND)
+#define JSON_NOEXCEPTION 1
+#endif
+
+#include <nlohmann/json.hpp>
+
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace yacut::draft::validator_detail {
+
+using nlohmann::json;
+
+// RFC 6901 JSON Pointer token 转义与拼接。
+inline std::string escape_pointer_token(std::string_view token) {
+  std::string out;
+  out.reserve(token.size());
+  for (const char ch : token) {
+    if (ch == '~') {
+      out.append("~0");
+    } else if (ch == '/') {
+      out.append("~1");
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
+
+inline std::string join_ptr(const std::string& base, std::string_view token) {
+  std::string out;
+  const std::string escaped = escape_pointer_token(token);
+  out.reserve(base.size() + 1U + escaped.size());
+  out.append(base);
+  out.push_back('/');
+  out.append(escaped);
+  return out;
+}
+
+inline std::string join_index(const std::string& base, std::size_t index) {
+  return base + "/" + std::to_string(index);
+}
+
+inline const json* find_field(const json& obj, const char* key) {
+  if (!obj.is_object()) {
+    return nullptr;
+  }
+  const auto it = obj.find(key);
+  return it == obj.end() ? nullptr : &*it;
+}
+
+inline std::optional<std::int64_t> as_i64(const json& val) {
+  if (val.is_number_unsigned()) {
+    const auto raw = val.get<std::uint64_t>();
+    if (raw > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return std::nullopt;
+    }
+    return static_cast<std::int64_t>(raw);
+  }
+  if (val.is_number_integer()) {
+    return val.get<std::int64_t>();
+  }
+  return std::nullopt;
+}
+
+inline bool is_valid_u32_positive(const json& val) {
+  const auto parsed = as_i64(val);
+  if (!parsed || *parsed <= 0) {
+    return false;
+  }
+  return static_cast<std::uint64_t>(*parsed) <= std::numeric_limits<std::uint32_t>::max();
+}
+
+inline bool is_valid_u32_non_negative(const json& val) {
+  const auto parsed = as_i64(val);
+  if (!parsed || *parsed < 0) {
+    return false;
+  }
+  return static_cast<std::uint64_t>(*parsed) <= std::numeric_limits<std::uint32_t>::max();
+}
+
+inline bool parse_positive_finite_double(std::string_view sv, double& out) noexcept {
+  if (sv.empty()) {
+    return false;
+  }
+  double val = 0.0;
+  const char* begin = sv.data();
+  const char* end = sv.data() + sv.size();
+  const auto res = std::from_chars(begin, end, val);
+  if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(val) || val <= 0.0) {
+    return false;
+  }
+  out = val;
+  return true;
+}
+
+inline bool is_valid_transfer(std::string_view name) noexcept {
+  return name == "linear" || name == "bt709" || name == "rec709" || name == "bt1886" ||
+         name == "sdr" || name == "srgb" || name == "pq" || name == "hlg";
+}
+
+inline bool is_valid_primaries(std::string_view name) noexcept {
+  return name == "bt709" || name == "rec709" || name == "bt601" || name == "display_p3" ||
+         name == "p3" || name == "bt2020" || name == "rec2020" || name == "aces_ap0" ||
+         name == "aces_ap1" || name == "acescg";
+}
+
+inline bool is_valid_color_matrix(std::string_view name) noexcept {
+  return name == "bt709" || name == "rec709" || name == "bt601" || name == "bt2020" ||
+         name == "bt2020_ncl" || name == "identity" || name == "rgb";
+}
+
+inline bool is_valid_color_range(std::string_view name) noexcept {
+  return name == "limited" || name == "tv" || name == "video" || name == "full" || name == "pc";
+}
+
+inline bool is_valid_blend_mode(std::string_view name) noexcept {
+  return name == "normal" || name == "source_over" || name == "add" || name == "multiply" ||
+         name == "screen" || name == "overlay" || name == "soft_light";
+}
+
+inline bool is_valid_transition_layout(std::string_view name) noexcept {
+  return name == "handle" || name == "ripple";
+}
+
+inline bool is_valid_overflow_policy(std::string_view name) noexcept {
+  return name == "freeze_edge" || name == "transparent" || name == "loop";
+}
+
+inline bool file_exists_utf8(const std::string& utf8_path) {
+  std::error_code ec;
+  std::u8string u8s(utf8_path.size(), u8'\0');
+  for (std::size_t i = 0; i < utf8_path.size(); ++i) {
+    u8s[i] = static_cast<char8_t>(static_cast<unsigned char>(utf8_path[i]));
+  }
+  return std::filesystem::exists(std::filesystem::path(u8s), ec) && !ec;
+}
+
+struct ValidatorContext {
+  const ValidationOptions& options;
+  ValidationReport report;
+  std::optional<PathResolver> path_resolver;
+  std::unordered_set<std::string> declared_assets;
+
+  struct ClipMeta {
+    std::string track_id;
+    TrackKind track_kind = TrackKind::video;
+    std::string clip_id;
+    ClipKind clip_kind = ClipKind::video;
+    std::int64_t start_ms = 0;
+    std::int64_t end_ms = 0;
+  };
+  std::unordered_map<std::string, TrackKind> tracks_by_id;
+  std::unordered_map<std::string, std::unordered_map<std::string, ClipMeta>> clips_by_track;
+
+  explicit ValidatorContext(const ValidationOptions& opts) : options(opts) {
+    if (!opts.resource_root.empty()) {
+      path_resolver.emplace(opts.resource_root);
+    }
+  }
+
+  void add_issue(ValidationSeverity sev, std::string path, std::string code, std::string message,
+                 std::string hint = {}) {
+    report.issues.push_back(ValidationIssue{sev, std::move(path), std::move(code),
+                                            std::move(message), std::move(hint)});
+  }
+
+  void add_error(std::string path, std::string code, std::string message, std::string hint = {}) {
+    add_issue(ValidationSeverity::error, std::move(path), std::move(code), std::move(message),
+              std::move(hint));
+  }
+
+  void add_warning(std::string path, std::string code, std::string message, std::string hint = {}) {
+    add_issue(ValidationSeverity::warning, std::move(path), std::move(code), std::move(message),
+              std::move(hint));
+  }
+};
+
+// 校验 AnimDouble，并在有效时可选返回解析后的 AnimTrack<double> 供裁剪不变量检查。
+std::optional<core::AnimTrack<double>> validate_anim_double(
+    const json& field, const std::string& ptr, double default_val, bool require_non_negative,
+    ValidatorContext& ctx);
+
+void validate_anim_value(const json& field, const std::string& ptr, ValidatorContext& ctx);
+
+void validate_tracks(const json& root, ValidatorContext& ctx);
+
+void validate_params(const json& root, ValidatorContext& ctx);
+
+}  // namespace yacut::draft::validator_detail

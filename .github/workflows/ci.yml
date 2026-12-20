@@ -164,6 +164,15 @@ jobs:
             --build-dir build/dev \
             --base "origin/${{ github.base_ref || 'master' }}"
 
+      # 可选：若 runner 存在 Node.js 环境则自动安装/运行 jscpd 仅检查 src 目录（全量 <= 0.5% + 变更行 0 新增重复块），否则跳过并返回 0。
+      - name: Run optional jscpd duplication check (src)
+        run: |
+          python3 scripts/ci/jscpd-check.py \
+            --target src \
+            --threshold 0.5 \
+            --base "origin/${{ github.base_ref || 'master' }}" \
+            --max-new-clones 0
+
   sanitizers-and-fuzz:
     name: Sanitizer & Fuzz Gate (${{ matrix.name }})
     runs-on: ubuntu-24.04

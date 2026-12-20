@@ -409,44 +409,13 @@ bool ensure_export_surface_slot(VulkanGpuContext::Impl& ctx,
 
 bool VulkanGpuContext::Impl::ensure_readback_slot(ReadbackSlot& slot,
                                                   VkDeviceSize required_bytes) noexcept {
-  if (slot.cmd_pool == VK_NULL_HANDLE) {
-    VkCommandPoolCreateInfo pool_info{};
-    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    pool_info.queueFamilyIndex = graphics_queue_family;
-    if (vkCreateCommandPool(device, &pool_info, nullptr, &slot.cmd_pool) != VK_SUCCESS) {
-      return false;
-    }
-    VkCommandBufferAllocateInfo alloc_info{};
-    alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    alloc_info.commandPool = slot.cmd_pool;
-    alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    alloc_info.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(device, &alloc_info, &slot.cmd) != VK_SUCCESS) {
-      return false;
-    }
-    VkFenceCreateInfo fence_info{};
-    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if (vkCreateFence(device, &fence_info, nullptr, &slot.fence) != VK_SUCCESS) {
-      return false;
-    }
+  if (!vk_ensure_cmd_slot(device, graphics_queue_family, slot.cmd_pool, slot.cmd, slot.fence)) {
+    return false;
   }
   if (slot.buffer != VK_NULL_HANDLE && slot.capacity >= required_bytes) {
     return true;
   }
-  if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE) {
-    vkUnmapMemory(device, slot.memory);
-    slot.mapped = nullptr;
-  }
-  if (slot.buffer != VK_NULL_HANDLE) {
-    vkDestroyBuffer(device, slot.buffer, nullptr);
-    slot.buffer = VK_NULL_HANDLE;
-  }
-  if (slot.memory != VK_NULL_HANDLE) {
-    vkFreeMemory(device, slot.memory, nullptr);
-    slot.memory = VK_NULL_HANDLE;
-  }
-  slot.capacity = 0;
+  vk_destroy_mapped_buffer(device, slot.buffer, slot.memory, slot.mapped, slot.capacity);
 
   const VkDeviceSize alloc_size = std::max<VkDeviceSize>(required_bytes, 4U * 1024U * 1024U);
   // GPU→CPU 回读缓冲优先分配 HOST_CACHED 内存，避免 CPU 逐像素读取非缓存 WC 显存触发几十倍总线停顿。

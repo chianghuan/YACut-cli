@@ -65,6 +65,8 @@ yacut_compile_vulkan_shader(readback.comp               kSpvReadbackP010Comp    
 add_library(yacut_platform_vulkan STATIC
   vulkan_loader.cpp
   vulkan_gpu_context.cpp
+  vulkan_resources.cpp
+  vulkan_upload_pool.cpp
   vulkan_external_memory.cpp
   vulkan_readback.cpp
   vulkan_renderer.cpp
