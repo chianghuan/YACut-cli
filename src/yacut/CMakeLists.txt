@@ -46,6 +46,7 @@ if(TARGET yacut_editor)
   # 仅通过 FILE_SET HEADERS 导出白名单公共 SDK 头文件（零内部头、零 third_party 头泄漏）。
   set(_yacut_public_headers
     "${PROJECT_SOURCE_DIR}/src/yacut/export.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/sdk.hpp"
     "${CMAKE_BINARY_DIR}/generated/yacut/config.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/animation/anim_track.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/audio_layout.hpp"
@@ -150,10 +151,13 @@ if(TARGET yacut_editor)
   endif()
   if(WIN32 AND TARGET yacut_platform_windows)
     list(APPEND _yacut_internal_libs yacut_platform_windows)
+    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_WINDOWS_BACKENDS=1)
   elseif(APPLE AND TARGET yacut_platform_apple)
     list(APPEND _yacut_internal_libs yacut_platform_apple)
+    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)
+    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_LINUX_BACKENDS=1)
   endif()
 
   if(YACUT_BUILD_SHARED)
@@ -161,7 +165,16 @@ if(TARGET yacut_editor)
       target_link_libraries(yacut PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_lib}>")
     endforeach()
   else()
-    target_link_libraries(yacut PRIVATE $<BUILD_INTERFACE:${_yacut_internal_libs}>)
+    # 静态 SDK 模式：保留内部子库的导出链路，由 Packaging.cmake 随 YACutTargets 一并安装至 lib/yacut_internal/。
+    target_link_libraries(yacut PRIVATE ${_yacut_internal_libs})
+    set(YACUT_STATIC_EXPORT_TARGETS
+      ${_yacut_internal_libs}
+      yacut_hal
+      yacut_thorvg
+      yacut_miniz
+      yacut_lua54
+      CACHE INTERNAL "Internal targets exported alongside static YACut::yacut"
+    )
   endif()
 
   yacut_set_project_options(yacut)

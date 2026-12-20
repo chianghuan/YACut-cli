@@ -23,7 +23,7 @@ add_library(yacut_platform_windows STATIC ${YACUT_PLATFORM_WINDOWS_SOURCES})
 
 add_library(yacut::platform_windows ALIAS yacut_platform_windows)
 
-target_include_directories(yacut_platform_windows PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_platform_windows PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_link_libraries(yacut_platform_windows
   PUBLIC yacut::platform_common
   PRIVATE user32 gdi32 ole32 windowscodecs d3d11 dxgi mscms mfplat mfuuid)

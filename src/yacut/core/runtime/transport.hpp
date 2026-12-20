@@ -12,6 +12,7 @@
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/epoch_source.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -33,7 +34,7 @@ struct TransportSnapshot {
   std::uint64_t epoch = 0;
 };
 
-class Transport {
+class YACUT_API Transport {
  public:
   // 单调墙钟：driver 每拍提供读数，位置由锚点求值（D7）。
   using TimePoint = std::chrono::steady_clock::time_point;

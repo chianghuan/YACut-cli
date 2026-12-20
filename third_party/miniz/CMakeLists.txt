@@ -5,7 +5,7 @@ add_library(yacut_miniz STATIC
 )
 
 target_include_directories(yacut_miniz SYSTEM PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}"
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
 )
 
 set_target_properties(yacut_miniz PROPERTIES

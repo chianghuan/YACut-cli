@@ -32,7 +32,7 @@ add_library(yacut_lua54 STATIC
 )
 
 target_include_directories(yacut_lua54 SYSTEM PUBLIC
-  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
 )
 
 set_target_properties(yacut_lua54 PROPERTIES

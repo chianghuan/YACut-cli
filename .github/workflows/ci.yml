@@ -178,3 +178,44 @@ jobs:
           ./build/fuzz/tests/fuzz/fuzz_spirv_validator tests/fuzz/corpus/spirv -max_total_time=10 -print_final_stats=1
           ./build/fuzz/tests/fuzz/fuzz_effect_manifest tests/fuzz/corpus/effect_manifest -max_total_time=10 -print_final_stats=1
           ./build/fuzz/tests/fuzz/fuzz_lua_effect tests/fuzz/corpus/lua_effect -max_total_time=10 -print_final_stats=1
+
+  windows-msvc-sdk:
+    name: Windows MSVC (Shared SDK + YACUT_API Export Gate)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache vcpkg FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
+            C:/Users/runneradmin/AppData/Local/vcpkg/archives
+          key: vcpkg-ffmpeg-x64-windows-${{ runner.os }}-v1
+
+      - name: Install FFmpeg via vcpkg (x64-windows)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows
+
+      - name: Configure & build Shared SDK with MSVC
+        shell: pwsh
+        run: |
+          $vcpkgRoot = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          cmake --preset windows-msvc `
+            "-DCMAKE_PREFIX_PATH=$vcpkgRoot" `
+            "-DFFMPEG_ROOT=$vcpkgRoot"
+          cmake --build --preset windows-msvc
+          ctest --preset windows-msvc --output-on-failure
+
+      - name: Install & verify external MSVC SDK consumer
+        shell: pwsh
+        run: |
+          cmake --install build/windows-msvc --prefix build/sdk-msvc
+          python scripts/deploy/smoke-test-sdk.py --sdk-dir build/sdk-msvc

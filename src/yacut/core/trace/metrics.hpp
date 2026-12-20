@@ -20,6 +20,7 @@
 #include <string_view>
 
 #include "yacut/core/runtime/request.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -46,7 +47,7 @@ class MetricsSink {
 };
 
 // 采集门面。可注入单调时钟，便于确定性测试。
-class Metrics {
+class YACUT_API Metrics {
  public:
   using Clock = std::chrono::steady_clock;
   using NowFunction = Clock::time_point (*)() noexcept;
@@ -69,7 +70,7 @@ class Metrics {
 };
 
 // 只在启用时读取时钟。作为协程局部对象放在调用方栈帧上，跨挂起安全。
-class PhaseTimer {
+class YACUT_API PhaseTimer {
  public:
   explicit PhaseTimer(const Metrics* metrics) noexcept;
 

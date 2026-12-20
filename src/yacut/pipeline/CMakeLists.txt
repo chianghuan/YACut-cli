@@ -29,7 +29,7 @@ add_library(yacut_pipeline STATIC
 
 add_library(yacut::pipeline ALIAS yacut_pipeline)
 
-target_include_directories(yacut_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_pipeline PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_compile_features(yacut_pipeline PUBLIC cxx_std_20)
 target_link_libraries(yacut_pipeline
   PUBLIC yacut::core yacut::hal

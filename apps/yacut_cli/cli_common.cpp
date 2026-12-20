@@ -13,14 +13,7 @@
 #include <utility>
 
 #include "yacut/draft/draft_asset.hpp"
-
-#if defined(YACUT_CLI_HAS_WINDOWS_BACKENDS)
-#include "yacut/platform/windows/windows_backends.hpp"
-#elif defined(YACUT_CLI_HAS_APPLE_BACKENDS)
-#include "yacut/platform/apple/apple_backends.hpp"
-#elif defined(YACUT_CLI_HAS_LINUX_BACKENDS)
-#include "yacut/platform/linux/linux_backends.hpp"
-#endif
+#include "yacut/sdk.hpp"
 
 namespace yacut::cli {
 namespace {
@@ -402,15 +395,7 @@ json serialize_diagnostics(const editor::PreflightReport& report) {
 // ---- Platform backend registration & draft editor opener -------------------
 
 void register_platform_backends(core::BackendRegistry& registry) {
-#if defined(YACUT_CLI_HAS_WINDOWS_BACKENDS)
-  static_cast<void>(platform::windows::register_windows_backends(registry));
-#elif defined(YACUT_CLI_HAS_APPLE_BACKENDS)
-  static_cast<void>(platform::apple::register_apple_backends(registry));
-#elif defined(YACUT_CLI_HAS_LINUX_BACKENDS)
-  static_cast<void>(platform::linux_platform::register_linux_backends(registry));
-#else
-  static_cast<void>(registry);
-#endif
+  static_cast<void>(yacut::register_default_backends(registry));
 }
 
 std::optional<OpenedDraftEditor> open_draft_editor(

@@ -602,33 +602,88 @@ def _bundle_linux(
     return sorted(bundled.values(), key=lambda p: p.name.lower())
 
 
-def _find_strip() -> Optional[str]:
-    found = shutil.which("strip")
+def _find_tool(name: str) -> Optional[str]:
+    found = shutil.which(name)
     if found:
         return found
-    for fallback in (
-        r"C:\msys64\ucrt64\bin\strip.exe",
-        r"C:\msys64\mingw64\bin\strip.exe",
-        r"C:\msys64\clang64\bin\strip.exe",
+    exe_suffix = ".exe" if platform.system() == "Windows" else ""
+    for fallback_dir in (
+        r"C:\msys64\ucrt64\bin",
+        r"C:\msys64\mingw64\bin",
+        r"C:\msys64\clang64\bin",
     ):
-        if pathlib.Path(fallback).is_file():
-            return fallback
+        candidate = pathlib.Path(fallback_dir) / f"{name}{exe_suffix}"
+        if candidate.is_file():
+            return str(candidate)
     return None
 
 
-def _strip_binary(exe_path: pathlib.Path, system: str) -> None:
-    strip_bin = _find_strip()
+def _strip_binary(
+    binary_path: pathlib.Path,
+    system: str,
+    *,
+    is_shared_lib: bool = False,
+    symbols_dir: Optional[pathlib.Path] = None,
+) -> Optional[pathlib.Path]:
+    """Strip debug symbols from binary_path; optionally split detached debug info into symbols_dir."""
+    strip_bin = _find_tool("strip")
     if not strip_bin:
-        print("[bundle] Note: strip not found; keeping symbols in bundled binary.")
-        return
-    before = exe_path.stat().st_size
-    flag = "-x" if system == "Darwin" else "--strip-all"
-    proc = _run([strip_bin, flag, str(exe_path)], check=False, capture=True)
+        print(f"[bundle] Note: strip not found; keeping symbols in {binary_path.name}.")
+        return None
+
+    before = binary_path.stat().st_size
+    detached_path: Optional[pathlib.Path] = None
+
+    if symbols_dir is not None:
+        symbols_dir.mkdir(parents=True, exist_ok=True)
+        if system == "Darwin":
+            dsymutil = shutil.which("dsymutil")
+            if dsymutil:
+                dsym_out = symbols_dir / f"{binary_path.name}.dSYM"
+                if dsym_out.exists():
+                    shutil.rmtree(dsym_out, ignore_errors=True)
+                proc = _run([dsymutil, str(binary_path), "-o", str(dsym_out)], check=False, capture=True)
+                if proc.returncode == 0 and dsym_out.exists():
+                    detached_path = dsym_out
+        else:
+            objcopy_bin = _find_tool("objcopy")
+            if objcopy_bin:
+                debug_out = symbols_dir / f"{binary_path.name}.debug"
+                proc = _run(
+                    [objcopy_bin, "--only-keep-debug", str(binary_path), str(debug_out)],
+                    check=False,
+                    capture=True,
+                )
+                if proc.returncode == 0 and debug_out.is_file():
+                    detached_path = debug_out
+
+    if system == "Darwin":
+        flag = "-x"
+    elif is_shared_lib:
+        flag = "--strip-unneeded"
+    else:
+        flag = "--strip-all"
+
+    proc = _run([strip_bin, flag, str(binary_path)], check=False, capture=True)
     if proc.returncode != 0:
-        print(f"[bundle] WARNING: strip failed (exit {proc.returncode}); keeping unstripped binary.")
-        return
-    after = exe_path.stat().st_size
-    print(f"[bundle] Stripped {exe_path.name}: {_format_bytes(before)} -> {_format_bytes(after)}")
+        print(f"[bundle] WARNING: strip failed for {binary_path.name} (exit {proc.returncode}); keeping unstripped.")
+        return detached_path
+
+    if detached_path is not None and system != "Darwin":
+        objcopy_bin = _find_tool("objcopy")
+        if objcopy_bin:
+            # Run with cwd=symbols_dir so .gnu_debuglink stores only the basename (no build-machine path).
+            _run(
+                [objcopy_bin, f"--add-gnu-debuglink={detached_path.name}", str(binary_path)],
+                check=False,
+                capture=True,
+                cwd=symbols_dir,
+            )
+
+    after = binary_path.stat().st_size
+    sym_note = f" (detached -> {detached_path.name})" if detached_path is not None else ""
+    print(f"[bundle] Stripped {binary_path.name}: {_format_bytes(before)} -> {_format_bytes(after)}{sym_note}")
+    return detached_path
 
 
 def _dir_total_size(root: pathlib.Path) -> int:
@@ -664,7 +719,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--keep-symbols",
         action="store_true",
-        help="Keep debug symbols in the bundled binary (by default symbols are stripped).",
+        help="Keep debug symbols in the bundled binary (by default symbols are stripped and split).",
+    )
+    parser.add_argument(
+        "--symbols-dir",
+        type=pathlib.Path,
+        default=None,
+        help="Directory to write detached .debug/.dSYM files (default: <output-dir>-symbols).",
     )
     return parser.parse_args(argv)
 
@@ -677,8 +738,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     exe_name = "yacut.exe" if system == "Windows" else "yacut"
     exe_path = _install_or_copy_binary(build_dir, output_dir, exe_name)
+    detached_symbols: List[pathlib.Path] = []
     if not args.keep_symbols:
-        _strip_binary(exe_path, system)
+        symbols_dir = (
+            args.symbols_dir.resolve()
+            if args.symbols_dir is not None
+            else output_dir.parent / f"{output_dir.name}-symbols"
+        )
+        sym = _strip_binary(exe_path, system, is_shared_lib=False, symbols_dir=symbols_dir)
+        if sym is not None:
+            detached_symbols.append(sym)
         for lib_candidate in (
             output_dir / "bin" / "libyacut.dll",
             output_dir / "bin" / "yacut.dll",
@@ -686,7 +755,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_dir / "lib" / "libyacut.dylib",
         ):
             if lib_candidate.is_file():
-                _strip_binary(lib_candidate, system)
+                sym = _strip_binary(
+                    lib_candidate, system, is_shared_lib=True, symbols_dir=symbols_dir
+                )
+                if sym is not None:
+                    detached_symbols.append(sym)
 
     if system == "Windows":
         bundled_libs = _bundle_windows(exe_path, build_dir, output_dir)
@@ -721,6 +794,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"  Output dir : {output_dir}")
     print(f"  Binary     : {exe_path.relative_to(output_dir).as_posix()} ({_format_bytes(exe_size)})")
     print(f"  Bundled    : {len(bundled_libs)} {lib_label}")
+    if detached_symbols:
+        print(f"  Symbols    : {detached_symbols[0].parent} ({len(detached_symbols)} file(s))")
     print(f"  Notices    : {notices_out.relative_to(output_dir).as_posix()}")
     print(f"  Total size : {_format_bytes(total_size)}")
     return 0

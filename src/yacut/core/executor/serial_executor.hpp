@@ -18,6 +18,7 @@
 #include <mutex>
 
 #include "yacut/core/executor/executor.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -36,7 +37,7 @@ inline thread_local const SerialExecutorState* current_strand = nullptr;
 
 }  // namespace detail
 
-class SerialExecutor final : public Executor {
+class YACUT_API SerialExecutor final : public Executor {
  public:
   explicit SerialExecutor(Executor& base) noexcept;
 

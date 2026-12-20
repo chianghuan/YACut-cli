@@ -3,6 +3,24 @@
 # YACut C++20 SDK CMake package configuration.
 # Provides target: YACut::yacut
 
+set(YACut_SHARED @YACUT_CONFIG_IS_SHARED@)
+set(YACut_HAS_OCIO @YACUT_CONFIG_HAS_OCIO@)
+
+if(NOT YACut_SHARED)
+  include(CMakeFindDependencyMacro)
+  set(_yacut_saved_module_path "${CMAKE_MODULE_PATH}")
+  list(PREPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}")
+  find_dependency(FFMPEG)
+  set(CMAKE_MODULE_PATH "${_yacut_saved_module_path}")
+  unset(_yacut_saved_module_path)
+  if(YACut_HAS_OCIO)
+    find_dependency(OpenColorIO CONFIG)
+  endif()
+  if(UNIX AND NOT APPLE)
+    find_dependency(Threads)
+  endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/YACutTargets.cmake")
 
 check_required_components(YACut)

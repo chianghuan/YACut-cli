@@ -31,8 +31,8 @@ inline constexpr std::string_view kWicImageEncoderName = "wic";
 YACUT_API core::Status register_windows_backends(core::BackendRegistry& registry);
 
 // 创建共享 D3D11 NV12/P010 纹理与 NT Handle 的工厂（供 Vulkan 零拷贝导出直通硬件编码器）。
-std::function<std::shared_ptr<hal::ExternalPlatformBufferBox>(std::uint32_t, std::uint32_t,
-                                                              hal::PixelFormat)>
+YACUT_API std::function<std::shared_ptr<hal::ExternalPlatformBufferBox>(
+    std::uint32_t, std::uint32_t, hal::PixelFormat)>
 make_d3d11_export_surface_allocator();
 
 }  // namespace yacut::platform::windows

@@ -99,8 +99,8 @@ endif()
 add_library(yacut::core ALIAS yacut_core)
 
 target_include_directories(yacut_core PUBLIC
-  ${PROJECT_SOURCE_DIR}/src
-  ${CMAKE_BINARY_DIR}/generated
+  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
+  $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/generated>
 )
 # vendored 单头按 SYSTEM 包含，避免第三方告警触发 -Werror / /WX。
 target_include_directories(yacut_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)

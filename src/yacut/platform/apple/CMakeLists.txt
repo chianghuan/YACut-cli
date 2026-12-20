@@ -35,7 +35,7 @@ set_source_files_properties(
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
 )
 
-target_include_directories(yacut_platform_apple PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_platform_apple PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_link_libraries(yacut_platform_apple
   PUBLIC yacut::core yacut::hal
   PRIVATE

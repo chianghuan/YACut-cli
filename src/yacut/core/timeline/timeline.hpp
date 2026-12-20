@@ -18,6 +18,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/request.hpp"  // TrackId
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -66,20 +67,20 @@ struct Clip {
 };
 
 // 有符号源速率：正向为 +speed，倒放为 -speed。
-double source_rate(const Clip& clip) noexcept;
+YACUT_API double source_rate(const Clip& clip) noexcept;
 
 // 片段在时间线上的时长（源区间长度 / speed，四舍五入到 ns）。
-Timestamp clip_duration(const Clip& clip) noexcept;
+YACUT_API Timestamp clip_duration(const Clip& clip) noexcept;
 
 // 片段在时间线上的终点（不含）。
-Timestamp clip_end(const Clip& clip) noexcept;
+YACUT_API Timestamp clip_end(const Clip& clip) noexcept;
 
 // 时间线时刻 -> 源时刻（纯函数，不做区间裁剪，允许外插）。
 // 音频按 [warp(t0), warp(t1)) 取源样本区间，不得另建映射。
-Timestamp warp(const Clip& clip, Timestamp timeline_ts) noexcept;
+YACUT_API Timestamp warp(const Clip& clip, Timestamp timeline_ts) noexcept;
 
 // 源时刻 -> 时间线时刻，warp 的逆；用于往返一致性判据。
-Timestamp unwarp(const Clip& clip, Timestamp source_ts) noexcept;
+YACUT_API Timestamp unwarp(const Clip& clip, Timestamp source_ts) noexcept;
 
 // 单个活动片段：指向片段 + 该时刻的源时刻。
 // 指针在下一次 add_clip 之前有效（片段容器可能重排）。
@@ -94,7 +95,7 @@ struct TrackQuery {
   std::vector<ActiveClip> clips;  // 转场重叠时为两个（按时间线起点升序）
 };
 
-class Timeline {
+class YACUT_API Timeline {
  public:
   // 添加片段。speed <= 0、trim 方向与 reversed 矛盾、timeline_start < 0、
   // source_in == source_out 时返回 invalid_argument。
@@ -118,6 +119,7 @@ class Timeline {
 
 // 控制面解析：把某时刻的活动片段展开为逐轨素材请求。
 // 同一轨道在转场重叠时会得到两个请求（按时间线起点升序）；无片段的轨道不出现。
-std::vector<ClipRequest> resolve_clip_requests(const Timeline& timeline, Timestamp timeline_ts);
+YACUT_API std::vector<ClipRequest> resolve_clip_requests(const Timeline& timeline,
+                                                         Timestamp timeline_ts);
 
 }  // namespace yacut::core

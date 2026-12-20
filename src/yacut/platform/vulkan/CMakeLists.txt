@@ -78,7 +78,7 @@ add_library(yacut_platform_vulkan STATIC
 add_library(yacut::platform_vulkan ALIAS yacut_platform_vulkan)
 
 target_include_directories(yacut_platform_vulkan
-  PUBLIC  ${PROJECT_SOURCE_DIR}/src
+  PUBLIC  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
   PRIVATE "${VULKAN_SHADER_OUT_DIR}"
 )
 target_include_directories(yacut_platform_vulkan SYSTEM PRIVATE ${_YACUT_VULKAN_INC_DIRS})

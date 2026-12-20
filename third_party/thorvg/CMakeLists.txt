@@ -58,8 +58,8 @@ add_library(yacut_thorvg STATIC
 
 target_include_directories(yacut_thorvg
   PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/inc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/lottie"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/lottie>"
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/common"

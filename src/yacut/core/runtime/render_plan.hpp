@@ -31,6 +31,7 @@
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/timeline/timeline.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -214,21 +215,21 @@ using SequenceSpecSnapshot = std::shared_ptr<const SequenceSpec>;
 
 // 纯函数：按 pts 为整条序列构建精确的本帧微 DAG（仅含活跃节点，零重资源）。
 // effect_params 为可选的每帧实时变换覆盖表（不影响拓扑结构）。
-RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts,
-                             const EffectParams* effect_params = nullptr);
+YACUT_API RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts,
+                                       const EffectParams* effect_params = nullptr);
 
 // Dry-Run 依赖提取：扫出 plan 中全部 ClipDecodeOp（穿透复合片段嵌套、转场与跨轨遮罩）。
-std::vector<ClipDecodeOp> extract_decode_targets(const RenderPlan& plan);
+YACUT_API std::vector<ClipDecodeOp> extract_decode_targets(const RenderPlan& plan);
 
 // 校验 RenderPlan 的 DAG 不变量（严格拓扑序、输入端口不越界、root 有效）。
-bool validate_render_plan(const RenderPlan& plan) noexcept;
+YACUT_API bool validate_render_plan(const RenderPlan& plan) noexcept;
 
 // 生成可读的微图转储文本（用于日志排查与单测诊断）。
-std::string dump_render_plan(const RenderPlan& plan);
+YACUT_API std::string dump_render_plan(const RenderPlan& plan);
 
 // 带区间模板缓存的规划器：基于不可变 SequenceSpecSnapshot 判定同代同区间，
 // 复用节点拓扑并原地更新时间戳、转场进度与每帧 EffectParams（杜绝裸指针悬空与 ABA 复用）。
-class CachedRenderPlanBuilder {
+class YACUT_API CachedRenderPlanBuilder {
  public:
   RenderPlan build(const SequenceSpecSnapshot& spec, Timestamp pts,
                    const EffectParams* effect_params = nullptr);

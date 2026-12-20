@@ -9,7 +9,7 @@ add_library(yacut_effect STATIC
 
 add_library(yacut::effect ALIAS yacut_effect)
 
-target_include_directories(yacut_effect PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_effect PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_include_directories(yacut_effect SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
 target_link_libraries(yacut_effect

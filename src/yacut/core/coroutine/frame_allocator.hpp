@@ -16,14 +16,16 @@
 #include <cstddef>
 #include <mutex>
 
+#include "yacut/export.hpp"
+
 namespace yacut::core {
 
 namespace detail {
 struct FramePoolState;
-void* allocate_coroutine_frame(std::size_t frame_size);
+YACUT_API void* allocate_coroutine_frame(std::size_t frame_size);
 }  // namespace detail
 
-class CoroutineFramePool {
+class YACUT_API CoroutineFramePool {
  public:
   static constexpr std::size_t kMinBlockSize = 256;
   static constexpr std::size_t kMaxBlockSize = 4096;
@@ -45,7 +47,7 @@ class CoroutineFramePool {
   std::size_t retained_block_count() const;
 
  private:
-  friend void* detail::allocate_coroutine_frame(std::size_t frame_size);
+  friend YACUT_API void* detail::allocate_coroutine_frame(std::size_t frame_size);
 
   void* allocate(std::size_t frame_size);
   static std::size_t class_index(std::size_t block_size) noexcept;
@@ -56,7 +58,7 @@ class CoroutineFramePool {
 };
 
 // 在作用域内绑定当前线程的帧分配池。
-class FramePoolScope {
+class YACUT_API FramePoolScope {
  public:
   explicit FramePoolScope(CoroutineFramePool& pool) noexcept;
   ~FramePoolScope();
@@ -71,12 +73,12 @@ class FramePoolScope {
 namespace detail {
 
 // 无池时回退到全局分配；两种情况都带内部头，释放路径统一。
-void* allocate_coroutine_frame(std::size_t frame_size);
+YACUT_API void* allocate_coroutine_frame(std::size_t frame_size);
 
-void deallocate_coroutine_frame(void* block) noexcept;
+YACUT_API void deallocate_coroutine_frame(void* block) noexcept;
 
 // 诊断用：当前通过上述分配器创建、尚未销毁的协程帧数。
-std::size_t live_coroutine_frames() noexcept;
+YACUT_API std::size_t live_coroutine_frames() noexcept;
 
 }  // namespace detail
 

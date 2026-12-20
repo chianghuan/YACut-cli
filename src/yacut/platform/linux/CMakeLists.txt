@@ -8,7 +8,7 @@ add_library(yacut_platform_linux STATIC
 )
 add_library(yacut::platform_linux ALIAS yacut_platform_linux)
 
-target_include_directories(yacut_platform_linux PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_platform_linux PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_link_libraries(yacut_platform_linux
   PUBLIC yacut::platform_common
   PRIVATE ${CMAKE_DL_LIBS} Threads::Threads)

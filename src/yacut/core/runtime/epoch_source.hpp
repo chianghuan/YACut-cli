@@ -28,12 +28,13 @@
 
 #include "yacut/core/runtime/cancel_view.hpp"
 #include "yacut/core/runtime/request.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
 class TokenAdmission;
 
-class EpochSource {
+class YACUT_API EpochSource {
  public:
   explicit EpochSource(std::uint64_t epoch = 0) noexcept;
 

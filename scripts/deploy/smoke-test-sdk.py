@@ -49,6 +49,7 @@ CONSUMER_MAIN_CPP = """\
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/editor/presets.hpp"
+#include "yacut/sdk.hpp"
 
 namespace {
 
@@ -82,6 +83,12 @@ int main(int argc, char** argv) {
   auto ed = yacut::editor::YACutEditor::create(std::move(cfg));
   if (!ed) {
     std::cerr << "FAIL: YACutEditor::create failed\\n";
+    return 1;
+  }
+
+  const auto backend_status = yacut::register_default_backends(ed.value()->backends());
+  if (!backend_status.ok()) {
+    std::cerr << "FAIL: register_default_backends failed\\n";
     return 1;
   }
 

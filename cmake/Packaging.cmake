@@ -23,11 +23,32 @@ if(TARGET yacut)
     FILE_SET HEADERS DESTINATION include
   )
 
+  if(NOT YACUT_BUILD_SHARED AND YACUT_STATIC_EXPORT_TARGETS)
+    install(TARGETS ${YACUT_STATIC_EXPORT_TARGETS}
+      EXPORT YACutTargets
+      ARCHIVE DESTINATION lib/yacut_internal
+    )
+    install(FILES "${PROJECT_SOURCE_DIR}/cmake/FindFFMPEG.cmake"
+      DESTINATION lib/cmake/YACut
+    )
+  endif()
+
   install(EXPORT YACutTargets
     FILE YACutTargets.cmake
     NAMESPACE YACut::
     DESTINATION lib/cmake/YACut
   )
+
+  if(YACUT_BUILD_SHARED)
+    set(YACUT_CONFIG_IS_SHARED ON)
+  else()
+    set(YACUT_CONFIG_IS_SHARED OFF)
+  endif()
+  if(YACUT_OCIO_ENABLED)
+    set(YACUT_CONFIG_HAS_OCIO ON)
+  else()
+    set(YACUT_CONFIG_HAS_OCIO OFF)
+  endif()
 
   configure_package_config_file(
     "${PROJECT_SOURCE_DIR}/cmake/YACutConfig.cmake.in"

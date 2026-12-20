@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "yacut/core/audio_layout.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -53,7 +54,7 @@ struct BiquadState {
 };
 
 // 4x 多相 FIR 过采样器（48 抽头 = 4 相 × 12 抽头，群延迟 5 样本）。
-struct Oversampler4xChannel {
+struct YACUT_API Oversampler4xChannel {
   static constexpr std::size_t kTaps = 12;
   static constexpr std::size_t kGroupDelay = 5;
 
@@ -71,7 +72,7 @@ struct Oversampler4xChannel {
 
 }  // namespace detail
 
-class LoudnessMeter final {
+class YACUT_API LoudnessMeter final {
  public:
   LoudnessMeter(std::uint32_t sample_rate, ChannelLayout layout);
   LoudnessMeter(std::uint32_t sample_rate, std::uint32_t channels);
@@ -130,7 +131,7 @@ class LoudnessMeter final {
   double true_peak_linear_ = 0.0;
 };
 
-class TruePeakLimiter final {
+class YACUT_API TruePeakLimiter final {
  public:
   TruePeakLimiter(std::uint32_t sample_rate, std::uint32_t channels, float ceiling_dbtp = -1.0F,
                   float lookahead_ms = 5.0F, float release_ms = 50.0F);

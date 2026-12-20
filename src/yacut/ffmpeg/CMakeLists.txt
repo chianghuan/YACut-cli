@@ -44,7 +44,7 @@ add_library(yacut_ffmpeg STATIC
 )
 add_library(yacut::ffmpeg ALIAS yacut_ffmpeg)
 
-target_include_directories(yacut_ffmpeg PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_ffmpeg PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 # FFMPEG::FFMPEG 是导入目标，其头目录按 SYSTEM 处理，避免第三方头告警触发 -Werror。
 target_link_libraries(yacut_ffmpeg
   PUBLIC yacut::core yacut::hal
@@ -53,6 +53,6 @@ if(WIN32)
   target_link_libraries(yacut_ffmpeg PRIVATE d3d11)
 endif()
 if(YACUT_BUILD_TESTS)
-  target_compile_definitions(yacut_ffmpeg PUBLIC YACUT_AUDIO_ENCODER_TESTING=1)
+  target_compile_definitions(yacut_ffmpeg PUBLIC $<BUILD_INTERFACE:YACUT_AUDIO_ENCODER_TESTING=1>)
 endif()
 yacut_set_project_options(yacut_ffmpeg)

@@ -28,6 +28,8 @@
 #include <variant>
 #include <vector>
 
+#include "yacut/export.hpp"
+
 namespace yacut::core {
 
 // ---- 显式值类型枚举（面向动态 Shader/Effect 绑定与无 IO 解析保真） --------
@@ -44,8 +46,8 @@ enum class AnimValueType : std::uint8_t {
   string,
 };
 
-std::string_view anim_value_type_name(AnimValueType type) noexcept;
-std::optional<AnimValueType> parse_anim_value_type(std::string_view name) noexcept;
+YACUT_API std::string_view anim_value_type_name(AnimValueType type) noexcept;
+YACUT_API std::optional<AnimValueType> parse_anim_value_type(std::string_view name) noexcept;
 
 // ---- 基础值类型 ----------------------------------------------------------
 
@@ -99,7 +101,7 @@ enum class StringInterpMode : std::uint8_t {
 
 // 任意精度十进制大数（规范化表示：无前导零、无尾随小数零、0 恒为非负），
 // 插值在整数域内按高精度比例计算，不经 double 降精度。
-struct BigNumber {
+struct YACUT_API BigNumber {
   bool negative = false;
   // 去掉小数点后的纯十进制无符号数字串（如 "-12.34" -> negative=true, digits="1234", scale=2）。
   std::string digits = "0";
@@ -127,26 +129,26 @@ enum class EasingKind : std::uint8_t {
   handles,  // Value Graph 相对偏移控制柄 (dt, dv)
 };
 
-std::string_view easing_kind_name(EasingKind kind) noexcept;
-std::optional<EasingKind> parse_easing_kind(std::string_view name) noexcept;
+YACUT_API std::string_view easing_kind_name(EasingKind kind) noexcept;
+YACUT_API std::optional<EasingKind> parse_easing_kind(std::string_view name) noexcept;
 
 // 归一化 [0,1] 三次贝塞尔求值：给定 x ∈ [0, 1]，求参数 s 使 X(s)=x，返回 Y(s)。
 // x1/x2 自动 clamp 到 [0, 1] 保证单调；y1/y2 允许超出 [0, 1]（支持过冲）。
-double eval_cubic_bezier_1d(double x1, double y1, double x2, double y2, double x) noexcept;
+YACUT_API double eval_cubic_bezier_1d(double x1, double y1, double x2, double y2, double x) noexcept;
 
 // Value Graph 4 点三次贝塞尔段求值：直接由真实 (t, v) 控制点求 v(t)。
 // p1_t / p2_t 自动 clamp 到 [t0, t1] 保证 t(s) 单调递增。
-double eval_cubic_bezier_segment(double t0, double v0, double p1_t, double p1_v, double p2_t,
-                                 double p2_v, double t1, double v1, double t) noexcept;
+YACUT_API double eval_cubic_bezier_segment(double t0, double v0, double p1_t, double p1_v, double p2_t,
+                                           double p2_v, double t1, double v1, double t) noexcept;
 
 // 通用时间缓动求值：raw_u ∈ [0, 1] -> 缓动进度 u（bezier 允许过冲）。
-double eval_easing(EasingKind kind, const std::array<float, 4>& ease, double raw_u) noexcept;
+YACUT_API double eval_easing(EasingKind kind, const std::array<float, 4>& ease, double raw_u) noexcept;
 
 // Vec2 / Vec3 空间贝塞尔路径求值（内置弧长参数化，保证 linear 缓动下沿弧线匀速运动）。
-Vec2 eval_spatial_bezier(const Vec2& p0, const Vec2& out_tangent, const Vec2& in_tangent,
-                         const Vec2& p1, double u) noexcept;
-Vec3 eval_spatial_bezier(const Vec3& p0, const Vec3& out_tangent, const Vec3& in_tangent,
-                         const Vec3& p1, double u) noexcept;
+YACUT_API Vec2 eval_spatial_bezier(const Vec2& p0, const Vec2& out_tangent, const Vec2& in_tangent,
+                                   const Vec2& p1, double u) noexcept;
+YACUT_API Vec3 eval_spatial_bezier(const Vec3& p0, const Vec3& out_tangent, const Vec3& in_tangent,
+                                   const Vec3& p1, double u) noexcept;
 
 // ---- 类型特化插值器 ------------------------------------------------------
 
@@ -220,14 +222,14 @@ struct ValueInterpolator<Vec4> {
 
 template <>
 struct ValueInterpolator<ColorRGBA> {
-  static ColorRGBA lerp(const ColorRGBA& a, const ColorRGBA& b, double u,
-                        std::uint8_t mode = 0) noexcept;
+  static YACUT_API ColorRGBA lerp(const ColorRGBA& a, const ColorRGBA& b, double u,
+                                  std::uint8_t mode = 0) noexcept;
 };
 
 template <>
 struct ValueInterpolator<std::string> {
-  static std::string lerp(const std::string& a, const std::string& b, double u,
-                          std::uint8_t mode = 0);
+  static YACUT_API std::string lerp(const std::string& a, const std::string& b, double u,
+                                    std::uint8_t mode = 0);
 };
 
 // ---- 空间切线可选存储（仅 Vec2 / Vec3 启用，其余类型零开销） --------------
@@ -412,9 +414,9 @@ using AnimValue =
 using EvaluatedValue = std::variant<double, std::int64_t, BigNumber, bool, Vec2, Vec3, Vec4,
                                     ColorRGBA, std::string>;
 
-AnimValueType anim_value_type(const AnimValue& value) noexcept;
-AnimValueType evaluated_value_type(const EvaluatedValue& value) noexcept;
-EvaluatedValue eval_anim_value(const AnimValue& value, double t);
+YACUT_API AnimValueType anim_value_type(const AnimValue& value) noexcept;
+YACUT_API AnimValueType evaluated_value_type(const EvaluatedValue& value) noexcept;
+YACUT_API EvaluatedValue eval_anim_value(const AnimValue& value, double t);
 
 // Shader / Effect 参数反射描述（供后续动态 EffectBinder 校验与 Uniform Buffer 打包）。
 struct ParamSchema {

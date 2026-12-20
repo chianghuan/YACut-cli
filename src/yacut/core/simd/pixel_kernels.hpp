@@ -12,6 +12,7 @@
 #include <cstdint>
 
 #include "yacut/core/video_types.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core::simd {
 
@@ -47,18 +48,20 @@ struct YuvToRgbParams {
 };
 
 // YUV420P / NV12 → RGBA8 / BGRA8 色彩转换（按运行期 CPU 能力自动分派 NEON / AVX2 / Scalar）。
-void yuv420_to_rgb32(const YuvToRgbParams& params) noexcept;
+YACUT_API void yuv420_to_rgb32(const YuvToRgbParams& params) noexcept;
 
 // 单像素 BGRA 整数定点混合（支持 source_over / add / multiply 与不透明短路）。
-void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is_rgba,
-                      std::uint32_t opacity_u8, BlendMode mode, bool dst_is_black) noexcept;
+YACUT_API void blend_pixel_bgra(std::uint8_t* dst, const std::uint8_t* src, bool source_is_rgba,
+                                std::uint32_t opacity_u8, BlendMode mode,
+                                bool dst_is_black) noexcept;
 
 // 1:1 缩放、opacity=1、source_over 整行快速合成：全不透明像素走 SIMD 直拷/通道交换，
 // 含半透明像素自动回落精确混合。
-void blit_row_1to1_source_over(std::uint8_t* dst, const std::uint8_t* src, std::size_t pixel_count,
-                               bool source_is_rgba, bool dst_is_black) noexcept;
+YACUT_API void blit_row_1to1_source_over(std::uint8_t* dst, const std::uint8_t* src,
+                                         std::size_t pixel_count, bool source_is_rgba,
+                                         bool dst_is_black) noexcept;
 
 // 返回当前运行期激活的像素内核后端名（"neon" / "avx2" / "scalar"），用于诊断与测试。
-const char* active_pixel_kernel_backend() noexcept;
+YACUT_API const char* active_pixel_kernel_backend() noexcept;
 
 }  // namespace yacut::core::simd

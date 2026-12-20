@@ -15,6 +15,7 @@
 
 #include "yacut/core/animation/anim_track.hpp"   // Vec2
 #include "yacut/core/runtime/effect_params.hpp"  // LayerTransform, LayerCrop
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -38,28 +39,30 @@ struct LayerBounds {
 };
 
 // 将像素制 LayerTransform（不含旋转）转为 4x4 列主序仿射矩阵。
-std::array<float, 16> transform_matrix(const LayerTransform& transform) noexcept;
+YACUT_API std::array<float, 16> transform_matrix(const LayerTransform& transform) noexcept;
 
 // 将源图等比 letterbox 适配到画布后再叠加 LayerTransform（含围绕 anchor 的顺时针旋转）的
 // 4x4 列主序矩阵。CompositorOp 与 compute_layer_bounds 共用同一份实现。
-std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
-                                           std::uint32_t src_width, std::uint32_t src_height,
-                                           std::uint32_t canvas_width,
-                                           std::uint32_t canvas_height) noexcept;
+YACUT_API std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
+                                                     std::uint32_t src_width,
+                                                     std::uint32_t src_height,
+                                                     std::uint32_t canvas_width,
+                                                     std::uint32_t canvas_height) noexcept;
 
 // 纯 CPU 计算某时刻图层在画布像素空间下的 OBB / AABB / 锚点。
 // 当 transform 中已含 rotation_deg / anchor_x / anchor_y 时直接使用；也可通过可选参数覆盖。
-LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
-                                 std::uint32_t canvas_width, std::uint32_t canvas_height,
-                                 const LayerTransform& transform, const LayerCrop& crop = {}) noexcept;
+YACUT_API LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
+                                           std::uint32_t canvas_width, std::uint32_t canvas_height,
+                                           const LayerTransform& transform,
+                                           const LayerCrop& crop = {}) noexcept;
 
 // 便捷重载（显式覆盖旋转角与锚点）。
-LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
-                                 std::uint32_t canvas_width, std::uint32_t canvas_height,
-                                 const LayerTransform& transform, const LayerCrop& crop,
-                                 double rotation_deg, Vec2 anchor_norm) noexcept;
+YACUT_API LayerBounds compute_layer_bounds(std::uint32_t src_width, std::uint32_t src_height,
+                                           std::uint32_t canvas_width, std::uint32_t canvas_height,
+                                           const LayerTransform& transform, const LayerCrop& crop,
+                                           double rotation_deg, Vec2 anchor_norm) noexcept;
 
 // 判断画布像素点 canvas_pt 是否落在 LayerBounds 的 OBB 凸四边形内（兼容负缩放镜像翻转）。
-bool point_in_obb(const LayerBounds& bounds, Vec2 canvas_pt) noexcept;
+YACUT_API bool point_in_obb(const LayerBounds& bounds, Vec2 canvas_pt) noexcept;
 
 }  // namespace yacut::core

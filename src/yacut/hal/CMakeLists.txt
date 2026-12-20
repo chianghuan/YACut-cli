@@ -7,7 +7,7 @@
 
 add_library(yacut_hal INTERFACE)
 add_library(yacut::hal ALIAS yacut_hal)
-target_include_directories(yacut_hal INTERFACE ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_hal INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_compile_features(yacut_hal INTERFACE cxx_std_20)
 target_link_libraries(yacut_hal INTERFACE yacut_core)
 

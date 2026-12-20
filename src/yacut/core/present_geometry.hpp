@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+#include "yacut/export.hpp"
+
 namespace yacut::core {
 
 // 预览 VideoSurface 与导出编码前 Resample 共用的画幅填充模式。
@@ -34,12 +36,14 @@ struct PresentMapping {
 };
 
 // 按指定 FillMode 计算源画布到目标尺寸的映射。任一维度为 0 时返回空矩形。
-PresentMapping compute_present_mapping(std::uint32_t canvas_width, std::uint32_t canvas_height,
-                                       std::uint32_t target_width, std::uint32_t target_height,
-                                       FillMode mode = FillMode::aspect_fit) noexcept;
+YACUT_API PresentMapping compute_present_mapping(std::uint32_t canvas_width,
+                                                 std::uint32_t canvas_height,
+                                                 std::uint32_t target_width,
+                                                 std::uint32_t target_height,
+                                                 FillMode mode = FillMode::aspect_fit) noexcept;
 
 // 等比缩放（aspect_fit 便捷入口）：短边受约束，结果居中。任一维度为 0 时返回空矩形。
-PresentRect fit_into(std::uint32_t canvas_width, std::uint32_t canvas_height,
-                     std::uint32_t viewport_width, std::uint32_t viewport_height) noexcept;
+YACUT_API PresentRect fit_into(std::uint32_t canvas_width, std::uint32_t canvas_height,
+                               std::uint32_t viewport_width, std::uint32_t viewport_height) noexcept;
 
 }  // namespace yacut::core

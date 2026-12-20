@@ -41,7 +41,7 @@ add_library(yacut_editor STATIC
 
 add_library(yacut::editor ALIAS yacut_editor)
 
-target_include_directories(yacut_editor PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_include_directories(yacut_editor PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect

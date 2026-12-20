@@ -16,6 +16,8 @@
 #include <functional>
 #include <mutex>
 
+#include "yacut/export.hpp"
+
 namespace yacut::core {
 
 struct MediaClockSnapshot {
@@ -38,7 +40,7 @@ class IMediaClock {
 
 // 基于单调墙钟锚点反演的默认主时钟实现。
 // 支持注入 NowFn，便于单元测试确定性推进时间。
-class WallMediaClock final : public IMediaClock {
+class YACUT_API WallMediaClock final : public IMediaClock {
  public:
   using TimePoint = std::chrono::steady_clock::time_point;
   using NowFn = std::function<TimePoint()>;

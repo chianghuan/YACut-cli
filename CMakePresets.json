@@ -100,6 +100,25 @@
         "YACUT_ENABLE_UBSAN": "ON",
         "YACUT_ALLOW_GPL_CODECS": "ON"
       }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows MSVC (Shared SDK + Tests)",
+      "description": "MSVC cl.exe + Ninja build verifying YACUT_API DLL export/import and MSVC warning-cleanliness",
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "YACUT_BUILD_SHARED": "ON",
+        "YACUT_BUILD_TESTS": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -126,6 +145,10 @@
     {
       "name": "fuzz",
       "configurePreset": "fuzz"
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc"
     }
   ],
   "testPresets": [
@@ -146,6 +169,13 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-msvc",
+      "configurePreset": "windows-msvc",
       "output": {
         "outputOnFailure": true
       }
