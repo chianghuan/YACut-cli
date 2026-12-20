@@ -15,15 +15,35 @@
 #include <utility>
 #include <vector>
 
-#include <lunasvg.h>
+#include <thorvg.h>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/pipeline/thorvg_init.hpp"
 
 namespace yacut::pipeline {
 namespace {
 
 constexpr std::uint64_t kMaxSvgFileBytes = 32ULL * 1024ULL * 1024ULL;
 constexpr std::uint32_t kMaxSvgRasterDimension = 8192U;
+
+struct PictureDeleter {
+  void operator()(tvg::Picture* pic) const noexcept {
+    if (pic != nullptr) {
+      tvg::Paint::rel(pic);
+    }
+  }
+};
+using PicturePtr = std::unique_ptr<tvg::Picture, PictureDeleter>;
+
+struct SwCanvasDeleter {
+  void operator()(tvg::SwCanvas* canvas) const noexcept {
+    if (canvas != nullptr) {
+      static_cast<void>(canvas->sync());
+      delete canvas;
+    }
+  }
+};
+using SwCanvasPtr = std::unique_ptr<tvg::SwCanvas, SwCanvasDeleter>;
 
 std::filesystem::path utf8_to_path(std::string_view utf8) {
   const std::u8string u8(utf8.begin(), utf8.end());
@@ -141,45 +161,6 @@ std::pair<std::uint32_t, std::uint32_t> resolve_raster_size(
   return {out_w, out_h};
 }
 
-// LunaSVG 输出 ARGB32 Premultiplied（小端内存序为 [B, G, R, A] 预乘）；
-// hal::IImageDecoder 契约要求直通 Alpha BGRA8（sRGB），以便 GPU/CPU 在线性空间正确预乘合成。
-void unpremultiply_argb32_to_straight_bgra8(const std::uint8_t* src, std::uint32_t src_stride,
-                                            std::uint8_t* dst, std::uint32_t width,
-                                            std::uint32_t height) noexcept {
-  const std::size_t dst_stride = static_cast<std::size_t>(width) * 4U;
-  for (std::uint32_t y = 0; y < height; ++y) {
-    const std::uint8_t* srow = src + static_cast<std::size_t>(y) * src_stride;
-    std::uint8_t* drow = dst + static_cast<std::size_t>(y) * dst_stride;
-    for (std::uint32_t x = 0; x < width; ++x) {
-      const std::size_t off = static_cast<std::size_t>(x) * 4U;
-      const std::uint8_t b = srow[off + 0];
-      const std::uint8_t g = srow[off + 1];
-      const std::uint8_t r = srow[off + 2];
-      const std::uint8_t a = srow[off + 3];
-      if (a == 0) {
-        drow[off + 0] = 0;
-        drow[off + 1] = 0;
-        drow[off + 2] = 0;
-        drow[off + 3] = 0;
-      } else if (a == 255) {
-        drow[off + 0] = b;
-        drow[off + 1] = g;
-        drow[off + 2] = r;
-        drow[off + 3] = 255;
-      } else {
-        const auto unpremul = [a](std::uint8_t c) noexcept -> std::uint8_t {
-          const std::uint32_t v = (static_cast<std::uint32_t>(c) * 255U + (a / 2U)) / a;
-          return static_cast<std::uint8_t>(v > 255U ? 255U : v);
-        };
-        drow[off + 0] = unpremul(b);
-        drow[off + 1] = unpremul(g);
-        drow[off + 2] = unpremul(r);
-        drow[off + 3] = a;
-      }
-    }
-  }
-}
-
 core::BufferHandle allocate_bgra_buffer(std::size_t bytes) {
   auto pool = std::make_unique<core::FrameBufferPool>(core::byte_buffer_traits(bytes), 1);
   return pool->acquire();
@@ -193,11 +174,24 @@ std::optional<SvgProbeInfo> probe_svg_file(std::string_view path) {
   if (!read_svg_bytes(path, svg_bytes, fsize)) {
     return std::nullopt;
   }
-  auto doc = lunasvg::Document::loadFromData(svg_bytes.data(), svg_bytes.size());
-  if (!doc) {
+  ensure_thorvg_initialized();
+
+  PicturePtr pic(tvg::Picture::gen());
+  if (!pic) {
     return std::nullopt;
   }
-  const auto [w, h] = resolve_raster_size(doc->width(), doc->height(), hal::ImageDecodeOptions{});
+  const std::string rpath = utf8_to_path(path).parent_path().string();
+  const tvg::Result loaded = pic->load(
+      svg_bytes.data(), static_cast<std::uint32_t>(svg_bytes.size()), "svg",
+      rpath.empty() ? nullptr : rpath.c_str(), /*copy=*/true);
+  if (loaded != tvg::Result::Success) {
+    return std::nullopt;
+  }
+
+  float raw_w = 0.0F;
+  float raw_h = 0.0F;
+  static_cast<void>(pic->size(&raw_w, &raw_h));
+  const auto [w, h] = resolve_raster_size(raw_w, raw_h, hal::ImageDecodeOptions{});
   if (w == 0 || h == 0) {
     return std::nullopt;
   }
@@ -215,41 +209,65 @@ core::Expected<hal::DecodedImage> SvgImageDecoder::decode_file(
   if (!read_svg_bytes(path, svg_bytes, fsize)) {
     return core::ErrorCode::unsupported_format;
   }
+  ensure_thorvg_initialized();
 
-  auto doc = lunasvg::Document::loadFromData(svg_bytes.data(), svg_bytes.size());
-  if (!doc) {
+  PicturePtr pic(tvg::Picture::gen());
+  if (!pic) {
+    return core::ErrorCode::decode_failed;
+  }
+  const std::string rpath = utf8_to_path(path).parent_path().string();
+  const tvg::Result loaded = pic->load(
+      svg_bytes.data(), static_cast<std::uint32_t>(svg_bytes.size()), "svg",
+      rpath.empty() ? nullptr : rpath.c_str(), /*copy=*/true);
+  if (loaded != tvg::Result::Success) {
     return core::ErrorCode::decode_failed;
   }
 
-  const auto [target_w, target_h] = resolve_raster_size(doc->width(), doc->height(), options);
+  float raw_w = 0.0F;
+  float raw_h = 0.0F;
+  static_cast<void>(pic->size(&raw_w, &raw_h));
+  const auto [target_w, target_h] = resolve_raster_size(raw_w, raw_h, options);
   if (target_w == 0 || target_h == 0) {
     return core::ErrorCode::decode_failed;
   }
+  static_cast<void>(pic->size(static_cast<float>(target_w), static_cast<float>(target_h)));
 
-  const lunasvg::Bitmap bitmap = doc->renderToBitmap(static_cast<int>(target_w),
-                                                     static_cast<int>(target_h), 0x00000000U);
-  if (bitmap.isNull() || bitmap.data() == nullptr || bitmap.width() <= 0 || bitmap.height() <= 0) {
-    return core::ErrorCode::decode_failed;
-  }
-
-  const auto out_w = static_cast<std::uint32_t>(bitmap.width());
-  const auto out_h = static_cast<std::uint32_t>(bitmap.height());
-  const std::size_t out_stride = static_cast<std::size_t>(out_w) * 4U;
-  const std::size_t total_bytes = out_stride * out_h;
-
+  const std::size_t out_stride = static_cast<std::size_t>(target_w) * 4U;
+  const std::size_t total_bytes = out_stride * target_h;
   core::BufferHandle handle = allocate_bgra_buffer(total_bytes);
   if (!handle.valid()) {
     return core::ErrorCode::decode_failed;
   }
 
-  unpremultiply_argb32_to_straight_bgra8(
-      bitmap.data(), static_cast<std::uint32_t>(bitmap.stride()),
-      static_cast<std::uint8_t*>(handle.data()), out_w, out_h);
+  SwCanvasPtr canvas(tvg::SwCanvas::gen());
+  if (!canvas) {
+    return core::ErrorCode::decode_failed;
+  }
+  auto* pixels = static_cast<std::uint32_t*>(handle.data());
+  // 小端 ARGB8888S 内存字节序为 [B, G, R, A] + Straight Alpha，零反预乘直出 BGRA8。
+  if (canvas->target(pixels, target_w, target_w, target_h, tvg::ColorSpace::ARGB8888S) !=
+      tvg::Result::Success) {
+    return core::ErrorCode::decode_failed;
+  }
+  if (canvas->add(pic.get()) != tvg::Result::Success) {
+    return core::ErrorCode::decode_failed;
+  }
+  // SwCanvas::add 成功后由 canvas 接管 Picture 生命周期。
+  static_cast<void>(pic.release());
+
+  const tvg::Result upd = canvas->update();
+  if (upd != tvg::Result::Success && upd != tvg::Result::InsufficientCondition) {
+    return core::ErrorCode::decode_failed;
+  }
+  if (canvas->draw(/*clear=*/true) != tvg::Result::Success ||
+      canvas->sync() != tvg::Result::Success) {
+    return core::ErrorCode::decode_failed;
+  }
 
   hal::DecodedImage out;
   out.frame = core::FrameRef(std::move(handle));
-  out.width = out_w;
-  out.height = out_h;
+  out.width = target_w;
+  out.height = target_h;
   out.stride = static_cast<std::uint32_t>(out_stride);
   out.format = hal::PixelFormat::bgra8;
   out.color = hal::ColorInfo{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,

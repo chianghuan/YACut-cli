@@ -3,7 +3,7 @@
 
 #pragma once
 
-// 跨平台 SVG 矢量图片解码器（基于 MIT LunaSVG + PlutoVG 静态源码内置，全端零系统依赖）：
+// 跨平台 SVG 矢量图片解码器（基于 MIT ThorVG v1.0.0 静态源码内置，全端零系统依赖）：
 // - 实现 hal::IImageDecoder 契约，输出直通 Alpha 的 BGRA8（TransferFunction::srgb）；
 // - 支持按 ImageDecodeOptions 目标尺寸上限矢量栅格化，不产生位图放大锯齿；
 // - 提供 probe_svg_file() 供 media_probe 快速探测 SVG 固有尺寸与元数据。
@@ -17,7 +17,7 @@
 
 namespace yacut::pipeline {
 
-inline constexpr std::string_view kSvgImageDecoderName = "lunasvg_image_decoder";
+inline constexpr std::string_view kSvgImageDecoderName = "thorvg_svg_image_decoder";
 
 struct SvgProbeInfo {
   std::uint32_t width = 0;

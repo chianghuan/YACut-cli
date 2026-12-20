@@ -1,4 +1,4 @@
-# Vendored MIT static build of ThorVG v1.0.0 (SW rasterizer + Lottie + embedded PNG/JPG/Raw loaders).
+# Vendored MIT static build of ThorVG v1.0.0 (SW rasterizer + SVG + Lottie + embedded PNG/JPG/Raw loaders).
 
 add_library(yacut_thorvg STATIC
   src/common/tvgColor.cpp
@@ -32,6 +32,13 @@ add_library(yacut_thorvg STATIC
   src/renderer/sw_engine/tvgSwShape.cpp
   src/renderer/sw_engine/tvgSwStroke.cpp
 
+  src/loaders/svg/tvgSvgCssStyle.cpp
+  src/loaders/svg/tvgSvgLoader.cpp
+  src/loaders/svg/tvgSvgPath.cpp
+  src/loaders/svg/tvgSvgSceneBuilder.cpp
+  src/loaders/svg/tvgSvgUtil.cpp
+  src/loaders/svg/tvgXmlParser.cpp
+
   src/loaders/lottie/tvgLottieAnimation.cpp
   src/loaders/lottie/tvgLottieBuilder.cpp
   src/loaders/lottie/tvgLottieExpressions.cpp
@@ -59,6 +66,7 @@ target_include_directories(yacut_thorvg
     "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/renderer/sw_engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/svg"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/png"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/jpg"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/loaders/raw"

@@ -17,6 +17,7 @@
 #include <thorvg.h>
 
 #include "yacut/core/runtime/buffer_pool.hpp"
+#include "yacut/pipeline/thorvg_init.hpp"
 
 namespace yacut::pipeline {
 namespace {
@@ -24,16 +25,6 @@ namespace {
 constexpr std::uintmax_t kMaxLottieFileBytes = 32ULL * 1024ULL * 1024ULL;
 constexpr std::uint32_t kDefaultMaxDimension = 4096U;
 constexpr std::size_t kLottieFramePoolSize = 8U;
-
-// 进程级单次初始化 ThorVG 引擎（使用 0 后台工作线程，渲染在调用方 decode 执行器同步执行）。
-void ensure_thorvg_initialized() noexcept {
-  struct Guard {
-    Guard() { static_cast<void>(tvg::Initializer::init(0)); }
-    ~Guard() { static_cast<void>(tvg::Initializer::term()); }
-  };
-  static const Guard kGuard;
-  (void)kGuard;
-}
 
 std::string lower_extension(std::string_view path) {
   const std::filesystem::path p(path);
