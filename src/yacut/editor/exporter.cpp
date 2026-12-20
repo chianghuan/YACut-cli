@@ -506,6 +506,7 @@ class YACutExporter::Impl {
   }
 
  private:
+  // NOLINTNEXTLINE(bugprone-exception-escape) — EditorContent contains MSVC std::unordered_map
   struct RunContext {
     std::shared_ptr<EditorRuntime> runtime;
     std::shared_ptr<EditorPipeline> graph;
@@ -930,7 +931,7 @@ class YACutExporter::Impl {
       }
       core::dispatch_on(
           run.runtime->token,
-          run_export_video_token(run.graph, signal, std::move(token), std::move(acquired).value()));
+          run_export_video_token(run.graph, signal, token, std::move(acquired).value()));
     }
 
     // 等待全部在途视频 Token 彻底排空（安全释放对 committer / encoder / pool 的引用）。

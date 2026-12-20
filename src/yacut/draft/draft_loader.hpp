@@ -50,6 +50,7 @@ using core::TrackId;
 // - assets 内 asset_id 全局唯一；
 // - 同一序列层内 track_id 唯一；
 // - 同一轨道内 clip_id 唯一（运行时键按 [scope]\0track_id\0clip_id 拼接，不同轨同名 clip 互不冲突）。
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 class YACUT_API DraftIdRegistry {
  public:
   AssetId intern_asset(std::string_view asset_id);
@@ -107,6 +108,7 @@ struct DraftAssetIdtBinding {
 };
 
 // 一次加载的编译产物：同时携带规范化后的结构化 DraftDocument 快照与运行时产物。
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct LoadResult {
   DraftDocument document;
   Timeline timeline;

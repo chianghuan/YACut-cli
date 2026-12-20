@@ -253,7 +253,7 @@ const LinuxHwDecoderCapabilityReport& probe_linux_hw_decoder_capabilities() {
 
 class FFmpegLinuxHwVideoDecoder::Impl {
  public:
-  explicit Impl(LinuxHwDecoderOptions options) : tracer_(std::move(options.tracer)) {}
+  explicit Impl(LinuxHwDecoderOptions options) : tracer_(options.tracer) {}
   ~Impl() { close(); }
 
   hal::DecoderCapabilities query_capabilities() const noexcept {
@@ -695,7 +695,7 @@ class FFmpegLinuxHwVideoDecoder::Impl {
 };
 
 FFmpegLinuxHwVideoDecoder::FFmpegLinuxHwVideoDecoder(LinuxHwDecoderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 FFmpegLinuxHwVideoDecoder::~FFmpegLinuxHwVideoDecoder() = default;
 

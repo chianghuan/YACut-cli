@@ -34,6 +34,7 @@ struct ShaderArtifact {
 };
 
 // 加载校验完成后的不可变特效包快照（发布后只读，跨 Player / Exporter / Grabber 零拷贝共享）。
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct EffectPackage {
   EffectManifest manifest;
   ShaderArtifact entry_shader;

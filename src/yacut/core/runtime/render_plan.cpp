@@ -161,12 +161,12 @@ class PlanCompiler {
       load.track_id = clip.track;
       load.asset_id = clip.asset_id;
       load.layer = clip.layer;
-      const NodeId img_node = add_node({}, std::move(load), 1);
+      const NodeId img_node = add_node({}, load, 1);
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
       norm.asset_id = clip.asset_id;
       apply_color_norm_budget(spec, clip, norm);
-      current = PortRef{add_node({PortRef{img_node, 0}}, std::move(norm), 1), 0};
+      current = PortRef{add_node({PortRef{img_node, 0}}, norm, 1), 0};
     } else {
       ClipDecodeOp dec;
       dec.clip_id = clip.id;
@@ -180,12 +180,12 @@ class PlanCompiler {
       dec.reversed = clip.reversed;
       dec.is_overlap_transition = in_overlap;
       dec.overflow_policy = clip.overflow_policy;
-      const NodeId dec_node = add_node({}, std::move(dec), 1);
+      const NodeId dec_node = add_node({}, dec, 1);
       ColorNormalizeOp norm;
       norm.clip_id = clip.id;
       norm.asset_id = clip.asset_id;
       apply_color_norm_budget(spec, clip, norm);
-      current = PortRef{add_node({PortRef{dec_node, 0}}, std::move(norm), 1), 0};
+      current = PortRef{add_node({PortRef{dec_node, 0}}, norm, 1), 0};
     }
 
     return apply_clip_effects(spec, clip, pts, local_ts, *current);
@@ -426,7 +426,7 @@ class PlanCompiler {
           const PortRef matte_ref{matte->output.node, modifier->matte_source_port};
           MaskApplyOp mask_op;
           mask_op.invert = modifier->matte_invert;
-          layer_out = PortRef{add_node({layer_out, matte_ref}, std::move(mask_op), 1), 0};
+          layer_out = PortRef{add_node({layer_out, matte_ref}, mask_op, 1), 0};
         }
       }
 
@@ -754,7 +754,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
             clip_id.has_value()) {
           owner_clip = find_spec_clip(*spec, *clip_id);
         }
-        effect_bindings_.push_back(CachedEffectBinding{node.id, std::move(owner_clip)});
+        effect_bindings_.push_back(CachedEffectBinding{node.id, owner_clip});
       }
     }
     has_cache_ = true;

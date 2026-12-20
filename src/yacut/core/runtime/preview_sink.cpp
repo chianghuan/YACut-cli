@@ -101,7 +101,7 @@ std::size_t PreviewSink::pending_count() const noexcept {
   return state_->pending.size();
 }
 
-void PreviewSink::abort() noexcept {
+void PreviewSink::abort() noexcept try {
   std::vector<std::shared_ptr<PendingItem>> cancelled_items;
   {
     std::lock_guard<std::mutex> lock(state_->mutex);
@@ -118,6 +118,8 @@ void PreviewSink::abort() noexcept {
     item->outcome = VideoResult::cancelled();
     item->done->complete();
   }
+} catch (...) {
+  return;
 }
 
 void PreviewSink::notify_clock_changed() noexcept {

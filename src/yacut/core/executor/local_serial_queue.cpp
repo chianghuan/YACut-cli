@@ -12,7 +12,7 @@ namespace yacut::core {
 thread_local const LocalSerialQueue* LocalSerialQueue::current_ = nullptr;
 
 LocalSerialQueue::LocalSerialQueue(std::string thread_name)
-    : thread_([this, name = std::move(thread_name)]() mutable { run(std::move(name)); }) {}
+    : thread_([this, name = std::move(thread_name)]() { run(name); }) {}
 
 LocalSerialQueue::~LocalSerialQueue() {
   {
@@ -45,7 +45,7 @@ std::size_t LocalSerialQueue::pending() const {
   return queue_.size();
 }
 
-void LocalSerialQueue::run(std::string thread_name) {
+void LocalSerialQueue::run(const std::string& thread_name) {
   detail::set_current_thread_name(thread_name);
   current_ = this;
 

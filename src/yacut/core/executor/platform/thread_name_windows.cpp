@@ -22,7 +22,9 @@ void set_current_thread_name(std::string_view name) noexcept {
     SetThreadDescriptionFunction function = nullptr;
     static_assert(sizeof(function) == sizeof(address));
     if (address != nullptr) {
-      std::memcpy(&function, &address, sizeof(function));
+      // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — GetProcAddress FARPROC to typed fn ptr
+      std::memcpy(static_cast<void*>(&function), static_cast<const void*>(&address),
+                  sizeof(function));
     }
     return function;
   }();

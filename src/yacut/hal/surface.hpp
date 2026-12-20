@@ -48,11 +48,12 @@ class VideoSurface : public core::IFramePresenter {
   // 传 nullptr 表示清除 ODT LUT，退回内置解析色域/OETF 路径。
   // 仅作用于视频帧（不作用于 UI 叠加层），且在操作系统 ICC display_lut 之前级联。
   virtual void set_output_color_lut(
-      std::shared_ptr<const core::BakedColorLut3D> /*lut*/) noexcept {}
+      std::shared_ptr<const core::BakedColorLut3D> /*lut*/) noexcept {}  // NOLINT(performance-unnecessary-value-param)
 
   // 尝试绑定编辑器持有的共享渲染器（用于零回读 GPU-to-GPU 直通上屏）。
   // 返回 true 表示本 Surface 接管直通上屏并强持有该 shared_ptr 直至 detach_renderer()；
   // 返回 false 表示不支持直通，上游自动回读为 cpu_buffer 后喂给 present()。
+  // NOLINTNEXTLINE(performance-unnecessary-value-param) — overrides take ownership by value
   virtual bool attach_renderer(std::shared_ptr<hal::IRenderer> /*renderer*/) {
     return false;
   }

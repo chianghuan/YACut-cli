@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace yacut::core {
 
-enum class ExecStatus {
+enum class ExecStatus : std::uint8_t {
   ok,
   missing,
   no_material,
@@ -16,7 +18,7 @@ enum class ExecStatus {
   cancelled,
 };
 
-enum class ExecError {
+enum class ExecError : std::uint8_t {
   none,
   invalid_state,
   execution_failed,

@@ -126,8 +126,8 @@ core::ClipDecodeOp make_decode_op(std::chrono::nanoseconds source_ts,
 
 class MediaGrabber::Impl {
  public:
-  Impl(std::string_view media_path, MediaGrabberConfig config) {
-    open_status_ = open_internal(media_path, std::move(config));
+  Impl(std::string_view media_path, const MediaGrabberConfig& config) {
+    open_status_ = open_internal(media_path, config);
     if (!open_status_.ok()) {
       take_resources_locked().release();
     }
@@ -279,7 +279,7 @@ class MediaGrabber::Impl {
 
     const Status batch_st = run_batch_pipeline_locked(
         timestamps, grab_opts,
-        [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
+        [&](const MediaBatchGroup& group, const GrabbedFrame& frame) -> Status {
           const hal::ImageInput input = detail::make_image_input(frame);
           for (const GrabRequestSlot& slot : group.requests) {
             std::string file_path =
@@ -299,7 +299,7 @@ class MediaGrabber::Impl {
     return paths;
   }
 
-  Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+  Status grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                           GrabBatchItemCallback on_item, GrabBatchFinishCallback on_finish,
                           const MediaGrabOptions& options) {
     detail::BatchWorkerController::LaunchTicket ticket;
@@ -415,7 +415,7 @@ class MediaGrabber::Impl {
 
     const Status batch_st = run_batch_pipeline_locked(
         sample_ts.value(), cell_grab,
-        [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
+        [&](const MediaBatchGroup& group, const GrabbedFrame& frame) -> Status {
           const std::chrono::nanoseconds badge_pts =
               eff_tol.is_exact() ? group.effective_pts : frame.actual_pts;
           canvas.value().blit_cells(group.requests, frame, badge_pts, options.draw_timecode);
@@ -464,7 +464,7 @@ class MediaGrabber::Impl {
 
     const Status batch_st = run_batch_pipeline_locked(
         kf_pts, grab_opts,
-        [&](const MediaBatchGroup& group, GrabbedFrame frame) -> Status {
+        [&](const MediaBatchGroup& group, const GrabbedFrame& frame) -> Status {
           const hal::ImageInput input = detail::make_image_input(frame);
           for (const GrabRequestSlot& slot : group.requests) {
             std::string file_path =
@@ -526,7 +526,7 @@ class MediaGrabber::Impl {
     return res;
   }
 
-  Status open_internal(std::string_view media_path, MediaGrabberConfig config) {
+  Status open_internal(std::string_view media_path, const MediaGrabberConfig& config) {
     if (media_path.empty()) {
       return ErrorCode::invalid_argument;
     }
@@ -953,7 +953,7 @@ class MediaGrabber::Impl {
       }
       core::dispatch_on(*decode_exec_,
                         run_batch_token_task(session, gpu_renderer, signal, &ctx, gidx,
-                                             std::move(token), std::move(acquired).value()));
+                                             token, std::move(acquired).value()));
     }
 
     if (!run_error.ok()) {
@@ -1038,16 +1038,16 @@ class MediaGrabber::Impl {
 };
 
 Expected<std::unique_ptr<MediaGrabber>> MediaGrabber::open(std::string_view media_path,
-                                                           MediaGrabberConfig config) {
-  auto impl = std::make_unique<Impl>(media_path, std::move(config));
+                                                           const MediaGrabberConfig& config) {
+  auto impl = std::make_unique<Impl>(media_path, config);
   if (!impl->valid()) {
     return impl->status().error();
   }
   return std::unique_ptr<MediaGrabber>(new MediaGrabber(std::move(impl)));
 }
 
-MediaGrabber::MediaGrabber(std::string_view media_path, MediaGrabberConfig config)
-    : impl_(std::make_unique<Impl>(media_path, std::move(config))) {}
+MediaGrabber::MediaGrabber(std::string_view media_path, const MediaGrabberConfig& config)
+    : impl_(std::make_unique<Impl>(media_path, config)) {}
 
 MediaGrabber::MediaGrabber(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
@@ -1106,14 +1106,14 @@ Expected<std::vector<std::string>> MediaGrabber::save_batch(
   return impl_->save_batch(timestamps, output_dir, prefix, options);
 }
 
-Status MediaGrabber::grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+Status MediaGrabber::grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                                       GrabBatchItemCallback on_item,
                                       GrabBatchFinishCallback on_finish,
                                       const MediaGrabOptions& options) {
   if (!impl_) {
     return ErrorCode::not_ready;
   }
-  return impl_->grab_batch_async(std::move(timestamps), std::move(on_item), std::move(on_finish),
+  return impl_->grab_batch_async(timestamps, std::move(on_item), std::move(on_finish),
                                  options);
 }
 

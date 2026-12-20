@@ -397,20 +397,24 @@ void OpContext::put_cached_image(core::AssetId asset_id, core::FrameRef frame,
   }
 }
 
-void OpContext::clear_image_cache() noexcept {
+void OpContext::clear_image_cache() noexcept try {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
     image_cache_.clear(evicted);
   }
+} catch (...) {
+  return;
 }
 
-void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_bytes) noexcept {
+void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_bytes) noexcept try {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex);
     image_cache_.set_budget(max_entries, max_bytes, evicted);
   }
+} catch (...) {
+  return;
 }
 
 std::size_t OpContext::image_cache_size() const noexcept {

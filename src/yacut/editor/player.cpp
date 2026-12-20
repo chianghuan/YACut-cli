@@ -250,7 +250,7 @@ struct PlayerSession {
     const bool prev_include_now =
         pending_prewarm.has_value() && pending_prewarm->include_now_clips;
     next.include_now_clips = next.include_now_clips || prev_include_now;
-    pending_prewarm = std::move(next);
+    pending_prewarm = next;
     if (!prewarm_running) {
       prewarm_running = true;
       return true;
@@ -264,7 +264,7 @@ struct PlayerSession {
       prewarm_running = false;
       return std::nullopt;
     }
-    std::optional<PendingPrewarm> next = std::move(pending_prewarm);
+    std::optional<PendingPrewarm> next = pending_prewarm;
     pending_prewarm.reset();
     return next;
   }
@@ -653,7 +653,7 @@ class YACutPlayer::Impl {
         transport_(session_->transport),
         pump_(admission_, runtime_->fps,
               [this](VideoToken token, core::TokenAdmission::Slot slot) {
-                issue(std::move(token), std::move(slot));
+                issue(token, std::move(slot));
               }) {
     audio_.owner = std::move(audio_output);
     audio_.device = audio_.owner.get();
@@ -1709,7 +1709,7 @@ class YACutPlayer::Impl {
     InFlightGuard guard(session_, InFlightKind::video_token);
     core::dispatch_on(
         runtime_->token,
-        run_token(session_, std::move(guard), std::move(token), std::move(slot)));
+        run_token(session_, std::move(guard), token, std::move(slot)));
   }
 
   Status refresh_frame(const core::TransportSnapshot& state, std::chrono::nanoseconds target,
@@ -1729,7 +1729,7 @@ class YACutPlayer::Impl {
     InFlightGuard guard(session_, InFlightKind::refresh);
     core::dispatch_on(
         runtime_->token,
-        run_refresh(session_, std::move(guard), std::move(token), completion));
+        run_refresh(session_, std::move(guard), token, completion));
 
     std::unique_lock<std::mutex> lock(completion->mutex);
     if (!completion->signal.wait_for(lock, refresh_timeout_,

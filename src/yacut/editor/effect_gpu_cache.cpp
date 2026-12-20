@@ -171,6 +171,7 @@ std::size_t EffectGpuCache::AssetTextureKeyHash::operator()(
   return h;
 }
 
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map default ctor is not noexcept
 EffectGpuCache::EffectGpuCache(
     hal::IRenderer& renderer,
     const std::vector<std::unique_ptr<hal::IImageDecoder>>& image_decoders) noexcept
@@ -352,12 +353,14 @@ core::Expected<core::FrameRef> EffectGpuCache::get_builtin_texture(hal::BuiltinT
 }
 
 void EffectGpuCache::set_texture_cache_budget(std::size_t max_entries,
-                                              std::size_t max_bytes) noexcept {
+                                              std::size_t max_bytes) noexcept try {
   std::vector<core::FrameRef> evicted;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     texture_cache_.set_budget(max_entries, max_bytes, evicted);
   }
+} catch (...) {
+  return;
 }
 
 std::size_t EffectGpuCache::program_cache_size() const noexcept {
@@ -375,7 +378,7 @@ std::size_t EffectGpuCache::texture_cache_bytes() const noexcept {
   return texture_cache_.bytes();
 }
 
-void EffectGpuCache::clear() noexcept {
+void EffectGpuCache::clear() noexcept try {
   std::vector<core::FrameRef> evicted_frames;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -393,6 +396,8 @@ void EffectGpuCache::clear() noexcept {
     program_cache_.clear();
     texture_cache_.clear(evicted_frames);
   }
+} catch (...) {
+  return;
 }
 
 }  // namespace yacut::editor

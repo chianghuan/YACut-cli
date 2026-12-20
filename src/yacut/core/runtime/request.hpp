@@ -17,12 +17,12 @@ using ClipId = std::uint64_t;
 using AssetId = std::uint64_t;
 using EffectId = std::uint64_t;
 
-enum class OutputKind {
+enum class OutputKind : std::uint8_t {
   playback,
   export_,
 };
 
-enum class SeekAccuracy {
+enum class SeekAccuracy : std::uint8_t {
   exact,
   keyframe,
 };

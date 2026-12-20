@@ -530,7 +530,7 @@ class YACutGrabber::Impl {
       }
       core::dispatch_on(
           runtime->token,
-          run_grab_video_token(graph, signal, std::move(token), std::move(acquired).value()));
+          run_grab_video_token(graph, signal, token, std::move(acquired).value()));
     }
 
     if (!run_error.ok()) {
@@ -591,7 +591,7 @@ class YACutGrabber::Impl {
     return st;
   }
 
-  Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+  Status grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                           GrabBatchItemCallback on_item, GrabBatchFinishCallback on_finish,
                           const GrabOptions& options) {
     detail::BatchWorkerController::LaunchTicket ticket;
@@ -693,7 +693,7 @@ class YACutGrabber::Impl {
 
     const Status batch_st = run_batch_pipeline_locked(
         timestamps, grab_opts,
-        [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
+        [&](const TimestampGroup& group, const GrabbedFrame& frame) -> Status {
           const hal::ImageInput input = detail::make_image_input(frame);
           for (const RequestSlot& slot : group.requests) {
             std::string file_path =
@@ -745,7 +745,7 @@ class YACutGrabber::Impl {
 
     const Status batch_st = run_batch_pipeline_locked(
         sample_ts.value(), cell_grab,
-        [&](const TimestampGroup& group, GrabbedFrame frame) -> Status {
+        [&](const TimestampGroup& group, const GrabbedFrame& frame) -> Status {
           canvas.value().blit_cells(group.requests, frame, group.effective_pts,
                                     options.draw_timecode);
           return {};
@@ -795,11 +795,11 @@ Expected<std::vector<std::string>> YACutGrabber::save_batch(
   return impl_->save_batch(timestamps, output_dir, prefix, options);
 }
 
-Status YACutGrabber::grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+Status YACutGrabber::grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                                       GrabBatchItemCallback on_item,
                                       GrabBatchFinishCallback on_finish,
                                       const GrabOptions& options) {
-  return impl_->grab_batch_async(std::move(timestamps), std::move(on_item), std::move(on_finish),
+  return impl_->grab_batch_async(timestamps, std::move(on_item), std::move(on_finish),
                                  options);
 }
 

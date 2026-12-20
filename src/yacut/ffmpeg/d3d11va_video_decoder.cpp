@@ -252,9 +252,10 @@ const D3D11VACapabilityReport& probe_d3d11va_capabilities() {
 
 class FFmpegD3D11VAVideoDecoder::Impl {
  public:
-  explicit Impl(D3D11VADecoderOptions options) : options_(std::move(options)) {}
+  explicit Impl(D3D11VADecoderOptions options) : options_(options) {}
   ~Impl() { reset_session(); }
 
+  // NOLINTNEXTLINE(bugprone-exception-escape) — probe_d3d11va_capabilities() initializes static once
   hal::DecoderCapabilities capabilities() const noexcept {
     const auto& report = probe_d3d11va_capabilities();
     return hal::DecoderCapabilities{
@@ -669,13 +670,18 @@ class FFmpegD3D11VAVideoDecoder::Impl {
         if (s == nullptr) {
           return;
         }
-        if (auto pool = weak_pool.lock()) {
-          std::lock_guard<std::mutex> lock(pool->mutex);
-          if (!pool->closed && pool->width == s->width && pool->height == s->height &&
-              pool->format == s->format && pool->idle.size() < kMaxIdleSlots) {
-            pool->idle.emplace_back(s);
-            return;
+        try {
+          if (auto pool = weak_pool.lock()) {
+            std::lock_guard<std::mutex> lock(pool->mutex);
+            if (!pool->closed && pool->width == s->width && pool->height == s->height &&
+                pool->format == s->format && pool->idle.size() < kMaxIdleSlots) {
+              pool->idle.emplace_back(s);
+              return;
+            }
           }
+        } catch (...) {
+          delete s;
+          return;
         }
         delete s;
       });
@@ -931,7 +937,7 @@ class FFmpegD3D11VAVideoDecoder::Impl {
 };
 
 FFmpegD3D11VAVideoDecoder::FFmpegD3D11VAVideoDecoder(D3D11VADecoderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 FFmpegD3D11VAVideoDecoder::~FFmpegD3D11VAVideoDecoder() = default;
 

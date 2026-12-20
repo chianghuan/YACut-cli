@@ -706,7 +706,7 @@ bool validate_anim_scalar_for_type(const json& val, core::AnimValueType type,
   return false;
 }
 
-std::optional<core::AnimValueType> infer_literal_type(const json& val) noexcept {
+std::optional<core::AnimValueType> infer_literal_type(const json& val) {
   if (val.is_boolean()) return core::AnimValueType::boolean;
   if (val.is_number()) return core::AnimValueType::f64;
   if (val.is_string()) return core::AnimValueType::string;

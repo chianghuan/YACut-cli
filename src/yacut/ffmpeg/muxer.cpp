@@ -285,7 +285,7 @@ bool attach_hdr_static_metadata(AVStream* stream, const hal::VideoStreamParams& 
 
 class Muxer::Impl {
  public:
-  explicit Impl(core::TokenTracer tracer) : tracer_(std::move(tracer)) {}
+  explicit Impl(core::TokenTracer tracer) : tracer_(tracer) {}
   ~Impl() { close(); }
 
   core::Status open(const std::string& path, std::string_view format,
@@ -840,7 +840,7 @@ void Muxer::Impl::close() noexcept {
 }
 
 Muxer::Muxer(core::TokenTracer tracer)
-    : impl_(std::make_unique<Impl>(std::move(tracer))) {}
+    : impl_(std::make_unique<Impl>(tracer)) {}
 
 Muxer::~Muxer() = default;
 

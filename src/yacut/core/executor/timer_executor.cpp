@@ -38,7 +38,7 @@ CallbackJob make_callback_job(std::function<void()> callback) {
 TimerExecutor::TimerExecutor(Executor& base, std::string thread_name)
     : base_(base),
       mutex_(std::make_shared<std::mutex>()),
-      thread_([this, name = std::move(thread_name)]() mutable { run(std::move(name)); }) {}
+      thread_([this, name = std::move(thread_name)]() { run(name); }) {}
 
 TimerExecutor::~TimerExecutor() {
   {
@@ -122,7 +122,7 @@ TimerExecutor::Awaiter TimerExecutor::sleep_until(
   return Awaiter{*this, deadline};
 }
 
-void TimerExecutor::run(std::string thread_name) {
+void TimerExecutor::run(const std::string& thread_name) {
   detail::set_current_thread_name(thread_name);
   std::unique_lock<std::mutex> lock(*mutex_);
 

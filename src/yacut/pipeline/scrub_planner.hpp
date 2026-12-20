@@ -50,7 +50,7 @@ struct ScrubDecodeConfig {
   std::chrono::nanoseconds frame_duration{33'333'333};
 };
 
-enum class ScrubSeekMode {
+enum class ScrubSeekMode : std::uint8_t {
   sequential,  // 不 flush，从当前解码位置继续
   keyframe,    // flush 后从关键帧重新提交
 };
@@ -68,7 +68,7 @@ struct ScrubPlan {
   bool accuracy_degraded = false;
 };
 
-enum class ScrubVerdict {
+enum class ScrubVerdict : std::uint8_t {
   keep_decoding,             // 尚未命中目标，继续提交后续包
   stop_and_return,           // 当前帧即落点：命中目标、关键帧精度首帧，或起点已越过目标
   stop_and_return_previous,  // 当前帧越过目标：丢弃当前帧，返回本次解码会话的上一帧

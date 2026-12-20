@@ -253,7 +253,7 @@ struct DraftParams {
     return it == clips.end() ? kDefault : it->second;
   }
 
-  const DraftEffectParams& effect_params(const std::string& effect_id) const noexcept {
+  const DraftEffectParams& effect_params(const std::string& effect_id) const {
     static const DraftEffectParams kDefault{};
     const auto it = effects.find(effect_id);
     return it == effects.end() ? kDefault : it->second;

@@ -138,7 +138,7 @@ AVSampleFormat choose_sample_format(const AVCodec* codec, hal::AudioCodec audio_
 
 class AudioEncoder::Impl {
  public:
-  explicit Impl(AudioEncoderOptions options) : options_(std::move(options)) {}
+  explicit Impl(AudioEncoderOptions options) : options_(options) {}
   ~Impl() { close(); }
 
   core::Status configure(const AudioEncoderConfig& config, const core::TokenContext& context) {
@@ -386,12 +386,14 @@ class AudioEncoder::Impl {
     return receive_available(context);
   }
 
-  core::Status reset(const core::TokenContext& context) noexcept {
+  core::Status reset(const core::TokenContext& context) noexcept try {
     if (!configured_) {
       return core::ErrorCode::not_ready;
     }
     const AudioEncoderConfig config = config_;
     return configure(config, context);
+  } catch (...) {
+    return core::ErrorCode::audio_failed;
   }
 
   void close() noexcept {
@@ -574,7 +576,7 @@ class AudioEncoder::Impl {
 };
 
 AudioEncoder::AudioEncoder(AudioEncoderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 AudioEncoder::~AudioEncoder() = default;
 

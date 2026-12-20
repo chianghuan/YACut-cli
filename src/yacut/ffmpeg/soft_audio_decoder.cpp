@@ -117,7 +117,7 @@ bool attach_extradata(AVCodecContext& context,
 
 class FFmpegSoftAudioDecoder::Impl {
  public:
-  explicit Impl(SoftAudioDecoderOptions options) : options_(std::move(options)) {}
+  explicit Impl(SoftAudioDecoderOptions options) : options_(options) {}
   ~Impl() { reset_session(); }
 
   hal::AudioDecoderCapabilities query_capabilities() const noexcept {
@@ -522,7 +522,7 @@ class FFmpegSoftAudioDecoder::Impl {
 };
 
 FFmpegSoftAudioDecoder::FFmpegSoftAudioDecoder(SoftAudioDecoderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 FFmpegSoftAudioDecoder::~FFmpegSoftAudioDecoder() = default;
 

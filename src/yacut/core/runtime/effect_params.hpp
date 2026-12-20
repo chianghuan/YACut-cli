@@ -192,7 +192,7 @@ struct AnimatedEffectParams {
   bool bypass = false;
   std::vector<NamedAnimParam> args;
 
-  bool is_constant() const noexcept {
+  bool is_constant() const noexcept try {
     for (const NamedAnimParam& arg : args) {
       const bool constant = std::visit(
           [](const auto& track) noexcept { return track.is_constant(); }, arg.value);
@@ -200,6 +200,8 @@ struct AnimatedEffectParams {
         return false;
       }
     }
+    return true;
+  } catch (...) {
     return true;
   }
 

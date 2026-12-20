@@ -316,7 +316,7 @@ void append_spec_dry_run_targets(const core::SequenceSpec& spec, core::Timestamp
 bool RenderNodeEvaluator::needs_prewarm_work(const core::SequenceSpec& spec,
                                               core::Timestamp playhead, int direction,
                                               bool keyframe_scrub_mode,
-                                              bool include_now_clips, double speed) const noexcept {
+                                              bool include_now_clips, double speed) const noexcept try {
   if (!spec.timeline) {
     return false;
   }
@@ -333,12 +333,14 @@ bool RenderNodeEvaluator::needs_prewarm_work(const core::SequenceSpec& spec,
       scan_prewarm_window(*spec.timeline, playhead, dir, lookahead, include_now_clips);
   append_spec_dry_run_targets(spec, playhead, dir, lookahead, scanned);
   return !scanned.targets.empty();
+} catch (...) {
+  return false;
 }
 
 bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
                                               core::Timestamp playhead, int direction,
                                               bool keyframe_scrub_mode,
-                                              bool include_now_clips, double speed) const noexcept {
+                                              bool include_now_clips, double speed) const noexcept try {
   const auto st = impl_->ctx.sessions().stats();
   if (st.cooldown_decoders > 0 || st.warm_l0_containers > 0 || st.warm_l1_decoders > 0) {
     return true;
@@ -350,6 +352,8 @@ bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
   const WindowScanResult scanned =
       scan_prewarm_window(timeline, playhead, direction, lookahead, include_now_clips);
   return !scanned.targets.empty();
+} catch (...) {
+  return false;
 }
 
 void RenderNodeEvaluator::prewarm_window(const core::SequenceSpec& spec, core::Timestamp playhead,

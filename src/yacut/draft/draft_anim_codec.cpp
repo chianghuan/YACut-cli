@@ -342,7 +342,7 @@ json serialize_anim_keyframes_json(const std::vector<core::AnimKeyframe<T>>& key
   return arr;
 }
 
-std::optional<core::AnimValueType> infer_anim_value_type(const json& val) noexcept {
+std::optional<core::AnimValueType> infer_anim_value_type(const json& val) {
   if (val.is_boolean()) {
     return core::AnimValueType::boolean;
   }
@@ -500,8 +500,7 @@ std::optional<core::AnimValue> parse_anim_value_json(const json& field, const st
     }
   }
 
-  auto dispatch = [&](auto tag) -> std::optional<core::AnimValue> {
-    using T = decltype(tag);
+  auto dispatch = [&]<typename T>() -> std::optional<core::AnimValue> {
     auto track = parse_typed_anim_track<T>(field, is_wrapped_obj, label, warnings);
     if (!track.has_value()) {
       return std::nullopt;
@@ -511,23 +510,23 @@ std::optional<core::AnimValue> parse_anim_value_json(const json& field, const st
 
   switch (*type) {
     case core::AnimValueType::f64:
-      return dispatch(double{});
+      return dispatch.template operator()<double>();
     case core::AnimValueType::i64:
-      return dispatch(std::int64_t{});
+      return dispatch.template operator()<std::int64_t>();
     case core::AnimValueType::big_number:
-      return dispatch(core::BigNumber{});
+      return dispatch.template operator()<core::BigNumber>();
     case core::AnimValueType::boolean:
-      return dispatch(bool{});
+      return dispatch.template operator()<bool>();
     case core::AnimValueType::vec2:
-      return dispatch(core::Vec2{});
+      return dispatch.template operator()<core::Vec2>();
     case core::AnimValueType::vec3:
-      return dispatch(core::Vec3{});
+      return dispatch.template operator()<core::Vec3>();
     case core::AnimValueType::vec4:
-      return dispatch(core::Vec4{});
+      return dispatch.template operator()<core::Vec4>();
     case core::AnimValueType::color_rgba:
-      return dispatch(core::ColorRGBA{});
+      return dispatch.template operator()<core::ColorRGBA>();
     case core::AnimValueType::string:
-      return dispatch(std::string{});
+      return dispatch.template operator()<std::string>();
   }
   return std::nullopt;
 }

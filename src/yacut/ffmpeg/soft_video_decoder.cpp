@@ -159,7 +159,7 @@ bool attach_packet_side_data(AVPacket* dst, const std::vector<hal::OwnedSideData
 
 class FFmpegSoftVideoDecoder::Impl {
  public:
-  explicit Impl(SoftDecoderOptions options) : options_(std::move(options)) {}
+  explicit Impl(SoftDecoderOptions options) : options_(options) {}
   ~Impl() { reset_session(); }
 
   hal::DecoderCapabilities capabilities() const noexcept {
@@ -642,7 +642,7 @@ class FFmpegSoftVideoDecoder::Impl {
 };
 
 FFmpegSoftVideoDecoder::FFmpegSoftVideoDecoder(SoftDecoderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 FFmpegSoftVideoDecoder::~FFmpegSoftVideoDecoder() = default;
 

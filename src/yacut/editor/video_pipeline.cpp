@@ -44,6 +44,7 @@ core::BufferTraits readback_cpu_traits(std::uint32_t width, std::uint32_t height
 // 在呈现边界通过 IGpuContext::readback() 回读为 cpu_buffer BGRA8 后再交给底层 presenter。
 class ReadbackPresenterAdapter final : public core::IFramePresenter {
  public:
+  // NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map default ctor is not noexcept
   ReadbackPresenterAdapter(hal::IRenderer& renderer, core::IFramePresenter& inner,
                            hal::ColorInfo output_color,
                            std::shared_ptr<const core::BakedColorLut3D> output_color_lut) noexcept
@@ -322,7 +323,7 @@ core::Status VideoPipeline::attach_export_sink(
 }
 
 void VideoPipeline::set_render_resolution_override(std::uint32_t width,
-                                                   std::uint32_t height) noexcept {
+                                                   std::uint32_t height) noexcept try {
   std::lock_guard<std::mutex> lock(plan_mutex_);
   if (render_override_width_ == width && render_override_height_ == height) {
     return;
@@ -342,6 +343,8 @@ void VideoPipeline::set_render_resolution_override(std::uint32_t width,
     spec_snapshot_ = std::move(next_spec);
     plan_builder_.invalidate();
   }
+} catch (...) {
+  return;
 }
 
 void VideoPipeline::detach_sink() noexcept {

@@ -30,7 +30,7 @@ struct ClipSessionManager::Impl {
   Impl(ClipSessionManagerConfig cfg, SessionFactory fac)
       : config(cfg), factory(std::move(fac)) {}
 
-  ~Impl() {
+  ~Impl() try {
     std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -45,6 +45,8 @@ struct ClipSessionManager::Impl {
     for (auto& sess : to_close) {
       sess->close();
     }
+  } catch (...) {
+    return;
   }
 
   std::size_t open_decoders_locked() const noexcept {
@@ -684,7 +686,7 @@ std::size_t ClipSessionManager::gc_expired(WallClock::time_point now_wall) {
   return to_close.size();
 }
 
-void ClipSessionManager::clear_idle() noexcept {
+void ClipSessionManager::clear_idle() noexcept try {
   std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -704,6 +706,8 @@ void ClipSessionManager::clear_idle() noexcept {
   for (auto& sess : to_close) {
     sess->close();
   }
+} catch (...) {
+  return;
 }
 
 void ClipSessionManager::retain_matching_sessions(
@@ -719,7 +723,7 @@ void ClipSessionManager::retain_matching_sessions(
 
 void ClipSessionManager::retain_and_rebind_sessions(
     const std::function<std::optional<core::AssetId>(core::ClipId, core::AssetId)>&
-        rebind) noexcept {
+        rebind) noexcept try {
   std::vector<std::shared_ptr<IClipDecodeSession>> to_close;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -744,6 +748,8 @@ void ClipSessionManager::retain_and_rebind_sessions(
   for (auto& sess : to_close) {
     sess->close();
   }
+} catch (...) {
+  return;
 }
 
 ClipSessionState ClipSessionManager::state_of(core::ClipId clip_id) const noexcept {

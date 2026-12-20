@@ -111,7 +111,7 @@ class InFlightSlotGuard {
   NodeEvalSlot* slot_ = nullptr;
 };
 
-std::string_view op_metric_name(const RenderOp& op) noexcept {
+std::string_view op_metric_name(const RenderOp& op) noexcept try {
   return std::visit(
       [](const auto& value) -> std::string_view {
         using T = std::decay_t<decltype(value)>;
@@ -124,6 +124,8 @@ std::string_view op_metric_name(const RenderOp& op) noexcept {
         if constexpr (std::is_same_v<T, CompositorOp>) return "fg.compositor";
       },
       op);
+} catch (...) {
+  return "fg.unknown";
 }
 
 EvaluatedInput extract_port(const NodeOutputs& outputs, PortIndex port) {

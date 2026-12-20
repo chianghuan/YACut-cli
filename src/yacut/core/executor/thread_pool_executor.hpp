@@ -28,7 +28,7 @@ class ThreadPoolExecutor final : public Executor {
   // 单线程使用原名，多线程追加 -0/-1 等序号；空名称保留系统默认名。
   // Stage 专用线程可传 (1, "demuxerThread")，再把该执行器交给其 strand。
   explicit ThreadPoolExecutor(std::size_t thread_count = default_thread_count(),
-                              std::string thread_name = "yacut");
+                              const std::string& thread_name = "yacut");
 
   ~ThreadPoolExecutor() override;
 
@@ -47,7 +47,7 @@ class ThreadPoolExecutor final : public Executor {
   static std::size_t default_thread_count() noexcept;
 
  private:
-  void run(std::string thread_name);
+  void run(const std::string& thread_name);
 
   static thread_local ThreadPoolExecutor* current_thread_pool_;
 

@@ -145,11 +145,11 @@ struct MediaKeyframeInfo {
 class YACUT_API MediaGrabber {
  public:
   // 工厂打开：失败直接返回错误码。
-  static core::Expected<std::unique_ptr<MediaGrabber>> open(std::string_view media_path,
-                                                            MediaGrabberConfig config = {});
+  static core::Expected<std::unique_ptr<MediaGrabber>> open(
+      std::string_view media_path, const MediaGrabberConfig& config = {});
 
   // 便捷直构：MediaGrabber("xxx.mp4")，打开失败时 valid() 为 false，status() 返回具体错误码。
-  explicit MediaGrabber(std::string_view media_path, MediaGrabberConfig config = {});
+  explicit MediaGrabber(std::string_view media_path, const MediaGrabberConfig& config = {});
   ~MediaGrabber();
 
   MediaGrabber(const MediaGrabber&) = delete;
@@ -185,7 +185,7 @@ class YACUT_API MediaGrabber {
   // - 对每个原始请求项触发一次 on_item（理论上按 pts 升序到达，但不作顺序契约，请按 request_index 归位）；
   // - 全部请求完成或取消/出错排空后，保证恰好触发一次 on_finish（严格晚于所有 on_item）；
   // - on_item / on_finish 在内部批处理线程上执行，回调内禁止调用 wait_batch()、close() 或销毁本对象。
-  core::Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+  core::Status grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                                 GrabBatchItemCallback on_item,
                                 GrabBatchFinishCallback on_finish,
                                 const MediaGrabOptions& options = {});

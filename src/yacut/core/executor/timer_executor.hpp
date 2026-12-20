@@ -148,7 +148,7 @@ class TimerExecutor final : public Executor {
   Awaiter sleep_until(std::chrono::steady_clock::time_point deadline);
 
  private:
-  void run(std::string thread_name);
+  void run(const std::string& thread_name);
 
   Executor& base_;
   std::shared_ptr<std::mutex> mutex_;

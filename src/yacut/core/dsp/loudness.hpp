@@ -153,7 +153,7 @@ class YACUT_API TruePeakLimiter final {
   void process_planar(std::span<float* const> channel_ptrs, std::size_t frames);
 
  private:
-  float advance_envelope(float linked_true_peak) noexcept;
+  float advance_envelope(float linked_true_peak);
 
   std::uint32_t sample_rate_ = 48000;
   std::uint32_t channels_ = 2;

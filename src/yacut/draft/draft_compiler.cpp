@@ -941,7 +941,7 @@ EffectParams build_effect_params(const DraftDocument& document,
   return out;
 }
 
-bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& next) noexcept {
+bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& next) noexcept try {
   const DraftParams empty_params{};
   const DraftParams& p = prev.params ? *prev.params : empty_params;
   const DraftParams& n = next.params ? *next.params : empty_params;
@@ -963,6 +963,8 @@ bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& ne
     }
   }
   return true;
+} catch (...) {
+  return false;
 }
 
 Expected<LoadResult> load_draft(std::string_view text, const PathResolver& paths,

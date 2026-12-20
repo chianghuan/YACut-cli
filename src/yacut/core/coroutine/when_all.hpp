@@ -77,7 +77,7 @@ template <class T>
 class WhenAllState {
  public:
   WhenAllState(std::size_t count, std::coroutine_handle<> continuation,
-               Executor* continuation_executor) noexcept
+               Executor* continuation_executor)
       : remaining_(count),
         continuation_(continuation),
         continuation_executor_(continuation_executor),

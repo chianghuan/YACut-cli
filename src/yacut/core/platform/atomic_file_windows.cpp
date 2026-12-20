@@ -13,7 +13,7 @@
 namespace yacut::core {
 
 Status atomic_replace_file(const std::filesystem::path& staged_path,
-                           const std::filesystem::path& target_path) noexcept {
+                           const std::filesystem::path& target_path) noexcept try {
   const std::wstring src_w = staged_path.wstring();
   const std::wstring dst_w = target_path.wstring();
   if (MoveFileExW(src_w.c_str(), dst_w.c_str(),
@@ -21,6 +21,8 @@ Status atomic_replace_file(const std::filesystem::path& staged_path,
     return ErrorCode::container_write_failed;
   }
   return {};
+} catch (...) {
+  return ErrorCode::container_write_failed;
 }
 
 }  // namespace yacut::core

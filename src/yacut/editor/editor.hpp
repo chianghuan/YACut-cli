@@ -157,7 +157,8 @@ class YACUT_API YACutEditor {
   std::uint64_t rebuild_count() const noexcept { return rebuild_count_; }
 
   // 动态注册 / 注销逻辑 .yafx 特效资源包（按 package_id 解耦本地路径；跨 Player / Exporter / Grabber / clone 共享）。
-  core::Status register_effect_package(std::string package_id, std::filesystem::path local_path);
+  core::Status register_effect_package(std::string package_id,
+                                       const std::filesystem::path& local_path);
   void unregister_effect_package(std::string_view package_id);
   // 当前生效帧率：初始为 EditorConfig::fps，切换 Player / Exporter 时按目标配置更新（Grabber 不改变）。
   core::RationalFps fps() const noexcept;
@@ -209,7 +210,7 @@ class YACUT_API YACutEditor {
   // 绑定输出面（以及可选的音频输出设备与预览目标配置）并激活播控面板。
   // 采用 shared_ptr 共享所有权：支持移动端 Surface 生命周期解耦与极端排空超时后台回收保活，
   // 确保在途协程彻底退出后再安全解绑与析构。未加载草稿、surface 为空、已绑定或帧率非法时返回错误。
-  core::Status attach_surface(std::shared_ptr<hal::VideoSurface> surface,
+  core::Status attach_surface(const std::shared_ptr<hal::VideoSurface>& surface,
                               std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                               PlayerConfig config = {});
 
@@ -233,7 +234,7 @@ class YACUT_API YACutEditor {
   // 切回 player 时自动恢复离开 player 时记录的 playhead 书签）。
   core::Status retarget_to_exporter(ExportConfig config);
   core::Status retarget_to_grabber(GrabberConfig config = {});
-  core::Status retarget_to_player(std::shared_ptr<hal::VideoSurface> surface,
+  core::Status retarget_to_player(const std::shared_ptr<hal::VideoSurface>& surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                                   PlayerConfig config = {});
 
@@ -264,7 +265,7 @@ class YACUT_API YACutEditor {
                                   std::vector<std::string> parse_warnings);
   void ensure_renderer();
   core::Status ensure_shared_pipeline(bool need_audio);
-  core::Status attach_player_impl(std::shared_ptr<hal::VideoSurface> surface,
+  core::Status attach_player_impl(const std::shared_ptr<hal::VideoSurface>& surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output,
                                   PlayerConfig config, bool restore_bookmark);
 

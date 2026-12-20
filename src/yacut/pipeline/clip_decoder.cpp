@@ -303,8 +303,8 @@ core::Task<VideoResult> ClipDecoder::decode(core::VideoToken token,
   const core::TokenContext context = token.context;
   return core::run_on<VideoResult>(
       executor_, context, name_, metrics,
-      [this, token = std::move(token), req = std::move(request)]() mutable -> core::Task<VideoResult> {
-        return decode_on_executor(token, std::move(req));
+      [this, token, req = request]() mutable -> core::Task<VideoResult> {
+        return decode_on_executor(token, req);
       });
 }
 

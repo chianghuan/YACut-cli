@@ -124,7 +124,7 @@ bool TokenPump::issue_one() {
 
   ++next_index_;
   ++issued_;
-  issuer_(std::move(token), std::move(slot).value());
+  issuer_(token, std::move(slot).value());
   return true;
 }
 

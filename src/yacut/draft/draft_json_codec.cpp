@@ -925,8 +925,11 @@ void apply_effect_params_obj(const std::string& effect_id, const json& obj, Draf
           ep.args.erase(arg_name);
           continue;
         }
-        if (auto parsed = parse_anim_value_json(arg_val, label + ".args['" + arg_name + "']",
-                                                warnings);
+        std::string arg_label = label;
+        arg_label += ".args['";
+        arg_label += arg_name;
+        arg_label += "']";
+        if (auto parsed = parse_anim_value_json(arg_val, arg_label, warnings);
             parsed.has_value()) {
           ep.args.insert_or_assign(arg_name, std::move(*parsed));
         }
@@ -1363,7 +1366,15 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (!entry.empty()) {
           const bool unique_id = clip_id_counts[clip_id] <= 1U;
-          const std::string out_key = unique_id ? clip_id : (track_id + "/" + clip_id);
+          std::string out_key;
+          if (unique_id) {
+            out_key = clip_id;
+          } else {
+            out_key.reserve(track_id.size() + 1U + clip_id.size());
+            out_key += track_id;
+            out_key += '/';
+            out_key += clip_id;
+          }
           cp_map[out_key] = std::move(entry);
         }
       }

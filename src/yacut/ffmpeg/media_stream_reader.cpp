@@ -60,7 +60,7 @@ bool stream_has_alpha(const AVStream* stream) noexcept {
 
 class MediaStreamReader::Impl {
  public:
-  explicit Impl(ReaderOptions options) : options_(std::move(options)) {}
+  explicit Impl(ReaderOptions options) : options_(options) {}
   ~Impl() { close(); }
 
   core::Expected<ContainerInfo> open(const std::string& path) {
@@ -549,26 +549,23 @@ class MediaStreamReader::Impl {
 
       const auto public_index = static_cast<std::uint8_t>(i);
       if (kind == StreamKind::video) {
-        if (options_.selected_video_stream.has_value() &&
-            *options_.selected_video_stream == public_index) {
-          info_.video_stream_index = public_index;
-        } else if (!info_.video_stream_index.has_value()) {
+        if ((options_.selected_video_stream.has_value() &&
+             *options_.selected_video_stream == public_index) ||
+            !info_.video_stream_index.has_value()) {
           info_.video_stream_index = public_index;
         }
       } else if (kind == StreamKind::audio) {
         info_.audio_stream_indices.push_back(public_index);
-        if (options_.selected_audio_stream.has_value() &&
-            *options_.selected_audio_stream == public_index) {
-          info_.audio_stream_index = public_index;
-        } else if (!info_.audio_stream_index.has_value()) {
+        if ((options_.selected_audio_stream.has_value() &&
+             *options_.selected_audio_stream == public_index) ||
+            !info_.audio_stream_index.has_value()) {
           info_.audio_stream_index = public_index;
         }
       } else if (kind == StreamKind::subtitle) {
         info_.subtitle_stream_indices.push_back(public_index);
-        if (options_.selected_subtitle_stream.has_value() &&
-            *options_.selected_subtitle_stream == public_index) {
-          info_.subtitle_stream_index = public_index;
-        } else if (!info_.subtitle_stream_index.has_value()) {
+        if ((options_.selected_subtitle_stream.has_value() &&
+             *options_.selected_subtitle_stream == public_index) ||
+            !info_.subtitle_stream_index.has_value()) {
           info_.subtitle_stream_index = public_index;
         }
       }
@@ -944,7 +941,7 @@ class MediaStreamReader::Impl {
 };
 
 MediaStreamReader::MediaStreamReader(ReaderOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 MediaStreamReader::~MediaStreamReader() = default;
 

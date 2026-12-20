@@ -19,7 +19,7 @@ namespace yacut::core {
 template <typename Key, typename Value, typename Hash = std::hash<Key>>
 class BoundedLruCache {
  public:
-  BoundedLruCache(std::size_t max_entries, std::size_t max_bytes) noexcept
+  BoundedLruCache(std::size_t max_entries, std::size_t max_bytes)
       : max_entries_(std::max<std::size_t>(1U, max_entries)), max_bytes_(max_bytes) {}
 
   Value* find(const Key& key) {
@@ -48,13 +48,13 @@ class BoundedLruCache {
   }
 
   void set_budget(std::size_t max_entries, std::size_t max_bytes,
-                  std::vector<Value>& evicted) noexcept {
+                  std::vector<Value>& evicted) {
     max_entries_ = std::max<std::size_t>(1U, max_entries);
     max_bytes_ = max_bytes;
     evict_overflow(evicted);
   }
 
-  void clear(std::vector<Value>& evicted) noexcept {
+  void clear(std::vector<Value>& evicted) {
     evicted.reserve(evicted.size() + lru_.size());
     for (auto& entry : lru_) {
       evicted.push_back(std::move(entry.value));
@@ -74,7 +74,7 @@ class BoundedLruCache {
     std::size_t approx_bytes = 0;
   };
 
-  void evict_overflow(std::vector<Value>& evicted) noexcept {
+  void evict_overflow(std::vector<Value>& evicted) {
     const std::size_t limit = std::max<std::size_t>(1U, max_entries_);
     while (lru_.size() > limit || (bytes_ > max_bytes_ && lru_.size() > 1U)) {
       Entry& tail = lru_.back();

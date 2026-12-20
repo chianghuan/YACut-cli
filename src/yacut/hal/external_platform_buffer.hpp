@@ -22,7 +22,7 @@ namespace yacut::hal {
 
 inline constexpr std::uint32_t kExternalPlatformBufferMagic = 0x59414358U;  // 'YACX'
 
-enum class ExternalMemoryHandleKind : std::uint32_t {
+enum class ExternalMemoryHandleKind : std::uint8_t {
   none = 0,
   win32_nt_handle = 1,  // Windows D3D11 共享纹理 NT HANDLE（VK_KHR_external_memory_win32）
   linux_dma_buf = 2,    // Linux DRM_PRIME DMA-BUF fd（VK_EXT_external_memory_dma_buf）

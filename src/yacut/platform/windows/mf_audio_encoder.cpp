@@ -183,7 +183,7 @@ class MfAudioEncoder::Impl {
             activates[i]->Release();
           }
         }
-        CoTaskMemFree(activates);
+        CoTaskMemFree(static_cast<void*>(activates));
         activates = nullptr;
         activate_count = 0;
       }

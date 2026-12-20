@@ -20,7 +20,7 @@ std::size_t ThreadPoolExecutor::default_thread_count() noexcept {
   return hardware - 1;
 }
 
-ThreadPoolExecutor::ThreadPoolExecutor(std::size_t thread_count, std::string thread_name) {
+ThreadPoolExecutor::ThreadPoolExecutor(std::size_t thread_count, const std::string& thread_name) {
   thread_count = std::max<std::size_t>(1, thread_count);
   workers_.reserve(thread_count);
   for (std::size_t index = 0; index < thread_count; ++index) {
@@ -28,8 +28,8 @@ ThreadPoolExecutor::ThreadPoolExecutor(std::size_t thread_count, std::string thr
     if (thread_count > 1 && !worker_name.empty()) {
       worker_name += "-" + std::to_string(index);
     }
-    workers_.emplace_back([this, name = std::move(worker_name)]() mutable {
-      run(std::move(name));
+    workers_.emplace_back([this, name = std::move(worker_name)]() {
+      run(name);
     });
   }
 }
@@ -70,7 +70,7 @@ bool ThreadPoolExecutor::is_current() const {
   return current_thread_pool_ == this;
 }
 
-void ThreadPoolExecutor::run(std::string thread_name) {
+void ThreadPoolExecutor::run(const std::string& thread_name) {
   detail::set_current_thread_name(thread_name);
   current_thread_pool_ = this;
   for (;;) {

@@ -153,7 +153,7 @@ class YACUT_API YACutGrabber {
   // - 对每个原始请求项触发一次 on_item（理论上按 pts 升序到达，但不作顺序契约，请按 request_index 归位）；
   // - 全部请求完成或取消/出错排空后，保证恰好触发一次 on_finish（严格晚于所有 on_item）；
   // - on_item / on_finish 在内部批处理线程上执行，回调内禁止调用 wait_batch()、close() 或销毁本对象。
-  core::Status grab_batch_async(std::vector<std::chrono::nanoseconds> timestamps,
+  core::Status grab_batch_async(const std::vector<std::chrono::nanoseconds>& timestamps,
                                 GrabBatchItemCallback on_item,
                                 GrabBatchFinishCallback on_finish,
                                 const GrabOptions& options = {});

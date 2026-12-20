@@ -16,7 +16,7 @@ std::filesystem::path utf8_to_path(std::string_view utf8) {
   for (const char ch : utf8) {
     u8.push_back(static_cast<char8_t>(static_cast<unsigned char>(ch)));
   }
-  return std::filesystem::path(std::move(u8));
+  return std::filesystem::path(u8);
 }
 
 std::string path_to_utf8(const std::filesystem::path& path) {

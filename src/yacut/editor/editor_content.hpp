@@ -45,6 +45,7 @@ using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifier
 using ClipEffectTable = std::unordered_map<core::ClipId, std::vector<core::ClipEffectSpec>>;
 
 // 播放器与编辑器所需的全部内容快照，创建/重建时整份拷贝，运行期只读。
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct EditorContent {
   core::Timeline timeline;
   AssetTable assets;

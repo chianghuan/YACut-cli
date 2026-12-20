@@ -401,7 +401,7 @@ void TruePeakLimiter::reset() noexcept {
   avg_sum_ = static_cast<double>(lookahead_frames_);
 }
 
-float TruePeakLimiter::advance_envelope(float linked_true_peak) noexcept {
+float TruePeakLimiter::advance_envelope(float linked_true_peak) {
   const double req_gain =
       (linked_true_peak > target_ceiling_)
           ? (static_cast<double>(target_ceiling_) / static_cast<double>(linked_true_peak))

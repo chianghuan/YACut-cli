@@ -24,7 +24,7 @@
 
 namespace yacut::core {
 
-enum class WaitPhase {
+enum class WaitPhase : std::uint8_t {
   admit,     // 等待准入槽位（当前泵采用丢帧背压，暂无等待路径）
   upstream,  // 等待上游节点返回
   wall,      // 本节点执行总耗时，含上游等待

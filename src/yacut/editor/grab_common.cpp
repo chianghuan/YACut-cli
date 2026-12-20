@@ -99,6 +99,7 @@ core::Status dispatch_batch_group_items(const std::vector<GrabRequestSlot>& requ
     item.request_index = slot.request_index;
     item.requested_pts = slot.requested_pts;
     if (i + 1U == count) {
+      // NOLINTNEXTLINE(bugprone-use-after-move) — executed only on final iteration
       frame.expect_pts = slot.requested_pts;
       item.frame = std::move(frame);
     } else {

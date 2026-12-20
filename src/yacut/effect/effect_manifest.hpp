@@ -169,6 +169,7 @@ struct EffectScriptDecl {
   bool operator==(const EffectScriptDecl&) const noexcept = default;
 };
 
+// NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct EffectManifest {
   std::uint32_t schema_version = kSupportedManifestSchemaVersion;
   std::string id;

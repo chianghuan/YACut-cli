@@ -39,7 +39,7 @@ class LocalSerialQueue final : public CallbackQueue {
   std::size_t pending() const;
 
  private:
-  void run(std::string thread_name);
+  void run(const std::string& thread_name);
 
   static thread_local const LocalSerialQueue* current_;
 

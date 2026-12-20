@@ -171,6 +171,7 @@ class Expected {
     return *this;
   }
 
+  // NOLINTNEXTLINE(bugprone-exception-escape) — conditional noexcept matches T's move trait
   Expected(Expected&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
       : has_value_(other.has_value_) {
     if (has_value_) {
