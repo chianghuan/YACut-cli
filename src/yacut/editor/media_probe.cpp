@@ -3,6 +3,8 @@
 
 #include "yacut/editor/media_probe.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "yacut/ffmpeg/file_probe.hpp"
@@ -53,8 +55,13 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     v.height = lottie->height;
     v.display_width = lottie->width;
     v.display_height = lottie->height;
-    // fps 字段为整数类型，显式截断以避免 MSVC C4244 窄化告警（Lottie 元数据中的 fps 为浮点）。
-    v.fps = static_cast<std::uint32_t>(lottie->fps);
+    // fps 字段为整数类型，校验有限且为正后钳位并四舍五入，避免浮点截断误差及异常值未定义行为。
+    if (std::isfinite(lottie->fps) && lottie->fps > 0.0) {
+      const double clamped_fps = (std::min)(lottie->fps, 1000000.0);
+      v.fps = static_cast<std::uint32_t>(std::lround(clamped_fps));
+    } else {
+      v.fps = 0U;
+    }
     v.codec_name = "lottie";
     v.pixel_format = "bgra";
     v.has_alpha = true;

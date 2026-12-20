@@ -113,18 +113,34 @@ if(YACUT_ENABLE_OCIO AND NOT IOS AND NOT ANDROID)
   # 拒绝 ABI 不兼容的包：MSVC 不能链接 MinGW/Unix 归档（.a / .dll.a），强行使用会把对方
   # 的 sysroot 与 libstdc++ 头带进 cl 的编译行（典型症状是 corecrt.h 与 cstddef 冲突）。
   set(_yacut_ocio_compatible TRUE)
+  set(_ocio_implib "")
   if(MSVC AND TARGET OpenColorIO::OpenColorIO)
-    get_target_property(_ocio_implib OpenColorIO::OpenColorIO IMPORTED_IMPLIB_RELEASE)
-    if(NOT _ocio_implib)
-      get_target_property(_ocio_implib OpenColorIO::OpenColorIO IMPORTED_IMPLIB)
-    endif()
+    foreach(_prop IN ITEMS
+        IMPORTED_IMPLIB
+        IMPORTED_IMPLIB_RELEASE
+        IMPORTED_IMPLIB_RELWITHDEBINFO
+        IMPORTED_IMPLIB_DEBUG
+        IMPORTED_IMPLIB_NOCONFIG
+        IMPORTED_LOCATION
+        IMPORTED_LOCATION_RELEASE
+        IMPORTED_LOCATION_RELWITHDEBINFO
+        IMPORTED_LOCATION_DEBUG
+        IMPORTED_LOCATION_NOCONFIG)
+      get_target_property(_prop_val OpenColorIO::OpenColorIO ${_prop})
+      if(_prop_val AND _prop_val MATCHES "\\.(dll\\.a|a)$")
+        set(_yacut_ocio_compatible FALSE)
+        if(NOT _ocio_implib)
+          set(_ocio_implib "${_prop_val}")
+        endif()
+      endif()
+    endforeach()
     get_target_property(_ocio_incs OpenColorIO::OpenColorIO INTERFACE_INCLUDE_DIRECTORIES)
-    if(_ocio_implib MATCHES "\\.(dll\\.a|a)$")
-      set(_yacut_ocio_compatible FALSE)
-    endif()
     foreach(_inc IN LISTS _ocio_incs)
       if(_inc MATCHES "[Mm][Ii][Nn][Gg][Ww]|msys")
         set(_yacut_ocio_compatible FALSE)
+        if(NOT _ocio_implib)
+          set(_ocio_implib "${_inc}")
+        endif()
       endif()
     endforeach()
   endif()

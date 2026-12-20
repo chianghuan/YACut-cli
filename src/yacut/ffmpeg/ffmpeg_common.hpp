@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <utility>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -89,8 +91,14 @@ inline std::string normalize_language_tag(std::string tag) {
       {"per", "fas"}, {"rum", "ron"}, {"scc", "srp"}, {"scr", "hrv"}, {"slo", "slk"},
       {"tib", "bod"}, {"wel", "cym"},
   };
+  std::string lower = tag;
+  for (char& ch : lower) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
   for (const auto& [from, to] : kToTerminological) {
-    if (tag == from) {
+    if (lower == from) {
       return std::string(to);
     }
   }

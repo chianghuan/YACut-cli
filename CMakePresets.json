@@ -37,7 +37,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "YACUT_BUILD_TESTS": "OFF",
         "YACUT_BUILD_FUZZERS": "OFF",
-        "YACUT_ALLOW_GPL_CODECS": "ON"
+        "YACUT_ALLOW_GPL_CODECS": "ON",
+        "YACUT_RELEASE_ASSERT_OCIO": "ON"
       }
     },
     {
@@ -49,7 +50,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "YACUT_BUILD_TESTS": "OFF",
         "YACUT_BUILD_FUZZERS": "OFF",
-        "YACUT_ALLOW_GPL_CODECS": "OFF"
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "YACUT_RELEASE_ASSERT_OCIO": "ON"
       }
     },
     {

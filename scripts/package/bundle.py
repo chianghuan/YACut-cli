@@ -255,6 +255,26 @@ def _is_under_dir(path: pathlib.Path, parent: pathlib.Path) -> bool:
         return False
 
 
+def _is_msvc_build(build_dir: pathlib.Path) -> bool:
+    """Detect whether build_dir was configured with MSVC via CMakeCache.txt."""
+    cache_path = build_dir / "CMakeCache.txt"
+    if not cache_path.is_file():
+        return False
+    try:
+        text = cache_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    for line in text.splitlines():
+        if line.startswith("CMAKE_CXX_COMPILER_ID:"):
+            if line.partition("=")[2].strip() == "MSVC":
+                return True
+        elif line.startswith("CMAKE_CXX_COMPILER:FILEPATH="):
+            compiler_name = pathlib.Path(line.partition("=")[2].strip()).name.lower()
+            if compiler_name == "cl.exe":
+                return True
+    return False
+
+
 def _windows_search_dirs(build_dir: pathlib.Path, bin_dir: pathlib.Path) -> Tuple[List[pathlib.Path], List[pathlib.Path]]:
     """Return (non_system_dirs, system_dirs) for Windows DLL resolution."""
     sys_root = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows"))
@@ -271,8 +291,29 @@ def _windows_search_dirs(build_dir: pathlib.Path, bin_dir: pathlib.Path) -> Tupl
         build_dir,
     ]
 
+    is_msvc = _is_msvc_build(build_dir)
+
+    # 可选依赖（典型是 OpenColorIO）的运行时 DLL 目录：放在 PATH 与工具探测之前，
+    # 确保显式指定的 MSVC/自定义依赖优先于系统 PATH 中的 MSYS2/MinGW DLL。
+    extra_dirs = os.environ.get("YACUT_BUNDLE_EXTRA_DLL_DIRS", "")
+    for extra in extra_dirs.split(os.pathsep):
+        if extra.strip():
+            raw_candidates.append(pathlib.Path(extra.strip()))
+    for ocio_root in (os.environ.get("OCIO_ROOT"), os.environ.get("OpenColorIO_DIR")):
+        if ocio_root:
+            ocio_path = pathlib.Path(ocio_root)
+            raw_candidates.append(ocio_path / "bin")
+            raw_candidates.append(ocio_path / ".." / "bin")
+            raw_candidates.append(ocio_path / ".." / ".." / ".." / "bin")
+    raw_candidates.append(build_dir.parent / "tools" / "ocio" / "bin")
+
     # Compiler / toolchain / known library directories
-    for probe_tool in ("g++", "clang++", "objdump", "avcodec-63.dll", "avcodec-62.dll", "avcodec-61.dll", "ffmpeg"):
+    probe_tools: Tuple[str, ...] = (
+        ("avcodec-63.dll", "avcodec-62.dll", "avcodec-61.dll", "ffmpeg")
+        if is_msvc
+        else ("g++", "clang++", "objdump", "avcodec-63.dll", "avcodec-62.dll", "avcodec-61.dll", "ffmpeg")
+    )
+    for probe_tool in probe_tools:
         found = shutil.which(probe_tool)
         if found:
             raw_candidates.append(pathlib.Path(found).resolve().parent)
@@ -282,21 +323,10 @@ def _windows_search_dirs(build_dir: pathlib.Path, bin_dir: pathlib.Path) -> Tupl
         if entry.strip():
             raw_candidates.append(pathlib.Path(entry.strip()))
 
-    # Common MSYS2 fallback locations
-    for fallback in (r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"):
-        raw_candidates.append(pathlib.Path(fallback))
-
-    # 可选依赖（典型是 OpenColorIO）的运行时 DLL 目录：其 bin 不在默认搜索路径上，
-    # 若不显式加入，启用 OCIO 的构建会打出缺 DLL 的发布包（干净机器上才暴露）。
-    extra_dirs = os.environ.get("YACUT_BUNDLE_EXTRA_DLL_DIRS", "")
-    for extra in extra_dirs.split(os.pathsep):
-        if extra.strip():
-            raw_candidates.append(pathlib.Path(extra.strip()))
-    for ocio_root in (os.environ.get("OCIO_ROOT"), os.environ.get("OpenColorIO_DIR")):
-        if ocio_root:
-            raw_candidates.append(pathlib.Path(ocio_root) / "bin")
-            raw_candidates.append(pathlib.Path(ocio_root) / ".." / "bin")
-    raw_candidates.append(build_dir.parent / "tools" / "ocio" / "bin")
+    # Common MSYS2 fallback locations (skipped for MSVC builds to avoid MinGW DLL contamination)
+    if not is_msvc:
+        for fallback in (r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"):
+            raw_candidates.append(pathlib.Path(fallback))
 
     non_system_dirs: List[pathlib.Path] = []
     seen: Set[str] = set()
