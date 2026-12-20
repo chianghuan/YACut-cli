@@ -337,6 +337,44 @@ bool RenderNodeEvaluator::needs_prewarm_work(const core::SequenceSpec& spec,
   return false;
 }
 
+namespace {
+
+// 两条 prewarm_window 重载（SequenceSpec / Timeline）在扫描之后的会话同步与追踪输出
+// 完全一致，收为一份，避免只改一侧导致预热行为分叉。
+void apply_prewarm_scan(pipeline::ClipSessionManager& sessions, core::Timestamp playhead, int dir,
+                        bool keyframe_scrub_mode, core::CancelView cancel, std::uint64_t epoch,
+                        const WindowScanResult& scanned) {
+  const auto before_stats = sessions.stats();
+  if (scanned.targets.empty() && before_stats.cooldown_decoders == 0 &&
+      before_stats.warm_l0_containers == 0 && before_stats.warm_l1_decoders == 0) {
+    return;
+  }
+
+  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir,
+                       scanned.targets, keyframe_scrub_mode, scanned.active_now_clips, cancel,
+                       epoch);
+  if (!trace_prewarm_enabled()) {
+    return;
+  }
+  const auto after_stats = sessions.stats();
+  if (after_stats.warm_l1_decoders == before_stats.warm_l1_decoders &&
+      after_stats.warm_l0_containers == before_stats.warm_l0_containers &&
+      after_stats.evictions == before_stats.evictions) {
+    return;
+  }
+  std::fprintf(stderr,
+               "[renderplan-prewarm] now=%.3fs targets=%zu open=%zu/%zu "
+               "(active=%zu warm_l1=%zu cool=%zu l0=%zu hits=%llu handoffs=%llu)\n",
+               static_cast<double>(playhead.count()) / 1e9, scanned.targets.size(),
+               after_stats.total_open_decoders(), after_stats.soft_max_decoders,
+               after_stats.active_decoders, after_stats.warm_l1_decoders,
+               after_stats.cooldown_decoders, after_stats.warm_l0_containers,
+               static_cast<unsigned long long>(after_stats.prewarm_hits),
+               static_cast<unsigned long long>(after_stats.same_source_handoffs));
+}
+
+}  // namespace
+
 bool RenderNodeEvaluator::needs_prewarm_work(const core::Timeline& timeline,
                                               core::Timestamp playhead, int direction,
                                               bool keyframe_scrub_mode,
@@ -368,33 +406,8 @@ void RenderNodeEvaluator::prewarm_window(const core::SequenceSpec& spec, core::T
   WindowScanResult scanned =
       scan_prewarm_window(*spec.timeline, playhead, dir, lookahead, include_now_clips);
   append_spec_dry_run_targets(spec, playhead, dir, lookahead, scanned);
-
-  pipeline::ClipSessionManager& sessions = impl_->ctx.sessions();
-  const auto before_stats = sessions.stats();
-  if (scanned.targets.empty() && before_stats.cooldown_decoders == 0 &&
-      before_stats.warm_l0_containers == 0 && before_stats.warm_l1_decoders == 0) {
-    return;
-  }
-
-  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir,
-                       scanned.targets, keyframe_scrub_mode, scanned.active_now_clips, cancel,
-                       epoch);
-  if (trace_prewarm_enabled()) {
-    const auto after_stats = sessions.stats();
-    if (after_stats.warm_l1_decoders != before_stats.warm_l1_decoders ||
-        after_stats.warm_l0_containers != before_stats.warm_l0_containers ||
-        after_stats.evictions != before_stats.evictions) {
-      std::fprintf(stderr,
-                   "[renderplan-prewarm] now=%.3fs targets=%zu open=%zu/%zu "
-                   "(active=%zu warm_l1=%zu cool=%zu l0=%zu hits=%llu handoffs=%llu)\n",
-                   static_cast<double>(playhead.count()) / 1e9, scanned.targets.size(),
-                   after_stats.total_open_decoders(), after_stats.soft_max_decoders,
-                   after_stats.active_decoders, after_stats.warm_l1_decoders,
-                   after_stats.cooldown_decoders, after_stats.warm_l0_containers,
-                   static_cast<unsigned long long>(after_stats.prewarm_hits),
-                   static_cast<unsigned long long>(after_stats.same_source_handoffs));
-    }
-  }
+  apply_prewarm_scan(impl_->ctx.sessions(), playhead, dir, keyframe_scrub_mode, cancel, epoch,
+                     scanned);
 }
 
 void RenderNodeEvaluator::prewarm_window(const core::Timeline& timeline, core::Timestamp playhead,
@@ -408,33 +421,8 @@ void RenderNodeEvaluator::prewarm_window(const core::Timeline& timeline, core::T
   const auto lookahead = effective_lookahead(impl_->config, speed);
   const WindowScanResult scanned =
       scan_prewarm_window(timeline, playhead, dir, lookahead, include_now_clips);
-
-  pipeline::ClipSessionManager& sessions = impl_->ctx.sessions();
-  const auto before_stats = sessions.stats();
-  if (scanned.targets.empty() && before_stats.cooldown_decoders == 0 &&
-      before_stats.warm_l0_containers == 0 && before_stats.warm_l1_decoders == 0) {
-    return;
-  }
-
-  sessions.sync_window(pipeline::ClipSessionManager::WallClock::now(), playhead, dir,
-                       scanned.targets, keyframe_scrub_mode, scanned.active_now_clips, cancel,
-                       epoch);
-  if (trace_prewarm_enabled()) {
-    const auto after_stats = sessions.stats();
-    if (after_stats.warm_l1_decoders != before_stats.warm_l1_decoders ||
-        after_stats.warm_l0_containers != before_stats.warm_l0_containers ||
-        after_stats.evictions != before_stats.evictions) {
-      std::fprintf(stderr,
-                   "[renderplan-prewarm] now=%.3fs targets=%zu open=%zu/%zu "
-                   "(active=%zu warm_l1=%zu cool=%zu l0=%zu hits=%llu handoffs=%llu)\n",
-                   static_cast<double>(playhead.count()) / 1e9, scanned.targets.size(),
-                   after_stats.total_open_decoders(), after_stats.soft_max_decoders,
-                   after_stats.active_decoders, after_stats.warm_l1_decoders,
-                   after_stats.cooldown_decoders, after_stats.warm_l0_containers,
-                   static_cast<unsigned long long>(after_stats.prewarm_hits),
-                   static_cast<unsigned long long>(after_stats.same_source_handoffs));
-    }
-  }
+  apply_prewarm_scan(impl_->ctx.sessions(), playhead, dir, keyframe_scrub_mode, cancel, epoch,
+                     scanned);
 }
 
 void RenderNodeEvaluator::prewarm_dry_run(const core::SequenceSpec& spec,
