@@ -465,7 +465,7 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 ### 6.2 资源包与缓存层（新增 `src/yacut/effect/`）
 
 - **零外部系统依赖策略（已定稿）**：
-  - ZIP 归档读取采用单文件 **`miniz`**（MIT / Public Domain，随仓库置于 `third_party/miniz/`，全平台零外部包依赖）；
+  - ZIP 归档读取采用单文件 **`miniz`**（v3.0.2，MIT / Public Domain，随仓库置于 `third_party/miniz/`，全平台零外部包依赖；`third_party/miniz/CMakeLists.txt` 以 `PUBLIC MINIZ_NO_TIME` 编译，避免并发解包 `.yafx` 时触发非线程安全的 `mktime()`/`tzset()` 调用）；
   - 内容指纹采用内置 40 行纯 C++ **SHA-256** 实现（不引入 OpenSSL）。
 - **`EffectPackage`**（不可变值对象）：持有解析后的 `Manifest`、预编译 Shader 字节流、包内素材原始字节或路径、预编译 Lua bytecode、内容 `sha256`。
 - **`EffectPackageRegistry`**：支持从 ZIP（`.yafx`）或裸目录加载、Schema 校验、按 `asset_id` / `package_id` / `sha256` 缓存共享。
@@ -559,7 +559,7 @@ class ICustomShaderRenderer {
   - 新增 `src/yacut/effect/` 目录（CMake 目标 `yacut_effect` / `yacut::effect`），定义 `EffectManifest`、`EffectParamDecl`（复用 `core::AnimValueType`）、`EffectTextureSlot`、`UniformBufferLayout`、`EffectScriptDecl`（**预留字段**：解析并保存，MVP 阶段允许为空；若非空且尚未启用脚本引擎则打 warning 走直通）；
   - 定义 `IEffectParamEvaluator` 抽象接口（输入 `(SystemUniforms, EvaluatedArgs)` → 输出 `EffectEvalPlan { std::vector<PassDispatch> }`），MVP 提供默认实现 `DirectUniformEvaluator`（直接按 `uniform_buffer.fields` 打包 `std140` 字节流，单 Pass）。
 - **Step 1.2（✅ `.yafx` 动态加载器与 SPIR-V 门禁校验）**：
-  - 集成单文件 `third_party/miniz/`（v3.0.2）与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 去重缓存、`register_package`/`unregister_package`/`reload_from_path` 逻辑 ID 注册（`YACutEditor::register_effect_package` / `unregister_effect_package` 门面已在阶段 3 接通）；
+  - 集成单文件 `third_party/miniz/`（v3.0.2，`third_party/miniz/CMakeLists.txt` 启用 `PUBLIC MINIZ_NO_TIME` 以规避并发解包 `.yafx` 时非线程安全的 `mktime()`/`tzset()`）与内置纯 C++ SHA-256；实现 `EffectPackage`（不可变快照）与 `EffectPackageRegistry`：支持从 ZIP（`.yafx`）或裸目录动态加载、SHA-256 去重缓存、`register_package`/`unregister_package`/`reload_from_path` 逻辑 ID 注册（`YACutEditor::register_effect_package` / `unregister_effect_package` 门面已在阶段 3 接通）；
   - 落地纯 C++ SPIR-V 运行期门禁校验（Magic `0x07230203`、Version ∈ `[1.0, 1.3]`、`OpCapability` 白名单 `{Matrix, Shader, Sampled1D, Image1D}`、零 `OpExtension`、UBO ≤ 16 KB / 纹理槽 ≤ 8 校验）。
 - **Step 1.3（✅ 离线打包脚本 + 样板转场包）**：
   - 编写 `tools/pack_yafx.py`：调用 `glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3` → `spirv-val --target-env vulkan1.1` → `spirv-cross --msl --msl-version 20300 --msl-decoration-binding --rename-entry-point main frag_main frag` + `--reflect` → 可选 `xcrun metal/metallib`（macOS/iOS），自动生成 `uniform_buffer` 偏移表并打包确定性 `.yafx`；

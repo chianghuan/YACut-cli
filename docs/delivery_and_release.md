@@ -24,9 +24,15 @@ YACut.CLI 提供**开箱即用的跨平台独立绿色包（Standalone Bundle）
 yacut-<ver>-<os>-<arch>-<flavor>/
 ├── bin/
 │   ├── yacut(.exe)              # 主命令行可执行文件
+│   ├── yacut.dll                # （仅 Windows，YACUT_BUILD_SHARED=ON）C++20 SDK 动态库
 │   └── *.dll                    # （仅 Windows）收敛后的非系统运行时 DLL（含 FFmpeg / OCIO / MinGW 运行时）
-├── lib/                         # （仅 macOS / Linux）收敛后的非系统动态库
-│   └── *.dylib / *.so*          # 已通过 install_name_tool / patchelf 重写相对 RPATH
+├── include/
+│   └── yacut/                   # C++20 SDK 公开头文件（含构建期生成的 yacut/config.hpp）
+├── lib/
+│   ├── libyacut.* / yacut.lib   # C++20 SDK 动态/静态库及导入库
+│   ├── cmake/YACut/             # find_package(YACut CONFIG REQUIRED) CMake 配置文件
+│   └── *.dylib / *.so*          # （仅 macOS / Linux）收敛后的非系统动态库（已重写相对 RPATH）
+├── symbols/                     # （可选）分离的调试符号（.pdb / .dSYM / .debug）
 └── share/
     └── yacut/
         ├── licenses/
@@ -50,13 +56,17 @@ yacut-<ver>-<os>-<arch>-<flavor>/
 
 ### 2.1 各平台初始化命令
 
-- **Windows（MSYS2 UCRT64，PowerShell 5.1+）**
+- **Windows（MSYS2 UCRT64 / MSVC，PowerShell 5.1+）**
   ```powershell
   # 预览将执行的安装步骤
   .\scripts\env\setup-dev-windows.ps1 -DryRun
 
-  # 执行完整环境初始化（安装 UCRT64 工具链、CMake、Ninja、FFmpeg、Vulkan Headers、OpenColorIO）
+  # 执行完整环境初始化（安装 UCRT64 工具链、CMake、Ninja、FFmpeg、Vulkan Headers、glslang、OpenColorIO）
   .\scripts\env\setup-dev-windows.ps1
+
+  # 若使用本地 MSVC（/W4 /WX）构建，先激活 MSVC 工具链环境再使用 windows-msvc 预设
+  . .\scripts\env\activate-msvc.ps1
+  cmake --preset windows-msvc
   ```
 - **macOS（Homebrew）**
   ```bash
@@ -93,13 +103,17 @@ python scripts/env/check-env.py --json
 
 项目采用 **CMakePresets.json (version 6)** 统一管理配置、构建与测试预设，并由 `scripts/build/build.py` 作为跨平台构建入口。
 
-### 3.1 预设矩阵（区分 AGPL 与 Commercial）
+### 3.1 预设矩阵（7 档 Preset，区分 AGPL / Commercial / Sanitizers / Fuzz / MSVC）
 
 | Preset 名称 | 输出目录 | `CMAKE_BUILD_TYPE` | `YACUT_BUILD_TESTS` | `YACUT_ALLOW_GPL_CODECS` | 许可形态与用途 |
 | --- | --- | --- | --- | --- | --- |
 | `dev` | `build/dev` | `RelWithDebInfo` | `ON` | `ON` | 日常开发与 CI 回归（含全量单元测试） |
-| `release-agpl` | `build/release-agpl` | `Release` | `OFF` | `ON` | 开源 AGPL 发版（允许 `libx264`/`libx265` 等 GPL 软编） |
-| `release-commercial` | `build/release-commercial` | `Release` | `OFF` | `OFF` | 商业闭源发版（禁用 GPL 软编，仅允许 LGPL / 平台原生硬编） |
+| `release-agpl` | `build/release-agpl` | `Release` | `OFF` | `ON` | 开源 AGPL 发版（`YACUT_RELEASE_ASSERT_OCIO=ON`，允许 `libx264`/`libx265` 等 GPL 软编） |
+| `release-commercial` | `build/release-commercial` | `Release` | `OFF` | `OFF` | 商业闭源发版（`YACUT_RELEASE_ASSERT_OCIO=ON`，禁用 GPL 软编，仅允许 LGPL / 平台原生硬编） |
+| `asan-ubsan` | `build/asan-ubsan` | `RelWithDebInfo` | `ON` | `ON` | ASan + UBSan + LSan 内存与未定义行为回归（配合 `tests/lsan.supp`） |
+| `tsan` | `build/tsan` | `RelWithDebInfo` | `ON` | `ON` | ThreadSanitizer 并发数据竞争检测（配合 `tests/tsan.supp`） |
+| `fuzz` | `build/fuzz` | `RelWithDebInfo` | `OFF` | `ON` | LibFuzzer 模糊测试（开启 `YACUT_BUILD_FUZZERS=ON`，构建 6 个 Fuzz 目标） |
+| `windows-msvc` | `build/windows-msvc` | `RelWithDebInfo` | `ON` | `ON` | Windows MSVC `/W4 /WX` 零警告与 SDK 集成验证（配合 `scripts/env/activate-msvc.ps1`） |
 
 > **注意**：`CMakePresets.json` 与原有手工目录（如 `build/host`）互不冲突，可并行共存。
 
@@ -123,7 +137,7 @@ python scripts/build/build.py --build-dir build/host --dry-run
 
 ### 3.3 构建元数据与自检命令
 
-`cmake/Version.cmake` 在配置阶段自动采集 Git 短 SHA（无 Git 时回落 `"unknown"`）、UTC 构建时间戳、许可风味（`AGPL` / `COMMERCIAL`）及特性开关（`YACUT_HAS_OCIO` / `YACUT_HAS_VULKAN` / `YACUT_HAS_METAL` / `YACUT_ALLOW_GPL_CODECS`），生成 `${CMAKE_CURRENT_BINARY_DIR}/generated/yacut_build_info.hpp`。
+`cmake/Version.cmake` 在配置阶段生成 `${CMAKE_BINARY_DIR}/generated/yacut/config.hpp`（统一导出特性开关与许可风味单一事实源：`YACUT_HAS_OCIO` / `YACUT_HAS_VULKAN` / `YACUT_HAS_METAL` / `YACUT_ALLOW_GPL_CODECS` 等），同时配合 `cmake/UpdateBuildInfo.cmake` 在构建期按需刷新 `${CMAKE_BINARY_DIR}/generated/yacut_build_info.hpp`（采集 Git 短 SHA、无 Git 回落 `"unknown"` 及 UTC 构建时间戳）。
 
 编译产物自带以下运维诊断能力：
 
@@ -218,6 +232,16 @@ python scripts/deploy/smoke-test-dist.py --dist-dir build/dist
 6. `yacut inspect-video <sample.mp4> --at 500 -o <tmp>/frame.png --json`
 7. `yacut export <sample-draft.json> --in 0 --out 500 --cpu --json`
 
+针对已安装的 C++20 SDK 产物，可使用 `scripts/deploy/smoke-test-sdk.py` 执行端到端外部工程消费验收（验证 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut` 与 `yacut::register_default_backends()` 运行期自检），发版前也可通过 `scripts/build/release-gate.py` 一键串联本地发版门禁：
+
+```bash
+# C++20 SDK 离线消费冒烟测试
+python scripts/deploy/smoke-test-sdk.py --sdk-dir build/dist
+
+# 一键执行本地发版质量门禁
+python scripts/build/release-gate.py
+```
+
 ### 5.2 终端用户安装脚本
 
 - **Windows（PowerShell 5.1+）**
@@ -277,12 +301,11 @@ docker run --rm -v "$(pwd):/work" yacut-cli:latest validate /work/draft.json --j
 ### 6.1 持续集成（`.github/workflows/ci.yml`）
 
 - **触发条件**：推送至 `master` / `main` 分支，或针对上述分支的 Pull Request（启用同分支 `concurrency` 自动取消旧运行）。
-- **构建矩阵**：`ubuntu-24.04`（GCC）、`macos-15`（Clang）、`windows-latest`（`msys2/setup-msys2@v2` UCRT64）。
-- **核心步骤**：
-  1. 安装各平台构建依赖。
-  2. `python scripts/env/check-env.py` 环境预检。
-  3. `python scripts/build/build.py --preset dev` 配置、编译（`-Werror` 零警告）并运行全量 `ctest`。
-  4. 若任一平台失败，自动上传 `build/dev/Testing/Temporary/**` 与 `CMakeConfigureLog.yaml` 日志 Artifact 便于排障。
+- **核心 Job（4 路并行门禁）**：
+  1. **`build-and-test`**：三端矩阵（`ubuntu-24.04` GCC、`macos-15` Clang、`windows-latest` `msys2/setup-msys2@v2` UCRT64），执行依赖安装、`scripts/env/check-env.py` 环境预检、`scripts/build/build.py --preset dev`（`-Werror` 零警告）与全量 `ctest`；失败时自动上传 `build/dev/Testing/Temporary/**` 与 `CMakeConfigureLog.yaml` 日志 Artifact。
+  2. **`clang-tidy-diff`**：基于增量变更执行 `clang-tidy` 静态分析门禁，确保新增与修改代码零告警。
+  3. **`sanitizers-and-fuzz`**：在 Linux（Clang）下执行 `asan-ubsan`（配合 `tests/lsan.supp`）、`tsan`（配合 `tests/tsan.supp`）回归及 `fuzz` 预设下的 6 个 LibFuzzer 目标冒烟。
+  4. **`windows-msvc-sdk`**：在 Windows MSVC 环境下构建与验证 `/W4 /WX` 零警告及 C++20 `YACut::yacut` SDK 消费闭环。
 
 ### 6.2 自动化发版（`.github/workflows/release.yml`）
 
@@ -296,6 +319,7 @@ docker run --rm -v "$(pwd):/work" yacut-cli:latest validate /work/draft.json --j
      - `scripts/package/bundle.py --build-dir build/release-<flavor> --output-dir build/dist --flavor <flavor>`
      - `scripts/build/verify-license.py --target build/dist --flavor <flavor>`
      - `scripts/deploy/smoke-test-dist.py --dist-dir build/dist`
+     - `scripts/deploy/smoke-test-sdk.py --sdk-dir build/dist`
      - `scripts/package/package-release.py --dist-dir build/dist --out-dir dist --flavor <flavor>`
      - 上传单平台归档与校验和 Artifact。
   2. **`publish-release`（汇总发布）**：

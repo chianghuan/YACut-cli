@@ -23,7 +23,7 @@ using namespace yacut::core;
 | `Executor` | 决定工单交给哪个线程或队列执行的人 |
 | `schedule_on(pool)` | “我接下来的代码请去 pool 上执行” |
 | `await_on(owner, child)` | “我等 child 完成，之后让我回 owner 继续” |
-| `sync_wait` | 在当前调用线程直接运行一个**不会真正异步等待**的小任务，并取回结果；从 `main` 调用时就是主线程 |
+| `sync_wait` | 阻塞当前调用线程，直到 `Task` 在任意 Executor 上完成并取回结果（语义同 `std::thread::join`） |
 | `dispatch_on` | 把一张 `Task<void>` 工单交给 Executor，完成后自动回收 |
 
 普通函数和协程函数放在一起看：
@@ -489,7 +489,7 @@ Task<int> calculate() {
   co_return second * 2;
 }
 
-// 仅用于这种不依赖外部事件的同步任务；详见 sync_wait 一节。
+// 阻塞当前线程直到 Task 完成（支持跨任意 Executor，注意勿在目标唯一工作线程内自等）；详见 sync_wait 一节。
 const int result = sync_wait(calculate());  // 18
 ```
 
@@ -601,11 +601,11 @@ dispatch_on(pool, set_flag(posted));
 const int value = sync_wait(add(2, 3));
 ```
 
-`sync_wait` **不是通用的异步阻塞等待器**。它只做一次 `resume()`，随后要求协程已经完成：
+`sync_wait` 通过 promise 持有的栈上 `SyncWaiterBase`（`std::mutex` + `std::condition_variable`）阻塞当前线程，直到 `Task` 在任意 Executor 上完成（语义等同 `std::thread::join`）：
 
-- 适用于纯计算、不会真正挂起的任务和单元测试。
-- 如果任务等待线程切换、定时器、I/O 或平台回调，它会销毁句柄并 `std::terminate()`。
-- 不得在播放、渲染、导出或其他生产热点路径使用。
+- 无论 `Task` 是 inline 完成还是挂起到其他 Executor（线程切换、定时器、I/O 或平台回调），均会由 `final_suspend` 通知条件变量并唤醒取回结果。
+- 仅在传入空 `Task` 或协程体发生未捕获异常时调用 `std::terminate()`。
+- 死锁风险与 `std::thread::join` 对称：不得在 `Task` 依赖执行的唯一工作线程（如单线程池内部）调用 `sync_wait`，也不得持锁等待需要该锁的 `Task`；生产热点路径仍应交由 Executor 异步驱动，避免阻塞工作线程。
 
 测试中需要把异步任务交给执行器并同步等待结果时，可使用现有测试辅助函数 `yacut::test::wait_on`；它位于 [coroutine_test_support.hpp](../tests/support/coroutine_test_support.hpp)，不是生产 API。
 
@@ -1077,23 +1077,40 @@ CoroutineFramePool pool;
 当前 [run_on.hpp](../src/yacut/core/runtime/run_on.hpp) 中的 `core::run_on<Result>()` 把执行器切换、三道硬取消短路检查与 `Metrics` 分阶段耗时打点收敛在唯一模板组合子中：
 
 ```cpp
-template <class Result, class Request, class Fn>
-Task<Result> run_on(Executor& executor, const Request& request,
-                    std::string_view node_name, const Metrics* metrics, Fn&& fn) {
-  if (request.cancelled()) {
+namespace detail {
+
+// 真正的协程体仅按值保存轻量 POD TokenContext（零 vector/堆拷贝，且协程挂起后绝不悬垂）。
+template <class Result, class ContextT, class Fn>
+Task<Result> run_on_impl(Executor& executor, ContextT context, std::string_view metric_name,
+                         const Metrics* metrics, Fn fn) {
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
   co_await schedule_on(executor);
-  if (request.cancelled()) {
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
   PhaseTimer wall(metrics);
   Result result = co_await await_on(executor, fn());
-  wall.record(WaitPhase::wall, node_name, request.context);
-  if (request.cancelled()) {
+  wall.record(WaitPhase::wall, metric_name, context);
+  if (context.cancelled()) {
     co_return Result::cancelled();
   }
   co_return result;
+}
+
+}  // namespace detail
+
+// 非协程薄转发：fn 按值传入移动进协程帧，立即按值提取 token.context 避免挂起后悬垂引用。
+template <class Result, class TokenT, class Fn>
+Task<Result> run_on(Executor& executor, const TokenT& token, std::string_view metric_name,
+                    const Metrics* metrics, Fn fn) {
+  if constexpr (requires { token.context; }) {
+    return detail::run_on_impl<Result>(executor, token.context, metric_name, metrics,
+                                       std::move(fn));
+  } else {
+    return detail::run_on_impl<Result>(executor, token, metric_name, metrics, std::move(fn));
+  }
 }
 ```
 
@@ -1186,9 +1203,9 @@ co_await await_on(pool, child());
 
 `CancellationSource::cancel()` 会在调用线程直接恢复取消等待者。等待取消之后如果要访问 strand 状态，应显式 `co_await schedule_on(strand)`；不能假设 `await_on` 会自动作用于一个并非 `Task` 的取消 awaiter。
 
-### 12.6 用 `sync_wait` 等待真正异步任务
+### 12.6 在目标执行器线程或热点路径滥用 `sync_wait`
 
-`sync_wait(flow.execute(token))` 只要发生线程切换或平台等待就会终止进程。生产路径交给 Executor/TokenPump 驱动；测试异步执行器时使用测试专用 `wait_on`。
+`sync_wait` 底层通过 `SyncWaiterBase`（`mutex` + `condition_variable`）阻塞等待，虽支持跨任意 Executor 完成，但在 `Task` 依赖执行的唯一工作线程（如单线程池内部）调用会导致死锁，且传入空 `Task` 或未捕获异常会调用 `std::terminate()`。生产热点路径应交给 Executor/`TokenPump` 异步驱动；测试异步执行器时可使用 `sync_wait` 或测试专用 `wait_on`。
 
 ### 12.7 依赖异常穿过 `co_await`
 
@@ -1221,7 +1238,7 @@ co_await await_on(pool, child());
 | 延迟或绝对时间恢复 | `TimerExecutor::sleep_for/sleep_until` |
 | 执行单元/DecodeSession 可变状态隔离 | `SerialExecutor`，同时处理挂起点可重入 |
 | seek/参数突变作废在途工作 | epoch + `CancellationToken` + 主动检查 + RAII 资源回收 |
-| 纯同步任务单元测试 | `sync_wait` |
+| 同步等待任意 Executor 上的 `Task`（测试/边界线程） | `sync_wait`（勿在目标唯一工作线程内调用） |
 | 执行器异步任务单元测试 | 测试专用 `yacut::test::wait_on` |
 
 ## 14. 参考实现与测试

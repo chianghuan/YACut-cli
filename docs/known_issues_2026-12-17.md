@@ -15,14 +15,14 @@
 | `KI-02` | ✅ 已解决 | 性能瓶颈 | `platform/vulkan` / `ffmpeg` / `editor` | 已打通 Windows（Vulkan Compute → 共享 D3D11 NT Handle 2-plane NV12/P010 → `FFmpegHwVideoEncoder` `AV_PIX_FMT_D3D11`）与 Linux（Vulkan Compute → DMA-BUF fd → `AV_PIX_FMT_VAAPI`）GPU 纹理零拷贝直通硬编（2026-12-19 收口；Linux 待宿主机实机回归） |
 | `KI-03` | ✅ 已解决 | 性能/显存 | `editor/ops` / `core/runtime` | 已落地基于画布与片段全周期 `max_abs_scale` 的静态分桶反向分辨率推导（`0.5×`/`1×`/原尺寸三桶 + 等比降采样，零跳变、零纹理池抖动，2026-12-19 收口） |
 | `KI-04` | ✅ 已解决 | 生命周期隐患 | `core/runtime/render_plan` | `SequenceSpec::timeline` 已升级为 `std::shared_ptr<const Timeline>`，快变 `EffectParams` 每帧独立传入，`CachedRenderPlanBuilder` 改用 `std::weak_ptr<const SequenceSpec>`（2026-12-18 收口） |
-| `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Linux 全链路硬解硬编与 ALSA 缺宿主机实机回归；Windows Vulkan HDR10/scRGB 缺物理 HDR 显示器点亮验收 |
+| `KI-05` | 🟡 P1 | 跨平台验证 | `platform/linux` / `platform/windows` | Ubuntu 24.04 无头单测/压测/Sanitizers/Fuzz 已通过；仍缺物理 Linux GPU/VA-API/NVDEC/V4L2/ALSA 实机回归及 Windows 物理 HDR 显示器点亮验收 |
 | `KI-06` | 🟡 P1 | 跨平台落地 | `platform/{ios,android,ohos}` | 移动端与鸿蒙后端仅为目录与 CMake 占位，尚未落地原生渲染、音频与硬编硬解 |
 | `KI-07` | 🟡 P1 | NLE 核心缺口 | `editor/ops` / `draft` | `TransitionOp`、单片段 `EffectOp`（`clip.effects[]`）、Crop/旋转/锚点/透明度/镜像翻转（`flip_x`/`flip_y`）、扩展混合模式（`screen`/`overlay`/`soft_light` + L1 `blend_mode`）与泛型关键帧已落地；剩余 `MaskApplyOp` 透传占位、调节层、复合片段草稿入口与文字字幕轨 |
 | `KI-08` | ✅ 已解决 | 色彩管线缺口 | `core/cube_lut` / `draft` / `editor/ops` | 素材级 `assets[id].idt` `.cube` 3D LUT（自动线性烘焙）、`assets[id].color_override` 纯元数据色彩覆盖与 GPU/CPU `ColorNormalizeOp` 全端 LUT 求值已全部收口（2026-12-19） |
 | `KI-09` | 🟢 P2 | 色彩管线缺口 | `core/color_management` | 移动端跳过 OpenColorIO 走轻量后端，尚无内置相机 Log 数学曲线与精简 RRT/ODT |
 | `KI-10` | 🟢 P2 | 音频缺口 | `editor/audio_pipeline` / `editor/exporter` | WSOLA 变速不变调（`preserve_pitch`）与 ITU-R BS.1770-4 LUFS 两遍响度归一化 + 4× True Peak Limiter 已落地（2026-12-19）；剩余 Audio Ducking 与混音热路径 SIMD/`vDSP` 向量化 |
 | `KI-11` | 🟢 P2 | 容器边界 | `editor/export_wav` | WAV 导出仅写 32-bit RIFF 头，输出超过 4 GB 时长度字段溢出截断（未支持 RF64） |
-| `KI-12` | ✅ 已解决 | 工具链与交付 | `apps/yacut_cli` / `draft` / `editor` | 已落地 Workflow/Export Preset + Preflight、Draft v1 JSON Schema 与字段级校验器、`analyze_media_audio` 单遍音频感知，以及独立无头 `yacut` CLI（`presets`/`probe`/`inspect-video`/`extract-audio`/`validate`/`export`/`audio analyze` + `--json`/JSONL 协议，2026-12-19 收口） |
+| `KI-12` | ✅ 已解决 | 工具链与交付 | `apps/yacut_cli` / `draft` / `editor` | 已落地 Workflow/Export Preset + Preflight、Draft v1 JSON Schema 与字段级校验器、`analyze_media_audio` 单遍音频感知，以及独立无头 `yacut` CLI（`presets`/`doctor`/`--version`/`probe`/`inspect-video`/`extract-audio`/`validate`/`export`/`audio analyze` + `--json`/JSONL 协议，2026-12-19 收口） |
 | `KI-13` | 🟢 P2 | 高阶工程能力 | `editor` / `pipeline` | 缺少增量编辑命令与 Undo/Redo、代理剪辑（Proxy Media）自动切换与导出断点续导 |
 
 ---
@@ -67,11 +67,11 @@
 
 ---
 
-### `KI-05`（🟡 P1）：Linux 全链路与 Windows 物理 HDR 显示器待实机回归验收
+### `KI-05`（🟡 P1）：Linux 物理硬件与 Windows 物理 HDR 显示器待实机回归验收
 
 - **涉及文件**：[`src/yacut/ffmpeg/linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp)、[`src/yacut/platform/linux/alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)、[`src/yacut/platform/vulkan/vulkan_swapchain.cpp`](../src/yacut/platform/vulkan/vulkan_swapchain.cpp)
 - **问题描述**：
-  1. Linux 已合入硬解（NVDEC / VA-API 含 DMA-BUF→Vulkan / V4L2 M2M）、硬编与 ALSA/PipeWire 音频输出，但尚未在真实 Linux（含 NVIDIA / Intel VA-API / 嵌入式 V4L2）宿主机跑完完整单测、压测与基准回归；
+  1. Linux Ubuntu 24.04 无头环境下的构建、单元测试、冒烟压测、ASan+UBSan+LSan、TSan 与 Fuzz 回归均已通过；但仍缺真实物理 Linux 宿主机（NVIDIA / Intel VA-API / 嵌入式 V4L2 / ALSA）的硬件加速（GPU/VA-API/NVDEC/V4L2/ALSA）实机验收与基准回归；
   2. Windows 端 Vulkan HDR10（`A2B10G10R10 + ST.2084`）与 scRGB SwapChain 协商已通过无头单测，但尚未接入真实物理 HDR 监视器完成视觉点亮验收；Windows 端新版基准测试也尚未复跑以补全内存与呈现遥测基线。
 
 ---
@@ -86,10 +86,10 @@
 
 ### `KI-07`（🟡 P1）：遮罩算子为透传占位，部分 NLE 表现力与草稿入口待补齐（2026-12-19 更新）
 
-- **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)
+- **涉及文件**：[`src/yacut/editor/ops/effect_op.cpp`](../src/yacut/editor/ops/effect_op.cpp)、[`src/yacut/draft/draft_json_codec.cpp`](../src/yacut/draft/draft_json_codec.cpp)、[`src/yacut/draft/draft_anim_codec.cpp`](../src/yacut/draft/draft_anim_codec.cpp)、[`src/yacut/draft/draft_compiler.cpp`](../src/yacut/draft/draft_compiler.cpp)
 - **已收口部分**：
   1. `eval_transition()` 与 `eval_effect()` 已共用 `execute_yafx_package()` 接入 `.yafx` Phase 1–5 自定义单/多 Pass GPU 管线与 Lua 5.4.7 参数脚本沙箱；
-  2. `draft_loader.cpp` 已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度 / 水平垂直镜像（`flip_x`/`flip_y`）、扩展混合模式（`params.clips[id].blend_mode`：`source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`，Vulkan/Metal/CPU 全通）以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
+  2. 草稿加载/编解码模块（`draft_json_codec.cpp` / `draft_anim_codec.cpp` / `draft_compiler.cpp`）已支持 `track.transitions[]`、`clip.effects[]`、`params.effects[id]` L1 关键帧与 `bypass` 热更、单片段 Crop / 旋转 / 锚点 / 透明度 / 水平垂直镜像（`flip_x`/`flip_y`）、扩展混合模式（`params.clips[id].blend_mode`：`source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`，Vulkan/Metal/CPU 全通）以及泛型 `core::AnimTrack<T>` 贝塞尔关键帧动画。
 - **剩余缺口**：
   1. `eval_mask_apply()` 仍为直通占位，跨轨遮罩（`matte_source_track`）与调节层（`is_adjustment_layer`）尚未接入草稿与着色器；
   2. 仍缺少复合片段（`compound_clips`）草稿入口与文字/SRT·ASS 字幕轨。
@@ -98,7 +98,7 @@
 
 ### `KI-08`（✅ 已解决，2026-12-19 收口）：素材级 `.cube` IDT LUT、纯元数据色彩覆盖与 CPU LUT 兜底全端落地
 
-- **涉及文件**：[`src/yacut/core/cube_lut.cpp`](../src/yacut/core/cube_lut.cpp)、[`src/yacut/draft/draft_loader.cpp`](../src/yacut/draft/draft_loader.cpp)、[`src/yacut/editor/ops/op_context.cpp`](../src/yacut/editor/ops/op_context.cpp)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
+- **涉及文件**：[`src/yacut/core/cube_lut.cpp`](../src/yacut/core/cube_lut.cpp)、[`src/yacut/draft/draft_json_codec.cpp`](../src/yacut/draft/draft_json_codec.cpp)、[`src/yacut/draft/draft_compiler.cpp`](../src/yacut/draft/draft_compiler.cpp)、[`src/yacut/editor/ops/op_context.cpp`](../src/yacut/editor/ops/op_context.cpp)、[`src/yacut/editor/ops/color_normalize_op.cpp`](../src/yacut/editor/ops/color_normalize_op.cpp)
 - **收口结果**：
   1. 草稿 L3 `assets[id].idt`（`lut` / `output_transfer` / `output_primaries`）与 `assets[id].color_override`（`primaries` / `transfer` / `matrix` / `range`）已完成解析、序列化、相对路径解析与 `YACutEditor::dump_plan()` 输出；
   2. `core::bake_idt_cube_lut()` 在加载期一次性融合 EOTF + Bradford 3×3 色域矩阵为单个 `BakedColorLut3D`，经 `OpContext::resolve_asset_idt_lut()` / `resolve_asset_source_color()`（带并发防陈旧校验）注入 **GPU 与 CPU 双路径 `ColorNormalizeOp`**，支持同一时间线混剪不同相机 Log 素材及修正错误容器色彩标签。
@@ -127,7 +127,7 @@
 
 ### `KI-11`（🟢 P2）：WAV 导出仅支持 32-bit RIFF 头，超过 4 GB 溢出
 
-- **涉及文件**：[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp#L207)、[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp#L273-L277)
+- **涉及文件**：[`src/yacut/editor/wav_header.hpp`](../src/yacut/editor/wav_header.hpp)（`build_wav_header` / `data_u32`）、[`src/yacut/editor/export_wav.cpp`](../src/yacut/editor/export_wav.cpp)
 - **问题描述**：
   - `build_wav_header()` 使用标准 32-bit `data_u32` 长度字段；导出超长高采样率多声道（如 48kHz 5.1 `f32le`）音频且总字节超过 4 GiB 时会发生 32-bit 长度溢出截断，尚未支持 RF64 扩展头或前置超限报错。
 
@@ -137,7 +137,7 @@
 
 - **涉及文件**：[`apps/yacut_cli/`](../apps/yacut_cli/cli_commands.cpp)、[`src/yacut/draft/draft_validator.cpp`](../src/yacut/draft/draft_validator.cpp)、[`src/yacut/editor/media_audio_analyze.cpp`](../src/yacut/editor/media_audio_analyze.cpp)、[`src/yacut/editor/presets.cpp`](../src/yacut/editor/presets.cpp)、[`docs/schema/draft.v1.schema.json`](schema/draft.v1.schema.json)、[`docs/draft_v1_schema_guide.md`](draft_v1_schema_guide.md)
 - **收口结果**：
-  1. 落地独立无头 `yacut` 可执行目标（`YACUT_BUILD_CLI=ON`），覆盖 `presets` / `probe` / `inspect-video` / `extract-audio` / `validate` / `export` / `audio analyze` 子命令、统一 `--json` 结构化信封、JSONL 流式进度/结果事件与标准化退出码（`0`/`1`/`2`/`3`）；
+  1. 落地独立无头 `yacut` 可执行目标（`YACUT_BUILD_CLI=ON`），覆盖 `presets` / `doctor` / `--version` / `probe` / `inspect-video` / `extract-audio` / `validate` / `export` / `audio analyze` 子命令、统一 `--json` 结构化信封、JSONL 流式进度/结果事件与标准化退出码（`0`/`1`/`2`/`3`）；
   2. 落地 Draft v1 JSON Schema 2020-12、AI Agent 编写指南、纯 C++20 字段级校验器 `draft::validate_draft_json()`（JSON Pointer 路径定位、错误码、修复建议与可选素材/LUT 可达性检查）及单遍流式音频感知引擎 `editor::analyze_media_audio()`（LUFS / 4× True Peak / 波形峰值 / 静音段检测）；
   3. 落地 5 档 Workflow Preset、17 档 Export Preset 与 `validate_preset_compatibility()` Preflight 校验。
 

@@ -3,7 +3,7 @@
 > 配套正式 JSON Schema（Draft 2020-12）：[draft.v1.schema.json](schema/draft.v1.schema.json)
 > C++ 校验器入口：`yacut::draft::validate_draft_json()`（`src/yacut/draft/draft_validator.hpp`）
 
-本文档为 YACut Draft v1 提供完整的字段契约、三层热更新边界规则、典型功能示例以及 AI Agent 常见校验错误修复手册，所有定义均与 `src/yacut/draft/draft_loader.cpp` 严格对齐。
+本文档为 YACut Draft v1 提供完整的字段契约、三层热更新边界规则、典型功能示例以及 AI Agent 常见校验错误修复手册，所有定义均与 `src/yacut/draft/draft_json_codec.cpp`、`src/yacut/draft/draft_anim_codec.cpp`、`src/yacut/draft/draft_compiler.cpp` 严格对齐。
 
 ---
 

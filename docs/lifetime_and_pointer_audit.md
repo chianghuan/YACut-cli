@@ -51,12 +51,7 @@
 
 ### 2.1 播放器共享会话壳、`InFlightGuard` 与超时收尸线程（Reaper）
 
-- **代码位置**：
-  - `ControlChannel`（[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp#L101-L123)）
-  - `PlayerSession`（[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp#L136-L209)）
-  - `InFlightGuard`（[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp#L215-L293)）
-  - `OrphanedSession` 与 `retire_orphaned_session`（[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp#L295-L315)）
-  - `shutdown()` 排空与超时兜底（[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp#L682-L726)）
+- **代码位置**：[`src/yacut/editor/player.cpp`](../src/yacut/editor/player.cpp) 中的 `ControlChannel`、`PlayerSession`、`InFlightGuard`、`OrphanedSession` / `retire_orphaned_session` 与 `shutdown()` 排空及超时兜底逻辑。
 - **已验证不变量**：
   1. **无主协程全覆盖守卫**：`run_token`、`run_refresh`、`run_audio_block`、`run_prewarm_loop` 全部在派发前同步构造 `InFlightGuard` 递增在途计数，退出或提前析构时在持局部 `std::shared_ptr<PlayerSession>` 状态下递减并 `notify_all()`，确保 `in_flight_mutex`/`in_flight_cv` 绝不在通知前析构。
   2. **双向解耦防 UAF 与防自死锁**：`PlayerSession` 仅持 `std::weak_ptr<ControlChannel>`，不持有 `EditorRuntime` 与 `VideoSurface` 的 `shared_ptr`；`Transport`（含 `EpochSource`）随 `PlayerSession` 存活，确保在途 `CancelView` 永不悬垂。
@@ -120,7 +115,7 @@
   - `UploadSlot::held_target`（[`src/yacut/platform/vulkan/vulkan_gpu_context.cpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L942-L947)）保活异步上传目标纹理至 fence 完成；`watcher_loop`（[`vulkan_gpu_context.cpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L979-L1020)）在析构前完整排空 `pending_fences`。
   - 外部显存导入（[`src/yacut/platform/vulkan/vulkan_external_memory.cpp`](../src/yacut/platform/vulkan/vulkan_external_memory.cpp#L115-L125)、[`vulkan_external_memory.cpp`](../src/yacut/platform/vulkan/vulkan_external_memory.cpp#L168-L210)）：Linux DMA-BUF 正确执行 `::dup(fd)`（符合 Vulkan 接管导入 fd 规范，失败时 `::close(dup_fd)`）；Windows NT Handle 由 `SharedD3D11Slot`（[`src/yacut/ffmpeg/d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp#L611-L635)）保持单边所有权；`ext_traits.reset` 先销毁 Vulkan 对象再释放 `owner` 与 `device_holder`，且 `VulkanTextureStorage::destroy_gpu_resources()`（[`vulkan_gpu_context.cpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp#L221-L258)）遍历全部 4 个 plane 槽位，保证任意中间失败路径零泄漏。
 - **Exporter 与平台音频后端**：
-  - `run_export_video_token` 在递减 `signal->in_flight` 前显式 `graph.reset()`（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp#L174-L176)），防止 `~EditorPipeline()` 在工作线程晚于 `~EditorRuntime()` 执行；封装收尾先 `muxer.close()` 释放句柄再 `atomic_replace_file()`（[`exporter.cpp`](../src/yacut/editor/exporter.cpp#L1339-L1354)）。
+  - `run_export_video_token` 在递减 `signal->in_flight` 前显式 `graph.reset()`（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)），防止 `~EditorPipeline()` 在工作线程晚于 `~EditorRuntime()` 执行；封装收尾先 `muxer.close()` 释放句柄再 `atomic_replace_file()`（[`src/yacut/editor/exporter.cpp`](../src/yacut/editor/exporter.cpp)）。
   - CoreAudio 使用 `AudioQueueStop(queue_, true)` 同步停机保障回调不再访问 `fill_`/`user_`（[`src/yacut/platform/macos/coreaudio_output.cpp`](../src/yacut/platform/macos/coreaudio_output.cpp#L190-L198)）；WASAPI 将 COM 对象生命周期完全封闭在单一音频线程内，由 `SetEvent` + `thread_.join()` 有序清理（[`src/yacut/platform/windows/wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp#L172-L220)）；Linux ALSA 先置 `running_ = false` 并 `device_thread_.join()` 再调用 `pcm_drop` / `pcm_close` / `dlclose`（[`src/yacut/platform/linux/alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp#L203-L240)），避免非线程安全的 `snd_pcm_t*` 并发访问。
 
 ---
@@ -166,8 +161,9 @@
 ### `LA-03`（✅ 已解决 · 2026-12-19）：`YACutGrabber` 与 `MediaGrabber` 异步批抓存在线程发布锁间隙竞态与回调自 join 死锁
 
 - **涉及文件**：
-  - [`src/yacut/editor/grabber.cpp`](../src/yacut/editor/grabber.cpp#L191-L203)、[`src/yacut/editor/grabber.cpp`](../src/yacut/editor/grabber.cpp#L661-L705)
-  - [`src/yacut/editor/media_grabber.cpp`](../src/yacut/editor/media_grabber.cpp#L223-L253)、[`src/yacut/editor/media_grabber.cpp`](../src/yacut/editor/media_grabber.cpp#L370-L416)
+  - [`src/yacut/editor/grabber.cpp`](../src/yacut/editor/grabber.cpp)
+  - [`src/yacut/editor/media_grabber.cpp`](../src/yacut/editor/media_grabber.cpp)
+  - [`src/yacut/editor/grab_common.hpp`](../src/yacut/editor/grab_common.hpp)（后续去重收敛的 `BatchWorkerController`）
 - **修复前问题分析**：
   1. **线程发布锁间隙竞态**：两者的 `grab_batch_async()` 均先释放 `mutex_`，再在锁外启动捕获 `[this, ...]` 的 `std::thread worker(...)`，最后才重新加锁执行 `batch_thread_ = std::move(worker)`。若另一线程在锁间隙调用 `close()` / `deactivate()` / `wait_batch()`，由于 `batch_thread_` 尚未赋值，`wait_batch()` 会误判无在途线程而直接返回，随后 `close()`/`~Impl()` 销毁 `Impl`，而 `worker` 仍在后台访问 `this->mutex_`、`has_grabbed_`、`batch_running_` 等成员（UAF），且 `worker` 析构时未 join 将触发 `std::terminate()`。
   2. **完成回调自 join 死锁**：`worker` 结束前直接在自身线程调用用户回调 `on_finish(summary)`（`grabber.cpp:696`、`media_grabber.cpp:407`）。若宿主在 `on_finish` 内调用 `wait_batch()`、`close()`、`deactivate()` 或释放所属 `YACutGrabber`/`MediaGrabber` 对象，`wait_batch()` 会对当前线程执行 `to_join.join()`，抛出 `std::system_error(resource_deadlock_would_occur)`（在 `noexcept` 的 `close()`/`~Impl()` 中直接 `std::terminate()`）。
@@ -243,6 +239,8 @@
 ## 4. 2026-12-18 增量审计补充（`.yafx` 特效包、Lua 5.4 沙箱与 Phase 5 Multi-Pass）
 
 针对 2026-12-18 落地的 `.yafx` Phase 1–5 全链路（[`src/yacut/effect/`](../src/yacut/effect/)、[`src/yacut/editor/effect_gpu_cache.hpp`](../src/yacut/editor/effect_gpu_cache.hpp)、[`src/yacut/editor/ops/transition_op.cpp`](../src/yacut/editor/ops/transition_op.cpp)、[`src/yacut/hal/renderer.hpp`](../src/yacut/hal/renderer.hpp) 及 Metal/Vulkan 自定义着色器后端），完成了独立所有权、协程/GPU 异步生命周期与 ASan/UBSan/TSan 回归审计（**0 项 Critical 缺陷**）：
+
+> **持续自动化门禁更新（2026-12-20）**：项目现已正式落地 `asan-ubsan`、`tsan`、`fuzz` 三档 CMake 预设、抑制基线 [`tests/lsan.supp`](../tests/lsan.supp) / [`tests/tsan.supp`](../tests/tsan.supp) 以及 Linux CI `sanitizers-and-fuzz` 门禁（覆盖 ASan+UBSan+LSan、TSan 与 6 个 LibFuzzer 目标），全量回归均已通过。
 
 1. **Lua 5.4.7 `longjmp` 安全边界（`EvalCallContext`）**（[`src/yacut/effect/lua_effect_evaluator.cpp`](../src/yacut/effect/lua_effect_evaluator.cpp)）：
    - 所有可能触发 Lua 内部 `longjmp`（如 OOM、指令超限 hook、脚本 `error()`）的求值流程统一收口于 `lua_pcall` 保护的 `protected_eval_entry` 中；

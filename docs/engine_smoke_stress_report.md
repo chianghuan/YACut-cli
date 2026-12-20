@@ -5,11 +5,13 @@
 - **验证环境**：Windows + MSYS2 UCRT64 GCC 16.2.0（`-std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor -Werror`），覆盖 Debug（`build/host` 无头、`build/preview` 桌面预览）与 Release（`-O2`）三套构建配置。
 - **验证结论**：累计 **2,000+ 次冒烟与过载并发用例执行**，挖出并修复 **6 处真实缺陷（3 处引擎生产缺陷 + 3 处 Release `-O2` 暴露的测试/框架 UB）**；修复后三套构建 **0 warning / 0 error**，全量 525 项单元测试 + 35 项引擎冒烟/压力测试 **100% 通过（零失败、零死锁）**。
 
+> **现状更新注记（2026-12-20）**：上述数据保留为 2026-12-15 历史基线快照。当前验证矩阵已进一步扩展至 **Ubuntu 24.04（GCC 13 / Clang 18）** 与 **Windows MSVC `/W4 /WX`** 零告警编译，**ASan + UBSan + LSan**（`tests/lsan.supp`）与 **TSan**（`tests/tsan.supp`）全量回归通过，并新增 **6 个 LibFuzzer 目标**纳入 CI 门禁。
+
 ---
 
 ## 一、新增测试体系（共 35 个冒烟/压力/契约用例）
 
-在 [tests/CMakeLists.txt](../tests/CMakeLists.txt#L133-L169) 注册独立可执行目标 `yacut_engine_smoke_tests`（同步接入 CTest），复用统一的测试底座与取证机制：
+在 [tests/CMakeLists.txt](../tests/CMakeLists.txt#L180-L220) 注册独立可执行目标 `yacut_engine_smoke_tests`（同步接入 CTest），复用统一的测试底座与取证机制：
 
 ### 1. 共享测试底座与死锁看门狗
 - **文件**：[engine_stress_harness.hpp](../tests/support/engine_stress_harness.hpp)
@@ -55,7 +57,7 @@
    - **修复**：`use_vulkan_`、`presented_`、`fill_mode_` 全部改为 `std::atomic`（`acquire`/`release`），补齐 `set_fill_mode()` / `fill_mode()` 覆写。
 
 3. **`extract_keyframes()` 缺少 `yuv422p` / `yuv444p` 像素格式转换（🟡 中危）**
-   - **位置**：[media_extract.cpp](../src/yacut/editor/media_extract.cpp#L172-L232)
+   - **位置**：[media_extract.cpp](../src/yacut/editor/media_extract.cpp)
    - **成因**：`decoded_yuv_to_bgra()` 仅处理 `yuv420p` 与 `nv12`，遇到 `yuv444p` 素材（如 `tests/data/media/clip-c.mp4`）直接返回 `ErrorCode::unsupported_format`。
    - **修复**：补齐 `yuv422p` / `yuv444p`（BT.709 limited/full Q13）转 BGRA8 路径，与 `ColorNormalizeOp` 保持一致。
 

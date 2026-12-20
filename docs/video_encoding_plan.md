@@ -1,6 +1,6 @@
 # YACut.CLI 视频编码补全与许可分流计划
 
-> **状态**：阶段 1–3 及阶段 4（Apple 导出零回读直通 + Win/Linux 解码外部显存零拷贝 + 10-bit HDR `P010`/`mdcv`/`clli`/BT.2020 NCL 闭环）已落地（已实机验证 macOS arm64 全量单测 **614/614** + 压测 **35/35**；Windows / Linux 实机回归待宿主执行；对接 `ISSUE-22` 与 [`media_format_support_matrix.md`](media_format_support_matrix.md)）
+> **状态**：阶段 1–3 及阶段 4（Apple 导出零回读直通 + Win/Linux 解码与编码外部显存零拷贝 + Alpha 透明视频编码 + 10-bit HDR `P010`/`mdcv`/`clli`/BT.2020 NCL 闭环）已落地（macOS arm64 已完成实机全量单测与压测回归；Windows / Linux 实机回归待宿主执行；对接 `ISSUE-22` 与 [`media_format_support_matrix.md`](media_format_support_matrix.md)）
 > **核心原则**：出于**编解码器代码许可证（GPL/LGPL 边界）与音视频标准专利池（H.264/HEVC 等商业专利授权）合规考虑**，坚持硬编优先（由 OS/设备承担专利）、嵌入式 V4L2 M2M 优先于软编、开源/商业闭源通过 `YACUT_ALLOW_GPL_CODECS` 严格许可分流，并延续零 `libswscale` 架构（直接消费 GPU 侧输出的 `NV12` / `P010` 或零拷贝硬件缓冲）。
 
 ---
@@ -11,7 +11,7 @@
 
 | 平台 | H.264 (AVC) 优先级 | H.265 (HEVC) 优先级 | AV1 优先级 | VP9 / ProRes 优先级 |
 | --- | --- | --- | --- | --- |
-| **macOS / iOS** | `VideoToolbox` → 软编 | `VideoToolbox` → 软编 | `VideoToolbox`（M3+ 探测）→ `SVT-AV1` | VP9: `libvpx-vp9`；ProRes: `VideoToolbox`（422/HQ/LT/Proxy）→ `prores_ks` |
+| **macOS / iOS** | `VideoToolbox` → 软编 | `VideoToolbox`（含 macOS HEVC Alpha `'muxa'`）→ 软编 | `VideoToolbox`（M3+ 探测）→ `SVT-AV1` | VP9: `libvpx-vp9`（含双流 Alpha）；ProRes: `VideoToolbox`（422/HQ/LT/Proxy + 4444/4444 XQ Alpha）→ `prores_ks` |
 | **Windows PC** | `h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf` → 软编 | `hevc_nvenc` → `hevc_qsv` → `hevc_amf` → `hevc_mf` → 软编 | `av1_nvenc` → `av1_qsv` → `av1_amf` → `av1_mf` → `SVT-AV1` | VP9: `vp9_qsv` → `libvpx-vp9`；ProRes: `prores_ks` |
 | **Linux（桌面 + 嵌入式）** | `h264_nvenc` → `h264_vaapi` → **`h264_v4l2m2m`** → 软编 | `hevc_nvenc` → `hevc_vaapi` → **`hevc_v4l2m2m`** → 软编 | `av1_nvenc` → `av1_vaapi` → `SVT-AV1` | VP9: `vp9_vaapi` → `vp9_qsv` → `libvpx-vp9`；ProRes: `prores_ks` |
 | **Android / 鸿蒙 NEXT** | `AMediaCodec` / `AVCodec Kit` → 软编 | 同左 | 硬件（Android 14+）→ `SVT-AV1` | VP9: 硬件/`libvpx-vp9`；ProRes: `prores_ks` |
@@ -45,7 +45,7 @@
 - `src/yacut/hal/video_encoder.hpp` 新增 `VideoCodec::{av1, vp9, prores}`、`VideoProfile::prores_*`、`VideoEncoderBackend`（`BackendKind::encoder`）、`VideoStreamParams::extradata` 与 `IVideoEncoder::backend_name()`。
 - 顶层 `CMakeLists.txt` 新增 `option(YACUT_ALLOW_GPL_CODECS ...)` 并透传宏定义至 `yacut_ffmpeg`。
 - [`src/yacut/ffmpeg/soft_video_encoder.cpp`](../src/yacut/ffmpeg/soft_video_encoder.cpp)：
-  - 接入 `libsvtav1`（回退 `libaom-av1`）、`libopenh264`、`libvpx-vp9`（8/10-bit）与 `prores_ks`（`YUV422P10LE`）；
+  - 接入 `libsvtav1`（回退 `libaom-av1`）、`libopenh264`、`libvpx-vp9`（8/10-bit 及双流同步 VP9 Alpha + Matroska `BlockAdditional` side data）与 `prores_ks`（422 族 `YUV422P10LE` 及 4444/4444 XQ `YUVA444P10LE` 带 Alpha）；
   - 按 `YACUT_ALLOW_GPL_CODECS` 与 `SoftVideoEncoderOptions::allow_gpl_codecs` 隔离 `libx264` / `libx265`；
   - 继续直接消费上游 `NV12` / `P010`（纯 C++ 转换，零 `libswscale`）。
 - [`src/yacut/ffmpeg/muxer.cpp`](../src/yacut/ffmpeg/muxer.cpp) 已开放 AV1（MP4/MKV/WebM）、VP9（WebM/MKV）、ProRes（MOV 四字符 tag）与 MP3 封装并通过往返单测。
@@ -58,13 +58,13 @@
 
 ### 阶段 3：Apple 原生 `VideoToolboxVideoEncoder`（✅ 已完成并实机通过）
 - 新增 [`src/yacut/platform/apple/videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)，注册于 `register_apple_backends` 最高优先级：
-  - 支持 H.264 / HEVC（8-bit & 10-bit Main10）/ **Apple ProRes（422 / 422 HQ / LT / Proxy，10-bit P210）**/ AV1（M3+ 硬件探测，不支持时自动回落 `SVT-AV1`）；VP9 显式返回不支持交由上层回落 `libvpx-vp9`；
-  - `configure()` 内完成参数集探测与 `avcC`/`hvcC` 提取，支持 `NV12` / `P010` / `BGRA8` / `RGBA8` 输入，已在 macOS arm64 实机通过全量往返与 `YACutExporter` 自动选路单测。
+  - 支持 H.264 / HEVC（8-bit & 10-bit Main10，以及 macOS **HEVC with Alpha** `'muxa'`）/ **Apple ProRes（422 / 422 HQ / LT / Proxy 10-bit P210，以及 4444 / 4444 XQ 带 Alpha）**/ AV1（M3+ 硬件探测，不支持时自动回落 `SVT-AV1`）；VP9 显式返回不支持交由上层回落 `libvpx-vp9`（含双流 VP9 Alpha + Matroska `BlockAdditional`）；
+  - `configure()` 内完成参数集探测与 `avcC`/`hvcC` 提取，支持 `NV12` / `P010` / `P210` / `BGRA8` / `RGBA8` 输入，已在 macOS arm64 实机通过全量往返与 `YACutExporter` 自动选路单测。
 
-### 阶段 4：硬件零拷贝直通与 10-bit HDR 闭环（✅ Apple 导出实机通过，Win/Linux 解码零拷贝已落地待宿主机回归）
+### 阶段 4：硬件零拷贝直通与 10-bit HDR 闭环（✅ Apple 实机通过，Win/Linux 解码与编码零拷贝均已落地待宿主机回归）
 - **macOS / iOS（✅ 已实机验证）**：`Metal Texture` → Compute 直写池化 `IOSurface` / `CVPixelBuffer`（`NV12`/`P010`/`P210`）→ `VTCompressionSessionEncodeFrame` 零回读直通，并打通 `WorkingColorSpace::bt2020_hdr` + `Muxer` `mdcv`/`clli` 写盘。
-- **Windows（✅ 解码侧已落地，待宿主实机回归）**：D3D11VA `IDXGIResource1` NT 共享句柄 → `Vulkan VK_KHR_external_memory_win32` 零拷贝导入（支持自动回落 CPU 拷贝）；编码零回读直通留待后续按需扩展。
-- **Linux（✅ 解码侧已落地，待宿主实机回归）**：VA-API `AV_PIX_FMT_DRM_PRIME` DMA-BUF → `Vulkan VK_EXT_external_memory_dma_buf` 零拷贝导入（支持自动回落 CPU 拷贝）；编码零回读直通留待后续按需扩展。
+- **Windows（✅ 解码与编码零拷贝均已落地，待宿主实机回归）**：解码侧 D3D11VA `IDXGIResource1` NT 共享句柄 → `Vulkan VK_KHR_external_memory_win32` 零拷贝导入；编码侧 `Vulkan` → D3D11 NT Handle → `AV_PIX_FMT_D3D11` 零拷贝直通 `FFmpegHwVideoEncoder`（均支持自动回落 CPU 拷贝）。
+- **Linux（✅ 解码与编码零拷贝均已落地，待宿主实机回归）**：解码侧 VA-API `AV_PIX_FMT_DRM_PRIME` DMA-BUF → `Vulkan VK_EXT_external_memory_dma_buf` 零拷贝导入；编码侧 `Vulkan` → DMA-BUF → `AV_PIX_FMT_VAAPI` 零拷贝直通 `FFmpegHwVideoEncoder`（均支持自动回落 CPU 拷贝）。
 
 ---
 

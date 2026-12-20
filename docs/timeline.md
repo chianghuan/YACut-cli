@@ -44,16 +44,19 @@ graph LR
 | --- | --- | --- |
 | `id` | 片段标识 | 时间线内唯一由调用方保证 |
 | `track` | 轨道标识 | 决定链归属与查询分组 |
-| `source` | 素材来源标识 | 同一轨道相邻片段可引用不同来源，由链内会话切换 |
+| `asset_id` | 素材来源标识（`AssetId`） | 同一轨道相邻片段可引用不同来源，由链内会话切换 |
 | `layer` | 图层序号 | 合成顺序按 `(layer, track, clip_id)` 升序 |
 | `timeline_start` | 片段在时间线上的起点（含） | 必须 `>= 0` |
 | `source_in` | 时间线起点对应的源时刻 | 与 `source_out` 不能相等 |
 | `source_out` | 时间线终点对应的源时刻（不含） | 方向必须与 `reversed` 一致 |
 | `speed` | 播放速率 | 必须 `> 0` |
+| `preserve_pitch` | 变速是否保持音频音高（`bool`） | 默认 `true`（开启 WSOLA 变速不变调）；`false` 时线性插值变速变调 |
 | `reversed` | 是否倒放 | 为真时要求 `source_out < source_in` |
 | `volume` | 音频增益 | 默认 `1.0F`（视频轨默认产出伴随音频）；设为 `0` 表示静音且不构建伴随音轨 |
 | `fade_in` / `fade_out` | 音频淡入/淡出时长 | 时间线时长（纳秒），`0` 表示无淡入淡出 |
 | `offline` | 素材离线标记 | 加载期打开失败时置 `true`：保留时间线总时长但不产生素材请求、不装配轨道链 |
+| `is_image` | 静态图片片段标记（`bool`） | 默认 `false`；为 `true` 时跳过视频解复用/解码，走 `ImageLoadOp` 单次解码与纹理缓存 |
+| `overflow_policy` | 源素材越界采样策略（`EdgeOverflowPolicy`） | 默认 `EdgeOverflowPolicy::transparent`；另支持 `freeze_edge` / `loop`（handle 模式转场外推越界时生效） |
 
 片段**不存储** `end` 或时长，而是由源区间和速率推导。这避免「trim、speed、end」三者不一致；编辑 trim 或调速后，终点自动随之变化。
 

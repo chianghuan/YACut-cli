@@ -1,6 +1,6 @@
 # YACut.CLI 全平台音视频、容器与像素格式支持及许可汇总表（临时双许可口径）
 
-> **说明**：本表基于当前仓库源码实现（含音频编解码底座、通用 8/10-bit 视频解码、Windows D3D11VA / Apple VideoToolbox / Linux NVDEC·VA-API·V4L2 M2M 硬件探测、Apple VideoToolbox 与 Win/Linux/V4L2 M2M 硬件视频编码、许可分流软编 `SVT-AV1`/`OpenH264`、**带 Alpha 透明视频导出** `ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`、MP3 编码、全量 8/10-bit 像素格式与 12/16-bit 归一化、**Lottie（ThorVG v1.0.0）与 SVG（LunaSVG + PlutoVG）矢量解码**，以及 **PQ/HLG + BT.2390 HDR 闭环与 ACES 2.0 + Bradford CAT + 桌面端 OpenColorIO v2 / `.cube` 3D LUT 色彩管线**）汇总分类。
+> **说明**：本表基于当前仓库源码实现（含音频编解码底座、通用 8/10-bit 视频解码、Windows D3D11VA / Apple VideoToolbox / Linux NVDEC·VA-API·V4L2 M2M 硬件探测、Apple VideoToolbox 与 Win/Linux/V4L2 M2M 硬件视频编码、许可分流软编 `SVT-AV1`/`OpenH264`、**带 Alpha 透明视频导出** `ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`、MP3 编码、全量 8/10-bit 像素格式与 12/16-bit 归一化、**SVG / Lottie（ThorVG v1.0.0）矢量解码**，以及 **PQ/HLG + BT.2390 HDR 闭环与 ACES 2.0 + Bradford CAT + 桌面端 OpenColorIO v2 / `.cube` 3D LUT 色彩管线**）汇总分类。
 > - **许可评估口径（临时）**：当前开发阶段暂采用 **AGPLv3 + 商业闭源双许可**（见 [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md) 与 [`src/yacut/ffmpeg/CMakeLists.txt`](../src/yacut/ffmpeg/CMakeLists.txt)），主要出于**编解码器代码许可证边界（`libx264`/`libx265` GPL v2 隔离、FFmpeg LGPL 动态链接与禁止 `libswscale`）及音视频标准专利池（H.264 / HEVC / AAC / AC-3 等商业专利合规，优先走 OS 硬件/原生编解码并配合免专利软库 `libdav1d`/`SVT-AV1`/`libvpx`/`OpenH264`）**的综合考虑；商业闭源发行须使用 `-DYACUT_ALLOW_GPL_CODECS=OFF`，后续随项目成熟可能调整。
 > - **状态图例**：`✅ 硬` = 平台原生/硬件加速（已实现探测与自动回落）；`✅ 软` = 通用软件实现/兜底；`✅ 原生` = OS 原生库（零第三方依赖）；`🟡 观察/部分` = 观察性支持或受限于条件；`⏳ 待补` = 已预留契约但未落地；`❌ 不支持` = 明确拒绝或不在边界内。
 > - **验证说明**：
@@ -94,6 +94,8 @@
 | **纯音频容器（WAV / FLAC / OGG / MP3 / AIFF）** | ✅ 支持 | ✅ 支持 | ✅ WAV（44B/68B）+ MP3 + M4A + OGG | 跳过 `attached_pic` 专辑封面、精确声道布局保留（WAV >4GB RF64 待后续补齐） | 动态链接 **LGPL v2.1+** + 自有 WAV 写出 |
 | **动图 GIF** | ✅ 支持（按视频流） | ✅ 支持 | ❌ 非目标 | 多帧动图读取直接走视频管线解出 `BGRA8`/`RGBA8`；导出明确排除在边界之外 | 动态链接 **LGPL v2.1+** |
 | **广电专用容器（MXF / HLS / DASH）** | ❌ 不在目标 | ❌ 不在目标 | ❌ 不支持 | 明确排除在核心边界之外 | — |
+
+> **语言标签归一化**：容器流元数据中的语言标签由 [`ffmpeg_common.hpp`](../src/yacut/ffmpeg/ffmpeg_common.hpp) 中的 `normalize_language_tag()` 统一将 ISO 639-2/B 规范化为 ISO 639-2/T（如 `chi → zho`、`fre → fra`、`ger → deu`），确保多音轨/字幕探测输出一致。
 
 ---
 

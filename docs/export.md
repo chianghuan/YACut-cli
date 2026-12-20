@@ -1,6 +1,6 @@
 # YACut 导出链路与形态切换设计
 
-> **状态**：已实现（2026-12-17 现状，以 `YACutEditor` / `YACutExporter` C++ API 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox 零拷贝导出、Win/Linux GPU `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基与 `.part` 原子落盘；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
+> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、全平台 GPU 零拷贝硬编导出（Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox、Windows Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`、Linux Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）、Vulkan GPU 3D LUT ODT 回读（`readback.comp`）与 `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、两遍 LUFS 响度归一化（ITU-R BS.1770-4 + 4× 真峰值砖墙限幅）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基与 `.part` 原子落盘；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
 > **关联模块**：`yacut::editor`、`yacut::pipeline`、`yacut::core`、`yacut::hal`、`yacut::ffmpeg`、`yacut::platform::apple`
 
 ## 1. 设计目标与场景约束
@@ -103,8 +103,8 @@ flowchart LR
 
     subgraph VideoTail["视频导出末端（VideoCommitter）"]
         ESink["ExportSink\n(按 TokenId 严格保序 + CFR 空隙帧)"]
-        ESink -->|"Apple 同尺寸且无 Alpha/外置 LUT"| ZeroCopy["Metal → IOSurface CVPixelBuffer\n(NV12 / P010 / P210 零拷贝)"]
-        ESink -->|"Win/Linux 或 3D LUT / Alpha / 异尺寸"| Readback["GPU Readback\n(NV12 / P010 或 BGRA8 + Resample)"]
+        ESink -->|"同尺寸且无 Alpha + 硬编支持"| ZeroCopy["GPU 零拷贝直通 (export_platform_buffer)\nApple IOSurface / Win D3D11VA NT Handle / Linux VA-API DMA-BUF\n(含 output_color_lut ODT)"]
+        ESink -->|"软编 / Alpha / 异尺寸或回落"| Readback["GPU Readback (含 Metal / Vulkan readback.comp 3D LUT)\n(NV12 / P010 或 BGRA8 + Resample)"]
         ZeroCopy --> VEnc["IVideoEncoder\n(VideoToolbox / FFmpegHw / FFmpegSoft)"]
         Readback --> VEnc
     end
@@ -134,7 +134,7 @@ flowchart LR
 
 ### 5.1 全平台视频编码后端选择与回落顺序
 
-导出建图时（[`exporter.cpp`](../src/yacut/editor/exporter.cpp) `create_configured_video_encoder`）按以下顺序协商编码器：
+导出建图时（[`exporter.cpp`](../src/yacut/editor/exporter.cpp) `create_configured_video_encoder`；帧提交器 `VideoCommitter` / `AudioCommitter` 位于 [`export_committers.hpp`](../src/yacut/editor/export_committers.hpp)）按以下顺序协商编码器：
 
 1. 若 `ExportVideoOptions::preferred_backend` 非空，仅尝试 `BackendRegistry` 中该名称的 `BackendKind::encoder`；
 2. 否则按注册顺序依次探测 `BackendRegistry` 中所有可用的硬件/平台编码后端并调用 `configure()`，首个配置成功者生效；
@@ -158,15 +158,19 @@ flowchart LR
 | **VP9** | `libvpx-vp9`（BSD-3 + 免专利） | 同左 | 8/10-bit `YUV420P`/`YUV420P10LE`；**带 Alpha 时启用双路同步 `libvpx-vp9`**（见 6.3 节） |
 | **ProRes** | `prores_ks`（回退 `prores_aw`，LGPL v2.1+） | 同左 | 422 族输出 `YUV422P10LE`；4444/4444 XQ 强制 `prores_ks` 输出 `YUVA444P10LE`（`alpha_bits=16`） |
 
-### 5.3 GPU 导出数据通路：Apple 零拷贝 vs Win/Linux GPU 回读
+### 5.3 GPU 导出数据通路：全平台零拷贝直通 vs GPU 回读
 
-`VideoCommitter`（[`exporter.cpp`](../src/yacut/editor/exporter.cpp)）根据帧来源、目标尺寸与编码器能力自动分流，**全链路零 `libswscale` 依赖**：
+`VideoCommitter`（[`export_committers.hpp`](../src/yacut/editor/export_committers.hpp)）根据帧来源、目标尺寸与编码器能力自动分流，**全链路零 `libswscale` 依赖**：
 
-1. **Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox 零拷贝直通**：
-   - 触发条件：源帧为 GPU 纹理 + 目标导出尺寸与草稿 `canvas` 一致 + `!preserve_alpha` + 无外置 `output_color_lut` + `encoder.accepts_platform_buffer() == true`（`VideoToolboxVideoEncoder` 返回 `true`）。
-   - 执行路径：调用 `IGpuContext::export_platform_buffer(frame, platform_export_fmt, export_color)`（ProRes 选 `P210`，10-bit 选 `P010`，8-bit 选 `NV12`），Metal 计算着色器直接将线性/合成结果转换并写入 IOSurface 支撑的 `CVPixelBuffer`（包装为 `TextureKind::platform_buffer`），直接送入 `VTCompressionSessionEncodeFrame`，**全程零 CPU `memcpy`**。若编码器运行期返回 `unsupported_format`，自动关闭直通并回落读回路径。
-2. **Windows / Linux GPU 回读路径（及带外置 3D LUT / Alpha / 异尺寸场景）**：
-   - **同尺寸且 `!preserve_alpha`**：优先调用 `IGpuContext::readback()` 将 GPU 纹理回读为 `NV12`（8-bit）或 `P010`（10-bit / HDR / ProRes），装入复用的 `yuv_pool` 后直接送 `FFmpegHwVideoEncoder` / `FFmpegSoftVideoEncoder` / `VideoToolboxVideoEncoder`。其中当携带可选 `BakedColorLut3D` ODT 时，**Metal** 端已将 3D LUT 下沉至 GPU `texture3d` 回读着色器，而 **Vulkan** 端当前在 `color_lut` 非空时仍在 CPU 侧逐像素三线性插值回退（见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-01`）。
+1. **全平台 GPU 零拷贝硬编直通（`export_platform_buffer`）**：
+   - 触发条件：源帧为 GPU 纹理 + 目标导出尺寸与草稿 `canvas` 一致 + `!preserve_alpha` + `encoder.accepts_platform_buffer() == true`（`VideoToolboxVideoEncoder` 及 Windows `D3D11VA` / Linux `VA-API` 路径下的 `FFmpegHwVideoEncoder` 均支持）。
+   - 执行路径：`VideoCommitter` 将可选 `output_color_lut` 直接传入 `IGpuContext::export_platform_buffer(frame, platform_export_fmt, export_color, output_color_lut)`（ProRes 选 `P210`，10-bit 选 `P010`，8-bit 选 `NV12`）：
+     - **Apple**：Metal 计算着色器直接将线性/合成结果（含可选 3D LUT ODT）转换并写入 IOSurface 支撑的 `CVPixelBuffer`（`TextureKind::platform_buffer`），直通 `VTCompressionSessionEncodeFrame`；
+     - **Windows**：Vulkan 经 `D3D11VA` NT Handle 导出共享显存表面送入 `FFmpegHwVideoEncoder`；
+     - **Linux**：Vulkan 经 `VA-API` DMA-BUF 导出共享显存表面送入 `FFmpegHwVideoEncoder`。
+   - 全程零 CPU `memcpy`；若运行期编码器或驱动返回 `unsupported_format`，自动关闭直通并平滑回落至 GPU 回读路径。
+2. **GPU 回读路径（软编、Alpha、异尺寸或直通回落场景）**：
+   - **同尺寸且 `!preserve_alpha`**：优先调用 `IGpuContext::readback()` 将 GPU 纹理回读为 `NV12`（8-bit）或 `P010`（10-bit / HDR / ProRes），装入复用的 `yuv_pool` 后直接送 `FFmpegHwVideoEncoder` / `FFmpegSoftVideoEncoder` / `VideoToolboxVideoEncoder`。当携带可选 `BakedColorLut3D` ODT 时，**Metal**（`texture3d`）与 **Vulkan**（`readback.comp` GPU 3D LUT 着色器）均已在 GPU 侧完成 3D LUT ODT 回读。
    - **同尺寸且 `preserve_alpha`（或 YUV 回读不支持）**：回读为 `BGRA8`（`preserve_alpha == true` 时做 Straight Alpha 反预乘并带出 Alpha 通道）。
    - **异尺寸（导出分辨率 != `canvas`）**：GPU 纹理先回读为 `BGRA8`（应用 `output_color_lut` 与 `preserve_alpha`），再经 CPU `resample_bgra_frame` 按 `core::FillMode` 重采样后送编码器。
 
@@ -175,7 +179,8 @@ flowchart LR
 - **通用封装路径（`IAudioEncoder`）**：
   - 优先按 `ExportAudioOptions::preferred_backend` 或 `BackendRegistry` 中的 `BackendKind::audio_encoder` 探测平台原生编码器（macOS AudioToolbox / Windows Media Foundation），不可用且 `allow_software_fallback == true` 时回落 `ffmpeg::AudioEncoder`（[`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp)）。
   - 支持 7 种编码：`aac_lc`（AAC-LC）、`mp3`（`libmp3lame`）、`flac`、`opus`（`libopus`）、`alac`、`pcm_s16le`、`pcm_f32le`。
-  - 编码前若采样率或声道布局与 `AudioPipeline` 输出不一致，`AudioCommitter` 自动通过 `ffmpeg::SampleConverter` 完成重采样与声道布局映射（含多声道 `core::ChannelLayout` 透传）。
+  - 编码前若采样率或声道布局与 `AudioPipeline` 输出不一致，`AudioCommitter`（[`export_committers.hpp`](../src/yacut/editor/export_committers.hpp)）自动通过 `ffmpeg::SampleConverter` 完成重采样与声道布局映射（含多声道 `core::ChannelLayout` 透传）；若设置了 `ExportAudioOptions::target_lufs`，导出音频链经 [`loudness.hpp`](../src/yacut/core/dsp/loudness.hpp) / [`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp) 执行两遍 ITU-R BS.1770-4 LUFS 响度归一化（Pass 1 计量综合响度，Pass 2 增益补偿 + `true_peak_limit_dbtp` 4× 真峰值砖墙限幅）。
+  - **纯音频 MP4/M4A 时间基对齐**：在 [`muxer.cpp`](../src/yacut/ffmpeg/muxer.cpp) 中，纯音频 MP4/M4A 封装会自动将 `movie_timescale` 对齐到音频 `sample_rate`，避免低默认 `movie_timescale` 导致 `elst`（Edit List）时长截断。
 - **纯音频 WAV 直写路径（[`export_wav.hpp`](../src/yacut/editor/export_wav.hpp) / [`export_wav.cpp`](../src/yacut/editor/export_wav.cpp)）**：
   - 当 `!video.enabled && has_audio && container.format == "wav"` 时，绕过 `ffmpeg::Muxer` 直接写出标准 RIFF/WAV（支持 `pcm_s16le` 与 `pcm_f32le`，后端名上报 `pcm_wav_s16le` / `pcm_wav_f32le`）。
   - **44 字节 vs 68 字节头自动选择**（`should_use_wav_extensible` / `build_wav_header`）：
@@ -232,8 +237,8 @@ flowchart LR
 ### 6.5 草稿 `canvas` 恒定渲染、分辨率推导与统一 `FillMode`
 
 - 离屏渲染器始终固定以草稿 `canvas` 尺寸出图；预览 `VideoSurface` 与导出异尺寸重采样共用 [`present_geometry.hpp`](../src/yacut/core/present_geometry.hpp) 中的 `core::FillMode`（`aspect_fit` 默认、`aspect_fill`、`stretch`）与 `PresentMapping{src, dst}`。
-- `ExportVideoOptions` 以 `(width, height, fill_mode)` 为唯一分辨率真值，UI/CLI 可通过 `resolve_export_size(ResolutionPreset, canvas_w, canvas_h)` 将 `480p / 720p / 1080p / 1440p / 4K` 折算为偶数宽高：
-  - `width == 0 && height == 0`：沿用 `canvas` 宽高（向偶数对齐 `>= 2`）；
+- `ExportVideoOptions` 以 `(width, height, resolution_preset, fill_mode)` 描述输出分辨率，UI/CLI 可直接设置 `resolution_preset` 或调用 `resolve_export_size(ResolutionPreset, canvas_w, canvas_h)` 将 `480p / 720p / 1080p / 1440p / 4K` 折算为偶数宽高：
+  - `width == 0 && height == 0`：按 `resolution_preset` 短边对齐草稿 `canvas` 宽高比（默认 `match_canvas` 沿用 `canvas` 宽高并向偶数对齐 `>= 2`）；
   - 单边为 0：按 `canvas` 比例推算另一边并向最近偶数取整（显式边须为 `>= 2` 的偶数）；
   - 双边 > 0：双边均须为 `>= 2` 的偶数，比例不符时按 `fill_mode` 重采样。
 
@@ -305,6 +310,7 @@ struct ExportVideoOptions {
 
   std::uint32_t width = 0;
   std::uint32_t height = 0;
+  ResolutionPreset resolution_preset = ResolutionPreset::match_canvas;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
   std::optional<core::RationalFps> fps = std::nullopt;  // 为空时沿用 EditorConfig::fps
 
@@ -334,6 +340,8 @@ struct ExportAudioOptions {
   std::uint32_t channel_count = 2;
   core::ChannelLayout channel_layout{};
   std::uint32_t bitrate_bps = 192000;
+  std::optional<float> target_lufs;
+  float true_peak_limit_dbtp = -1.0F;
   std::string preferred_backend;
   bool allow_software_fallback = true;
 };
@@ -384,6 +392,7 @@ class YACutExporter {
 struct PlayerConfig {
   std::optional<core::RationalFps> fps = std::nullopt;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
+  float preview_scale = 1.0F;
   bool allow_silent_audio_fallback = true;
 };
 
@@ -393,7 +402,8 @@ struct EditorConfig {
   core::RationalFps fps{30, 1};
   std::chrono::milliseconds drain_timeout{2000};
   std::chrono::milliseconds refresh_timeout{2000};
-  std::size_t decode_session_soft_limit = 12;
+  std::size_t decode_session_soft_limit =
+      core::memory_profile() == core::MemoryProfile::desktop ? 0U : 12U;
   bool prefer_gpu = true;
   std::string preferred_renderer{};
   WorkingPrecision working_precision = WorkingPrecision::auto_detect;
@@ -410,7 +420,6 @@ struct EditorConfig {
 以下能力尚未纳入当前实现，留待后续专项演进：
 
 1. **断点续导与分段导出（Resumable / Chunked Export）**：涉及关键帧对齐、fMP4（Fragmented MP4）或分段切片合并（Concat Mux）与崩溃恢复校验，当前每次导出为单次完整原子写盘。
-2. **Windows / Linux GPU 零拷贝硬编直通与 Vulkan 3D LUT 回读下沉**：当前仅 Apple 平台实现了 Metal → IOSurface `CVPixelBuffer` → VideoToolbox 零拷贝直通及 Metal GPU `texture3d` ODT LUT 回读；Windows（Vulkan → D3D11/NVENC/QSV/AMF 外部显存共享）与 Linux（Vulkan → DMA-BUF → VA-API/NVENC 零拷贝上传）当前仍通过 GPU Readback（`NV12`/`P010`/`BGRA8`）进入 `FFmpegHwVideoEncoder`（VA-API 内部再做一次 `av_hwframe_transfer_data` 上传，`KI-02`），且 Vulkan 端带 `BakedColorLut3D`（ACES / ODT）回读目前仍在 CPU 侧逐像素三线性插值，待下沉至 Vulkan Compute/Fragment `sampler3D`（见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-01`）。
-3. **音频响度归一化（LUFS / EBU R128 / ITU-R BS.1770）**：当前导出音频链执行多轨混音、C1 Soft Limiter 与采样率/声道重映射，尚未集成两遍或实时 LUFS 目标响度归一化。
-4. **WAV RF64（>4GB 超大 WAV 文件）**：[`export_wav.cpp`](../src/yacut/editor/export_wav.cpp) 当前仅写出标准 32-bit RIFF 头（44B / 68B），单文件数据区受限于 4GB；超过 4GB 的 RF64/ds64 扩展头待后续补齐。
-5. **移动端硬件编码与异尺寸 GPU 缩放**：Android `AMediaCodec` 与鸿蒙 NEXT `AVCodec Kit` 编码后端尚未落地；当导出分辨率与 `canvas` 不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`，尚未下沉到 GPU 端直接缩放后直出 YUV/IOSurface。
+2. **Windows / Linux GPU 零拷贝硬编宿主机回归与 NVENC 原生外部显存直通**：Apple（Metal → IOSurface `CVPixelBuffer` → VideoToolbox）、Windows（Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`）与 Linux（Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）的 GPU 零拷贝硬编直通及 Vulkan GPU 3D LUT ODT 回读（`readback.comp`）均已落地代码；Windows / Linux 零拷贝直通路径待对应宿主机实机回归验证（注：两遍 LUFS 响度归一化已于 [`loudness.hpp`](../src/yacut/core/dsp/loudness.hpp) / [`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp) 实现，通过 `ExportAudioOptions::target_lufs` 与 `true_peak_limit_dbtp` 启用）。
+3. **WAV RF64（>4GB 超大 WAV 文件）**：[`export_wav.cpp`](../src/yacut/editor/export_wav.cpp) 当前仅写出标准 32-bit RIFF 头（44B / 68B），单文件数据区受限于 4GB；超过 4GB 的 RF64/ds64 扩展头待后续补齐。
+4. **移动端硬件编码与异尺寸 GPU 缩放**：Android `AMediaCodec` 与鸿蒙 NEXT `AVCodec Kit` 编码后端尚未落地；当导出分辨率与 `canvas` 不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`，尚未下沉到 GPU 端直接缩放后直出 YUV/IOSurface。

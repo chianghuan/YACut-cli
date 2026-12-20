@@ -1,12 +1,12 @@
-# YACut 草稿 v2 设计规范（面向 AI Agent 与分层热更新）
+# YACut 草稿 v1 设计规范（面向 AI Agent 与分层热更新）
 
-> 本文档定义 YACut 草稿 v2 的组织形态、触发代价分层、音视频/特效/遮罩/抠像/转场/裁剪/关键帧语义，以及与运行时 `RenderPlan` / `EffectParamsVersion` 的映射关系。
+> 本文档定义 YACut 草稿 v1（`"version": 1`）的组织形态、触发代价分层、音视频/特效/遮罩/抠像/转场/裁剪/关键帧语义，以及与运行时 `RenderPlan` / `EffectParamsVersion` 的映射关系。
 
 ---
 
 ## 1. 设计目标与核心原则
 
-YACut 草稿 v2 面向 **AI Agent 生成与增量编辑** 以及 **高性能实时预览/导出引擎** 两大场景，遵循 5 条核心原则：
+YACut 草稿 v1 面向 **AI Agent 生成与增量编辑** 以及 **高性能实时预览/导出引擎** 两大场景，遵循 5 条核心原则：
 
 1. **触发代价物理闭环**：将不同运行时代价的属性物理隔离到独立顶层结构（L3 重资源 / L2 拓扑骨架 / L1 热更参数），引擎可一眼判定最小更新路径。
 2. **零算术冗余**：移除 `source.out` 等冗余约束，避免 AI 修改时长或速度时出现自相矛盾的草稿；超出素材真实时长的区域统一返回**透明（视频）/ 静音（音频）**。
@@ -91,7 +91,7 @@ flowchart LR
 ```
 
 - `id`：全草稿唯一字符串 ID。
-- `kind`：`"video"`、`"audio"` 或 `"text"`（`"text"` 语义上属于视频合成轨，便于 Agent/UI 直观分轨管理字幕与标题）。
+- `kind`：`"video"`、`"audio"` 或 `"text"`（`"text"` 语义上属于视频合成轨，便于 Agent/UI 直观分轨管理字幕与标题；**注**：`"text"` 轨道为前瞻规范预留，当前 Draft v1 `draft_model.hpp` 仅解析 `"video"` 与 `"audio"` 轨道）。
 - **默认叠放顺序**：`tracks[]` 数组下标即默认图层顺序（从底到顶）；clip 未显式指定 `layer` 时默认继承所属轨道的顺序编号，减少 Agent 维护 `layer` 的心智负担。调节层（`adjustment`）所在轨道位置天然界定其作用范围——仅作用于其下方的全部已合成图层，不影响其上方的文字/水印轨。
 
 ### 5.2 片段（`tracks[].clips[]`）
@@ -101,12 +101,13 @@ flowchart LR
 - `type`：
   - `"video"`：视频片段（必填 `asset`、`source.in`；默认 `has_audio: true`）；
   - `"image"`：静态图片/矢量图片段（必填 `asset`，无需 `source`，`has_audio: false`）；
-  - `"text"`：文字/标题/字幕片段（`has_audio: false`；可选 `"font": "<asset_id>"` 引用 `assets` 中的外部字体，缺省用系统字体）。支持 3 种时间↔文本来源：
+  - `"text"`（**前瞻预留，当前 Draft v1 `draft_model.hpp` 尚未解析**）：文字/标题/字幕片段（`has_audio: false`；可选 `"font": "<asset_id>"` 引用 `assets` 中的外部字体，缺省用系统字体）。支持 3 种时间↔文本来源：
     1. **单句标题**：无 `asset` / `source`，直接在 `params.clips[id].text` 写静态文本（铺满整个 clip）；
     2. **内联字幕/逐词时间轴**：无 `asset` / `source`，在 `params.clips[id].cues[]` 中写句级 `[start, end)` 与可选词级 `words[]`（局部 ms，支持 L1 实时改字与微调时间点，所有句子共享同一套样式与动效）；
     3. **外挂字幕文件**：通过 `asset` 引用 `assets` 中的 `.srt` / `.vtt` / `.ass` 文件，并配合 `source.in` / `speed` 同步对齐（适合长视频大批量字幕）。
-  - `"adjustment"`：调节层片段（无需 `asset` 与 `source`，`has_audio: false`；对其下方全部图层的合流结果依次施加自身 `effects[]`，并受 `params.clips[id]` 的 `opacity` / `crop_*` 控制作用强度与区域，不影响其上方轨道）；
+  - `"adjustment"`（**前瞻预留，当前 Draft v1 `draft_model.hpp` 尚未解析**）：调节层片段（无需 `asset` 与 `source`，`has_audio: false`；对其下方全部图层的合流结果依次施加自身 `effects[]`，并受 `params.clips[id]` 的 `opacity` / `crop_*` 控制作用强度与区域，不影响其上方轨道）；
   - `"audio"`：纯音频片段（仅用于 `audio` 轨，必填 `asset`、`source.in`）。
+  - > **当前解析边界**：当前 Draft v1（`src/yacut/draft/draft_model.hpp`）实际解析 `video` / `image` / `audio` 三类片段；`text` 与 `adjustment` 为后续阶段预留。
 - `asset`：引用 `assets` 中的键（`video` / `image` / `audio` 必填；`text` / `adjustment` 不需要）。
 - `timeline`：必填 `{ "start": <ms>, "end": <ms> }`（下闭开区间 `[start, end)`，整数毫秒，`start >= 0`，`end > start`）。
 - `source`：音视频必填 `{ "in": <ms> }`（非负整数；`image` 无需）；**不提供 `source.out`**（若旧草稿残留 `source.out` 则静默忽略）。
@@ -124,6 +125,8 @@ flowchart LR
   - 只要 `has_audio: true`，其 `volume / mute / fade_in / fade_out` 全部作为 **L1 参数**放在 `params.clips[clip_id]`，运行期静音仅跳过混音采样而不拆建音频管线，保证播放中拖动音量到 0 再拖回零卡顿、不破音。
 
 ### 5.3 视觉算子链：统一 Effect / Mask / 抠像（`clip.effects[]`）
+
+> **当前解析边界**：当前 Draft v1（`draft_model.hpp` 中的 `DraftClipEffect{id, asset_id}`）仅解析 `id` 与 `asset` 字段（用于绑定 `.yafx` 资源包）；下文中的 `kind`、`entry`、`mask_from`、`matte_from` 均为前瞻规范预留，尚未接入当前解析器。
 
 草稿拓扑**不单独拆分 `masks[]`**，所有视觉算子统一表达为有序链 `effects[]`，并且**不按特效类型做 case-by-case Schema 定制**，而是统一抽象为两种来源：
 
@@ -145,6 +148,8 @@ flowchart LR
 - **L2/L3 与 L1 切分**：决定算子实例与重资源的字段（`kind`、`asset`、`entry`、`mask_from`、`matte_from`）写在拓扑节点内；所有可变参数与 `bypass` 开关统一写在 `params.effects[id]`。
 
 ### 5.4 音频算子链（`clip.audio_effects[]`）
+
+> **当前解析边界**：`clip.audio_effects[]` 为前瞻规范预留，当前 Draft v1（`draft_model.hpp`）尚未解析该字段。
 
 - 在视频 clip（当 `has_audio: true`）或音频 clip 上使用独立字段 `audio_effects[]`，同样统一支持**命名特效（`kind`）**与**资源包特效（`asset`）**（如 `{ "id": "afx_dn", "kind": "voice_denoise" }` 或 `{ "id": "afx_hall", "asset": "fx_reverb_pkg" }`）；
 - 与视频 `effects[]` 分域避免执行顺序歧义，但所有热更参数统一收归顶层 `params.effects[id]`，保持 L1 热更入口唯一。
@@ -212,7 +217,7 @@ flowchart LR
 | **裁剪** | `crop_left`、`crop_top`、`crop_right`、`crop_bottom` | `AnimFloat` | `0.0` | 源画面四边向内裁切比例（范围 `[0.0, 1.0)`，分辨率无关） |
 | **混合** | `opacity` | `AnimFloat` | `1.0` | 图层不透明度（`[0.0, 1.0]`）；对调节层表示整体调色强度混合比 |
 | | `blend_mode` | `string` | `"normal"` | 图层混合模式（L1 热更，省略或 `null` 视为 `"normal"`/`"source_over"`）：支持 `"normal"`/`"source_over"`、`"add"`、`"multiply"`、`"screen"`、`"overlay"`、`"soft_light"`（线性工作空间下 `overlay`/`soft_light` 采用感知对齐 Linear→sRGB→Blend→Linear） |
-| **文字**（仅 `type: "text"`） | `text` | `string` | `""` | 单句标题文本（支持 `\n` 换行，等价于铺满整段 clip 的单条 cue） |
+| **文字**（仅 `type: "text"`，*前瞻预留，当前 Draft v1 尚未解析*） | `text` | `string` | `""` | 单句标题文本（支持 `\n` 换行，等价于铺满整段 clip 的单条 cue） |
 | | `cues` | `Cue[]` | `[]` | 时间↔文本映射数组（局部 ms）：每项 `{ "start", "end", "text", "words"?: [{ "start", "end", "text" }] }`；覆盖句级字幕与逐词卡拉 OK 高亮，L1 实时热更；无匹配 cue 的空隙自动透明 |
 | | `font_size` | `AnimFloat` | `0.06` | 字号（相对画布高度的归一化比例，或由渲染器按画布换算） |
 | | `color` | `float[4]` | `[1,1,1,1]` | 文字 RGBA 颜色 |
@@ -241,7 +246,7 @@ flowchart LR
   "args": {
     "intensity": {
       "keyframes": [
-        { "t": 0,    "v": 0.2, "interp": "ease_in_out" },
+        { "t": 0,    "v": 0.2, "easing": "ease_in_out" },
         { "t": 2000, "v": 0.85 }
       ]
     },
@@ -254,7 +259,7 @@ flowchart LR
 ```
 
 - `bypass`（`bool`，默认 `false`）：置 `true` 时执行期直通跳过（转场按 `progress < 0.5 ? A : B` 硬切），零自定义 Shader 开销，不重建 DAG，也不销毁资源包/模型会话。
-- `args`（任意键值字典 `map<string, core::AnimValue>`）：支持全部 9 种 `core::AnimValueType`，既支持显式 `"type"` 标签对象（`{ "type": "f64"|"i64"|"bignumber"|"bool"|"vec2"|"vec3"|"vec4"|"rgba"|"string", "value": ... }` 或 `{ "type": "...", "keyframes": [...] }`，完整保真 `rgba` 色彩空间与 `i64`/`bignumber` 精度），也支持裸字面量自动推断（`number`→`f64`、`bool`、`string`、2/3/4 元数字数组→`vec2`/`vec3`/`vec4` 以及省略 `"type"` 的关键帧数组），所有类型均支持静态值与关键帧曲线（`easing`/`ease`/`in_handle`/`out_handle`/`mode`/`in_spatial`/`out_spatial`）无损序列化往返。
+- `args`（任意键值字典 `map<string, core::AnimValue>`）：支持全部 9 种 `core::AnimValueType`，既支持显式 `"type"` 标签对象（`{ "type": "f64"|"i64"|"bignumber"|"bool"|"vec2"|"vec3"|"vec4"|"rgba"|"string", "value": ... }` 或 `{ "type": "...", "keyframes": [...] }`，完整保真 `rgba` 色彩空间与 `i64`/`bignumber` 精度），也支持裸字面量自动推断（`number`→`f64`、`bool`、`string`、2/3/4 元数字数组→`vec2`/`vec3`/`vec4` 以及省略 `"type"` 的关键帧数组），所有类型均支持静态值与关键帧曲线（规范键名 `"easing"`，同时兼容别名 `"interp"`；及 `ease`/`in_handle`/`out_handle`/`mode`/`in_spatial`/`out_spatial`）无损序列化往返。
 - 算子运行期按自身声明的参数表从 `args` 取值，未提供的参数使用算子/资源包自带默认值，多余未知键静默忽略。
 
 ### 6.4 属性关键帧统一表达（`AnimFloat`）
@@ -266,9 +271,9 @@ flowchart LR
    ```json
    "opacity": {
      "keyframes": [
-       { "t": 0,    "v": 0.0, "interp": "ease_out" },
-       { "t": 500,  "v": 1.0, "interp": "hold" },
-       { "t": 2500, "v": 1.0, "interp": "bezier", "ease": [0.42, 0.0, 0.58, 1.0] },
+       { "t": 0,    "v": 0.0, "easing": "ease_out" },
+       { "t": 500,  "v": 1.0, "easing": "hold" },
+       { "t": 2500, "v": 1.0, "easing": "bezier", "ease": [0.42, 0.0, 0.58, 1.0] },
        { "t": 3000, "v": 0.0 }
      ]
    }
@@ -278,7 +283,7 @@ flowchart LR
   - Clip 及其内部 Effect 的属性：`t` 为相对 `clip.timeline.start` 的局部毫秒数（平移 clip 时关键帧自动跟随）；
   - Track 级属性：`t` 为全局时间线毫秒数；
   - Transition 属性：`t` 为转场归一化进度 `[0.0, 1.0]`。
-- **插值模式 `interp`**（定义当前关键帧到下一关键帧之间的过渡，默认 `"linear"`）：
+- **插值模式 `easing`**（规范字段名，解析器同时兼容 `"interp"` 作为别名；定义当前关键帧到下一关键帧之间的过渡，默认 `"linear"`）：
   - `"linear"`：线性插值；
   - `"hold"`：阶跃打点（保持当前值直至下一关键帧瞬变）；
   - `"ease_in"` / `"ease_out"` / `"ease_in_out"`：内置标准三次缓动预设（Agent 优先使用）；

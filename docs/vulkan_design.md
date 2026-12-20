@@ -2,7 +2,7 @@
 
 本文档记录 YACut.CLI 引入**跨平台共享 Vulkan GPU 后端**（服务 Windows / Linux / Android / 鸿蒙，严格与 Apple Metal 隔离）以及 **Windows 显示端 / 静态图色彩修正** 的分层架构与执行计划。
 
-> **状态**：Vulkan 颜色转换、多轨合成与 Windows Win32 上屏已落地；Vulkan 侧外部平台纹理导入目前仅支持 CPU 平面缓冲上传，Linux / Android / OHOS 窗口壳与平台原生缓冲导入仍为规划。
+> **状态**：Vulkan 颜色转换（16 种 8/10-bit 核心格式 + 3D LUT / OCIO）、多轨合成（6 种混合模式）、GPU 计算回读（`BGRA8`/`RGBA8`/`NV12`/`P010`）、Windows Win32 上屏（含 HDR10/scRGB SwapChain）以及外部显存零拷贝导入（Windows `D3D11VA ↔ Vulkan` `VK_KHR_external_memory_win32` 与 Linux `VA-API DMA-BUF ↔ Vulkan` `VK_EXT_external_memory_dma_buf`）均已落地；Linux / Android / OHOS 窗口壳仍为规划。
 
 ---
 
@@ -16,8 +16,8 @@
 | **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` | 按 `RenderPlan` 节点执行 `ColorNormalizeOp`（GPU 色转/朝向归一化）与 `CompositorOp`（多轨合成），两者严格分离 |
 | **Editor 管线层** | `src/yacut/editor/video_pipeline.cpp` | 运行时按 `renderer_.color_convert_renderer()` 自动选择 GPU 直出路径或 CPU 兜底路径 |
 | **Apple 共享层** | `src/yacut/platform/apple/` & `macos/` | **零改动**：macOS / iOS 继续独享 Metal + `CAMetalLayer` + VideoToolbox，绝不引入 Vulkan 依赖 |
-| **Vulkan 共享层（新增）** | `src/yacut/platform/vulkan/` | **非 Apple 平台共用**（Windows / Linux / Android / 鸿蒙），**零 OS SDK 头文件、零 `#ifdef _WIN32`**：<br>- `shaders/*.vert, *.frag`（含 `custom_fullscreen.vert`）：GLSL 450 源码，构建期由 `glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3` 锁定版本编译为 SPIR-V C 头文件；<br>- `vulkan_gpu_context.{hpp,cpp}`：实现 `hal::IGpuContext`（`VkInstance`、`VkPhysicalDevice`、`VkDevice`、`VkQueue`、专属 1 线程 GPU 提交 `SerialExecutor`、纹理池、Staging 上传/回读缓冲、同步 Fence）；<br>- `vulkan_renderer.{hpp,cpp}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`，具体 GPU 工作分在 `vulkan_compositor_renderer.cpp`、`vulkan_color_convert_renderer.cpp` 与 `vulkan_custom_shader_renderer.cpp`（动态 `VkDescriptorSetLayout` / `VkPipeline`、静态与内置占位纹理、每帧可重置描述符池与 UBO 缓冲）；<br>- `vulkan_swapchain.{hpp,cpp}`：平台无关 SwapChain 呈现器，接收外部平台壳创建的不透明 `VkSurfaceKHR` 句柄，完成黑边等比缩放、显示器色域矩阵映射与透明 UI 叠层混合。 |
-| **Windows 窗口与色彩层** | `src/yacut/platform/windows/` | 仅本目录包含 `<windows.h>` / Win32 / DXGI / WIC：<br>- `win32_display_color.{hpp,cpp}`：检测窗口所在显示器是否开启 Win11 ACM/HDR，未开启时解析显示器 ICC Profile（`rXYZ/gXYZ/bXYZ/wtpt/chad`）或 `IDXGIOutput6` 原生色域坐标，计算线性光 `sRGB → Display` 3×3 色域矩阵；<br>- `win32_window.{hpp,cpp}`：通过 `vkCreateWin32SurfaceKHR` 为 `HWND` 创建 `VkSurfaceKHR`，挂载 `VulkanSwapchain` GPU 直出上屏，并把左上角叠层与底部进度条合成进同一 Present Pass（保留 GDI CPU 兜底路径）；<br>- `win32_surface.{hpp,cpp}`：默认优先启用 `VulkanRenderer`，无 Vulkan 环境自动回退 `DesktopCpuRenderer`；<br>- `wic_image_decoder.cpp`：读取图片内嵌 ICC Profile，经 `IWICColorTransform` 转换至统一 sRGB 工作空间。 |
+| **Vulkan 共享层** | `src/yacut/platform/vulkan/` | **非 Apple 平台共用**（Windows / Linux / Android / 鸿蒙），核心渲染与着色器逻辑平台无关，仅加载器与外部显存互操作使用轻量平台宏隔离：<br>- `vulkan_loader.{hpp,cpp}`：启用 `VK_NO_PROTOTYPES`，运行期动态加载 `vulkan-1.dll`（Win32 下引入 `<windows.h>`）/ `libvulkan.so.1` 并解析全局/实例/设备函数指针；<br>- `shaders/*.vert, *.frag, *.comp`（含 `color_convert_yuva.frag`、`compose_blend.frag`、`readback.comp`、`custom_fullscreen.vert` 等）：GLSL 450 源码，构建期由 `glslangValidator -V --target-env vulkan1.1 --target-env spirv1.3` 锁定版本编译为 SPIR-V C 头文件；<br>- `vulkan_gpu_context.{hpp,cpp}`、`vulkan_external_memory.cpp`、`vulkan_readback.cpp`：实现 `hal::IGpuContext`（`VkInstance`、`VkPhysicalDevice`、`VkDevice`、`VkQueue`、专属 1 线程 GPU 提交 `SerialExecutor`、纹理池、Staging 上传、Windows `VK_KHR_external_memory_win32` 与 Linux `VK_EXT_external_memory_dma_buf` 外部显存导入、GPU Compute `readback.comp` 回读与 `export_platform_buffer`、同步 Fence）；<br>- `vulkan_renderer.{hpp,cpp}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`，具体 GPU 工作分在 `vulkan_compositor_renderer.cpp`、`vulkan_color_convert_renderer.cpp` 与 `vulkan_custom_shader_renderer.cpp`（动态 `VkDescriptorSetLayout` / `VkPipeline`、静态与内置占位纹理、3D LUT `sampler3D`、每帧可重置描述符池与 UBO 缓冲）；<br>- `vulkan_swapchain.{hpp,cpp}`：平台无关 SwapChain 呈现器，接收外部平台壳创建的不透明 `VkSurfaceKHR` 句柄，支持 SDR（`SRGB_NONLINEAR_KHR`）、HDR10（`A2B10G10R10_UNORM` + `HDR10_ST2084_EXT` + `VK_EXT_hdr_metadata`）与 scRGB（`R16G16B16A16_SFLOAT` + `EXTENDED_SRGB_LINEAR_EXT`），完成黑边等比缩放、显示器色域/3D LUT 映射与透明 UI 叠层混合。 |
+| **Windows 窗口与色彩层** | `src/yacut/platform/windows/` | 集中封装 Win32 / DXGI / WIC / WCS 平台接口：<br>- `win32_display_color.{hpp,cpp}`：检测窗口所在显示器是否开启 Win11 ACM/HDR，未开启时优先经 WCS/ICM 构建 33³ 3D LUT，不可用时回退 `IDXGIOutput6` 原生色域坐标或 ICC 解析计算线性光 `sRGB → Display` 3×3 色域矩阵；<br>- `win32_window.{hpp,cpp}`：通过 `vkCreateWin32SurfaceKHR` 为 `HWND` 创建 `VkSurfaceKHR`，挂载 `VulkanSwapchain` GPU 直出上屏，并把左上角叠层与底部进度条合成进同一 Present Pass（保留 GDI CPU 兜底路径）；<br>- `win32_surface.{hpp,cpp}`：默认优先启用 `VulkanRenderer`，无 Vulkan 环境自动回退 `DesktopCpuRenderer`；<br>- `wic_image_decoder.cpp`：读取图片内嵌 ICC Profile，经 `IWICColorTransform` 转换至统一 sRGB 工作空间。 |
 
 ---
 
@@ -26,15 +26,15 @@
 ```text
 [片段 A] ClipDecodeOp (ClipDecoder → NV12 / YUV420P)
            → ColorNormalizeOp (经 VulkanGpuContext Staging 上传 R8/RG8 平面纹理，按 1.5 B/px 上传；单轨 Vulkan Pass：硬件双线性色度采样 + Range/Matrix + 线性光 Primaries 3×3 + 朝向/SAR 归一化 → BGRA8/RGBA8 工作空间纹理)
-           → [可选：EffectOp / MatteApplyOp（IR 预留，当前透传；SPIR-V / ISF / LUT / AI Matting 为规划）]
+           → [可选：EffectOp（已实现，执行 `.yafx` 特效包）/ MaskApplyOp（IR 预留，当前透传）]
            ┐
-           ├──► TransitionOp / CompositorOp（多轨工作空间纹理 4×4 Transform + Opacity + source_over/add/multiply）
+           ├──► TransitionOp / CompositorOp（多轨工作空间纹理 4×4 Transform + Opacity + 全部 6 种混合模式：source_over/add/multiply/screen/overlay/soft_light）
            ┘
 [片段 B] ...
            │
            ▼
-     PreviewSink → VulkanSwapchain（VK_COLOR_SPACE_SRGB_NONLINEAR_KHR + 可选显示器色域 3×3 修正 + UI 叠层混合，避免 CPU 回读上屏）
-     ExportSink  → Staging 共享回读（BGRA8 cpu_buffer 进编码器）
+     PreviewSink → VulkanSwapchain（支持 SDR `SRGB_NONLINEAR_KHR`、HDR10 `A2B10G10R10_UNORM + HDR10_ST2084_EXT` 与 scRGB `R16G16B16A16_SFLOAT + EXTENDED_SRGB_LINEAR_EXT` + 显示器 33³ 3D LUT / 色域修正 + UI 叠层混合，避免 CPU 回读上屏）
+     ExportSink  → GPU Compute 回读（`readback.comp` 输出 `BGRA8`/`RGBA8`/`NV12`/`P010`）或零拷贝 `export_platform_buffer` 进编码器
 ```
 
 ### 执行器与安全拆除
@@ -49,11 +49,11 @@
 1. **视频解码 → 工作空间**：由跨平台 `VideoPipeline` + `ffmpeg/color_mapping.hpp` 传递容器/VUI 元数据，`VulkanRenderer::render()`（色彩转换重载）在 Shader 内以与 `MetalRenderer` 和 CPU SIMD 色彩转换一致的精度完成 Range / Matrix / 线性光 Primaries 3×3（BT.709 / BT.601 / Display P3 / BT.2020 → BT.709 sRGB）。
 2. **静态图片 → 工作空间**：`WicImageDecoder` 通过 `IWICBitmapFrameDecode::GetColorContexts()` + `IWICColorTransform` 将内嵌 Display P3 / AdobeRGB 等 ICC Profile 转换到标准 sRGB，消除静态图偏灰/偏色。
 3. **工作空间 → Windows 显示器上屏**：
-   - `VulkanSwapchain` 声明 `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`；
+   - `VulkanSwapchain` 支持按显示器与工作空间动态协商：SDR 模式使用 `VK_COLOR_SPACE_SRGB_NONLINEAR_KHR`；HDR 模式支持 **HDR10**（`VK_FORMAT_A2B10G10R10_UNORM_PACK32` + `VK_COLOR_SPACE_HDR10_ST2084_EXT` + `VK_EXT_hdr_metadata`）与 **scRGB**（`VK_FORMAT_R16G16B16A16_SFLOAT` + `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`）；
    - `win32_display_color` 按当前 `HMONITOR` 查询 `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO`：
-     - 若系统已开启 **Win11 ACM 或 HDR**（`advancedColorEnabled == TRUE`），由 DWM 负责广色域映射，Present Shader 走单位阵避免二次压缩；
-     - 若处于 **普通 SDR 模式**（Win10 或未开 ACM 的 Win11），读取显示器 ICC Profile（`GetICMProfileW`）或 `IDXGIOutput6::GetDesc1()` 原生三原色，计算精确的线性光 `sRGB → Display` 3×3 矩阵传入 Present Shader，彻底解决广色域屏过饱和问题；
-     - 响应 `WM_DISPLAYCHANGE` 与跨屏移动动态刷新目标显示器色域矩阵。
+     - 若系统已开启 **Win11 ACM 或 HDR**（`advancedColorEnabled == TRUE`），由 DWM 负责广色域/HDR 合成，SDR 路径走单位阵避免二次压缩，HDR 路径按上述 HDR10/scRGB SwapChain 直通；
+     - 若处于 **普通 SDR 模式**（Win10 或未开 ACM 的 Win11），优先通过 Windows WCS/ICM 构建 **33³ 3D LUT** 传入 Present Shader（彻底覆盖广色域与非线性校色曲线），不可用时回退至 `IDXGIOutput6::GetDesc1()` 原生三原色或 ICC 解析计算线性光 `sRGB → Display` 3×3 矩阵；
+     - 响应 `WM_DISPLAYCHANGE` 与跨屏移动动态刷新目标显示器色彩校准状态。
 
 ---
 
@@ -61,4 +61,4 @@
 
 - **Phase 1**：`platform/vulkan/` 核心实现（GLSL 450 → SPIR-V 构建集成、`VulkanGpuContext`、`VulkanRenderer`、`VulkanSwapchain`）+ `vulkan_renderer_test.cpp` 单元测试（对标 `metal_renderer_test.cpp` 全量像素精度与多轨混合验证）。
 - **Phase 2**：`platform/windows/` 接入 `VulkanRenderer` + Win32 `VkSurfaceKHR` GPU 直出上屏 + 叠层/进度条无闪烁合成 + `win32_display_color` 广色域修正 + `WicImageDecoder` ICC→sRGB 转换与单测。
-- **Phase 3（后续演进）**：Windows `d3d11va` / Media Foundation 硬解经 `VK_KHR_external_memory_win32`（或 Vulkan Video）导入 `VulkanGpuContext::import_texture()`（规划）；Linux / Android / 鸿蒙直接复用 `platform/vulkan/` 仅换各自窗口壳。
+- **Phase 3（外部显存零拷贝与多端复用）**：Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）均已在 `vulkan_external_memory.cpp`、`vulkan_gpu_context.cpp` 与 `vulkan_readback.cpp` 中落地（不可用时自动无缝回退 CPU 路径）；Linux / Android / 鸿蒙窗口壳直接复用 `platform/vulkan/` 仅换各自窗口壳（规划中）。

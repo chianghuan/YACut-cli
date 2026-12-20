@@ -8,7 +8,7 @@
 
 ## 1. 背景与目标
 
-YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020 HDR / ACES 2.0 `ACEScg` + OpenColorIO v2）、全平台硬软视频/音频编解码、透明 Alpha 导出、有理帧率以及容器级 HDR 静态元数据（`mdcv`/`clli`）写回能力。但目前仅提供零散的 `ResolutionPreset`、`VideoQualityPreset` 与 `EncoderSpeedPreset`，缺乏面向**创作工作流意图**与**互联网/影视平台交付规范**的组合级 Preset。
+YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020 HDR / ACES 2.0 `ACEScg` + OpenColorIO v2）、全平台硬软视频/音频编解码、透明 Alpha 导出、有理帧率以及容器级 HDR 静态元数据（`mdcv`/`clli`）写回能力。为补齐原有零散 `ResolutionPreset` / `VideoQualityPreset` / `EncoderSpeedPreset` 之外的组合级配置能力，本文档沉淀并落地了面向**创作工作流意图**与**互联网/影视平台交付规范**的 Preset 体系（`src/yacut/editor/presets.{hpp,cpp}`）。
 
 本文档完成两件事：
 1. 梳理 NLE 与音视频领域主流的互联网工业级标准（色彩管理、音频响度、平台编码与中间母版交付）；
@@ -71,9 +71,9 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 
 1. **音频响度归一化（LUFS / True Peak）已落地**：`src/yacut/core/dsp/loudness.{hpp,cpp}` 已实现零依赖 ITU-R BS.1770-4 `LoudnessMeter`（K-加权、门控综合/瞬时/短期响度、4× 过采样真峰值）与 `TruePeakLimiter`；`YACutExporter`（WAV 与复用封装导出）在配置 `ExportAudioOptions::target_lufs` 时自动执行两遍响度归一化（增益限幅 `[-24, +24] dB`，并按 `true_peak_limit_dbtp` 默认 `-1.0 dBTP` 砖墙限幅，静音直通防噪底放大）。
 2. **广电正式母版容器（MXF / IMF / JPEG 2000）不在工程边界内**：见 [media_format_support_matrix.md](media_format_support_matrix.md)，且无 24-bit PCM 与 Dolby Vision 动态 RPU 编码。面向影视/Netflix 后期链的合理定位是 **ACES 2.0 色彩工作流 + ProRes 422 HQ / 4444 (MOV + PCM f32le) 中间母版 + HDR10 (HEVC Main10 + `mdcv`/`clli`) 交付/审片**。
-3. **Editor 与 Export 之间缺少跨层一致性校验**：例如 Editor 为 `bt709_sdr` / `bit8` 而导出选择 HDR10/HLG 时，缺乏提前告警，可能导致导出“伪 HDR”；或在 `-DYACUT_ALLOW_GPL_CODECS=OFF` 且无硬编环境下选 HEVC 到编码期才报错。
-4. **自动码率估算未区分 HDR 10-bit 与平台 VBV 约束**：`estimate_auto_video_bitrate`（`src/yacut/core/pixel_pack_utils.hpp`）为线性 `width * height * fps * bpp`，平台级 Export Preset 宜直接给出经过验证的 VBR（`target_bitrate_bps` + `max_bitrate_bps`）或 CQ 参数。
-5. **草稿 JSON 尚无工程级 Workflow 元数据**：`draft_loader.cpp` 目前顶层仅解析 `canvas` 和 `tracks`，不含 `fps` / `workflow_preset`；后续 CLI / Agent 场景如需草稿自包含工作流配置，可作为可选字段扩展。
+3. **Editor 与 Export 跨层一致性校验（已落地）**：`validate_preset_compatibility()` 已在 `src/yacut/editor/presets.{hpp,cpp}` 实现，可在导出启动前检测 Editor（如 `bt709_sdr` / `bit8`）与 HDR10/HLG 导出配置错配、以及 `-DYACUT_ALLOW_GPL_CODECS=OFF` 无硬编选 HEVC 等场景并提前告警。
+4. **自动码率估算未区分 HDR 10-bit 与平台 VBV 约束**：`estimate_auto_video_bitrate`（`src/yacut/hal/video_encoder.hpp`）为线性 `width * height * fps * bpp`，平台级 Export Preset 宜直接给出经过验证的 VBR（`target_bitrate_bps` + `max_bitrate_bps`）或 CQ 参数。
+5. **草稿 JSON 尚无工程级 Workflow 元数据**：`draft_json_codec.cpp` 目前顶层仅解析 `version`、`canvas`、`assets`、`tracks`、`params`，仍不含 `fps` / `workflow_preset`；后续 CLI / Agent 场景如需草稿自包含工作流配置，可作为可选字段扩展。
 
 ---
 
@@ -105,12 +105,12 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 | **平台 SDR** | `youtube_4k_sdr` | MP4 (`fast_start`) | H.264 High, 4K, Closed GOP 2s, 2 B-frames, VBR 40–60 Mbps | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 384kbps |
 | **平台 SDR** | `tiktok_1080p_vertical` | MP4 (`fast_start`) | H.264 High, 1080×1920, 30fps, VBR 12 Mbps (max 18 Mbps) | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 192kbps |
 | **平台 SDR** | `bilibili_1080p60` | MP4 (`fast_start`) | H.264 High, 1080p, 60fps, VBR 12–16 Mbps | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 320kbps |
-| **平台 SDR** | `bilibili_4k60` | MP4 (`fast_start`) | HEVC Main / H.264 High, 4K, 60fps, VBR 25–40 Mbps | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 320kbps |
+| **平台 SDR** | `bilibili_4k60` | MP4 (`fast_start`) | HEVC Main, 4K, 60fps, VBR 25–40 Mbps | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 320kbps |
 | **平台 SDR** | `web_compat_h264` | MP4 (`fast_start`) | H.264 Main/High, `preset_auto` standard | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 192kbps |
 | **平台 SDR** | `web_modern_av1` | MP4 (`fast_start`) | AV1 8-bit, `preset_auto` high（免专利软硬编） | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 192kbps |
 | **平台 HDR** | `youtube_4k_hdr10` | MP4 (`fast_start`) | HEVC Main10, 4K, 10-bit, VBR 50–75 Mbps | BT.2020 + PQ + BT.2020 NCL Limited + 默认 1000-nit `mdcv`/`clli` | AAC-LC 48kHz 384kbps |
 | **平台 HDR** | `mobile_hdr_hlg` | MP4 (`fast_start`) | HEVC Main10, 10-bit, VBR 高画质 | BT.2020 + HLG + BT.2020 NCL Limited | AAC-LC 48kHz 192kbps |
-| **影视母版/审片** | `master_prores_422_hq` | MOV | ProRes 422 HQ, 10-bit 4:2:2, All-Intra | 跟随工作空间（BT.709 / BT.2020） | PCM `f32le` 48kHz |
+| **影视母版/审片** | `master_prores_422_hq` | MOV | ProRes 422 HQ, 10-bit 4:2:2, All-Intra | BT.709 SDR Limited 10-bit（`bt709_sdr_limited_10bit()`） | PCM `f32le` 48kHz |
 | **影视母版/审片** | `master_prores_4444_alpha` | MOV | ProRes 4444, 10-bit 4:4:4, `preserve_alpha=true` | Straight Alpha | PCM `f32le` 48kHz |
 | **影视母版/审片** | `proxy_prores` | MOV | ProRes Proxy, 10-bit, All-Intra | BT.709 Limited | PCM `s16le` 48kHz |
 | **透明动效** | `alpha_webm_vp9` | WebM | VP9 Alpha, `preserve_alpha=true` | Straight Alpha + BT.709 | Opus 48kHz 128kbps |
@@ -119,7 +119,7 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 
 ### 4.4 Layer 3：跨层一致性 Preflight 校验
 
-提供 2 参数纯函数 `validate_preset_compatibility(const EditorConfig&, const ExportConfig&, const PreflightEnvironment& = default_preflight_environment())`，在真正启动导出前产出结构化诊断（`info` / `warning` / `error`）：
+提供纯函数 `validate_preset_compatibility(const EditorConfig&, const ExportConfig&, const PreflightEnvironment& = default_preflight_environment())`（2 个必填参数 + 1 个带默认值的 `PreflightEnvironment`），在真正启动导出前产出结构化诊断（`info` / `warning` / `error`）：
 - **色彩空间降级/错配**：`EditorConfig` 为 `bt709_sdr` 或 `bit8`，但 `ExportConfig` 为 HDR10/HLG → `warning`（提示高光已截断，建议切 `hdr_bt2020` 或 `aces_2_0_cinema`）；HDR 导出挂载展示级 `creative_lut_cube_path` → `warning`；
 - **画幅/容器/平台/许可预检**：奇数宽高、纯音频容器开视频、容器与编码器不兼容、非 macOS 选用 `alpha_apple_hevc` → `error`；显式导出宽高与草稿 `canvas` 比例偏差 > 1% → `warning`（`video.aspect_ratio_mismatch`）；`YACUT_ALLOW_GPL_CODECS=OFF` 且无硬编 → `warning` 并推荐 `web_modern_av1`；
 - **响度校验与生效**：`ExportAudioOptions::target_lufs` 与 `true_peak_limit_dbtp`（默认 `-1.0 dBTP`）已由 `YACutExporter` 两遍响度归一化真实执行，不再输出占位提示。

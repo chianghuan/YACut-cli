@@ -76,7 +76,8 @@
 | **默认叠放顺序**（`tracks[]` 下标继承默认 `layer`） | ✅ | ✅ | ✅ | ✅ | ✅ | 省略 `layer` 时自动继承视频轨道在 `tracks[]` 中的下标 |
 | **音画分离开关 `clip.has_audio`** | ✅ | ✅ | ✅ | — | ✅ | 置 `false` 时视频片段不进入 `audio_timeline()` |
 | **视觉算子链 `clip.effects[]`**（`.yafx` 滤镜链 / `mask_from` / `track_matte`） | ✅ | ✅ | ✅ | ✅ | ✅ | `.yafx` 单/多 Pass 片段滤镜链与 `EffectOp`（与 `TransitionOp` 共用 `execute_yafx_package`、`params.effects[id]` L1 关键帧与 `bypass` 热更、`retro_prism.yafx` + Draft 20）已全链路闭环；`mask_from` / `track_matte` 与 `MaskApplyOp` 仍待接入 |
-| **调节层 `type: "adjustment"`** | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `TrackModifierSpec::is_adjustment_layer`；草稿未接入，`EffectOp` 为透传占位 |
+| **音频变速不变调 `clip.preserve_pitch`** | ✅ | ✅ | ✅ | — | ✅ | 默认 `true`；`speed != 1.0` 时启用零依赖多声道流式 WSOLA 变速不变调（正放/倒放、预览/离线导出一致） |
+| **调节层 `type: "adjustment"`** | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `TrackModifierSpec::is_adjustment_layer`，`eval_effect()`（`src/yacut/editor/ops/effect_op.cpp`）已真实执行 `.yafx` 资源包；草稿 `adjustment` 片段尚未接入，仅 `eval_mask_apply()` 仍为透传占位 |
 | **文字/字幕轨 `type: "text"`**（静态标题 / `cues[]` / `.srt`·`.ass`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
 | **音频算子链 `clip.audio_effects[]`** | ❌ | ❌ | ❌ | ❌ | 🟡 | `hal::IAudioEffect` 接口已定义，未接入草稿与 `AudioPipeline` |
 | **曲线变速 `speed_curve`** | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
@@ -87,6 +88,8 @@
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **平移与缩放**（`x`, `y`, `scale`, `scale_x`, `scale_y`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含播放态 L1 热更 + 暂停态静帧刷新） |
 | **旋转、锚点、不透明度**（`rotation`, `anchor_x/y`, `opacity`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含关键帧、`fit_transform_matrix` 与包围盒 OBB 同源、CPU/Metal/Vulkan 合成器全通） |
+| **水平/垂直镜像翻转**（`flip_x`, `flip_y`） | ✅ | ✅ | ✅ | ✅ | ✅ | 围绕锚点的原位镜像翻转，与正向 `scale`/`rotation` 正交，L1 播放态无感热更 |
+| **图层混合模式**（`blend_mode`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全 6 种模式（`normal`/`source_over`、`add`、`multiply`、`screen`、`overlay`、`soft_light`），CPU/Metal/Vulkan 全通且支持 L1 热更 |
 | **四边归一化裁剪**（`crop_left/top/right/bottom`） | ✅ | ✅ | ✅ | ✅ | ✅ | 全链路闭环（含关键帧、CPU/Metal/Vulkan UV 裁切不拉伸、全裁空自动跳过） |
 | **音频参数**（`volume`, `mute`, `fade_in`, `fade_out`） | ✅ | ✅ | ✅ | — | ✅ | 已迁入 `EffectParamsVersion`；支持播放态 L1 热更、`volume` 关键帧 64-sample Sub-block 求值与 ~5ms Linear Gain Ramping 防爆音（`mute` 保持静态开关） |
 | **特效/转场参数**（`params.effects[id]`：`bypass` + 动态 `args`） | ✅ | ✅ | ✅ | ✅ | ✅ | 支持全部 9 种 `AnimValueType` 静态值/关键帧与 RFC 7396 Patch，播放态 `EffectParamsVersion` 零 rebuild 热更，暂停态自动刷静帧 |
@@ -157,7 +160,7 @@ struct ValueInterpolator {
 
 // 5) 泛型关键帧与轨道（强类型、静态态零堆分配）
 template <typename T>
-struct Keyframe {
+struct AnimKeyframe {
   double t = 0.0;                           // 域内时间（clip/track: ms；transition: [0, 1]）
   T value{};
   EasingKind easing = EasingKind::linear;
@@ -168,13 +171,13 @@ struct Keyframe {
   // Spatial Path 空间切线（仅 Vec2/Vec3 使用，可通过 trait / if constexpr 零开销裁剪）
   std::uint8_t mode = 0;                    // 类型专属插值策略（如颜色空间、字符串步进模式）
 
-  bool operator==(const Keyframe&) const noexcept = default;
+  bool operator==(const AnimKeyframe&) const noexcept = default;
 };
 
 template <typename T, typename Interpolator = ValueInterpolator<T>>
 struct AnimTrack {
   T constant{};
-  std::vector<Keyframe<T>> keyframes;       // 空 = 静态常值（零堆分配）
+  std::vector<AnimKeyframe<T>> keyframes;   // 空 = 静态常值（零堆分配）
 
   bool is_constant() const noexcept { return keyframes.empty(); }
   T eval(double t) const;

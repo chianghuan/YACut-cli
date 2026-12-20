@@ -2,7 +2,7 @@
 
 本文档记录 YACut.CLI 引入 Apple Metal GPU 渲染后端（颜色转换 + 朝向归一化 + 多轨合成 + `CAMetalLayer` 上屏 + `VideoToolbox` 原生缓冲导入）的分层隔离方案、GPU 上下文与执行器管理决策，以及分阶段执行计划。
 
-> **状态**：Milestone 1-2 已在 macOS 落地（Metal 色转/合成 + CAMetalLayer 上屏）；Milestone 3 的 `CVPixelBuffer → CVMetalTextureCache` 导入路径已在代码中提供，但是否启用取决于解码器配置与素材格式，尚未覆盖全部平台与格式。本文保留设计背景，不代表所有描述都已端到端验证。
+> **状态**：Milestone 1–3 已在 macOS 全面落地：`VideoToolbox` 8-bit `NV12` 与 10-bit `P010`（`x420`/`xf20`）零拷贝 Metal 导入、`Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读导出、`RGBA16F` 线性工作空间、EDR HDR 监视器直通上屏，以及 3D LUT / OCIO IDT+ODT 均已实现并在 macOS arm64 实机验证。本文保留设计背景并同步当前实现状态。
 
 ---
 
@@ -13,24 +13,24 @@
 虽然可以将单轨 YUV→RGB 融合进 Compositor 减少一次 Draw Call，但综合平台 Draw Call 余量与中长期架构演进，明确采用**单轨处理与 Compositor 分离**的设计：
 
 ```text
-[片段 A] ClipDecodeOp (ClipDecoder → NV12 / YUV420P)
-           → ColorNormalizeOp (导入为 Metal 原生 YUV 纹理 + 单轨 GPU Pass：硬件双线性色度采样 + Range/Matrix + Primaries 3×3 + 朝向/SAR 归一化 → 工作空间 BGRA8 纹理)
-           → [可选：EffectOp / MatteApplyOp（IR 预留，当前透传；LUT / ChromaKey / ISF / AI Matting 为规划）]
+[片段 A] ClipDecodeOp (ClipDecoder → 8/10-bit YUV/YUVA/RGB 或 VideoToolbox CVPixelBuffer)
+           → ColorNormalizeOp (零拷贝导入或上传 Metal 纹理 + 单轨 GPU Pass：硬件双线性色度采样 + Range/Matrix + PQ/HLG EOTF / BT.2390 / 3D LUT IDT + 朝向/SAR 归一化 → 工作空间 RGBA16F / BGRA8 纹理)
+           → [可选：EffectOp（已实现，执行 `.yafx` 特效包）/ MaskApplyOp（IR 预留，当前透传）]
            ┐
-           ├──► TransitionOp / CompositorOp（多路工作空间纹理 Transform + Opacity + Blend / 交叠转场）
+           ├──► TransitionOp / CompositorOp（多路工作空间纹理 Transform + Opacity + 6 种 Blend（source_over / add / multiply / screen / overlay / soft_light）/ 交叠转场）
            ┘
 [片段 B] ...（同上，由 execute_render_plan 并行求值）
            │
            ▼
-     PreviewSink → CAMetalLayer（kCGColorSpaceSRGB，GPU 直接上屏，避免 CPU 回读）
-     ExportSink  → UMA 共享内存回读（BGRA8 cpu_buffer 进编码器）
+     PreviewSink → MetalLayerPresenter / CAMetalLayer（支持 SDR sRGB 与 EDR HDR `RGBA16Float` 线性直通 + ODT 3D LUT，GPU 直接上屏，避免 CPU 回读）
+     ExportSink  → 优先 `Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读直通，或按请求经 GPU Compute 回读 `NV12` / `P010` / `BGRA8` 进编码器
 ```
 
 **这样拆分的收益**：
 1. **职责正交**：
    - `ColorNormalizeOp`（底层调 `hal::IColorConvertRenderer::render()`）专职把任意源像素格式与色彩空间归一化到统一工作空间纹理；
-   - `CompositorOp`（底层调 `hal::ICompositorRenderer::render()`）只处理统一工作空间纹理的多路叠加与混合（`source_over / add / multiply`）；
-   - `TransitionOp` / `EffectOp` / `MatteApplyOp` 作为独立 `RenderPlan` 算子节点的预留挂载点位于 `ColorNormalizeOp` 与 `CompositorOp` 之间；其中 `EffectOp` / `MatteApplyOp` 当前为透传。
+   - `CompositorOp`（底层调 `hal::ICompositorRenderer::render()`）只处理统一工作空间纹理的多路叠加与混合（全部 6 种混合模式：`source_over / add / multiply / screen / overlay / soft_light`）；
+   - `TransitionOp` / `EffectOp` / `MaskApplyOp` 作为独立 `RenderPlan` 算子节点位于 `ColorNormalizeOp` 与 `CompositorOp` 之间；其中 `EffectOp`（`src/yacut/editor/ops/effect_op.cpp`）已实现真实 `.yafx` 特效包执行，仅 `MaskApplyOp` 当前为透传。
 2. **流水线最大化交叠**：先解码完的轨道立即提交单轨 GPU 色彩与特效 Pass，无需等待其他慢轨道，最大化多轨流水线并行度。
 
 ---
@@ -40,9 +40,9 @@
 | 层次 | 路径 | 职责与隔离约束 |
 |---|---|---|
 | **HAL 抽象层** | `src/yacut/hal/renderer.hpp` | 纯跨平台、零平台 SDK 头文件：<br>1. `PixelFormat` 补齐 `yuv420p`（与现有 `nv12 / bgra8 / rgba8` 对齐）；<br>2. 渲染能力按接口族拆分：`hal::ICompositorRenderer`（多轨合成，必需）、`hal::IColorConvertRenderer`（单轨色转与可选朝向/SAR 归一化，可选）与 `hal::ICustomShaderRenderer`（`.yafx` 自定义片段着色器、包内静态纹理上传与内置 1×1 占位纹理，可选），三者渲染动作统一为 `render()`；<br>3. `hal::IRenderer` 退化为能力入口：`context()` / `compositor_renderer()` / `color_convert_renderer()` / `custom_shader_renderer()`，本身不承载具体渲染语义。 |
-| **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` | 纯跨平台算子求值：`ColorNormalizeOp` 运行在 `IGpuContext::executor()` 上，调用 `hal::IColorConvertRenderer::render()` 异步产出工作空间 `native_texture`；同时服务 Apple Metal 与 Vulkan 后端。 |
-| **Apple 共享层** | `src/yacut/platform/apple/` | **macOS 与 iOS 共用**（与 `VideoToolbox` / `ImageIO` 同级）：<br>- `metal_texture_storage.hpp`：共享 `MetalTextureStorage : hal::GpuTexture` ODR 定义，统一承接池化、静态与内置占位纹理；<br>- `metal_gpu_context.{hpp,mm}`：实现 `hal::IGpuContext`（`MTLDevice`、`MTLCommandQueue`、`CVMetalTextureCacheRef`、纹理池、`MTLSharedEvent`）；<br>- `metal_renderer.{hpp,mm}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`（合成、色转与 `.yafx` 自定义着色器分别落在 `metal_compositor_renderer.mm` / `metal_color_convert_renderer.mm` / `metal_custom_shader_renderer.mm`，支持 `.metallib` 优先 + `metal_msl` 回退 `MTLBinaryArchive` 磁盘缓存）；<br>- 在 `apple_backends.cpp` 注册 `BackendKind::renderer`（`"apple_metal"`）。 |
-| **macOS 窗口层** | `src/yacut/platform/macos/` | 仅负责 AppKit 窗口与 `CAMetalLayer` 上屏对接（`kCGColorSpaceSRGB`、`nextDrawable` + `presentDrawable` 零 CPU 回读）；保留 `cpu_buffer` → `CGImage` 兼容兜底路径。未来 iOS 仅需换 UIKit 壳即可复用全部 `platform/apple/` 代码。 |
+| **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` 与 `src/yacut/editor/ops/` | 纯跨平台算子求值（各算子实现按职责拆分在 `src/yacut/editor/ops/` 下）：`ColorNormalizeOp` 运行在 `IGpuContext::executor()` 上，调用 `hal::IColorConvertRenderer::render()` 异步产出工作空间 `native_texture`；同时服务 Apple Metal 与 Vulkan 后端。 |
+| **Apple 共享层** | `src/yacut/platform/apple/` | **macOS 与 iOS 共用**（与 `VideoToolbox` / `ImageIO` 同级）：<br>- `metal_texture_storage.hpp`：共享 `MetalTextureStorage : hal::GpuTexture` ODR 定义，统一承接池化、静态与内置占位纹理；<br>- `metal_gpu_context.{hpp,mm}`：实现 `hal::IGpuContext`（`MTLDevice`、`MTLCommandQueue`、`CVMetalTextureCacheRef`、纹理池、`MTLSharedEvent`、8/10-bit `CVPixelBuffer` 导入与 `IOSurface` 零回读导出）；<br>- `metal_renderer.{hpp,mm}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`（合成、色转与 `.yafx` 自定义着色器分别落在 `metal_compositor_renderer.mm` / `metal_color_convert_renderer.mm` / `metal_custom_shader_renderer.mm`，支持 `.metallib` 优先 + `metal_msl` 回退 `MTLBinaryArchive` 磁盘缓存）；<br>- `metal_layer_presenter.{hpp,mm}`：共享 `MetalLayerPresenter`，负责 `CAMetalLayer` 零回读上屏、EDR HDR 线性直通（`RGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020`）与 ODT 3D LUT；<br>- 在 `apple_backends.cpp` 注册 `BackendKind::renderer`（`"apple_metal"`）。 |
+| **macOS 窗口层** | `src/yacut/platform/macos/` | 仅负责 AppKit 窗口胶水：`cocoa_metal_presenter.mm` 作为薄 AppKit EDR 适配层对接共享 `MetalLayerPresenter` 完成 `CAMetalLayer` 上屏；保留 `cpu_buffer` → `CGImage` 兼容兜底路径。未来 iOS 仅需换 UIKit 壳即可复用全部 `platform/apple/` 代码（含 `MetalLayerPresenter`）。 |
 | **Editor 管线层** | `src/yacut/editor/video_pipeline.cpp` | 运行时通过 `renderer_.color_convert_renderer()` 能力查询自动决定 `ColorNormalizeOp` 路径：<br>- **GPU 路径**：直接上传/导入原生纹理并走 `IColorConvertRenderer::render()` → `ICompositorRenderer::render()`；<br>- **CPU 兜底路径**（无 GPU 环境 / Mock / 特殊格式）：自动回落 CPU SIMD 色彩转换与几何变换。 |
 
 ---
@@ -69,22 +69,23 @@
 ## 4. Metal 着色器与色彩管理规格
 
 ### 4.1 单轨 `GpuColorConvert` Pass
-- **输入格式**：`nv12`（Y `R8Unorm` + UV `RG8Unorm`）、`yuv420p`（Y/U/V 三张 `R8Unorm`）、`bgra8` / `rgba8`。
-- **色度上采样**：纹理 Sampler 开启 `MTLSamplerMinMagFilterLinear` + `ClampToEdge`，利用 GPU 硬件免费完成 4:2:0 双线性色度上采样，并预留 `chroma_location` 亚像素偏移 uniform。
-- **色彩管理（8-bit 完整覆盖）**：
+- **输入格式**：覆盖 16 种核心 8/10-bit `core::PixelFormat`（9 种 8-bit：`nv12`、`yuv420p/422p/444p`、`yuva420p/422p/444p`、`bgra8`、`rgba8`；7 种 10-bit：`p010`、`yuv420p10le/422p10le/444p10le`、`yuva420p10le/422p10le/444p10le`，通过 `R16Unorm`/`RG16Unorm` 与 `sample_scale` 复用 2/3/4-plane Shader）。
+- **色度上采样**：纹理 Sampler 开启 `MTLSamplerMinMagFilterLinear` + `ClampToEdge`，利用 GPU 硬件免费完成 4:2:0/4:2:2 双线性色度上采样，并预留 `chroma_location` 亚像素偏移 uniform。
+- **色彩管理（8/10-bit SDR & HDR + ACES 2.0 / OCIO 完整覆盖）**：
   - `ColorRange`：`limited`（MPEG/TV）与 `full`（PC/JPEG）；
   - `MatrixCoefficients`：`BT.601`、`BT.709`、`BT.2020 NCL`；
-  - `ColorPrimaries`：线性光 3×3 色域矩阵（`Display P3 / BT.2020 / BT.601 → BT.709`），同色域时矩阵为单位阵直接跳过 EOTF/OETF。
+  - `TransferFunction` & HDR 色调映射：sRGB / BT.709 / Linear / **PQ (ST 2084)** / **HLG (ARIB STD-B67 + BT.2100 OOTF)** EOTF，配合 **ITU-R BT.2390 EETF** HDR→SDR 色调映射（`bt2020_hdr` / `aces_cg` 模式下保留线性 HDR 高光）；
+  - `ColorPrimaries` & 3D LUT：线性光 3×3 色域矩阵（含 Bradford CAT）与 **ACES 2.0 / OpenColorIO v2 / `.cube` 3D LUT（`texture3d` IDT/ODT）**。
 - **展示几何归一化**：通过顶点 UV 变换在同一次 Pass 内顺手完成 `SAR 缩放 → 水平翻转 → 顺时针旋转（0/90/180/270）`，无需独立 CPU 几何变换。
-- **输出**：工作空间 `BGRA8Unorm` `native_texture`（池化复用）。
+- **输出**：桌面 Metal 默认输出 `RGBA16F` 线性工作空间 `native_texture`（池化复用），亦支持按请求输出 `BGRA8Unorm`。
 
 ### 4.2 多轨 `Compositor` Pass
-- **输入**：若干层工作空间 `BGRA8` / `RGBA8` `native_texture`（有序列表）。
-- **每层能力**：列主序 4×4 `transform`、`opacity`、硬件混合管线状态（`source_over` / `add` / `multiply`）。
-- **输出**：画布尺寸 `BGRA8` `native_texture`（预览直出 `CAMetalLayer`），或按 `RendererConfig::output.kind == cpu_buffer` 回读给导出编码器/抓帧/单测。
+- **输入**：若干层工作空间 `RGBA16F` / `BGRA8` / `RGBA8` `native_texture`（有序列表）。
+- **每层能力**：列主序 4×4 `transform`、`opacity`、全部 6 种混合模式（`source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light`）。
+- **输出**：由单次请求 `RenderRequest::output`（及导出侧 `ReadbackTarget`）显式指定（已彻底移除旧的全局 `RendererConfig::output.kind`）；桌面 Metal 默认渲染至 `RGBA16F` 线性工作空间（预览直出 `CAMetalLayer`），导出侧支持 `Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读直通，以及 GPU `NV12` / `P010` / `BGRA8` 回读给编码器/抓帧/单测。
 
 ### 4.3 macOS 显示端色彩空间
-- `CAMetalLayer.colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)`，由 macOS WindowServer 按当前屏幕 ICC（Display P3 / 外接 sRGB 屏）精确映射。
+- 由共享 `MetalLayerPresenter`（`src/yacut/platform/apple/metal_layer_presenter.{hpp,mm}`）配合 `cocoa_metal_presenter.mm`（薄 AppKit EDR 胶水）统一驱动 `CAMetalLayer`：SDR 模式走 `kCGColorSpaceSRGB` / Display P3，HDR/EDR 模式协商 `MTLPixelFormatRGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020` 线性直通，并支持 ODT 3D LUT 与 SDR 屏 BT.2390 软滚降。
 
 ---
 
@@ -101,12 +102,13 @@
 ### Milestone 2：接入 `VideoPipeline` + macOS `CAMetalLayer` GPU 直接上屏
 - **交付物**：
   1. `editor/video_pipeline.cpp` & `render_node_evaluator.cpp`：按 `renderer_.color_convert_renderer()` 自动走 GPU `ColorNormalizeOp → CompositorOp` 直出路径；
-  2. `platform/macos/cocoa_window.mm` & `cocoa_surface.{hpp,cpp}`：支持 `MetalRenderer` + `CAMetalLayer`（`kCGColorSpaceSRGB`、避免 CPU 回读上屏），保留 CPU 渲染器兼容切换；
+  2. `platform/apple/metal_layer_presenter.{hpp,mm}` & `platform/macos/{cocoa_window.mm, cocoa_metal_presenter.mm, cocoa_surface.{hpp,cpp}}`：由共享 `MetalLayerPresenter` 驱动 `CAMetalLayer`（零回读上屏、EDR HDR `RGBA16Float` + `extendedLinearDisplayP3`/`extendedLinearITUR_2020` 与 ODT 3D LUT），`cocoa_metal_presenter.mm` 仅作薄 AppKit EDR 胶水，保留 CPU 渲染器兼容切换；
   3. 实测 `yacut_macos_preview` 播放草稿 01（1080p60）与多轨/旋转草稿、大幅度连续 Scrub 的帧耗时与色彩一致性。
 - **验收标准**：`macos_preview` 走 GPU 直出时播放与 Scrub 流畅，色彩与 QuickTime 一致，退出排空无泄漏。
 
-### Milestone 3：`VideoToolbox` 原生缓冲导入 Metal
-- **交付物**：
-  1. `VideoToolboxVideoDecoder` 支持直接输出持有 `CVPixelBufferRef` 的 `TextureKind::platform_buffer` 帧（可按解码配置开启，保留 CPU NV12 输出供软链路/单测）；
-  2. `MetalGpuContext::import_texture()` 通过 `CVMetalTextureCacheCreateTextureFromImage` 映射 Y/UV `MTLTexture`，避免解码后整帧 NV12 的 CPU 拷贝。
-- **验收标准**：1080p / 4K 播放与 Scrub 在启用该路径且格式受支持时，不产生整帧 CPU 拷贝；单测与预览实测稳定通过。
+### Milestone 3：`VideoToolbox` 原生缓冲零拷贝导入/导出与 HDR / 色彩管理闭环（已完成）
+- **交付物（均已实现并在 macOS arm64 实机验证）**：
+  1. `VideoToolboxVideoDecoder` 支持直接输出持有 `CVPixelBufferRef` 的 8-bit `NV12` 与 10-bit `P010`（`x420`/`xf20`）`TextureKind::platform_buffer` 帧（保留 CPU 输出供软链路/单测）；
+  2. `MetalGpuContext::import_texture()` 通过 `CVMetalTextureCacheCreateTextureFromImage` 零拷贝映射 8/10-bit Y/UV `MTLTexture`，并支持 `Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读导出；
+  3. 桌面 Metal 默认 `RGBA16F` 线性工作空间、EDR HDR 监视器直通上屏（`MetalLayerPresenter` + `cocoa_metal_presenter.mm`）与 3D LUT / OCIO IDT+ODT 全链路打通。
+- **验收标准**：1080p / 4K 8/10-bit 播放、Scrub 与导出均实现零整帧 CPU 拷贝；macOS arm64 实机全量单测与压测稳定通过。

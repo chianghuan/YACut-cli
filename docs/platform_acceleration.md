@@ -1,6 +1,6 @@
 # YACut 跨平台架构与硬件加速规划（GPU / 音频 DSP）
 
-> **状态**：设计规划（部分已落地）。Windows / macOS 桌面后端与 Metal / Vulkan 基础渲染已落地；Linux / iOS / Android / OHOS 为预留目录，`yacut-cli` 目标尚未提供。
+> **状态**：设计规划（桌面端、Linux 与 CLI 主体已落地）。Windows / macOS / Linux 后端、Metal / Vulkan 完整渲染与 `apps/yacut_cli/`（`yacut` CLI）均已落地；iOS / Android / OHOS 为预留目录。
 > **关联模块**：`yacut::hal`、`yacut::core`、`yacut::pipeline`、`yacut::editor`、`yacut::platform`
 
 ---
@@ -13,11 +13,11 @@
 
 | 平台 | 定位 | 目录 | 无头导出 / CLI 状态 | 硬件编解码（现状/规划） | 图片编解码 | 音频播放输出 | GPU / 上屏（现状） |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| **Windows** | 桌面预览、离线导出（CLI 规划） | `platform/windows/` | C++ API 可用；CLI 未提供 | 软解/软编可用；MediaFoundation / NVDEC-NVENC 规划 | WIC（已实现）+ FFmpeg | WASAPI（已实现） | Vulkan（已实现）/ D3D11-12（规划）+ Win32 |
-| **macOS** | 桌面预览、离线导出（CLI 规划） | `platform/apple/` + `platform/macos/` | C++ API 可用；CLI 未提供 | VideoToolbox 硬解（已实现）；硬编规划 | ImageIO（已实现）+ FFmpeg | CoreAudio（已实现） | Metal（已实现）+ AppKit |
+| **Windows** | 桌面预览、离线导出与 CLI | `platform/windows/` | C++ API 与 `apps/yacut_cli/` 已实现 | D3D11VA 硬解 + `FFmpegHwVideoEncoder` 硬编（NVENC/QSV/AMF/MF，均已实现）+ 软解/软编 | WIC（已实现）+ FFmpeg | WASAPI（已实现） | Vulkan（已实现）+ Win32 |
+| **macOS** | 桌面预览、离线导出与 CLI | `platform/apple/` + `platform/macos/` | C++ API 与 `apps/yacut_cli/` 已实现 | VideoToolbox 硬解与 `VideoToolboxVideoEncoder` 硬编（均已实现）+ 软解/软编 | ImageIO（已实现）+ FFmpeg | CoreAudio（已实现） | Metal（已实现）+ AppKit |
 | **iOS** | 移动端嵌入式引擎（预留） | `platform/apple/` + `platform/ios/` | 预留 | VideoToolbox（复用 `apple/`，待接入） | ImageIO（复用 `apple/`） | AudioUnit / CoreAudio（规划） | Metal + CAMetalLayer（规划） |
 | **Android** | 移动端嵌入式引擎（预留） | `platform/android/` | 预留 | MediaCodec（规划） | AImageDecoder + FFmpeg（规划） | AAudio（规划） | Vulkan / GLES3 + ANativeWindow（规划） |
-| **Linux** | 无头 CLI / 云端批量渲染（预留） | `platform/linux/` | 核心层可编译；CLI 未提供 | VA-API / NVDEC-NVENC（规划） | FFmpeg | PipeWire / ALSA（规划） | Vulkan / 无头 EGL + CPU 兜底（规划） |
+| **Linux** | 无头 CLI / 云端批量渲染 / 嵌入式 | `platform/linux/` | C++ API 与 `apps/yacut_cli/` 已实现 | `linux_backends.cpp` 已接入 NVDEC/VA-API/V4L2 M2M 硬解与硬编 + 软解/软编 | FFmpeg | ALSA（已实现，`alsa_audio_output` 动态加载 `libasound`，透明兼容 PipeWire/PulseAudio） | 无头 Vulkan（已实现）+ CPU 兜底 |
 | **鸿蒙（OHOS / HarmonyOS NEXT）** | 移动端嵌入式引擎（预留） | `platform/ohos/` | 预留 | AVCodec Kit（规划） | Image Kit + FFmpeg（规划） | OHAudio（规划） | Vulkan / GLES3 + XComponent（规划） |
 
 > **说明**：`core/CMakeLists.txt` 中 `UNIX` 分支已提供 POSIX 原子写（`atomic_file_posix.cpp`）与 `prctl(PR_SET_NAME)` 线程命名（`thread_name_linux.cpp`），天然兼容 Linux 与鸿蒙（musl libc + Linux 内核）。
@@ -71,9 +71,9 @@ flowchart LR
 
 ### 2.4 分阶段演进路径
 
-- **Phase 1（桌面端已部分落地）**：专用单线程 GPU 提交执行器 + GPU Texture 上传（YUV `R8`/`RG8`）+ GPU 色转/多轨合成已在 Metal / Vulkan 落地；导出端 GPU `RGBA→NV12` 回读与横向性能对比仍待补齐。
-- **Phase 2（外部纹理互操作，规划）**：启用 `hal/renderer.hpp` 中已定义的 `IGpuContext::import_texture(ExternalTexture)`，按平台逐个接入 `CVPixelBuffer`（Apple）、`AHardwareBuffer`（Android）、`OH_NativeBuffer`（鸿蒙）、D3D11/Vulkan 外部内存（Windows/Linux）。
-- **Phase 3（渲染效果与 HDR）**：在统一 GPU Pass 架构上扩展 3D LUT、转场、模糊/滤镜、字幕合成以及 10bit / PQ / HLG HDR 工作空间（`rgba16f` / `rgb10a2`）。
+- **Phase 1（已落地）**：专用单线程 GPU 提交执行器 + GPU Texture 上传（16 种核心 8/10-bit 像素格式）+ GPU 色转/多轨合成 + 导出端 GPU `NV12` / `P010` / `BGRA8` 回读已在 Metal / Vulkan 全面落地。
+- **Phase 2（外部纹理互操作，桌面/Linux 已落地，移动端规划）**：已启用 `IGpuContext::import_texture(ExternalTexture)` 与导出零回读直通，落地 Apple `CVPixelBuffer`（8/10-bit 导入 + `IOSurface` 导出直通）、Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）；Android `AHardwareBuffer` 与鸿蒙 `OH_NativeBuffer` 随移动端推进补齐。
+- **Phase 3（渲染效果与 HDR，核心已落地）**：3D LUT / OCIO（ACES 2.0）、转场、`.yafx` 滤镜特效（`EffectOp`）以及 10-bit PQ / HLG `rgba16f` 线性工作空间与 HDR 监视器直通均已落地；文字/字幕合成与 `MaskApplyOp` 仍待后续补齐。
 
 ---
 
@@ -107,7 +107,7 @@ flowchart LR
      - iOS：**AudioUnit / AVAudioSession**
      - Android：**AAudio**
      - 鸿蒙：**OHAudio**（`OH_AudioStreamBuilder`）
-     - Linux（桌面可选）：**PipeWire / ALSA**
+     - Linux：**ALSA**（已实现，`src/yacut/platform/linux/alsa_audio_output.{hpp,cpp}` 动态加载 `libasound`，透明兼容 PipeWire / PulseAudio / 嵌入式 ALSA）
 
 3. **第三层：重度 AI 音频处理下沉 NPU（远期按需）**
    - 若未来引入 AI 降噪、人声分离、智能响度分析等重计算节点，再通过 `BackendRegistry` 按平台接入推理硬件（Apple CoreML / ANE、Android NNAPI、鸿蒙 MindSpore Lite / NPU、桌面 ONNX Runtime），与实时混音核心保持解耦。

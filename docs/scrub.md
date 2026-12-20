@@ -11,7 +11,7 @@
 | 代次权威与传输 | [epoch_source.hpp](../src/yacut/core/runtime/epoch_source.hpp) / [epoch_source.cpp](../src/yacut/core/runtime/epoch_source.cpp)、[transport.hpp](../src/yacut/core/runtime/transport.hpp) / [transport.cpp](../src/yacut/core/runtime/transport.cpp) | `EpochSource` 与 `Transport::scrub_advance` / `scrub_settle` / `seek` |
 | 请求与结果 | [request.hpp](../src/yacut/core/runtime/request.hpp)、[video_token.hpp](../src/yacut/core/runtime/video_token.hpp)、[video_result.hpp](../src/yacut/core/runtime/video_result.hpp) | `SeekAccuracy`、`ScrubHint`、`TokenContext`、`VideoToken`、`VideoResult::pts` |
 | 关键帧索引 | [keyframe_index.hpp](../src/yacut/core/runtime/keyframe_index.hpp) / [keyframe_index.cpp](../src/yacut/core/runtime/keyframe_index.cpp) | 只读有序关键帧索引（`at_or_before` / `first_after` / `nearest`） |
-| 播放器控制面 | [player.hpp](../src/yacut/editor/player.hpp) / [player.cpp](../src/yacut/editor/player.cpp) | `YACutPlayer::begin_scrub / scrub_to / end_scrub`、`ControlChannel` 事件合并与驱动线程调度 |
+| 播放器控制面 | [player.hpp](../src/yacut/editor/player.hpp) / [player.cpp](../src/yacut/editor/player.cpp) / [player_scrub.cpp](../src/yacut/editor/player_scrub.cpp) | `YACutPlayer::begin_scrub / scrub_to / end_scrub`、`ControlChannel` 事件合并、驱动线程调度与 `do_begin_scrub / do_scrub_step / do_end_scrub` |
 | 管线与会话定位 | [video_pipeline.hpp](../src/yacut/editor/video_pipeline.hpp) / [video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp)、[clip_decode_session.hpp](../src/yacut/editor/clip_decode_session.hpp) / [clip_decode_session.cpp](../src/yacut/editor/clip_decode_session.cpp) | `set_scrub_hint`、80ms 预热节流、`RealClipDecodeSession::can_continue_sequentially` / `position_for_epoch` |
 | 解码策略与执行 | [scrub_planner.hpp](../src/yacut/pipeline/scrub_planner.hpp) / [scrub_planner.cpp](../src/yacut/pipeline/scrub_planner.cpp)、[clip_decoder.hpp](../src/yacut/pipeline/clip_decoder.hpp) / [clip_decoder.cpp](../src/yacut/pipeline/clip_decoder.cpp) | `ScrubPlanner` 策略决策、`ClipDecoder` 零解码缓存命中 / 同 GOP 续解 / 极速关键帧 / RESEEK 恢复 |
 | 会话池与预热 | [clip_session_manager.hpp](../src/yacut/pipeline/clip_session_manager.hpp) / [clip_session_manager.cpp](../src/yacut/pipeline/clip_session_manager.cpp) | 5 态解码会话池、`keyframe_scrub_mode` 预热抑制、`cooldown` 防抖与同源过户 |
@@ -114,7 +114,7 @@ stateDiagram-v2
 
 ### 3.1 `ControlChannel` 高频合并与速度窗口
 
-在 [player.cpp](../src/yacut/editor/player.cpp) 中，宿主线程每次调用 `scrub_to()`：
+在 [player.cpp](../src/yacut/editor/player.cpp)（`scrub_to()`）与 [player_scrub.cpp](../src/yacut/editor/player_scrub.cpp)（`do_scrub_step()`）中，宿主线程每次调用 `scrub_to()`：
 
 1. 将目标位置钳制到 `[0, duration]`，写入单槽状态 `scrub_pending = true`、`scrub_target = clamped`、`scrub_options = options`；多次高频调用直接覆盖旧值，只保留最新目标。
 2. 追加 `ScrubSample{steady_clock::now(), clamped}` 到 `scrub_history` 滑窗（保留最近 **150 ms**、最多 **64** 个样本），独立于解码耗时估算 UI 拖动速度：当窗口跨度 `ui_window_dt >= 40 ms` 时计算 `ui_velocity = ui_window_span / ui_window_dt`（目前用于 `YACUT_TRACE_SCRUB` 诊断观测）。
@@ -122,7 +122,7 @@ stateDiagram-v2
 
 ### 3.2 `auto_velocity` 的当前语义决策
 
-在 `YACutPlayer::Impl::do_scrub_step()`（[player.cpp](../src/yacut/editor/player.cpp)）中：
+在 `YACutPlayer::Impl::do_scrub_step()`（[player_scrub.cpp](../src/yacut/editor/player_scrub.cpp)）中：
 
 ```cpp
 const core::SeekAccuracy accuracy =
@@ -268,13 +268,13 @@ flowchart TD
 | --- | --- | --- |
 | `cold` | 零资源 | 未触达片段零开销 |
 | `warm_l0` | 仅打开容器与索引（不计入解码器软上限） | 远距交叠转场只开 L0 |
-| `warm_l1` | 已 `configure_decoder()`（计入 `soft_max_decoders = 12`） | `keyframe_scrub_mode = true` 时禁止新增投机 L1 |
+| `warm_l1` | 已 `configure_decoder()`（计入 `soft_max_decoders`，桌面默认 `0` 不限 / 移动默认 `12`） | `keyframe_scrub_mode = true` 时禁止新增投机 L1 |
 | `active` | 当前帧正在解码（`in_flight > 0`） | 绝不淘汰，必达允许超发 |
-| `cooldown` | 离开活跃区后的短暂保留（默认 `cooldown_ttl = 1500 ms`） | 防往复拖动反复开关解码器；支持同 `SourceId` 硬切零重开过户（`same_source_handoffs`） |
+| `cooldown` | 离开活跃区后的短暂保留（默认 `cooldown_ttl = 1500 ms`） | 防往复拖动反复开关解码器；支持同 `AssetId` 硬切零重开过户（`same_source_handoffs`） |
 
 配合 [video_pipeline.cpp](../src/yacut/editor/video_pipeline.cpp) 的预热节流：
 - **80 ms 步长节流 + 零目标短路**：`VideoPipeline::should_dispatch_prewarm()` 在方向与模式不变、且播头位移小于 `80 ms` 时直接跳过协程派发；
-- **高速 Keyframe Scrub 预热抑制**：当 `do_scrub_step()` 处于 `SeekAccuracy::keyframe` 时，传入 `keyframe_scrub_mode = true`；`ClipSessionManager::sync_window()` 立刻停止投机 L1 预热，并按「未锁定最远 `warm_l1` → 最老非置顶 `cooldown`」将解码器总数压回 `soft_max_decoders`（默认 12）以内；
+- **高速 Keyframe Scrub 预热抑制**：当 `do_scrub_step()` 处于 `SeekAccuracy::keyframe` 时，传入 `keyframe_scrub_mode = true`；`ClipSessionManager::sync_window()` 立刻停止投机 L1 预热，并在配置了 `soft_max_decoders > 0`（移动端默认 `12`，桌面端默认 `0` 不限）时按「未锁定最远 `warm_l1` → 最老非置顶 `cooldown`」将解码器总数压回软上限以内；
 - **过站回收与闲置上限**：被大幅跳转越过的过站 `warm_l0 / warm_l1` 会话会被自动关闭，超出 `max_idle_cooldown_sessions` 的纯闲置 `cooldown` 会话按 LRU 裁剪。
 
 ---
@@ -328,7 +328,7 @@ Scrub 路径通过 `refresh_frame()` 构造 `immediate_present = true`、`deadli
 
 ## 10. 诊断与可观测性
 
-- **时间轴全链路追踪**：设置环境变量 `YACUT_TRACE_SCRUB=1` 后，[player.cpp](../src/yacut/editor/player.cpp) 与 [clip_decoder.cpp](../src/yacut/pipeline/clip_decoder.cpp) 会在统一墙钟毫秒轴上输出：
+- **时间轴全链路追踪**：设置环境变量 `YACUT_TRACE_SCRUB=1`（开关定义于 [debug_trace.hpp](../src/yacut/core/debug_trace.hpp)）后，[player.cpp](../src/yacut/editor/player.cpp)（`[scrub-to]`）、[player_scrub.cpp](../src/yacut/editor/player_scrub.cpp)（`[scrub-step]` / `[scrub-done]`）与 [clip_decoder.cpp](../src/yacut/pipeline/clip_decoder.cpp)（`[scrub-decode]`）会在统一墙钟毫秒轴上输出：
   - `[scrub-to]`：UI 事件到达时间与目标位置；
   - `[scrub-step]`：驱动线程采纳的目标、方向、`ui_velocity`、滑窗跨度与模式（`EXACT` / `KEYFRAME`）；
   - `[scrub-decode]`：解码实际落点 PTS、模式（`KEYFRAME` / `EXACT` / `RESEEK`）、单拍解帧数与探测次数；

@@ -33,9 +33,9 @@
 
 ```cpp
 // core/runtime/run_on.hpp — 统一协程治理（三道硬取消门 + Executor 切换 + PhaseTimer）
-template <class Result, class Request, class Fn>
-Task<Result> run_on(Executor& executor, const Request& request,
-                    std::string_view node_name, const Metrics* metrics, Fn&& fn);
+template <class Result, class TokenT, class Fn>
+Task<Result> run_on(Executor& executor, const TokenT& token,
+                    std::string_view metric_name, const Metrics* metrics, Fn fn);
 
 // core/runtime/exec_result.hpp — 统一执行状态与错误码
 enum class ExecStatus { ok, missing, no_material, failed, end_of_stream, end_of_file, skipped, cancelled };
@@ -62,7 +62,7 @@ struct TokenContext {
 
 - 协程执行治理：`core::run_on`（切线程前/醒来后/出站前三道 `CancelView` 硬取消检查 + `schedule_on`/`await_on` + `PhaseTimer` 分阶段耗时采集）；
 - 统一结果契约：`ExecStatus` / `ExecError`、`PhaseSample::node`；
-- 共享标识与控制原语：`TokenContext`、`TrackId`、`ClipId`、`SourceId`、`EpochBarrier`、`PlaybackClock`。
+- 共享标识与控制原语：`TokenContext`、`TrackId`、`ClipId`、`AssetId`、`EpochBarrier`、`PlaybackClock`。
 
 ### 3.2 视频契约
 
@@ -87,7 +87,7 @@ struct AudioRequest {
 };
 
 struct AudioResult {
-  ExecStatus status = ExecStatus::missing;
+  ExecStatus status = ExecStatus::ok;
   AudioBlock samples;
   SampleRange range;
   ExecError error = ExecError::none;
@@ -169,7 +169,7 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 
 ## 7. 音频实时约束与 AV Sync（`PlaybackClock`）
 
-`AudioPipeline` 的协程仅在 `audio_pool` 预渲染线程或离线导出线程运行。硬件设备回调（`Impl::audio_fill_callback`）只读无锁 `SpscAudioRingBuffer`（默认容量 300ms / 14400 帧）并上报消费帧数，严禁在回调内执行协程、FFmpeg、堆分配、加锁或日志 IO。
+`AudioPipeline` 的协程仅在 `audio_pool` 预渲染线程或离线导出线程运行。硬件设备回调（`YACutPlayer::Impl::audio_fill_callback`，位于 [player_audio.cpp](../src/yacut/editor/player_audio.cpp)）只读无锁 `SpscAudioRingBuffer`（默认容量 300ms / 14400 帧）并上报消费帧数，严禁在回调内执行协程、FFmpeg、堆分配、加锁或日志 IO。
 
 播放期通过统一自适应主时钟 **`PlaybackClock`**（[playback_clock.hpp](../src/yacut/core/runtime/playback_clock.hpp)）实现 AV Sync：
 
@@ -183,12 +183,14 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 - **工作采样率**：音频引擎默认统一重采样到 `48000 Hz, 2ch`（通过 `AudioPipelineConfig::output_format` 可配置；素材本身同格式时跳过重采样）。
 - **静音保时钟**：`set_mute(true)` 不断开音频设备，由 `AudioMixer` 输出等长全 `0.0f` 静音块，声卡晶振继续驱动 `AudioMediaClock`，取消静音时音画零跳变。
 - **有界滑窗倒放（Chunked Reverse Window）**：音频倒放采用 **2 秒正向解码滑窗**（`kReverseWindowDuration = 2s`，48kHz stereo float32 约 768 KB，恒定内存 `< 2 MB`）+ **100ms AAC MDCT 预热**（`kDecoderPrerollMargin = 100ms`），支持任意时长素材流畅倒放且消除切窗/seek 爆音，不再依赖停播期全量预解大缓存。
-- **变速现状**：当前变速采用线性插值重采样（变速会变调），WSOLA 等变速不变调（`TimeStretch`）作为后续增强项记录在 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) `KI-10`。
+- **变速与保音高（WSOLA `TimeStretch`）**：已落地纯 C++20 WSOLA 变速不变调引擎（[time_stretcher.hpp](../src/yacut/core/dsp/time_stretcher.hpp) / [time_stretcher.cpp](../src/yacut/core/dsp/time_stretcher.cpp)，支持 `0.25x–4.0x`），并在 [audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp) 中通过 `Clip::preserve_pitch = true`（默认开启）接入；当 `preserve_pitch == false` 时回退为线性插值变速变调重采样。
 
 ## 9. 平台边界与当前落地状态
 
 - **Windows**：已落地可替换的 WASAPI 音频后端（[wasapi_audio_output.hpp](../src/yacut/platform/windows/wasapi_audio_output.hpp)）与 Win32 预览窗口/输出面（[win32_surface.hpp](../src/yacut/platform/windows/win32_surface.hpp)）；公共 `core/editor/pipeline` 零 Windows SDK 依赖。
-- **macOS**：已落地 CoreAudio/AudioQueue 音频后端与 AppKit/Metal 预览窗口/输出面；**iOS / Android / OHOS / Linux** 已建立目录占位，在相同 `IAudioOutput` / `IVideoDecoder` / `IRenderer` 契约下接入原生后端。
+- **macOS**：已落地 CoreAudio/AudioQueue 音频后端与 AppKit/Metal 预览窗口/输出面；
+- **Linux**：已落地 ALSA 音频后端（[alsa_audio_output.hpp](../src/yacut/platform/linux/alsa_audio_output.hpp) / [alsa_audio_output.cpp](../src/yacut/platform/linux/alsa_audio_output.cpp)）与平台后端注册（[linux_backends.hpp](../src/yacut/platform/linux/linux_backends.hpp) / [linux_backends.cpp](../src/yacut/platform/linux/linux_backends.cpp)）；
+- **iOS / Android / OHOS**：已建立目录占位，在相同 `IAudioOutput` / `IVideoDecoder` / `IRenderer` 契约下接入原生后端。
 - **离线导出**：`AudioPipeline` 支持构造注入或热切换 `IAudioCommitter` 挂载 `OfflineAudioSink`，AAC-LC 编码器位于 [audio_encoder.hpp](../src/yacut/ffmpeg/audio_encoder.hpp)。
 
 ## 10. 相关文档

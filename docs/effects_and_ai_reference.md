@@ -10,8 +10,8 @@
 
 | 组件 | 路径 | 当前状态 | 能力 |
 |---|---|---|---|
-| `RenderPlan` / `execute_render_plan` | `src/yacut/core/runtime/render_plan.hpp` / `render_plan_executor.hpp` | 已接入 `VideoPipeline`（基础路径） | 多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）与交叠 dissolve 转场（`TransitionOp`）；`EffectOp`、`MatteApplyOp`、调节层与复合片段为 IR 预留，尚未接入草稿入口，算子当前为透传 |
-| `RenderNodeEvaluator` + `IRenderer` | `src/yacut/editor/render_node_evaluator.hpp` | 已接入 `VideoPipeline`（支持 CPU / Metal / Vulkan） | 节点求值后端、纹理上传/色转/旋转翻转、混合模式（`source_over` / `add` / `multiply`） |
+| `RenderPlan` / `execute_render_plan` | `src/yacut/core/runtime/render_plan.hpp` / `render_plan_executor.hpp` | 已接入 `VideoPipeline`（基础路径） | 多轨图层叠加（`CompositorOp`）、2D 变换/朝向归一化（`ColorNormalizeOp`）、`TransitionOp` 与 `EffectOp`（均已支持执行真实 `.yafx` 自定义 Shader + Lua 5.4 多 Pass 资源包，未绑定资源包时 `TransitionOp` 回退内置 dissolve）；`MaskApplyOp` 目前仍为透传占位，调节层与复合片段为 IR 预留 |
+| `RenderNodeEvaluator` + `IRenderer` | `src/yacut/editor/render_node_evaluator.hpp` | 已接入 `VideoPipeline`（支持 CPU / Metal / Vulkan） | 节点求值后端、纹理上传/色转/旋转翻转、全部 6 种混合模式（`source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light`） |
 | `IAudioEffect` | `src/yacut/hal/audio_effect.hpp` | HAL 抽象与 Mock | 音频效果器接口 |
 
 ---
@@ -101,7 +101,7 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 | **ISF 官方基础滤镜库** | 开源（Vidvox） | 上百个常用滤镜、模糊、色彩、变形、转场源码 | https://github.com/mrRay/ISF_Files |
 | **GL Transitions** | **MIT** | 60+ 高质量开源视频转场，统一 `vec4 transition(vec2 uv)` + `progress` 接口 | https://gl-transitions.com/gallery <br> https://github.com/gl-transitions/gl-transitions |
 | **Shadertoy** | 各作品独立（注意 CC-BY-NC，商用需逐个核查） | 海量 2D/3D 创意特效、故障风、光效、扭曲、粒子灵感与源码 | https://www.shadertoy.com |
-| **HaldCLUT / `.cube` 3D LUT** | 开源 | 经典胶片模拟调色 LUT，可作为后续 `EffectOp` 的 LUT 输入（规划） | https://github.com/cedeber/hald-clut |
+| **HaldCLUT / `.cube` 3D LUT** | 开源 | 经典胶片模拟调色 LUT，`.cube` 3D LUT 解析与烘焙已实现（`src/yacut/core/cube_lut.{hpp,cpp}`） | https://github.com/cedeber/hald-clut |
 | **OpenFX (OFX)** | BSD | DaVinci Resolve / Nuke 桌面专业插件标准（偏桌面专业路线，轻量/移动端偏重） | https://openeffects.org |
 | **商业 Effect SDK** | 商业授权 | 若需海量潮流贴纸、美颜、3D 道具等运营级素材库，可通过 `BackendRegistry` 封装接入（如火山引擎/优图/相芯等） | — |
 
@@ -111,7 +111,7 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 
 ### 5.1 架构落点与图像处理关键点
 
-- **挂载位置（规划）**：必须是 **Per-Track（单轨）算子节点**（如 `RenderPlan` 中的 `EffectOp` / `MatteApplyOp`），位于 `CompositorOp` 之前，允许多轨并行抠像；当前这两个算子尚未实现实际处理。
+- **挂载位置（规划）**：必须是 **Per-Track（单轨）算子节点**（如 `RenderPlan` 中的 `EffectOp` / `MaskApplyOp`），位于 `CompositorOp` 之前，允许多轨并行抠像；当前 `EffectOp` 已可执行真实 `.yafx` 资源包（含自定义 Shader 与 Lua 5.4 多 Pass），仅 `MaskApplyOp` 仍为透传占位。
   - **Chroma Key（绿幕/蓝幕）**：纯数学无状态（YCbCr 色度距离 + 软阈值羽化 + **Spill Suppression 溢色抑制**），CPU SIMD 即可 1080p 实时；跨平台无差异，适合 P0 优先落地，跑通整条 Alpha 合成与参数快照链路。
   - **AI 人像/主体抠像**：**必须放在 `ColorNormalizeOp` 之后**（旋转/翻转归一化后再推理，避免竖拍画面未转正导致模型精度暴跌）。
 - **Alpha 语义与内部拆分**：
@@ -255,15 +255,14 @@ ISF 是一套开源规范，通过在 `.fs`（Fragment Shader）文件顶部嵌�
 
 ## 9. 推荐演进路线摘要
 
-1. **近期（CPU 阶段即可出效果）**：
-   - 在 `RenderNodeEvaluator` 中补齐 `.cube` 3D LUT 解析与内置基础滤镜/转场算子；
+1. **近期（CPU / 基础算子阶段）**：
+   - `.cube` 3D LUT 解析与烘焙已实现（`src/yacut/core/cube_lut.{hpp,cpp}`），后续按需补齐内置基础滤镜算子；
    - 实现跨平台 CPU SIMD **Chroma Key（绿幕抠像）**，跑通全链路 Alpha 合成与参数快照；
    - 音频侧可率先通过 `hal::IAudioEffect` 接入 `Signalsmith Stretch`（变声/变速）与 `RNNoise` / `DeepFilterNet`（降噪）；
    - （可选）接入 `MediaStreamReader` 离线分析通道 + `NanoTrack` / Apple `Vision` 落地目标追踪，或 `sherpa-onnx` 落地离线 STT 自动字幕与 VAD 剪气口。
-2. **中期（GPU 渲染基础设施就绪后）**：
-   - 搭建 **ISF 风格 Shader 包 + `glslang` / `SPIRV-Cross`（或 Filament `matc`）** 跨 Metal/Vulkan 渲染管线；
-   - 接入 **GL Transitions** 与 **ISF** 开源滤镜/转场生态；
-   - 引入 **Lua / Luau** 轻量脚本编排与 `capabilities` 能力协商，支撑线上动态下发新特效并保持旧版本向后兼容。
+2. **中期（GPU 自定义 Shader 与脚本包基础设施）**：
+   - **已实现**：基于 `.yafx` 规范 + `glslang` / `SPIRV-Cross` 的跨 Metal / Vulkan 自定义 Shader 渲染管线（`ICustomShaderRenderer`、`EffectOp` / `TransitionOp`）及 **Lua 5.4** 纯函数沙箱多 Pass 编排均已落地；
+   - 后续按需接入 **GL Transitions** 与 **ISF** 开源滤镜/转场生态，并完善 `capabilities` 能力协商以支撑线上动态下发新特效并保持旧版本向后兼容。
 3. **进阶（AI 能力扩展）**：
    - 视觉侧通过 `BackendKind::matting` 接入 **macOS Vision** 与 **跨平台 ONNX Runtime（MODNet / PP-MattingV2）** + Guided Filter 引导上采样；高精度通用主体/点选抠像（BiRefNet / SAM 2）走后台预分析 + 本地 Mask 缓存；
    - 音频侧接入离线 **CosyVoice 2 / F5-TTS**（仿声/配音）与 **Demucs**（人声伴奏分离），生成音频素材轨接入时间线。

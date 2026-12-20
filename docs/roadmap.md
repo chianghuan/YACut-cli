@@ -28,7 +28,7 @@
 - **解封装、全格式编解码与矢量/动图生态**：
   - 展示方向自动纠偏（Display Matrix 90°/180°/270°、镜像翻转、SAR 归一化与 `rotate` 兜底，详见 [display_orientation_design.md](display_orientation_design.md)）；Edit List `AV_PKT_FLAG_DISCARD`、音频 priming `SKIP_SAMPLES`、`attached_pic` 过滤；Dolby Vision Profile 8.x 基底层兼容与 Profile 5 显式拦截。
   - 全格式视频解码（H.264 / HEVC 8&10-bit / AV1 / VP9 含 Alpha / VP8 / ProRes 422·4444 Alpha / MJPEG / MPEG-4·2 / WMV·VC-1 / 动图 GIF·APNG·Animated WebP / 观察性 VVC）与 16 种核心 8/10-bit 像素格式 + 12/16-bit 零 `libswscale` 归一化。
-  - 静态图与矢量动效：WIC / ImageIO / FFmpeg + 无头纯 C++ ICC v2/v4 + 10-bit HEIC/AVIF 主图挑选 + **SVG（LunaSVG + PlutoVG）** + **Lottie 矢量动画（ThorVG v1.0.0）**；图片抽帧编码支持 **PNG / JPEG / WebP（含 Alpha，`libwebp` + 内置 `VP8L`）/ BMP / YUV420P**。
+  - 静态图与矢量动效：WIC / ImageIO / FFmpeg + 无头纯 C++ ICC v2/v4 + 10-bit HEIC/AVIF 主图挑选 + **SVG 与 Lottie 矢量动效（均由内置 MIT ThorVG v1.0.0 解码）**；图片抽帧编码支持 **PNG / JPEG / WebP（含 Alpha，`libwebp` + 内置 `VP8L`）/ BMP / YUV420P**。
   - 音频编解码与混音：Windows MF / Apple AudioToolbox 原生编解码 + FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）、坏音轨平滑静音降级、`core::ChannelLayout` + ITU-R BS.775 下混、`AudioMixer` C1 Soft Limiter / 可选 4× 过采样 `TruePeakLimiter`、零依赖纯 C++20 WSOLA 变速不变调（`TimeStretcher` + `clip.preserve_pitch`），以及 ITU-R BS.1770-4 响度计量（`LoudnessMeter`）与两遍离线响度归一化导出（`target_lufs` / `true_peak_limit_dbtp`）。
 - **专业色彩管理与 GPU 渲染管线**：
   - 跨 Metal / Vulkan / CPU 色彩数学单一事实源（`color_math.hpp`：编译期 `constexpr` YUV↔RGB、Bradford CAT 色域矩阵、sRGB/BT.709/PQ/HLG/ACEScct 传递函数、**ITU-R BT.2390 HDR→SDR 色调映射**）。
@@ -38,8 +38,9 @@
 - **跨平台硬件加速与离线导出（详见 [export.md](export.md) 与 [video_encoding_plan.md](video_encoding_plan.md)）**：
   - **macOS**：Metal GPU 色转/合成/65³ LUT 回读、VideoToolbox 8/10-bit 硬解与硬编、`CVMetalTextureCache` 零拷贝导入、**`Metal → IOSurface → VideoToolbox` 零拷贝直通导出**、AudioToolbox、ImageIO、CoreAudio。
   - **Windows**：Vulkan GPU 色转/合成与 `NV12`/`P010`/`BGRA8` 回读、D3D11VA 8/10-bit 硬解（含 `VK_KHR_external_memory_win32` + `SharedD3D11TexturePool` 外部显存零拷贝）、NVENC/QSV/AMF/MF 硬编、MF 音频、WIC、WASAPI。
-  - **Linux（桌面 + 嵌入式）**：Vulkan GPU、NVDEC / VA-API（含 `VK_EXT_external_memory_dma_buf`）/ V4L2 M2M 硬解、NVENC / VA-API / V4L2 M2M 硬编、ALSA/PipeWire 动态加载音频输出与无声卡静音降级（待 Linux 宿主机实机回归）。
-  - **多格式导出与感知 API / `yacut-cli`**：`YACUT_ALLOW_GPL_CODECS` 许可分流软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 MP4/MOV/MKV/WebM/M4A/MP3/WAV（44B & 68B）、10-bit HDR10/HLG + `mdcv`/`clli` 写盘、**带 Alpha 透明视频导出**（ProRes 4444/XQ、WebM/MKV VP9 Alpha、macOS HEVC Alpha `'muxa'`）、原子 `.part` 落盘；提供 C++ API 层的 `probe_media`、`YACutGrabber`、`MediaGrabber`、`extract_audio`、`analyze_media_audio`、`draft::validate_draft_json` 以及独立无头命令行工具 `yacut`（`apps/yacut_cli`）。
+  - **Linux（桌面 + 嵌入式）**：Vulkan GPU、NVDEC / VA-API（含 `VK_EXT_external_memory_dma_buf`）/ V4L2 M2M 硬解、NVENC / VA-API / V4L2 M2M 硬编、ALSA/PipeWire 动态加载音频输出与无声卡静音降级；Ubuntu 24.04 无头单元/冒烟/Sanitizers/Fuzz 已验证通过，仅余物理 Linux GPU/VA-API/NVDEC/V4L2/ALSA 实机回归与性能基准。
+  - **多格式导出与感知 API / `yacut-cli`**：`YACUT_ALLOW_GPL_CODECS` 许可分流软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`）；支持 MP4/MOV/MKV/WebM/M4A/MP3/WAV（44B & 68B）、10-bit HDR10/HLG + `mdcv`/`clli` 写盘、**带 Alpha 透明视频导出**（ProRes 4444/XQ、WebM/MKV VP9 Alpha、macOS HEVC Alpha `'muxa'`）、原子 `.part` 落盘；提供 C++ API 层的 `probe_media`、`YACutGrabber`、`MediaGrabber`、`extract_audio`、`analyze_media_audio`、`draft::validate_draft_json` 以及独立无头命令行工具 `yacut`（`apps/yacut_cli`，含 `yacut doctor` / `--version` 运维自检）。
+  - **C++20 SDK、多编译器质量门禁与 Sanitizer/Fuzz 体系**：已落地单目标 `YACut::yacut` SDK（统一 `YACUT_API` 导出宏 + `find_package(YACut CONFIG REQUIRED)` 安装包）、MSVC `/W4 /WX` 零告警编译、全仓 138 个 TU `clang-tidy` 零告警与增量 CI 门禁、Sanitizer/Fuzz CMake 预设 + 6 个 Fuzz 目标 + `tests/lsan.supp` / `tests/tsan.supp` 抑制基线，以及发版预设 `YACUT_RELEASE_ASSERT_OCIO=ON` 强制校验。
   - **iOS / Android / 鸿蒙（OHOS）**：核心层零平台依赖，`platform/{ios,android,ohos}` 目前为目录与构建占位。
 - **长期性能基准与内存回归体系**：
   - [`benchmarks/`](../benchmarks/README.md) 维护模块化 `yacut_benchmark` 套件（微基准 / GPU 1080p 色转·回读·65³ LUT / Lottie / Headless 播放 TTFF·Seek·掉帧卡顿遥测 / Scrub / 抽帧 / 导出 + VSS·RSS·PSS·GPU Alloc 内存水位）与自动化回归对比工具，各平台基线与历史快照见 [`benchmarks/reports/INDEX.md`](../benchmarks/reports/INDEX.md)。
@@ -65,7 +66,7 @@ flowchart LR
 - [x] **10-bit HDR（PQ / HLG）+ BT.2390 HDR→SDR 色调映射 + `RGBA16F` 线性预乘工作空间 + 10-bit HDR 监视器直通预览与 `mdcv`/`clli` 导出闭环**。
 - [x] **ACES 2.0（`WorkingColorSpace::aces_cg`）+ 桌面端 OpenColorIO v2 + `.cube` 3D LUT + 无头 ICC v2/v4 色彩管理**。
 - [x] **桌面与嵌入式 Linux 硬件编解码 + 许可分流软编 + 带 Alpha 透明视频导出**（ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha `'muxa'`；详见 [video_encoding_plan.md](video_encoding_plan.md)）。
-- [x] **矢量动效与动图生态 + WebP 编码 + 性能基准回归体系**（SVG LunaSVG + Lottie ThorVG v1.0.0 + APNG/Animated WebP + [`benchmarks/`](../benchmarks/README.md)）。
+- [x] **矢量动效与动图生态 + WebP 编码 + 性能基准回归体系**（SVG & Lottie 均由内置 ThorVG v1.0.0 解码 + APNG/Animated WebP + [`benchmarks/`](../benchmarks/README.md)）。
 - [x] **统一三段式草稿、泛型关键帧系统、基础构图与包围盒拾取**（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Patch、`core::AnimTrack<T>` + `ValueInterpolator<T>`、`rotation`/`anchor`/`opacity`/`crop` CPU·Metal·Vulkan 全通、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、`clip.has_audio` + 默认轨道下标 `layer`、线程安全 `query_clip_bounds`/`hit_test`/`query_layer_bounds`；详见 [draft_implementation_plan.md](draft_implementation_plan.md)）。
 
 **当前剩余收口项**：
@@ -152,7 +153,7 @@ flowchart LR
   - **鸿蒙 NEXT（OHOS）**：落地 AVCodec Kit 硬编硬解 + `OH_NativeBuffer` 外部纹理、XComponent + Vulkan/GLES3 渲染、Image Kit 与 `OHAudio` 音频输出；
   - **移动端精简色彩后端与线性工作空间统一**：将移动端默认 SDR 工作纹理切至硬件 sRGB 格式（`VK_FORMAT_B8G8R8A8_SRGB` / `MTLPixelFormatBGRA8Unorm_sRGB`，维持 4 B/px 预算同时保证 `EffectOp`/`.yafx`/`CompositorOp` 着色器内恒为线性光，跨端画面一致），并在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
 - [ ] **跨平台实机回归与边界加固（`KI-05`、`KI-11`）**：
-  - 完成 Linux 宿主机全链路单测/压测/基准回归（含 DMA-BUF→VA-API 零拷贝硬编实机验收）、Windows 物理 HDR 显示器点亮验收与基准补跑；
+  - 完成物理 Linux 硬件（GPU / VA-API / NVDEC / V4L2 / ALSA 含 DMA-BUF→VA-API 零拷贝硬编）实机验收与性能基准补跑（Ubuntu 24.04 无头单测/压测/Sanitizers/Fuzz 已通过），以及 Windows 物理 HDR 显示器点亮验收与基准补跑；
   - WAV 导出补齐 >4 GB RF64 支持或前置超限防护；持续扩充手机录屏剧烈 VFR、坏帧恢复与超长 Edit List 脏素材回归集。
 - [ ] **高阶 NLE 工程能力（`KI-13`）**：
   - **复合片段（Compound Clip）产品化**：`SequenceSpec` 生命周期已收口（`std::shared_ptr<const Timeline>` + `std::weak_ptr<const SequenceSpec>`）；剩余打通草稿入口与跨帧 `RenderPlan` 缓存；
@@ -177,5 +178,5 @@ flowchart LR
 | 专业音频与语音 | 语音识别（STT / 词级时间戳）与语音合成（TTS） | — | Milestone 4 |
 | 编辑表现力 | 字幕与文字轨（SRT/ASS、CJK 排版/描边/阴影/背景框） | `KI-07` | Milestone 4 |
 | 跨平台原生落地 | iOS / Android / 鸿蒙 OHOS 原生音频、渲染、硬编硬解与移动端精简内置 Log/ODT | `KI-06` · `KI-09` | Milestone 5 |
-| 跨平台验证与边界 | Linux 全链路实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 5 |
+| 跨平台验证与边界 | Linux 物理硬件（GPU/VA-API/NVDEC/V4L2/ALSA）与基准实机回归（无头单测/压测/Sanitizers/Fuzz 已通过）、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 5 |
 | 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑、断点续导 | `KI-13` | Milestone 5 |

@@ -51,7 +51,7 @@ $$
 
 | 方案 | 优点 | 风险与限制 |
 | --- | --- | --- |
-| **A. 透传到 Compositor / GPU 采样处理** | 省一次中间缓冲读写；可与用户缩放合并采样 | 1. **破坏 Milestone 3 独立 Effect 组件契约**：所有方向敏感特效（运动模糊、扫光、渐变、转场、蒙版、AI 视觉坐标）都会因底层纹理躺倒而歪 90°，被迫每个 Shader 各自处理源方向；<br>2. **坐标系耦合**：用户的 `Crop`、`FillMode`、`LayerTransform` 全部定义在展示坐标系，推迟纠偏需反复在存储/展示坐标系间反算；<br>3. **当前 CPU 渲染器退化**：`DesktopCpuRenderer` 仅支持轴对齐 SIMD 快速路径，通用仿射按列采样会产生严重 Cache Miss；<br>4. 难以隔离不同平台硬解（如 Android `SurfaceTexture` 自带矩阵）的差异。 |
+| **A. 透传到 Compositor / GPU 采样处理** | 省一次中间缓冲读写；可与用户缩放合并采样 | 1. **破坏独立 Effect 组件契约**（`EffectOp` `.yafx` 已落地）：所有方向敏感特效（运动模糊、扫光、渐变、转场、蒙版、AI 视觉坐标）都会因底层纹理躺倒而歪 90°，被迫每个 Shader 各自处理源方向；<br>2. **坐标系耦合**：用户的 `LayerCrop`、`FillMode`、`LayerTransform`（均已实现）全部定义在展示坐标系，推迟纠偏需反复在存储/展示坐标系间反算；<br>3. **当前 CPU 渲染器退化**：`DesktopCpuRenderer` 仅支持轴对齐 SIMD 快速路径，通用仿射按列采样会产生严重 Cache Miss；<br>4. 难以隔离不同平台硬解（如 Android `SurfaceTexture` 自带矩阵）的差异。 |
 | **B. 架构契约前置归一化（采用）** | 1. 进入 `EffectOp` / `CompositorOp` 的每路纹理**永远保证是标准正向展示坐标系**（`rotation=0, flip=false, SAR=1:1`）；<br>2. `Player` / `Grabber` / `Exporter` 共用 `VideoPipeline`，一次修复全链路生效；<br>3. 导出端像素已旋正且不写二次 `DISPLAYMATRIX`，跨播放器零二次旋转风险。 | CPU 兜底路径对非 0° 或非 1:1 SAR 素材多一次帧变换（通过按需执行 + 16×16 分块转置将开销压至 ~0.5ms 级别；0° 方形像素素材零开销跳过）。 |
 
 ### 在 `RenderPlan`（CPU / GPU）中的统一落点
@@ -60,4 +60,4 @@ $$
   - `ColorNormalizeOp` 内部按固定顺序 **裁剪 → 缩放(SAR) → 翻转 → 旋转** 处理；纯旋转/翻转走 16×16 分块转置快速路径；`rotation_cw == 0 && !flip_horizontal && sar == 1:1` 时零开销跳过。
   - 静态图片轨由各 `IImageDecoder`（WIC / ImageIO / `FFmpegSoftImageDecoder`）在解码期直接输出已旋正（含镜像）的 BGRA8，零额外几何开销。
 - **GPU 路径（Metal / Vulkan）**：
-  - `ColorNormalizeOp` 在单次 GPU Pass 内执行 `NV12/YUV420P → RGBA` 色转与色彩矩阵映射，同时将 `Rotate / Flip / SAR` 免费合并进顶点 UV 采样中，**实现 0 额外 Pass、0 额外显存，并严格保持“下游 Effect / Compositor 永远拿到正向展示纹理”的架构契约不变**。
+  - `ColorNormalizeOp` 在单次 GPU Pass 内完成 16 种核心 8/10-bit 格式（`NV12`/`P010`/`YUV*`/`YUVA*`/`BGRA8`/`RGBA8`）到 `RGBA16F` 或 `BGRA8` 工作空间的色转与色彩矩阵映射，同时将 `Rotate / Flip / SAR` 免费合并进顶点 UV 采样中，**实现 0 额外 Pass、0 额外显存，并严格保持“下游 Effect / Compositor 永远拿到正向展示纹理”的架构契约不变**。

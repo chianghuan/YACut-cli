@@ -40,7 +40,7 @@ benchmarks/
 ```bash
 # 1. Release 模式配置并构建基准程序
 cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_BENCHMARKS=ON
+  -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_FUZZERS=OFF -DYACUT_BUILD_BENCHMARKS=ON
 cmake --build build/bench --target yacut_benchmark -j
 
 # 2. 终端人类可读汇总（含耗时、吞吐、VSS/RSS/PSS/GPU 内存水位及播放/Scrub 遥测）
