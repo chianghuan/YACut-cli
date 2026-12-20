@@ -27,3 +27,6 @@ target_compile_features(yacut_hal_mock PUBLIC cxx_std_20)
 target_link_libraries(yacut_hal_mock PUBLIC yacut::hal yacut_core)
 
 add_library(yacut::hal::mock ALIAS yacut_hal_mock)
+if(COMMAND yacut_apply_sanitizers)
+  yacut_apply_sanitizers(yacut_hal_mock)
+endif()

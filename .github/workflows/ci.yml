@@ -116,6 +116,39 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  clang-tidy-diff:
+    name: Static Analysis (clang-tidy, changed files)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install clang-tidy and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-tidy \
+            cmake \
+            ninja-build \
+            pkg-config \
+            python3 \
+            libavformat-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswresample-dev
+
+      - name: Configure (export compile_commands.json)
+        run: cmake --preset dev
+
+      # 只检查本次改动的翻译单元及其头文件的使用者：存量代码不阻塞 PR，但新代码必须零告警。
+      - name: Run clang-tidy on changed files
+        run: |
+          python3 scripts/ci/clang-tidy-diff.py \
+            --build-dir build/dev \
+            --base "origin/${{ github.base_ref || 'master' }}"
+
   sanitizers-and-fuzz:
     name: Sanitizer & Fuzz Gate (${{ matrix.name }})
     runs-on: ubuntu-24.04
@@ -160,7 +193,8 @@ jobs:
       - name: Build & run sanitizer preset
         if: ${{ !matrix.is_libfuzzer }}
         env:
-          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=1:allocator_may_return_null=1"
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
           TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
         run: python scripts/build/build.py --preset ${{ matrix.preset }}
@@ -168,7 +202,8 @@ jobs:
       - name: Build & run time-boxed libFuzzer targets (10s each)
         if: ${{ matrix.is_libfuzzer }}
         env:
-          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1"
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:allocator_may_return_null=1"
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
         run: |
           python scripts/build/build.py --preset fuzz --skip-tests

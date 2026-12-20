@@ -98,3 +98,9 @@ if(MSVC)
 else()
   target_compile_options(yacut_thorvg PRIVATE -w)
 endif()
+
+# MSVC ASan 要求同一二进制内的所有 C++ 目标使用一致的 STL 容器注解标志（annotate_vector/annotate_string），
+# 否则链接期会报 LNK2038。
+if(COMMAND yacut_apply_sanitizers)
+  yacut_apply_sanitizers(yacut_thorvg)
+endif()

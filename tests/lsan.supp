@@ -1,0 +1,23 @@
+# LeakSanitizer suppressions for Linux CI (`asan-ubsan` and `fuzz` jobs).
+#
+# Policy:
+# - NEVER suppress `yacut::*` symbols or project translation units.
+# - Only suppress known process-lifetime static singletons inside external
+#   system libraries / GPU ICDs / dlopen drivers.
+
+# Dynamic loader / Vulkan ICD / Mesa / OpenGL driver process-lifetime allocations.
+leak:libvulkan
+leak:libvulkan_
+leak:libGLX
+leak:libEGL
+leak:libdrm
+leak:_dl_init
+leak:dlopen
+
+# OpenColorIO v2 global config/processor cache singletons.
+leak:libOpenColorIO
+
+# Fontconfig / GLib / GObject process-lifetime type caches (pulled transitively by system FFmpeg).
+leak:libfontconfig
+leak:libglib
+leak:libgobject

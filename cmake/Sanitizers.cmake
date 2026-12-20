@@ -35,6 +35,19 @@ if(_yacut_san_list)
     else()
       message(WARNING "MSVC only supports AddressSanitizer; ignoring UBSan/TSan flags.")
     endif()
+  elseif(MINGW)
+    if(YACUT_ENABLE_ASAN OR YACUT_ENABLE_TSAN)
+      message(FATAL_ERROR "MinGW GCC does not ship libasan/libtsan; use MSVC (ASan) or Linux/macOS (ASan/TSan).")
+    endif()
+    if(YACUT_ENABLE_UBSAN)
+      # MinGW GCC does not ship libubsan; trap-on-error mode requires zero runtime library
+      # and aborts immediately on any undefined behavior.
+      list(APPEND YACUT_SANITIZER_COMPILE_FLAGS
+        "-fsanitize=undefined"
+        "-fsanitize-undefined-trap-on-error"
+        "-fno-omit-frame-pointer"
+      )
+    endif()
   else()
     list(APPEND YACUT_SANITIZER_COMPILE_FLAGS
       "-fsanitize=${_yacut_san_csv}"
