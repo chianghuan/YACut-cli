@@ -466,6 +466,7 @@ struct Mp4StreamTiming {
   int tb_den = 0;
   int avg_fps_num = 0;
   int avg_fps_den = 0;
+  std::int64_t stream_duration = 0;
   std::vector<std::int64_t> pts;
   std::vector<std::int64_t> dts;
   std::vector<std::int64_t> durations;
@@ -499,6 +500,7 @@ Mp4RationalTiming inspect_mp4_rational_timing(const std::filesystem::path& mp4) 
       out.video.tb_den = st->time_base.den;
       out.video.avg_fps_num = st->avg_frame_rate.num;
       out.video.avg_fps_den = st->avg_frame_rate.den;
+      out.video.stream_duration = st->duration;
     } else if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_idx < 0) {
       audio_idx = static_cast<int>(i);
       out.audio.found = true;
@@ -663,11 +665,20 @@ TEST(FFmpegSoftVideoEncoder, NtscSubmitFrameTicksAndMuxExactCfrWithBFrames) {
     EXPECT_EQ(timing.video.avg_fps_den, static_cast<int>(c.den));
     ASSERT_EQ(timing.video.pts.size(), std::size_t{kFrameCount});
 
+    EXPECT_EQ(timing.video.stream_duration, static_cast<std::int64_t>(kFrameCount) * 1001);
     bool has_b_reorder = false;
     for (std::size_t i = 0; i < timing.video.pts.size(); ++i) {
+      // FFmpeg 6.x 的 mov demuxer 对含 ctts（B 帧重排）的流留空 pkt->duration=0；
+      // CFR 零抖动由 stream_duration 与相邻 dts 精确步长 1001 共同锁死，非零时仍严格断言 1001。
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
       EXPECT_EQ(timing.video.durations[i], std::int64_t{1001});
+#else
+      if (timing.video.durations[i] != 0) {
+        EXPECT_EQ(timing.video.durations[i], std::int64_t{1001});
+      }
+#endif
       if (i > 0) {
-        EXPECT_TRUE(timing.video.dts[i] > timing.video.dts[i - 1]);
+        EXPECT_EQ(timing.video.dts[i] - timing.video.dts[i - 1], std::int64_t{1001});
       }
       if (timing.video.pts[i] != timing.video.dts[i]) {
         has_b_reorder = true;

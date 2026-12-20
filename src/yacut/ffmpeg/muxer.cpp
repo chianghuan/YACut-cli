@@ -336,6 +336,7 @@ class Muxer::Impl {
   bool trailer_written_ = false;
   bool interleave_ = true;
   bool fast_start_ = false;
+  std::int64_t movie_timescale_ = 0;
 };
 
 core::Status Muxer::Impl::configure_video(AVStream* stream,
@@ -624,8 +625,27 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
   }
 
   interleave_ = mux_options.interleave;
-  fast_start_ = mux_options.fast_start &&
-                (format_name == "mp4" || format_name == "mov" || format_name == "ipod");
+  const bool is_mov_family =
+      (format_name == "mp4" || format_name == "mov" || format_name == "ipod");
+  fast_start_ = mux_options.fast_start && is_mov_family;
+  movie_timescale_ = 0;
+  if (is_mov_family) {
+    // 纯音频 MP4/MOV/M4A：将 mvhd.timescale 对齐至音频采样率（如 44100），
+    // 避免 FFmpeg 默认 movie_timescale=1000（1ms 粒度）在写 elst 时量化截断尾帧采样。
+    bool has_video = false;
+    std::int64_t audio_rate = 0;
+    for (const hal::StreamParams& parameters : streams) {
+      if (parameters.kind == hal::StreamKind::video) {
+        has_video = true;
+      } else if (parameters.kind == hal::StreamKind::audio && audio_rate == 0 &&
+                 parameters.audio.sample_rate > 0) {
+        audio_rate = static_cast<std::int64_t>(parameters.audio.sample_rate);
+      }
+    }
+    if (!has_video && audio_rate > 0) {
+      movie_timescale_ = audio_rate;
+    }
+  }
   for (const auto& [key, value] : mux_options.metadata) {
     if (!key.empty()) {
       av_dict_set(&format_->metadata, key.c_str(), value.c_str(), 0);
@@ -644,6 +664,9 @@ core::Status Muxer::Impl::write_header() {
   AVDictionary* options = nullptr;
   if (fast_start_) {
     av_dict_set(&options, "movflags", "+faststart", 0);
+  }
+  if (movie_timescale_ > 0) {
+    av_dict_set_int(&options, "movie_timescale", movie_timescale_, 0);
   }
   const int result = avformat_write_header(format_, options != nullptr ? &options : nullptr);
   av_dict_free(&options);
@@ -837,6 +860,7 @@ void Muxer::Impl::close() noexcept {
   trailer_written_ = false;
   interleave_ = true;
   fast_start_ = false;
+  movie_timescale_ = 0;
 }
 
 Muxer::Muxer(core::TokenTracer tracer)

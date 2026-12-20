@@ -504,7 +504,9 @@ struct ExportedMp4Timing {
   int video_tb_den = 0;
   int video_avg_fps_num = 0;
   int video_avg_fps_den = 0;
+  std::int64_t video_stream_duration = 0;
   std::vector<std::int64_t> video_pts;
+  std::vector<std::int64_t> video_dts;
   std::vector<std::int64_t> video_durations;
   bool has_audio = false;
   int audio_tb_num = 0;
@@ -534,6 +536,7 @@ ExportedMp4Timing inspect_exported_timing(const std::filesystem::path& mp4) {
       out.video_tb_den = st->time_base.den;
       out.video_avg_fps_num = st->avg_frame_rate.num;
       out.video_avg_fps_den = st->avg_frame_rate.den;
+      out.video_stream_duration = st->duration;
     } else if (st->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && audio_idx < 0) {
       audio_idx = static_cast<int>(i);
       out.has_audio = true;
@@ -545,6 +548,7 @@ ExportedMp4Timing inspect_exported_timing(const std::filesystem::path& mp4) {
   while (pkt != nullptr && av_read_frame(fmt, pkt) >= 0) {
     if (pkt->stream_index == video_idx) {
       out.video_pts.push_back(pkt->pts);
+      out.video_dts.push_back(pkt->dts);
       out.video_durations.push_back(pkt->duration);
     } else if (pkt->stream_index == audio_idx) {
       out.audio_dts.push_back(pkt->dts);
@@ -637,8 +641,21 @@ TEST(YACutExporter, NtscExportEndToEndExactRationalTimebaseAndCfr) {
     ASSERT_EQ(timing.video_pts.size(),
               static_cast<std::size_t>(editor.exporter().snapshot().committed_frames));
 
+    EXPECT_EQ(timing.video_stream_duration,
+              static_cast<std::int64_t>(timing.video_pts.size()) * 1001);
     for (std::size_t i = 0; i < timing.video_durations.size(); ++i) {
+      // FFmpeg 6.x 的 mov demuxer 对含 ctts（B 帧重排）的流留空 pkt->duration=0；
+      // CFR 零抖动由 video_stream_duration 与相邻 dts 精确步长 1001 共同验证。
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
       EXPECT_EQ(timing.video_durations[i], std::int64_t{1001});
+#else
+      if (timing.video_durations[i] != 0) {
+        EXPECT_EQ(timing.video_durations[i], std::int64_t{1001});
+      }
+#endif
+      if (i > 0) {
+        EXPECT_EQ(timing.video_dts[i] - timing.video_dts[i - 1], std::int64_t{1001});
+      }
     }
     std::vector<std::int64_t> sorted_pts = timing.video_pts;
     std::sort(sorted_pts.begin(), sorted_pts.end());
