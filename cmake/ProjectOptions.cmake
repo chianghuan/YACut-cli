@@ -8,6 +8,14 @@ function(yacut_set_project_options target)
   set(yacut_warnings "")
   if(MSVC)
     list(APPEND yacut_warnings /W4 /permissive- /utf-8 /Zc:__cplusplus /EHsc)
+    # C4251/C4275：dllexport 类含 STL 成员（std::vector / std::function / std::string）时的经典告警。
+    # 本 SDK 的 ABI 契约是「同一工具链 + 同一 STL 版本」，与 Boost / Qt 等 C++ 库一致；
+    # 真正做到隔离需要把公开面全部 PIMPL 化，成本远高于收益，故在此显式关闭。
+    list(APPEND yacut_warnings /wd4251 /wd4275)
+    # C4324：alignas(128) 的缓存行隔离必然触发「结构被填充」，属预期行为而非缺陷。
+    list(APPEND yacut_warnings /wd4324)
+    # C4996：getenv 等 CRT 函数在 MSVC 下被标记为不安全；本项目仅用于读取调试用环境变量。
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     if(YACUT_WARNINGS_AS_ERRORS)
       list(APPEND yacut_warnings /WX)
     endif()
@@ -19,6 +27,13 @@ function(yacut_set_project_options target)
   endif()
 
   target_compile_options(${target} PRIVATE ${yacut_warnings})
+
+  # <windows.h> 会定义 min/max 宏，把 std::min/std::max 展开成语法错误（MSVC: C2589/C2059）。
+  # 全仓统一关闭这两个宏，避免依赖包含顺序；WIN32_LEAN_AND_MEAN 同时裁掉 winsock 等重头文件。
+  if(WIN32)
+    target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  endif()
+
   if(COMMAND yacut_apply_sanitizers)
     yacut_apply_sanitizers(${target})
   endif()

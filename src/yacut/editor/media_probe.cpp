@@ -53,7 +53,8 @@ Expected<MediaProbe> probe_media(std::string_view path) {
     v.height = lottie->height;
     v.display_width = lottie->width;
     v.display_height = lottie->height;
-    v.fps = lottie->fps;
+    // fps 字段为整数类型，显式截断以避免 MSVC C4244 窄化告警（Lottie 元数据中的 fps 为浮点）。
+    v.fps = static_cast<std::uint32_t>(lottie->fps);
     v.codec_name = "lottie";
     v.pixel_format = "bgra";
     v.has_alpha = true;

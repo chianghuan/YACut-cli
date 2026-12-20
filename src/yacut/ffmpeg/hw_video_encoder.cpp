@@ -21,14 +21,16 @@ extern "C" {
 #include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
-#if defined(_WIN32)
-#include <libavutil/hwcontext_d3d11va.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <libavutil/hwcontext_drm.h>
 #endif
 }
 
 #if defined(_WIN32)
+// 必须放在上面的 extern "C" 块之外：hwcontext_d3d11va.h 会引入 <d3d11.h>，而新版 Windows SDK
+// 在其中定义了 C++ 的 operator== 等重载，置于 C 链接块内会触发 MSVC C2733。
+// FFmpeg 头文件自带 extern "C" 保护，无需外层包裹。
+#include <libavutil/hwcontext_d3d11va.h>
 #include <d3d11_1.h>
 #endif
 

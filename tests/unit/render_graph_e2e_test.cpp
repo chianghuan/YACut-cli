@@ -58,7 +58,9 @@ TEST(RenderGraphE2E, TwentyNonOverlappingTracksOnlyActivateCurrentClip) {
   for (std::uint64_t i = 0; i < 20; ++i) {
     const AssetId src = i + 1;
     sources.emplace(src, AssetEntry{bbb.string()});
-    ASSERT_TRUE(tl.add_clip(make_video_clip(i + 1, i, src, static_cast<std::int64_t>(i * 2000),
+    ASSERT_TRUE(tl.add_clip(make_video_clip(static_cast<ClipId>(i + 1),
+                                            static_cast<TrackId>(i), src,
+                                            static_cast<std::int64_t>(i * 2000),
                                             0, 1500))
                     .ok());
   }

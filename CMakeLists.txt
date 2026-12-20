@@ -35,6 +35,13 @@ if(APPLE)
   enable_language(OBJCXX)
 endif()
 
+# 源码中含中文注释与字符串字面量（如 static_assert 消息），统一按 UTF-8 解析。
+# 该选项必须覆盖全部目标（含 third_party 与 tests），否则 MSVC 会按本地代码页解码，
+# 表现为 C2001「常量中有换行符」这类难以定位的语法错误。
+if(MSVC)
+  add_compile_options(/utf-8)
+endif()
+
 include(Sanitizers)
 include(ProjectOptions)
 include(StaticAnalysis)

@@ -76,6 +76,13 @@ target_compile_definitions(yacut_thorvg
   PUBLIC TVG_STATIC
 )
 
+# tvgCommon.h 在 _WIN32 下直接包含 <windows.h>，其 min/max 宏会把 tvgRender.h 里的
+# std::min/std::max 展开成语法错误（MSVC 报 C2589/C2059）。ThorVG 自身不做 NOMINMAX，
+# 因此由构建侧定义，避免改动 vendored 源码。
+if(WIN32)
+  target_compile_definitions(yacut_thorvg PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 set_target_properties(yacut_thorvg PROPERTIES
   CXX_STANDARD 17
   CXX_STANDARD_REQUIRED ON

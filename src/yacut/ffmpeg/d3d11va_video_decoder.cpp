@@ -29,11 +29,14 @@ extern "C" {
 #include <libavutil/error.h>
 #include <libavutil/frame.h>
 #include <libavutil/hwcontext.h>
-#if defined(_WIN32)
-#include <libavutil/hwcontext_d3d11va.h>
-#endif
 #include <libavutil/pixfmt.h>
 }
+
+#if defined(_WIN32)
+// 必须放在上面的 extern "C" 块之外：hwcontext_d3d11va.h 引入的 <d3d11.h> 在新版 Windows SDK 中
+// 含 C++ operator== 重载，置于 C 链接块内会触发 MSVC C2733；FFmpeg 头自带 extern "C" 保护。
+#include <libavutil/hwcontext_d3d11va.h>
+#endif
 
 namespace yacut::ffmpeg {
 namespace {
