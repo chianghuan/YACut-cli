@@ -17,6 +17,7 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/hal/media_info.hpp"
 
@@ -92,6 +93,6 @@ struct MediaProbe {
 };
 
 // 探测媒体文件（视频 / 音频 / 静态图片）的结构化元数据。
-core::Expected<MediaProbe> probe_media(std::string_view path);
+YACUT_API core::Expected<MediaProbe> probe_media(std::string_view path);
 
 }  // namespace yacut::editor

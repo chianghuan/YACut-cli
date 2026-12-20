@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/hal/image_encoder.hpp"
@@ -124,7 +125,7 @@ struct GrabBatchSummary {
 using GrabBatchItemCallback = std::function<void(GrabBatchItem)>;
 using GrabBatchFinishCallback = std::function<void(const GrabBatchSummary&)>;
 
-class YACutGrabber {
+class YACUT_API YACutGrabber {
  public:
   ~YACutGrabber();
 

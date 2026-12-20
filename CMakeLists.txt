@@ -21,6 +21,7 @@ option(YACUT_BUILD_BENCHMARKS "构建性能基准测试" OFF)
 option(YACUT_WARNINGS_AS_ERRORS "把编译警告视为错误" ON)
 option(YACUT_BUILD_DESKTOP_PREVIEW "构建桌面预览程序（仅开发用，支持 Windows / macOS）" OFF)
 option(YACUT_BUILD_CLI "构建独立命令行工具 yacut" ON)
+option(YACUT_BUILD_SHARED "将主库 YACut::yacut 构建为动态库（OFF 时构建静态库）" ON)
 option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
 option(YACUT_ENABLE_OCIO "桌面端启用 OpenColorIO v2（BSD-3，ACES 2.0 内置配置与外部 .ocio 加载；移动端自动关闭）" ON)
 
@@ -30,6 +31,17 @@ endif()
 
 include(ProjectOptions)
 include(StaticAnalysis)
+
+# 当产出动态库 libyacut 时，所有被聚合的内部静态子库与第三方静态库均需开启 PIC，
+# 且统一以 YACUT_BUILDING_SHARED=1 编译，确保 YACUT_API 符号正确导出。
+if(YACUT_BUILD_SHARED)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  if(NOT WIN32)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+  endif()
+endif()
 
 add_subdirectory(third_party/thorvg)
 add_subdirectory(third_party/miniz)

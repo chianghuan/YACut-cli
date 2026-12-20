@@ -13,6 +13,7 @@ add_library(yacut_platform_apple STATIC
   metal_color_convert_renderer.mm
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
+  metal_layer_presenter.mm
   apple_backends.cpp
 )
 
@@ -30,6 +31,7 @@ set_source_files_properties(
   metal_color_convert_renderer.mm
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
+  metal_layer_presenter.mm
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
 )
 

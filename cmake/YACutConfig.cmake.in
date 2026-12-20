@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+# YACut C++20 SDK CMake package configuration.
+# Provides target: YACut::yacut
+
+include("${CMAKE_CURRENT_LIST_DIR}/YACutTargets.cmake")
+
+check_required_components(YACut)

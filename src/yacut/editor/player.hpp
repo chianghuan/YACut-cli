@@ -18,6 +18,7 @@
 #include <optional>
 
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/transport.hpp"
@@ -68,7 +69,7 @@ struct PrepareOptions {
   bool wait_ready = false;
 };
 
-class YACutPlayer {
+class YACUT_API YACutPlayer {
  public:
   // 预览进度回调：在状态或播头变化时于内部锁外去重推送；自然播到片尾保证发出 progress == 1.0。
   using ProgressCallback = std::function<void(const core::TransportSnapshot&)>;

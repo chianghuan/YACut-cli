@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+
+#include "yacut/export.hpp"
 #include <utility>
 
 namespace yacut::core {
@@ -33,7 +35,7 @@ struct PoolState;
 // 通用缓冲句柄：持有对池化缓冲的引用计数所有权。
 // 拷贝 = 引用计数 +1；析构 = 引用计数 -1；归零时缓冲归还所属池。
 // 载荷类型由创建池的 BufferTraits 约定，经 as<T>() 由知晓类型的后端取用。
-class BufferHandle {
+class YACUT_API BufferHandle {
  public:
   BufferHandle() noexcept = default;
 
@@ -84,10 +86,10 @@ struct BufferTraits {
 };
 
 // 便捷：定长字节数组池的 traits（CPU 侧缓冲）。
-BufferTraits byte_buffer_traits(std::size_t bytes);
+YACUT_API BufferTraits byte_buffer_traits(std::size_t bytes);
 
 // 帧池：按资源形态复用缓冲。一个池服务一种载荷形态与尺寸。
-class FrameBufferPool {
+class YACUT_API FrameBufferPool {
  public:
   // max_retained：空闲槽位保留上限，超出即销毁，限制峰值内存。
   explicit FrameBufferPool(BufferTraits traits, std::size_t max_retained = 8);

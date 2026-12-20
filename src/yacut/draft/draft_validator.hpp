@@ -17,6 +17,8 @@
 #include <string_view>
 #include <vector>
 
+#include "yacut/export.hpp"
+
 namespace yacut::draft {
 
 enum class ValidationSeverity : std::uint8_t { info = 0, warning, error };
@@ -29,7 +31,7 @@ struct ValidationIssue {
   std::string hint;
 };
 
-struct ValidationReport {
+struct YACUT_API ValidationReport {
   std::vector<ValidationIssue> issues;
 
   bool has_errors() const noexcept;
@@ -42,7 +44,7 @@ struct ValidationOptions {
   bool check_asset_files = false;
 };
 
-ValidationReport validate_draft_json(std::string_view json_text,
-                                     const ValidationOptions& options = {});
+YACUT_API ValidationReport validate_draft_json(std::string_view json_text,
+                                               const ValidationOptions& options = {});
 
 }  // namespace yacut::draft

@@ -32,6 +32,7 @@
 #include "yacut/core/timeline/timeline.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/draft/draft_model.hpp"
+#include "yacut/export.hpp"
 #include "yacut/draft/draft_path.hpp"
 
 namespace yacut::draft {
@@ -49,7 +50,7 @@ using core::TrackId;
 // - assets 内 asset_id 全局唯一；
 // - 同一序列层内 track_id 唯一；
 // - 同一轨道内 clip_id 唯一（运行时键按 [scope]\0track_id\0clip_id 拼接，不同轨同名 clip 互不冲突）。
-class DraftIdRegistry {
+class YACUT_API DraftIdRegistry {
  public:
   AssetId intern_asset(std::string_view asset_id);
   TrackId intern_track(std::string_view scoped_track_key);
@@ -140,11 +141,11 @@ struct LoadResult {
 };
 
 // 纯解析：将草稿 JSON 文本解析并归一化为三段式 DraftDocument（零文件 IO、零 AssetOpener）。
-Expected<ParseResult> parse_draft(std::string_view json);
+YACUT_API Expected<ParseResult> parse_draft(std::string_view json);
 
 // 序列化：将结构化 DraftDocument 编码为紧凑三段式草稿 JSON（自动省略与默认值相等的字段）。
 // indent < 0 输出单行紧凑 JSON；indent >= 0 输出对应缩进的美化 JSON。
-std::string serialize_draft(const DraftDocument& document, int indent = 2);
+YACUT_API std::string serialize_draft(const DraftDocument& document, int indent = 2);
 
 // L1 参数局部合并（RFC 7396 Merge Patch 语义）：
 // 将 params_json（形如 {"tracks":{...},"clips":{...}}）增量合并到 target 上：
@@ -152,26 +153,29 @@ std::string serialize_draft(const DraftDocument& document, int indent = 2);
 // - 显式为 null 的字段重置为对应默认值；
 // - 孤儿 track_id / clip_id 静默忽略；
 // - JSON 语法错误或顶层非对象返回 ErrorCode::invalid_argument 且不修改 target。
-core::Status apply_params_patch(DraftParams& target, const DraftTopology& topology,
-                                std::string_view params_json,
-                                std::vector<std::string>* warnings = nullptr);
+YACUT_API core::Status apply_params_patch(DraftParams& target, const DraftTopology& topology,
+                                          std::string_view params_json,
+                                          std::vector<std::string>* warnings = nullptr);
 
 // 编译加载：将内存结构化 DraftDocument 绑定素材路径、打开素材并编译为运行时 LoadResult。
 // id_registry 非空时跨多次编译保持 AssetId / TrackId / ClipId 稳定；为空时使用本次临时表。
-Expected<LoadResult> compile_draft(const DraftDocument& document, const PathResolver& paths,
-                                   AssetOpener& opener, DraftIdRegistry* id_registry = nullptr);
+YACUT_API Expected<LoadResult> compile_draft(const DraftDocument& document,
+                                             const PathResolver& paths, AssetOpener& opener,
+                                             DraftIdRegistry* id_registry = nullptr);
 
 // 纯 L1 参数编译：零文件 IO、零 Timeline 重建，仅按既有 DraftIdRegistry 将
 // document.params 中的视频变换参数编译为运行时 EffectParams 快照。
-EffectParams build_effect_params(const DraftDocument& document,
-                                 const DraftIdRegistry& id_registry);
+YACUT_API EffectParams build_effect_params(const DraftDocument& document,
+                                           const DraftIdRegistry& id_registry);
 
 // 判断两份同拓扑文档在音频 L1 参数（volume / mute / fade_in / fade_out）上是否一致。
 // （当前运行时音频参数仍存于 Timeline::Clip，用于判定 L1 变更能否纯走 EffectParamsVersion 热更。）
-bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& next) noexcept;
+YACUT_API bool draft_audio_params_equal(const DraftDocument& prev,
+                                        const DraftDocument& next) noexcept;
 
 // 便捷入口：串联 parse_draft + compile_draft。
-Expected<LoadResult> load_draft(std::string_view json, const PathResolver& paths,
-                                AssetOpener& opener, DraftIdRegistry* id_registry = nullptr);
+YACUT_API Expected<LoadResult> load_draft(std::string_view json, const PathResolver& paths,
+                                          AssetOpener& opener,
+                                          DraftIdRegistry* id_registry = nullptr);
 
 }  // namespace yacut::draft

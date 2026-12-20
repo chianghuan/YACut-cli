@@ -16,6 +16,7 @@
 
 #include "yacut/core/dsp/loudness.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::editor {
 
@@ -51,7 +52,7 @@ struct AudioAnalysisReport {
 };
 
 // 单素材单遍音频响度、波形包络与静音区间分析（只读音频流，不解码视频）。
-core::Expected<AudioAnalysisReport> analyze_media_audio(
+YACUT_API core::Expected<AudioAnalysisReport> analyze_media_audio(
     std::string_view media_path, const AudioAnalyzeOptions& options = {});
 
 }  // namespace yacut::editor

@@ -10,6 +10,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::platform::apple {
 
@@ -24,6 +25,6 @@ inline constexpr std::string_view kAudioToolboxAudioEncoderName =
 
 // 向 registry 注册 Apple 平台能力（VideoToolbox 视频硬解、ImageIO 静态图编解码、
 // AudioToolbox 音频编解码与 Metal GPU 渲染）。
-core::Status register_apple_backends(core::BackendRegistry& registry);
+YACUT_API core::Status register_apple_backends(core::BackendRegistry& registry);
 
 }  // namespace yacut::platform::apple

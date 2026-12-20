@@ -934,11 +934,11 @@ DesktopWindow::~DesktopWindow() {
         impl->view = nil;
         impl->overlay_view = nil;
         impl->metal_layer = nil;
-        impl->metal_present_pso_sdr = nil;
-        impl->metal_present_pso_hdr = nil;
-        impl->metal_present_sampler = nil;
+        if (impl->metal_presenter != nullptr) {
+          impl->metal_presenter->detach();
+          impl->metal_presenter.reset();
+        }
         impl->metal_active = false;
-        impl->metal_hdr_edr_active = false;
         impl->window_delegate = nil;
         img = impl->cached_image;
         impl->cached_image = nullptr;
@@ -1063,6 +1063,14 @@ core::Status DesktopWindow::create() {
       impl_->view = view;
       impl_->overlay_view = overlay_view;
       impl_->metal_layer = metal_layer;
+      apple::MetalLayerPresenterOptions presenter_opts{};
+      presenter_opts.enable_hdr_edr = impl_->config.enable_hdr_edr;
+      impl_->metal_presenter = std::make_shared<apple::MetalLayerPresenter>(
+          (__bridge void*)metal_layer, presenter_opts);
+      impl_->metal_presenter->set_drawable_size(actual_width, actual_height);
+      if (impl_->metal_pending_odt_lut != nullptr) {
+        impl_->metal_presenter->set_output_color_lut(impl_->metal_pending_odt_lut);
+      }
       impl_->window_delegate = win_delegate;
       impl_->app_delegate = app_delegate;
       impl_->overlay_timer = timer;

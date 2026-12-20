@@ -5,9 +5,11 @@
 
 #include <string_view>
 
+#include "yacut/export.hpp"
+
 namespace yacut::core {
 
 // 引擎核心版本号，形如 "0.1.0"。
-std::string_view version() noexcept;
+YACUT_API std::string_view version() noexcept;
 
 }  // namespace yacut::core

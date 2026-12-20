@@ -679,6 +679,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     exe_path = _install_or_copy_binary(build_dir, output_dir, exe_name)
     if not args.keep_symbols:
         _strip_binary(exe_path, system)
+        for lib_candidate in (
+            output_dir / "bin" / "libyacut.dll",
+            output_dir / "bin" / "yacut.dll",
+            output_dir / "lib" / "libyacut.so",
+            output_dir / "lib" / "libyacut.dylib",
+        ):
+            if lib_candidate.is_file():
+                _strip_binary(lib_candidate, system)
 
     if system == "Windows":
         bundled_libs = _bundle_windows(exe_path, build_dir, output_dir)

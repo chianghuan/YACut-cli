@@ -31,6 +31,7 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/present_geometry.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/hal/image_encoder.hpp"
@@ -141,7 +142,7 @@ struct MediaKeyframeInfo {
   std::uint32_t height = 0;
 };
 
-class MediaGrabber {
+class YACUT_API MediaGrabber {
  public:
   // 工厂打开：失败直接返回错误码。
   static core::Expected<std::unique_ptr<MediaGrabber>> open(std::string_view media_path,

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "yacut/hal/media_info.hpp"
+#include "yacut/platform/apple/metal_layer_presenter.hpp"
 #include "yacut/platform/macos/cocoa_window.hpp"
 
 @class YACutPreviewView;
@@ -56,17 +57,9 @@ struct DesktopWindowImpl {
   YACutPreviewView* view = nil;
   YACutOverlayView* overlay_view = nil;
   CAMetalLayer* metal_layer = nil;
-  id<MTLRenderPipelineState> metal_present_pso_sdr = nil;
-  id<MTLRenderPipelineState> metal_present_pso_hdr = nil;
-  id<MTLSamplerState> metal_present_sampler = nil;
-  id<MTLTexture> metal_dummy_odt_lut = nil;
-  id<MTLTexture> metal_odt_lut_tex = nil;
-  std::uint64_t metal_odt_lut_hash = 0;
-  std::uint32_t metal_odt_lut_edge = 0;
+  std::shared_ptr<apple::MetalLayerPresenter> metal_presenter;
   std::shared_ptr<const core::BakedColorLut3D> metal_pending_odt_lut;
   bool metal_active = false;
-  bool metal_hdr_edr_active = false;
-  hal::ColorPrimaries metal_layer_primaries = hal::ColorPrimaries::bt709;
   YACutWindowDelegate* window_delegate = nil;
   YACutAppDelegate* app_delegate = nil;
   NSTimer* overlay_timer = nil;

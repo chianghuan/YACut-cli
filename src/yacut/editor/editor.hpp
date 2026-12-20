@@ -39,6 +39,7 @@
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::hal {
 class IAudioOutput;
@@ -122,7 +123,7 @@ struct EditorConfig {
   core::ColorManagementConfig color_management{};
 };
 
-class YACutEditor {
+class YACUT_API YACutEditor {
  public:
   // 建立环境；未加载草稿时时间线时长为零，不创建播放器。
   static core::Expected<std::unique_ptr<YACutEditor>> create(EditorConfig config);

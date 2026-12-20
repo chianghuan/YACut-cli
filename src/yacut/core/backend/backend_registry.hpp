@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::core {
 
@@ -37,7 +38,7 @@ enum class BackendKind : std::uint8_t {
   audio_encoder,
 };
 
-std::string_view backend_kind_name(BackendKind kind) noexcept;
+YACUT_API std::string_view backend_kind_name(BackendKind kind) noexcept;
 
 // 平台无关后端基类：核心只持有该接口，具体实现由平台层提供。
 class Backend {
@@ -60,7 +61,7 @@ struct BackendInfo {
   std::string name;
 };
 
-class BackendRegistry {
+class YACUT_API BackendRegistry {
  public:
   BackendRegistry() = default;
 

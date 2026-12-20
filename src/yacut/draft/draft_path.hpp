@@ -16,12 +16,13 @@
 #include <utility>
 
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::draft {
 
 using core::Expected;
 
-class PathResolver {
+class YACUT_API PathResolver {
  public:
   explicit PathResolver(std::string base_dir) : base_dir_(std::move(base_dir)) {}
 

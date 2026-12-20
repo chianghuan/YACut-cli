@@ -20,6 +20,7 @@
 
 #include "yacut/editor/editor.hpp"
 #include "yacut/editor/exporter.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::editor {
 
@@ -76,23 +77,23 @@ struct ExportPresetInfo {
 };
 
 // ---- Workflow Preset 工厂与查表 ----
-std::span<const WorkflowPresetInfo> list_workflow_presets() noexcept;
-std::optional<WorkflowPreset> parse_workflow_preset(std::string_view name) noexcept;
-std::string_view workflow_preset_name(WorkflowPreset preset) noexcept;
-const WorkflowPresetInfo& workflow_preset_info(WorkflowPreset preset) noexcept;
+YACUT_API std::span<const WorkflowPresetInfo> list_workflow_presets() noexcept;
+YACUT_API std::optional<WorkflowPreset> parse_workflow_preset(std::string_view name) noexcept;
+YACUT_API std::string_view workflow_preset_name(WorkflowPreset preset) noexcept;
+YACUT_API const WorkflowPresetInfo& workflow_preset_info(WorkflowPreset preset) noexcept;
 
 // 基于 base 填充 WorkflowPreset 对应的工作空间、精度、帧率与色彩管理配置；
 // base 中已设置的 resource_root / asset_opener / prefer_gpu / preferred_renderer 原样保留。
-EditorConfig make_editor_config(WorkflowPreset preset, EditorConfig base = {});
+YACUT_API EditorConfig make_editor_config(WorkflowPreset preset, EditorConfig base = {});
 
 // ---- Export Preset 工厂与查表 ----
-std::span<const ExportPresetInfo> list_export_presets() noexcept;
-std::optional<ExportPreset> parse_export_preset(std::string_view name) noexcept;
-std::string_view export_preset_name(ExportPreset preset) noexcept;
-const ExportPresetInfo& export_preset_info(ExportPreset preset) noexcept;
+YACUT_API std::span<const ExportPresetInfo> list_export_presets() noexcept;
+YACUT_API std::optional<ExportPreset> parse_export_preset(std::string_view name) noexcept;
+YACUT_API std::string_view export_preset_name(ExportPreset preset) noexcept;
+YACUT_API const ExportPresetInfo& export_preset_info(ExportPreset preset) noexcept;
 
 // 生成对应交付预设的完整 ExportConfig，调用方可在返回后按需覆写任意字段。
-ExportConfig make_export_config(ExportPreset preset, std::string output_path = {});
+YACUT_API ExportConfig make_export_config(ExportPreset preset, std::string output_path = {});
 
 // ---- Layer 3：跨层一致性 Preflight 校验 ----
 enum class PreflightSeverity : std::uint8_t {
@@ -110,7 +111,7 @@ struct PreflightDiagnostic {
   std::string suggested_preset;
 };
 
-struct PreflightReport {
+struct YACUT_API PreflightReport {
   std::vector<PreflightDiagnostic> diagnostics;
 
   bool has_errors() const noexcept;
@@ -129,10 +130,10 @@ struct PreflightEnvironment {
   std::uint32_t canvas_height = 0;
 };
 
-PreflightEnvironment default_preflight_environment() noexcept;
+YACUT_API PreflightEnvironment default_preflight_environment() noexcept;
 
 // 导出前跨层一致性预检：不触发任何编码器/IO 创建，纯内存校验 EditorConfig 与 ExportConfig 兼容性。
-PreflightReport validate_preset_compatibility(
+YACUT_API PreflightReport validate_preset_compatibility(
     const EditorConfig& editor_cfg, const ExportConfig& export_cfg,
     const PreflightEnvironment& env = default_preflight_environment());
 

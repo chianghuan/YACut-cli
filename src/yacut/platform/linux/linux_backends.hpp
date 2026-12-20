@@ -9,10 +9,11 @@
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/platform/linux/alsa_audio_output.hpp"
 
 namespace yacut::platform::linux_platform {
 
-core::Status register_linux_backends(core::BackendRegistry& registry);
+YACUT_API core::Status register_linux_backends(core::BackendRegistry& registry);
 
 }  // namespace yacut::platform::linux_platform

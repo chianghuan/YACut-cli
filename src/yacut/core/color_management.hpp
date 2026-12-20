@@ -19,6 +19,7 @@
 
 #include "yacut/core/cube_lut.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/video_types.hpp"
 
 namespace yacut::core {
@@ -81,12 +82,12 @@ class IColorManagementBackend {
 };
 
 // 查询当前构建是否启用了桌面 OpenColorIO v2 支持。
-bool ocio_backend_available() noexcept;
+YACUT_API bool ocio_backend_available() noexcept;
 
 // 按配置构建色彩管理后端：
 // - 桌面端启用 OCIO 时优先构建 OcioColorBackend（若显式指定非法 ocio_config_path 则返回错误）；
 // - 移动端或无 OCIO 构建时返回 BuiltinColorBackend（支持 Bradford CAT + 外部 .cube 3D LUT）。
-Expected<std::unique_ptr<IColorManagementBackend>> create_color_management_backend(
+YACUT_API Expected<std::unique_ptr<IColorManagementBackend>> create_color_management_backend(
     const ColorManagementConfig& config = {});
 
 }  // namespace yacut::core

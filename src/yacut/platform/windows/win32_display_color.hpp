@@ -18,6 +18,8 @@
 #include <memory>
 #include <vector>
 
+#include "yacut/export.hpp"
+
 namespace yacut::platform::windows {
 
 struct DisplayColorMatrix3x3 {
@@ -48,26 +50,29 @@ struct DisplayColorProfile {
 };
 
 // 查询窗口句柄（HWND，不透明指针）所在显示器的完整色彩配置（优先完整 ICC 3D LUT，兜底 EDID 矩阵）。
-DisplayColorProfile query_window_display_color_profile(void* hwnd) noexcept;
+YACUT_API DisplayColorProfile query_window_display_color_profile(void* hwnd) noexcept;
 
 // 查询窗口句柄（HWND，不透明指针）所在显示器的 sRGB → Display 线性光 3×3 矩阵。
-DisplayColorMatrix3x3 query_window_display_color(void* hwnd) noexcept;
+YACUT_API DisplayColorMatrix3x3 query_window_display_color(void* hwnd) noexcept;
 
 // 从原始 ICC Profile 字节流解析 rXYZ / gXYZ / bXYZ 并计算 sRGB → Display 3×3 矩阵（供单测与内部调用）。
-DisplayColorMatrix3x3 compute_display_color_from_icc(const std::uint8_t* icc_data,
-                                                     std::size_t icc_size) noexcept;
+YACUT_API DisplayColorMatrix3x3 compute_display_color_from_icc(const std::uint8_t* icc_data,
+                                                               std::size_t icc_size) noexcept;
 
 // 从显示器 CIE xy 原生三原色与白点计算 sRGB → Display 3×3 矩阵（供单测与 DXGI 兜底调用）。
-DisplayColorMatrix3x3 compute_display_color_from_primaries(double rx, double ry, double gx,
-                                                           double gy, double bx, double by,
-                                                           double wx, double wy) noexcept;
+YACUT_API DisplayColorMatrix3x3 compute_display_color_from_primaries(double rx, double ry,
+                                                                     double gx, double gy,
+                                                                     double bx, double by,
+                                                                     double wx, double wy) noexcept;
 
 // 从原始 ICC 字节流通过 Windows WCS/ICM 烘焙完整 sRGB → Display 3D LUT（含 TRC 与校色 LUT）。
-DisplayColorLut3D bake_display_lut3d_from_icc(const std::uint8_t* icc_data, std::size_t icc_size,
-                                              std::uint32_t size = DisplayColorLut3D::kDefaultSize) noexcept;
+YACUT_API DisplayColorLut3D bake_display_lut3d_from_icc(
+    const std::uint8_t* icc_data, std::size_t icc_size,
+    std::uint32_t size = DisplayColorLut3D::kDefaultSize) noexcept;
 
 // 从线性光 3×3 矩阵烘焙 sRGB → Display 3D LUT（供 DXGI EDID 兜底与单测使用）。
-DisplayColorLut3D bake_display_lut3d_from_matrix(const DisplayColorMatrix3x3& matrix,
-                                                 std::uint32_t size = DisplayColorLut3D::kDefaultSize) noexcept;
+YACUT_API DisplayColorLut3D bake_display_lut3d_from_matrix(
+    const DisplayColorMatrix3x3& matrix,
+    std::uint32_t size = DisplayColorLut3D::kDefaultSize) noexcept;
 
 }  // namespace yacut::platform::windows

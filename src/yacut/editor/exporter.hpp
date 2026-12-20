@@ -22,6 +22,7 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
@@ -167,7 +168,7 @@ struct ExportSnapshot {
   core::Status error{};
 };
 
-class YACutExporter {
+class YACUT_API YACutExporter {
  public:
   using ProgressCallback = std::function<void(const ExportSnapshot&)>;
 

@@ -19,6 +19,7 @@
 
 #include "yacut/core/color_management.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/hal/media_info.hpp"
@@ -62,7 +63,7 @@ struct VulkanSwapchainOptions {
   bool prefer_hdr_output = false;
 };
 
-class VulkanSwapchain {
+class YACUT_API VulkanSwapchain {
  public:
   VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle,
                   VulkanSwapchainOptions options = {});

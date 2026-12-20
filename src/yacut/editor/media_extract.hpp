@@ -17,6 +17,7 @@
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
+#include "yacut/export.hpp"
 
 namespace yacut::editor {
 
@@ -41,7 +42,7 @@ struct ExtractAudioOptions {
 };
 
 // 单素材快速音频提取（只读音频流，不解码视频）。
-core::Status extract_audio(std::string_view media_path, std::string_view output_path,
-                           const ExtractAudioOptions& options = {});
+YACUT_API core::Status extract_audio(std::string_view media_path, std::string_view output_path,
+                                     const ExtractAudioOptions& options = {});
 
 }  // namespace yacut::editor

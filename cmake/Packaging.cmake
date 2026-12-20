@@ -1,4 +1,52 @@
-# Install rules, RPATH setup, and CPack archive configuration for YACut CLI.
+# Install rules, SDK CMake package export, RPATH setup, and CPack configuration.
+
+include(CMakePackageConfigHelpers)
+
+if(TARGET yacut)
+  if(APPLE)
+    set_target_properties(yacut PROPERTIES
+      INSTALL_RPATH "@loader_path"
+      BUILD_WITH_INSTALL_RPATH FALSE
+    )
+  elseif(UNIX)
+    set_target_properties(yacut PROPERTIES
+      INSTALL_RPATH "$ORIGIN"
+      BUILD_WITH_INSTALL_RPATH FALSE
+    )
+  endif()
+
+  install(TARGETS yacut
+    EXPORT YACutTargets
+    RUNTIME DESTINATION bin
+    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION lib
+    FILE_SET HEADERS DESTINATION include
+  )
+
+  install(EXPORT YACutTargets
+    FILE YACutTargets.cmake
+    NAMESPACE YACut::
+    DESTINATION lib/cmake/YACut
+  )
+
+  configure_package_config_file(
+    "${PROJECT_SOURCE_DIR}/cmake/YACutConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/YACutConfig.cmake"
+    INSTALL_DESTINATION lib/cmake/YACut
+  )
+
+  write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/YACutConfigVersion.cmake"
+    VERSION "${PROJECT_VERSION}"
+    COMPATIBILITY SameMajorVersion
+  )
+
+  install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/YACutConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/YACutConfigVersion.cmake"
+    DESTINATION lib/cmake/YACut
+  )
+endif()
 
 if(TARGET yacut_cli)
   if(APPLE)
