@@ -41,6 +41,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -48,6 +50,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
+            clang-tidy \
             cmake \
             ninja-build \
             pkg-config \
@@ -99,6 +102,18 @@ jobs:
 
       - name: Configure, build, and run unit + fuzz corpus tests (preset dev)
         run: python scripts/build/build.py --preset dev
+
+      - name: Run incremental clang-tidy gate (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            BASE_REF="${{ github.event.pull_request.base.sha }}"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE_REF="${{ github.event.before }}"
+          else
+            BASE_REF="HEAD~1"
+          fi
+          python scripts/ci/clang-tidy-diff.py --base "${BASE_REF}" --build-dir build/dev
 
       - name: Bundle & verify external C++20 SDK consumer
         run: |
