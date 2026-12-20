@@ -192,6 +192,10 @@ void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
                     "Set a non-negative integer duration in milliseconds.");
     }
   }
+
+  if (const json* ts = find_field(cp, "text_style"); ts != nullptr) {
+    validate_text_style_params(*ts, join_ptr(entry_ptr, "text_style"), ctx);
+  }
 }
 
 void validate_clip_params_section(const json& params, ValidatorContext& ctx) {

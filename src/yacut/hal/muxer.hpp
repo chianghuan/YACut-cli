@@ -50,11 +50,30 @@ struct AudioStreamParams {
   core::ChannelLayout channel_layout{};
 };
 
+// 封装器支持的软字幕编码。
+enum class SubtitleCodec : std::uint8_t {
+  mov_text = 0,
+  subrip = 1,
+  ass = 2,
+  webvtt = 3,
+};
+
+// 软字幕流参数：由导出层提供，封装阶段只透传流头与元数据。
+struct SubtitleStreamParams {
+  SubtitleCodec codec = SubtitleCodec::subrip;
+  std::string language;  // 可选 BCP-47 / ISO 639-2 语言标签（如 "en" / "zh-Hans" / "zho"）
+  std::string title;     // 可选轨道显示名称
+  bool is_default = false;
+  // ASS 流头（[Script Info] + [V4+ Styles]）或 mov_text tx3g 样式盒；可为空。
+  std::vector<std::uint8_t> extradata;
+};
+
 // 一路流的参数。按 open 时提供的顺序，其下标即 EncodedPacket::stream_index。
 struct StreamParams {
   StreamKind kind = StreamKind::video;
-  VideoStreamParams video;  // kind == video 时有效
-  AudioStreamParams audio;  // kind == audio 时有效
+  VideoStreamParams video;        // kind == video 时有效
+  AudioStreamParams audio;        // kind == audio 时有效
+  SubtitleStreamParams subtitle;  // kind == subtitle 时有效
 };
 
 struct MuxOptions {

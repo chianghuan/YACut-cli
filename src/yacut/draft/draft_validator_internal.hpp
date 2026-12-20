@@ -167,6 +167,7 @@ struct ValidatorContext {
   ValidationReport report;
   std::optional<PathResolver> path_resolver;
   std::unordered_set<std::string> declared_assets;
+  std::unordered_map<std::string, AssetKind> asset_kinds;
 
   struct ClipMeta {
     std::string track_id;
@@ -212,5 +213,16 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
 void validate_tracks(const json& root, ValidatorContext& ctx);
 
 void validate_params(const json& root, ValidatorContext& ctx);
+
+void validate_asset_text_fields(const json& val, const std::string& asset_id,
+                                const std::string& entry_ptr, ValidatorContext& ctx);
+
+void validate_subtitle_track_fields(const json& track_obj, const std::string& track_ptr,
+                                    ValidatorContext& ctx);
+
+void validate_text_clip_fields(const json& clip_obj, const std::string& clip_ptr,
+                               ValidatorContext& ctx);
+
+void validate_text_style_params(const json& field, const std::string& ptr, ValidatorContext& ctx);
 
 }  // namespace yacut::draft::validator_detail

@@ -212,6 +212,7 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
     ctx.declared_assets.insert(id);
     validate_asset_path(path_field->get<std::string>(), join_ptr(entry_ptr, "path"),
                         "ASSET_FILE_NOT_FOUND", ctx);
+    validate_asset_text_fields(val, id, entry_ptr, ctx);
 
     if (const json* idt_obj = find_field(val, "idt"); idt_obj != nullptr && !idt_obj->is_null()) {
       const std::string idt_ptr = join_ptr(entry_ptr, "idt");
@@ -430,6 +431,16 @@ bool is_parser_warning_already_covered(const std::string& warning,
   }
   if (warning.find("clips must be an array") != std::string::npos &&
       has_code("INVALID_CLIPS_TYPE")) {
+    return true;
+  }
+  if (warning.find(".kind:") != std::string::npos && has_code("INVALID_ASSET_KIND")) {
+    return true;
+  }
+  if (warning.find("text_style") != std::string::npos &&
+      (has_code("INVALID_TEXT_STYLE") || has_code("INVALID_FONT_WEIGHT") ||
+       has_code("INVALID_TEXT_ALIGN") || has_code("INVALID_TEXT_STYLE_NUMBER") ||
+       has_code("INVALID_TEXT_CONTENT") || has_code("INVALID_FONT_FAMILY") ||
+       has_code("INVALID_FONT_ASSET") || has_code("INVALID_BOOLEAN_FIELD"))) {
     return true;
   }
   return false;

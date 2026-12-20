@@ -136,11 +136,42 @@ struct ExportContainerOptions {
   std::vector<std::pair<std::string, std::string>> metadata;
 };
 
+enum class SubtitleExportMode : std::uint8_t {
+  burn_in = 0,  // 默认：渲染进视频帧（完整字体/排版/动效/HDR 参考白）
+  soft_mux,     // 写入容器独立字幕流（MP4 mov_text / MKV srt·ass / WebM webvtt）
+  none,         // 不导出字幕轨（输出干净画面 Clean Feed，仍可叠加 sidecar）
+};
+
+enum class SubtitleSoftCodec : std::uint8_t {
+  auto_select = 0,  // 按容器自动选择：mp4/mov->mov_text, mkv->subrip, webm->webvtt
+  mov_text,
+  subrip,
+  ass,
+  webvtt,
+};
+
+enum class SubtitleSidecarFormat : std::uint8_t {
+  none = 0,
+  srt,
+  vtt,
+  ass,
+};
+
+struct ExportSubtitleOptions {
+  SubtitleExportMode mode = SubtitleExportMode::burn_in;
+  SubtitleSoftCodec soft_codec = SubtitleSoftCodec::auto_select;
+  // 与 mode 正交，可自由叠加（如 none + srt 输出无字干净成片+外置字幕，或 burn_in + srt）。
+  SubtitleSidecarFormat sidecar_format = SubtitleSidecarFormat::none;
+  // 空列表表示全部字幕轨；非空时仅导出指定 track_id（多语言并存时可筛选主轨）。
+  std::vector<std::string> track_ids;
+};
+
 struct ExportConfig {
   std::string output_path;
   ExportContainerOptions container{};
   ExportVideoOptions video{};
   ExportAudioOptions audio{};
+  ExportSubtitleOptions subtitle{};
   // 导出时间线区间；export_out <= 0 表示导出至草稿总时长 duration()。
   std::chrono::nanoseconds export_in{0};
   std::chrono::nanoseconds export_out{0};

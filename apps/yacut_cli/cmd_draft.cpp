@@ -33,6 +33,84 @@ ExitCode emit_export_result(bool json_mode, bool ok, const json& payload, ExitCo
   return code;
 }
 
+std::optional<editor::SubtitleExportMode> parse_subtitle_mode(std::string_view raw) noexcept {
+  const std::string s = to_lower_ascii(raw);
+  if (s == "burn" || s == "burn_in") return editor::SubtitleExportMode::burn_in;
+  if (s == "soft" || s == "soft_mux") return editor::SubtitleExportMode::soft_mux;
+  if (s == "none") return editor::SubtitleExportMode::none;
+  return std::nullopt;
+}
+
+std::optional<editor::SubtitleSoftCodec> parse_subtitle_codec(std::string_view raw) noexcept {
+  const std::string s = to_lower_ascii(raw);
+  if (s == "auto" || s == "auto_select") return editor::SubtitleSoftCodec::auto_select;
+  if (s == "mov_text" || s == "tx3g") return editor::SubtitleSoftCodec::mov_text;
+  if (s == "srt" || s == "subrip") return editor::SubtitleSoftCodec::subrip;
+  if (s == "ass") return editor::SubtitleSoftCodec::ass;
+  if (s == "vtt" || s == "webvtt") return editor::SubtitleSoftCodec::webvtt;
+  return std::nullopt;
+}
+
+std::optional<editor::SubtitleSidecarFormat> parse_subtitle_sidecar(std::string_view raw) noexcept {
+  const std::string s = to_lower_ascii(raw);
+  if (s == "none") return editor::SubtitleSidecarFormat::none;
+  if (s == "srt") return editor::SubtitleSidecarFormat::srt;
+  if (s == "vtt" || s == "webvtt") return editor::SubtitleSidecarFormat::vtt;
+  if (s == "ass") return editor::SubtitleSidecarFormat::ass;
+  return std::nullopt;
+}
+
+std::vector<std::string> split_csv_ids(std::string_view raw) {
+  std::vector<std::string> out;
+  std::size_t pos = 0;
+  while (pos <= raw.size()) {
+    const std::size_t comma = raw.find(',', pos);
+    const std::string_view token =
+        (comma == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, comma - pos);
+    if (!token.empty()) {
+      out.emplace_back(token);
+    }
+    if (comma == std::string_view::npos) {
+      break;
+    }
+    pos = comma + 1U;
+  }
+  return out;
+}
+
+bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) noexcept {
+  if (!doc.topology) {
+    return false;
+  }
+  std::vector<const draft::DraftTrack*> sub_tracks;
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    if (track.kind == draft::TrackKind::subtitle) {
+      sub_tracks.push_back(&track);
+    }
+  }
+  if (sub_tracks.size() < 2U) {
+    return false;
+  }
+  for (std::size_t i = 0; i < sub_tracks.size(); ++i) {
+    for (std::size_t j = i + 1U; j < sub_tracks.size(); ++j) {
+      const draft::DraftTrack* a = sub_tracks[i];
+      const draft::DraftTrack* b = sub_tracks[j];
+      if (!a->asset_id.empty() || !b->asset_id.empty()) {
+        return true;
+      }
+      for (const draft::DraftClip& ca : a->clips) {
+        for (const draft::DraftClip& cb : b->clips) {
+          if (ca.timeline_start_ms < cb.timeline_end_ms &&
+              cb.timeline_start_ms < ca.timeline_end_ms) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 // ---- Subcommand: validate --------------------------------------------------
@@ -144,6 +222,7 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
     editor::PreflightEnvironment env = editor::default_preflight_environment();
     env.canvas_width = canvas_w;
     env.canvas_height = canvas_h;
+    env.has_overlapping_subtitle_tracks = detect_overlapping_subtitle_tracks(doc);
     const editor::PreflightReport preflight =
         editor::validate_preset_compatibility(editor_cfg, export_cfg, env);
     diagnostics = serialize_diagnostics(preflight);
@@ -231,6 +310,10 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   std::optional<std::uint64_t> bitrate;
   std::optional<std::int64_t> in_ms;
   std::optional<std::int64_t> out_ms;
+  std::optional<editor::SubtitleExportMode> subtitle_mode;
+  std::optional<editor::SubtitleSoftCodec> subtitle_codec;
+  std::optional<editor::SubtitleSidecarFormat> subtitle_sidecar;
+  std::optional<std::vector<std::string>> subtitle_tracks;
   bool no_video = false;
   bool no_audio = false;
   bool cpu_only = false;
@@ -243,6 +326,8 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
       std::cout << "Usage: yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
                    "  [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
                    "  [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
+                   "  [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt]\n"
+                   "  [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>]\n"
                    "  [--resource-root <dir>] [--json]\n";
       return ExitCode::ok;
     } else if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
@@ -293,6 +378,29 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
       no_audio = true;
     } else if (arg == "--cpu") {
       cpu_only = true;
+    } else if (arg == "--subtitles" && i + 1 < args.size()) {
+      subtitle_mode = parse_subtitle_mode(args[++i]);
+      if (!subtitle_mode.has_value()) {
+        return emit_error(json_any, "export", "invalid_argument",
+                          "invalid --subtitles value (expected burn|soft|none)",
+                          ExitCode::usage_error);
+      }
+    } else if (arg == "--subtitle-codec" && i + 1 < args.size()) {
+      subtitle_codec = parse_subtitle_codec(args[++i]);
+      if (!subtitle_codec.has_value()) {
+        return emit_error(json_any, "export", "invalid_argument",
+                          "invalid --subtitle-codec value (expected auto|mov_text|srt|ass|vtt)",
+                          ExitCode::usage_error);
+      }
+    } else if (arg == "--subtitle-sidecar" && i + 1 < args.size()) {
+      subtitle_sidecar = parse_subtitle_sidecar(args[++i]);
+      if (!subtitle_sidecar.has_value()) {
+        return emit_error(json_any, "export", "invalid_argument",
+                          "invalid --subtitle-sidecar value (expected none|srt|vtt|ass)",
+                          ExitCode::usage_error);
+      }
+    } else if (arg == "--subtitle-tracks" && i + 1 < args.size()) {
+      subtitle_tracks = split_csv_ids(args[++i]);
     } else if (arg == "--resource-root" && i + 1 < args.size()) {
       resource_root = args[++i];
     } else if (!arg.empty() && arg[0] == '-') {
@@ -350,8 +458,17 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   }
   if (in_ms.has_value()) export_cfg.export_in = std::chrono::milliseconds(*in_ms);
   if (out_ms.has_value()) export_cfg.export_out = std::chrono::milliseconds(*out_ms);
-  if (no_video) export_cfg.video.enabled = false;
+  if (no_video) {
+    export_cfg.video.enabled = false;
+    if (!subtitle_mode.has_value()) {
+      export_cfg.subtitle.mode = editor::SubtitleExportMode::none;
+    }
+  }
   if (no_audio) export_cfg.audio.enabled = false;
+  if (subtitle_mode.has_value()) export_cfg.subtitle.mode = *subtitle_mode;
+  if (subtitle_codec.has_value()) export_cfg.subtitle.soft_codec = *subtitle_codec;
+  if (subtitle_sidecar.has_value()) export_cfg.subtitle.sidecar_format = *subtitle_sidecar;
+  if (subtitle_tracks.has_value()) export_cfg.subtitle.track_ids = *subtitle_tracks;
 
   std::string err_code;
   std::string err_msg;
@@ -371,6 +488,7 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   editor::PreflightEnvironment env = editor::default_preflight_environment();
   env.canvas_width = ed.canvas_width();
   env.canvas_height = ed.canvas_height();
+  env.has_overlapping_subtitle_tracks = detect_overlapping_subtitle_tracks(ed.document());
 
   const editor::PreflightReport preflight =
       editor::validate_preset_compatibility(editor_cfg, export_cfg, env);

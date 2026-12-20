@@ -99,4 +99,26 @@ std::optional<core::AnimValue> parse_anim_value_json(const nlohmann::json& field
 
 nlohmann::json serialize_anim_value_json(const core::AnimValue& value);
 
+// ---------- 字幕/字体/文本 JSON 编解码（实现于 draft_json_text.cpp） ----------
+
+void parse_asset_text_fields(const nlohmann::json& obj, const std::string& asset_id,
+                             DraftAsset& out_asset, std::vector<std::string>& warnings);
+
+void serialize_asset_text_fields(const DraftAsset& asset, nlohmann::json& out_entry);
+
+void parse_subtitle_track_fields(const nlohmann::json& track_obj, const std::string& track_id,
+                                 DraftTrack& out_track, std::vector<std::string>& warnings);
+
+void serialize_subtitle_track_fields(const DraftTrack& track, nlohmann::json& out_track_obj);
+
+void parse_text_clip_fields(const nlohmann::json& clip_obj, const std::string& label,
+                            DraftClip& out_clip, std::vector<std::string>& warnings);
+
+void serialize_text_clip_fields(const DraftClip& clip, nlohmann::json& out_clip_obj);
+
+void apply_text_style_params_obj(const nlohmann::json& field, const std::string& label,
+                                 TextStyleParams& dst, std::vector<std::string>* warnings);
+
+void serialize_text_style_params(const TextStyleParams& style, nlohmann::json& out_entry);
+
 }  // namespace yacut::draft::detail

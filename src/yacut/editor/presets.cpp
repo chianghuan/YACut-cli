@@ -386,6 +386,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.container.format = "wav";
       cfg.container.fast_start = false;
       cfg.video.enabled = false;
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.sample_rate = 48000U;
       cfg.audio.channel_count = 2U;
@@ -395,6 +396,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
     case ExportPreset::audio_podcast_m4a:
       cfg.container.format = "m4a";
       cfg.video.enabled = false;
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::aac_lc;
       cfg.audio.sample_rate = 48000U;
       cfg.audio.channel_count = 2U;
@@ -405,6 +407,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.container.format = "wav";
       cfg.container.fast_start = false;
       cfg.video.enabled = false;
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::pcm_s16le;
       cfg.audio.sample_rate = 16000U;
       cfg.audio.channel_count = 1U;
@@ -563,6 +566,44 @@ PreflightReport validate_preset_compatibility(const EditorConfig& editor_cfg,
                   "disabled in this build.",
                   "web_modern_av1");
       }
+    }
+  }
+
+  // 字幕导出策略与容器/音视频一致性预检（docs/subtitle_and_font_design.md §3.3）。
+  const auto& sub = export_cfg.subtitle;
+  if (!export_cfg.video.enabled) {
+    if (sub.mode == SubtitleExportMode::burn_in || sub.mode == SubtitleExportMode::soft_mux) {
+      push_diag(report, PreflightSeverity::error, "subtitle.audio_only_incompatible",
+                "Audio-only export (video.enabled=false) does not support burn_in or soft_mux "
+                "subtitles; use subtitle.mode=none (optionally with sidecar_format).");
+    }
+  } else {
+    if (sub.mode == SubtitleExportMode::soft_mux) {
+      const bool is_mp4_mov = (fmt == "mp4" || fmt == "mov");
+      const bool is_mkv = (fmt == "mkv" || fmt == "matroska");
+      const bool is_webm = (fmt == "webm");
+      if (!is_mp4_mov && !is_mkv && !is_webm) {
+        push_diag(report, PreflightSeverity::error, "subtitle.container_unsupported",
+                  "Container '" + fmt + "' does not support soft_mux subtitle streams.");
+      } else if (is_mp4_mov && sub.soft_codec != SubtitleSoftCodec::auto_select &&
+                 sub.soft_codec != SubtitleSoftCodec::mov_text) {
+        push_diag(report, PreflightSeverity::error, "subtitle.codec_incompatible",
+                  "Container '" + fmt + "' only supports mov_text soft subtitles.");
+      } else if (is_mkv && sub.soft_codec == SubtitleSoftCodec::mov_text) {
+        push_diag(report, PreflightSeverity::error, "subtitle.codec_incompatible",
+                  "MKV container does not support mov_text soft subtitles; use subrip, ass, or "
+                  "webvtt.");
+      } else if (is_webm && sub.soft_codec != SubtitleSoftCodec::auto_select &&
+                 sub.soft_codec != SubtitleSoftCodec::webvtt) {
+        push_diag(report, PreflightSeverity::error, "subtitle.codec_incompatible",
+                  "WebM container only supports webvtt soft subtitles.");
+      }
+    }
+    if (sub.mode == SubtitleExportMode::burn_in && env.has_overlapping_subtitle_tracks &&
+        sub.track_ids.empty()) {
+      push_diag(report, PreflightSeverity::warning, "subtitle.overlapping_tracks",
+                "Multiple overlapping subtitle tracks detected in burn_in mode; "
+                "specify subtitle.track_ids (--subtitle-tracks) to avoid overlapping text.");
     }
   }
 

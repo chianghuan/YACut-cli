@@ -205,7 +205,15 @@ const char* blend_mode_name(core::BlendMode mode) noexcept {
 }
 
 const char* track_kind_name(TrackKind kind) noexcept {
-  return kind == TrackKind::audio ? "audio" : "video";
+  switch (kind) {
+    case TrackKind::video:
+      return "video";
+    case TrackKind::audio:
+      return "audio";
+    case TrackKind::subtitle:
+      return "subtitle";
+  }
+  return "video";
 }
 
 const char* clip_kind_name(ClipKind kind) noexcept {
@@ -216,6 +224,8 @@ const char* clip_kind_name(ClipKind kind) noexcept {
       return "image";
     case ClipKind::audio:
       return "audio";
+    case ClipKind::text:
+      return "text";
   }
   return "video";
 }
@@ -342,6 +352,7 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
           }
         }
       }
+      detail::parse_asset_text_fields(val, id, asset, warnings);
       media.assets.emplace(id, std::move(asset));
       continue;
     }
@@ -381,6 +392,10 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     } else if (track_kind == TrackKind::video && *type == "image") {
       clip_kind = ClipKind::image;
       valid_type = true;
+    } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
+               *type == "text") {
+      clip_kind = ClipKind::text;
+      valid_type = true;
     } else if (track_kind == TrackKind::audio && *type == "audio") {
       clip_kind = ClipKind::audio;
       valid_type = true;
@@ -390,10 +405,12 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     warnings.push_back(label + ": missing or mismatched type; skipped");
     return;
   }
-  const bool is_image = (clip_kind == ClipKind::image);
+  const bool is_static = (clip_kind == ClipKind::image || clip_kind == ClipKind::text);
 
-  const auto asset_id = read_string(clip_object, "asset");
-  if (!asset_id) {
+  std::string asset_id_val;
+  if (const auto asset_id = read_string(clip_object, "asset"); asset_id.has_value()) {
+    asset_id_val = *asset_id;
+  } else if (clip_kind != ClipKind::text) {
     warnings.push_back(label + ": missing asset; skipped");
     return;
   }
@@ -419,7 +436,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   }
 
   std::int64_t source_begin = 0;
-  if (!is_image) {
+  if (!is_static) {
     const json* source_object = find_field(clip_object, "source");
     if (source_object == nullptr || !source_object->is_object()) {
       warnings.push_back(label + ": source must be an object; skipped");
@@ -434,7 +451,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   }
 
   bool reversed = false;
-  if (!is_image && find_field(clip_object, "reversed") != nullptr) {
+  if (!is_static && find_field(clip_object, "reversed") != nullptr) {
     const auto value = read_bool(clip_object, "reversed");
     if (value) {
       reversed = *value;
@@ -444,7 +461,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   }
 
   double speed = 1.0;
-  if (!is_image && find_field(clip_object, "speed") != nullptr) {
+  if (!is_static && find_field(clip_object, "speed") != nullptr) {
     const auto value = read_number(clip_object, "speed");
     if (!value) {
       warnings.push_back(label + ": speed must be a number; using 1.0");
@@ -456,7 +473,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   }
 
   bool preserve_pitch = true;
-  if (!is_image && find_field(clip_object, "preserve_pitch") != nullptr) {
+  if (!is_static && find_field(clip_object, "preserve_pitch") != nullptr) {
     const auto value = read_bool(clip_object, "preserve_pitch");
     if (value) {
       preserve_pitch = *value;
@@ -497,7 +514,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   DraftClip clip;
   clip.id = *clip_str_id;
   clip.kind = clip_kind;
-  clip.asset_id = *asset_id;
+  clip.asset_id = std::move(asset_id_val);
   clip.layer = layer;
   clip.timeline_start_ms = *start;
   clip.timeline_end_ms = *end;
@@ -506,6 +523,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   clip.preserve_pitch = preserve_pitch;
   clip.reversed = reversed;
   clip.has_audio = has_audio;
+  detail::parse_text_clip_fields(clip_object, label, clip, warnings);
 
   if (const json* effects_arr = find_field(clip_object, "effects");
       effects_arr != nullptr && !effects_arr->is_null()) {
@@ -699,28 +717,31 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
       track.kind = TrackKind::video;
     } else if (kind && *kind == "audio") {
       track.kind = TrackKind::audio;
+    } else if (kind && *kind == "subtitle") {
+      track.kind = TrackKind::subtitle;
     } else {
       warnings.push_back("track '" + *id + "': unknown kind; skipped");
       continue;
     }
+    detail::parse_subtitle_track_fields(track_obj, track.id, track, warnings);
 
     const json* clips = find_field(track_obj, "clips");
     if (clips != nullptr) {
       if (!clips->is_array()) {
-        warnings.push_back("track '" + *id + "': clips must be an array; ignored");
+        warnings.push_back("track '" + track.id + "': clips must be an array; ignored");
       } else {
         std::unordered_set<std::string> seen_clip_ids;
         track.clips.reserve(clips->size());
         const std::uint32_t default_layer =
             (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(index) : 0U;
         for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
-          parse_clip((*clips)[c_idx], c_idx, *id, track.kind, default_layer, seen_clip_ids, track,
-                     warnings);
+          parse_clip((*clips)[c_idx], c_idx, track.id, track.kind, default_layer, seen_clip_ids,
+                     track, warnings);
         }
         track.normalize_clips();
       }
     }
-    parse_transitions(track_obj, *id, track.kind, seen_transition_ids, track, warnings);
+    parse_transitions(track_obj, track.id, track.kind, seen_transition_ids, track, warnings);
     topology.tracks.push_back(std::move(track));
   }
 }
@@ -772,8 +793,8 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
   }
 
   DraftClipParams cp = target.clip_params(track_id, clip_id);
-  const bool is_video_track = (track_kind == TrackKind::video);
-  const bool is_image = (clip_kind == ClipKind::image);
+  const bool is_video_track = (track_kind == TrackKind::video || track_kind == TrackKind::subtitle);
+  const bool is_image = (clip_kind == ClipKind::image || clip_kind == ClipKind::text);
 
   // 扁平几何变换字段（支持标量或关键帧曲线）：仅视频轨生效。
   const auto read_anim_field = [&](const char* key, double default_val,
@@ -880,6 +901,14 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
       } else {
         push_warning(warnings, label + ".fade_out: must be a non-negative integer; ignored");
       }
+    }
+  }
+
+  if (const json* ts = find_field(obj, "text_style"); ts != nullptr) {
+    if (clip_kind != ClipKind::text) {
+      push_warning(warnings, label + ".text_style: only supported on text clips; ignored");
+    } else {
+      detail::apply_text_style_params_obj(*ts, label, cp.text_style, warnings);
     }
   }
 
@@ -1195,6 +1224,7 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         entry["color_override"] = std::move(co_obj);
       }
     }
+    detail::serialize_asset_text_fields(asset, entry);
     assets_obj[id] = std::move(entry);
   }
   root["assets"] = std::move(assets_obj);
@@ -1207,6 +1237,7 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
     json track_obj = json::object();
     track_obj["id"] = track.id;
     track_obj["kind"] = track_kind_name(track.kind);
+    detail::serialize_subtitle_track_fields(track, track_obj);
 
     const std::uint32_t default_layer =
         (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(track_idx) : 0U;
@@ -1216,12 +1247,14 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       json clip_obj = json::object();
       clip_obj["id"] = clip.id;
       clip_obj["type"] = clip_kind_name(clip.kind);
-      clip_obj["asset"] = clip.asset_id;
+      if (clip.kind != ClipKind::text || !clip.asset_id.empty()) {
+        clip_obj["asset"] = clip.asset_id;
+      }
       if (clip.layer != default_layer) {
         clip_obj["layer"] = clip.layer;
       }
       clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
-      if (clip.kind != ClipKind::image) {
+      if (clip.kind != ClipKind::image && clip.kind != ClipKind::text) {
         clip_obj["source"] = json{{"in", clip.source_in_ms}};
         if (clip.speed != 1.0) {
           clip_obj["speed"] = clip.speed;
@@ -1236,6 +1269,7 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
           clip_obj["has_audio"] = false;
         }
       }
+      detail::serialize_text_clip_fields(clip, clip_obj);
       if (!clip.effects.empty()) {
         json fx_arr = json::array();
         for (const DraftClipEffect& fx : clip.effects) {
@@ -1363,6 +1397,9 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (cp.fade_out_ms != 0) {
           entry["fade_out"] = cp.fade_out_ms;
+        }
+        if (cp.text_style != TextStyleParams{}) {
+          detail::serialize_text_style_params(cp.text_style, entry);
         }
         if (!entry.empty()) {
           const bool unique_id = clip_id_counts[clip_id] <= 1U;

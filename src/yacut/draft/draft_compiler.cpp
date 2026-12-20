@@ -176,11 +176,13 @@ TrackExpansionResult expand_track_clips_and_transitions(
       continue;
     }
 
-    const bool is_image = (clip_spec.kind == ClipKind::image);
+    const bool is_image = (clip_spec.kind == ClipKind::image || clip_spec.kind == ClipKind::text);
     const bool valid_kind =
         (track_spec.kind == TrackKind::video &&
-         (clip_spec.kind == ClipKind::video || clip_spec.kind == ClipKind::image)) ||
-        (track_spec.kind == TrackKind::audio && clip_spec.kind == ClipKind::audio);
+         (clip_spec.kind == ClipKind::video || clip_spec.kind == ClipKind::image ||
+          clip_spec.kind == ClipKind::text)) ||
+        (track_spec.kind == TrackKind::audio && clip_spec.kind == ClipKind::audio) ||
+        (track_spec.kind == TrackKind::subtitle && clip_spec.kind == ClipKind::text);
     if (!valid_kind) {
       push_warning(warnings, label + ": mismatched clip kind; skipped");
       continue;
@@ -337,11 +339,13 @@ TrackExpansionResult expand_track_clips_and_transitions(
 
   // 防单轨 3 路交叠：同一片段左右两端同时存在转场时，按比例裁剪使两交叠区互不侵占。
   for (std::size_t i = 0; i < out.clips.size(); ++i) {
-    if (!left_tr_for_clip[i].has_value() || !right_tr_for_clip[i].has_value()) {
+    const std::optional<std::size_t> left_opt = left_tr_for_clip[i];
+    const std::optional<std::size_t> right_opt = right_tr_for_clip[i];
+    if (!left_opt.has_value() || !right_opt.has_value()) {
       continue;
     }
-    ExpandedTransition& left_tr = candidates[*left_tr_for_clip[i]];
-    ExpandedTransition& right_tr = candidates[*right_tr_for_clip[i]];
+    ExpandedTransition& left_tr = candidates[*left_opt];
+    ExpandedTransition& right_tr = candidates[*right_opt];
     const std::int64_t consume_l =
         (left_tr.spec->layout == TransitionLayout::ripple) ? left_tr.effective_dur_ms : left_tr.post_ms;
     const std::int64_t consume_r =
@@ -482,7 +486,8 @@ void populate_clip_effect_params(EffectParams& out, TrackId track_id, ClipId cli
                                  const DraftCanvas& canvas, bool is_image,
                                  std::int64_t effective_fade_in_ms,
                                  std::int64_t effective_fade_out_ms) {
-  if (track_kind == TrackKind::video && clip_has_visual_override(cp)) {
+  if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
+      clip_has_visual_override(cp)) {
     out.set(track_id, clip_id, compile_animated_layer_params(cp, canvas));
   }
   const bool need_clip_audio_entry =
@@ -668,10 +673,12 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       result.warnings.push_back("asset '" + id + "': path must be a relative POSIX path");
       continue;
     }
-    const core::Status opened = opener.open(id, resolved.value());
-    if (!opened.ok()) {
-      result.warnings.push_back("asset '" + id + "': cannot open '" + resolved.value() + "'");
-      continue;
+    if (asset.kind == AssetKind::media) {
+      const core::Status opened = opener.open(id, resolved.value());
+      if (!opened.ok()) {
+        result.warnings.push_back("asset '" + id + "': cannot open '" + resolved.value() + "'");
+        continue;
+      }
     }
     const AssetId runtime_id = registry.intern_asset(id);
     result.assets.emplace(id, runtime_id);
@@ -738,6 +745,21 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       const std::string label =
           "track '" + track_spec.id + "' clip #" + std::to_string(exp.spec_index);
 
+      const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
+      if (clip_spec.kind == ClipKind::text) {
+        if (!clip_spec.font_asset_id.empty() &&
+            result.assets.find(clip_spec.font_asset_id) == result.assets.end()) {
+          result.warnings.push_back(label + ": font asset '" + clip_spec.font_asset_id +
+                                    "' is unavailable");
+        }
+        const ClipId text_clip_id = registry.intern_clip(
+            DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
+        expanded_clip_ids[idx] = text_clip_id;
+        populate_clip_effect_params(result.effect_params, track, text_clip_id, track_spec.kind, cp,
+                                    media.canvas, /*is_image=*/true, 0, 0);
+        continue;
+      }
+
       const auto asset_it = result.assets.find(clip_spec.asset_id);
       const bool offline = (asset_it == result.assets.end());
       if (offline) {
@@ -745,7 +767,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
                                   "' is unavailable; clip kept offline");
       }
 
-      const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
       const bool clip_static_zero = (cp.volume.is_constant() && cp.volume.constant <= 0.0);
       const bool strip_audio = exp.is_image ||
                                (clip_spec.kind == ClipKind::video && !clip_spec.has_audio) ||
@@ -910,7 +931,8 @@ EffectParams build_effect_params(const DraftDocument& document,
     if (!track_id) {
       continue;
     }
-    populate_track_audio_params(out, *track_id, params.track_params(track_spec.id));
+    const TrackId resolved_track_id = *track_id;
+    populate_track_audio_params(out, resolved_track_id, params.track_params(track_spec.id));
 
     const TrackExpansionResult expanded =
         expand_track_clips_and_transitions(track_spec, seen_transition_ids, nullptr);
@@ -922,12 +944,14 @@ EffectParams build_effect_params(const DraftDocument& document,
       if (!clip_id) {
         continue;
       }
+      const ClipId resolved_clip_id = *clip_id;
       const std::int64_t effective_fade_in_ms =
           exp.is_image ? 0 : std::max(cp.fade_in_ms, exp.transition_fade_in_ms);
       const std::int64_t effective_fade_out_ms =
           exp.is_image ? 0 : std::max(cp.fade_out_ms, exp.transition_fade_out_ms);
-      populate_clip_effect_params(out, *track_id, *clip_id, track_spec.kind, cp, canvas,
-                                  exp.is_image, effective_fade_in_ms, effective_fade_out_ms);
+      populate_clip_effect_params(out, resolved_track_id, resolved_clip_id, track_spec.kind, cp,
+                                  canvas, exp.is_image, effective_fade_in_ms,
+                                  effective_fade_out_ms);
     }
   }
 

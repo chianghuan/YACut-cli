@@ -165,6 +165,63 @@ AVCodecID audio_codec_id(hal::AudioCodec codec) noexcept {
   return AV_CODEC_ID_NONE;
 }
 
+AVCodecID subtitle_codec_id(hal::SubtitleCodec codec) noexcept {
+  switch (codec) {
+    case hal::SubtitleCodec::mov_text:
+      return AV_CODEC_ID_MOV_TEXT;
+    case hal::SubtitleCodec::subrip:
+      return AV_CODEC_ID_SUBRIP;
+    case hal::SubtitleCodec::ass:
+      return AV_CODEC_ID_ASS;
+    case hal::SubtitleCodec::webvtt:
+      return AV_CODEC_ID_WEBVTT;
+  }
+  return AV_CODEC_ID_NONE;
+}
+
+// 3GPP Timed Text (tx3g / mov_text) 最小默认样本描述盒（居中底部、18pt 白字 Serif）。
+constexpr std::array<std::uint8_t, 48> kDefaultMovTextExtradata = {
+    0x00, 0x00, 0x00, 0x00,  // displayFlags
+    0x01, 0xFF,              // horizontalJustification (center), verticalJustification (bottom)
+    0x00, 0x00, 0x00, 0x00,  // backgroundColorRgba
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,  // defaultTextBox
+    0x00, 0x00, 0x00, 0x00,  // startChar, endChar
+    0x00, 0x01,              // fontID = 1
+    0x00, 0x12,              // faceStyleFlags = 0, fontSize = 18
+    0xFF, 0xFF, 0xFF, 0xFF,  // textColorRgba (white)
+    0x00, 0x00, 0x00, 0x12,  // ftab box size = 18
+    'f',  't',  'a',  'b',   // ftab
+    0x00, 0x01,              // entryCount = 1
+    0x00, 0x01,              // fontID = 1
+    0x05,                    // fontNameLength = 5
+    'S',  'e',  'r',  'i',  'f',
+};
+
+std::string to_mux_language_tag(std::string_view tag) {
+  if (tag.empty()) {
+    return {};
+  }
+  const std::size_t sep = tag.find_first_of("-_");
+  const std::string_view primary = (sep == std::string_view::npos) ? tag : tag.substr(0, sep);
+  std::string lower(primary);
+  for (char& ch : lower) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  static constexpr std::pair<std::string_view, std::string_view> kIso639Map[] = {
+      {"zh", "zho"}, {"en", "eng"}, {"ja", "jpn"}, {"ko", "kor"}, {"fr", "fra"},
+      {"de", "deu"}, {"es", "spa"}, {"ru", "rus"}, {"pt", "por"}, {"it", "ita"},
+      {"ar", "ara"}, {"hi", "hin"}, {"vi", "vie"}, {"th", "tha"},
+  };
+  for (const auto& [src, dst] : kIso639Map) {
+    if (lower == src) {
+      return std::string(dst);
+    }
+  }
+  return normalize_language_tag(lower);
+}
+
 // 视频时间基取 1/fps，由帧时长反推；无效帧时长退化为 1/30。
 AVRational video_time_base(std::chrono::nanoseconds frame_duration) noexcept {
   if (frame_duration.count() <= 0) {
@@ -326,6 +383,7 @@ class Muxer::Impl {
 
   core::Status configure_video(AVStream* stream, const hal::VideoStreamParams& parameters);
   core::Status configure_audio(AVStream* stream, const hal::AudioStreamParams& parameters);
+  core::Status configure_subtitle(AVStream* stream, const hal::SubtitleStreamParams& parameters);
   void refresh_durations() noexcept;
 
   core::TokenTracer tracer_;
@@ -512,6 +570,39 @@ core::Status Muxer::Impl::configure_audio(AVStream* stream,
   return core::ErrorCode::unsupported_format;
 }
 
+core::Status Muxer::Impl::configure_subtitle(AVStream* stream,
+                                             const hal::SubtitleStreamParams& parameters) {
+  AVCodecParameters* codecpar = stream->codecpar;
+  codecpar->codec_type = AVMEDIA_TYPE_SUBTITLE;
+  codecpar->codec_id = subtitle_codec_id(parameters.codec);
+  if (codecpar->codec_id == AV_CODEC_ID_NONE) {
+    return core::ErrorCode::unsupported_format;
+  }
+  stream->time_base = AVRational{1, 1000};
+  if (!parameters.extradata.empty()) {
+    if (!attach_extradata(codecpar, parameters.extradata)) {
+      return core::ErrorCode::container_write_failed;
+    }
+  } else if (parameters.codec == hal::SubtitleCodec::mov_text) {
+    if (!attach_extradata(codecpar, kDefaultMovTextExtradata)) {
+      return core::ErrorCode::container_write_failed;
+    }
+  }
+  if (!parameters.language.empty()) {
+    const std::string lang = to_mux_language_tag(parameters.language);
+    if (!lang.empty()) {
+      av_dict_set(&stream->metadata, "language", lang.c_str(), 0);
+    }
+  }
+  if (!parameters.title.empty()) {
+    av_dict_set(&stream->metadata, "title", parameters.title.c_str(), 0);
+  }
+  if (parameters.is_default) {
+    stream->disposition |= AV_DISPOSITION_DEFAULT;
+  }
+  return {};
+}
+
 core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
                                   std::span<const hal::StreamParams> streams,
                                   const hal::MuxOptions& mux_options) {
@@ -536,8 +627,22 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
            parameters.audio.channel_layout.channels != parameters.audio.channel_count)) {
         return reject("audio channel layout does not match channel count");
       }
+    } else if (parameters.kind == hal::StreamKind::subtitle) {
+      if (subtitle_codec_id(parameters.subtitle.codec) == AV_CODEC_ID_NONE) {
+        return reject("unsupported subtitle codec");
+      }
+      const bool is_mp4_mov = (format == "mp4" || format == "mov");
+      const bool is_mkv = (format == "mkv" || format == "matroska");
+      const bool is_webm = (format == "webm");
+      const bool compatible =
+          (is_mp4_mov && parameters.subtitle.codec == hal::SubtitleCodec::mov_text) ||
+          (is_mkv && parameters.subtitle.codec != hal::SubtitleCodec::mov_text) ||
+          (is_webm && parameters.subtitle.codec == hal::SubtitleCodec::webvtt);
+      if (!compatible) {
+        return reject("subtitle codec is incompatible with container format");
+      }
     } else {
-      return reject("only video and audio streams can be muxed");
+      return reject("only video, audio, and subtitle streams can be muxed");
     }
   }
 
@@ -580,7 +685,7 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
         state.frame_duration_rational =
             AVRational{static_cast<int>(tb.fps_den), static_cast<int>(tb.fps_num)};
       }
-    } else {
+    } else if (parameters.kind == hal::StreamKind::audio) {
       status = configure_audio(stream, parameters.audio);
       state.frame_duration = parameters.audio.frame_duration;
       if (parameters.audio.sample_rate > 0) {
@@ -606,6 +711,8 @@ core::Status Muxer::Impl::open(const std::string& path, std::string_view format,
             break;
         }
       }
+    } else if (parameters.kind == hal::StreamKind::subtitle) {
+      status = configure_subtitle(stream, parameters.subtitle);
     }
     if (!status.ok()) {
       close();
@@ -726,10 +833,13 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
       return core::ErrorCode::mux_pts_not_monotonic;
     }
     if (state.has_last_dts) {
+      const bool allow_equal = (packet.kind == hal::StreamKind::subtitle);
       const bool non_increasing =
           state.has_last_raw_dts
-              ? (av_compare_ts(packet.raw_dts, pkt_tb, state.last_raw_dts, state.last_raw_tb) <= 0)
-              : (packet.dts <= state.last_dts);
+              ? (allow_equal
+                     ? (av_compare_ts(packet.raw_dts, pkt_tb, state.last_raw_dts, state.last_raw_tb) < 0)
+                     : (av_compare_ts(packet.raw_dts, pkt_tb, state.last_raw_dts, state.last_raw_tb) <= 0))
+              : (allow_equal ? (packet.dts < state.last_dts) : (packet.dts <= state.last_dts));
       if (non_increasing) {
         tracer_.logf(core::LogLevel::warn, core::TraceContext{},
                      "mux: stream %u dts is not strictly increasing", packet.stream_index);
@@ -742,7 +852,9 @@ core::Status Muxer::Impl::submit_packet(const hal::EncodedPacket& packet) {
                    "mux: stream %u packet pts < dts", packet.stream_index);
       return core::ErrorCode::mux_pts_not_monotonic;
     }
-    if (state.has_last_dts && packet.dts <= state.last_dts) {
+    const bool allow_equal = (packet.kind == hal::StreamKind::subtitle);
+    if (state.has_last_dts &&
+        (allow_equal ? (packet.dts < state.last_dts) : (packet.dts <= state.last_dts))) {
       tracer_.logf(core::LogLevel::warn, core::TraceContext{},
                    "mux: stream %u dts is not strictly increasing", packet.stream_index);
       return core::ErrorCode::mux_pts_not_monotonic;

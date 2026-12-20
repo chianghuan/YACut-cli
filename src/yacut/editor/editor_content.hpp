@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/runtime/request.hpp"
@@ -44,6 +45,28 @@ using AssetIdtTable = std::unordered_map<core::AssetId, AssetIdtEntry>;
 using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifierSpec>;
 using ClipEffectTable = std::unordered_map<core::ClipId, std::vector<core::ClipEffectSpec>>;
 
+struct SubtitleClipEntry {
+  std::string id;
+  std::int64_t timeline_start_ms = 0;
+  std::int64_t timeline_end_ms = 0;
+  std::string text;
+  std::string font_family;
+  double font_size = 48.0;
+  bool bold = false;
+  bool italic = false;
+  bool underline = false;
+  std::string color = "#FFFFFFFF";
+  std::string stroke_color = "#000000FF";
+  double stroke_width = 0.0;
+};
+
+struct SubtitleTrackEntry {
+  std::string id;
+  std::string language;
+  std::string asset_path;
+  std::vector<SubtitleClipEntry> clips;
+};
+
 // 播放器与编辑器所需的全部内容快照，创建/重建时整份拷贝，运行期只读。
 // NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct EditorContent {
@@ -54,6 +77,7 @@ struct EditorContent {
   ClipEffectTable clip_effects;
   EffectPackageBindingTable effect_package_bindings;
   AssetIdtTable asset_idts;
+  std::vector<SubtitleTrackEntry> subtitle_tracks;
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
   std::chrono::nanoseconds duration{0};
@@ -97,6 +121,8 @@ struct EditorContent {
     }
     return false;
   }
+
+  bool has_subtitle_tracks() const noexcept { return !subtitle_tracks.empty(); }
 };
 
 }  // namespace yacut::editor

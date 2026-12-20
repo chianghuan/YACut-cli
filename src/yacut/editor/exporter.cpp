@@ -29,6 +29,7 @@
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/export_committers.hpp"
+#include "yacut/editor/export_subtitle.hpp"
 #include "yacut/editor/export_wav.hpp"
 #include "yacut/editor/editor_pipeline.hpp"
 #include "yacut/ffmpeg/audio_encoder.hpp"
@@ -710,8 +711,10 @@ class YACutExporter::Impl {
 
   core::Status open_export_muxer(const RunContext& run, const hal::IVideoEncoder* video_encoder,
                                  const hal::AudioStreamParams& audio_stream_params,
+                                 const detail::PreparedSubtitleExport& subtitle_export,
                                  ffmpeg::Muxer& muxer, std::uint8_t& video_stream_idx,
-                                 std::uint8_t& audio_stream_idx) const {
+                                 std::uint8_t& audio_stream_idx,
+                                 std::vector<std::uint8_t>& subtitle_stream_indices) const {
     std::vector<hal::StreamParams> streams;
     if (run.has_video) {
       video_stream_idx = static_cast<std::uint8_t>(streams.size());
@@ -726,6 +729,17 @@ class YACutExporter::Impl {
       ap.kind = hal::StreamKind::audio;
       ap.audio = audio_stream_params;
       streams.push_back(ap);
+    }
+    subtitle_stream_indices.clear();
+    if (subtitle_export.soft_mux_enabled) {
+      subtitle_stream_indices.reserve(subtitle_export.soft_streams.size());
+      for (const hal::SubtitleStreamParams& sp_params : subtitle_export.soft_streams) {
+        subtitle_stream_indices.push_back(static_cast<std::uint8_t>(streams.size()));
+        hal::StreamParams sp;
+        sp.kind = hal::StreamKind::subtitle;
+        sp.subtitle = sp_params;
+        streams.push_back(std::move(sp));
+      }
     }
     if (streams.empty()) {
       return core::ErrorCode::invalid_argument;
@@ -952,7 +966,8 @@ class YACutExporter::Impl {
   detail::WavExportResult run_muxed_export(const RunContext& run,
                                            std::unique_ptr<hal::IVideoEncoder> video_encoder,
                                            std::uint32_t target_w, std::uint32_t target_h,
-                                           std::string active_video_backend) {
+                                           std::string active_video_backend,
+                                           const detail::PreparedSubtitleExport& subtitle_export) {
     // 2b. 配置音频编码器（当启用音频且草稿存在有效音轨时），必要时执行 Pass 1 响度计量。
     std::unique_ptr<hal::IAudioEncoder> audio_encoder;
     hal::AudioStreamParams audio_stream_params{};
@@ -988,11 +1003,17 @@ class YACutExporter::Impl {
     ffmpeg::Muxer muxer;
     std::uint8_t video_stream_idx = 0;
     std::uint8_t audio_stream_idx = 0;
+    std::vector<std::uint8_t> subtitle_stream_indices;
     if (const core::Status opened = open_export_muxer(
-            run, video_encoder.get(), audio_stream_params, muxer, video_stream_idx,
-            audio_stream_idx);
+            run, video_encoder.get(), audio_stream_params, subtitle_export, muxer,
+            video_stream_idx, audio_stream_idx, subtitle_stream_indices);
         !opened.ok()) {
       return detail::WavExportResult{ExportState::failed, opened, 0};
+    }
+    if (const core::Status sub_st = detail::emit_soft_subtitle_packets(
+            subtitle_export, subtitle_stream_indices, muxer);
+        !sub_st.ok()) {
+      return detail::WavExportResult{ExportState::failed, sub_st, 0};
     }
 
     // 4. 经 EpochBarrier 复位复用的解码器与 Reader 到 export_in，不重建硬解会话。
@@ -1146,6 +1167,15 @@ class YACutExporter::Impl {
   void run_export() {
     const RunContext run = capture_run_context();
 
+    // 0. 预检并收集字幕轨（无活跃字幕轨时对既有测试零影响；有字幕轨且 burn_in 时快速返回未实现错误）。
+    auto subtitle_prepared =
+        detail::prepare_subtitle_export(run.content, run.config, run.export_in, run.export_out);
+    if (!subtitle_prepared) {
+      finish_with(ExportState::failed, subtitle_prepared.error());
+      return;
+    }
+    const detail::PreparedSubtitleExport& subtitle_export = subtitle_prepared.value();
+
     // 1. 解析目标输出尺寸并配置视频编码器（如启用视频）：优先走 BackendRegistry 平台硬编，
     // 不可用且 allow_software_fallback=true 时无感回落 FFmpeg 许可分流软编。
     std::uint32_t target_w = 0;
@@ -1185,7 +1215,16 @@ class YACutExporter::Impl {
       });
     } else {
       res = run_muxed_export(run, std::move(video_encoder), target_w, target_h,
-                             std::move(active_video_backend));
+                             std::move(active_video_backend), subtitle_export);
+    }
+    if (res.state == ExportState::completed &&
+        run.config.subtitle.sidecar_format != SubtitleSidecarFormat::none) {
+      auto sidecars = detail::write_subtitle_sidecars(subtitle_export, run.output_path,
+                                                      run.config.subtitle.sidecar_format);
+      if (!sidecars) {
+        res.state = ExportState::failed;
+        res.error = sidecars.error();
+      }
     }
     finish_with(res.state, res.error, res.bytes_written,
                 /*force_complete_progress=*/res.state == ExportState::completed);

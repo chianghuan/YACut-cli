@@ -128,6 +128,8 @@ struct PreflightEnvironment {
   // 可选草稿画布尺寸：非零时用于校验显式导出宽高与草稿宽高比是否一致。
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
+  // 可选草稿字幕轨重叠标记：存在多条时间重叠字幕轨时，用于 burn_in 模式下提示告警。
+  bool has_overlapping_subtitle_tracks = false;
 };
 
 YACUT_API PreflightEnvironment default_preflight_environment() noexcept;

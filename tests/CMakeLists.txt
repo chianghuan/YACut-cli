@@ -24,6 +24,7 @@ add_executable(yacut_unit_tests
   unit/draft_loader_test.cpp
   unit/draft_model_test.cpp
   unit/draft_path_test.cpp
+  unit/draft_subtitle_test.cpp
   unit/draft_transition_test.cpp
   unit/draft_validator_test.cpp
   unit/anim_track_test.cpp
@@ -53,9 +54,10 @@ add_executable(yacut_unit_tests
   unit/video_decoder_test.cpp
   unit/clip_decoder_test.cpp
   unit/clip_session_manager_test.cpp
+  unit/subtitle_codec_test.cpp
 )
 
-target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::effect yacut::pipeline yacut_hal_mock)
+target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::text yacut::effect yacut::pipeline yacut_hal_mock)
 target_compile_definitions(yacut_unit_tests PRIVATE
   YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 yacut_set_project_options(yacut_unit_tests)
@@ -127,6 +129,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/transition_yafx_e2e_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
+    unit/subtitle_export_test.cpp
     unit/loudness_test.cpp
     unit/presets_test.cpp
     unit/grabber_and_extract_test.cpp

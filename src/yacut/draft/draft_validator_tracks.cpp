@@ -204,20 +204,41 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       clip_kind = ClipKind::video;
     } else if (track_kind == TrackKind::video && t_str == "image") {
       clip_kind = ClipKind::image;
+    } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
+               t_str == "text") {
+      clip_kind = ClipKind::text;
     } else if (track_kind == TrackKind::audio && t_str == "audio") {
       clip_kind = ClipKind::audio;
     }
   }
   if (!clip_kind.has_value()) {
+    const char* hint = "Use \"audio\" on an audio track.";
+    if (track_kind == TrackKind::video) {
+      hint = "Use \"video\", \"image\", or \"text\" on a video track.";
+    } else if (track_kind == TrackKind::subtitle) {
+      hint = "Use \"text\" on a subtitle track.";
+    }
     ctx.add_error(join_ptr(clip_ptr, "type"), "INVALID_CLIP_TYPE",
-                  "Clip 'type' is missing or incompatible with track kind.",
-                  track_kind == TrackKind::video ? "Use \"video\" or \"image\" on a video track."
-                                                 : "Use \"audio\" on an audio track.");
+                  "Clip 'type' is missing or incompatible with track kind.", hint);
   }
-  const bool is_image = clip_kind.has_value() && *clip_kind == ClipKind::image;
+  const bool is_text = clip_kind.has_value() && *clip_kind == ClipKind::text;
+  const bool is_static = (clip_kind.has_value() && *clip_kind == ClipKind::image) || is_text;
 
   const json* asset_f = find_field(clip_obj, "asset");
-  if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
+  if (is_text) {
+    if (asset_f != nullptr && !asset_f->is_null()) {
+      if (!asset_f->is_string() || asset_f->get<std::string>().empty()) {
+        ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
+                      "Text clip 'asset' must be a non-empty string if provided.",
+                      "Omit 'asset' for inline text or reference a declared asset ID.");
+      } else if (ctx.declared_assets.count(asset_f->get<std::string>()) == 0U) {
+        ctx.add_error(join_ptr(clip_ptr, "asset"), "DANGLING_ASSET_REF",
+                      "Clip references undeclared asset '" + asset_f->get<std::string>() + "'.",
+                      "Declare '" + asset_f->get<std::string>() + "' under top-level \"assets\".");
+      }
+    }
+    validate_text_clip_fields(clip_obj, clip_ptr, ctx);
+  } else if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
     ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
                   "Clip must reference a non-empty string 'asset' ID.",
                   "Set \"asset\" to a key declared in top-level assets{}.");
@@ -238,7 +259,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
   }
 
   const ClipTimelineRange range = validate_clip_timeline(clip_obj, clip_ptr, ctx);
-  const double speed = is_image ? 1.0 : validate_clip_media_playback(clip_obj, clip_ptr, ctx);
+  const double speed = is_static ? 1.0 : validate_clip_media_playback(clip_obj, clip_ptr, ctx);
 
   if (clip_kind.has_value() && *clip_kind == ClipKind::video) {
     if (const json* ha_f = find_field(clip_obj, "has_audio");
@@ -438,13 +459,18 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
       track_kind = TrackKind::video;
     } else if (k == "audio") {
       track_kind = TrackKind::audio;
+    } else if (k == "subtitle") {
+      track_kind = TrackKind::subtitle;
     }
   }
   if (!track_kind.has_value()) {
     ctx.add_error(join_ptr(track_ptr, "kind"), "INVALID_TRACK_KIND",
-                  "Track 'kind' must be \"video\" or \"audio\".",
-                  "Set \"kind\": \"video\" or \"kind\": \"audio\".");
+                  "Track 'kind' must be \"video\", \"audio\", or \"subtitle\".",
+                  "Set \"kind\": \"video\", \"audio\", or \"subtitle\".");
     return;
+  }
+  if (*track_kind == TrackKind::subtitle) {
+    validate_subtitle_track_fields(track_obj, track_ptr, ctx);
   }
 
   if (!track_id.empty()) {

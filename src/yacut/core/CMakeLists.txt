@@ -30,10 +30,12 @@ add_library(yacut_core STATIC
   ../draft/draft_anim_codec.cpp
   ../draft/draft_compiler.cpp
   ../draft/draft_json_codec.cpp
+  ../draft/draft_json_text.cpp
   ../draft/draft_path.cpp
   ../draft/draft_validator.cpp
   ../draft/draft_validator_anim.cpp
   ../draft/draft_validator_params.cpp
+  ../draft/draft_validator_text.cpp
   ../draft/draft_validator_tracks.cpp
   executor/local_serial_queue.cpp
   executor/serial_executor.cpp

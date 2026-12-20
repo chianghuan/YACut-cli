@@ -31,9 +31,13 @@
 
 namespace yacut::draft {
 
-enum class TrackKind : std::uint8_t { video = 0, audio };
+enum class TrackKind : std::uint8_t { video = 0, audio, subtitle };
 
-enum class ClipKind : std::uint8_t { video = 0, image, audio };
+enum class ClipKind : std::uint8_t { video = 0, image, audio, text };
+
+enum class AssetKind : std::uint8_t { media = 0, font, subtitle };
+
+enum class TextAlign : std::uint8_t { left = 0, center, right };
 
 // 声明式转场展开模式（L2）：
 // - handle: 借用源素材余量向剪辑点前后展开，不改变总时长与后续片段位置；
@@ -81,6 +85,12 @@ struct DraftAsset {
   std::string path;
   std::optional<DraftAssetIdt> idt = std::nullopt;
   std::optional<DraftAssetColorOverride> color_override = std::nullopt;
+  // 素材角色：默认 media；font 表示工程内字体文件；subtitle 表示外部字幕引用。
+  AssetKind kind = AssetKind::media;
+  // 仅 kind == AssetKind::font 时可选声明逻辑字体族名。
+  std::string font_family{};
+  // 仅 kind == AssetKind::subtitle 时可选声明 BCP-47 语言标签（如 "zh-Hans" / "en"）。
+  std::string language{};
 
   bool operator==(const DraftAsset&) const noexcept = default;
 };
@@ -120,6 +130,10 @@ struct DraftClip {
   bool has_audio = true;
   // 片段级视觉特效算子链（按声明顺序串联执行，仅 video 轨片段有效）。
   std::vector<DraftClipEffect> effects;
+  // 仅 ClipKind::text 有效：内联 UTF-8 文本内容与可选字体引用（L3 font_asset_id 或字体族名）。
+  std::string text{};
+  std::string font_asset_id{};
+  std::string font_family{};
 
   bool operator==(const DraftClip&) const noexcept = default;
 };
@@ -148,6 +162,9 @@ struct DraftTrack {
   std::vector<DraftClip> clips;
   // 仅视频轨有效；按 (from_clip, to_clip, id) 规范排序，消除乱序导致的 L2 假 diff。
   std::vector<DraftTransition> transitions;
+  // 仅 TrackKind::subtitle 有效：可选 BCP-47 语言标签（如 "zh-Hans" / "en"）与外部字幕素材 ID。
+  std::string language{};
+  std::string asset_id{};
 
   void normalize_clips() {
     std::sort(clips.begin(), clips.end(), [](const DraftClip& lhs, const DraftClip& rhs) {
@@ -209,6 +226,40 @@ struct DraftTrackParams {
   bool operator==(const DraftTrackParams&) const noexcept = default;
 };
 
+// L1 热更文本/字幕样式参数（纯值语义；省略字段与默认值严格等价，支持零假 diff）。
+struct TextStyleParams {
+  // 可选热更文案覆写（为空时沿用 L2 DraftClip::text）。
+  std::string text{};
+  // 可选字体覆写（为空时沿用 L2 DraftClip 声明）。
+  std::string font_asset_id{};
+  std::string font_family{};
+  // 字号（逻辑像素，基于画布坐标系；默认 48.0，支持关键帧动画）。
+  core::AnimTrack<double> font_size{48.0};
+  // 字重（100..900，默认 400 Regular，700 Bold）。
+  std::uint16_t font_weight = 400;
+  bool italic = false;
+  bool underline = false;
+  // 行高倍率（默认 1.2）与字间距（像素，默认 0.0）。
+  double line_height = 1.2;
+  double letter_spacing = 0.0;
+  TextAlign align = TextAlign::center;
+  // sRGB 十六进制颜色（"#RRGGBB" 或 "#RRGGBBAA"）：填充、描边、阴影、底板。
+  std::string color = "#FFFFFFFF";
+  std::string stroke_color = "#000000FF";
+  double stroke_width = 0.0;
+  std::string shadow_color = "#00000080";
+  double shadow_offset_x = 0.0;
+  double shadow_offset_y = 0.0;
+  double shadow_blur = 0.0;
+  std::string background_color{};
+  double background_radius = 0.0;
+  double background_padding = 0.0;
+  // HDR 参考白亮度（nits，默认 203.0）。
+  double reference_white_nits = 203.0;
+
+  bool operator==(const TextStyleParams&) const noexcept = default;
+};
+
 struct DraftClipParams {
   DraftTransform transform{};
   core::AnimTrack<double> opacity{1.0};
@@ -221,6 +272,8 @@ struct DraftClipParams {
   bool mute = false;
   std::int64_t fade_in_ms = 0;
   std::int64_t fade_out_ms = 0;
+  // 仅 ClipKind::text 有效：L1 热更文本/字幕样式参数。
+  TextStyleParams text_style{};
 
   bool operator==(const DraftClipParams&) const noexcept = default;
 };
@@ -229,6 +282,7 @@ struct DraftEffectParams {
   bool bypass = false;
   std::map<std::string, core::AnimValue> args;
 
+  // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
   bool operator==(const DraftEffectParams&) const noexcept = default;
 };
 

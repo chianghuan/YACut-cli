@@ -123,6 +123,61 @@ bool audio_track_membership_equal(const draft::DraftDocument& prev,
   return true;
 }
 
+std::vector<SubtitleTrackEntry> compile_subtitle_tracks(
+    const draft::DraftDocument& doc, const draft::DraftIdRegistry& id_registry,
+    const AssetTable& assets) {
+  std::vector<SubtitleTrackEntry> out;
+  if (!doc.topology) {
+    return out;
+  }
+  const draft::DraftParams empty_params{};
+  const draft::DraftParams& params = doc.params ? *doc.params : empty_params;
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    if (track.kind != draft::TrackKind::subtitle) {
+      continue;
+    }
+    SubtitleTrackEntry entry;
+    entry.id = track.id;
+    entry.language = track.language;
+    if (!track.asset_id.empty()) {
+      if (const auto aid = id_registry.find_asset(track.asset_id); aid.has_value()) {
+        if (const auto it = assets.find(*aid); it != assets.end()) {
+          entry.asset_path = it->second.path;
+        }
+      }
+      if (entry.language.empty() && doc.media != nullptr) {
+        if (const auto ait = doc.media->assets.find(track.asset_id);
+            ait != doc.media->assets.end()) {
+          entry.language = ait->second.language;
+        }
+      }
+    }
+    entry.clips.reserve(track.clips.size());
+    for (const draft::DraftClip& clip : track.clips) {
+      if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+        continue;
+      }
+      const draft::TextStyleParams& style = params.clip_params(track.id, clip.id).text_style;
+      SubtitleClipEntry c;
+      c.id = clip.id;
+      c.timeline_start_ms = clip.timeline_start_ms;
+      c.timeline_end_ms = clip.timeline_end_ms;
+      c.text = !style.text.empty() ? style.text : clip.text;
+      c.font_family = !style.font_family.empty() ? style.font_family : clip.font_family;
+      c.font_size = style.font_size.constant;
+      c.bold = style.font_weight >= 600U;
+      c.italic = style.italic;
+      c.underline = style.underline;
+      c.color = style.color;
+      c.stroke_color = style.stroke_color;
+      c.stroke_width = style.stroke_width;
+      entry.clips.push_back(std::move(c));
+    }
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
 }  // namespace
 
 YACutEditor::YACutEditor(EditorConfig config)
@@ -239,6 +294,7 @@ Status YACutEditor::update_params(const draft::DraftParams& next_params) {
     auto compiled_params =
         std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
     runtime_->params.publish(std::move(compiled_params));
+    content_.subtitle_tracks = compile_subtitle_tracks(next_doc, id_registry_, content_.assets);
     document_ = std::move(next_doc);
     last_change_level_ = draft::DraftChangeLevel::l1_params;
     if (target_ == EditorTarget::player) {
@@ -314,6 +370,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     auto compiled_params =
         std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
     runtime_->params.publish(std::move(compiled_params));
+    content_.subtitle_tracks = compile_subtitle_tracks(next_doc, id_registry_, content_.assets);
     document_ = next_doc;
     warnings_ = std::move(parse_warnings);
     last_change_level_ = draft::DraftChangeLevel::l1_params;
@@ -341,9 +398,13 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   }
   next.track_kinds.reserve(result.track_kinds.size());
   for (const auto& [track, kind] : result.track_kinds) {
+    if (kind == draft::TrackKind::subtitle) {
+      continue;
+    }
     next.track_kinds.emplace(track, kind == draft::TrackKind::audio ? TrackKind::audio
                                                                     : TrackKind::video);
   }
+  next.subtitle_tracks = compile_subtitle_tracks(result.document, next_id_registry, next.assets);
   next.track_modifiers = std::move(result.track_modifiers);
   next.clip_effects = std::move(result.clip_effects);
   for (const auto& [asset_id, idt] : result.asset_idts) {

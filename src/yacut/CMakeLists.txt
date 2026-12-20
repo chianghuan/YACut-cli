@@ -14,6 +14,7 @@ if(YACUT_BUILD_SHARED)
 endif()
 
 add_subdirectory(core)
+add_subdirectory(text)
 add_subdirectory(effect)
 add_subdirectory(hal)
 add_subdirectory(ffmpeg)
@@ -107,6 +108,8 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/surface.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/external_platform_buffer.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/platform/common/present_blit.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/text/subtitle_codec.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/text/subtitle_types.hpp"
   )
 
   if(TARGET yacut::platform_vulkan)
@@ -143,6 +146,7 @@ if(TARGET yacut_editor)
   set(_yacut_internal_libs
     yacut_editor
     yacut_core
+    yacut_text
     yacut_pipeline
     yacut_effect
     yacut_ffmpeg
