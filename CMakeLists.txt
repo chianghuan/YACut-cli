@@ -30,6 +30,7 @@ option(YACUT_BUILD_CLI "构建独立命令行工具 yacut" ON)
 option(YACUT_BUILD_SHARED "将主库 YACut::yacut 构建为动态库（OFF 时构建静态库）" ON)
 option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
 option(YACUT_ENABLE_OCIO "桌面端启用 OpenColorIO v2（BSD-3，ACES 2.0 内置配置与外部 .ocio 加载；移动端自动关闭）" ON)
+option(YACUT_RELEASE_ASSERT_OCIO "发布构建强制要求 OpenColorIO 可用（缺包时配置直接失败，防止发布物静默缺失色彩管理能力）" OFF)
 
 if(APPLE)
   enable_language(OBJCXX)
@@ -102,3 +103,13 @@ if(CMAKE_EXPORT_COMPILE_COMMANDS)
 endif()
 
 include(Packaging)
+
+# 发布构建必须显式要求 OCIO 可用，否则「同一版本号，部分产物带 ACES/OCIO、部分不带」会静默发生，
+# 且不会有任何日志提示。缺包时应在发布流程中失败，而不是变成用户的缺陷报告。
+if(YACUT_RELEASE_ASSERT_OCIO AND NOT YACUT_OCIO_ENABLED)
+  message(FATAL_ERROR
+    "YACUT_RELEASE_ASSERT_OCIO=ON，但未找到可用的 OpenColorIO。\n"
+    "  MSYS2/GCC：安装 mingw-w64-ucrt-x86_64-opencolorio\n"
+    "  MSVC      ：指定 -DOpenColorIO_DIR=<MSVC 构建的 OpenColorIO cmake 目录>\n"
+    "  或关闭 YACUT_RELEASE_ASSERT_OCIO 以允许无 OCIO 的构建。")
+endif()

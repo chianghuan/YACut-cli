@@ -115,6 +115,7 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_IGNORE_PREFIX_PATH": "C:/msys64;C:/msys64/ucrt64;C:/msys64/mingw64",
         "YACUT_BUILD_SHARED": "ON",
         "YACUT_BUILD_TESTS": "ON",
         "YACUT_ALLOW_GPL_CODECS": "OFF"

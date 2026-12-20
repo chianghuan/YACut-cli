@@ -286,6 +286,18 @@ def _windows_search_dirs(build_dir: pathlib.Path, bin_dir: pathlib.Path) -> Tupl
     for fallback in (r"C:\msys64\ucrt64\bin", r"C:\msys64\mingw64\bin"):
         raw_candidates.append(pathlib.Path(fallback))
 
+    # 可选依赖（典型是 OpenColorIO）的运行时 DLL 目录：其 bin 不在默认搜索路径上，
+    # 若不显式加入，启用 OCIO 的构建会打出缺 DLL 的发布包（干净机器上才暴露）。
+    extra_dirs = os.environ.get("YACUT_BUNDLE_EXTRA_DLL_DIRS", "")
+    for extra in extra_dirs.split(os.pathsep):
+        if extra.strip():
+            raw_candidates.append(pathlib.Path(extra.strip()))
+    for ocio_root in (os.environ.get("OCIO_ROOT"), os.environ.get("OpenColorIO_DIR")):
+        if ocio_root:
+            raw_candidates.append(pathlib.Path(ocio_root) / "bin")
+            raw_candidates.append(pathlib.Path(ocio_root) / ".." / "bin")
+    raw_candidates.append(build_dir.parent / "tools" / "ocio" / "bin")
+
     non_system_dirs: List[pathlib.Path] = []
     seen: Set[str] = set()
     for d in raw_candidates:
@@ -786,6 +798,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.flavor:
         notice_cmd.extend(["--flavor", args.flavor])
     _run(notice_cmd, check=True, capture=False)
+
+    # 发布包完整性断言：由 CI 通过环境变量声明本次发布必须携带的 DLL（如 OpenColorIO_2_4.dll）。
+    # 打包脚本只能按导入表递归收集，若某个可选后端未被正确解析，这里会让发布失败而不是静默出包。
+    required = [
+        name.strip()
+        for name in os.environ.get("YACUT_BUNDLE_REQUIRED_DLLS", "").replace(";", ",").split(",")
+        if name.strip()
+    ]
+    if required:
+        present = {p.name.lower() for p in output_dir.rglob("*.dll")}
+        missing = [name for name in required if name.lower() not in present]
+        if missing:
+            raise SystemExit(f"bundle: 发布包缺少必需的 DLL: {', '.join(missing)}")
 
     exe_size = exe_path.stat().st_size
     total_size = _dir_total_size(output_dir)
