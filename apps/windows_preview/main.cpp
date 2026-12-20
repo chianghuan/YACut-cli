@@ -22,7 +22,7 @@
 #include "preview_common/preview_host.hpp"
 #include "yacut/platform/windows/wasapi_audio_output.hpp"
 #include "yacut/platform/windows/win32_surface.hpp"
-#include "yacut/platform/windows/windows_backends.hpp"
+#include "yacut/sdk.hpp"
 
 namespace {
 
@@ -121,8 +121,8 @@ int run_editor(const PreviewOptions& options) {
     return 1;
   }
   YACutEditor& editor = *created.value();
-  // 注册 Windows 平台原生能力（WIC 静态图片解码器等）；不支持的格式自动回落 FFmpeg 软解。
-  static_cast<void>(yacut::platform::windows::register_windows_backends(editor.backends()));
+  // 通过统一 SDK 入口注册当前平台原生能力（WIC / MF 等）；不支持的格式自动回落 FFmpeg 软解。
+  static_cast<void>(yacut::register_default_backends(editor.backends()));
 
   auto metrics_sink = std::make_shared<ConsoleMetricsSink>();
   auto metrics = std::make_shared<Metrics>(metrics_sink);

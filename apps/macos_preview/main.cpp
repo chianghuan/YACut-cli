@@ -14,9 +14,9 @@
 #include <vector>
 
 #include "preview_common/preview_host.hpp"
-#include "yacut/platform/apple/apple_backends.hpp"
 #include "yacut/platform/macos/cocoa_surface.hpp"
 #include "yacut/platform/macos/coreaudio_output.hpp"
+#include "yacut/sdk.hpp"
 
 namespace {
 
@@ -96,8 +96,8 @@ int run_editor(const PreviewOptions& options) {
     return 1;
   }
   YACutEditor& editor = *created.value();
-  // 注册 Apple VideoToolbox 硬件视频解码器与 ImageIO；不支持的码流自动回落 FFmpeg 软解。
-  static_cast<void>(yacut::platform::apple::register_apple_backends(editor.backends()));
+  // 通过统一 SDK 入口注册当前平台原生能力（VideoToolbox / ImageIO 等）；不支持的码流自动回落 FFmpeg 软解。
+  static_cast<void>(yacut::register_default_backends(editor.backends()));
 
   auto metrics_sink = std::make_shared<ConsoleMetricsSink>();
   auto metrics = std::make_shared<Metrics>(metrics_sink);

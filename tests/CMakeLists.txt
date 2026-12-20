@@ -75,7 +75,13 @@ if(WIN32)
   if(YACUT_BUILD_DESKTOP_PREVIEW)
     target_sources(yacut_unit_tests PRIVATE
       unit/desktop_window_test.cpp
+      ${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_window.cpp
+      ${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_surface.cpp
     )
+    if(TARGET yacut::platform_vulkan AND YACUT_VULKAN_INCLUDE_DIRS)
+      target_include_directories(yacut_unit_tests SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
+      target_compile_definitions(yacut_unit_tests PRIVATE VK_NO_PROTOTYPES)
+    endif()
   endif()
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_windows)
 elseif(YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS)
@@ -192,6 +198,16 @@ if(YACUT_FFMPEG_FOUND)
     YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   if(WIN32)
     target_link_libraries(yacut_engine_smoke_tests PRIVATE yacut::platform_windows)
+    if(YACUT_BUILD_DESKTOP_PREVIEW)
+      target_sources(yacut_engine_smoke_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_window.cpp
+        ${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_surface.cpp
+      )
+      if(TARGET yacut::platform_vulkan AND YACUT_VULKAN_INCLUDE_DIRS)
+        target_include_directories(yacut_engine_smoke_tests SYSTEM PRIVATE ${YACUT_VULKAN_INCLUDE_DIRS})
+        target_compile_definitions(yacut_engine_smoke_tests PRIVATE VK_NO_PROTOTYPES)
+      endif()
+    endif()
   endif()
   if(TARGET yacut::platform_vulkan)
     target_link_libraries(yacut_engine_smoke_tests PRIVATE yacut::platform_vulkan)

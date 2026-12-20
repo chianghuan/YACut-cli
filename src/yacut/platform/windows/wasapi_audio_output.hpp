@@ -14,11 +14,12 @@
 #include <chrono>
 #include <memory>
 
+#include "yacut/export.hpp"
 #include "yacut/hal/audio_output.hpp"
 
 namespace yacut::platform::windows {
 
-class DesktopAudioOutput final : public hal::IAudioOutput {
+class YACUT_API DesktopAudioOutput final : public hal::IAudioOutput {
  public:
   DesktopAudioOutput();
   ~DesktopAudioOutput() override;

@@ -106,6 +106,7 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/video_encoder.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/surface.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/external_platform_buffer.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/platform/common/present_blit.hpp"
   )
 
   if(TARGET yacut::platform_vulkan)
@@ -116,6 +117,7 @@ if(TARGET yacut_editor)
   endif()
   if(WIN32 AND TARGET yacut::platform_windows)
     list(APPEND _yacut_public_headers
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/wasapi_audio_output.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/windows_backends.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_display_color.hpp"
     )

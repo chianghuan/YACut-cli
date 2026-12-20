@@ -1,6 +1,6 @@
 # Windows 平台后端实现：
-# - 无头模式默认编入：WIC 静态图片编解码、显示器色彩管理、WASAPI 音频与后端注册。
-# - 开启 YACUT_BUILD_DESKTOP_PREVIEW 时额外编入：Win32 窗口与 Surface（含 Vulkan SwapChain）。
+# 仅包含进库的核心能力：WIC 静态图片编解码、显示器色彩管理、WASAPI 音频、MF 音频与后端注册。
+# Win32 窗口 UI 壳（win32_window.cpp / win32_surface.cpp）归应用层（apps/windows_preview），不进库。
 # 仅本目录允许包含 <windows.h> / WASAPI / COM / DXGI / Win32-Vulkan Surface 头文件。
 
 set(YACUT_PLATFORM_WINDOWS_SOURCES
@@ -12,12 +12,6 @@ set(YACUT_PLATFORM_WINDOWS_SOURCES
   win32_display_color.cpp
   windows_backends.cpp
 )
-if(YACUT_BUILD_DESKTOP_PREVIEW)
-  list(APPEND YACUT_PLATFORM_WINDOWS_SOURCES
-    win32_window.cpp
-    win32_surface.cpp
-  )
-endif()
 
 add_library(yacut_platform_windows STATIC ${YACUT_PLATFORM_WINDOWS_SOURCES})
 
