@@ -202,3 +202,7 @@ if(YACUT_FFMPEG_FOUND)
     ENVIRONMENT "YACUT_TEST_OUTPUT_DIR=${CMAKE_BINARY_DIR}/test_output"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
+
+if(YACUT_BUILD_FUZZERS)
+  add_subdirectory(fuzz)
+endif()

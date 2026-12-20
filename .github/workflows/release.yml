@@ -140,6 +140,9 @@ jobs:
       - name: Run stripped-PATH offline smoke tests
         run: python scripts/deploy/smoke-test-dist.py --dist-dir build/dist
 
+      - name: Verify external C++20 SDK consumer
+        run: python scripts/deploy/smoke-test-sdk.py --sdk-dir build/dist
+
       - name: Package release archive and SHA256SUMS
         run: >-
           python scripts/package/package-release.py

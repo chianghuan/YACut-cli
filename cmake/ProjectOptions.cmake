@@ -19,4 +19,7 @@ function(yacut_set_project_options target)
   endif()
 
   target_compile_options(${target} PRIVATE ${yacut_warnings})
+  if(COMMAND yacut_apply_sanitizers)
+    yacut_apply_sanitizers(${target})
+  endif()
 endfunction()

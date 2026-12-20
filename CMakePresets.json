@@ -36,6 +36,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
         "YACUT_ALLOW_GPL_CODECS": "ON"
       }
     },
@@ -47,7 +48,57 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
         "YACUT_ALLOW_GPL_CODECS": "OFF"
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "displayName": "Sanitizer Gate (ASan + UBSan)",
+      "description": "Debug/RelWithDebInfo build with AddressSanitizer + UndefinedBehaviorSanitizer + unit & fuzz corpus tests",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_TESTS": "ON",
+        "YACUT_BUILD_FUZZERS": "ON",
+        "YACUT_FUZZER_ENGINE": "standalone",
+        "YACUT_ENABLE_ASAN": "ON",
+        "YACUT_ENABLE_UBSAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "ON"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "Sanitizer Gate (TSan)",
+      "description": "Concurrency gate with ThreadSanitizer + unit & smoke tests",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_TESTS": "ON",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_TSAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "ON"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Continuous Fuzzing (Clang libFuzzer + ASan + UBSan)",
+      "description": "Clang libFuzzer + ASan + UBSan build for continuous fuzzing",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "ON",
+        "YACUT_FUZZER_ENGINE": "libfuzzer",
+        "YACUT_ENABLE_ASAN": "ON",
+        "YACUT_ENABLE_UBSAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "ON"
       }
     }
   ],
@@ -63,12 +114,38 @@
     {
       "name": "release-commercial",
       "configurePreset": "release-commercial"
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
     }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
       "output": {
         "outputOnFailure": true
       }

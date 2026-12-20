@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "seed.wipe",
+  "version": "1.0.0",
+  "kind": "transition",
+  "shader": {
+    "entry": "main",
+    "spirv": "shaders/main.spv"
+  },
+  "params": [
+    {"name": "softness", "type": "float", "default": 0.1, "min": 0.0, "max": 1.0}
+  ],
+  "textures": [
+    {"binding": 0, "name": "input_a", "source": "input_a"},
+    {"binding": 1, "name": "input_b", "source": "input_b"}
+  ],
+  "uniform_buffer": {
+    "size": 16,
+    "fields": [
+      {"name": "progress", "type": "f32", "offset": 0, "source": "sys.progress"},
+      {"name": "softness", "type": "f32", "offset": 4, "source": "param.softness"}
+    ]
+  }
+}

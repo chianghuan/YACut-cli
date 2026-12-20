@@ -97,8 +97,13 @@ jobs:
       - name: Preflight environment check
         run: python scripts/env/check-env.py
 
-      - name: Configure, build, and run unit tests (preset dev)
+      - name: Configure, build, and run unit + fuzz corpus tests (preset dev)
         run: python scripts/build/build.py --preset dev
+
+      - name: Bundle & verify external C++20 SDK consumer
+        run: |
+          python scripts/package/bundle.py --build-dir build/dev --output-dir build/dist
+          python scripts/deploy/smoke-test-sdk.py --sdk-dir build/dist
 
       - name: Upload CTest logs on failure
         if: failure()
@@ -110,3 +115,66 @@ jobs:
             build/dev/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: ignore
           retention-days: 14
+
+  sanitizers-and-fuzz:
+    name: Sanitizer & Fuzz Gate (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan + Fuzz Corpus
+            preset: asan-ubsan
+            is_libfuzzer: false
+          - name: TSan (Concurrency)
+            preset: tsan
+            is_libfuzzer: false
+          - name: Clang libFuzzer (Short Time-Boxed Run)
+            preset: fuzz
+            is_libfuzzer: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux + Clang sanitizer/fuzzer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            python3 \
+            python-is-python3 \
+            libavformat-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libswresample-dev \
+            libopencolorio-dev \
+            libvulkan-dev \
+            glslang-tools \
+            libasound2-dev
+
+      - name: Build & run sanitizer preset
+        if: ${{ !matrix.is_libfuzzer }}
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+        run: python scripts/build/build.py --preset ${{ matrix.preset }}
+
+      - name: Build & run time-boxed libFuzzer targets (10s each)
+        if: ${{ matrix.is_libfuzzer }}
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          python scripts/build/build.py --preset fuzz --skip-tests
+          ./build/fuzz/tests/fuzz/fuzz_draft_parser tests/data/drafts -max_total_time=10 -print_final_stats=1
+          ./build/fuzz/tests/fuzz/fuzz_cube_lut tests/fuzz/corpus/cube_lut -max_total_time=10 -print_final_stats=1
+          ./build/fuzz/tests/fuzz/fuzz_icc_profile tests/fuzz/corpus/icc_profile -max_total_time=10 -print_final_stats=1
+          ./build/fuzz/tests/fuzz/fuzz_spirv_validator tests/fuzz/corpus/spirv -max_total_time=10 -print_final_stats=1
+          ./build/fuzz/tests/fuzz/fuzz_effect_manifest tests/fuzz/corpus/effect_manifest -max_total_time=10 -print_final_stats=1
+          ./build/fuzz/tests/fuzz/fuzz_lua_effect tests/fuzz/corpus/lua_effect -max_total_time=10 -print_final_stats=1
