@@ -163,9 +163,25 @@ if(TARGET yacut_editor)
   endif()
 
   if(YACUT_BUILD_SHARED)
-    foreach(_lib IN LISTS _yacut_internal_libs)
-      target_link_libraries(yacut PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_lib}>")
-    endforeach()
+    if(MSVC OR APPLE)
+      foreach(_lib IN LISTS _yacut_internal_libs)
+        target_link_libraries(yacut PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,${_lib}>")
+      endforeach()
+    else()
+      # GNU ld / lld（Linux / MinGW）：CMake 3.28 对存在传递依赖的 WHOLE_ARCHIVE 会报冲突或重复展开
+      # 同一静态库导致 multiple definition。这里用 --whole-archive 仅精确包裹每个内部 .a 一次，
+      # 再以常规方式链接 ${_yacut_internal_libs} 以建立构建依赖并传递 FFmpeg/Vulkan/OCIO 等外部库。
+      set(_yacut_whole_archive_files "")
+      foreach(_lib IN LISTS _yacut_internal_libs)
+        list(APPEND _yacut_whole_archive_files "$<TARGET_FILE:${_lib}>")
+      endforeach()
+      target_link_libraries(yacut PRIVATE
+        "-Wl,--whole-archive"
+        ${_yacut_whole_archive_files}
+        "-Wl,--no-whole-archive"
+        ${_yacut_internal_libs}
+      )
+    endif()
   else()
     # 静态 SDK 模式：保留内部子库的导出链路，由 Packaging.cmake 随 YACutTargets 一并安装至 lib/yacut_internal/。
     target_link_libraries(yacut PRIVATE ${_yacut_internal_libs})

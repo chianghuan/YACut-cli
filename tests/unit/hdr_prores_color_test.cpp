@@ -201,7 +201,12 @@ bool encode_10bit_fixture(const std::filesystem::path& path, const Encode10BitOp
 
     if (opts.attach_hdr10_meta) {
       std::size_t mdcv_size = 0;
+#if LIBAVUTIL_VERSION_MAJOR >= 59
       AVMasteringDisplayMetadata* mdcv = av_mastering_display_metadata_alloc_size(&mdcv_size);
+#else
+      AVMasteringDisplayMetadata* mdcv = av_mastering_display_metadata_alloc();
+      mdcv_size = sizeof(AVMasteringDisplayMetadata);
+#endif
       if (mdcv != nullptr) {
         mdcv->has_luminance = 1;
         mdcv->max_luminance = av_make_q(1000, 1);

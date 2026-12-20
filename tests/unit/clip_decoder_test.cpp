@@ -1607,7 +1607,7 @@ TEST(ClipDecoder, ForwardThenBackwardScrubRetainsWindowWithoutFlushOrSeek) {
   const int flushes_after_fwd = decoder->flush_calls;
 
   // 在已解窗口 [0ms, 400ms] 内来回反向/正向微调（新代次），应全部零 flush、零 seek、零提交。
-  for (const auto [ep, ts, dir, id] : std::initializer_list<std::tuple<std::uint64_t, std::int64_t, std::int64_t, core::TokenId>>{
+  for (const auto& [ep, ts, dir, id] : std::initializer_list<std::tuple<std::uint64_t, std::int64_t, std::int64_t, core::TokenId>>{
            {2, 320, -1, 4}, {3, 160, -1, 5}, {4, 80, -1, 6}, {5, 240, +1, 7}, {6, 400, +1, 8}}) {
     const core::VideoResult res = scrub_at(ep, ts, dir, id);
     ASSERT_EQ(res.status, core::ExecStatus::ok);

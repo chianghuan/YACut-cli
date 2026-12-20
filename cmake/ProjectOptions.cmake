@@ -21,6 +21,11 @@ function(yacut_set_project_options target)
     endif()
   else()
     list(APPEND yacut_warnings -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor)
+    # GCC < 14 对 C++20 带基类聚合体（如 AnimKeyframe<T>）使用 designated initializer 会误报
+    # -Wmissing-field-initializers，仅在对应 GCC 版本关闭该单项告警。
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14.0")
+      list(APPEND yacut_warnings -Wno-missing-field-initializers)
+    endif()
     if(YACUT_WARNINGS_AS_ERRORS)
       list(APPEND yacut_warnings -Werror)
     endif()
