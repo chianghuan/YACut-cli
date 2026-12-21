@@ -18,6 +18,9 @@
     "font_bold": {
       "kind": "font",
       "path": "../fonts/DejaVuSans-Bold.ttf"
+    },
+    "fx_neon_fire": {
+      "path": "../packages/text_neon_fire.yafx"
     }
   },
   "tracks": [
@@ -41,6 +44,24 @@
           "layer": 0,
           "timeline": { "start": 3750, "end": 7500 },
           "source": { "in": 3000 }
+        }
+      ]
+    },
+    {
+      "id": "v-fx-title",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-fx-title",
+          "type": "text",
+          "layer": 1,
+          "timeline": { "start": 0, "end": 7500 },
+          "text": "YACut GPU FIRE & NEON Spans",
+          "font_asset": "font_bold",
+          "effects": [
+            { "id": "fx_fire", "asset": "fx_neon_fire", "start": 10, "end": 14 },
+            { "id": "fx_neon", "asset": "fx_neon_fire", "start": 17, "end": 21 }
+          ]
         }
       ]
     },
@@ -99,6 +120,43 @@
       }
     },
     "clips": {
+      "v-fx-title/c-fx-title": {
+        "x": 0.0,
+        "y": -0.26,
+        "text_style": {
+          "font_size": 46,
+          "color": "#FFFFFFFF",
+          "stroke_color": "#0F172AFF",
+          "stroke_width": 3.0,
+          "shadow_color": "#000000AA",
+          "shadow_offset_x": 0.0,
+          "shadow_offset_y": 3.0,
+          "shadow_blur": 5.0,
+          "background_color": "#0F172AB8",
+          "background_radius": 14.0,
+          "background_padding_x": 24.0,
+          "background_padding_y": 12.0,
+          "align": "center",
+          "spans": [
+            {
+              "start": 10,
+              "end": 14,
+              "color": "#FFF7EDFF",
+              "font_size_scale": 1.25,
+              "stroke_color": "#9A3412FF",
+              "stroke_width": 3.5
+            },
+            {
+              "start": 17,
+              "end": 21,
+              "color": "#ECFEFFFF",
+              "font_size_scale": 1.25,
+              "stroke_color": "#0E7490FF",
+              "stroke_width": 3.5
+            }
+          ]
+        }
+      },
       "sub-spans/s1": {
         "text_style": {
           "spans": [
@@ -167,6 +225,24 @@
               "color": "#FB7185FF"
             }
           ]
+        }
+      }
+    },
+    "effects": {
+      "fx_fire": {
+        "args": {
+          "intensity": { "type": "f64", "value": 1.85 },
+          "radius": { "type": "f64", "value": 16.0 },
+          "shimmer_speed": { "type": "f64", "value": 2.6 },
+          "glow_color": { "type": "rgba", "value": [1.0, 0.36, 0.06, 1.0] }
+        }
+      },
+      "fx_neon": {
+        "args": {
+          "intensity": { "type": "f64", "value": 1.9 },
+          "radius": { "type": "f64", "value": 16.0 },
+          "shimmer_speed": { "type": "f64", "value": 3.4 },
+          "glow_color": { "type": "rgba", "value": [0.06, 0.85, 1.0, 1.0] }
         }
       }
     }
