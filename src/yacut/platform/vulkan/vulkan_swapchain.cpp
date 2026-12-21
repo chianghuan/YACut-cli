@@ -1552,7 +1552,8 @@ core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
                                                 std::uint32_t viewport_height,
                                                 const DisplayColorTransform& display_color,
                                                 const OverlayBitmap* overlay,
-                                                const hal::SubtitleOverlayDesc* subtitle_overlay) {
+                                                const hal::SubtitleOverlayDesc* subtitle_overlay,
+                                                std::uint32_t reserved_bottom_px) {
   std::lock_guard<std::mutex> lock(impl_->present_mutex);
   const hal::SubtitleOverlayDesc* effective_sub =
       subtitle_overlay != nullptr ? subtitle_overlay
@@ -1569,9 +1570,10 @@ core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
     const auto* storage =
         hal::texture_storage_cast<VulkanTextureStorage>(impl_->last_video_frame.payload());
     if (storage != nullptr && storage->width > 0U && storage->height > 0U) {
+      const std::uint32_t content_h =
+          (viewport_height > reserved_bottom_px) ? (viewport_height - reserved_bottom_px) : viewport_height;
       const core::PresentMapping mapping = core::compute_present_mapping(
-          storage->width, storage->height, viewport_width, viewport_height,
-          core::FillMode::aspect_fit);
+          storage->width, storage->height, viewport_width, content_h, core::FillMode::aspect_fit);
       rx = mapping.dst.x;
       ry = mapping.dst.y;
       rw = mapping.dst.width;

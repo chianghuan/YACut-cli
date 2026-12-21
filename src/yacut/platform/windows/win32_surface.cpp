@@ -134,8 +134,11 @@ core::Status DesktopVideoSurface::present_with_subtitle(
   }
 
   const auto [viewport_width, viewport_height] = window_.client_size();
+  const std::uint32_t reserved_bottom = window_.reserved_bottom_height();
+  const std::uint32_t video_area_height =
+      (viewport_height > reserved_bottom) ? (viewport_height - reserved_bottom) : viewport_height;
   const core::PresentMapping mapping = core::compute_present_mapping(
-      texture->width, texture->height, viewport_width, viewport_height, mode);
+      texture->width, texture->height, viewport_width, video_area_height, mode);
   const core::PresentRect& rect = mapping.dst;
   if (rect.width == 0 || rect.height == 0 || mapping.src.width == 0 || mapping.src.height == 0) {
     return core::ErrorCode::invalid_argument;

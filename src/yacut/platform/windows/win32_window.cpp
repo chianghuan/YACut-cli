@@ -354,9 +354,11 @@ struct DesktopWindow::Impl {
     const auto h = static_cast<std::uint32_t>(client.bottom);
 
     std::shared_ptr<const OverlaySnapshot> snap;
+    bool has_bar = false;
     {
       std::lock_guard<std::mutex> lock(mutex);
       snap = overlay_snapshot;
+      has_bar = static_cast<bool>(progress_provider);
     }
 
     std::lock_guard<std::mutex> vlock(vulkan_mutex);
@@ -374,8 +376,9 @@ struct DesktopWindow::Impl {
       ov.generation = snap->generation;
       ov_ptr = &ov;
     }
-    static_cast<void>(
-        vulkan_swapchain->represent_overlay(w, h, cached_display_color, ov_ptr));
+    const std::uint32_t reserved_bottom = has_bar ? static_cast<std::uint32_t>(kScrubBarHeight) : 0U;
+    static_cast<void>(vulkan_swapchain->represent_overlay(w, h, cached_display_color, ov_ptr,
+                                                          nullptr, reserved_bottom));
   }
 
   void detach_vulkan() noexcept {
@@ -1259,6 +1262,11 @@ std::pair<std::uint32_t, std::uint32_t> DesktopWindow::client_size() const noexc
     }
   }
   return {impl_->config.width, impl_->config.height};
+}
+
+std::uint32_t DesktopWindow::reserved_bottom_height() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->progress_provider ? static_cast<std::uint32_t>(kScrubBarHeight) : 0U;
 }
 
 core::Status DesktopPresenter::present(const core::VideoToken& /*token*/,

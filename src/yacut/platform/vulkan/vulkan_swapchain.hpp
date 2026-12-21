@@ -92,7 +92,8 @@ class YACUT_API VulkanSwapchain {
   core::Status represent_overlay(std::uint32_t viewport_width, std::uint32_t viewport_height,
                                  const DisplayColorTransform& display_color,
                                  const OverlayBitmap* overlay,
-                                 const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
+                                 const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr,
+                                 std::uint32_t reserved_bottom_px = 0);
 
   // 释放缓存的视频帧引用（在停播拆图前调用，避免钉住渲染器纹理池）。
   void release_cached_frame() noexcept;

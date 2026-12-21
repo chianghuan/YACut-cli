@@ -687,5 +687,4 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
   - `MSVC RelWithDebInfo` 导出 `23-text-anim`（逐字动画 + 阴影描边）：`4625 ms → 3865 ms`（`-760 ms`）。
 - **后续演进待办**：
   1. `TextRenderOp` 补齐阶段 5 GPU `TextureRef` 缓存（按 `rkey` 复用显存纹理，消除静态轨道文字每帧 `cpu_buffer` 上传）；
-  2. Windows 预览窗口 `aspect_fit` 扣除底部固定 44px 进度条（`kScrubBarHeight`），防止极小窗口下进度条遮挡画面底部与字幕；
-  3. 硬件编码器探测结果按进程缓存，降低短导出冷启动探测开销。
+  2. 硬件编码器探测结果按进程缓存，降低短导出冷启动探测开销。

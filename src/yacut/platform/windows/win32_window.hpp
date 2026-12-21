@@ -58,6 +58,8 @@ class DesktopWindow {
   void close() noexcept;
   bool is_open() const noexcept;
   std::pair<std::uint32_t, std::uint32_t> client_size() const noexcept;
+  // 底部进度条独占保留高度（未注册 progress_provider 时为 0）。
+  std::uint32_t reserved_bottom_height() const noexcept;
 
   // 键盘按下回调（虚拟键码，见 VK_*）。在消息循环线程触发。
   using KeyCallback = std::function<void(std::uint32_t virtual_key)>;
