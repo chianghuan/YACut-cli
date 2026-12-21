@@ -195,8 +195,10 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
   out.height = pen_y;
   if (style.max_height_px > 0.0F && out.height > style.max_height_px) out.overflow_clipped = true;
 
-  const float align_width =
-      style.max_width_px > 0.0F ? std::max(style.max_width_px, max_line_w) : max_line_w;
+  // 对齐基准取实际内容最大行宽 max_line_w（与 out.width 一致），避免 max_width_px > max_line_w 时
+  // 把紧凑包围盒内的文字整体右推导致左右 inner padding 不对称甚至右侧裁切；整块在画布/安全区内的定位
+  // 由外层 native_size 锚点或字幕九宫格锚点负责。
+  const float align_width = max_line_w;
   for (auto& line : out.lines) {
     float dx = 0.0F;
     if (style.align == TextAlignMode::center) dx = (align_width - line.width) * 0.5F;
