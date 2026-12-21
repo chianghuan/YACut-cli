@@ -1172,7 +1172,8 @@ void DesktopWindow::detach_vulkan() noexcept { impl_->detach_vulkan(); }
 
 core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
                                                  std::uint32_t rect_y, std::uint32_t rect_w,
-                                                 std::uint32_t rect_h) {
+                                                 std::uint32_t rect_h,
+                                                 const hal::SubtitleOverlayDesc* subtitle_overlay) {
   HWND hwnd = nullptr;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1208,7 +1209,7 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
     ov_ptr = &ov;
   }
   return impl_->vulkan_swapchain->present(frame, vp_w, vp_h, rect_x, rect_y, rect_w, rect_h,
-                                          impl_->cached_display_color, ov_ptr);
+                                          impl_->cached_display_color, ov_ptr, subtitle_overlay);
 }
 #endif
 

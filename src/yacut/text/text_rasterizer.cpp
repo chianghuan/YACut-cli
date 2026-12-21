@@ -14,17 +14,27 @@ namespace {
 
 constexpr float kPiF = 3.14159265358979323846F;
 
+inline std::uint8_t float_to_u8(float v) noexcept {
+  if (v <= 0.0F) return 0U;
+  if (v >= 1.0F) return 255U;
+  return static_cast<std::uint8_t>(v * 255.0F + 0.5F);
+}
+
 inline void blend_premul_pixel(std::uint8_t* dst, float sr, float sg, float sb, float sa) noexcept {
   if (sa <= 0.0F) return;
+  if (dst[3] == 0U) {
+    dst[0] = float_to_u8(sr);
+    dst[1] = float_to_u8(sg);
+    dst[2] = float_to_u8(sb);
+    dst[3] = float_to_u8(sa);
+    return;
+  }
   const float inv = 1.0F - sa;
-  const float dr = dst[0] * (1.0F / 255.0F);
-  const float dg = dst[1] * (1.0F / 255.0F);
-  const float db = dst[2] * (1.0F / 255.0F);
-  const float da = dst[3] * (1.0F / 255.0F);
-  dst[0] = static_cast<std::uint8_t>(std::lround(std::clamp(sr + dr * inv, 0.0F, 1.0F) * 255.0F));
-  dst[1] = static_cast<std::uint8_t>(std::lround(std::clamp(sg + dg * inv, 0.0F, 1.0F) * 255.0F));
-  dst[2] = static_cast<std::uint8_t>(std::lround(std::clamp(sb + db * inv, 0.0F, 1.0F) * 255.0F));
-  dst[3] = static_cast<std::uint8_t>(std::lround(std::clamp(sa + da * inv, 0.0F, 1.0F) * 255.0F));
+  constexpr float kInv255 = 1.0F / 255.0F;
+  dst[0] = float_to_u8(sr + static_cast<float>(dst[0]) * kInv255 * inv);
+  dst[1] = float_to_u8(sg + static_cast<float>(dst[1]) * kInv255 * inv);
+  dst[2] = float_to_u8(sb + static_cast<float>(dst[2]) * kInv255 * inv);
+  dst[3] = float_to_u8(sa + static_cast<float>(dst[3]) * kInv255 * inv);
 }
 
 void fill_rounded_rect(std::vector<std::uint8_t>& buf, int w, int h, float rx, float ry, float rw,
@@ -35,26 +45,63 @@ void fill_rounded_rect(std::vector<std::uint8_t>& buf, int w, int h, float rx, f
   const int y0 = std::max(0, static_cast<int>(std::floor(ry)));
   const int x1 = std::min(w, static_cast<int>(std::ceil(rx + rw)));
   const int y1 = std::min(h, static_cast<int>(std::ceil(ry + rh)));
-  const float ca = col.a * (1.0F / 255.0F);
-  const float cr = col.r * (1.0F / 255.0F);
-  const float cg = col.g * (1.0F / 255.0F);
-  const float cb = col.b * (1.0F / 255.0F);
+  if (x0 >= x1 || y0 >= y1) return;
 
-  for (int y = y0; y < y1; ++y) {
-    const float py = static_cast<float>(y) + 0.5F;
-    for (int x = x0; x < x1; ++x) {
-      const float px = static_cast<float>(x) + 0.5F;
-      float cov = 1.0F;
-      if (r > 0.5F) {
-        const float cx = std::clamp(px, rx + r, rx + rw - r);
-        const float cy = std::clamp(py, ry + r, ry + rh - r);
-        cov = std::clamp(0.5F - (std::hypot(px - cx, py - cy) - r), 0.0F, 1.0F);
-      }
-      if (cov > 0.0F) {
-        const float a = ca * cov;
-        blend_premul_pixel(&buf[static_cast<std::size_t>((y * w + x) * 4)], cr * a, cg * a, cb * a, a);
+  const float ca = static_cast<float>(col.a) * (1.0F / 255.0F);
+  const float sr_full = static_cast<float>(col.r) * (1.0F / 255.0F) * ca;
+  const float sg_full = static_cast<float>(col.g) * (1.0F / 255.0F) * ca;
+  const float sb_full = static_cast<float>(col.b) * (1.0F / 255.0F) * ca;
+  const std::uint8_t px_r = float_to_u8(sr_full);
+  const std::uint8_t px_g = float_to_u8(sg_full);
+  const std::uint8_t px_b = float_to_u8(sb_full);
+  const std::uint8_t px_a = col.a;
+
+  const float inner_x0 = rx + r;
+  const float inner_x1 = rx + rw - r;
+  const float inner_y0 = ry + r;
+  const float inner_y1 = ry + rh - r;
+  const int solid_x0 = (r > 0.5F) ? std::clamp(static_cast<int>(std::ceil(inner_x0)), x0, x1) : x0;
+  const int solid_x1 = (r > 0.5F) ? std::clamp(static_cast<int>(std::floor(inner_x1)), solid_x0, x1) : x1;
+  const int solid_y0 = (r > 0.5F) ? std::clamp(static_cast<int>(std::ceil(inner_y0)), y0, y1) : y0;
+  const int solid_y1 = (r > 0.5F) ? std::clamp(static_cast<int>(std::floor(inner_y1)), solid_y0, y1) : y1;
+
+  auto fill_solid_span = [&](int y, int sx0, int sx1) {
+    std::uint8_t* row = &buf[static_cast<std::size_t>((y * w + sx0) * 4)];
+    for (int x = sx0; x < sx1; ++x, row += 4) {
+      if (row[3] == 0U) {
+        row[0] = px_r;
+        row[1] = px_g;
+        row[2] = px_b;
+        row[3] = px_a;
+      } else {
+        blend_premul_pixel(row, sr_full, sg_full, sb_full, ca);
       }
     }
+  };
+
+  auto fill_corner_pixel = [&](int x, int y, float py) {
+    const float px = static_cast<float>(x) + 0.5F;
+    const float cx = std::clamp(px, inner_x0, inner_x1);
+    const float cy = std::clamp(py, inner_y0, inner_y1);
+    const float dx = px - cx;
+    const float dy = py - cy;
+    const float cov = std::clamp(0.5F - (std::sqrt(dx * dx + dy * dy) - r), 0.0F, 1.0F);
+    if (cov > 0.0F) {
+      const float a = ca * cov;
+      blend_premul_pixel(&buf[static_cast<std::size_t>((y * w + x) * 4)],
+                         sr_full * cov, sg_full * cov, sb_full * cov, a);
+    }
+  };
+
+  for (int y = y0; y < y1; ++y) {
+    if (y >= solid_y0 && y < solid_y1) {
+      fill_solid_span(y, x0, x1);
+      continue;
+    }
+    const float py = static_cast<float>(y) + 0.5F;
+    for (int x = x0; x < solid_x0; ++x) fill_corner_pixel(x, y, py);
+    fill_solid_span(y, solid_x0, solid_x1);
+    for (int x = solid_x1; x < x1; ++x) fill_corner_pixel(x, y, py);
   }
 }
 
@@ -369,7 +416,7 @@ RasterizedTextImage rasterize_text(const CachedTextLayout& layout, const TextLay
           }
         }
       }
-      if (shadow_blur_px >= 8.0F && bw >= 4 && bh >= 4) {
+      if (shadow_blur_px >= 3.5F && bw >= 4 && bh >= 4) {
         const int hw = std::max(1, bw / 2), hh = std::max(1, bh / 2);
         std::vector<float> half(static_cast<std::size_t>(hw * hh), 0.0F);
         for (int y = 0; y < hh; ++y) {

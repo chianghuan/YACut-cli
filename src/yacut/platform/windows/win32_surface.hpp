@@ -57,6 +57,9 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   void set_scrub_callback(DesktopWindow::ScrubCallback callback);
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
+  bool supports_direct_subtitle_overlay() const noexcept override { return using_vulkan(); }
+  core::Status present_with_subtitle(const core::VideoToken& token, const core::FrameRef& frame,
+                                     const hal::SubtitleOverlayDesc* subtitle_overlay) override;
   hal::SurfaceInfo info() const override;
   void set_fill_mode(core::FillMode mode) noexcept override {
     std::lock_guard<std::mutex> lock(state_mutex_);

@@ -70,8 +70,14 @@ class ReadbackPresenterAdapter final : public core::IFramePresenter {
     if (tex->kind == hal::TextureKind::cpu_buffer && !has_sub) {
       return inner_.present(token, frame);
     }
-    if (tex->kind == hal::TextureKind::native_texture && direct_gpu_passthrough_ && !has_sub) {
-      return inner_.present(token, frame);
+    if (tex->kind == hal::TextureKind::native_texture && direct_gpu_passthrough_) {
+      if (!has_sub) {
+        return inner_.present(token, frame);
+      }
+      if (auto* surf = dynamic_cast<hal::VideoSurface*>(&inner_);
+          surf != nullptr && surf->supports_direct_subtitle_overlay()) {
+        return surf->present_with_subtitle(token, frame, &sub_overlay->desc);
+      }
     }
     if (tex->kind != hal::TextureKind::native_texture &&
         tex->kind != hal::TextureKind::cpu_buffer) {

@@ -19,6 +19,7 @@
 #if YACUT_HAS_VULKAN
 namespace yacut::hal {
 class IRenderer;
+struct SubtitleOverlayDesc;
 }  // namespace yacut::hal
 namespace yacut::platform::vulkan {
 class VulkanGpuContext;
@@ -83,7 +84,8 @@ class DesktopWindow {
   void detach_vulkan() noexcept;
   core::Status present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
                                     std::uint32_t rect_y, std::uint32_t rect_w,
-                                    std::uint32_t rect_h);
+                                    std::uint32_t rect_h,
+                                    const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
   void set_vulkan_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
   hal::ColorInfo vulkan_display_color_space() const noexcept;
 #endif

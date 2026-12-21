@@ -108,8 +108,14 @@ void DesktopVideoSurface::detach_renderer() noexcept {
 #endif
 }
 
-core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
+core::Status DesktopVideoSurface::present(const core::VideoToken& token,
                                           const core::FrameRef& frame) {
+  return present_with_subtitle(token, frame, nullptr);
+}
+
+core::Status DesktopVideoSurface::present_with_subtitle(
+    const core::VideoToken& /*token*/, const core::FrameRef& frame,
+    const hal::SubtitleOverlayDesc* subtitle_overlay) {
   const auto* texture = frame.as<hal::GpuTexture>();
   if (texture == nullptr || texture->native_texture == nullptr || texture->width == 0 ||
       texture->height == 0) {
@@ -140,10 +146,10 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   }
 
 #if YACUT_HAS_VULKAN
-  // Vulkan 零回读上屏快路径：通过 timeline semaphore 做 GPU-to-GPU 同步，呈现线程零 wait_cpu。
+  // Vulkan 零回读上屏快路径：通过 timeline semaphore 做 GPU-to-GPU 同步，同步传入 Post-ODT 字幕叠层。
   if (texture->kind == hal::TextureKind::native_texture && use_vulkan) {
-    const core::Status submitted =
-        window_.present_vulkan_frame(frame, rect.x, rect.y, rect.width, rect.height);
+    const core::Status submitted = window_.present_vulkan_frame(
+        frame, rect.x, rect.y, rect.width, rect.height, subtitle_overlay);
     if (submitted.ok()) {
       std::lock_guard<std::mutex> lock(state_mutex_);
       ++presented_;

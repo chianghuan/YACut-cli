@@ -58,6 +58,16 @@ class VideoSurface : public core::IFramePresenter {
     return false;
   }
 
+  // 是否支持零回读 GPU 直通上屏时同步叠合 Post-ODT 字幕（默认 false，由上游回读兜底）。
+  virtual bool supports_direct_subtitle_overlay() const noexcept { return false; }
+
+  // 带可选 Post-ODT 字幕叠层的呈现入口；不支持直通字幕的 Surface 默认转发至 present()。
+  virtual core::Status present_with_subtitle(const core::VideoToken& token,
+                                             const core::FrameRef& frame,
+                                             const SubtitleOverlayDesc* /*subtitle_overlay*/) {
+    return present(token, frame);
+  }
+
   // 解绑渲染器：清窗口末帧缓存、拆 SwapChain/Surface 并在锁外释放 renderer 强引用（幂等）。
   virtual void detach_renderer() noexcept {}
 };

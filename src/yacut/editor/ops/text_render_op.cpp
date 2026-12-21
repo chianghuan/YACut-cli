@@ -70,6 +70,21 @@ std::int32_t max_text_texture_dim(OpContext& ctx) noexcept {
   return std::max<std::int32_t>(64, limit);
 }
 
+bool is_animation_identity(const text::EvaluatedTextAnimation& anim) noexcept {
+  if (!anim.karaoke_rects.empty()) {
+    return false;
+  }
+  for (const auto& st : anim.units) {
+    if (std::abs(st.offset_x) > 1e-3F || std::abs(st.offset_y) > 1e-3F ||
+        std::abs(st.scale_x - 1.0F) > 1e-3F || std::abs(st.scale_y - 1.0F) > 1e-3F ||
+        std::abs(st.rotation_deg) > 1e-3F || std::abs(st.opacity - 1.0F) > 1e-3F ||
+        st.color_override.has_value()) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 // TextRenderOp：在 clip_io_exec(clip_id) 上执行阶段 1 轨道文字排版与 4-Pass CPU 光栅化，
@@ -168,7 +183,9 @@ core::Task<core::NodeOutputs> eval_text_render(OpContext& ctx, const core::TextR
     raster_opts.max_texture_dim = max_tex_dim;
 
     std::shared_ptr<const text::RasterizedTextImage> image;
-    if (!has_anim) {
+    const bool anim_is_static =
+        !has_anim || !evaluated_anim.has_value() || is_animation_identity(*evaluated_anim);
+    if (anim_is_static) {
       const std::uint64_t rkey =
           hash_text_raster_key(layout_key, raster_opts.raster_scale, raster_opts.pixel_format,
                                static_cast<std::uint8_t>(out_count > 1U ? (port + 1U) : 0U),
