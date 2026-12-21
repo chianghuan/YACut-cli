@@ -99,6 +99,62 @@ if(_yacut_license_files)
   )
 endif()
 
+set(_yacut_third_party_license_components
+  thorvg
+  miniz
+  lua54
+  nlohmann
+  freetype
+  harfbuzz
+  sheenbidi
+  libunibreak
+)
+foreach(_yacut_tp_comp IN LISTS _yacut_third_party_license_components)
+  set(_yacut_tp_dir "${PROJECT_SOURCE_DIR}/third_party/${_yacut_tp_comp}")
+  if(IS_DIRECTORY "${_yacut_tp_dir}")
+    file(GLOB _yacut_tp_lics
+      "${_yacut_tp_dir}/LICENSE*"
+      "${_yacut_tp_dir}/LICENCE*"
+      "${_yacut_tp_dir}/COPYING*"
+      "${_yacut_tp_dir}/NOTICE*"
+      "${_yacut_tp_dir}/FTL*"
+      "${_yacut_tp_dir}/docs/FTL*"
+    )
+    list(FILTER _yacut_tp_lics EXCLUDE REGEX "(^|/)[Gg][Pp][Ll][^/]*$")
+    list(REMOVE_DUPLICATES _yacut_tp_lics)
+    if(_yacut_tp_lics)
+      install(FILES ${_yacut_tp_lics}
+        DESTINATION "share/yacut/licenses/third_party/${_yacut_tp_comp}"
+      )
+    endif()
+  endif()
+endforeach()
+
+if(EXISTS "${PROJECT_SOURCE_DIR}/scripts/package/generate-notices.py")
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    set(_yacut_notices_flavor "agpl")
+    if(DEFINED YACUT_ALLOW_GPL_CODECS AND NOT YACUT_ALLOW_GPL_CODECS)
+      set(_yacut_notices_flavor "commercial")
+    endif()
+    set(_yacut_generated_notices "${CMAKE_CURRENT_BINARY_DIR}/generated/THIRD_PARTY_NOTICES.txt")
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/package/generate-notices.py"
+        --repo-root "${PROJECT_SOURCE_DIR}"
+        --output "${_yacut_generated_notices}"
+        --flavor "${_yacut_notices_flavor}"
+      RESULT_VARIABLE _yacut_notices_rc
+      OUTPUT_QUIET
+      ERROR_QUIET
+    )
+    if(_yacut_notices_rc EQUAL 0 AND EXISTS "${_yacut_generated_notices}")
+      install(FILES "${_yacut_generated_notices}"
+        DESTINATION share/yacut/licenses
+      )
+    endif()
+  endif()
+endif()
+
 if(EXISTS "${PROJECT_SOURCE_DIR}/docs/schema")
   install(DIRECTORY "${PROJECT_SOURCE_DIR}/docs/schema"
     DESTINATION share/yacut

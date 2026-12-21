@@ -222,6 +222,20 @@ if(YACUT_FFMPEG_FOUND)
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endif()
 
+add_executable(font_infra_smoke_test
+  support/test_main.cpp
+  unit/font_infra_smoke_test.cpp
+)
+target_include_directories(font_infra_smoke_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(font_infra_smoke_test PRIVATE
+  yacut_freetype
+  yacut_harfbuzz
+  yacut_sheenbidi
+  yacut_libunibreak
+)
+yacut_set_project_options(font_infra_smoke_test)
+add_test(NAME font_infra_smoke_test COMMAND font_infra_smoke_test)
+
 if(YACUT_BUILD_FUZZERS)
   add_subdirectory(fuzz)
 endif()

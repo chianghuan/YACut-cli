@@ -181,7 +181,7 @@ python scripts/package/bundle.py \
    - **Windows**：从 `bin/yacut.exe` 递归解析 `objdump -p` 的 `DLL Name:`，跳过操作系统核心 DLL（`kernel32`、`user32`、`ucrtbase`、`d3d11`、`mfplat`、`vulkan-1`、`api-ms-win-*` 等），将剩余运行时 DLL 收敛至 `<output-dir>/bin/`。
    - **macOS**：递归解析 `otool -L`，跳过 `/System/` 与 `/usr/lib/`，将第三方 `.dylib` 收敛至 `<output-dir>/lib/`，使用 `install_name_tool` 改写为 `@executable_path/../lib/` 并执行 ad-hoc `codesign`。
    - **Linux**：解析 `ldd`，跳过 glibc/核心系统库与 `libvulkan.so*`/`libX11*`/`libGL*`，将第三方 `.so` 收敛至 `<output-dir>/lib/`，并通过 `patchelf --set-rpath '$ORIGIN/../lib'` 固化查找路径。
-3. 自动调用 `scripts/package/generate-notices.py`，扫描根目录 `LICENSE`、`LICENSE-COMMERCIAL.md` 及 `third_party/`（ThorVG、Lua 5.4、miniz、nlohmann/json）并补充 FFmpeg / OpenColorIO 声明，生成 `<output-dir>/share/yacut/licenses/THIRD_PARTY_NOTICES.txt`。
+3. 自动调用 `scripts/package/generate-notices.py`，扫描根目录 `LICENSE`、`LICENSE-COMMERCIAL.md` 及 `third_party/`（ThorVG、Lua 5.4、miniz、nlohmann/json、FreeType 2 (FTL)、HarfBuzz (Old MIT)、SheenBidi (Apache-2.0)、libunibreak (Zlib)）并补充 FFmpeg / OpenColorIO 声明，生成 `<output-dir>/share/yacut/licenses/THIRD_PARTY_NOTICES.txt`。
 
 ### 4.3 开源许可合规门禁（`scripts/build/verify-license.py`）
 
@@ -193,7 +193,7 @@ python scripts/build/verify-license.py --target build/dist --flavor commercial
 python scripts/build/verify-license.py --target build/dist --flavor agpl --json
 ```
 
-脚本结合 `objdump` / `ldd` / `readelf` / `otool` 与目录内动态库文件名扫描，在 `commercial` 模式下严格拦截 `x264`、`x265`、`xvid`、`postproc`、`libgpl`、`avisynth` 等 GPL 传染性组件。**商业发版必须搭配 LGPL 构建的 FFmpeg 方可通过此门禁。**
+脚本结合 `objdump` / `ldd` / `readelf` / `otool` 与目录内动态库文件名扫描，在 `commercial` 模式下严格拦截 `x264`、`x265`、`xvid`、`postproc`、`libgpl`、`avisynth` 等 GPL 传染性组件以及 `graphite2`、`fribidi`、`glib-2.0`、`gobject-2.0`、`pango`、`cairo` 等文本/排版栈 LGPL/GPL 泄漏依赖。**商业发版必须搭配 LGPL 构建的 FFmpeg 方可通过此门禁。**
 
 ### 4.4 发布归档与校验和生成（`scripts/package/package-release.py`）
 

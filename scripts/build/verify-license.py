@@ -26,6 +26,13 @@ DEFAULT_FORBIDDEN_PATTERNS: Tuple[Tuple[str, str], ...] = (
     ("vidstab", r"vidstab"),
     ("fdk-aac", r"(?:lib)?fdk[-_]?aac"),
     ("faac", r"(?:^|[^a-z0-9])(?:lib)?faac(?:[^a-z0-9]|$)"),
+    # Text/shaping stack LGPL/GPL leak guards (commercial builds must use vendored libs).
+    ("graphite2", r"(?:^|[^a-z0-9])(?:lib)?graphite2(?:[^a-z0-9]|$)"),
+    ("fribidi", r"(?:^|[^a-z0-9])(?:lib)?fribidi(?:[^a-z0-9]|$)"),
+    ("glib-2.0", r"(?:^|[^a-z0-9])(?:lib)?glib[-_]?2(?:\.0)?(?:[^a-z0-9]|$)"),
+    ("gobject-2.0", r"(?:^|[^a-z0-9])(?:lib)?gobject[-_]?2(?:\.0)?(?:[^a-z0-9]|$)"),
+    ("pango", r"(?:^|[^a-z0-9])(?:lib)?pango(?:ft2|cairo|win32)?(?:[-_]1(?:\.0)?)?(?:[^a-z0-9]|$)"),
+    ("cairo", r"(?:^|[^a-z0-9])(?:lib)?cairo(?:[-_]gobject)?(?:[^a-z0-9]|$)"),
 )
 
 SHARED_LIB_SUFFIXES = (".dll", ".dylib", ".so")

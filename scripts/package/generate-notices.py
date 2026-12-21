@@ -3,7 +3,8 @@
 
 Scans repository LICENSE files and third_party/ license files, and appends
 standard attribution notices for dynamically linked system/packaged libraries
-(FFmpeg, OpenColorIO, ThorVG, Lua 5.4, miniz, nlohmann/json).
+(FFmpeg, OpenColorIO) and vendored libraries (ThorVG, Lua 5.4, miniz,
+nlohmann/json, FreeType 2, HarfBuzz, SheenBidi, libunibreak).
 """
 
 from __future__ import annotations
@@ -52,25 +53,60 @@ VENDORED_METADATA = {
         "ThorVG",
         "MIT",
         "https://www.thorvg.org/",
+        "",
     ),
     "lua54": (
         "Lua 5.4",
         "MIT",
         "https://www.lua.org/",
+        "",
     ),
     "miniz": (
         "miniz",
         "MIT",
         "https://github.com/richgel999/miniz",
+        "",
     ),
     "nlohmann": (
         "nlohmann/json (JSON for Modern C++)",
         "MIT",
         "https://github.com/nlohmann/json",
+        "",
+    ),
+    "freetype": (
+        "FreeType 2",
+        "FTL (FreeType License; GPLv2 explicitly not elected)",
+        "https://freetype.org/",
+        (
+            "Portions of this software are copyright © 2026 The FreeType Project "
+            "(www.freetype.org). All rights reserved.\n"
+            "YACut.CLI uses FreeType 2 exclusively under the FreeType License (FTL); "
+            "the alternative GPLv2 license is not elected."
+        ),
+    ),
+    "harfbuzz": (
+        "HarfBuzz",
+        "MIT (Old MIT)",
+        "https://harfbuzz.github.io/",
+        "",
+    ),
+    "sheenbidi": (
+        "SheenBidi",
+        "Apache-2.0",
+        "https://github.com/Tehreer/SheenBidi",
+        "",
+    ),
+    "libunibreak": (
+        "libunibreak",
+        "Zlib",
+        "https://github.com/adah1972/libunibreak",
+        "",
     ),
 }
 
-LICENSE_PATTERNS = ("LICENSE*", "COPYING*", "NOTICE*")
+LICENSE_PATTERNS = ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*")
+EXTRA_LICENSE_GLOBS = ("FTL*", "docs/FTL*")
+EXCLUDED_LICENSE_NAMES = frozenset({"gplv2.txt", "gplv2", "gpl-2.0.txt"})
 
 
 def _read_text_safe(path: pathlib.Path, max_chars: Optional[int] = None) -> str:
@@ -80,16 +116,38 @@ def _read_text_safe(path: pathlib.Path, max_chars: Optional[int] = None) -> str:
     return text
 
 
-def _find_license_file(component_dir: pathlib.Path) -> Optional[pathlib.Path]:
+def _find_license_files(component_dir: pathlib.Path) -> List[pathlib.Path]:
+    """Collect all matching license/notice files for a vendored component."""
+    found: List[pathlib.Path] = []
+    seen: set[str] = set()
+
+    def _add_matches(pattern: str) -> None:
+        for p in sorted(component_dir.glob(pattern), key=lambda path: path.as_posix().lower()):
+            if not p.is_file():
+                continue
+            if p.name.lower() in EXCLUDED_LICENSE_NAMES:
+                continue
+            key = p.relative_to(component_dir).as_posix().lower()
+            if key not in seen:
+                seen.add(key)
+                found.append(p)
+
     for pattern in LICENSE_PATTERNS:
-        matches = sorted(p for p in component_dir.glob(pattern) if p.is_file())
-        if matches:
-            return matches[0]
-    # Fallback: check README* header if no explicit LICENSE/COPYING file exists
-    readmes = sorted(p for p in component_dir.glob("README*") if p.is_file())
+        _add_matches(pattern)
+    for pattern in EXTRA_LICENSE_GLOBS:
+        _add_matches(pattern)
+
+    if found:
+        return found
+
+    # Fallback: check README* header if no explicit LICENSE/COPYING/NOTICE file exists
+    readmes = sorted(
+        (p for p in component_dir.glob("README*") if p.is_file()),
+        key=lambda path: path.as_posix().lower(),
+    )
     if readmes:
-        return readmes[0]
-    return None
+        return [readmes[0]]
+    return []
 
 
 def _iter_third_party_dirs(third_party_root: pathlib.Path) -> Iterable[pathlib.Path]:
@@ -146,8 +204,8 @@ def generate_notices(repo_root: pathlib.Path, flavor: Optional[str] = None) -> s
     for comp_dir in _iter_third_party_dirs(third_party_root):
         found_vendored = True
         key = comp_dir.name.lower()
-        display_name, spdx, homepage = VENDORED_METADATA.get(
-            key, (comp_dir.name, "See license text below", "")
+        display_name, spdx, homepage, extra_notice = VENDORED_METADATA.get(
+            key, (comp_dir.name, "See license text below", "", "")
         )
         lines.append(subsep)
         lines.append(f"Component: {display_name} (third_party/{comp_dir.name})")
@@ -155,13 +213,19 @@ def generate_notices(repo_root: pathlib.Path, flavor: Optional[str] = None) -> s
         if homepage:
             lines.append(f"Homepage:  {homepage}")
         lines.append(subsep)
-
-        lic_file = _find_license_file(comp_dir)
-        if lic_file is not None:
-            is_readme = lic_file.name.upper().startswith("README")
-            lines.append(f"Source: {lic_file.relative_to(repo_root).as_posix()}")
+        if extra_notice:
+            lines.append(extra_notice)
             lines.append("")
-            lines.append(_read_text_safe(lic_file, max_chars=2500 if is_readme else None))
+
+        lic_files = _find_license_files(comp_dir)
+        if lic_files:
+            for idx, lic_file in enumerate(lic_files):
+                if idx > 0:
+                    lines.append("")
+                is_readme = lic_file.name.upper().startswith("README")
+                lines.append(f"Source: {lic_file.relative_to(repo_root).as_posix()}")
+                lines.append("")
+                lines.append(_read_text_safe(lic_file, max_chars=2500 if is_readme else None))
         else:
             lines.append("(No standalone license file found in component directory.)")
         lines.append("")

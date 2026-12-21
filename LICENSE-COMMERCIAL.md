@@ -13,6 +13,10 @@ YACut.CLI is dual-licensed under:
 
 Commercial licensees distributing compiled binaries are independently responsible for license compliance of optional third-party libraries (such as dynamically linked LGPL FFmpeg builds, or substituting proprietary/platform-native encoders in place of GPL codecs like `libx264`/`libx265`).
 
+Commercial binary distributions **must preserve** `share/yacut/licenses/THIRD_PARTY_NOTICES.txt` (and any accompanying third-party license/notice files), including the mandatory FreeType License (FTL) credit clause:
+
+> Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.
+
 ## Contact
 
 For commercial licensing inquiries, please open an issue or contact the copyright holder via the GitHub repository (`chianghuan/YACut-cli`).

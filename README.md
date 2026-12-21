@@ -85,7 +85,7 @@
 ### 6. 跨平台原生落地与高阶工程能力（未开始）
 - **移动端与更多平台后端**：`platform/{ios,android,ohos}` 目前仅为目录与构建占位，需补齐各端原生音频（AudioUnit / AAudio / OHAudio）、Surface/渲染与硬编硬解实现；Linux 已落地硬编硬解（NVDEC/NVENC/VA-API/V4L2 M2M）与 ALSA/PipeWire 音频输出，Ubuntu 24.04（CMake 3.28 / GCC 13 / Clang 18 / FFmpeg 6）无头构建、单元/冒烟/Fuzz 测试、ASan+UBSan+LSan（`tests/lsan.supp`）、TSan（`tests/tsan.supp`）与 `clang-tidy-diff` 均已通过，仅余物理 Linux GPU/VA-API/NVDEC/V4L2/ALSA 硬件回归。
 - **广色域 / HDR 直通与 ACES 2.0 色彩管理工作空间**：已落地工程级工作色彩空间 `EditorConfig::WorkingColorSpace`（`bt709_sdr` 默认 / `display_p3` / `bt2020_hdr` `RGBA16F` 线性 HDR 直通 + **`aces_cg` 强制 `RGBA16F` AP1 线性管线**）+ 桌面端 OpenColorIO v2（内置 ACES 2.0 Studio/CG 配置、外部 `.ocio`、Look 与 `.cube` 3D LUT 串联，ACEScct Log Shaper + 65³ 3D LUT GPU/CPU 管线）+ Metal EDR / Vulkan HDR10·scRGB 监视器直通预览 + 10-bit `P010` / Apple IOSurface 零拷贝 PQ·HLG 导出 + `mdcv`/`clli` 写盘；后续按需扩展调色节点级 `ACEScg ↔ ACEScct` 实时调色原语与移动端精简内置 Log/ODT。
-- **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导。
+- **高阶 NLE 工程能力**：增量编辑命令 API 与 Undo/Redo、4K/长 GOP 自动代理剪辑（Proxy Media）、导出断点续导、以及输出素材封面导出（外置封面图 / 容器内嵌 `attached_pic` 与各平台技术/安全区规范，设计详见 [docs/cover_export_design.md](docs/cover_export_design.md)）。
 
 ---
 
@@ -200,3 +200,5 @@ Copyright © 2026 **Jiang Huan**. All rights reserved.
 
 - **开源使用（[`LICENSE`](LICENSE)）**：遵循 **GNU Affero General Public License v3.0 或更高版本**。个人、学习、科研及遵守 AGPLv3 义务（含网络 / SaaS 开源义务）的商业项目均可免费使用；开发/开源构建默认开启 `YACUT_ALLOW_GPL_CODECS=ON`。
 - **商业闭源授权（[`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md)）**：将本引擎集成到闭源桌面 / 移动端应用，或在闭源云端 / AI SaaS 中提供能力而不按 AGPLv3 开源上层代码时，需另行获取作者书面商业授权。商业闭源分发时**必须启用 `-DYACUT_ALLOW_GPL_CODECS=OFF` 并链接纯 LGPL FFmpeg 动态库**，优先使用操作系统原生/硬件编解码（由系统与设备承担标准专利授权），无 GPU 软编兜底走免专利且 Permissive 许可的 `SVT-AV1`（BSD-3）/ `libvpx`（BSD-3）/ `OpenH264`（BSD-2）；详见 [docs/media_format_support_matrix.md](docs/media_format_support_matrix.md) 与 [docs/video_encoding_plan.md](docs/video_encoding_plan.md)。
+- **第三方开源致谢（Third-Party Attribution）**：
+  - Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.
