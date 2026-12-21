@@ -1,0 +1,7 @@
+1
+00:00:00,000 --> 00:00:01,500
+External SRT Track: Post-ODT Color-Pure Subtitle
+
+2
+00:00:01,500 --> 00:00:03,000
+Notice how the title above gets the retro_prism .yafx effect while this subtitle stays untouched!

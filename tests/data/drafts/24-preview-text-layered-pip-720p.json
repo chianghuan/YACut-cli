@@ -1,0 +1,96 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": {
+      "path": "../media-720p/BigBuckBunny-720p-av.mp4"
+    },
+    "badge": {
+      "path": "../media-720p/badge-overlay.png"
+    },
+    "font_bold": {
+      "kind": "font",
+      "path": "../fonts/DejaVuSans-Bold.ttf"
+    }
+  },
+  "tracks": [
+    {
+      "id": "v-bg",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-bg",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": { "start": 0, "end": 3000 },
+          "source": { "in": 3000 }
+        }
+      ]
+    },
+    {
+      "id": "v-mid-text",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-mid-text",
+          "type": "text",
+          "layer": 1,
+          "timeline": { "start": 0, "end": 3000 },
+          "text": "LAYER 1 TEXT\nBEHIND FOREGROUND PIP",
+          "font_asset": "font_bold"
+        }
+      ]
+    },
+    {
+      "id": "v-fg-pip",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-pip",
+          "type": "image",
+          "asset": "badge",
+          "layer": 2,
+          "timeline": { "start": 0, "end": 3000 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "clips": {
+      "v-mid-text/c-mid-text": {
+        "x": 0.0,
+        "y": 0.0,
+        "text_style": {
+          "font_size": 56,
+          "color": "#FDE047FF",
+          "stroke_color": "#000000FF",
+          "stroke_width": 4.0,
+          "shadow_color": "#000000CC",
+          "shadow_offset_x": 3.0,
+          "shadow_offset_y": 5.0,
+          "shadow_blur": 8.0,
+          "align": "center",
+          "line_height": 1.25,
+          "animators": [
+            {
+              "preset": "pop_in",
+              "phase": "in",
+              "duration_ms": 500,
+              "overlap": 0.7
+            }
+          ]
+        }
+      },
+      "v-fg-pip/c-pip": {
+        "scale": 0.38,
+        "x": 0.05,
+        "y": 0.04,
+        "rotation": 8.0
+      }
+    }
+  }
+}

@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": {
+      "path": "../media-720p/BigBuckBunny-720p-av.mp4"
+    },
+    "font_regular": {
+      "kind": "font",
+      "path": "../fonts/DejaVuSans.ttf"
+    },
+    "font_bold": {
+      "kind": "font",
+      "path": "../fonts/DejaVuSans-Bold.ttf"
+    }
+  },
+  "tracks": [
+    {
+      "id": "v-main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-bg",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 0,
+          "timeline": { "start": 0, "end": 3000 },
+          "source": { "in": 2000 }
+        }
+      ]
+    },
+    {
+      "id": "v-title",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-title",
+          "type": "text",
+          "layer": 1,
+          "timeline": { "start": 0, "end": 3000 },
+          "text": "YACut Text Engine\nPhase 1B Rich Spans",
+          "font_asset": "font_bold"
+        }
+      ]
+    },
+    {
+      "id": "v-badge",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-badge",
+          "type": "text",
+          "layer": 2,
+          "timeline": { "start": 300, "end": 3000 },
+          "text": "native_size • -7.5 deg",
+          "font_asset": "font_regular"
+        }
+      ]
+    }
+  ],
+  "params": {
+    "clips": {
+      "v-title/c-title": {
+        "x": 0.0,
+        "y": -0.18,
+        "text_style": {
+          "font_size": 48,
+          "color": "#FFFFFFFF",
+          "stroke_color": "#0F172AFF",
+          "stroke_width": 3.5,
+          "shadow_color": "#000000BB",
+          "shadow_offset_x": 0.0,
+          "shadow_offset_y": 4.0,
+          "shadow_blur": 6.0,
+          "background_color": "#0F172ACC",
+          "background_radius": 16.0,
+          "background_padding_x": 28.0,
+          "background_padding_y": 14.0,
+          "align": "center",
+          "line_height": 1.35,
+          "spans": [
+            { "start": 0, "end": 5, "color": "#38BDF8FF" },
+            { "start": 18, "end": 26, "color": "#FACC15FF", "font_size_scale": 1.25 }
+          ],
+          "animators": [
+            {
+              "preset": "fade_up",
+              "phase": "in",
+              "duration_ms": 600,
+              "overlap": 0.65
+            }
+          ]
+        }
+      },
+      "v-badge/c-badge": {
+        "x": 0.30,
+        "y": 0.14,
+        "rotation": -7.5,
+        "text_style": {
+          "font_size": 24,
+          "color": "#FFFFFFFF",
+          "background_color": "#E11D48E6",
+          "background_radius": 12.0,
+          "background_padding_x": 16.0,
+          "background_padding_y": 8.0
+        }
+      }
+    }
+  }
+}
