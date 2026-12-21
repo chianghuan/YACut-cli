@@ -10,6 +10,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -20,6 +21,8 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -131,8 +134,10 @@ ProcessResult run_cli_process(const std::vector<std::string>& args) {
     return res;
   }
 
+  // 并发排空 stdout 与 stderr，防止子进程 stderr 输出超过管道缓冲区时发生写阻塞死锁。
+  std::thread err_thread([err_read, &res]() { read_all_handle(err_read, res.stderr_text); });
   read_all_handle(out_read, res.stdout_text);
-  read_all_handle(err_read, res.stderr_text);
+  err_thread.join();
   CloseHandle(out_read);
   CloseHandle(err_read);
 
@@ -181,16 +186,51 @@ ProcessResult run_cli_process(const std::vector<std::string>& args) {
   }
   close(out_pipe[1]);
   close(err_pipe[1]);
+  // 使用 poll() 并发排空 stdout 与 stderr，避免子进程大量日志/Sanitizer 报告撑满 64KB 管道导致死锁。
+  struct pollfd fds[2]{};
+  fds[0].fd = out_pipe[0];
+  fds[0].events = POLLIN;
+  fds[1].fd = err_pipe[0];
+  fds[1].events = POLLIN;
+  int open_count = 2;
   char buf[4096];
-  ssize_t n = 0;
-  while ((n = read(out_pipe[0], buf, sizeof(buf))) > 0) {
-    res.stdout_text.append(buf, static_cast<std::size_t>(n));
+  while (open_count > 0) {
+    const int pr = poll(fds, 2, -1);
+    if (pr < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    for (int i = 0; i < 2; ++i) {
+      if (fds[i].fd < 0 || fds[i].revents == 0) {
+        continue;
+      }
+      const auto revents = static_cast<unsigned int>(fds[i].revents);
+      const auto kReadMask = static_cast<unsigned int>(POLLIN) | static_cast<unsigned int>(POLLHUP);
+      const auto kErrMask = static_cast<unsigned int>(POLLERR) | static_cast<unsigned int>(POLLNVAL);
+      if ((revents & kReadMask) != 0U) {
+        const ssize_t n = read(fds[i].fd, buf, sizeof(buf));
+        if (n > 0) {
+          (i == 0 ? res.stdout_text : res.stderr_text).append(buf, static_cast<std::size_t>(n));
+        } else if (n == 0 || errno != EINTR) {
+          close(fds[i].fd);
+          fds[i].fd = -1;
+          --open_count;
+        }
+      } else if ((revents & kErrMask) != 0U) {
+        close(fds[i].fd);
+        fds[i].fd = -1;
+        --open_count;
+      }
+    }
   }
-  while ((n = read(err_pipe[0], buf, sizeof(buf))) > 0) {
-    res.stderr_text.append(buf, static_cast<std::size_t>(n));
+  if (fds[0].fd >= 0) {
+    close(fds[0].fd);
   }
-  close(out_pipe[0]);
-  close(err_pipe[0]);
+  if (fds[1].fd >= 0) {
+    close(fds[1].fd);
+  }
   int status = 0;
   if (waitpid(pid, &status, 0) >= 0 && WIFEXITED(status)) {
     res.exit_code = WEXITSTATUS(status);

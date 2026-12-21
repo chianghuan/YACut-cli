@@ -156,12 +156,13 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
   const core::Timestamp win_end = dir > 0 ? (playhead + lookahead) : playhead;
 
   const std::vector<core::Clip>& clips = timeline.clips();
-  std::vector<const core::Clip*> now_clips;
-  std::vector<const core::Clip*> future_clips;
-  now_clips.reserve(4);
-  future_clips.reserve(8);
+  std::vector<std::size_t> now_clip_indices;
+  std::vector<std::size_t> future_clip_indices;
+  now_clip_indices.reserve(4);
+  future_clip_indices.reserve(8);
 
-  for (const core::Clip& clip : clips) {
+  for (std::size_t idx = 0; idx < clips.size(); ++idx) {
+    const core::Clip& clip = clips[idx];
     if (clip.offline || clip.is_image || clip.is_text) {
       continue;
     }
@@ -171,17 +172,17 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
       continue;
     }
     if (start <= playhead && playhead < end) {
-      now_clips.push_back(&clip);
+      now_clip_indices.push_back(idx);
       out.active_now_clips.push_back(clip.id);
       continue;
     }
     if (dir > 0) {
       if (start > playhead && start <= win_end) {
-        future_clips.push_back(&clip);
+        future_clip_indices.push_back(idx);
       }
     } else {
       if (end <= playhead && end >= win_start) {
-        future_clips.push_back(&clip);
+        future_clip_indices.push_back(idx);
       }
     }
   }
@@ -203,73 +204,78 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
     return false;
   };
 
-  out.targets.reserve((include_now_clips ? now_clips.size() : 0) + future_clips.size());
+  out.targets.reserve((include_now_clips ? now_clip_indices.size() : 0) +
+                      future_clip_indices.size());
 
   if (include_now_clips) {
-    for (const core::Clip* c : now_clips) {
+    for (const std::size_t idx : now_clip_indices) {
+      const core::Clip& c = clips[idx];
       pipeline::ClipPrewarmTarget t;
-      t.clip_id = c->id;
-      t.asset_id = c->asset_id;
+      t.clip_id = c.id;
+      t.asset_id = c.asset_id;
       t.boundary = playhead;
-      t.is_overlap_transition = has_same_track_overlap(*c);
-      t.clip_start = c->timeline_start;
-      t.clip_end = core::clip_end(*c);
+      t.is_overlap_transition = has_same_track_overlap(c);
+      t.clip_start = c.timeline_start;
+      t.clip_end = core::clip_end(c);
       out.targets.push_back(t);
     }
   }
 
   // 先按距 playhead 由近及远排序候选未来片段，确保每条轨道只取最近的 1 个非同源硬切未来片段。
-  std::sort(future_clips.begin(), future_clips.end(),
-            [playhead, dir](const core::Clip* a, const core::Clip* b) noexcept {
-              const core::Timestamp ba = dir > 0 ? a->timeline_start : core::clip_end(*a);
-              const core::Timestamp bb = dir > 0 ? b->timeline_start : core::clip_end(*b);
+  std::sort(future_clip_indices.begin(), future_clip_indices.end(),
+            [&clips, playhead, dir](std::size_t a_idx, std::size_t b_idx) noexcept {
+              const core::Clip& a = clips[a_idx];
+              const core::Clip& b = clips[b_idx];
+              const core::Timestamp ba = dir > 0 ? a.timeline_start : core::clip_end(a);
+              const core::Timestamp bb = dir > 0 ? b.timeline_start : core::clip_end(b);
               const auto da = std::llabs((ba - playhead).count());
               const auto db = std::llabs((bb - playhead).count());
               if (da != db) {
                 return da < db;
               }
-              return a->id < b->id;
+              return a.id < b.id;
             });
 
-  std::vector<bool> donor_claimed(now_clips.size(), false);
+  std::vector<bool> donor_claimed(now_clip_indices.size(), false);
   std::unordered_map<core::TrackId, bool> track_claimed;
   track_claimed.reserve(4);
-  for (const core::Clip* c : future_clips) {
-    if (track_claimed.find(c->track) != track_claimed.end()) {
+  for (const std::size_t c_idx : future_clip_indices) {
+    const core::Clip& c = clips[c_idx];
+    if (track_claimed.find(c.track) != track_claimed.end()) {
       continue;  // 每条轨道在预热窗口内最多预热最近的 1 个未来片段。
     }
-    const bool overlap = has_same_track_overlap(*c);
+    const bool overlap = has_same_track_overlap(c);
     bool covered_by_same_source_handoff = false;
     if (!overlap) {
-      const core::Timestamp c_start = c->timeline_start;
-      const core::Timestamp c_end = core::clip_end(*c);
-      for (std::size_t i = 0; i < now_clips.size(); ++i) {
+      const core::Timestamp c_start = c.timeline_start;
+      const core::Timestamp c_end = core::clip_end(c);
+      for (std::size_t i = 0; i < now_clip_indices.size(); ++i) {
         if (donor_claimed[i]) {
           continue;
         }
-        const core::Clip* active = now_clips[i];
-        const core::Timestamp a_start = active->timeline_start;
-        const core::Timestamp a_end = core::clip_end(*active);
+        const core::Clip& active = clips[now_clip_indices[i]];
+        const core::Timestamp a_start = active.timeline_start;
+        const core::Timestamp a_end = core::clip_end(active);
         const bool intervals_overlap = a_start < c_end && c_start < a_end;
-        if (active->asset_id == c->asset_id && active->id != c->id && !intervals_overlap) {
+        if (active.asset_id == c.asset_id && active.id != c.id && !intervals_overlap) {
           donor_claimed[i] = true;
           covered_by_same_source_handoff = true;
           break;
         }
       }
     }
-    track_claimed.emplace(c->track, true);
+    track_claimed.emplace(c.track, true);
     if (covered_by_same_source_handoff) {
       continue;
     }
 
     pipeline::ClipPrewarmTarget t;
-    t.clip_id = c->id;
-    t.asset_id = c->asset_id;
-    t.boundary = dir > 0 ? c->timeline_start : core::clip_end(*c);
+    t.clip_id = c.id;
+    t.asset_id = c.asset_id;
+    t.boundary = dir > 0 ? c.timeline_start : core::clip_end(c);
     t.is_overlap_transition = overlap;
-    t.clip_start = c->timeline_start;
-    t.clip_end = core::clip_end(*c);
+    t.clip_start = c.timeline_start;
+    t.clip_end = core::clip_end(c);
     out.targets.push_back(t);
   }
 

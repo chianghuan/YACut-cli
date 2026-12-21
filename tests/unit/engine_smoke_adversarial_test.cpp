@@ -293,6 +293,7 @@ TEST(EngineSmokeAdversarial, RetargetFpsAndFillModeCarouselWithCrossThreadSnapsh
     pcfg.fps = fps_list[i];
     pcfg.fill_mode = fill_modes[i % fill_modes.size()];
     ASSERT_TRUE(editor->retarget_to_player(surface, nullptr, pcfg).ok());
+    ASSERT_TRUE(editor->player().seek(std::chrono::milliseconds{0}).ok());
     const std::size_t before = surface->presented();
     ASSERT_TRUE(editor->player().play().ok());
     ASSERT_TRUE(surface->wait_for_frames(before + 3U, 3000ms));
@@ -494,6 +495,7 @@ TEST(EngineSmokeAdversarial, MediaExtractConcurrentWithActiveEditorPlaybackAndEx
   t_sheet.join();
 
   EXPECT_EQ(failures.load(std::memory_order_relaxed), 0);
+  EXPECT_TRUE(surface->wait_for_frames(1U, 3000ms));
   EXPECT_TRUE(surface->presented() > 0U);
   EXPECT_EQ(audio->bad_samples(), 0U);
 

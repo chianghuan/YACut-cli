@@ -26,7 +26,9 @@
 #include "yacut/hal/video_decoder.hpp"
 #include "yacut/platform/apple/apple_backends.hpp"
 #include "yacut/platform/apple/videotoolbox_decoder.hpp"
+#if defined(YACUT_HAS_MACOS_DESKTOP_AUDIO)
 #include "yacut/platform/macos/coreaudio_output.hpp"
+#endif
 #include "yacut/platform/common/cpu_renderer.hpp"
 #include "support/test_framework.hpp"
 
@@ -82,9 +84,9 @@ std::vector<std::uint8_t> avcc_to_annexb(std::span<const std::uint8_t> input) {
   std::vector<std::uint8_t> out;
   std::size_t pos = 0;
   while (pos + 4 <= input.size()) {
-    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24) |
-                            (static_cast<std::size_t>(input[pos + 1]) << 16) |
-                            (static_cast<std::size_t>(input[pos + 2]) << 8) |
+    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24U) |
+                            (static_cast<std::size_t>(input[pos + 1]) << 16U) |
+                            (static_cast<std::size_t>(input[pos + 2]) << 8U) |
                             static_cast<std::size_t>(input[pos + 3]);
     pos += 4;
     if (len == 0 || len > input.size() - pos) {
@@ -504,7 +506,12 @@ TEST(VideoToolboxDecoder, ScrubEndResumePlaybackAdvancesPromptlyWithAudio) {
 
   auto opener = std::make_shared<FileOpener>();
   auto surface = std::make_shared<CountingSurface>();
-  auto audio_output = std::make_shared<yacut::platform::macos::DesktopAudioOutput>();
+#if defined(YACUT_HAS_MACOS_DESKTOP_AUDIO)
+  std::shared_ptr<yacut::hal::IAudioOutput> audio_output =
+      std::make_shared<yacut::platform::macos::DesktopAudioOutput>();
+#else
+  std::shared_ptr<yacut::hal::IAudioOutput> audio_output;
+#endif
   auto created = YACutEditor::create(EditorConfig{root, opener});
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();

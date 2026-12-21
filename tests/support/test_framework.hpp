@@ -35,7 +35,13 @@ inline std::vector<TestCase>& registry() {
 
 class Registrar {
  public:
-  Registrar(const char* name, void (*fn)()) { registry().push_back({name, fn}); }
+  Registrar(const char* name, void (*fn)()) noexcept {
+    try {
+      registry().push_back({name, fn});
+    } catch (...) {
+      std::terminate();
+    }
+  }
 };
 
 struct AbortTest : std::exception {

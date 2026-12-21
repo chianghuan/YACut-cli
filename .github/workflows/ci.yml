@@ -220,7 +220,7 @@ jobs:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:abort_on_error=1:allocator_may_return_null=1"
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/lsan.supp:print_suppressions=0"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
-          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:allocator_may_return_null=1:suppressions=${{ github.workspace }}/tests/tsan.supp"
         run: python scripts/build/build.py --preset ${{ matrix.preset }}
 
       - name: Build & run time-boxed libFuzzer targets (10s each)

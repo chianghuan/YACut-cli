@@ -77,7 +77,7 @@ inline void unpremultiply_rgb8(int& r, int& g, int& b, int a, bool is_premultipl
     b = 0;
     return;
   }
-  const int half = a >> 1;
+  const int half = a / 2;
   r = std::min(255, (r * 255 + half) / a);
   g = std::min(255, (g * 255 + half) / a);
   b = std::min(255, (b * 255 + half) / a);
@@ -85,19 +85,23 @@ inline void unpremultiply_rgb8(int& r, int& g, int& b, int a, bool is_premultipl
 
 namespace detail {
 
+inline constexpr int floor_div_256(int v) noexcept {
+  return v >= 0 ? (v / 256) : -((-v + 255) / 256);
+}
+
 inline constexpr std::uint8_t rgb_to_y8(const color_math::RgbToYuvFixedQ8& c, int r, int g,
                                         int b) noexcept {
-  return clamp_u8(((c.yr * r + c.yg * g + c.yb * b + 128) >> 8) + c.y_offset);
+  return clamp_u8(floor_div_256(c.yr * r + c.yg * g + c.yb * b + 128) + c.y_offset);
 }
 
 inline constexpr std::uint8_t rgb_to_u8(const color_math::RgbToYuvFixedQ8& c, int r, int g,
                                         int b) noexcept {
-  return clamp_u8(((c.ur * r + c.ug * g + c.ub * b + 128) >> 8) + 128);
+  return clamp_u8(floor_div_256(c.ur * r + c.ug * g + c.ub * b + 128) + 128);
 }
 
 inline constexpr std::uint8_t rgb_to_v8(const color_math::RgbToYuvFixedQ8& c, int r, int g,
                                         int b) noexcept {
-  return clamp_u8(((c.vr * r + c.vg * g + c.vb * b + 128) >> 8) + 128);
+  return clamp_u8(floor_div_256(c.vr * r + c.vg * g + c.vb * b + 128) + 128);
 }
 
 template <typename SampleT, unsigned Shift>
@@ -172,9 +176,9 @@ inline void convert_rgb32_420(const std::uint8_t* src, std::uint32_t width, std:
       y1[x] = pack_yuv_sample<SampleT, Shift>(rgb_to_y8(c, r10, g10, b10));
       y1[x + 1] = pack_yuv_sample<SampleT, Shift>(rgb_to_y8(c, r11, g11, b11));
 
-      const int r_avg = (r00 + r01 + r10 + r11 + 2) >> 2;
-      const int g_avg = (g00 + g01 + g10 + g11 + 2) >> 2;
-      const int b_avg = (b00 + b01 + b10 + b11 + 2) >> 2;
+      const int r_avg = (r00 + r01 + r10 + r11 + 2) / 4;
+      const int g_avg = (g00 + g01 + g10 + g11 + 2) / 4;
+      const int b_avg = (b00 + b01 + b10 + b11 + 2) / 4;
 
       const SampleT u_val = pack_yuv_sample<SampleT, Shift>(rgb_to_u8(c, r_avg, g_avg, b_avg));
       const SampleT v_val = pack_yuv_sample<SampleT, Shift>(rgb_to_v8(c, r_avg, g_avg, b_avg));
@@ -220,9 +224,9 @@ inline void convert_rgb32_422(const std::uint8_t* src, std::uint32_t width, std:
       y_dst[x] = pack_yuv_sample<SampleT, Shift>(rgb_to_y8(c, r0, g0, b0));
       y_dst[x + 1] = pack_yuv_sample<SampleT, Shift>(rgb_to_y8(c, r1, g1, b1));
 
-      const int r_avg = (r0 + r1 + 1) >> 1;
-      const int g_avg = (g0 + g1 + 1) >> 1;
-      const int b_avg = (b0 + b1 + 1) >> 1;
+      const int r_avg = (r0 + r1 + 1) / 2;
+      const int g_avg = (g0 + g1 + 1) / 2;
+      const int b_avg = (b0 + b1 + 1) / 2;
 
       const SampleT u_val = pack_yuv_sample<SampleT, Shift>(rgb_to_u8(c, r_avg, g_avg, b_avg));
       const SampleT v_val = pack_yuv_sample<SampleT, Shift>(rgb_to_v8(c, r_avg, g_avg, b_avg));

@@ -1698,10 +1698,9 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
       const auto ts = timestamps[i];
       if (ts.count() > 0) {
         // 找到时钟网格上最接近的 index，校验精确对齐。
-        const auto approx_idx = static_cast<std::uint64_t>(
+        const auto approx_idx = static_cast<std::uint64_t>(std::llround(
             (static_cast<long double>(ts.count()) * static_cast<long double>(fps.num)) /
-                (1'000'000'000.0L * static_cast<long double>(fps.den)) +
-            0.5L);
+            (1'000'000'000.0L * static_cast<long double>(fps.den))));
         EXPECT_EQ(ts, fps.timestamp(approx_idx));
         saw_nonzero_grid_step = true;
       }
@@ -1711,8 +1710,17 @@ TEST(EditorPlayer, EditorConfigFpsDefaultsTo30AndDrivesPlayback) {
     }
     EXPECT_TRUE(saw_nonzero_grid_step);
     if (fps == yacut::core::RationalFps{60, 1}) {
-      // 60fps 帧间隔约 16.67ms，显著小于 30fps 的 33.33ms。
-      EXPECT_TRUE(min_positive_step <= std::chrono::milliseconds(20));
+      // 60fps 帧间隔约 16.67ms，显著小于 30fps 的 33.33ms；TSan 减速 5-10x 可能跳帧，网格对齐已由上方断言覆盖。
+#if defined(__SANITIZE_THREAD__)
+      constexpr bool kRunningUnderTsan = true;
+#elif defined(__has_feature)
+      constexpr bool kRunningUnderTsan = __has_feature(thread_sanitizer);
+#else
+      constexpr bool kRunningUnderTsan = false;
+#endif
+      if (!kRunningUnderTsan) {
+        EXPECT_TRUE(min_positive_step <= std::chrono::milliseconds(20));
+      }
     }
     ASSERT_TRUE(editor.detach_surface().ok());
   };

@@ -809,6 +809,7 @@ TEST(EngineSmokeRetargetClone, VulkanOffscreenGpuRetargetCloneAndEscapedFrameRef
 
     session.step("retarget to non-passthrough surface (exercises ReadbackPresenterAdapter)");
     ASSERT_TRUE(editor->retarget_to_player(surface_readback).ok());
+    ASSERT_TRUE(editor->player().seek(std::chrono::milliseconds{0}).ok());
     ASSERT_TRUE(editor->player().play().ok());
     ASSERT_TRUE(surface_readback->wait_for_frames(3U, std::chrono::milliseconds{3000}));
     EXPECT_TRUE(surface_readback->cpu_frames() > 0U);

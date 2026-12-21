@@ -102,7 +102,7 @@ TEST(MetalRenderer, Rgba16fLinearWorkingSpaceBlendsLinearlyAndReadsBackNv12) {
   //    线性 0.5 经 sRGB OETF 应约为 188（而非非线性混合的 128）！
   auto make_linear_f16_solid = [&](std::uint8_t b, std::uint8_t g, std::uint8_t r,
                                    std::uint8_t a) -> yacut::core::FrameRef {
-    std::vector<std::uint8_t> buf(4 * 4 * 4);
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(4) * 4U * 4U);
     for (std::size_t i = 0; i < 16; ++i) {
       buf[i * 4 + 0] = b;
       buf[i * 4 + 1] = g;
@@ -153,7 +153,7 @@ TEST(MetalRenderer, Rgba16fLinearWorkingSpaceBlendsLinearlyAndReadsBackNv12) {
   ASSERT_TRUE(comp.has_value());
 
   // 3) GPU Compute 回读 rgba16f -> bgra8 (sRGB)：linear 0.5 -> sRGB ~188。
-  std::vector<std::uint8_t> srgb_out(4 * 4 * 4, 0);
+  std::vector<std::uint8_t> srgb_out(static_cast<std::size_t>(4) * 4U * 4U, 0);
   ReadbackTarget rb_srgb{srgb_out.data(), 16, 4, 4, PixelFormat::bgra8, nullptr, 0,
                          ColorInfo{ColorPrimaries::bt709, TransferFunction::srgb,
                                    MatrixCoefficients::identity, ColorRange::full, BitDepth::bit8}};
@@ -164,8 +164,8 @@ TEST(MetalRenderer, Rgba16fLinearWorkingSpaceBlendsLinearlyAndReadsBackNv12) {
   EXPECT_EQ(srgb_out[3], 255);
 
   // 4) GPU Compute 回读 rgba16f -> NV12 (BT.709 limited)：linear 0.5 -> BT.709 ~0.705 -> Y ≈ 16 + 219*0.705 ≈ 170, U/V ≈ 128。
-  std::vector<std::uint8_t> y_plane(4 * 4, 0);
-  std::vector<std::uint8_t> uv_plane(2 * 2 * 2, 0);
+  std::vector<std::uint8_t> y_plane(static_cast<std::size_t>(4) * 4U, 0);
+  std::vector<std::uint8_t> uv_plane(static_cast<std::size_t>(2) * 2U * 2U, 0);
   ReadbackTarget rb_nv12{
       y_plane.data(), 4, 4, 4, PixelFormat::nv12, uv_plane.data(), 4,
       ColorInfo{ColorPrimaries::bt709, TransferFunction::sdr, MatrixCoefficients::bt709,
@@ -183,7 +183,7 @@ TEST(MetalRenderer, PremultipliedTransparentCanvasPreservesAlpha) {
   }
 
   // 半透明红色 (BGRA straight: 0, 0, 200, 128) 合成到透明画布 (clear_transparent = true)
-  std::vector<std::uint8_t> buf(4 * 4 * 4);
+  std::vector<std::uint8_t> buf(static_cast<std::size_t>(4) * 4U * 4U);
   for (std::size_t i = 0; i < 16; ++i) {
     buf[i * 4 + 0] = 0;
     buf[i * 4 + 1] = 0;

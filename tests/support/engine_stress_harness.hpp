@@ -74,8 +74,9 @@ inline std::uint64_t resolve_seed(std::uint64_t salt) noexcept {
 
 inline std::chrono::seconds resolve_timeout(std::chrono::seconds fallback) noexcept {
   if (const char* env = std::getenv("YACUT_STRESS_TIMEOUT_SEC"); env != nullptr && env[0] != '\0') {
-    const int parsed = std::atoi(env);
-    if (parsed > 0) {
+    char* end = nullptr;
+    const long parsed = std::strtol(env, &end, 10);
+    if (end != env && parsed > 0) {
       return std::chrono::seconds{parsed};
     }
   }
@@ -105,22 +106,26 @@ class StressSession {
   }
 
   ~StressSession() {
-    {
-      std::lock_guard<std::mutex> lock(watchdog_mutex_);
-      finished_ = true;
-    }
-    watchdog_cv_.notify_all();
-    if (watchdog_.joinable()) {
-      watchdog_.join();
-    }
-    if (yacut::test::failure_count() != failures_at_start_) {
-      dump_forensics("TEST_FAILED");
-    } else if (verbose_logging_enabled()) {
-      const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  std::chrono::steady_clock::now() - started_at_)
-                                  .count();
-      std::fprintf(stderr, "[stress-ok] %s elapsed=%lldms seed=%llu\n", name_.c_str(),
-                   static_cast<long long>(elapsed_ms), static_cast<unsigned long long>(seed_));
+    try {
+      {
+        std::lock_guard<std::mutex> lock(watchdog_mutex_);
+        finished_ = true;
+      }
+      watchdog_cv_.notify_all();
+      if (watchdog_.joinable()) {
+        watchdog_.join();
+      }
+      if (yacut::test::failure_count() != failures_at_start_) {
+        dump_forensics("TEST_FAILED");
+      } else if (verbose_logging_enabled()) {
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - started_at_)
+                                    .count();
+        std::fprintf(stderr, "[stress-ok] %s elapsed=%lldms seed=%llu\n", name_.c_str(),
+                     static_cast<long long>(elapsed_ms), static_cast<unsigned long long>(seed_));
+      }
+    } catch (...) {
+      std::fprintf(stderr, "[stress-warn] ~StressSession caught exception during teardown\n");
     }
   }
 
@@ -388,6 +393,13 @@ class ObservingSurface final : public yacut::hal::VideoSurface {
   }
 
   bool wait_for_frames(std::size_t target, std::chrono::milliseconds timeout) {
+#if defined(__SANITIZE_THREAD__)
+    timeout *= 3;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    timeout *= 3;
+#endif
+#endif
     std::unique_lock<std::mutex> lock(present_cv_mutex_);
     return present_cv_.wait_for(lock, timeout, [this, target]() {
       return presented_.load(std::memory_order_acquire) >= target;
@@ -461,7 +473,21 @@ class ThreadedFakeAudioOutput final : public yacut::hal::IAudioOutput {
       std::chrono::nanoseconds latency = std::chrono::milliseconds{20},
       std::size_t quantum_frames = 480,
       std::chrono::milliseconds pull_interval = std::chrono::milliseconds{5})
-      : latency_(latency), quantum_frames_(quantum_frames), pull_interval_(pull_interval) {}
+      : latency_(latency), quantum_frames_(quantum_frames), pull_interval_(pull_interval) {
+    // 默认 480 帧/5ms 相当于 2x 实时音频主时钟；TSan 下软解/合成减速 5-10x，若仍以 2x 速率推进
+    // 主时钟，短草稿（1.2s）在渲染出 3 帧前就会触达 EOS。仅在 TSan 下放慢拉取间隔至 20ms（0.5x）。
+#if defined(__SANITIZE_THREAD__)
+    if (pull_interval_ < std::chrono::milliseconds{20}) {
+      pull_interval_ = std::chrono::milliseconds{20};
+    }
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+    if (pull_interval_ < std::chrono::milliseconds{20}) {
+      pull_interval_ = std::chrono::milliseconds{20};
+    }
+#endif
+#endif
+  }
 
   ~ThreadedFakeAudioOutput() override { close(); }
 
@@ -594,7 +620,7 @@ class ObservingMetricsSink final : public yacut::core::MetricsSink {
 
 inline std::filesystem::path find_tests_data_dir() {
 #ifdef YACUT_SOURCE_DIR
-  const std::filesystem::path from_macro = std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data";
+  std::filesystem::path from_macro = std::filesystem::path(YACUT_SOURCE_DIR) / "tests/data";
   if (std::filesystem::exists(from_macro)) {
     return from_macro;
   }
