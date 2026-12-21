@@ -2,7 +2,7 @@
 
 **YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
 
-> **核心文档**：[演进路线图](docs/roadmap.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
+> **核心文档**：[演进路线图](docs/roadmap.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
 
 ---
 
@@ -61,6 +61,7 @@
 - 超 4 GB WAV 的 RF64 支持。
 
 ### 跨平台与高阶工程能力
+- 音视频外部算法插件通路（[设计文档](docs/external_plugin_design.md)）：经 `BackendRegistry` 注入外部视频/音频处理插件，原生纳入 `RenderPlan` / `AudioPipeline` 调度、取消与延迟补偿流水线（支撑自研/第三方 AI 抠像、降噪、人声分离与母带处理）。
 - iOS / Android / 鸿蒙 NEXT 原生后端（渲染、音频与硬编硬解）及移动端无 OCIO 精简相机 Log / RRT·ODT。
 - Linux 物理 GPU 硬件回归、Windows 物理 HDR 显示器验收与极端 VFR 脏素材加固。
 - 增量编辑命令 API 与 Undo/Redo、代理剪辑（Proxy Media）与导出断点续导。
