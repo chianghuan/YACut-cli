@@ -645,17 +645,17 @@ TEST(MediaStreamReader, PopulatesVideoKeyframeIndexAndTracksSeekCount) {
   EXPECT_FALSE(reader.io_interrupted());
   EXPECT_EQ(reader.stats().seek_count, std::uint64_t{0});
 
-  // BigBuckBunny-720p.mp4 有 3 个关键帧（0.000s / 4.167s / 8.333s）。
+  // BigBuckBunny-720p.mp4 为固定 GOP=60 @ 60fps，共 10 个关键帧（0.0s, 1.0s, ..., 9.0s）。
   const auto& kf = reader.video_keyframes();
-  ASSERT_EQ(kf.size(), std::size_t{3});
-  const auto k1 = kf.at_or_before(std::chrono::seconds(1));
-  const auto k3 = kf.at_or_before(std::chrono::seconds(3));
+  ASSERT_EQ(kf.size(), std::size_t{10});
+  const auto k1 = kf.at_or_before(std::chrono::milliseconds(1100));
+  const auto k2 = kf.at_or_before(std::chrono::milliseconds(1800));
   const auto k5 = kf.at_or_before(std::chrono::seconds(5));
   ASSERT_TRUE(k1.has_value());
-  ASSERT_TRUE(k3.has_value());
+  ASSERT_TRUE(k2.has_value());
   ASSERT_TRUE(k5.has_value());
-  EXPECT_EQ(k1->pts, k3->pts);
-  EXPECT_TRUE(k5->pts > k3->pts);
+  EXPECT_EQ(k1->pts, k2->pts);
+  EXPECT_TRUE(k5->pts > k2->pts);
 
   ASSERT_TRUE(reader.seek(std::chrono::seconds(5)).ok());
   EXPECT_EQ(reader.stats().seek_count, std::uint64_t{1});

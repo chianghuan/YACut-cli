@@ -579,24 +579,24 @@ TEST(VideoPipeline, SameGopForwardSeekSkipsReaderSeekAndDecoderFlush) {
     ASSERT_TRUE(committer.last.valid());
   };
 
-  // BigBuckBunny-720p.mp4 关键帧位于 0.000s / 4.167s / 8.333s。
-  // 1) 首帧 1.0s：执行初始定位。
-  seek_and_decode(std::chrono::milliseconds(1000));
+  // BigBuckBunny-720p.mp4 为固定 GOP=60 @ 60fps，关键帧位于 0.0s, 1.0s, ..., 9.0s。
+  // 1) 首帧 1.1s：执行初始定位（位于 [1.0s, 2.0s) GOP 内）。
+  seek_and_decode(std::chrono::milliseconds(1100));
   const std::uint64_t seeks_after_1s = video.total_reader_seeks();
   const std::uint64_t flushes_after_1s = video.total_decoder_flushes();
 
-  // 2) 同 GOP 内正向 seek 1.0s -> 2.5s -> 3.8s（跨度 2.8s > 2s，仍在第 1 个 GOP 内）：
+  // 2) 同 GOP 内正向 seek 1.1s -> 1.4s -> 1.85s：
   //    零额外 reader seek、零 decoder flush！
-  seek_and_decode(std::chrono::milliseconds(2500));
+  seek_and_decode(std::chrono::milliseconds(1400));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_1s);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_1s);
 
-  seek_and_decode(std::chrono::milliseconds(3800));
+  seek_and_decode(std::chrono::milliseconds(1850));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_1s);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_1s);
 
-  // 3) 跨 GOP 正向 seek 3.8s -> 5.0s（仅差 1.2s 但跨越 4.167s 关键帧）：
-  //    立即硬 seek 直跳 4.167s 关键帧并 flush 1 次。
+  // 3) 跨 GOP 正向 seek 1.85s -> 5.0s：
+  //    立即硬 seek 直跳 5.0s 关键帧并 flush 1 次。
   seek_and_decode(std::chrono::milliseconds(5000));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_1s + 1U);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_1s + 1U);
@@ -671,28 +671,28 @@ TEST(VideoPipeline, SameEpochExportTokensAutoJumpAcrossGopsWithoutEpochSwitch) {
     ASSERT_EQ(res.status, yacut::core::ExecStatus::ok);
   };
 
-  // BigBuckBunny-720p.mp4 关键帧在 0.000s / 4.167s / 8.333s。
-  send_same_epoch(1, std::chrono::milliseconds(500));
+  // BigBuckBunny-720p.mp4 为固定 GOP=60 @ 60fps，关键帧位于 0.0s, 1.0s, ..., 9.0s。
+  send_same_epoch(1, std::chrono::milliseconds(200));
   const std::uint64_t seeks_after_first = video.total_reader_seeks();
   const std::uint64_t flushes_after_first = video.total_decoder_flushes();
 
-  // 同 GOP 前向推进（500ms -> 1500ms）：零额外 seek、零额外 flush。
-  send_same_epoch(2, std::chrono::milliseconds(1500));
+  // 同 GOP 前向推进（200ms -> 800ms）：零额外 seek、零额外 flush。
+  send_same_epoch(2, std::chrono::milliseconds(800));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_first);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first);
 
-  // 同 epoch 跨 GOP（1500ms -> 5500ms，越过 4.167s 关键帧）：ClipDecoder 自动跳关键帧 Seek。
+  // 同 epoch 跨 GOP（800ms -> 5500ms）：ClipDecoder 自动跳关键帧 Seek。
   send_same_epoch(3, std::chrono::milliseconds(5500));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_first + 1U);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first + 1U);
 
-  // 同 epoch 再次跨 GOP（5500ms -> 9200ms，越过 8.333s 关键帧）：再次自动跳关键帧 Seek。
+  // 同 epoch 再次跨 GOP（5500ms -> 9200ms）：再次自动跳关键帧 Seek。
   send_same_epoch(4, std::chrono::milliseconds(9200));
   EXPECT_EQ(video.total_reader_seeks(), seeks_after_first + 2U);
   EXPECT_EQ(video.total_decoder_flushes(), flushes_after_first + 2U);
 
   ASSERT_EQ(committer.committed_ts.size(), std::size_t{4});
-  EXPECT_EQ(committer.committed_ts[0], std::chrono::milliseconds(500));
+  EXPECT_EQ(committer.committed_ts[0], std::chrono::milliseconds(200));
   EXPECT_EQ(committer.committed_ts[3], std::chrono::milliseconds(9200));
 
   video.shutdown();
