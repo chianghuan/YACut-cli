@@ -1173,7 +1173,9 @@ void DesktopWindow::detach_vulkan() noexcept { impl_->detach_vulkan(); }
 core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
                                                  std::uint32_t rect_y, std::uint32_t rect_w,
                                                  std::uint32_t rect_h,
-                                                 const hal::SubtitleOverlayDesc* subtitle_overlay) {
+                                                 const hal::SubtitleOverlayDesc* subtitle_overlay,
+                                                 std::uint32_t viewport_w,
+                                                 std::uint32_t viewport_h) {
   HWND hwnd = nullptr;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -1182,7 +1184,13 @@ core::Status DesktopWindow::present_vulkan_frame(const core::FrameRef& frame, st
     }
     hwnd = impl_->hwnd;
   }
-  const auto [vp_w, vp_h] = client_size();
+  std::uint32_t vp_w = viewport_w;
+  std::uint32_t vp_h = viewport_h;
+  if (vp_w == 0 || vp_h == 0) {
+    const auto [cw, ch] = client_size();
+    vp_w = cw;
+    vp_h = ch;
+  }
   if (vp_w == 0 || vp_h == 0) {
     return {};
   }

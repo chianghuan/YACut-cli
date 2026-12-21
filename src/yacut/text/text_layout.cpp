@@ -230,20 +230,12 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
     line.x = dx;
 
     std::optional<TextBackgroundCapsule> open_cap;
-    float open_cap_max_fs = 0.0F;
     auto flush_cap = [&]() {
       if (!open_cap) return;
-      const float fs = std::max(1.0F, open_cap_max_fs);
-      const float pad_y = std::clamp(fs * 0.16F, 2.0F, 8.0F);
-      const float top = std::max(line.y, line.baseline_y - 0.76F * fs - pad_y);
-      const float bot = std::min(line.y + line.height, line.baseline_y + 0.24F * fs + pad_y);
       open_cap->x -= cap_pad_x;
       open_cap->width += 2.0F * cap_pad_x;
-      open_cap->y = top;
-      open_cap->height = std::max(1.0F, bot - top);
       out.span_capsules.push_back(*open_cap);
       open_cap.reset();
-      open_cap_max_fs = 0.0F;
     };
 
     for (std::uint32_t gi = line.glyph_begin; gi < line.glyph_end; ++gi) {
@@ -277,12 +269,10 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
         if (open_cap && open_cap->color == g.background_color &&
             std::fabs((open_cap->x + open_cap->width) - gx0) < 0.5F) {
           open_cap->width = gx1 - open_cap->x;
-          open_cap_max_fs = std::max(open_cap_max_fs, g.font_size);
         } else {
           flush_cap();
           open_cap = TextBackgroundCapsule{line.line_index, gx0, line.y, g.advance_x, line.height,
                                            g.background_color};
-          open_cap_max_fs = g.font_size;
         }
       } else {
         flush_cap();

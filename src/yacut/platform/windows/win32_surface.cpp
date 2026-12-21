@@ -149,7 +149,8 @@ core::Status DesktopVideoSurface::present_with_subtitle(
   // Vulkan 零回读上屏快路径：通过 timeline semaphore 做 GPU-to-GPU 同步，同步传入 Post-ODT 字幕叠层。
   if (texture->kind == hal::TextureKind::native_texture && use_vulkan) {
     const core::Status submitted = window_.present_vulkan_frame(
-        frame, rect.x, rect.y, rect.width, rect.height, subtitle_overlay);
+        frame, rect.x, rect.y, rect.width, rect.height, subtitle_overlay,
+        viewport_width, viewport_height);
     if (submitted.ok()) {
       std::lock_guard<std::mutex> lock(state_mutex_);
       ++presented_;

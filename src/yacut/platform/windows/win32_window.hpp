@@ -85,7 +85,8 @@ class DesktopWindow {
   core::Status present_vulkan_frame(const core::FrameRef& frame, std::uint32_t rect_x,
                                     std::uint32_t rect_y, std::uint32_t rect_w,
                                     std::uint32_t rect_h,
-                                    const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
+                                    const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr,
+                                    std::uint32_t viewport_w = 0, std::uint32_t viewport_h = 0);
   void set_vulkan_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
   hal::ColorInfo vulkan_display_color_space() const noexcept;
 #endif

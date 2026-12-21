@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/platform/vulkan/vulkan_swapchain.hpp"
+#include "yacut/core/present_geometry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1465,6 +1466,8 @@ struct VulkanSwapchain::Impl {
   std::uint32_t last_rect_y = 0;
   std::uint32_t last_rect_w = 0;
   std::uint32_t last_rect_h = 0;
+  std::uint32_t last_viewport_w = 0;
+  std::uint32_t last_viewport_h = 0;
 };
 
 VulkanSwapchain::VulkanSwapchain(VulkanGpuContext& context, std::uint64_t vk_surface_handle,
@@ -1530,6 +1533,8 @@ core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
   impl_->last_rect_y = rect_y;
   impl_->last_rect_w = rect_w;
   impl_->last_rect_h = rect_h;
+  impl_->last_viewport_w = viewport_width;
+  impl_->last_viewport_h = viewport_height;
   if (subtitle_overlay != nullptr && subtitle_overlay->valid()) {
     impl_->last_subtitle = *subtitle_overlay;
     // 不保存调用方临时 CPU 像素指针，represent_overlay 通过 generation 复用 GPU sub_upload_plane。
@@ -1555,9 +1560,32 @@ core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
   if (!impl_->last_video_frame.valid() && effective_sub == nullptr) {
     return {};
   }
-  return impl_->present_locked(impl_->last_video_frame, viewport_width, viewport_height,
-                               impl_->last_rect_x, impl_->last_rect_y, impl_->last_rect_w,
-                               impl_->last_rect_h, display_color, overlay, effective_sub);
+  std::uint32_t rx = impl_->last_rect_x;
+  std::uint32_t ry = impl_->last_rect_y;
+  std::uint32_t rw = impl_->last_rect_w;
+  std::uint32_t rh = impl_->last_rect_h;
+  if ((viewport_width != impl_->last_viewport_w || viewport_height != impl_->last_viewport_h) &&
+      viewport_width > 0U && viewport_height > 0U && impl_->last_video_frame.valid()) {
+    const auto* storage =
+        hal::texture_storage_cast<VulkanTextureStorage>(impl_->last_video_frame.payload());
+    if (storage != nullptr && storage->width > 0U && storage->height > 0U) {
+      const core::PresentMapping mapping = core::compute_present_mapping(
+          storage->width, storage->height, viewport_width, viewport_height,
+          core::FillMode::aspect_fit);
+      rx = mapping.dst.x;
+      ry = mapping.dst.y;
+      rw = mapping.dst.width;
+      rh = mapping.dst.height;
+      impl_->last_rect_x = rx;
+      impl_->last_rect_y = ry;
+      impl_->last_rect_w = rw;
+      impl_->last_rect_h = rh;
+      impl_->last_viewport_w = viewport_width;
+      impl_->last_viewport_h = viewport_height;
+    }
+  }
+  return impl_->present_locked(impl_->last_video_frame, viewport_width, viewport_height, rx, ry, rw,
+                               rh, display_color, overlay, effective_sub);
 }
 
 void VulkanSwapchain::release_cached_frame() noexcept { impl_->release_cached_frame(); }
