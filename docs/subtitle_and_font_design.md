@@ -356,7 +356,11 @@ struct ExportSubtitleOptions {
   - **Windows MSVC 商业构建 (`build/windows-msvc`, `GPL=0`, `/WX`)**：`yacut.dll` 0 警告，`TextSubtitle` 2/2、`Subtitle` 24/24、`RenderPlan` 22/22、`text_engine_test` 6/6、`font_infra_smoke_test` 4/4 通过；
   - **WSL2 Ubuntu-24.04 Linux 无头构建 (`build/wsl-linux`, GCC 13.3.0, `GPL=0`, `-fvisibility=hidden`)**：全部文本/字幕/引擎单测与无头 CLI `burn_in` 导出通过，`readelf -d` 确认 `libyacut.so` 零 `libglib`/`libgraphite2`/`libfribidi`/`libfontconfig` 直接依赖；
   - **质量与合规门禁**：`jscpd` **0 新增克隆**（0.06% 行重复），巨型源码已拆至 `<= 679L`（新增文件均 `<= 450L`），`verify-license.py --flavor commercial` 全量通过；
-- **跨平台示例测试草稿（`tests/data/drafts/23–27`）**：配套开源 `DejaVuSans*.ttf`（`tests/data/fonts/`）与 `sample-en.srt`，涵盖富文本 `spans[]` + 旋转 `native_size`（`23`）、`Layer 1` 文字穿插画中画（`24`）、Post-ODT 字幕轨与多句覆写（`25`）、`.yafx` 色散棱镜花字 + 外置 `.srt`（`26`）及阿拉伯语 RTL + LTR 混排（`27`）。
+- **跨平台示例测试草稿（`tests/data/drafts/23–28`）**：配套开源 `DejaVuSans*.ttf`（`tests/data/fonts/`）、`sample-en.srt` 与固定 `GOP=60` 的 `BigBuckBunny*.mp4`，涵盖富文本 `spans[]` + 旋转 `native_size`（`23`）、`Layer 1` 文字穿插画中画（`24`）、Post-ODT 字幕轨与多句覆写（`25`）、`.yafx` 色散棱镜花字 + 外置 `.srt`（`26`）、阿拉伯语 RTL + LTR 混排（`27`）及 Post-ODT 字幕局部 `spans[]` 胶囊高亮（`28`）。
+- **渲染与预览稳定性/性能优化（2026-12-22 落地）**：
+  - `src/yacut/text/text_rasterizer.cpp`：全流程统一 `DirtyRect` 非零包围盒 + 3-Pass Kovesi 滑动窗口 $O(W\cdot H)$ 阴影 Box Blur + 整数定点混合与 256 项 `unpremul_lut`；`text_layout.cpp` 为 `span_capsules` 增加水平内边距并外推紧邻非空白标点。
+  - `src/yacut/hal/renderer.cpp`：将 `IGpuContext::readback` 从头文件 `renderer.hpp` 收口至独立 `.cpp`，统一与 `composite_subtitle_overlay_bgra_cpu` 共享 `hal::blend_subtitle_overlay_cpu`，采用局部矩形 + `SdrTransferLuts` 查表消除逐像素 `std::pow`。
+  - `src/yacut/platform/vulkan/`：Windows 预览走 `VideoSurface::present_with_subtitle` 零拷贝直通；`VulkanSwapchain` 缓存 `last_subtitle` 并通过 `retired_planes` 延迟回收消除切句 `vkDeviceWaitIdle`，`represent_overlay()` 在 `WM_SIZE` 时自动重算 `aspect_fit` 目标矩形。
 
 ---
 
@@ -674,3 +678,14 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
 | **静态字幕 / 静态标题** | 全命中（0→5） | `≈ 0 ms` | `~0.03 ms` | `~0.3 MB` | CPU `> 0.1 ms` 说明 `TextRasterCache` 键漂移/未命中 |
 | **逐字弹跳 / 卡拉 OK** | 命中 0–3（重跑阶段 4 + 上传） | `0.2–0.6 ms` | `~0.06 ms` | `~0.5 MB` | CPU `> 2 ms` 排查是否误触发整句重排版或全画布模糊 |
 | **轨道花字 + 局部 `.yafx` 火焰** | 命中 0–4（仅跑 `.yafx` GPU Shader） | `≈ 0 ms` | `0.3–0.7 ms` | `2–4 MB` | VRAM 暴涨排查 `bounds_padding` 或 `zoom_bucket` 上限 |
+
+#### 实测 Profile 对照与待演进优化项（2026-12-22，720p 3.0s，GOP=60）
+
+- **已验证优化收益**：
+  - `Host-Debug --cpu` 导出 `25-sub-burn`（90 帧）：`6647 ms → 2130 ms`（**3.12×**，字幕额外开销由 `+5050 ms` 降至 `+532 ms`）；
+  - `Host-Debug` `YACutGrabber` 30 帧抽帧 `25-sub-burn`：`3443 ms → 1772 ms`（**1.94×**）；
+  - `MSVC RelWithDebInfo` 导出 `23-text-anim`（逐字动画 + 阴影描边）：`4625 ms → 3865 ms`（`-760 ms`）。
+- **后续演进待办**：
+  1. `TextRenderOp` 补齐阶段 5 GPU `TextureRef` 缓存（按 `rkey` 复用显存纹理，消除静态轨道文字每帧 `cpu_buffer` 上传）；
+  2. Windows 预览窗口 `aspect_fit` 扣除底部固定 44px 进度条（`kScrubBarHeight`），防止极小窗口下进度条遮挡画面底部与字幕；
+  3. 硬件编码器探测结果按进程缓存，降低短导出冷启动探测开销。

@@ -89,7 +89,9 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `path` | `string` | **是**（对象形态） | — | 非空相对 POSIX 路径（禁止 `/` 开头、`\`、`盘符:`） | 相对 `resource_root` 的媒体或 `.yafx` 路径，允许 `../` |
+| `path` | `string` | **是**（对象形态） | — | 非空相对 POSIX 路径（禁止 `/` 开头、`\`、`盘符:`） | 相对 `resource_root` 的媒体、字体（`.ttf`/`.otf`/`.ttc`）、字幕（`.srt`/`.vtt`/`.ass`/`.json`）或 `.yafx` 路径，允许 `../` |
+| `kind` | `string \| null` | 否 | `"media"` | `"media"`, `"font"`, `"subtitle"` | 素材类别；字体与外置字幕需显式声明 |
+| `license` | `string \| null` | 否 | `null` | 如 `"OFL-1.1"`, `"Apache-2.0"`, `"commercial-licensed"` | 可选字体授权声明（供静态版权校验器检查） |
 | `idt` | `object \| null` | 否 | `null` | — | 素材级输入色彩变换（3D LUT） |
 | `idt.lut` | `string` | **是**（有 `idt` 时） | — | 相对 POSIX 路径（`.cube`） | 3D LUT 文件相对路径 |
 | `idt.output_transfer` | `string \| null` | 否 | `unspecified` | `"linear"`, `"bt709"`, `"rec709"`, `"bt1886"`, `"sdr"`, `"srgb"`, `"pq"`, `"hlg"` | LUT 输出传递函数 |
@@ -107,7 +109,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，全草稿唯一 | 轨道 ID |
-| `kind` | `string` | **是** | — | `"video"`, `"audio"` | 轨道类型 |
+| `kind` | `string` | **是** | — | `"video"`, `"audio"`, `"subtitle"` | 轨道类型；`subtitle` 轨走 Post-ODT 叠加与软/旁挂导出，支持可选 `language` / `default` / 外置 `asset` / `offset` |
 | `clips` | `array<Clip>` | 否 | `[]` | — | 片段列表（解析后按 `(start, end, id)` 规范排序） |
 | `transitions` | `array<Transition>` | 否 | `[]` | 仅 `video` 轨有效 | 声明式转场列表 |
 | `modifiers` | `array<object>` | 否 | `[]` | 预留扩展 | 轨道级修饰器扩展位 |
@@ -117,7 +119,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，同轨唯一（推荐全草稿唯一） | 片段 ID |
-| `type` | `string` | **是** | — | `"video"` / `"image"`（video 轨）；`"audio"`（audio 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配 |
+| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"text"` 片段支持 `text`、`font_asset`、`words[]`，无需 `asset` 与 `source` |
 | `asset` | `string` | **是** | — | 必须存在于顶层 `assets{}` | 引用的素材 ID |
 | `layer` | `integer` | 否 | video 轨为轨道下标；audio 轨为 `0` | `[0, 4294967295]` | 合成 z-order 层级 |
 | `timeline` | `object` | **是** | — | `{ "start": int >= 0, "end": int > start }` | 时间线区间 `[start, end)`（ms） |
@@ -149,6 +151,8 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 |---|---|---|---|---|
 | `volume` | `AnimDouble` | `1.0` | `>= 0.0`（负值被钳制为 `0.0`） | 整轨音频增益 |
 | `mute` | `boolean \| null` | `false` | — | 整轨静音开关 |
+| `text_style` | `object \| null` | `null` | 仅 `subtitle` 轨 | 整轨默认字幕样式（字体/字号/描边/阴影/底框/对齐/方向等，可被片段覆写） |
+| `subtitle_position` | `object \| null` | `null` | 仅 `subtitle` 轨 | 安全区九宫格定位（`anchor_preset` / `margin_x` / `margin_y` / `offset_x` / `offset_y`） |
 
 #### `params.clips.<clip_id | track_id/clip_id>`
 
@@ -170,6 +174,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `mute` | `boolean \| null` | `false` | 非 `image` | — | 片段静音开关 |
 | `fade_in` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡入时长（对应 C++ `fade_in_ms`） |
 | `fade_out` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡出时长（对应 C++ `fade_out_ms`） |
+| `text_style` | `object \| null` | `null` | `text` 片段 | 含 `font_asset`/`font_size`/`color`/`stroke_*`/`shadow_*`/`background_*`/`spans[]`/`animators[]` | 轨道文字与字幕片段样式与局部富文本/逐字动效（完整规范见 [subtitle_and_font_design.md](subtitle_and_font_design.md)） |
 
 #### `params.effects.<effect_id | transition_id>`
 

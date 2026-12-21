@@ -61,4 +61,7 @@
 
 - **Phase 1**：`platform/vulkan/` 核心实现（GLSL 450 → SPIR-V 构建集成、`VulkanGpuContext`、`VulkanRenderer`、`VulkanSwapchain`）+ `vulkan_renderer_test.cpp` 单元测试（对标 `metal_renderer_test.cpp` 全量像素精度与多轨混合验证）。
 - **Phase 2**：`platform/windows/` 接入 `VulkanRenderer` + Win32 `VkSurfaceKHR` GPU 直出上屏 + 叠层/进度条无闪烁合成 + `win32_display_color` 广色域修正 + `WicImageDecoder` ICC→sRGB 转换与单测。
-- **Phase 3（外部显存零拷贝与多端复用）**：Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）均已在 `vulkan_external_memory.cpp`、`vulkan_gpu_context.cpp` 与 `vulkan_readback.cpp` 中落地（不可用时自动无缝回退 CPU 路径）；Linux / Android / 鸿蒙窗口壳直接复用 `platform/vulkan/` 仅换各自窗口壳（规划中）。
+- **Phase 3（外部显存零拷贝、Post-ODT 字幕与多端复用）**：
+  - Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）均已在 `vulkan_external_memory.cpp`、`vulkan_gpu_context.cpp` 与 `vulkan_readback.cpp` 中落地（不可用时自动无缝回退 CPU 路径）；
+  - **Post-ODT 字幕叠加**：`present.frag` 与 `readback.comp` 均已支持在 ODT 之后、TPDF 抖动/ICC LUT 之前按线性显示光（`reference_white_nits`）融合 `SubtitleOverlayDesc`；`VulkanSwapchain` 通过 `last_subtitle` 缓存与 `retired_planes` 延迟回收消除 UI 定时重绘频闪及切句 `vkDeviceWaitIdle` 停顿，`represent_overlay()` 在窗口缩放时自动重算 `aspect_fit` 矩形；
+  - Linux / Android / 鸿蒙窗口壳直接复用 `platform/vulkan/` 仅换各自窗口壳（规划中）。

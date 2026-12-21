@@ -165,6 +165,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | `ClipDecodeOp` | [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) | `clip_decode_exec(clip_id)` | `acquire_active()` 取热会话并按 `overflow_policy`（`transparent` / `freeze_edge` / `loop`）确定性映射源时刻后解码一帧，填充 `DynamicDecodedPacket` |
 | `ImageLoadOp` | [image_load_op.cpp](../src/yacut/editor/ops/image_load_op.cpp) | `clip_io_exec(clip_id)` | 按平台解码器 → `SvgImageDecoder` → `LottieImageDecoder` → `FFmpegSoftImageDecoder` 顺序解码（上限 `4096×4096`），命中/写入 `OpContext` 有界 LRU 缓存（默认 32 条 / 128 MB） |
+| `TextRenderOp` | [text_render_op.cpp](../src/yacut/editor/ops/text_render_op.cpp) | `clip_io_exec(clip_id)` | 执行 HarfBuzz/SheenBidi/libunibreak 排版与 4-Pass CPU 光栅化（`DirtyRect` + Box Blur + 字形/整句 LRU 缓存），产出 Straight-Alpha sRGB8+A `DynamicDecodedPacket`（配合 `LayerSizingMode::native_size` 防拉伸，支持 Multi-Outlet 端口 `0..15` 将局部 `span` 独立路由至 `EffectOp`） |
 | `ColorNormalizeOp` | [color_normalize_op.cpp](../src/yacut/editor/ops/color_normalize_op.cpp) | `gpu_or_render_exec()` | 见 4.2：GPU 一步完成格式解包、色彩/HDR/3D LUT IDT 与旋转/镜像/SAR；不支持或无 GPU 时回落 CPU SIMD/标量并按需上传 GPU |
 | `TransitionOp` | [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) | `gpu_or_render_exec()` | `bypass == true` 执行硬切（`progress < 0.5 ? A : B`，单边 EOS 自动回落有效输入）；绑定 `.yafx`（`package_asset_id != 0`）且存在 `custom_shader_renderer()` 时，先对异分辨率 A/B 做画布 `fit_transform` 归一化，经 `LuaEffectParamEvaluator`（Lua 5.4.7 沙箱 / 无脚本直通 `DirectUniformEvaluator`）按每 Shader 独立布局打包 UBO，经 `EffectGpuCache` 绑定各命名 Shader 与纹理并执行 `eval_plan.passes`（Phase 5 Multi-Pass `"rt_*"` 临时 RT 乒乓 + 消费后立即归还池 + `builtin:*` 条件短路）；无包/CPU/失败时平滑降级为 `cross_dissolve` |
 | `CompositorOp` | [compositor_op.cpp](../src/yacut/editor/ops/compositor_op.cpp) | `gpu_or_render_exec()` | 按 `layers` 顺序经 `fit_transform_matrix`（等比居中适配画布 + 用户 `LayerTransform`）并透传每层 `desc.blend_mode`（支持 6 种混合模式，默认 `source_over`）完成单次合成输出；支持 `runtime.clear_transparent_canvas` 透明清屏用于透明视频导出 |
@@ -193,7 +194,7 @@ stateDiagram-v2
 
 ## 5. 全链路组件构成与执行契约
 
-- **视频管线**（`editor::VideoPipeline`）：`CachedRenderPlanBuilder + render_plan_executor + RenderNodeEvaluator + OpContext + ClipSessionManager + RealClipDecodeSession + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink`；
+- **视频管线**（`editor::VideoPipeline`）：`CachedRenderPlanBuilder + render_plan_executor + RenderNodeEvaluator + OpContext + ClipSessionManager + RealClipDecodeSession + ClipDemuxer + ClipDecoder + PreviewSink / ExportSink`；Post-ODT 字幕轨（`SubtitleOverlayRenderer`）不侵入场景 DAG，而是作为可选 `SubtitleOverlayDesc` 注入终端呈现/回读/编码边界（详见 [subtitle_and_font_design.md](subtitle_and_font_design.md) §七）；
 - **音频管线**（`editor::AudioPipeline`）：`AudioTrackDecoder + AudioMixer + RealtimeAudioSink / OfflineAudioSink`（独立 `audio_pool` 与按轨 `audio_track_executor`，全部统一经 `core::run_on` 治理，详见 [audio_video_pipeline.md](audio_video_pipeline.md)）；
 - **执行状态契约**：统一使用 [exec_result.hpp](../src/yacut/core/runtime/exec_result.hpp) 中的 `ExecStatus`（`ok / missing / no_material / failed / end_of_stream / end_of_file / skipped / cancelled`）与 `ExecError`（`none / invalid_state / execution_failed`）。
 
