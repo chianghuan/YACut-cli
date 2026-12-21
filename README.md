@@ -2,7 +2,7 @@
 
 **YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
 
-> **核心文档**：[演进路线图](docs/roadmap.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
+> **核心文档**：[演进路线图](docs/roadmap.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
 
 ---
 
@@ -49,7 +49,8 @@
 - 高阶文字模板包（底图动效 + Lua 编排）。
 - 跨轨遮罩（Track Matte）、调节层（Adjustment Layer）、曲线变速（`speed_curve`）与复合片段（Compound Clip）。
 - 360° 全景 Reframe 虚拟运镜与更多 `.yafx` 转场 / 滤镜资产库。
-- 视觉抠像（色度抠像 / AI 智能抠图）与运动跟踪（点跟踪 / 平面跟踪）。
+- 高阶色彩与直方图调色（[初步设计](docs/advanced_color_grading_design.md)）：色阶/曲线、参考帧色彩匹配（Shot Match）、关键帧与 2-Pass 防闪烁动态直方图调色、局部对比度去雾（CLAHE）。
+- Chroma Key 色度抠像（绿/蓝幕键控、Despill 溢色抑制、边缘羽化与垃圾遮罩）、AI 智能抠图与运动跟踪（点跟踪 / 平面跟踪）。
 
 ### AI 工具链与审片体验
 - AI 特效生产 CLI（`yacut-effect`：编译校验 / 无头预览 / 一键打包 `.yafx`）。
