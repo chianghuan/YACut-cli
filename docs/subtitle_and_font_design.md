@@ -522,6 +522,14 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
     `anchor_x' = (pad_l + ax * W) / (W + pad_l + pad_r)`，`anchor_y' = (pad_t + ay * H) / (H + pad_t + pad_b)`。
   - 同步携带紧凑逻辑 `content_rect` 内缩矩形，确保 `LayerCrop`、`query_clip_bounds` 与 `hit_test` 始终作用于真实文字边界而非特效透明留白区。
 - **生效边界**：轨道文字素材（`ClipKind::text` on `TrackKind::video`）原生完整支持 `clip.effects[]` 与 `span.effects[]`；字幕轨（`TrackKind::subtitle`）一期聚焦 Post-ODT 保色样式与词级高亮，后续按需在 Post-ODT 阶段开放轻量特效。
+- **与片段滤镜的通用性、防崩保护与透明文字兼容约束**：
+  - **完全通用**：文字特效与普通视频/图片片段滤镜共用同一套 `.yafx`（`kind: "filter"`）格式与 `EffectOp` 执行器，可双向复用（例如视频滤镜 `retro_prism.yafx` 可直接挂文字，文字外发光包 `text_neon_fire.yafx` 也可挂 PNG/SVG/抠像贴纸，挂普通满屏视频时自动忽略 `bounds_padding`）。
+  - **防崩溃保护（已完备）**：运行时由 5 层硬保护兜底——`kind` 单/双输入隔离（拒绝 `transition` 误挂）、SPIR-V/Manifest 静态安全校验及失败自动降级 pass-through、`bounds_padding <= 2048` 与 `max_texture_dim` 防 OOM 钳位、`kMaxSpanEffectOutlets = 16` 端口上限校验、以及无 GPU/缺省参数自动回落。
+  - **透明文字防“视觉翻车”规范**：混用普通视频滤镜虽不会崩溃，但面向文字/Span 编写或选用 `.yafx` 时必须遵守 3 条约束：
+    1. **禁止硬写 `out_color.a = 1.0`**：否则会把文字周围透明区涂成不透明黑框/杂色块；
+    2. **遵守预乘 Alpha（Premultiplied）契约**：对 RGB 做加亮/扫光等增量操作必须乘以 `base.a`，防止透明区出现 `rgb > 0, a = 0`（预乘混合下等价于加法发光雾块）；
+    3. **外扩效果需声明 `bounds_padding`**：外发光、火焰、模糊或扭曲类滤镜未声明外扩时会在紧凑包围盒边缘被硬切。
+  - **后续轻度校验建议**：可在 `EffectManifest` 扩展可选 `"alpha_aware": true` 元信息，由 `draft_validator` 对“未声明 `alpha_aware` 的滤镜挂至 `text`/`span`”输出非阻塞 Warning（保留通用性，同时防 AI Agent 误挂满屏暗角/噪点滤镜）。
 
 ---
 
