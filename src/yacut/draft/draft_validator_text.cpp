@@ -73,10 +73,10 @@ void validate_spans_array(const json& field, const std::string& ptr, ValidatorCo
     }
     const json* sf = find_field(sp, "start");
     const json* ef = find_field(sp, "end");
-    const auto s_val = (sf != nullptr) ? as_i64(*sf) : std::nullopt;
-    const auto e_val = (ef != nullptr) ? as_i64(*ef) : std::nullopt;
-    if (!s_val || !e_val || *s_val < 0 || *e_val <= *s_val ||
-        static_cast<std::uint64_t>(*e_val) > std::numeric_limits<std::uint32_t>::max()) {
+    const std::int64_t s_val = (sf != nullptr) ? as_i64(*sf).value_or(-1) : -1;
+    const std::int64_t e_val = (ef != nullptr) ? as_i64(*ef).value_or(-1) : -1;
+    if (s_val < 0 || e_val <= s_val ||
+        static_cast<std::uint64_t>(e_val) > std::numeric_limits<std::uint32_t>::max()) {
       ctx.add_error(item_ptr, "INVALID_TEXT_SPAN",
                     "Span requires non-negative uint32 'start' and 'end' with end > start.",
                     "Set 0-based UTF-32 codepoint half-open range [start, end).");
@@ -265,19 +265,19 @@ void validate_text_clip_fields(const json& clip_obj, const std::string& clip_ptr
     }
     const json* sf = find_field(item, "start_ms");
     const json* ef = find_field(item, "end_ms");
-    const auto s_ms = (sf != nullptr) ? as_i64(*sf) : std::nullopt;
-    const auto e_ms = (ef != nullptr) ? as_i64(*ef) : std::nullopt;
-    if (!s_ms || !e_ms || *s_ms < 0 || *e_ms < *s_ms) {
+    const std::int64_t s_ms = (sf != nullptr) ? as_i64(*sf).value_or(-1) : -1;
+    const std::int64_t e_ms = (ef != nullptr) ? as_i64(*ef).value_or(-1) : -1;
+    if (s_ms < 0 || e_ms < s_ms) {
       ctx.add_error(item_ptr, "INVALID_SUBTITLE_WORD",
                     "Word requires integers 0 <= start_ms <= end_ms.", "Check word timestamps.");
     }
     const json* s_cp = find_field(item, "start");
     const json* e_cp = find_field(item, "end");
     if ((s_cp != nullptr && !s_cp->is_null()) || (e_cp != nullptr && !e_cp->is_null())) {
-      const auto sv = (s_cp != nullptr) ? as_i64(*s_cp) : std::nullopt;
-      const auto ev = (e_cp != nullptr) ? as_i64(*e_cp) : std::nullopt;
-      if (!sv || !ev || *sv < 0 || *ev <= *sv ||
-          static_cast<std::uint64_t>(*ev) > std::numeric_limits<std::uint32_t>::max()) {
+      const std::int64_t sv = (s_cp != nullptr) ? as_i64(*s_cp).value_or(-1) : -1;
+      const std::int64_t ev = (e_cp != nullptr) ? as_i64(*e_cp).value_or(-1) : -1;
+      if (sv < 0 || ev <= sv ||
+          static_cast<std::uint64_t>(ev) > std::numeric_limits<std::uint32_t>::max()) {
         ctx.add_error(item_ptr, "INVALID_SUBTITLE_WORD",
                       "Word optional [start, end) must be valid uint32 with end > start.",
                       "Provide valid UTF-32 codepoint bounds.");
@@ -426,10 +426,10 @@ void validate_clip_local_effects(const json& fx_arr, const std::string& fx_ptr, 
                     "Remove 'start'/'end' on non-text clips.");
       continue;
     }
-    const auto sv = has_s ? as_i64(*sf) : std::nullopt;
-    const auto ev = has_e ? as_i64(*ef) : std::nullopt;
-    if (!sv || !ev || *sv < 0 || *ev <= *sv ||
-        static_cast<std::uint64_t>(*ev) > std::numeric_limits<std::uint32_t>::max()) {
+    const std::int64_t sv = has_s ? as_i64(*sf).value_or(-1) : -1;
+    const std::int64_t ev = has_e ? as_i64(*ef).value_or(-1) : -1;
+    if (sv < 0 || ev <= sv ||
+        static_cast<std::uint64_t>(ev) > std::numeric_limits<std::uint32_t>::max()) {
       ctx.add_error(item_ptr, "INVALID_EFFECT_SPAN",
                     "Local effect requires both non-negative uint32 'start' and 'end' with end > start.",
                     "Provide valid UTF-32 codepoint bounds [start, end).");
@@ -449,8 +449,8 @@ void validate_clip_local_effects(const json& fx_arr, const std::string& fx_ptr, 
                       "Use a filter .yafx effect package.");
       }
     }
-    const auto s_u32 = static_cast<std::uint32_t>(*sv);
-    const auto e_u32 = static_cast<std::uint32_t>(*ev);
+    const auto s_u32 = static_cast<std::uint32_t>(sv);
+    const auto e_u32 = static_cast<std::uint32_t>(ev);
     locals.push_back(LocalFx{s_u32, e_u32, i});
     endpoints.push_back(s_u32);
     endpoints.push_back(e_u32);

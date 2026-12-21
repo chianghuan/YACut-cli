@@ -688,6 +688,8 @@ TEST(FFmpegSoftVideoEncoder, NtscSubmitFrameTicksAndMuxExactCfrWithBFrames) {
     // 关闭 GPL 时回退 OpenH264，其 RC_QUALITY_MODE 不产生 B 帧，DTS == PTS 属正确行为。
 #if defined(YACUT_ALLOW_GPL_CODECS) && (YACUT_ALLOW_GPL_CODECS != 0)
     EXPECT_TRUE(has_b_reorder);
+#else
+    (void)has_b_reorder;
 #endif
 
     std::vector<std::int64_t> sorted_pts = timing.video.pts;

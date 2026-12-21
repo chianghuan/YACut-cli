@@ -1341,7 +1341,7 @@ struct VulkanSwapchain::Impl {
     // 零回读 GPU-to-GPU 同步：通过 timeline semaphore 让片元着色器在 GPU 侧等待上游合成完成，
     // 呈现线程无需调用 wait_cpu() 阻塞等待。
     const std::uint64_t video_seq =
-        std::max(sync.held_video.valid() ? sync.held_video.sync().seq : 0ULL, sub_seq);
+        std::max(sync.held_video.valid() ? sync.held_video.sync().seq : std::uint64_t{0}, sub_seq);
     if (video_seq > 0 && ctx_impl->timeline_sem != VK_NULL_HANDLE) {
       wait_sems[1] = ctx_impl->timeline_sem;
       wait_values[1] = video_seq;
