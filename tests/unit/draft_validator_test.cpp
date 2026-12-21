@@ -462,3 +462,126 @@ TEST(DraftValidator, StressValidates500SyntheticMultiTrackDrafts) {
     ASSERT_FALSE(report.has_warnings());
   }
 }
+
+TEST(DraftValidator, HardenedSubtitleUtf8Woff2FontLicenseAndSpanEffects) {
+  // 1. Strict UTF-8 (rejects \u0000), .woff2, ASSET_KIND_MISMATCH, CONFLICTING_FONT_ASSET_FIELD,
+  //    MULTIPLE_DEFAULT_SUBTITLE_TRACKS, SPAN_EFFECTS_NOT_ALLOWED_IN_L1, INVALID_ANIMATOR_EASING,
+  //    INVALID_SPAN_EFFECT_KIND.
+  constexpr std::string_view kHardenedErrors = R"json({
+    "version": 1,
+    "canvas": {"width": 1920, "height": 1080},
+    "assets": {
+      "v1": "media/clip.mp4",
+      "f_woff2": {"path": "fonts/bad.woff2", "kind": "font"},
+      "f_ok": {"path": "fonts/Inter.ttf", "kind": "font"}
+    },
+    "tracks": [
+      {
+        "id": "v1_trk",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "t1",
+            "type": "text",
+            "timeline": {"start": 0, "end": 2000},
+            "text": "Hello\u0000World",
+            "font_asset": "f_ok",
+            "font_asset_id": "f_ok",
+            "effects": [
+              {"id": "fx1", "asset": "cross_dissolve", "start": 0, "end": 5}
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sub_a",
+        "kind": "subtitle",
+        "asset": "v1",
+        "default": true,
+        "clips": []
+      },
+      {
+        "id": "sub_b",
+        "kind": "subtitle",
+        "default": true,
+        "clips": []
+      }
+    ],
+    "params": {
+      "clips": {
+        "t1": {
+          "text_style": {
+            "font_asset": "v1",
+            "spans": [
+              {"start": 0, "end": 4, "effects": [{"id": "bad", "asset": "fx"}]}
+            ],
+            "animators": [
+              {"preset": "fade_up", "easing": "handles"}
+            ]
+          }
+        }
+      }
+    }
+  })json";
+
+  const ValidationReport rep = validate_draft_json(kHardenedErrors);
+  EXPECT_FALSE(rep.ok());
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "UNSUPPORTED_FONT_FORMAT", "/assets/f_woff2/path"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "INVALID_UTF8", "/tracks/0/clips/0/text"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "CONFLICTING_FONT_ASSET_FIELD"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "INVALID_SPAN_EFFECT_KIND"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "ASSET_KIND_MISMATCH", "/tracks/1/asset"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::warning, "MULTIPLE_DEFAULT_SUBTITLE_TRACKS", "/tracks/2/default"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "ASSET_KIND_MISMATCH", "/params/clips/t1/text_style/font_asset"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "SPAN_EFFECTS_NOT_ALLOWED_IN_L1"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "INVALID_ANIMATOR_EASING"));
+  EXPECT_FALSE(has_issue(rep, ValidationSeverity::warning, "PARSER_WARNING"));
+
+  // 2. Enforce kMaxSpanEffectOutlets = 16 (17 distinct local span effects -> error).
+  std::ostringstream fx_json;
+  fx_json << R"({"version":1,"canvas":{"width":1280,"height":720},"assets":{"fx":"e/g.yafx"},)"
+          << R"("tracks":[{"id":"v1","kind":"video","clips":[{"id":"t1","type":"text",)"
+          << R"("timeline":{"start":0,"end":2000},"text":"0123456789abcdefghij","effects":[)";
+  for (int i = 0; i < 17; ++i) {
+    if (i > 0) fx_json << ",";
+    fx_json << R"({"id":"fx)" << i << R"(","asset":"fx","start":)" << i << R"(,"end":)" << (i + 1) << "}";
+  }
+  fx_json << "]}]}]}";
+  const ValidationReport too_many = validate_draft_json(fx_json.str());
+  EXPECT_TRUE(has_issue(too_many, ValidationSeverity::error, "TOO_MANY_SPAN_EFFECT_OUTLETS"));
+
+  // 3. Font licensing false-negative & false-positive fixes (§5.3).
+  constexpr std::string_view kFontCompliance = R"json({
+    "version": 1,
+    "canvas": {"width": 1920, "height": 1080},
+    "assets": {
+      "f_msyh_unack": {"path": "fonts/msyh.ttc", "kind": "font"},
+      "f_msyh_ack": {"path": "fonts/msyh.ttc", "kind": "font", "font_family": "Microsoft YaHei-Bold", "license_ack": true},
+      "f_ali": {"path": "fonts/AlibabaPuHuiTi-Regular.ttf", "kind": "font", "font_family": "Alibaba PuHuiTi 3.0"}
+    },
+    "tracks": [{
+      "id": "sub1",
+      "kind": "subtitle",
+      "clips": [
+        {"id": "c_generic", "type": "text", "timeline": {"start": 0, "end": 1000}, "text": "G", "font_family": "sans-serif"},
+        {"id": "c_ack", "type": "text", "timeline": {"start": 1000, "end": 2000}, "text": "A", "font_asset": "f_msyh_ack", "font_family": "Microsoft YaHei Regular"},
+        {"id": "c_fz", "type": "text", "timeline": {"start": 2000, "end": 3000}, "text": "F", "font_family": "Futura-Bold"},
+        {"id": "c_b", "type": "text", "timeline": {"start": 3000, "end": 4000}, "text": "B", "font_family": "HarmonyOS Sans SC"}
+      ]
+    }]
+  })json";
+  const ValidationReport lic = validate_draft_json(kFontCompliance);
+  EXPECT_TRUE(lic.ok());
+  // Unacked msyh.ttc filename stem triggers font_license_warning.
+  EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_license_warning", "/assets/f_msyh_unack"));
+  // Acked msyh.ttc + clip referencing it do NOT trigger font_license_warning.
+  EXPECT_FALSE(has_issue(lic, ValidationSeverity::warning, "font_license_warning", "/assets/f_msyh_ack"));
+  EXPECT_FALSE(has_issue(lic, ValidationSeverity::warning, "font_license_warning", "/tracks/0/clips/1/font_family"));
+  // Generic alias sans-serif does NOT trigger font_not_bundled.
+  EXPECT_FALSE(has_issue(lic, ValidationSeverity::warning, "font_not_bundled", "/tracks/0/clips/0/font_family"));
+  // Normalized Futura-Bold triggers font_license_warning.
+  EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_license_warning", "/tracks/0/clips/2/font_family"));
+  // Table B Alibaba PuHuiTi & HarmonyOS Sans trigger font_redistribution_restricted.
+  EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_redistribution_restricted", "/assets/f_ali"));
+  EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_redistribution_restricted", "/tracks/0/clips/3/font_family"));
+}

@@ -4,6 +4,15 @@ add_library(yacut_text STATIC
   subtitle_vtt.cpp
   subtitle_ass.cpp
   subtitle_asr_json.cpp
+  utf_utils.cpp
+  font_face_loader.cpp
+  font_registry.cpp
+  text_shaper.cpp
+  text_layout.cpp
+  text_animator_padding.cpp
+  text_animator.cpp
+  glyph_raster_cache.cpp
+  text_rasterizer.cpp
 )
 
 add_library(yacut::text ALIAS yacut_text)
@@ -17,6 +26,12 @@ target_include_directories(yacut_text SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(yacut_text
   PUBLIC
     yacut::core
+  PRIVATE
+    yacut_freetype
+    yacut_harfbuzz
+    yacut_sheenbidi
+    yacut_libunibreak
+    yacut_thorvg
 )
 
 yacut_set_project_options(yacut_text)

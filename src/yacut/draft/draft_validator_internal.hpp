@@ -168,6 +168,9 @@ struct ValidatorContext {
   std::optional<PathResolver> path_resolver;
   std::unordered_set<std::string> declared_assets;
   std::unordered_map<std::string, AssetKind> asset_kinds;
+  std::unordered_map<std::string, bool> asset_license_ack;
+  std::unordered_map<std::string, std::string> asset_paths;
+  std::size_t default_subtitle_track_count = 0;
 
   struct ClipMeta {
     std::string track_id;
@@ -214,8 +217,21 @@ void validate_tracks(const json& root, ValidatorContext& ctx);
 
 void validate_params(const json& root, ValidatorContext& ctx);
 
+bool validate_strict_utf8(std::string_view s) noexcept;
+
+void emit_font_license_warnings(const std::string& label_name, const std::string& path_str,
+                                bool has_font_asset, bool license_ack, const std::string& ptr,
+                                ValidatorContext& ctx);
+
+void validate_font_asset_ref(const json& obj, const std::string& base_ptr, bool& out_has_font_asset,
+                             bool& out_license_ack, ValidatorContext& ctx);
+
+void validate_text_and_font_fields(const json& obj, const std::string& base_ptr,
+                                   ValidatorContext& ctx);
+
 void validate_asset_text_fields(const json& val, const std::string& asset_id,
-                                const std::string& entry_ptr, ValidatorContext& ctx);
+                                const std::string& path_str, const std::string& entry_ptr,
+                                ValidatorContext& ctx);
 
 void validate_subtitle_track_fields(const json& track_obj, const std::string& track_ptr,
                                     ValidatorContext& ctx);
@@ -223,6 +239,12 @@ void validate_subtitle_track_fields(const json& track_obj, const std::string& tr
 void validate_text_clip_fields(const json& clip_obj, const std::string& clip_ptr,
                                ValidatorContext& ctx);
 
-void validate_text_style_params(const json& field, const std::string& ptr, ValidatorContext& ctx);
+void validate_text_style_params(const json& field, const std::string& ptr, bool allow_spans,
+                                ValidatorContext& ctx);
+
+void validate_subtitle_position(const json& field, const std::string& ptr, ValidatorContext& ctx);
+
+void validate_clip_local_effects(const json& fx_arr, const std::string& fx_ptr, bool is_text_clip,
+                                 ValidatorContext& ctx);
 
 }  // namespace yacut::draft::validator_detail

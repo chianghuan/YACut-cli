@@ -123,7 +123,7 @@ double validate_clip_media_playback(const json& clip_obj, const std::string& cli
 }
 
 void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, TrackKind track_kind,
-                           ValidatorContext& ctx) {
+                           bool is_text_clip, ValidatorContext& ctx) {
   const json* fx_arr = find_field(clip_obj, "effects");
   if (fx_arr == nullptr || fx_arr->is_null()) {
     return;
@@ -168,6 +168,7 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, Tr
                     "Reference an assets{} key or registered package_id.");
     }
   }
+  validate_clip_local_effects(*fx_arr, fx_ptr, is_text_clip, ctx);
 }
 
 void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
@@ -280,7 +281,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
     }
   }
 
-  validate_clip_effects(clip_obj, clip_ptr, track_kind, ctx);
+  validate_clip_effects(clip_obj, clip_ptr, track_kind, is_text, ctx);
 
   if (!clip_id.empty() && clip_kind.has_value()) {
     ValidatorContext::ClipMeta meta;

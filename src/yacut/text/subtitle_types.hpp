@@ -50,6 +50,8 @@ struct SubtitleSpanStyle {
   bool underline = false;
   bool strikeout = false;
   std::optional<RgbaColor> color;
+  std::optional<std::string> font_family;
+  std::optional<double> font_size;
 
   bool operator==(const SubtitleSpanStyle&) const noexcept = default;
 };
@@ -101,6 +103,13 @@ struct SubtitleCue {
   std::optional<std::uint8_t> alignment;  // ASS numpad 1..9
   std::optional<SubtitlePosition> position;
   std::int32_t layer = 0;
+  // WebVTT 扩展 Cue 设置（用于无损往返）。
+  std::optional<std::int32_t> vtt_line_number;
+  std::optional<double> vtt_size;
+  std::string vtt_vertical;
+  std::string vtt_region;
+  std::string vtt_line_align;
+  std::string vtt_position_align;
 };
 
 struct SubtitleDocument {
@@ -109,6 +118,8 @@ struct SubtitleDocument {
   std::string language;
   std::int32_t play_res_x = 1920;
   std::int32_t play_res_y = 1080;
+  bool scaled_border_and_shadow = true;
+  std::int32_t wrap_style = 0;
   std::vector<SubtitleStyle> styles;
   std::vector<SubtitleCue> cues;
 };

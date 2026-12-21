@@ -26,7 +26,6 @@ namespace {
 using core::ErrorCode;
 using detail::kUtf8Bom;
 using detail::seconds_to_timestamp;
-using detail::strip_utf8_bom;
 using detail::timestamp_to_seconds;
 using detail::trim_ascii;
 using nlohmann::json;
@@ -67,14 +66,43 @@ std::optional<core::Timestamp> read_time(const json& obj, const char* sec_key,
   return std::nullopt;
 }
 
+std::string read_speaker_field(const json& obj, const char* key) {
+  const json* v = find_key(obj, key);
+  if (v == nullptr) {
+    return {};
+  }
+  if (v->is_string()) {
+    return v->get<std::string>();
+  }
+  if (v->is_number_integer()) {
+    return std::to_string(v->get<std::int64_t>());
+  }
+  return {};
+}
+
 std::string read_speaker(const json& obj) {
-  if (auto s = read_string(obj, "speaker_id"); !s.empty()) {
+  if (auto s = read_speaker_field(obj, "speaker_id"); !s.empty()) {
     return s;
   }
-  if (auto s = read_string(obj, "speaker"); !s.empty()) {
+  if (auto s = read_speaker_field(obj, "speaker"); !s.empty()) {
     return s;
   }
   return {};
+}
+
+bool words_have_speaker_change(const std::vector<SubtitleWord>& words) noexcept {
+  std::string_view first_speaker;
+  for (const auto& w : words) {
+    if (w.speaker_id.empty()) {
+      continue;
+    }
+    if (first_speaker.empty()) {
+      first_speaker = w.speaker_id;
+    } else if (w.speaker_id != first_speaker) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::optional<SubtitleWord> parse_word_obj(const json& obj, std::string_view default_speaker) {
@@ -129,24 +157,39 @@ std::vector<SubtitleWord> parse_word_array(const json& arr, std::string_view def
 
 core::Expected<SubtitleParseResult> parse_asr_json(std::string_view content,
                                                    const SubtitleParseOptions& options) {
-  const std::string_view clean = strip_utf8_bom(content);
+  SubtitleParseResult result{};
+  result.document.source_format = SubtitleFormat::asr_json;
+  auto decoded = detail::decode_subtitle_utf8(content, options.fault_tolerant, result.warnings);
+  if (!decoded) {
+    return decoded.error();
+  }
+  const std::string& clean = decoded.value();
   const json root = json::parse(clean.begin(), clean.end(), /*cb=*/nullptr,
                                 /*allow_exceptions=*/false);
   if (root.is_discarded()) {
     return ErrorCode::decode_failed;
   }
 
-  SubtitleParseResult result{};
-  result.document.source_format = SubtitleFormat::asr_json;
-
   WordWrapOptions wrap_opts{};
   wrap_opts.max_chars_per_cue = options.max_chars_per_cue;
   wrap_opts.max_cue_duration = options.max_cue_duration;
   wrap_opts.max_word_gap = options.max_word_gap;
 
+  auto append_wrapped = [&](const std::vector<SubtitleWord>& words) {
+    auto cues = wrap_words_to_cues(words, wrap_opts);
+    for (std::size_t idx = 0; idx < cues.size(); ++idx) {
+      if (cues[idx].end == cues[idx].start) {
+        result.warnings.push_back("asr_json: zero_duration_cue at " + std::to_string(idx));
+        continue;
+      }
+      result.document.cues.push_back(std::move(cues[idx]));
+    }
+  };
+
   if (root.is_array()) {
     const auto words = parse_word_array(root, {}, result.warnings);
-    result.document.cues = wrap_words_to_cues(words, wrap_opts);
+    append_wrapped(words);
+    detail::stable_sort_cues(result.document.cues);
     return result;
   }
   if (!root.is_object()) {
@@ -176,6 +219,15 @@ core::Expected<SubtitleParseResult> parse_asr_json(std::string_view content,
         result.warnings.push_back("asr_json: missing timestamps in segment " + std::to_string(i));
         continue;
       }
+      auto range_ok = detail::validate_cue_time_range(*start, *end, "asr_json", i,
+                                                      options.fault_tolerant, result.warnings);
+      if (!range_ok) {
+        return range_ok.error();
+      }
+      if (!range_ok.value()) {
+        continue;
+      }
+
       SubtitleCue cue{};
       cue.id = read_string(seg, "id");
       if (cue.id.empty()) {
@@ -184,29 +236,41 @@ core::Expected<SubtitleParseResult> parse_asr_json(std::string_view content,
         }
       }
       cue.start = *start;
-      cue.end = std::max(*start, *end);
+      cue.end = *end;
       cue.speaker_id = read_speaker(seg);
       cue.text = std::string(trim_ascii(read_string(seg, "text")));
       if (const json* seg_words = find_key(seg, "words"); seg_words != nullptr) {
         cue.words = parse_word_array(*seg_words, cue.speaker_id, result.warnings);
         if (cue.text.empty() && !cue.words.empty()) {
-          for (std::size_t w = 0; w < cue.words.size(); ++w) {
-            if (w > 0) {
+          for (const auto& w : cue.words) {
+            if (!cue.text.empty() && detail::needs_space_between(cue.text, w.text)) {
               cue.text.push_back(' ');
             }
-            cue.text.append(cue.words[w].text);
+            cue.text.append(w.text);
           }
         }
       }
-      result.document.cues.push_back(std::move(cue));
+      const bool too_many_chars =
+          (options.max_chars_per_cue > 0U) &&
+          (detail::utf8_codepoint_count(cue.text) > options.max_chars_per_cue);
+      const bool too_long_dur =
+          (options.max_cue_duration.count() > 0) && ((cue.end - cue.start) > options.max_cue_duration);
+      const bool speaker_split = words_have_speaker_change(cue.words);
+      if (!cue.words.empty() && (too_many_chars || too_long_dur || speaker_split)) {
+        append_wrapped(cue.words);
+      } else {
+        result.document.cues.push_back(std::move(cue));
+      }
     }
+    detail::stable_sort_cues(result.document.cues);
     return result;
   }
 
   if (const json* words_field = find_key(root, "words");
       words_field != nullptr && words_field->is_array()) {
     const auto words = parse_word_array(*words_field, {}, result.warnings);
-    result.document.cues = wrap_words_to_cues(words, wrap_opts);
+    append_wrapped(words);
+    detail::stable_sort_cues(result.document.cues);
     return result;
   }
 
@@ -261,7 +325,7 @@ core::Expected<std::string> serialize_asr_json(const SubtitleDocument& doc,
   if (options.emit_bom) {
     out.append(kUtf8Bom);
   }
-  out.append(root.dump(2));
+  out.append(root.dump(2, ' ', false, json::error_handler_t::replace));
   out.push_back('\n');
   return out;
 }

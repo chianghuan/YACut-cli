@@ -13,12 +13,18 @@
 #include <vector>
 
 #include "support/test_framework.hpp"
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/dict.h>
+}
 #include "yacut/core/platform/atomic_file.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
+#include "yacut/editor/export_subtitle.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/editor/presets.hpp"
+#include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/text/subtitle_codec.hpp"
 
 namespace {
@@ -178,6 +184,38 @@ TEST(SubtitleExport, PreflightValidationRules) {
   const auto r_filtered = editor::validate_preset_compatibility(ed_cfg, burn_cfg, env);
   EXPECT_FALSE(
       has_diag(r_filtered, editor::PreflightSeverity::warning, "subtitle.overlapping_tracks"));
+
+  // Overlapping tracks warning MUST still fire when >=2 track_ids are specified.
+  burn_cfg.subtitle.track_ids = {"sub_en", "sub_zh"};
+  const auto r_multi_overlap = editor::validate_preset_compatibility(ed_cfg, burn_cfg, env);
+  EXPECT_TRUE(has_diag(r_multi_overlap, editor::PreflightSeverity::warning,
+                       "subtitle.overlapping_tracks"));
+
+  // Blank track_id triggers unknown_track_id error.
+  burn_cfg.subtitle.track_ids = {"   "};
+  const auto r_blank_id = editor::validate_preset_compatibility(ed_cfg, burn_cfg, env);
+  EXPECT_FALSE(r_blank_id.ok());
+  EXPECT_TRUE(has_diag(r_blank_id, editor::PreflightSeverity::error, "subtitle.unknown_track_id"));
+
+  // Unused soft_codec when mode != soft_mux emits warning.
+  editor::ExportConfig unused_codec_cfg =
+      editor::make_export_config(editor::ExportPreset::web_compat_h264, "out.mp4");
+  unused_codec_cfg.subtitle.mode = editor::SubtitleExportMode::none;
+  unused_codec_cfg.subtitle.soft_codec = editor::SubtitleSoftCodec::ass;
+  const auto r_unused = editor::validate_preset_compatibility(ed_cfg, unused_codec_cfg, env);
+  EXPECT_TRUE(r_unused.ok());
+  EXPECT_TRUE(
+      has_diag(r_unused, editor::PreflightSeverity::warning, "subtitle.unused_soft_codec"));
+
+  // ProRes master/proxy & Alpha presets default subtitle.mode = none.
+  for (editor::ExportPreset p : {editor::ExportPreset::master_prores_422_hq,
+                                 editor::ExportPreset::master_prores_4444_alpha,
+                                 editor::ExportPreset::proxy_prores,
+                                 editor::ExportPreset::alpha_webm_vp9,
+                                 editor::ExportPreset::alpha_apple_hevc}) {
+    const editor::ExportConfig pcfg = editor::make_export_config(p, "out.mov");
+    EXPECT_EQ(pcfg.subtitle.mode, editor::SubtitleExportMode::none);
+  }
 }
 
 TEST(SubtitleExport, BurnInGuardAndSidecarExport) {
@@ -340,3 +378,157 @@ TEST(SubtitleExport, CliFlagsAndSidecar) {
   EXPECT_TRUE(std::filesystem::exists(dir / "cli_out.vtt"));
 }
 #endif
+
+TEST(SubtitleExport, AssPlayResPreservationWordsTrimmingSidecarDedupAndMuxerMetadata) {
+  const std::filesystem::path dir = make_test_dir("p0_fixes");
+
+  // 1) External ASS PlayRes preservation & word-level timestamp trimming.
+  const std::filesystem::path ass_path = dir / "karaoke.ass";
+  write_file_text(
+      ass_path,
+      "[Script Info]\nPlayResX: 1280\nPlayResY: 720\nScaledBorderAndShadow: no\nWrapStyle: 2\n\n"
+      "[V4+ Styles]\n"
+      "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+      "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+      "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+      "Style: Default,Inter,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,"
+      "100,100,0,0,1,2,1,2,20,20,30,1\n\n"
+      "[Events]\n"
+      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+      "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\pos(640,360)}{\\k100}One "
+      "{\\k100}Two {\\k100}Three\n");
+
+  editor::EditorContent content{};
+  content.canvas_width = 1920U;
+  content.canvas_height = 1080U;
+  editor::SubtitleTrackEntry ass_track{};
+  ass_track.id = "sub_ass";
+  ass_track.language = "en";
+  ass_track.asset_path = core::path_to_utf8(ass_path);
+  content.subtitle_tracks.push_back(ass_track);
+
+  editor::ExportConfig cfg{};
+  cfg.subtitle.mode = editor::SubtitleExportMode::none;
+  cfg.subtitle.sidecar_format = editor::SubtitleSidecarFormat::ass;
+
+  // Unknown track_id rejected.
+  cfg.subtitle.track_ids = {"nonexistent"};
+  auto bad_id = editor::detail::prepare_subtitle_export(
+      content, cfg, std::chrono::milliseconds(0), std::chrono::milliseconds(5000));
+  ASSERT_FALSE(bad_id.has_value());
+  EXPECT_EQ(bad_id.error(), core::ErrorCode::invalid_argument);
+
+  // Pure external ASS preserves PlayResX/Y (1280x720) and trims+shifts cue.words[] by -1500ms.
+  cfg.subtitle.track_ids.clear();
+  auto prep = editor::detail::prepare_subtitle_export(
+      content, cfg, std::chrono::milliseconds(1500), std::chrono::milliseconds(3500));
+  ASSERT_TRUE(prep.has_value());
+  ASSERT_EQ(prep.value().tracks.size(), 1U);
+  const auto& doc = prep.value().tracks[0].document;
+  EXPECT_EQ(doc.play_res_x, 1280);
+  EXPECT_EQ(doc.play_res_y, 720);
+  EXPECT_FALSE(doc.scaled_border_and_shadow);
+  EXPECT_EQ(doc.wrap_style, 2);
+  ASSERT_EQ(doc.cues.size(), 1U);
+  EXPECT_EQ(doc.cues[0].start, std::chrono::milliseconds(0));
+  EXPECT_EQ(doc.cues[0].end, std::chrono::milliseconds(2000));
+  ASSERT_EQ(doc.cues[0].words.size(), 3U);
+  EXPECT_EQ(doc.cues[0].words[0].text, "One");
+  EXPECT_EQ(doc.cues[0].words[0].start, std::chrono::milliseconds(0));
+  EXPECT_EQ(doc.cues[0].words[0].end, std::chrono::milliseconds(500));
+  EXPECT_EQ(doc.cues[0].words[1].text, "Two");
+  EXPECT_EQ(doc.cues[0].words[1].start, std::chrono::milliseconds(500));
+  EXPECT_EQ(doc.cues[0].words[1].end, std::chrono::milliseconds(1500));
+  EXPECT_EQ(doc.cues[0].words[2].text, "Three");
+  EXPECT_EQ(doc.cues[0].words[2].start, std::chrono::milliseconds(1500));
+  EXPECT_EQ(doc.cues[0].words[2].end, std::chrono::milliseconds(2000));
+
+  // 2) Case-insensitive multi-track sidecar deduplication (en vs EN, sub/1 vs sub:1).
+  editor::detail::PreparedSubtitleExport multi{};
+  multi.has_active_tracks = true;
+  auto make_track = [](std::string id, std::string lang) {
+    editor::detail::PreparedSubtitleTrack t{};
+    t.track_id = std::move(id);
+    t.language = std::move(lang);
+    text::SubtitleCue cue{};
+    cue.start = std::chrono::milliseconds(0);
+    cue.end = std::chrono::milliseconds(1000);
+    cue.text = "Hello";
+    t.document.cues.push_back(std::move(cue));
+    return t;
+  };
+  multi.tracks.push_back(make_track("sub/1", "en"));
+  multi.tracks.push_back(make_track("sub:1", "EN"));
+  multi.tracks.push_back(make_track("en", ""));
+  auto written = editor::detail::write_subtitle_sidecars(
+      multi, dir / "movie.mp4", editor::SubtitleSidecarFormat::srt);
+  ASSERT_TRUE(written.has_value());
+  ASSERT_EQ(written.value().size(), 3U);
+  EXPECT_NE(written.value()[0], written.value()[1]);
+  EXPECT_NE(written.value()[1], written.value()[2]);
+  EXPECT_NE(written.value()[0], written.value()[2]);
+  for (const auto& p : written.value()) {
+    EXPECT_TRUE(std::filesystem::exists(p));
+  }
+
+  // 3) Muxer expanded ISO-639-1->639-2/T (nl->nld, uk->ukr) + BCP-47 + dispositions.
+  const std::filesystem::path mkv_path = dir / "meta.mkv";
+  ffmpeg::Muxer muxer;
+  hal::StreamParams s0{};
+  s0.kind = hal::StreamKind::subtitle;
+  s0.subtitle.codec = hal::SubtitleCodec::subrip;
+  s0.subtitle.language = "nl";
+  s0.subtitle.title = "Dutch";
+  s0.subtitle.is_default = true;
+  s0.subtitle.is_forced = true;
+
+  hal::StreamParams s1{};
+  s1.kind = hal::StreamKind::subtitle;
+  s1.subtitle.codec = hal::SubtitleCodec::subrip;
+  s1.subtitle.language = "uk";
+  s1.subtitle.bcp47_language = "uk-UA";
+  s1.subtitle.title = "Ukrainian SDH";
+  s1.subtitle.is_hearing_impaired = true;
+
+  const std::array<hal::StreamParams, 2> streams = {s0, s1};
+  ASSERT_TRUE(muxer.open(core::path_to_utf8(mkv_path), "mkv", streams).ok());
+  ASSERT_TRUE(muxer.write_header().ok());
+  const std::vector<std::uint8_t> payload_bytes = {'H', 'e', 'l', 'l', 'o'};
+  for (std::uint8_t si = 0; si < 2U; ++si) {
+    hal::EncodedPacket pkt{};
+    pkt.data = payload_bytes;
+    pkt.pts = std::chrono::milliseconds(100);
+    pkt.dts = std::chrono::milliseconds(100);
+    pkt.raw_pts = 100;
+    pkt.raw_dts = 100;
+    pkt.raw_duration = 500;
+    pkt.time_base_num = 1U;
+    pkt.time_base_den = 1000U;
+    pkt.stream_index = si;
+    pkt.kind = hal::StreamKind::subtitle;
+    pkt.is_key_frame = true;
+    pkt.bitstream_format = hal::BitstreamFormat::raw_packet;
+    ASSERT_TRUE(muxer.submit_packet(pkt).ok());
+  }
+  ASSERT_TRUE(muxer.write_trailer().ok());
+  muxer.close();
+
+  AVFormatContext* fmt = nullptr;
+  ASSERT_EQ(avformat_open_input(&fmt, core::path_to_utf8(mkv_path).c_str(), nullptr, nullptr), 0);
+  ASSERT_TRUE(fmt != nullptr);
+  ASSERT_TRUE(avformat_find_stream_info(fmt, nullptr) >= 0);
+  ASSERT_EQ(fmt->nb_streams, 2U);
+
+  const AVStream* st0 = fmt->streams[0];
+  const AVStream* st1 = fmt->streams[1];
+  const AVDictionaryEntry* lang0 = av_dict_get(st0->metadata, "language", nullptr, 0);
+  const AVDictionaryEntry* lang1 = av_dict_get(st1->metadata, "language", nullptr, 0);
+  ASSERT_TRUE(lang0 != nullptr);
+  ASSERT_TRUE(lang1 != nullptr);
+  EXPECT_EQ(std::string_view(lang0->value), "nld");
+  EXPECT_EQ(std::string_view(lang1->value), "ukr");
+  EXPECT_TRUE((st0->disposition & AV_DISPOSITION_DEFAULT) != 0);
+  EXPECT_TRUE((st0->disposition & AV_DISPOSITION_FORCED) != 0);
+  EXPECT_TRUE((st1->disposition & AV_DISPOSITION_HEARING_IMPAIRED) != 0);
+  avformat_close_input(&fmt);
+}

@@ -191,7 +191,10 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
 
     if (val.is_string()) {
       ctx.declared_assets.insert(id);
-      validate_asset_path(val.get<std::string>(), entry_ptr, "ASSET_FILE_NOT_FOUND", ctx);
+      ctx.asset_kinds[id] = AssetKind::media;
+      const std::string path_str = val.get<std::string>();
+      ctx.asset_paths[id] = path_str;
+      validate_asset_path(path_str, entry_ptr, "ASSET_FILE_NOT_FOUND", ctx);
       continue;
     }
 
@@ -210,9 +213,10 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
       continue;
     }
     ctx.declared_assets.insert(id);
-    validate_asset_path(path_field->get<std::string>(), join_ptr(entry_ptr, "path"),
-                        "ASSET_FILE_NOT_FOUND", ctx);
-    validate_asset_text_fields(val, id, entry_ptr, ctx);
+    const std::string path_str = path_field->get<std::string>();
+    ctx.asset_paths[id] = path_str;
+    validate_asset_path(path_str, join_ptr(entry_ptr, "path"), "ASSET_FILE_NOT_FOUND", ctx);
+    validate_asset_text_fields(val, id, path_str, entry_ptr, ctx);
 
     if (const json* idt_obj = find_field(val, "idt"); idt_obj != nullptr && !idt_obj->is_null()) {
       const std::string idt_ptr = join_ptr(entry_ptr, "idt");
@@ -440,7 +444,34 @@ bool is_parser_warning_already_covered(const std::string& warning,
       (has_code("INVALID_TEXT_STYLE") || has_code("INVALID_FONT_WEIGHT") ||
        has_code("INVALID_TEXT_ALIGN") || has_code("INVALID_TEXT_STYLE_NUMBER") ||
        has_code("INVALID_TEXT_CONTENT") || has_code("INVALID_FONT_FAMILY") ||
-       has_code("INVALID_FONT_ASSET") || has_code("INVALID_BOOLEAN_FIELD"))) {
+       has_code("INVALID_FONT_ASSET") || has_code("INVALID_BOOLEAN_FIELD") ||
+       has_code("INVALID_TEXT_ENUM") || has_code("INVALID_TEXT_SPAN") ||
+       has_code("INVALID_ANIMATOR") || has_code("INVALID_ANIMATOR_EASING") ||
+       has_code("CONFLICTING_FONT_ASSET_FIELD") || has_code("INVALID_UTF8"))) {
+    return true;
+  }
+  if (warning.find("subtitle_position") != std::string::npos &&
+      (has_code("INVALID_SUBTITLE_POSITION") || has_code("INVALID_TEXT_ENUM") ||
+       has_code("INVALID_TEXT_STYLE_NUMBER"))) {
+    return true;
+  }
+  if (warning.find("font_asset") != std::string::npos &&
+      has_code("CONFLICTING_FONT_ASSET_FIELD")) {
+    return true;
+  }
+  if ((warning.find("offset_ms") != std::string::npos ||
+       warning.find("source_in_ms") != std::string::npos) &&
+      has_code("INVALID_SUBTITLE_OFFSET")) {
+    return true;
+  }
+  if (warning.find("words") != std::string::npos && has_code("INVALID_SUBTITLE_WORD")) {
+    return true;
+  }
+  if (warning.find("face_index") != std::string::npos && has_code("INVALID_FACE_INDEX")) {
+    return true;
+  }
+  if (warning.find("invalid span [start, end)") != std::string::npos &&
+      has_code("INVALID_EFFECT_SPAN")) {
     return true;
   }
   return false;

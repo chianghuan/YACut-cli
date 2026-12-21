@@ -111,6 +111,12 @@ void validate_track_params_section(const json& params, ValidatorContext& ctx) {
       ctx.add_error(join_ptr(entry_ptr, "mute"), "INVALID_BOOLEAN_FIELD",
                     "Track params 'mute' must be a boolean or null.", "Set true or false.");
     }
+    if (const json* ts = find_field(it.value(), "text_style"); ts != nullptr) {
+      validate_text_style_params(*ts, join_ptr(entry_ptr, "text_style"), /*allow_spans=*/false, ctx);
+    }
+    if (const json* sp = find_field(it.value(), "subtitle_position"); sp != nullptr) {
+      validate_subtitle_position(*sp, join_ptr(entry_ptr, "subtitle_position"), ctx);
+    }
   }
 }
 
@@ -194,7 +200,7 @@ void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
   }
 
   if (const json* ts = find_field(cp, "text_style"); ts != nullptr) {
-    validate_text_style_params(*ts, join_ptr(entry_ptr, "text_style"), ctx);
+    validate_text_style_params(*ts, join_ptr(entry_ptr, "text_style"), /*allow_spans=*/true, ctx);
   }
 }
 

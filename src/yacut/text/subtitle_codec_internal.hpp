@@ -18,11 +18,32 @@
 #include <string_view>
 #include <vector>
 
+#include "yacut/core/error.hpp"
 #include "yacut/text/subtitle_types.hpp"
 
 namespace yacut::text::detail {
 
 inline constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
+inline constexpr std::string_view kUtf8Replacement = "\xEF\xBF\xBD";
+inline constexpr std::string_view kUtf8Nbsp = "\xC2\xA0";
+
+// 剥离 UTF-8 BOM，检测并转码 UTF-16 LE/BE BOM（严格代理对校验），校验/容错替换非法 UTF-8。
+core::Expected<std::string> decode_subtitle_utf8(std::string_view raw, bool fault_tolerant,
+                                                 std::vector<std::string>& warnings);
+
+// 统一 end <= start 策略：end < start 严格模式报 invalid_argument / 容错模式告警丢弃；
+// end == start 统一告警 zero_duration_cue 并丢弃。返回 true 表示保留该 Cue。
+core::Expected<bool> validate_cue_time_range(core::Timestamp start, core::Timestamp end,
+                                             std::string_view format_tag, std::size_t line_or_idx,
+                                             bool fault_tolerant,
+                                             std::vector<std::string>& warnings);
+
+// Unicode Script 感知词间空格判定（CJK/假名/谚文/泰/老挝/高棉/缅甸文不插空格；
+// 拉丁含重音拉丁、西里尔、希腊、阿拉伯、希伯来与数字按需插空格）。
+bool needs_space_between(std::string_view prev, std::string_view next) noexcept;
+
+// 按 (start, end, original_index) 稳定排序，完整保留同轨重叠 Cue。
+void stable_sort_cues(std::vector<SubtitleCue>& cues);
 
 inline std::string_view strip_utf8_bom(std::string_view s) noexcept {
   if (s.size() >= kUtf8Bom.size() && s.substr(0, kUtf8Bom.size()) == kUtf8Bom) {

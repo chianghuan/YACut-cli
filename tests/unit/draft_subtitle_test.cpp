@@ -21,8 +21,14 @@ using yacut::draft::DraftDocument;
 using yacut::draft::DraftIdRegistry;
 using yacut::draft::DraftParams;
 using yacut::draft::PathResolver;
+using yacut::draft::SubtitleAnchorPreset;
 using yacut::draft::TextAlign;
+using yacut::draft::TextBackgroundMode;
+using yacut::draft::TextDirection;
+using yacut::draft::TextOverflow;
+using yacut::draft::TextStyleOverride;
 using yacut::draft::TextStyleParams;
+using yacut::draft::TextWrapMode;
 using yacut::draft::TrackKind;
 using yacut::draft::ValidationIssue;
 using yacut::draft::ValidationReport;
@@ -131,25 +137,30 @@ TEST(DraftSubtitle, RoundTripL3L2L1AndHotPatch) {
   ASSERT_EQ(sub_track.clips.size(), 1U);
   EXPECT_EQ(sub_track.clips[0].text, "Hello world");
 
-  const TextStyleParams& ts = doc.params->clip_params("t_sub_zh", "sub1").text_style;
-  EXPECT_EQ(ts.font_size.constant, 56.0);
-  EXPECT_EQ(ts.font_weight, 700U);
-  EXPECT_TRUE(ts.italic);
-  EXPECT_TRUE(ts.underline);
-  EXPECT_EQ(ts.align, TextAlign::left);
-  EXPECT_EQ(ts.color, "#FFF000FF");
-  EXPECT_EQ(ts.stroke_width, 2.5);
-  EXPECT_EQ(ts.background_color, "#00000099");
-  EXPECT_EQ(ts.reference_white_nits, 250.0);
+  const TextStyleOverride& ts = doc.params->clip_params("t_sub_zh", "sub1").text_style;
+  ASSERT_TRUE(ts.font_size.has_value());
+  EXPECT_EQ(ts.font_size->constant, 56.0);
+  EXPECT_EQ(ts.font_weight, std::optional<std::uint16_t>(700U));
+  EXPECT_EQ(ts.italic, std::optional<bool>(true));
+  EXPECT_EQ(ts.underline, std::optional<bool>(true));
+  EXPECT_EQ(ts.align, std::optional<TextAlign>(TextAlign::left));
+  EXPECT_EQ(ts.color, std::optional<std::string>("#FFF000FF"));
+  EXPECT_EQ(ts.stroke_width, std::optional<double>(2.5));
+  EXPECT_EQ(ts.background_color, std::optional<std::string>("#00000099"));
+  EXPECT_EQ(ts.background_padding_x, std::optional<double>(12.0));
+  EXPECT_EQ(ts.background_padding_y, std::optional<double>(12.0));
+  EXPECT_EQ(ts.reference_white_nits, std::optional<double>(250.0));
 
-  // Lossless JSON round-trip.
+  // Lossless JSON round-trip (canonical writer emits background_padding_x/y).
   const std::string serialized = yacut::draft::serialize_draft(doc, 2);
+  EXPECT_TRUE(serialized.find("background_padding_x") != std::string::npos);
+  EXPECT_TRUE(serialized.find("background_padding_y") != std::string::npos);
   const auto reparsed = yacut::draft::parse_draft(serialized);
   ASSERT_TRUE(reparsed.has_value());
   EXPECT_TRUE(reparsed.value().warnings.empty());
   EXPECT_EQ(reparsed.value().document, doc);
 
-  // L1 hot patch updates text/style without changing L3/L2.
+  // L1 hot patch updates text/style without changing L3/L2; null clears sparse override.
   DraftDocument patched = doc;
   auto next_params = std::make_shared<DraftParams>(*doc.params);
   std::vector<std::string> patch_warnings;
@@ -161,11 +172,170 @@ TEST(DraftSubtitle, RoundTripL3L2L1AndHotPatch) {
   EXPECT_TRUE(patch_warnings.empty());
   patched.params = next_params;
   EXPECT_EQ(yacut::draft::diff_draft_level(doc, patched), DraftChangeLevel::l1_params);
-  const TextStyleParams& pts = patched.params->clip_params("t_sub_zh", "sub1").text_style;
-  EXPECT_EQ(pts.text, "Updated");
-  EXPECT_FALSE(pts.italic);
-  EXPECT_EQ(pts.color, "#00FF00FF");
-  EXPECT_EQ(pts.font_weight, 700U);
+  const TextStyleOverride& pts = patched.params->clip_params("t_sub_zh", "sub1").text_style;
+  EXPECT_EQ(pts.text, std::optional<std::string>("Updated"));
+  EXPECT_FALSE(pts.italic.has_value());
+  EXPECT_EQ(pts.color, std::optional<std::string>("#00FF00FF"));
+  EXPECT_EQ(pts.font_weight, std::optional<std::uint16_t>(700U));
+}
+
+TEST(DraftSubtitle, ThreeTierCascadeSpansWordsLocalEffectsAndCompat) {
+  constexpr std::string_view kJson = R"json({
+    "version": 1,
+    "canvas": {"width": 1920, "height": 1080},
+    "assets": {
+      "f_cjk": {"path": "fonts/NotoSansCJK.ttc", "kind": "font", "font_family": "Noto Sans CJK SC", "face_index": 2, "license_ack": true},
+      "s_zh": {"path": "subs/zh.srt", "kind": "subtitle", "language": "zh-Hans"},
+      "fx_glow": "effects/glow.yafx"
+    },
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "title1",
+            "type": "text",
+            "timeline": {"start": 0, "end": 4000},
+            "text": "Hello World",
+            "font_asset_id": "f_cjk",
+            "effects": [
+              {"id": "fx_all", "asset": "fx_glow"},
+              {"id": "fx_word", "asset": "fx_glow", "start": 6, "end": 11}
+            ]
+          }
+        ]
+      },
+      {
+        "id": "sub1",
+        "kind": "subtitle",
+        "language": "zh-Hans",
+        "asset": "s_zh",
+        "default": true,
+        "forced": true,
+        "sdh": true,
+        "offset_ms": -250,
+        "source_in_ms": 1000,
+        "clips": [
+          {
+            "id": "q1",
+            "type": "text",
+            "timeline": {"start": 0, "end": 2000},
+            "text": "Hi there",
+            "words": [
+              {"text": "Hi", "start_ms": 0, "end_ms": 400, "start": 0, "end": 2, "confidence": 0.98, "speaker_id": "SPK_0"},
+              {"text": "there", "start_ms": 400, "end_ms": 900, "start": 3, "end": 8}
+            ]
+          }
+        ]
+      }
+    ],
+    "params": {
+      "tracks": {
+        "sub1": {
+          "text_style": {
+            "color": "#FFFF00FF",
+            "italic": true,
+            "strikethrough": true,
+            "wrap_mode": "balanced",
+            "max_lines": 2,
+            "overflow": "shrink_to_fit",
+            "min_font_size": 14.0,
+            "direction": "rtl",
+            "background_mode": "per_line",
+            "background_padding": 10.0,
+            "background_padding_x": 16.0,
+            "animators": [
+              {"preset": "fade_up", "unit": "word", "phase": "in", "duration_ms": 300, "overlap": 0.4, "easing": "ease_out"}
+            ]
+          },
+          "subtitle_position": {
+            "anchor_preset": "top_center",
+            "margin_x": 0.1,
+            "margin_y": 0.06,
+            "offset_y": -0.02
+          }
+        }
+      },
+      "clips": {
+        "q1": {
+          "text_style": {
+            "italic": false,
+            "box_width": 0.8,
+            "spans": [
+              {"start": 0, "end": 2, "color": "#FF0000FF", "font_size_scale": 1.25, "strikethrough": false}
+            ]
+          }
+        }
+      }
+    }
+  })json";
+
+  const auto parsed = yacut::draft::parse_draft(kJson);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_TRUE(parsed.value().warnings.empty());
+  const DraftDocument& doc = parsed.value().document;
+
+  // L3 font metadata
+  EXPECT_EQ(doc.media->assets.at("f_cjk").face_index, 2U);
+  EXPECT_TRUE(doc.media->assets.at("f_cjk").license_ack);
+
+  // L2 clip font_asset_id alias + local span effect
+  const auto& title_clip = doc.topology->tracks[0].clips[0];
+  EXPECT_EQ(title_clip.font_asset_id, "f_cjk");
+  ASSERT_EQ(title_clip.effects.size(), 2U);
+  EXPECT_FALSE(title_clip.effects[0].is_local_span());
+  EXPECT_TRUE(title_clip.effects[1].is_local_span());
+  EXPECT_EQ(title_clip.effects[1].start, std::optional<std::uint32_t>(6U));
+  EXPECT_EQ(title_clip.effects[1].end, std::optional<std::uint32_t>(11U));
+
+  // L2 subtitle track metadata + words
+  const auto& sub_track = doc.topology->tracks[1];
+  EXPECT_TRUE(sub_track.is_default);
+  EXPECT_TRUE(sub_track.forced);
+  EXPECT_TRUE(sub_track.sdh);
+  EXPECT_EQ(sub_track.offset_ms, -250);
+  EXPECT_EQ(sub_track.source_in_ms, 1000);
+  ASSERT_EQ(sub_track.clips[0].words.size(), 2U);
+  EXPECT_EQ(sub_track.clips[0].words[0].speaker_id, "SPK_0");
+  EXPECT_EQ(sub_track.clips[0].words[0].confidence, std::optional<double>(0.98));
+
+  // L1 track defaults & position + clip sparse override cascade
+  const auto& tp = doc.params->track_params("sub1");
+  EXPECT_EQ(tp.text_style.color, "#FFFF00FF");
+  EXPECT_EQ(tp.text_style.wrap_mode, TextWrapMode::balanced);
+  EXPECT_EQ(tp.text_style.overflow, TextOverflow::shrink_to_fit);
+  EXPECT_EQ(tp.text_style.direction, TextDirection::rtl);
+  EXPECT_EQ(tp.text_style.background_mode, TextBackgroundMode::per_line);
+  EXPECT_EQ(tp.text_style.background_padding_x, 16.0);
+  EXPECT_EQ(tp.text_style.background_padding_y, 10.0);
+  ASSERT_EQ(tp.text_style.animators.size(), 1U);
+  EXPECT_EQ(tp.text_style.animators[0].preset, "fade_up");
+  EXPECT_EQ(tp.subtitle_position.anchor_preset, SubtitleAnchorPreset::top_center);
+
+  // Cascade: track yellow+italic -> clip explicit italic=false overrides track, inherits yellow!
+  const TextStyleParams resolved = yacut::draft::resolve_text_style(
+      tp.text_style, &sub_track.clips[0], doc.params->clip_params("sub1", "q1").text_style);
+  EXPECT_EQ(resolved.text, "Hi there");
+  EXPECT_EQ(resolved.color, "#FFFF00FF");
+  EXPECT_FALSE(resolved.italic);
+  EXPECT_TRUE(resolved.strikethrough);
+  EXPECT_EQ(resolved.box_width, 0.8);
+
+  // Canonical serialization emits "font_asset" (not "font_asset_id") and lossless round-trips.
+  const std::string serialized = yacut::draft::serialize_draft(doc, 2);
+  EXPECT_TRUE(serialized.find("\"font_asset\"") != std::string::npos);
+  EXPECT_TRUE(serialized.find("\"font_asset_id\"") == std::string::npos);
+  const auto reparsed = yacut::draft::parse_draft(serialized);
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(reparsed.value().document, doc);
+
+  // Canonical pruning: clearing all clip overrides removes clip entry from params.clips.
+  auto cleared_params = std::make_shared<DraftParams>(*doc.params);
+  const Status st = yacut::draft::apply_params_patch(
+      *cleared_params, *doc.topology, R"json({"clips":{"q1":{"text_style":null}}})json");
+  EXPECT_TRUE(st.ok());
+  EXPECT_EQ(cleared_params->clips.count(std::make_pair(std::string("sub1"), std::string("q1"))), 0U);
 }
 
 TEST(DraftSubtitle, CompileDraftSkipsMediaOpenerForFontAndSubtitleAssets) {

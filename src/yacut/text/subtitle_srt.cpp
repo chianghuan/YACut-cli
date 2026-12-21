@@ -24,7 +24,6 @@ using detail::kUtf8Bom;
 using detail::parse_cue_time_range;
 using detail::parse_hex_rgb;
 using detail::split_lines;
-using detail::strip_utf8_bom;
 using detail::trim_ascii;
 
 bool parse_font_color_attr(std::string_view tag_body, RgbaColor& color) noexcept {
@@ -161,7 +160,13 @@ void write_srt_span(std::string& out, const SubtitleSpan& span) {
   if (span.style.underline) {
     out.append("<u>");
   }
+  if (span.style.strikeout) {
+    out.append("<s>");
+  }
   out.append(span.text);
+  if (span.style.strikeout) {
+    out.append("</s>");
+  }
   if (span.style.underline) {
     out.append("</u>");
   }
@@ -182,7 +187,11 @@ core::Expected<SubtitleParseResult> parse_srt(std::string_view content,
                                               const SubtitleParseOptions& options) {
   SubtitleParseResult result{};
   result.document.source_format = SubtitleFormat::srt;
-  const auto lines = split_lines(strip_utf8_bom(content));
+  auto decoded = detail::decode_subtitle_utf8(content, options.fault_tolerant, result.warnings);
+  if (!decoded) {
+    return decoded.error();
+  }
+  const auto lines = split_lines(decoded.value());
 
   std::size_t idx = 0;
   while (idx < lines.size()) {
@@ -226,13 +235,13 @@ core::Expected<SubtitleParseResult> parse_srt(std::string_view content,
       ++idx;
     }
 
-    if (end < start) {
-      if (!options.fault_tolerant) {
-        return ErrorCode::decode_failed;
-      }
-      result.warnings.push_back("srt: cue end precedes start at line " +
-                                std::to_string(block_start + 1));
-      end = start;
+    auto range_ok = detail::validate_cue_time_range(start, end, "srt", block_start + 1,
+                                                    options.fault_tolerant, result.warnings);
+    if (!range_ok) {
+      return range_ok.error();
+    }
+    if (!range_ok.value()) {
+      continue;
     }
 
     SubtitleCue cue{};
@@ -243,6 +252,7 @@ core::Expected<SubtitleParseResult> parse_srt(std::string_view content,
     result.document.cues.push_back(std::move(cue));
   }
 
+  detail::stable_sort_cues(result.document.cues);
   return result;
 }
 

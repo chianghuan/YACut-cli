@@ -551,7 +551,24 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
           warnings.push_back(fx_label + ": duplicate effect id '" + *fx_id + "'; skipped");
           continue;
         }
-        clip.effects.push_back(DraftClipEffect{*fx_id, *fx_asset});
+        DraftClipEffect fx;
+        fx.id = *fx_id;
+        fx.asset_id = *fx_asset;
+        const json* fx_start = find_field(fx_obj, "start");
+        const json* fx_end = find_field(fx_obj, "end");
+        if ((fx_start != nullptr && !fx_start->is_null()) ||
+            (fx_end != nullptr && !fx_end->is_null())) {
+          const auto s = read_int(fx_obj, "start");
+          const auto e = read_int(fx_obj, "end");
+          if (s && e && *s >= 0 && *e > *s &&
+              static_cast<std::uint64_t>(*e) <= std::numeric_limits<std::uint32_t>::max()) {
+            fx.start = static_cast<std::uint32_t>(*s);
+            fx.end = static_cast<std::uint32_t>(*e);
+          } else {
+            warnings.push_back(fx_label + ": invalid span [start, end); ignored");
+          }
+        }
+        clip.effects.push_back(std::move(fx));
       }
     }
   }
@@ -776,6 +793,13 @@ void apply_track_params_obj(const std::string& track_id, const json& obj, DraftP
       push_warning(warnings, "params.tracks['" + track_id + "'].mute: must be a boolean; ignored");
     }
   }
+  const std::string tp_label = "params.tracks['" + track_id + "']";
+  if (const json* ts = find_field(obj, "text_style"); ts != nullptr) {
+    detail::apply_text_style_params_obj(*ts, tp_label, tp.text_style, warnings);
+  }
+  if (const json* sp = find_field(obj, "subtitle_position"); sp != nullptr) {
+    detail::apply_subtitle_position_obj(*sp, tp_label, tp.subtitle_position, warnings);
+  }
   target.set_track_params(track_id, tp);
 }
 
@@ -908,7 +932,7 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
     if (clip_kind != ClipKind::text) {
       push_warning(warnings, label + ".text_style: only supported on text clips; ignored");
     } else {
-      detail::apply_text_style_params_obj(*ts, label, cp.text_style, warnings);
+      detail::apply_text_style_override_obj(*ts, label, cp.text_style, warnings);
     }
   }
 
@@ -1273,7 +1297,12 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       if (!clip.effects.empty()) {
         json fx_arr = json::array();
         for (const DraftClipEffect& fx : clip.effects) {
-          fx_arr.push_back(json{{"id", fx.id}, {"asset", fx.asset_id}});
+          json fx_obj = json{{"id", fx.id}, {"asset", fx.asset_id}};
+          if (fx.start.has_value() && fx.end.has_value()) {
+            fx_obj["start"] = *fx.start;
+            fx_obj["end"] = *fx.end;
+          }
+          fx_arr.push_back(std::move(fx_obj));
         }
         clip_obj["effects"] = std::move(fx_arr);
       }
@@ -1319,6 +1348,12 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         }
         if (tp.mute) {
           entry["mute"] = true;
+        }
+        if (tp.text_style != TextStyleParams{}) {
+          detail::serialize_text_style_params(tp.text_style, entry);
+        }
+        if (tp.subtitle_position != SubtitlePositionParams{}) {
+          detail::serialize_subtitle_position(tp.subtitle_position, entry);
         }
         if (!entry.empty()) {
           tp_map[track_id] = std::move(entry);
@@ -1398,8 +1433,8 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
         if (cp.fade_out_ms != 0) {
           entry["fade_out"] = cp.fade_out_ms;
         }
-        if (cp.text_style != TextStyleParams{}) {
-          detail::serialize_text_style_params(cp.text_style, entry);
+        if (!cp.text_style.empty()) {
+          detail::serialize_text_style_override(cp.text_style, entry);
         }
         if (!entry.empty()) {
           const bool unique_id = clip_id_counts[clip_id] <= 1U;

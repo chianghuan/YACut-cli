@@ -157,13 +157,15 @@ std::vector<SubtitleTrackEntry> compile_subtitle_tracks(
       if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
         continue;
       }
-      const draft::TextStyleParams& style = params.clip_params(track.id, clip.id).text_style;
+      const draft::TextStyleParams style = draft::resolve_text_style(
+          params.track_params(track.id).text_style, &clip,
+          params.clip_params(track.id, clip.id).text_style);
       SubtitleClipEntry c;
       c.id = clip.id;
       c.timeline_start_ms = clip.timeline_start_ms;
       c.timeline_end_ms = clip.timeline_end_ms;
-      c.text = !style.text.empty() ? style.text : clip.text;
-      c.font_family = !style.font_family.empty() ? style.font_family : clip.font_family;
+      c.text = style.text;
+      c.font_family = style.font_family;
       c.font_size = style.font_size.constant;
       c.bold = style.font_weight >= 600U;
       c.italic = style.italic;

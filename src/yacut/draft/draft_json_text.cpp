@@ -3,6 +3,7 @@
 
 #include "yacut/draft/draft_loader_internal.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -16,90 +17,159 @@ namespace {
 
 using nlohmann::json;
 
-std::optional<AssetKind> parse_asset_kind(std::string_view name) noexcept {
-  if (name == "media") return AssetKind::media;
-  if (name == "font") return AssetKind::font;
-  if (name == "subtitle") return AssetKind::subtitle;
-  return std::nullopt;
+constexpr std::array<std::pair<std::string_view, AssetKind>, 3> kAssetKinds = {{
+    {"media", AssetKind::media},
+    {"font", AssetKind::font},
+    {"subtitle", AssetKind::subtitle},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextAlign>, 3> kTextAligns = {{
+    {"left", TextAlign::left},
+    {"center", TextAlign::center},
+    {"right", TextAlign::right},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextWrapMode>, 3> kTextWrapModes = {{
+    {"auto_wrap", TextWrapMode::auto_wrap},
+    {"no_wrap", TextWrapMode::no_wrap},
+    {"balanced", TextWrapMode::balanced},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextOverflow>, 3> kTextOverflows = {{
+    {"visible", TextOverflow::visible},
+    {"clip", TextOverflow::clip},
+    {"shrink_to_fit", TextOverflow::shrink_to_fit},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextDirection>, 3> kTextDirections = {{
+    {"auto", TextDirection::auto_dir},
+    {"ltr", TextDirection::ltr},
+    {"rtl", TextDirection::rtl},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextWritingMode>, 2> kTextWritingModes = {{
+    {"horizontal_tb", TextWritingMode::horizontal_tb},
+    {"vertical_rl", TextWritingMode::vertical_rl},
+}};
+
+constexpr std::array<std::pair<std::string_view, TextBackgroundMode>, 2> kTextBgModes = {{
+    {"block", TextBackgroundMode::block},
+    {"per_line", TextBackgroundMode::per_line},
+}};
+
+template <typename StyleT>
+void apply_common_text_style_fields(const json& field, const std::string& ts_label, StyleT& dst,
+                                    std::vector<std::string>* warnings) {
+  const TextStyleParams def{};
+  read_string_slot(field, "text", dst.text, def.text, ts_label, warnings);
+  read_font_asset_slot(field, dst.font_asset_id, def.font_asset_id, ts_label, warnings);
+  read_string_slot(field, "font_family", dst.font_family, def.font_family, ts_label, warnings);
+
+  if (const json* fs = find_field(field, "font_size"); fs != nullptr) {
+    if (fs->is_null()) {
+      reset_slot(dst.font_size, def.font_size);
+    } else if (auto parsed = parse_anim_double(*fs, def.font_size.constant,
+                                               /*clamp_non_negative=*/true,
+                                               ts_label + ".font_size", warnings);
+               parsed.has_value()) {
+      set_slot(dst.font_size, std::move(*parsed));
+    }
+  }
+  if (const json* fw = find_field(field, "font_weight"); fw != nullptr) {
+    if (fw->is_null()) {
+      reset_slot(dst.font_weight, def.font_weight);
+    } else if (const auto w = read_int(field, "font_weight"); w && *w >= 100 && *w <= 900) {
+      set_slot(dst.font_weight, static_cast<std::uint16_t>(*w));
+    } else {
+      push_warning(warnings, ts_label + ".font_weight: must be an integer in [100, 900]; ignored");
+    }
+  }
+  read_bool_slot(field, "italic", dst.italic, def.italic, ts_label, warnings);
+  read_bool_slot(field, "underline", dst.underline, def.underline, ts_label, warnings);
+  read_bool_slot(field, "strikethrough", dst.strikethrough, def.strikethrough, ts_label, warnings);
+  read_double_slot(field, "line_height", dst.line_height, def.line_height, false, true, ts_label, warnings);
+  read_double_slot(field, "letter_spacing", dst.letter_spacing, def.letter_spacing, false, false, ts_label, warnings);
+  read_enum_slot(field, "align", dst.align, def.align, kTextAligns, ts_label, warnings);
+  read_enum_slot(field, "wrap_mode", dst.wrap_mode, def.wrap_mode, kTextWrapModes, ts_label, warnings);
+  read_u32_slot(field, "max_lines", dst.max_lines, def.max_lines, ts_label, warnings);
+  read_enum_slot(field, "overflow", dst.overflow, def.overflow, kTextOverflows, ts_label, warnings);
+  read_double_slot(field, "min_font_size", dst.min_font_size, def.min_font_size, false, true, ts_label, warnings);
+  read_enum_slot(field, "direction", dst.direction, def.direction, kTextDirections, ts_label, warnings);
+  read_enum_slot(field, "writing_mode", dst.writing_mode, def.writing_mode, kTextWritingModes, ts_label, warnings);
+  read_double_slot(field, "box_width", dst.box_width, def.box_width, true, false, ts_label, warnings, 1.0);
+  read_double_slot(field, "box_height", dst.box_height, def.box_height, true, false, ts_label, warnings, 1.0);
+  read_string_slot(field, "color", dst.color, def.color, ts_label, warnings);
+  read_string_slot(field, "stroke_color", dst.stroke_color, def.stroke_color, ts_label, warnings);
+  read_double_slot(field, "stroke_width", dst.stroke_width, def.stroke_width, true, false, ts_label, warnings);
+  read_string_slot(field, "shadow_color", dst.shadow_color, def.shadow_color, ts_label, warnings);
+  read_double_slot(field, "shadow_offset_x", dst.shadow_offset_x, def.shadow_offset_x, false, false, ts_label, warnings);
+  read_double_slot(field, "shadow_offset_y", dst.shadow_offset_y, def.shadow_offset_y, false, false, ts_label, warnings);
+  read_double_slot(field, "shadow_blur", dst.shadow_blur, def.shadow_blur, true, false, ts_label, warnings);
+  read_string_slot(field, "background_color", dst.background_color, def.background_color, ts_label, warnings);
+  read_double_slot(field, "background_radius", dst.background_radius, def.background_radius, true, false, ts_label, warnings);
+  if (const json* bp = find_field(field, "background_padding"); bp != nullptr) {
+    if (bp->is_null()) {
+      reset_slot(dst.background_padding_x, def.background_padding_x);
+      reset_slot(dst.background_padding_y, def.background_padding_y);
+    } else if (bp->is_number() && std::isfinite(bp->get<double>()) && bp->get<double>() >= 0.0) {
+      const double v = bp->get<double>();
+      set_slot(dst.background_padding_x, v);
+      set_slot(dst.background_padding_y, v);
+    } else {
+      push_warning(warnings, ts_label + ".background_padding: must be a non-negative number; ignored");
+    }
+  }
+  read_double_slot(field, "background_padding_x", dst.background_padding_x, def.background_padding_x, true, false, ts_label, warnings);
+  read_double_slot(field, "background_padding_y", dst.background_padding_y, def.background_padding_y, true, false, ts_label, warnings);
+  read_enum_slot(field, "background_mode", dst.background_mode, def.background_mode, kTextBgModes, ts_label, warnings);
+  read_double_slot(field, "reference_white_nits", dst.reference_white_nits, def.reference_white_nits, false, true, ts_label, warnings);
+  parse_animators_array(field, ts_label, dst.animators, warnings);
 }
 
-const char* asset_kind_name(AssetKind kind) noexcept {
-  switch (kind) {
-    case AssetKind::media: return "media";
-    case AssetKind::font: return "font";
-    case AssetKind::subtitle: return "subtitle";
-  }
-  return "media";
+void emit_font_size(json& ts, const core::AnimTrack<double>& val, const core::AnimTrack<double>& def) {
+  if (val != def) ts["font_size"] = serialize_anim_double(val);
+}
+void emit_font_size(json& ts, const std::optional<core::AnimTrack<double>>& val,
+                    const core::AnimTrack<double>&) {
+  if (val.has_value()) ts["font_size"] = serialize_anim_double(*val);
 }
 
-std::optional<TextAlign> parse_text_align(std::string_view name) noexcept {
-  if (name == "left") return TextAlign::left;
-  if (name == "center") return TextAlign::center;
-  if (name == "right") return TextAlign::right;
-  return std::nullopt;
-}
-
-const char* text_align_name(TextAlign align) noexcept {
-  switch (align) {
-    case TextAlign::left: return "left";
-    case TextAlign::center: return "center";
-    case TextAlign::right: return "right";
-  }
-  return "center";
-}
-
-void read_opt_string(const json& obj, const char* key, std::string& dst,
-                     const std::string& default_val, const std::string& label,
-                     std::vector<std::string>* warnings) {
-  const json* f = find_field(obj, key);
-  if (f == nullptr) {
-    return;
-  }
-  if (f->is_null()) {
-    dst = default_val;
-  } else if (f->is_string()) {
-    dst = f->get<std::string>();
-  } else {
-    push_warning(warnings, label + "." + key + ": must be a string; ignored");
-  }
-}
-
-void read_opt_bool(const json& obj, const char* key, bool& dst, bool default_val,
-                   const std::string& label, std::vector<std::string>* warnings) {
-  const json* f = find_field(obj, key);
-  if (f == nullptr) {
-    return;
-  }
-  if (f->is_null()) {
-    dst = default_val;
-  } else if (f->is_boolean()) {
-    dst = f->get<bool>();
-  } else {
-    push_warning(warnings, label + "." + key + ": must be a boolean; ignored");
-  }
-}
-
-void read_opt_double(const json& obj, const char* key, double& dst, double default_val,
-                     bool require_non_negative, bool require_positive, const std::string& label,
-                     std::vector<std::string>* warnings) {
-  const json* f = find_field(obj, key);
-  if (f == nullptr) {
-    return;
-  }
-  if (f->is_null()) {
-    dst = default_val;
-    return;
-  }
-  if (!f->is_number()) {
-    push_warning(warnings, label + "." + key + ": must be a number; ignored");
-    return;
-  }
-  const double v = f->get<double>();
-  if (!std::isfinite(v) || (require_positive && v <= 0.0) || (require_non_negative && v < 0.0)) {
-    push_warning(warnings, label + "." + key + ": out of range; ignored");
-    return;
-  }
-  dst = v;
+template <typename StyleT>
+void serialize_common_text_style_fields(const StyleT& style, json& ts) {
+  const TextStyleParams def{};
+  emit_slot(ts, "text", style.text, def.text);
+  emit_slot(ts, "font_asset", style.font_asset_id, def.font_asset_id);
+  emit_slot(ts, "font_family", style.font_family, def.font_family);
+  emit_font_size(ts, style.font_size, def.font_size);
+  emit_slot(ts, "font_weight", style.font_weight, def.font_weight);
+  emit_slot(ts, "italic", style.italic, def.italic);
+  emit_slot(ts, "underline", style.underline, def.underline);
+  emit_slot(ts, "strikethrough", style.strikethrough, def.strikethrough);
+  emit_slot(ts, "line_height", style.line_height, def.line_height);
+  emit_slot(ts, "letter_spacing", style.letter_spacing, def.letter_spacing);
+  emit_enum_slot(ts, "align", style.align, def.align, kTextAligns, "center");
+  emit_enum_slot(ts, "wrap_mode", style.wrap_mode, def.wrap_mode, kTextWrapModes, "auto_wrap");
+  emit_slot(ts, "max_lines", style.max_lines, def.max_lines);
+  emit_enum_slot(ts, "overflow", style.overflow, def.overflow, kTextOverflows, "visible");
+  emit_slot(ts, "min_font_size", style.min_font_size, def.min_font_size);
+  emit_enum_slot(ts, "direction", style.direction, def.direction, kTextDirections, "auto");
+  emit_enum_slot(ts, "writing_mode", style.writing_mode, def.writing_mode, kTextWritingModes, "horizontal_tb");
+  emit_slot(ts, "box_width", style.box_width, def.box_width);
+  emit_slot(ts, "box_height", style.box_height, def.box_height);
+  emit_slot(ts, "color", style.color, def.color);
+  emit_slot(ts, "stroke_color", style.stroke_color, def.stroke_color);
+  emit_slot(ts, "stroke_width", style.stroke_width, def.stroke_width);
+  emit_slot(ts, "shadow_color", style.shadow_color, def.shadow_color);
+  emit_slot(ts, "shadow_offset_x", style.shadow_offset_x, def.shadow_offset_x);
+  emit_slot(ts, "shadow_offset_y", style.shadow_offset_y, def.shadow_offset_y);
+  emit_slot(ts, "shadow_blur", style.shadow_blur, def.shadow_blur);
+  emit_slot(ts, "background_color", style.background_color, def.background_color);
+  emit_slot(ts, "background_radius", style.background_radius, def.background_radius);
+  emit_slot(ts, "background_padding_x", style.background_padding_x, def.background_padding_x);
+  emit_slot(ts, "background_padding_y", style.background_padding_y, def.background_padding_y);
+  emit_enum_slot(ts, "background_mode", style.background_mode, def.background_mode, kTextBgModes, "block");
+  emit_slot(ts, "reference_white_nits", style.reference_white_nits, def.reference_white_nits);
+  if (!style.animators.empty()) ts["animators"] = serialize_animators_array(style.animators);
 }
 
 }  // namespace
@@ -107,78 +177,72 @@ void read_opt_double(const json& obj, const char* key, double& dst, double defau
 void parse_asset_text_fields(const json& obj, const std::string& asset_id, DraftAsset& out_asset,
                              std::vector<std::string>& warnings) {
   const std::string label = "asset '" + asset_id + "'";
-  if (const json* kind_f = find_field(obj, "kind"); kind_f != nullptr && !kind_f->is_null()) {
-    if (kind_f->is_string()) {
-      if (const auto parsed = parse_asset_kind(kind_f->get<std::string>()); parsed.has_value()) {
-        out_asset.kind = *parsed;
-      } else {
-        warnings.push_back(label + ".kind: unknown asset kind; using media");
-      }
-    } else {
-      warnings.push_back(label + ".kind: must be a string; using media");
-    }
-  }
-  read_opt_string(obj, "font_family", out_asset.font_family, {}, label, &warnings);
-  read_opt_string(obj, "language", out_asset.language, {}, label, &warnings);
+  read_enum_slot(obj, "kind", out_asset.kind, AssetKind::media, kAssetKinds, label, &warnings);
+  read_string_slot(obj, "font_family", out_asset.font_family, {}, label, &warnings);
+  read_u32_slot(obj, "face_index", out_asset.face_index, 0U, label, &warnings);
+  read_bool_slot(obj, "license_ack", out_asset.license_ack, false, label, &warnings);
+  read_string_slot(obj, "language", out_asset.language, {}, label, &warnings);
 }
 
 void serialize_asset_text_fields(const DraftAsset& asset, json& out_entry) {
-  if (asset.kind != AssetKind::media) {
-    out_entry["kind"] = asset_kind_name(asset.kind);
-  }
-  if (!asset.font_family.empty()) {
-    out_entry["font_family"] = asset.font_family;
-  }
-  if (!asset.language.empty()) {
-    out_entry["language"] = asset.language;
-  }
+  emit_enum_slot(out_entry, "kind", asset.kind, AssetKind::media, kAssetKinds, "media");
+  if (!asset.font_family.empty()) out_entry["font_family"] = asset.font_family;
+  if (asset.face_index != 0U) out_entry["face_index"] = asset.face_index;
+  if (asset.license_ack) out_entry["license_ack"] = true;
+  if (!asset.language.empty()) out_entry["language"] = asset.language;
 }
 
 void parse_subtitle_track_fields(const json& track_obj, const std::string& track_id,
                                  DraftTrack& out_track, std::vector<std::string>& warnings) {
-  if (out_track.kind != TrackKind::subtitle) {
-    return;
-  }
+  if (out_track.kind != TrackKind::subtitle) return;
   const std::string label = "track '" + track_id + "'";
-  read_opt_string(track_obj, "language", out_track.language, {}, label, &warnings);
-  read_opt_string(track_obj, "asset", out_track.asset_id, {}, label, &warnings);
+  read_string_slot(track_obj, "language", out_track.language, {}, label, &warnings);
+  read_string_slot(track_obj, "asset", out_track.asset_id, {}, label, &warnings);
+  read_bool_slot(track_obj, "default", out_track.is_default, false, label, &warnings);
+  read_bool_slot(track_obj, "forced", out_track.forced, false, label, &warnings);
+  read_bool_slot(track_obj, "sdh", out_track.sdh, false, label, &warnings);
+  if (const json* f = find_field(track_obj, "offset_ms"); f != nullptr && !f->is_null()) {
+    if (const auto v = read_int(track_obj, "offset_ms"); v.has_value()) {
+      out_track.offset_ms = *v;
+    } else {
+      warnings.push_back(label + ".offset_ms: must be an integer; ignored");
+    }
+  }
+  if (const json* f = find_field(track_obj, "source_in_ms"); f != nullptr && !f->is_null()) {
+    if (const auto v = read_int(track_obj, "source_in_ms"); v.has_value() && *v >= 0) {
+      out_track.source_in_ms = *v;
+    } else {
+      warnings.push_back(label + ".source_in_ms: must be a non-negative integer; ignored");
+    }
+  }
 }
 
 void serialize_subtitle_track_fields(const DraftTrack& track, json& out_track_obj) {
-  if (track.kind != TrackKind::subtitle) {
-    return;
-  }
-  if (!track.language.empty()) {
-    out_track_obj["language"] = track.language;
-  }
-  if (!track.asset_id.empty()) {
-    out_track_obj["asset"] = track.asset_id;
-  }
+  if (track.kind != TrackKind::subtitle) return;
+  if (!track.language.empty()) out_track_obj["language"] = track.language;
+  if (!track.asset_id.empty()) out_track_obj["asset"] = track.asset_id;
+  if (track.is_default) out_track_obj["default"] = true;
+  if (track.forced) out_track_obj["forced"] = true;
+  if (track.sdh) out_track_obj["sdh"] = true;
+  if (track.offset_ms != 0) out_track_obj["offset_ms"] = track.offset_ms;
+  if (track.source_in_ms != 0) out_track_obj["source_in_ms"] = track.source_in_ms;
 }
 
 void parse_text_clip_fields(const json& clip_obj, const std::string& label, DraftClip& out_clip,
                             std::vector<std::string>& warnings) {
-  if (out_clip.kind != ClipKind::text) {
-    return;
-  }
-  read_opt_string(clip_obj, "text", out_clip.text, {}, label, &warnings);
-  read_opt_string(clip_obj, "font_asset", out_clip.font_asset_id, {}, label, &warnings);
-  read_opt_string(clip_obj, "font_family", out_clip.font_family, {}, label, &warnings);
+  if (out_clip.kind != ClipKind::text) return;
+  read_string_slot(clip_obj, "text", out_clip.text, {}, label, &warnings);
+  read_font_asset_slot(clip_obj, out_clip.font_asset_id, {}, label, &warnings);
+  read_string_slot(clip_obj, "font_family", out_clip.font_family, {}, label, &warnings);
+  parse_words_array(clip_obj, label, out_clip.words, warnings);
 }
 
 void serialize_text_clip_fields(const DraftClip& clip, json& out_clip_obj) {
-  if (clip.kind != ClipKind::text) {
-    return;
-  }
-  if (!clip.text.empty()) {
-    out_clip_obj["text"] = clip.text;
-  }
-  if (!clip.font_asset_id.empty()) {
-    out_clip_obj["font_asset"] = clip.font_asset_id;
-  }
-  if (!clip.font_family.empty()) {
-    out_clip_obj["font_family"] = clip.font_family;
-  }
+  if (clip.kind != ClipKind::text) return;
+  if (!clip.text.empty()) out_clip_obj["text"] = clip.text;
+  if (!clip.font_asset_id.empty()) out_clip_obj["font_asset"] = clip.font_asset_id;
+  if (!clip.font_family.empty()) out_clip_obj["font_family"] = clip.font_family;
+  serialize_words_array(clip.words, out_clip_obj);
 }
 
 void apply_text_style_params_obj(const json& field, const std::string& label, TextStyleParams& dst,
@@ -192,94 +256,34 @@ void apply_text_style_params_obj(const json& field, const std::string& label, Te
     push_warning(warnings, ts_label + ": must be an object; ignored");
     return;
   }
-
-  const TextStyleParams def{};
-  read_opt_string(field, "text", dst.text, def.text, ts_label, warnings);
-  read_opt_string(field, "font_asset", dst.font_asset_id, def.font_asset_id, ts_label, warnings);
-  read_opt_string(field, "font_family", dst.font_family, def.font_family, ts_label, warnings);
-
-  if (const json* fs = find_field(field, "font_size"); fs != nullptr) {
-    if (auto parsed = parse_anim_double(*fs, def.font_size.constant, /*clamp_non_negative=*/true,
-                                        ts_label + ".font_size", warnings);
-        parsed.has_value()) {
-      dst.font_size = std::move(*parsed);
-    }
-  }
-  if (const json* fw = find_field(field, "font_weight"); fw != nullptr) {
-    if (fw->is_null()) {
-      dst.font_weight = def.font_weight;
-    } else if (const auto w = read_int(field, "font_weight"); w && *w >= 100 && *w <= 900) {
-      dst.font_weight = static_cast<std::uint16_t>(*w);
-    } else {
-      push_warning(warnings, ts_label + ".font_weight: must be an integer in [100, 900]; ignored");
-    }
-  }
-  read_opt_bool(field, "italic", dst.italic, def.italic, ts_label, warnings);
-  read_opt_bool(field, "underline", dst.underline, def.underline, ts_label, warnings);
-  read_opt_double(field, "line_height", dst.line_height, def.line_height, false, true, ts_label,
-                  warnings);
-  read_opt_double(field, "letter_spacing", dst.letter_spacing, def.letter_spacing, false, false,
-                  ts_label, warnings);
-
-  if (const json* al = find_field(field, "align"); al != nullptr) {
-    if (al->is_null()) {
-      dst.align = def.align;
-    } else if (al->is_string()) {
-      if (const auto parsed = parse_text_align(al->get<std::string>()); parsed.has_value()) {
-        dst.align = *parsed;
-      } else {
-        push_warning(warnings, ts_label + ".align: unknown alignment; ignored");
-      }
-    } else {
-      push_warning(warnings, ts_label + ".align: must be a string; ignored");
-    }
-  }
-
-  read_opt_string(field, "color", dst.color, def.color, ts_label, warnings);
-  read_opt_string(field, "stroke_color", dst.stroke_color, def.stroke_color, ts_label, warnings);
-  read_opt_double(field, "stroke_width", dst.stroke_width, def.stroke_width, true, false, ts_label,
-                  warnings);
-  read_opt_string(field, "shadow_color", dst.shadow_color, def.shadow_color, ts_label, warnings);
-  read_opt_double(field, "shadow_offset_x", dst.shadow_offset_x, def.shadow_offset_x, false, false,
-                  ts_label, warnings);
-  read_opt_double(field, "shadow_offset_y", dst.shadow_offset_y, def.shadow_offset_y, false, false,
-                  ts_label, warnings);
-  read_opt_double(field, "shadow_blur", dst.shadow_blur, def.shadow_blur, true, false, ts_label,
-                  warnings);
-  read_opt_string(field, "background_color", dst.background_color, def.background_color, ts_label,
-                  warnings);
-  read_opt_double(field, "background_radius", dst.background_radius, def.background_radius, true,
-                  false, ts_label, warnings);
-  read_opt_double(field, "background_padding", dst.background_padding, def.background_padding, true,
-                  false, ts_label, warnings);
-  read_opt_double(field, "reference_white_nits", dst.reference_white_nits, def.reference_white_nits,
-                  false, true, ts_label, warnings);
+  apply_common_text_style_fields(field, ts_label, dst, warnings);
 }
 
 void serialize_text_style_params(const TextStyleParams& style, json& out_entry) {
-  const TextStyleParams def{};
   json ts = json::object();
-  if (style.text != def.text) ts["text"] = style.text;
-  if (style.font_asset_id != def.font_asset_id) ts["font_asset"] = style.font_asset_id;
-  if (style.font_family != def.font_family) ts["font_family"] = style.font_family;
-  if (style.font_size != def.font_size) ts["font_size"] = serialize_anim_double(style.font_size);
-  if (style.font_weight != def.font_weight) ts["font_weight"] = style.font_weight;
-  if (style.italic != def.italic) ts["italic"] = style.italic;
-  if (style.underline != def.underline) ts["underline"] = style.underline;
-  if (style.line_height != def.line_height) ts["line_height"] = style.line_height;
-  if (style.letter_spacing != def.letter_spacing) ts["letter_spacing"] = style.letter_spacing;
-  if (style.align != def.align) ts["align"] = text_align_name(style.align);
-  if (style.color != def.color) ts["color"] = style.color;
-  if (style.stroke_color != def.stroke_color) ts["stroke_color"] = style.stroke_color;
-  if (style.stroke_width != def.stroke_width) ts["stroke_width"] = style.stroke_width;
-  if (style.shadow_color != def.shadow_color) ts["shadow_color"] = style.shadow_color;
-  if (style.shadow_offset_x != def.shadow_offset_x) ts["shadow_offset_x"] = style.shadow_offset_x;
-  if (style.shadow_offset_y != def.shadow_offset_y) ts["shadow_offset_y"] = style.shadow_offset_y;
-  if (style.shadow_blur != def.shadow_blur) ts["shadow_blur"] = style.shadow_blur;
-  if (style.background_color != def.background_color) ts["background_color"] = style.background_color;
-  if (style.background_radius != def.background_radius) ts["background_radius"] = style.background_radius;
-  if (style.background_padding != def.background_padding) ts["background_padding"] = style.background_padding;
-  if (style.reference_white_nits != def.reference_white_nits) ts["reference_white_nits"] = style.reference_white_nits;
+  serialize_common_text_style_fields(style, ts);
+  if (!ts.empty()) out_entry["text_style"] = std::move(ts);
+}
+
+void apply_text_style_override_obj(const json& field, const std::string& label,
+                                   TextStyleOverride& dst, std::vector<std::string>* warnings) {
+  const std::string ts_label = label + ".text_style";
+  if (field.is_null()) {
+    dst = TextStyleOverride{};
+    return;
+  }
+  if (!field.is_object()) {
+    push_warning(warnings, ts_label + ": must be an object; ignored");
+    return;
+  }
+  apply_common_text_style_fields(field, ts_label, dst, warnings);
+  parse_spans_array(field, ts_label, dst.spans, warnings);
+}
+
+void serialize_text_style_override(const TextStyleOverride& style, json& out_entry) {
+  json ts = json::object();
+  serialize_common_text_style_fields(style, ts);
+  if (!style.spans.empty()) ts["spans"] = serialize_spans_array(style.spans);
   if (!ts.empty()) out_entry["text_style"] = std::move(ts);
 }
 

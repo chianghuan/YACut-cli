@@ -93,8 +93,36 @@ SubtitleStyle parse_ass_style(std::string_view spec, const ColMap& cols) {
   return s;
 }
 
-void parse_ass_overrides(std::string_view block, SubtitleCue& cue, SubtitleSpanStyle& st,
-                         bool& has_style, std::int64_t& pending_k_cs) {
+const SubtitleStyle* find_ass_style(const std::vector<SubtitleStyle>& styles,
+                                    std::string_view name) noexcept {
+  for (const auto& s : styles) {
+    if (iequals_ascii(s.name, name)) {
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+SubtitleSpanStyle span_style_from_base(const SubtitleStyle* base) {
+  SubtitleSpanStyle st{};
+  if (base == nullptr) {
+    return st;
+  }
+  st.bold = base->bold;
+  st.italic = base->italic;
+  st.underline = base->underline;
+  st.strikeout = base->strikeout;
+  st.color = base->primary_color;
+  if (!base->font_family.empty()) {
+    st.font_family = base->font_family;
+  }
+  st.font_size = base->font_size;
+  return st;
+}
+
+void parse_ass_overrides(std::string_view block, const std::vector<SubtitleStyle>& styles,
+                         const SubtitleSpanStyle& base_span, SubtitleCue& cue,
+                         SubtitleSpanStyle& st, bool& has_style, std::int64_t& pending_k_cs) {
   std::size_t pos = 0;
   while (pos < block.size()) {
     const std::size_t bs = block.find('\\', pos);
@@ -106,6 +134,7 @@ void parse_ass_overrides(std::string_view block, SubtitleCue& cue, SubtitleSpanS
     pos = (next_bs == std::string_view::npos) ? block.size() : next_bs;
 
     std::int64_t num = 0;
+    double dval = 0.0;
     if (istarts_with_ascii(tag, "an") && parse_int64(tag.substr(2), num) && num >= 1 && num <= 9) {
       cue.alignment = static_cast<std::uint8_t>(num);
     } else if (istarts_with_ascii(tag, "pos(")) {
@@ -124,11 +153,41 @@ void parse_ass_overrides(std::string_view block, SubtitleCue& cue, SubtitleSpanS
       if (parse_int64(tag.substr(off), num) && num >= 0) {
         pending_k_cs = num;
       }
+    } else if (!tag.empty() && (tag[0] == 'r' || tag[0] == 'R')) {
+      const std::string_view target = trim_ascii(tag.substr(1));
+      if (target.empty()) {
+        st = base_span;
+      } else if (const SubtitleStyle* found = find_ass_style(styles, target); found != nullptr) {
+        st = span_style_from_base(found);
+      } else {
+        st = base_span;
+      }
+      has_style = true;
+    } else if (istarts_with_ascii(tag, "fn")) {
+      const std::string_view fname = trim_ascii(tag.substr(2));
+      if (fname.empty()) {
+        st.font_family = base_span.font_family;
+      } else {
+        st.font_family = std::string(fname);
+      }
+      has_style = true;
+    } else if (istarts_with_ascii(tag, "fs")) {
+      const std::string_view fsz = trim_ascii(tag.substr(2));
+      if (fsz.empty()) {
+        st.font_size = base_span.font_size;
+        has_style = true;
+      } else if (parse_double_sv(fsz, dval) && dval > 0.0) {
+        st.font_size = dval;
+        has_style = true;
+      }
+    } else if (tag.size() >= 2 && (tag[0] == 'b' || tag[0] == 'B') &&
+               parse_int64(tag.substr(1), num) && num >= 0) {
+      st.bold = (num == 1 || num >= 600);
+      has_style = true;
     } else if (tag.size() >= 2 && (tag[1] == '0' || tag[1] == '1') &&
-               (tag[0] == 'b' || tag[0] == 'i' || tag[0] == 'u' || tag[0] == 's')) {
+               (tag[0] == 'i' || tag[0] == 'u' || tag[0] == 's')) {
       const bool on = (tag[1] == '1');
-      if (tag[0] == 'b') st.bold = on;
-      else if (tag[0] == 'i') st.italic = on;
+      if (tag[0] == 'i') st.italic = on;
       else if (tag[0] == 'u') st.underline = on;
       else st.strikeout = on;
       has_style = true;
@@ -142,8 +201,13 @@ void parse_ass_overrides(std::string_view block, SubtitleCue& cue, SubtitleSpanS
   }
 }
 
-void parse_ass_text(std::string_view raw, bool populate_spans, SubtitleCue& cue) {
-  SubtitleSpanStyle cur{};
+void parse_ass_text(std::string_view raw, bool populate_spans,
+                    const std::vector<SubtitleStyle>& styles, std::int32_t wrap_style,
+                    SubtitleCue& cue) {
+  const SubtitleStyle* base = find_ass_style(
+      styles, cue.style_name.empty() ? std::string_view("Default") : std::string_view(cue.style_name));
+  const SubtitleSpanStyle base_span = span_style_from_base(base);
+  SubtitleSpanStyle cur = base_span;
   bool has_style = false;
   core::Timestamp k_cursor = cue.start;
   std::int64_t active_k_cs = -1;
@@ -167,10 +231,34 @@ void parse_ass_text(std::string_view raw, bool populate_spans, SubtitleCue& cue)
   };
 
   for (std::size_t pos = 0; pos < raw.size();) {
+    if (raw[pos] == '\\' && pos + 1 < raw.size()) {
+      const char next = raw[pos + 1];
+      if (next == 'N') {
+        emit("\n");
+        pos += 2;
+        continue;
+      }
+      if (next == 'n') {
+        emit(wrap_style == 2 ? "\n" : " ");
+        pos += 2;
+        continue;
+      }
+      if (next == 'h') {
+        emit(kUtf8Nbsp);
+        pos += 2;
+        continue;
+      }
+      if (next == '{' || next == '}' || next == '\\') {
+        emit(std::string_view(&raw[pos + 1], 1));
+        pos += 2;
+        continue;
+      }
+    }
     if (raw[pos] == '{') {
       if (const std::size_t close = raw.find('}', pos + 1); close != std::string_view::npos) {
         std::int64_t next_k = -1;
-        parse_ass_overrides(raw.substr(pos + 1, close - pos - 1), cue, cur, has_style, next_k);
+        parse_ass_overrides(raw.substr(pos + 1, close - pos - 1), styles, base_span, cue, cur,
+                            has_style, next_k);
         if (next_k >= 0) {
           flush_karaoke();
           active_k_cs = next_k;
@@ -178,12 +266,6 @@ void parse_ass_text(std::string_view raw, bool populate_spans, SubtitleCue& cue)
         pos = close + 1;
         continue;
       }
-    }
-    if (raw[pos] == '\\' && pos + 1 < raw.size() &&
-        (raw[pos + 1] == 'N' || raw[pos + 1] == 'n' || raw[pos + 1] == 'h')) {
-      emit(raw[pos + 1] == 'h' ? " " : "\n");
-      pos += 2;
-      continue;
     }
     emit(std::string_view(&raw[pos++], 1));
   }
@@ -193,12 +275,61 @@ void parse_ass_text(std::string_view raw, bool populate_spans, SubtitleCue& cue)
 
 std::string escape_ass_text(std::string_view text) {
   std::string out;
-  out.reserve(text.size());
-  for (char ch : text) {
-    if (ch == '\n') out.append("\\N");
-    else if (ch != '\r') out.push_back(ch);
+  out.reserve(text.size() + 8);
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char ch = text[i];
+    if (ch == '\r') {
+      continue;
+    }
+    if (ch == '\n') {
+      out.append("\\N");
+    } else if (ch == '{' || ch == '}' || ch == '\\') {
+      out.push_back('\\');
+      out.push_back(ch);
+    } else if (i + 1 < text.size() && static_cast<std::uint8_t>(ch) == 0xC2U &&
+               static_cast<std::uint8_t>(text[i + 1]) == 0xA0U) {
+      out.append("\\h");
+      ++i;
+    } else {
+      out.push_back(ch);
+    }
   }
   return out;
+}
+
+std::string format_ass_rgb_override(const RgbaColor& c) {
+  std::array<char, 16> buf{};
+  std::snprintf(buf.data(), buf.size(), "&H%02X%02X%02X&", static_cast<unsigned>(c.b),
+                static_cast<unsigned>(c.g), static_cast<unsigned>(c.r));
+  return std::string(buf.data());
+}
+
+void write_ass_spans(std::string& out, const SubtitleCue& cue, const SubtitleStyle* base) {
+  SubtitleSpanStyle prev = span_style_from_base(base);
+  for (const auto& span : cue.spans) {
+    std::string tags;
+    if (span.style.bold != prev.bold) tags.append(span.style.bold ? "\\b1" : "\\b0");
+    if (span.style.italic != prev.italic) tags.append(span.style.italic ? "\\i1" : "\\i0");
+    if (span.style.underline != prev.underline) tags.append(span.style.underline ? "\\u1" : "\\u0");
+    if (span.style.strikeout != prev.strikeout) tags.append(span.style.strikeout ? "\\s1" : "\\s0");
+    if (span.style.font_family != prev.font_family && span.style.font_family.has_value()) {
+      tags.append("\\fn" + *span.style.font_family);
+    }
+    if (span.style.font_size != prev.font_size && span.style.font_size.has_value() &&
+        *span.style.font_size > 0.0) {
+      tags.append("\\fs" + std::to_string(static_cast<int>(std::llround(*span.style.font_size))));
+    }
+    if (span.style.color != prev.color && span.style.color.has_value()) {
+      tags.append("\\1c" + format_ass_rgb_override(*span.style.color));
+    }
+    if (!tags.empty()) {
+      out.push_back('{');
+      out.append(tags);
+      out.push_back('}');
+    }
+    out.append(escape_ass_text(span.text));
+    prev = span.style;
+  }
 }
 
 }  // namespace
@@ -207,7 +338,14 @@ core::Expected<SubtitleParseResult> parse_ass(std::string_view content,
                                               const SubtitleParseOptions& options) {
   SubtitleParseResult result{};
   result.document.source_format = SubtitleFormat::ass;
-  const auto lines = split_lines(strip_utf8_bom(content));
+  // ASS 规范缺省 PlayResX/PlayResY 为 384x288。
+  result.document.play_res_x = 384;
+  result.document.play_res_y = 288;
+  auto decoded = decode_subtitle_utf8(content, options.fault_tolerant, result.warnings);
+  if (!decoded) {
+    return decoded.error();
+  }
+  const auto lines = split_lines(decoded.value());
 
   AssSection section = AssSection::none;
   ColMap style_cols;
@@ -237,6 +375,11 @@ core::Expected<SubtitleParseResult> parse_ass(std::string_view content,
         result.document.play_res_x = static_cast<std::int32_t>(v);
       else if (iequals_ascii(key, "PlayResY") && parse_int64(val, v) && v > 0)
         result.document.play_res_y = static_cast<std::int32_t>(v);
+      else if (iequals_ascii(key, "ScaledBorderAndShadow"))
+        result.document.scaled_border_and_shadow =
+            iequals_ascii(val, "yes") || iequals_ascii(val, "true") || val == "1";
+      else if (iequals_ascii(key, "WrapStyle") && parse_int64(val, v) && v >= 0 && v <= 3)
+        result.document.wrap_style = static_cast<std::int32_t>(v);
     } else if (section == AssSection::styles) {
       if (iequals_ascii(key, "Format")) style_cols = parse_format_header(val);
       else if (iequals_ascii(key, "Style") && !style_cols.empty())
@@ -255,9 +398,14 @@ core::Expected<SubtitleParseResult> parse_ass(std::string_view content,
                                     std::to_string(i + 1));
           continue;
         }
+        auto range_ok = validate_cue_time_range(start, end, "ass", i + 1, options.fault_tolerant,
+                                                result.warnings);
+        if (!range_ok) return range_ok.error();
+        if (!range_ok.value()) continue;
+
         SubtitleCue cue{};
         cue.start = start;
-        cue.end = std::max(start, end);
+        cue.end = end;
         std::int64_t layer = 0;
         if (parse_int64(col_field(fields, event_cols, "layer"), layer)) {
           cue.layer = static_cast<std::int32_t>(layer);
@@ -267,11 +415,12 @@ core::Expected<SubtitleParseResult> parse_ass(std::string_view content,
         const auto tit = event_cols.find("text");
         parse_ass_text(
             (tit != event_cols.end() && tit->second < fields.size()) ? fields[tit->second] : "",
-            !options.strip_html_tags, cue);
+            !options.strip_html_tags, result.document.styles, result.document.wrap_style, cue);
         result.document.cues.push_back(std::move(cue));
       }
     }
   }
+  stable_sort_cues(result.document.cues);
   return result;
 }
 
@@ -281,6 +430,9 @@ core::Expected<std::string> serialize_ass(const SubtitleDocument& doc,
   if (options.emit_bom) out.append(kUtf8Bom);
   out.append("[Script Info]\nScriptType: v4.00+\n");
   if (!doc.title.empty()) out.append("Title: " + doc.title + "\n");
+  out.append("WrapStyle: " + std::to_string(std::clamp(doc.wrap_style, 0, 3)) + "\n");
+  out.append("ScaledBorderAndShadow: " +
+             std::string(doc.scaled_border_and_shadow ? "yes" : "no") + "\n");
   out.append("PlayResX: " + std::to_string(doc.play_res_x) + "\nPlayResY: " +
              std::to_string(doc.play_res_y) + "\n\n[V4+ Styles]\n");
   out.append("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
@@ -325,9 +477,16 @@ core::Expected<std::string> serialize_ass(const SubtitleDocument& doc,
         const auto ms = std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(
                                                       cue.words[w].end - cue.words[w].start)
                                                       .count());
-        out.append("{\\k" + std::to_string((ms + 5) / 10) + "}" + (w > 0 ? " " : "") +
+        const bool need_sp =
+            (w > 0) && needs_space_between(cue.words[w - 1].text, cue.words[w].text);
+        out.append("{\\k" + std::to_string((ms + 5) / 10) + "}" + (need_sp ? " " : "") +
                    escape_ass_text(cue.words[w].text));
       }
+    } else if (options.emit_inline_tags && !cue.spans.empty()) {
+      const SubtitleStyle* base = find_ass_style(
+          doc.styles,
+          cue.style_name.empty() ? std::string_view("Default") : std::string_view(cue.style_name));
+      write_ass_spans(out, cue, base);
     } else {
       out.append(escape_ass_text(cue.text));
     }

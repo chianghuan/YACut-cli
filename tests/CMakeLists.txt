@@ -236,6 +236,15 @@ target_link_libraries(font_infra_smoke_test PRIVATE
 yacut_set_project_options(font_infra_smoke_test)
 add_test(NAME font_infra_smoke_test COMMAND font_infra_smoke_test)
 
+add_executable(text_engine_test
+  support/test_main.cpp
+  unit/text_engine_test.cpp
+)
+target_include_directories(text_engine_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(text_engine_test PRIVATE yacut::text)
+yacut_set_project_options(text_engine_test)
+add_test(NAME text_engine_test COMMAND text_engine_test)
+
 if(YACUT_BUILD_FUZZERS)
   add_subdirectory(fuzz)
 endif()

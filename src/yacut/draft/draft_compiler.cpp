@@ -476,7 +476,7 @@ std::string format_scoped_registry_key(std::string_view key) {
 }
 
 void populate_track_audio_params(EffectParams& out, TrackId track_id, const DraftTrackParams& tp) {
-  if (tp != DraftTrackParams{}) {
+  if (tp.volume != core::AnimTrack<double>(1.0) || tp.mute) {
     out.set_track_audio(track_id, core::AnimatedTrackAudioParams{tp.volume, tp.mute});
   }
 }
@@ -969,8 +969,18 @@ bool draft_audio_params_equal(const DraftDocument& prev, const DraftDocument& ne
   const DraftParams empty_params{};
   const DraftParams& p = prev.params ? *prev.params : empty_params;
   const DraftParams& n = next.params ? *next.params : empty_params;
-  if (p.tracks != n.tracks) {
-    return false;
+  const auto track_audio_eq = [](const DraftTrackParams& a, const DraftTrackParams& b) noexcept {
+    return a.volume == b.volume && a.mute == b.mute;
+  };
+  for (const auto& [key, a] : p.tracks) {
+    if (!track_audio_eq(a, n.track_params(key))) {
+      return false;
+    }
+  }
+  for (const auto& [key, b] : n.tracks) {
+    if (!track_audio_eq(p.track_params(key), b)) {
+      return false;
+    }
   }
   const auto clip_audio_eq = [](const DraftClipParams& a, const DraftClipParams& b) noexcept {
     return a.volume == b.volume && a.mute == b.mute && a.fade_in_ms == b.fade_in_ms &&

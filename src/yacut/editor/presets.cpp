@@ -332,6 +332,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.keyframe_interval = std::chrono::milliseconds{0};
       cfg.video.max_b_frames = 0;
       cfg.video.color = bt709_sdr_limited_10bit();
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.bitrate_bps = 0U;
       break;
@@ -344,6 +345,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.max_b_frames = 0;
       cfg.video.preserve_alpha = true;
       cfg.video.color = bt709_sdr_limited_10bit();
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.bitrate_bps = 0U;
       break;
@@ -355,6 +357,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.keyframe_interval = std::chrono::milliseconds{0};
       cfg.video.max_b_frames = 0;
       cfg.video.color = bt709_sdr_limited_10bit();
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::pcm_s16le;
       cfg.audio.bitrate_bps = 0U;
       break;
@@ -367,6 +370,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.rate_control.mode = hal::VideoRateControlMode::preset_auto;
       cfg.video.rate_control.quality_preset = hal::VideoQualityPreset::high;
       cfg.video.preserve_alpha = true;
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::opus;
       cfg.audio.bitrate_bps = 128000U;
       break;
@@ -378,6 +382,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.rate_control.mode = hal::VideoRateControlMode::preset_auto;
       cfg.video.rate_control.quality_preset = hal::VideoQualityPreset::high;
       cfg.video.preserve_alpha = true;
+      cfg.subtitle.mode = SubtitleExportMode::none;
       cfg.audio.codec = AudioExportCodec::aac_lc;
       cfg.audio.bitrate_bps = 192000U;
       break;
@@ -571,6 +576,21 @@ PreflightReport validate_preset_compatibility(const EditorConfig& editor_cfg,
 
   // 字幕导出策略与容器/音视频一致性预检（docs/subtitle_and_font_design.md §3.3）。
   const auto& sub = export_cfg.subtitle;
+  if (sub.mode != SubtitleExportMode::soft_mux &&
+      sub.soft_codec != SubtitleSoftCodec::auto_select) {
+    push_diag(report, PreflightSeverity::warning, "subtitle.unused_soft_codec",
+              "subtitle.soft_codec is ignored unless subtitle.mode is soft_mux.");
+  }
+  for (const std::string& tid : sub.track_ids) {
+    const bool blank = std::all_of(tid.begin(), tid.end(), [](unsigned char ch) {
+      return std::isspace(ch) != 0;
+    });
+    if (blank) {
+      push_diag(report, PreflightSeverity::error, "subtitle.unknown_track_id",
+                "subtitle.track_ids contains an empty or unknown track ID.");
+      break;
+    }
+  }
   if (!export_cfg.video.enabled) {
     if (sub.mode == SubtitleExportMode::burn_in || sub.mode == SubtitleExportMode::soft_mux) {
       push_diag(report, PreflightSeverity::error, "subtitle.audio_only_incompatible",
@@ -600,10 +620,11 @@ PreflightReport validate_preset_compatibility(const EditorConfig& editor_cfg,
       }
     }
     if (sub.mode == SubtitleExportMode::burn_in && env.has_overlapping_subtitle_tracks &&
-        sub.track_ids.empty()) {
+        (sub.track_ids.empty() || sub.track_ids.size() >= 2U)) {
       push_diag(report, PreflightSeverity::warning, "subtitle.overlapping_tracks",
                 "Multiple overlapping subtitle tracks detected in burn_in mode; "
-                "specify subtitle.track_ids (--subtitle-tracks) to avoid overlapping text.");
+                "specify a single track in subtitle.track_ids (--subtitle-tracks) to avoid "
+                "overlapping text.");
     }
   }
 

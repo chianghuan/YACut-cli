@@ -61,9 +61,12 @@ enum class SubtitleCodec : std::uint8_t {
 // 软字幕流参数：由导出层提供，封装阶段只透传流头与元数据。
 struct SubtitleStreamParams {
   SubtitleCodec codec = SubtitleCodec::subrip;
-  std::string language;  // 可选 BCP-47 / ISO 639-2 语言标签（如 "en" / "zh-Hans" / "zho"）
-  std::string title;     // 可选轨道显示名称
+  std::string language;        // 可选 BCP-47 / ISO 639-2 语言标签（如 "en" / "zh-Hans" / "zho"）
+  std::string bcp47_language;  // 可选完整 BCP-47 标签（MKV LanguageBCP47，如 "zh-Hans"）
+  std::string title;           // 可选轨道显示名称
   bool is_default = false;
+  bool is_forced = false;
+  bool is_hearing_impaired = false;
   // ASS 流头（[Script Info] + [V4+ Styles]）或 mov_text tx3g 样式盒；可为空。
   std::vector<std::uint8_t> extradata;
 };

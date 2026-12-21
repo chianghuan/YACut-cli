@@ -18,9 +18,11 @@
 //    低开销结构共享（为后续增量热更新与 Undo/Redo 提供基础）。
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -38,6 +40,40 @@ enum class ClipKind : std::uint8_t { video = 0, image, audio, text };
 enum class AssetKind : std::uint8_t { media = 0, font, subtitle };
 
 enum class TextAlign : std::uint8_t { left = 0, center, right };
+
+enum class TextWrapMode : std::uint8_t { auto_wrap = 0, no_wrap, balanced };
+
+enum class TextOverflow : std::uint8_t { visible = 0, clip, shrink_to_fit };
+
+enum class TextDirection : std::uint8_t { auto_dir = 0, ltr, rtl };
+
+enum class TextWritingMode : std::uint8_t { horizontal_tb = 0, vertical_rl };
+
+enum class TextBackgroundMode : std::uint8_t { block = 0, per_line };
+
+enum class SubtitleAnchorPreset : std::uint8_t {
+  bottom_center = 0,
+  bottom_left,
+  bottom_right,
+  top_center,
+  top_left,
+  top_right,
+  middle_center,
+  middle_left,
+  middle_right,
+};
+
+enum class TextAnimatorUnit : std::uint8_t { grapheme = 0, word, line };
+
+enum class TextAnimatorOrderSpace : std::uint8_t { logical = 0, visual };
+
+enum class TextAnimatorScope : std::uint8_t { text = 0, line };
+
+enum class TextAnimatorPhase : std::uint8_t { in = 0, out, range, loop };
+
+enum class TextAnimatorOrder : std::uint8_t { forward = 0, reverse, center_out, random };
+
+inline constexpr std::size_t kMaxSpanEffectOutlets = 16;
 
 // 声明式转场展开模式（L2）：
 // - handle: 借用源素材余量向剪辑点前后展开，不改变总时长与后续片段位置；
@@ -87,8 +123,10 @@ struct DraftAsset {
   std::optional<DraftAssetColorOverride> color_override = std::nullopt;
   // 素材角色：默认 media；font 表示工程内字体文件；subtitle 表示外部字幕引用。
   AssetKind kind = AssetKind::media;
-  // 仅 kind == AssetKind::font 时可选声明逻辑字体族名。
+  // 仅 kind == AssetKind::font 时可选声明逻辑字体族名、.ttc/.otc 字面索引与授权自声明。
   std::string font_family{};
+  std::uint32_t face_index = 0;
+  bool license_ack = false;
   // 仅 kind == AssetKind::subtitle 时可选声明 BCP-47 语言标签（如 "zh-Hans" / "en"）。
   std::string language{};
 
@@ -109,8 +147,26 @@ struct DraftClipEffect {
   std::string id;
   // 对应 L3 assets{} 的 .yafx 素材 ID 或通过 EffectPackageRegistry 注册的逻辑 package_id。
   std::string asset_id;
+  // 可选 UTF-32 码点区间 [start, end)：空表示整段特效；非空表示局部 span 特效（归属 L2 拓扑）。
+  std::optional<std::uint32_t> start = std::nullopt;
+  std::optional<std::uint32_t> end = std::nullopt;
+
+  bool is_local_span() const noexcept { return start.has_value() && end.has_value(); }
 
   bool operator==(const DraftClipEffect&) const noexcept = default;
+};
+
+// 词级时间戳条目（归属 L2 文本/字幕片段）：片段局部毫秒，支持可选 UTF-32 码点区间。
+struct DraftSubtitleWord {
+  std::string text;
+  std::int64_t start_ms = 0;
+  std::int64_t end_ms = 0;
+  std::optional<std::uint32_t> start = std::nullopt;
+  std::optional<std::uint32_t> end = std::nullopt;
+  std::optional<double> confidence = std::nullopt;
+  std::string speaker_id{};
+
+  bool operator==(const DraftSubtitleWord&) const noexcept = default;
 };
 
 struct DraftClip {
@@ -130,10 +186,11 @@ struct DraftClip {
   bool has_audio = true;
   // 片段级视觉特效算子链（按声明顺序串联执行，仅 video 轨片段有效）。
   std::vector<DraftClipEffect> effects;
-  // 仅 ClipKind::text 有效：内联 UTF-8 文本内容与可选字体引用（L3 font_asset_id 或字体族名）。
+  // 仅 ClipKind::text 有效：内联 UTF-8 文本内容、可选字体引用与词级时间戳。
   std::string text{};
   std::string font_asset_id{};
   std::string font_family{};
+  std::vector<DraftSubtitleWord> words{};
 
   bool operator==(const DraftClip&) const noexcept = default;
 };
@@ -162,9 +219,14 @@ struct DraftTrack {
   std::vector<DraftClip> clips;
   // 仅视频轨有效；按 (from_clip, to_clip, id) 规范排序，消除乱序导致的 L2 假 diff。
   std::vector<DraftTransition> transitions;
-  // 仅 TrackKind::subtitle 有效：可选 BCP-47 语言标签（如 "zh-Hans" / "en"）与外部字幕素材 ID。
+  // 仅 TrackKind::subtitle 有效：BCP-47 语言标签、外部字幕素材 ID、轨道标志与时间同步偏移。
   std::string language{};
   std::string asset_id{};
+  bool is_default = false;
+  bool forced = false;
+  bool sdh = false;
+  std::int64_t offset_ms = 0;
+  std::int64_t source_in_ms = 0;
 
   void normalize_clips() {
     std::sort(clips.begin(), clips.end(), [](const DraftClip& lhs, const DraftClip& rhs) {
@@ -219,31 +281,88 @@ struct DraftTransform {
   bool operator==(const DraftTransform&) const noexcept = default;
 };
 
-struct DraftTrackParams {
-  core::AnimTrack<double> volume{1.0};
-  bool mute = false;
+// L1 声明式逐字/逐词/逐行序列动画参数（§9.2）。
+struct TextAnimator {
+  std::string preset{};
+  TextAnimatorUnit unit = TextAnimatorUnit::grapheme;
+  TextAnimatorOrderSpace order_space = TextAnimatorOrderSpace::logical;
+  TextAnimatorScope scope = TextAnimatorScope::text;
+  TextAnimatorPhase phase = TextAnimatorPhase::in;
+  TextAnimatorOrder order = TextAnimatorOrder::forward;
+  std::int64_t duration_ms = 500;
+  std::int64_t delay_ms = 0;
+  std::int64_t start_ms = 0;
+  std::int64_t end_ms = 0;
+  std::int64_t period_ms = 1000;
+  double overlap = 0.5;
+  core::EasingKind easing = core::EasingKind::ease_out;
+  std::array<double, 4> ease = {0.0, 0.0, 1.0, 1.0};
+  std::uint64_t seed = 0;
+  double offset_x = 0.0;
+  double offset_y = 0.0;
+  double scale_x = 1.0;
+  double scale_y = 1.0;
+  double rotation_deg = 0.0;
+  double opacity = 1.0;
+  double tracking_offset = 0.0;
+  std::string color{};
 
-  bool operator==(const DraftTrackParams&) const noexcept = default;
+  bool operator==(const TextAnimator&) const noexcept = default;
 };
 
-// L1 热更文本/字幕样式参数（纯值语义；省略字段与默认值严格等价，支持零假 diff）。
+// L1 富文本局部纯样式覆写（0-based UTF-32 码点半开区间 [start, end)，逐字段稀疏合并）。
+struct TextSpan {
+  std::uint32_t start = 0;
+  std::uint32_t end = 0;
+  std::optional<std::string> font_asset_id = std::nullopt;
+  std::optional<std::string> font_family = std::nullopt;
+  std::optional<std::uint16_t> font_weight = std::nullopt;
+  std::optional<bool> italic = std::nullopt;
+  std::optional<bool> underline = std::nullopt;
+  std::optional<bool> strikethrough = std::nullopt;
+  std::optional<double> font_size = std::nullopt;
+  std::optional<double> font_size_scale = std::nullopt;
+  std::optional<std::string> color = std::nullopt;
+  std::optional<std::string> stroke_color = std::nullopt;
+  std::optional<double> stroke_width = std::nullopt;
+  std::optional<std::string> background_color = std::nullopt;
+  std::optional<double> baseline_offset = std::nullopt;
+
+  bool operator==(const TextSpan&) const noexcept = default;
+};
+
+// L1 字幕轨九宫格锚点与安全区定位参数（§8.2）。
+struct SubtitlePositionParams {
+  SubtitleAnchorPreset anchor_preset = SubtitleAnchorPreset::bottom_center;
+  double margin_x = 0.08;
+  double margin_y = 0.08;
+  double offset_x = 0.0;
+  double offset_y = 0.0;
+
+  bool operator==(const SubtitlePositionParams&) const noexcept = default;
+};
+
+// L1 轨道级确定值文本/字幕样式参数（省略字段与引擎默认值严格等价，支持零假 diff）。
 struct TextStyleParams {
-  // 可选热更文案覆写（为空时沿用 L2 DraftClip::text）。
   std::string text{};
-  // 可选字体覆写（为空时沿用 L2 DraftClip 声明）。
   std::string font_asset_id{};
   std::string font_family{};
-  // 字号（逻辑像素，基于画布坐标系；默认 48.0，支持关键帧动画）。
   core::AnimTrack<double> font_size{48.0};
-  // 字重（100..900，默认 400 Regular，700 Bold）。
   std::uint16_t font_weight = 400;
   bool italic = false;
   bool underline = false;
-  // 行高倍率（默认 1.2）与字间距（像素，默认 0.0）。
+  bool strikethrough = false;
   double line_height = 1.2;
   double letter_spacing = 0.0;
   TextAlign align = TextAlign::center;
-  // sRGB 十六进制颜色（"#RRGGBB" 或 "#RRGGBBAA"）：填充、描边、阴影、底板。
+  TextWrapMode wrap_mode = TextWrapMode::auto_wrap;
+  std::uint32_t max_lines = 0;
+  TextOverflow overflow = TextOverflow::visible;
+  double min_font_size = 8.0;
+  TextDirection direction = TextDirection::auto_dir;
+  TextWritingMode writing_mode = TextWritingMode::horizontal_tb;
+  double box_width = 0.0;
+  double box_height = 0.0;
   std::string color = "#FFFFFFFF";
   std::string stroke_color = "#000000FF";
   double stroke_width = 0.0;
@@ -253,11 +372,114 @@ struct TextStyleParams {
   double shadow_blur = 0.0;
   std::string background_color{};
   double background_radius = 0.0;
-  double background_padding = 0.0;
-  // HDR 参考白亮度（nits，默认 203.0）。
+  double background_padding_x = 0.0;
+  double background_padding_y = 0.0;
+  TextBackgroundMode background_mode = TextBackgroundMode::block;
   double reference_white_nits = 203.0;
+  std::vector<TextAnimator> animators{};
 
   bool operator==(const TextStyleParams&) const noexcept = default;
+};
+
+// L1 片段级稀疏样式覆写（全 nullopt 等价于空覆写，保留 Canonical 裁剪与三层样式级联语义）。
+struct TextStyleOverride {
+  std::optional<std::string> text = std::nullopt;
+  std::optional<std::string> font_asset_id = std::nullopt;
+  std::optional<std::string> font_family = std::nullopt;
+  std::optional<core::AnimTrack<double>> font_size = std::nullopt;
+  std::optional<std::uint16_t> font_weight = std::nullopt;
+  std::optional<bool> italic = std::nullopt;
+  std::optional<bool> underline = std::nullopt;
+  std::optional<bool> strikethrough = std::nullopt;
+  std::optional<double> line_height = std::nullopt;
+  std::optional<double> letter_spacing = std::nullopt;
+  std::optional<TextAlign> align = std::nullopt;
+  std::optional<TextWrapMode> wrap_mode = std::nullopt;
+  std::optional<std::uint32_t> max_lines = std::nullopt;
+  std::optional<TextOverflow> overflow = std::nullopt;
+  std::optional<double> min_font_size = std::nullopt;
+  std::optional<TextDirection> direction = std::nullopt;
+  std::optional<TextWritingMode> writing_mode = std::nullopt;
+  std::optional<double> box_width = std::nullopt;
+  std::optional<double> box_height = std::nullopt;
+  std::optional<std::string> color = std::nullopt;
+  std::optional<std::string> stroke_color = std::nullopt;
+  std::optional<double> stroke_width = std::nullopt;
+  std::optional<std::string> shadow_color = std::nullopt;
+  std::optional<double> shadow_offset_x = std::nullopt;
+  std::optional<double> shadow_offset_y = std::nullopt;
+  std::optional<double> shadow_blur = std::nullopt;
+  std::optional<std::string> background_color = std::nullopt;
+  std::optional<double> background_radius = std::nullopt;
+  std::optional<double> background_padding_x = std::nullopt;
+  std::optional<double> background_padding_y = std::nullopt;
+  std::optional<TextBackgroundMode> background_mode = std::nullopt;
+  std::optional<double> reference_white_nits = std::nullopt;
+  std::vector<TextSpan> spans{};
+  std::vector<TextAnimator> animators{};
+
+  bool empty() const noexcept { return *this == TextStyleOverride{}; }
+  bool operator==(const TextStyleOverride&) const noexcept = default;
+};
+
+// 按 §8.2 优先级合入：引擎默认 -> L1 轨道样式 -> L2 片段内联声明 -> L1 片段稀疏覆写。
+inline TextStyleParams resolve_text_style(const TextStyleParams& track_style,
+                                          const DraftClip* clip,
+                                          const TextStyleOverride& clip_override) {
+  TextStyleParams out = track_style;
+  if (clip != nullptr) {
+    if (!clip->text.empty()) out.text = clip->text;
+    if (!clip->font_asset_id.empty()) out.font_asset_id = clip->font_asset_id;
+    if (!clip->font_family.empty()) out.font_family = clip->font_family;
+  }
+  auto apply = [](auto& dst, const auto& opt) {
+    if (opt.has_value()) dst = *opt;
+  };
+  apply(out.text, clip_override.text);
+  apply(out.font_asset_id, clip_override.font_asset_id);
+  apply(out.font_family, clip_override.font_family);
+  apply(out.font_size, clip_override.font_size);
+  apply(out.font_weight, clip_override.font_weight);
+  apply(out.italic, clip_override.italic);
+  apply(out.underline, clip_override.underline);
+  apply(out.strikethrough, clip_override.strikethrough);
+  apply(out.line_height, clip_override.line_height);
+  apply(out.letter_spacing, clip_override.letter_spacing);
+  apply(out.align, clip_override.align);
+  apply(out.wrap_mode, clip_override.wrap_mode);
+  apply(out.max_lines, clip_override.max_lines);
+  apply(out.overflow, clip_override.overflow);
+  apply(out.min_font_size, clip_override.min_font_size);
+  apply(out.direction, clip_override.direction);
+  apply(out.writing_mode, clip_override.writing_mode);
+  apply(out.box_width, clip_override.box_width);
+  apply(out.box_height, clip_override.box_height);
+  apply(out.color, clip_override.color);
+  apply(out.stroke_color, clip_override.stroke_color);
+  apply(out.stroke_width, clip_override.stroke_width);
+  apply(out.shadow_color, clip_override.shadow_color);
+  apply(out.shadow_offset_x, clip_override.shadow_offset_x);
+  apply(out.shadow_offset_y, clip_override.shadow_offset_y);
+  apply(out.shadow_blur, clip_override.shadow_blur);
+  apply(out.background_color, clip_override.background_color);
+  apply(out.background_radius, clip_override.background_radius);
+  apply(out.background_padding_x, clip_override.background_padding_x);
+  apply(out.background_padding_y, clip_override.background_padding_y);
+  apply(out.background_mode, clip_override.background_mode);
+  apply(out.reference_white_nits, clip_override.reference_white_nits);
+  if (!clip_override.animators.empty()) {
+    out.animators = clip_override.animators;
+  }
+  return out;
+}
+
+struct DraftTrackParams {
+  core::AnimTrack<double> volume{1.0};
+  bool mute = false;
+  TextStyleParams text_style{};
+  SubtitlePositionParams subtitle_position{};
+
+  bool operator==(const DraftTrackParams&) const noexcept = default;
 };
 
 struct DraftClipParams {
@@ -272,8 +494,8 @@ struct DraftClipParams {
   bool mute = false;
   std::int64_t fade_in_ms = 0;
   std::int64_t fade_out_ms = 0;
-  // 仅 ClipKind::text 有效：L1 热更文本/字幕样式参数。
-  TextStyleParams text_style{};
+  // 仅 ClipKind::text 有效：L1 片段级稀疏文本/字幕样式覆写。
+  TextStyleOverride text_style{};
 
   bool operator==(const DraftClipParams&) const noexcept = default;
 };

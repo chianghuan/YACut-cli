@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -59,12 +60,55 @@ core::Expected<std::string> read_utf8_file(const std::string& path_utf8) {
 std::string escape_ass_packet_text(std::string_view text) {
   std::string out;
   out.reserve(text.size() + 8U);
-  for (char ch : text) {
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    const char ch = text[i];
     if (ch == '\r') continue;
     if (ch == '\n') out += "\\N";
-    else out.push_back(ch);
+    else if (ch == '{' || ch == '}' || ch == '\\') {
+      out.push_back('\\');
+      out.push_back(ch);
+    } else if (i + 1U < text.size() && static_cast<std::uint8_t>(ch) == 0xC2U &&
+               static_cast<std::uint8_t>(text[i + 1U]) == 0xA0U) {
+      out += "\\h";
+      ++i;
+    } else {
+      out.push_back(ch);
+    }
   }
   return out;
+}
+
+void rescale_ass_document(text::SubtitleDocument& doc, std::int32_t target_w,
+                          std::int32_t target_h) noexcept {
+  if (doc.play_res_x <= 0 || doc.play_res_y <= 0 || target_w <= 0 || target_h <= 0 ||
+      (doc.play_res_x == target_w && doc.play_res_y == target_h)) {
+    return;
+  }
+  const double sx = static_cast<double>(target_w) / static_cast<double>(doc.play_res_x);
+  const double sy = static_cast<double>(target_h) / static_cast<double>(doc.play_res_y);
+  for (text::SubtitleStyle& style : doc.styles) {
+    style.font_size *= sy;
+    if (doc.scaled_border_and_shadow) {
+      style.outline_width *= sy;
+      style.shadow_depth *= sy;
+    }
+    style.margin_l = static_cast<std::int32_t>(std::llround(static_cast<double>(style.margin_l) * sx));
+    style.margin_r = static_cast<std::int32_t>(std::llround(static_cast<double>(style.margin_r) * sx));
+    style.margin_v = static_cast<std::int32_t>(std::llround(static_cast<double>(style.margin_v) * sy));
+  }
+  for (text::SubtitleCue& cue : doc.cues) {
+    if (cue.position.has_value() && !cue.position->normalized) {
+      cue.position->x *= sx;
+      cue.position->y *= sy;
+    }
+    for (text::SubtitleSpan& span : cue.spans) {
+      if (span.style.font_size.has_value()) {
+        *span.style.font_size *= sy;
+      }
+    }
+  }
+  doc.play_res_x = target_w;
+  doc.play_res_y = target_h;
 }
 
 std::vector<std::uint8_t> encode_subtitle_packet_payload(hal::SubtitleCodec codec,
@@ -176,6 +220,18 @@ core::Expected<PreparedSubtitleExport> prepare_subtitle_export(
 
   std::unordered_set<std::string> filter(config.subtitle.track_ids.begin(),
                                          config.subtitle.track_ids.end());
+  if (!filter.empty()) {
+    std::unordered_set<std::string_view> known_ids;
+    known_ids.reserve(content.subtitle_tracks.size());
+    for (const SubtitleTrackEntry& track : content.subtitle_tracks) {
+      known_ids.insert(track.id);
+    }
+    for (const std::string& req_id : config.subtitle.track_ids) {
+      if (known_ids.count(req_id) == 0U) {
+        return core::ErrorCode::invalid_argument;
+      }
+    }
+  }
   std::vector<const SubtitleTrackEntry*> selected;
   for (const SubtitleTrackEntry& track : content.subtitle_tracks) {
     if (filter.empty() || filter.count(track.id) > 0U) selected.push_back(&track);
@@ -217,6 +273,18 @@ core::Expected<PreparedSubtitleExport> prepare_subtitle_export(
         prepared.language = pdoc.language;
         prepared.document.language = pdoc.language;
       }
+      if (pdoc.source_format == text::SubtitleFormat::ass) {
+        if (src->clips.empty()) {
+          // 外部 ASS 透传：保留源 PlayResX/Y 与脚本缩放/换行属性。
+          prepared.document.play_res_x = pdoc.play_res_x;
+          prepared.document.play_res_y = pdoc.play_res_y;
+        } else {
+          // 混合外部 ASS 与画布内联字幕：等比缩放样式与 \pos 坐标到画布空间。
+          rescale_ass_document(pdoc, prepared.document.play_res_x, prepared.document.play_res_y);
+        }
+        prepared.document.scaled_border_and_shadow = pdoc.scaled_border_and_shadow;
+        prepared.document.wrap_style = pdoc.wrap_style;
+      }
       prepared.document.styles = std::move(pdoc.styles);
       prepared.document.cues.insert(prepared.document.cues.end(),
                                     std::make_move_iterator(pdoc.cues.begin()),
@@ -234,7 +302,8 @@ core::Expected<PreparedSubtitleExport> prepare_subtitle_export(
         text::SubtitleSpan span{clip.text,
                                 {clip.bold, clip.italic, clip.underline, false,
                                  clip.color != "#FFFFFFFF" ? parse_hex_rgba(clip.color)
-                                                           : std::nullopt}};
+                                                           : std::nullopt,
+                                 std::nullopt, std::nullopt}};
         cue.spans.push_back(std::move(span));
       }
       prepared.document.cues.push_back(std::move(cue));
@@ -246,20 +315,32 @@ core::Expected<PreparedSubtitleExport> prepare_subtitle_export(
       if (cue.end <= export_in || cue.start >= export_out) continue;
       cue.start = std::max(cue.start, export_in) - export_in;
       cue.end = std::min(cue.end, export_out) - export_in;
+      if (!cue.words.empty()) {
+        std::vector<text::SubtitleWord> trimmed_words;
+        trimmed_words.reserve(cue.words.size());
+        for (text::SubtitleWord& w : cue.words) {
+          if (w.end <= export_in || w.start >= export_out) continue;
+          w.start = std::max(w.start, export_in) - export_in;
+          w.end = std::min(w.end, export_out) - export_in;
+          if (w.end > w.start) trimmed_words.push_back(std::move(w));
+        }
+        cue.words = std::move(trimmed_words);
+      }
       if (cue.end > cue.start) trimmed.push_back(std::move(cue));
     }
-    std::sort(trimmed.begin(), trimmed.end(),
-              [](const text::SubtitleCue& a, const text::SubtitleCue& b) {
-                if (a.start != b.start) return a.start < b.start;
-                if (a.end != b.end) return a.end < b.end;
-                return a.id < b.id;
-              });
+    std::stable_sort(trimmed.begin(), trimmed.end(),
+                     [](const text::SubtitleCue& a, const text::SubtitleCue& b) {
+                       if (a.start != b.start) return a.start < b.start;
+                       if (a.end != b.end) return a.end < b.end;
+                       return a.id < b.id;
+                     });
     prepared.document.cues = std::move(trimmed);
 
     if (out.soft_mux_enabled) {
       hal::SubtitleStreamParams sp;
       sp.codec = out.soft_codec;
       sp.language = prepared.language;
+      sp.bcp47_language = prepared.language;
       sp.title = prepared.track_id;
       sp.is_default = out.soft_streams.empty();
       if (out.soft_codec == hal::SubtitleCodec::ass) {
@@ -318,23 +399,38 @@ core::Expected<std::vector<std::filesystem::path>> write_subtitle_sidecars(
 
   std::unordered_map<std::string, std::size_t> lang_counts;
   for (const PreparedSubtitleTrack& t : prepared.tracks) {
-    if (!t.language.empty()) ++lang_counts[t.language];
+    if (!t.language.empty()) {
+      ++lang_counts[to_lower_ascii(sanitize_filename_token(t.language))];
+    }
   }
   const std::filesystem::path dir = output_path.parent_path();
   const std::string stem = core::path_to_utf8(output_path.stem());
   written.reserve(prepared.tracks.size());
+  std::unordered_set<std::string> used_names;
+  used_names.reserve(prepared.tracks.size());
 
   for (const PreparedSubtitleTrack& track : prepared.tracks) {
     auto serialized = text::serialize_subtitle(track.document, text_fmt);
     if (!serialized) return serialized.error();
-    std::string filename = stem;
+    std::string base = stem;
     if (prepared.tracks.size() > 1U) {
-      filename.push_back('.');
-      filename += sanitize_filename_token(
-          (!track.language.empty() && lang_counts[track.language] == 1U) ? track.language
-                                                                         : track.track_id);
+      const std::string lang_tok = sanitize_filename_token(track.language);
+      const bool unique_lang = !lang_tok.empty() && lang_counts[to_lower_ascii(lang_tok)] == 1U;
+      std::string token = unique_lang ? lang_tok : sanitize_filename_token(track.track_id);
+      if (token.empty()) token = "track";
+      base.push_back('.');
+      base += token;
     }
+    std::string filename = base;
     filename.append(ext);
+    std::string lower_key = to_lower_ascii(filename);
+    std::size_t suffix = 2U;
+    while (used_names.count(lower_key) > 0U) {
+      filename = base + "_" + std::to_string(suffix++) + std::string(ext);
+      lower_key = to_lower_ascii(filename);
+    }
+    used_names.insert(std::move(lower_key));
+
     std::filesystem::path target = dir / core::utf8_to_path(filename);
     if (const core::Status st = write_file_atomic(target, serialized.value()); !st.ok()) {
       return st.error();

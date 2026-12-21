@@ -1,0 +1,479 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include "yacut/text/text_rasterizer.hpp"
+#include "yacut/text/text_rasterizer_internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <utility>
+
+namespace yacut::text {
+namespace {
+
+constexpr float kPiF = 3.14159265358979323846F;
+
+inline void blend_premul_pixel(std::uint8_t* dst, float sr, float sg, float sb, float sa) noexcept {
+  if (sa <= 0.0F) return;
+  const float inv = 1.0F - sa;
+  const float dr = dst[0] * (1.0F / 255.0F);
+  const float dg = dst[1] * (1.0F / 255.0F);
+  const float db = dst[2] * (1.0F / 255.0F);
+  const float da = dst[3] * (1.0F / 255.0F);
+  dst[0] = static_cast<std::uint8_t>(std::lround(std::clamp(sr + dr * inv, 0.0F, 1.0F) * 255.0F));
+  dst[1] = static_cast<std::uint8_t>(std::lround(std::clamp(sg + dg * inv, 0.0F, 1.0F) * 255.0F));
+  dst[2] = static_cast<std::uint8_t>(std::lround(std::clamp(sb + db * inv, 0.0F, 1.0F) * 255.0F));
+  dst[3] = static_cast<std::uint8_t>(std::lround(std::clamp(sa + da * inv, 0.0F, 1.0F) * 255.0F));
+}
+
+void fill_rounded_rect(std::vector<std::uint8_t>& buf, int w, int h, float rx, float ry, float rw,
+                       float rh, float radius, RgbaColor col) {
+  if (col.a == 0 || rw <= 0.0F || rh <= 0.0F) return;
+  const float r = std::clamp(radius, 0.0F, 0.5F * std::min(rw, rh));
+  const int x0 = std::max(0, static_cast<int>(std::floor(rx)));
+  const int y0 = std::max(0, static_cast<int>(std::floor(ry)));
+  const int x1 = std::min(w, static_cast<int>(std::ceil(rx + rw)));
+  const int y1 = std::min(h, static_cast<int>(std::ceil(ry + rh)));
+  const float ca = col.a * (1.0F / 255.0F);
+  const float cr = col.r * (1.0F / 255.0F);
+  const float cg = col.g * (1.0F / 255.0F);
+  const float cb = col.b * (1.0F / 255.0F);
+
+  for (int y = y0; y < y1; ++y) {
+    const float py = static_cast<float>(y) + 0.5F;
+    for (int x = x0; x < x1; ++x) {
+      const float px = static_cast<float>(x) + 0.5F;
+      float cov = 1.0F;
+      if (r > 0.5F) {
+        const float cx = std::clamp(px, rx + r, rx + rw - r);
+        const float cy = std::clamp(py, ry + r, ry + rh - r);
+        cov = std::clamp(0.5F - (std::hypot(px - cx, py - cy) - r), 0.0F, 1.0F);
+      }
+      if (cov > 0.0F) {
+        const float a = ca * cov;
+        blend_premul_pixel(&buf[static_cast<std::size_t>((y * w + x) * 4)], cr * a, cg * a, cb * a, a);
+      }
+    }
+  }
+}
+
+void blit_alpha_bitmap(std::vector<std::uint8_t>& canvas, int cw, int ch, const GlyphBitmap& bmp,
+                       float dst_x, float dst_y, float scale_x, float scale_y, float rot_deg,
+                       float pivot_x, float pivot_y, RgbaColor col, float opacity,
+                       const std::optional<std::array<float, 4>>& clip_rect = std::nullopt) {
+  if (bmp.width <= 0 || bmp.height <= 0 || opacity <= 0.0F || col.a == 0) return;
+  const float ca = (col.a / 255.0F) * opacity;
+  const float cr = col.r / 255.0F, cg = col.g / 255.0F, cb = col.b / 255.0F;
+
+  const bool simple = std::fabs(rot_deg) < 1e-3F && std::fabs(scale_x - 1.0F) < 1e-3F &&
+                      std::fabs(scale_y - 1.0F) < 1e-3F;
+  if (simple) {
+    const int ox = static_cast<int>(std::floor(dst_x));
+    const int oy = static_cast<int>(std::floor(dst_y));
+    int x0 = std::max(0, ox), y0 = std::max(0, oy);
+    int x1 = std::min(cw, ox + bmp.width), y1 = std::min(ch, oy + bmp.height);
+    if (clip_rect) {
+      x0 = std::max(x0, static_cast<int>(std::floor((*clip_rect)[0])));
+      y0 = std::max(y0, static_cast<int>(std::floor((*clip_rect)[1])));
+      x1 = std::min(x1, static_cast<int>(std::ceil((*clip_rect)[2])));
+      y1 = std::min(y1, static_cast<int>(std::ceil((*clip_rect)[3])));
+    }
+    for (int y = y0; y < y1; ++y) {
+      const int sy = y - oy;
+      for (int x = x0; x < x1; ++x) {
+        const int sx = x - ox;
+        if (bmp.is_color_rgba) {
+          const std::uint8_t* p = &bmp.pixels[static_cast<std::size_t>((sy * bmp.width + sx) * 4)];
+          blend_premul_pixel(&canvas[static_cast<std::size_t>((y * cw + x) * 4)],
+                             (p[0] / 255.0F) * opacity, (p[1] / 255.0F) * opacity,
+                             (p[2] / 255.0F) * opacity, (p[3] / 255.0F) * opacity);
+        } else {
+          const float cov = bmp.pixels[static_cast<std::size_t>(sy * bmp.width + sx)] / 255.0F;
+          if (cov > 0.0F) {
+            const float a = ca * cov;
+            blend_premul_pixel(&canvas[static_cast<std::size_t>((y * cw + x) * 4)], cr * a, cg * a,
+                               cb * a, a);
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  const float rad = rot_deg * (kPiF / 180.0F);
+  const float cos_r = std::cos(rad), sin_r = std::sin(rad);
+  if (std::fabs(scale_x) <= 1e-4F || std::fabs(scale_y) <= 1e-4F) return;
+  const float inv_sx = 1.0F / scale_x, inv_sy = 1.0F / scale_y;
+
+  float min_x = 1e9F, min_y = 1e9F, max_x = -1e9F, max_y = -1e9F;
+  for (int c = 0; c < 4; ++c) {
+    const float sx = (dst_x + ((c & 1) ? static_cast<float>(bmp.width) : 0.0F) - pivot_x) * scale_x;
+    const float sy = (dst_y + ((c & 2) ? static_cast<float>(bmp.height) : 0.0F) - pivot_y) * scale_y;
+    const float fx = pivot_x + sx * cos_r - sy * sin_r;
+    const float fy = pivot_y + sx * sin_r + sy * cos_r;
+    min_x = std::min(min_x, fx);
+    min_y = std::min(min_y, fy);
+    max_x = std::max(max_x, fx);
+    max_y = std::max(max_y, fy);
+  }
+  int x0 = std::max(0, static_cast<int>(std::floor(min_x)));
+  int y0 = std::max(0, static_cast<int>(std::floor(min_y)));
+  int x1 = std::min(cw, static_cast<int>(std::ceil(max_x)));
+  int y1 = std::min(ch, static_cast<int>(std::ceil(max_y)));
+  if (clip_rect) {
+    x0 = std::max(x0, static_cast<int>(std::floor((*clip_rect)[0])));
+    y0 = std::max(y0, static_cast<int>(std::floor((*clip_rect)[1])));
+    x1 = std::min(x1, static_cast<int>(std::ceil((*clip_rect)[2])));
+    y1 = std::min(y1, static_cast<int>(std::ceil((*clip_rect)[3])));
+  }
+
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const float dx = static_cast<float>(x) + 0.5F - pivot_x;
+      const float dy = static_cast<float>(y) + 0.5F - pivot_y;
+      const float ux = (dx * cos_r + dy * sin_r) * inv_sx + pivot_x - dst_x - 0.5F;
+      const float uy = (-dx * sin_r + dy * cos_r) * inv_sy + pivot_y - dst_y - 0.5F;
+      const int ix = static_cast<int>(std::floor(ux)), iy = static_cast<int>(std::floor(uy));
+      if (ix < 0 || iy < 0 || ix + 1 >= bmp.width || iy + 1 >= bmp.height || bmp.is_color_rgba) {
+        continue;
+      }
+      const float fx = ux - static_cast<float>(ix), fy = uy - static_cast<float>(iy);
+      const float s00 = bmp.pixels[static_cast<std::size_t>(iy * bmp.width + ix)] / 255.0F;
+      const float s10 = bmp.pixels[static_cast<std::size_t>(iy * bmp.width + ix + 1)] / 255.0F;
+      const float s01 = bmp.pixels[static_cast<std::size_t>((iy + 1) * bmp.width + ix)] / 255.0F;
+      const float s11 = bmp.pixels[static_cast<std::size_t>((iy + 1) * bmp.width + ix + 1)] / 255.0F;
+      const float cov = (s00 * (1.0F - fx) + s10 * fx) * (1.0F - fy) + (s01 * (1.0F - fx) + s11 * fx) * fy;
+      if (cov > 0.0F) {
+        const float a = ca * cov;
+        blend_premul_pixel(&canvas[static_cast<std::size_t>((y * cw + x) * 4)], cr * a, cg * a, cb * a, a);
+      }
+    }
+  }
+}
+
+void separable_gaussian_blur_alpha(std::vector<float>& buf, int w, int h, float sigma) {
+  if (sigma <= 0.25F || w <= 0 || h <= 0) return;
+  const int radius = std::clamp(static_cast<int>(std::ceil(3.0F * sigma)), 1, 64);
+  std::vector<float> kernel(static_cast<std::size_t>(radius * 2 + 1));
+  float sum = 0.0F;
+  for (int i = -radius; i <= radius; ++i) {
+    const float v = std::exp(-0.5F * static_cast<float>(i * i) / (sigma * sigma));
+    kernel[static_cast<std::size_t>(i + radius)] = v;
+    sum += v;
+  }
+  for (float& k : kernel) k /= sum;
+
+  std::vector<float> tmp(buf.size(), 0.0F);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      float acc = 0.0F;
+      for (int k = -radius; k <= radius; ++k) {
+        acc += buf[static_cast<std::size_t>(y * w + std::clamp(x + k, 0, w - 1))] *
+               kernel[static_cast<std::size_t>(k + radius)];
+      }
+      tmp[static_cast<std::size_t>(y * w + x)] = acc;
+    }
+  }
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      float acc = 0.0F;
+      for (int k = -radius; k <= radius; ++k) {
+        acc += tmp[static_cast<std::size_t>(std::clamp(y + k, 0, h - 1) * w + x)] *
+               kernel[static_cast<std::size_t>(k + radius)];
+      }
+      buf[static_cast<std::size_t>(y * w + x)] = acc;
+    }
+  }
+}
+
+}  // namespace
+
+RasterizedTextImage rasterize_text(const CachedTextLayout& layout, const TextLayoutStyle& style,
+                                   const TextRasterOptions& opts,
+                                   const EvaluatedTextAnimation* anim,
+                                   GlyphBitmapCache* glyph_cache) {
+  RasterizedTextImage out;
+  out.format = opts.pixel_format;
+  if (layout.glyphs.empty() && style.background_color.a == 0) return out;
+
+  const float rs = std::max(0.1F, opts.raster_scale);
+  const float stroke_pad = std::max(0.0F, style.stroke_width) * rs + 2.0F;
+  const float shadow_blur_px = std::max(0.0F, style.shadow_blur) * rs;
+  const float blur_pad = std::ceil(3.0F * shadow_blur_px);
+  const float bg_px = style.background_padding_x * rs;
+  const float bg_py = style.background_padding_y * rs;
+
+  const int pad_l = static_cast<int>(
+      std::ceil(std::max({bg_px, stroke_pad, std::max(0.0F, -style.shadow_offset_x * rs) + blur_pad}) +
+                opts.extra_padding.left * rs));
+  const int pad_r = static_cast<int>(
+      std::ceil(std::max({bg_px, stroke_pad, std::max(0.0F, style.shadow_offset_x * rs) + blur_pad}) +
+                opts.extra_padding.right * rs));
+  const int pad_t = static_cast<int>(
+      std::ceil(std::max({bg_py, stroke_pad, std::max(0.0F, -style.shadow_offset_y * rs) + blur_pad}) +
+                opts.extra_padding.top * rs));
+  const int pad_b = static_cast<int>(
+      std::ceil(std::max({bg_py, stroke_pad, std::max(0.0F, style.shadow_offset_y * rs) + blur_pad}) +
+                opts.extra_padding.bottom * rs));
+
+  const int content_w = std::max(1, static_cast<int>(std::ceil(layout.width * rs)));
+  const int content_h = std::max(1, static_cast<int>(std::ceil(layout.height * rs)));
+  const int tex_w = std::clamp(content_w + pad_l + pad_r, 1, opts.max_texture_dim);
+  const int tex_h = std::clamp(content_h + pad_t + pad_b, 1, opts.max_texture_dim);
+
+  out.width = tex_w;
+  out.height = tex_h;
+  out.content_offset_x = pad_l;
+  out.content_offset_y = pad_t;
+  out.content_width = content_w;
+  out.content_height = content_h;
+
+  std::vector<std::uint8_t> premul(static_cast<std::size_t>(tex_w * tex_h * 4), 0U);
+  const bool draw_shared_bg = !opts.filter_effect_port.has_value() || *opts.filter_effect_port == 0U;
+
+  // ---- Pass 1: Background (block / per_line overlap guard + BiDi visual-run capsules) ----
+  if (draw_shared_bg && style.background_color.a > 0) {
+    if (style.background_mode == TextBackgroundMode::block) {
+      fill_rounded_rect(premul, tex_w, tex_h, static_cast<float>(pad_l) - bg_px,
+                        static_cast<float>(pad_t) - bg_py,
+                        static_cast<float>(content_w) + 2.0F * bg_px,
+                        static_cast<float>(content_h) + 2.0F * bg_py,
+                        style.background_radius * rs, style.background_color);
+    } else {
+      for (const auto& line : layout.lines) {
+        if (line.is_empty || line.width <= 0.0F) continue;
+        const float ink_h = (line.ascent + line.descent) * rs;
+        const float inter_gap = std::max(0.0F, line.height * rs - ink_h);
+        const float clamped_py =
+            (style.background_color.a < 255) ? std::min(bg_py, 0.5F * inter_gap) : bg_py;
+        fill_rounded_rect(premul, tex_w, tex_h, static_cast<float>(pad_l) + line.x * rs - bg_px,
+                          static_cast<float>(pad_t) + (line.baseline_y - line.ascent) * rs - clamped_py,
+                          line.width * rs + 2.0F * bg_px, ink_h + 2.0F * clamped_py,
+                          style.background_radius * rs, style.background_color);
+      }
+    }
+  }
+  if (draw_shared_bg) {
+    for (const auto& cap : layout.span_capsules) {
+      fill_rounded_rect(premul, tex_w, tex_h, static_cast<float>(pad_l) + cap.x * rs,
+                        static_cast<float>(pad_t) + cap.y * rs, cap.width * rs, cap.height * rs,
+                        style.background_radius * rs, cap.color);
+    }
+  }
+
+  auto fetch_glyph = [&](const ShapedGlyph& g, std::uint16_t stroke_q4, float gx_px, bool has_xform,
+                         float& out_mip_scale) -> std::shared_ptr<const GlyphBitmap> {
+    const float req_px = std::max(1.0F, g.font_size * rs);
+    const std::uint16_t q_px =
+        opts.dynamic_font_size
+            ? quantize_sqrt2_mip_px(req_px)
+            : static_cast<std::uint16_t>(std::clamp<int>(static_cast<int>(std::lround(req_px)), 1, 512));
+    out_mip_scale = req_px / static_cast<float>(q_px);
+    const bool use_subpixel = !has_xform && q_px <= 48U && !opts.dynamic_font_size;
+    const std::uint8_t bin_x =
+        use_subpixel ? static_cast<std::uint8_t>(std::clamp<int>(
+                           static_cast<int>(std::floor((gx_px - std::floor(gx_px)) * 4.0F)), 0, 3))
+                     : 0U;
+    const GlyphBitmapKey key{g.face.cache_key_id(), g.var_axes_hash, g.glyph_id, q_px,
+                             stroke_q4, bin_x, g.face.metadata().has_color_table};
+    if (glyph_cache != nullptr) {
+      if (auto hit = glyph_cache->find(key)) return hit;
+    }
+    auto bmp = detail::rasterize_single_glyph(g, q_px, stroke_q4, bin_x, !use_subpixel);
+    if (bmp && glyph_cache != nullptr) glyph_cache->put(key, bmp);
+    return bmp;
+  };
+
+  struct PreparedGlyph {
+    const ShapedGlyph* g = nullptr;
+    UnitAnimationState st{};
+    float px = 0.0F, py = 0.0F, pivot_x = 0.0F, pivot_y = 0.0F, mip_scale = 1.0F;
+    std::shared_ptr<const GlyphBitmap> fill_bmp;
+    std::shared_ptr<const GlyphBitmap> stroke_bmp;
+  };
+  std::vector<PreparedGlyph> prepared;
+  prepared.reserve(layout.glyphs.size());
+
+  for (const auto& g : layout.glyphs) {
+    if (opts.filter_effect_port.has_value() && g.effect_port != *opts.filter_effect_port) continue;
+    UnitAnimationState st;
+    if (anim != nullptr && g.grapheme_index < anim->units.size()) st = anim->units[g.grapheme_index];
+    if (st.opacity <= 1e-4F) continue;
+    const bool has_xform = std::fabs(st.rotation_deg) > 1e-3F ||
+                           std::fabs(st.scale_x - 1.0F) > 1e-3F ||
+                           std::fabs(st.scale_y - 1.0F) > 1e-3F;
+    PreparedGlyph pg;
+    pg.g = &g;
+    pg.st = st;
+    pg.px = static_cast<float>(pad_l) + (g.x + st.offset_x) * rs;
+    pg.py = static_cast<float>(pad_t) + (g.y + st.offset_y) * rs;
+    if (g.grapheme_index < layout.graphemes.size()) {
+      const auto& gu = layout.graphemes[g.grapheme_index];
+      pg.pivot_x = static_cast<float>(pad_l) + (gu.pivot_x + st.offset_x) * rs;
+      pg.pivot_y = static_cast<float>(pad_t) + (gu.pivot_y + st.offset_y) * rs;
+    } else {
+      pg.pivot_x = pg.px;
+      pg.pivot_y = pg.py;
+    }
+    pg.fill_bmp = fetch_glyph(g, 0U, pg.px, has_xform, pg.mip_scale);
+    if (g.stroke_width > 0.0F && g.stroke_color.a > 0) {
+      const auto sq4 = static_cast<std::uint16_t>(
+          std::clamp<int>(static_cast<int>(std::lround(g.stroke_width * rs * 4.0F)), 1, 2048));
+      float dummy = 1.0F;
+      pg.stroke_bmp = fetch_glyph(g, sq4, pg.px, has_xform, dummy);
+    }
+    prepared.push_back(std::move(pg));
+  }
+
+  // ---- Pass 2: Dirty-bbox Shadow ----
+  if (style.shadow_color.a > 0 && !prepared.empty() &&
+      (std::fabs(style.shadow_offset_x) > 1e-4F || std::fabs(style.shadow_offset_y) > 1e-4F ||
+       style.shadow_blur > 1e-4F)) {
+    const float sox = style.shadow_offset_x * rs, soy = style.shadow_offset_y * rs;
+    int bx0 = tex_w, by0 = tex_h, bx1 = 0, by1 = 0;
+    for (const auto& pg : prepared) {
+      const auto& bmp = pg.stroke_bmp ? pg.stroke_bmp : pg.fill_bmp;
+      if (!bmp) continue;
+      const int x0 = static_cast<int>(std::floor(pg.px + sox + bmp->bearing_x));
+      const int y0 = static_cast<int>(std::floor(pg.py + soy - bmp->bearing_y));
+      bx0 = std::min(bx0, x0);
+      by0 = std::min(by0, y0);
+      bx1 = std::max(bx1, x0 + bmp->width);
+      by1 = std::max(by1, y0 + bmp->height);
+    }
+    const int margin = static_cast<int>(blur_pad) + 2;
+    bx0 = std::max(0, bx0 - margin);
+    by0 = std::max(0, by0 - margin);
+    bx1 = std::min(tex_w, bx1 + margin);
+    by1 = std::min(tex_h, by1 + margin);
+    const int bw = bx1 - bx0, bh = by1 - by0;
+    if (bw > 0 && bh > 0) {
+      std::vector<float> mask(static_cast<std::size_t>(bw * bh), 0.0F);
+      for (const auto& pg : prepared) {
+        const auto& bmp = pg.stroke_bmp ? pg.stroke_bmp : pg.fill_bmp;
+        if (!bmp) continue;
+        const int ox = static_cast<int>(std::floor(pg.px + sox + bmp->bearing_x)) - bx0;
+        const int oy = static_cast<int>(std::floor(pg.py + soy - bmp->bearing_y)) - by0;
+        for (int r = 0; r < bmp->height; ++r) {
+          const int dy = oy + r;
+          if (dy < 0 || dy >= bh) continue;
+          for (int c = 0; c < bmp->width; ++c) {
+            const int dx = ox + c;
+            if (dx < 0 || dx >= bw) continue;
+            const float a = bmp->is_color_rgba
+                                ? (bmp->pixels[static_cast<std::size_t>((r * bmp->width + c) * 4 + 3)] / 255.0F)
+                                : (bmp->pixels[static_cast<std::size_t>(r * bmp->width + c)] / 255.0F);
+            float& dst = mask[static_cast<std::size_t>(dy * bw + dx)];
+            dst = std::min(1.0F, dst + a * pg.st.opacity);
+          }
+        }
+      }
+      if (shadow_blur_px >= 8.0F && bw >= 4 && bh >= 4) {
+        const int hw = std::max(1, bw / 2), hh = std::max(1, bh / 2);
+        std::vector<float> half(static_cast<std::size_t>(hw * hh), 0.0F);
+        for (int y = 0; y < hh; ++y) {
+          for (int x = 0; x < hw; ++x) {
+            half[static_cast<std::size_t>(y * hw + x)] =
+                0.25F * (mask[static_cast<std::size_t>((2 * y) * bw + 2 * x)] +
+                         mask[static_cast<std::size_t>((2 * y) * bw + std::min(bw - 1, 2 * x + 1))] +
+                         mask[static_cast<std::size_t>(std::min(bh - 1, 2 * y + 1) * bw + 2 * x)] +
+                         mask[static_cast<std::size_t>(std::min(bh - 1, 2 * y + 1) * bw + std::min(bw - 1, 2 * x + 1))]);
+          }
+        }
+        separable_gaussian_blur_alpha(half, hw, hh, shadow_blur_px * 0.5F);
+        for (int y = 0; y < bh; ++y) {
+          for (int x = 0; x < bw; ++x) {
+            mask[static_cast<std::size_t>(y * bw + x)] =
+                half[static_cast<std::size_t>(std::min(hh - 1, y / 2) * hw + std::min(hw - 1, x / 2))];
+          }
+        }
+      } else {
+        separable_gaussian_blur_alpha(mask, bw, bh, shadow_blur_px);
+      }
+      const float sa_base = style.shadow_color.a / 255.0F;
+      const float sr = style.shadow_color.r / 255.0F, sg = style.shadow_color.g / 255.0F,
+                  sb = style.shadow_color.b / 255.0F;
+      for (int y = 0; y < bh; ++y) {
+        for (int x = 0; x < bw; ++x) {
+          const float a = mask[static_cast<std::size_t>(y * bw + x)] * sa_base;
+          if (a > 0.0F) {
+            blend_premul_pixel(&premul[static_cast<std::size_t>(((by0 + y) * tex_w + (bx0 + x)) * 4)],
+                               sr * a, sg * a, sb * a, a);
+          }
+        }
+      }
+    }
+  }
+
+  // ---- Pass 3: Outer Stroke ----
+  for (const auto& pg : prepared) {
+    if (!pg.stroke_bmp) continue;
+    blit_alpha_bitmap(premul, tex_w, tex_h, *pg.stroke_bmp,
+                      pg.px + static_cast<float>(pg.stroke_bmp->bearing_x) * pg.mip_scale,
+                      pg.py - static_cast<float>(pg.stroke_bmp->bearing_y) * pg.mip_scale,
+                      pg.st.scale_x * pg.mip_scale, pg.st.scale_y * pg.mip_scale,
+                      pg.st.rotation_deg, pg.pivot_x, pg.pivot_y, pg.g->stroke_color, pg.st.opacity);
+  }
+
+  // ---- Pass 4: Fill + COLRv0/v1 + Underline / Strikethrough + Karaoke Sweep ----
+  for (const auto& pg : prepared) {
+    const RgbaColor fill_col = pg.st.color_override.value_or(pg.g->color);
+    if (pg.fill_bmp) {
+      blit_alpha_bitmap(premul, tex_w, tex_h, *pg.fill_bmp,
+                        pg.px + static_cast<float>(pg.fill_bmp->bearing_x) * pg.mip_scale,
+                        pg.py - static_cast<float>(pg.fill_bmp->bearing_y) * pg.mip_scale,
+                        pg.st.scale_x * pg.mip_scale, pg.st.scale_y * pg.mip_scale,
+                        pg.st.rotation_deg, pg.pivot_x, pg.pivot_y, fill_col, pg.st.opacity);
+    }
+    const float thickness = std::max(1.0F, pg.g->font_size * rs * 0.06F);
+    if (pg.g->underline) {
+      fill_rounded_rect(premul, tex_w, tex_h, pg.px, pg.py + thickness * 1.5F,
+                        pg.g->advance_x * rs, thickness, 0.0F, fill_col);
+    }
+    if (pg.g->strikethrough) {
+      fill_rounded_rect(premul, tex_w, tex_h, pg.px, pg.py - pg.g->font_size * rs * 0.32F,
+                        pg.g->advance_x * rs, thickness, 0.0F, fill_col);
+    }
+  }
+  if (anim != nullptr && !anim->karaoke_rects.empty()) {
+    for (const auto& kr : anim->karaoke_rects) {
+      const std::array<float, 4> clip{
+          static_cast<float>(pad_l) + kr.clip_x0 * rs, static_cast<float>(pad_t) + kr.clip_y0 * rs,
+          static_cast<float>(pad_l) + kr.clip_x1 * rs, static_cast<float>(pad_t) + kr.clip_y1 * rs};
+      for (const auto& pg : prepared) {
+        if (!pg.fill_bmp || pg.g->line_index != kr.line_index) continue;
+        blit_alpha_bitmap(premul, tex_w, tex_h, *pg.fill_bmp,
+                          pg.px + static_cast<float>(pg.fill_bmp->bearing_x) * pg.mip_scale,
+                          pg.py - static_cast<float>(pg.fill_bmp->bearing_y) * pg.mip_scale,
+                          pg.st.scale_x * pg.mip_scale, pg.st.scale_y * pg.mip_scale,
+                          pg.st.rotation_deg, pg.pivot_x, pg.pivot_y, kr.highlight_color,
+                          pg.st.opacity, clip);
+      }
+    }
+  }
+
+  out.pixels.resize(premul.size());
+  const bool bgra = opts.pixel_format == TextPixelFormat::straight_bgra8;
+  for (std::size_t i = 0; i < premul.size(); i += 4) {
+    const std::uint8_t a = premul[i + 3];
+    std::uint8_t r = 0, g = 0, b = 0;
+    if (a == 255) {
+      r = premul[i + 0];
+      g = premul[i + 1];
+      b = premul[i + 2];
+    } else if (a > 0) {
+      const float inv = 255.0F / static_cast<float>(a);
+      r = static_cast<std::uint8_t>(std::min<int>(255, static_cast<int>(std::lround(premul[i + 0] * inv))));
+      g = static_cast<std::uint8_t>(std::min<int>(255, static_cast<int>(std::lround(premul[i + 1] * inv))));
+      b = static_cast<std::uint8_t>(std::min<int>(255, static_cast<int>(std::lround(premul[i + 2] * inv))));
+    }
+    out.pixels[i + 0] = bgra ? b : r;
+    out.pixels[i + 1] = g;
+    out.pixels[i + 2] = bgra ? r : b;
+    out.pixels[i + 3] = a;
+  }
+  return out;
+}
+
+}  // namespace yacut::text

@@ -290,3 +290,258 @@ TEST(SubtitleCodec, WrapWordsToCuesRespectsLimits) {
   EXPECT_EQ(cues[1].text, "three");
   EXPECT_EQ(cues[2].text, "four");
 }
+
+TEST(SubtitleCodec, Utf16BomTranscodingAndInvalidUtf8Policy) {
+  auto encode_utf16 = [](const std::u16string& s, bool big_endian) {
+    std::string out;
+    out.push_back(static_cast<char>(big_endian ? 0xFE : 0xFF));
+    out.push_back(static_cast<char>(big_endian ? 0xFF : 0xFE));
+    for (char16_t u : s) {
+      const char hi = static_cast<char>((u >> 8) & 0xFF);
+      const char lo = static_cast<char>(u & 0xFF);
+      out.push_back(big_endian ? hi : lo);
+      out.push_back(big_endian ? lo : hi);
+    }
+    return out;
+  };
+
+  // UTF-16 LE & BE with ASCII + CJK ("你好") + surrogate pair emoji (U+1F600).
+  const std::u16string srt_u16 =
+      u"1\n00:00:01,000 --> 00:00:02,000\nHi \u4F60\u597D \U0001F600\n";
+  for (bool be : {false, true}) {
+    const std::string raw = encode_utf16(srt_u16, be);
+    EXPECT_EQ(detect_subtitle_format(raw), SubtitleFormat::srt);
+    const auto parsed = parse_srt(raw);
+    ASSERT_TRUE(parsed.has_value());
+    ASSERT_EQ(parsed.value().document.cues.size(), 1U);
+    EXPECT_EQ(parsed.value().document.cues[0].text, "Hi \xE4\xBD\xA0\xE5\xA5\xBD \xF0\x9F\x98\x80");
+  }
+
+  // Lone high surrogate in UTF-16: fail strict, replace with U+FFFD fault-tolerant.
+  std::u16string bad_u16 = u"1\n00:00:01,000 --> 00:00:02,000\nA";
+  bad_u16.push_back(static_cast<char16_t>(0xD800));
+  bad_u16 += u"B\n";
+  const std::string bad_u16_le = encode_utf16(bad_u16, false);
+  SubtitleParseOptions strict{};
+  strict.fault_tolerant = false;
+  const auto bad_u16_strict = parse_srt(bad_u16_le, strict);
+  ASSERT_FALSE(bad_u16_strict.has_value());
+  EXPECT_EQ(bad_u16_strict.error(), ErrorCode::invalid_argument);
+  const auto bad_u16_tol = parse_srt(bad_u16_le);
+  ASSERT_TRUE(bad_u16_tol.has_value());
+  EXPECT_FALSE(bad_u16_tol.value().warnings.empty());
+  EXPECT_EQ(bad_u16_tol.value().document.cues[0].text, "A\xEF\xBF\xBD" "B");
+
+  // Invalid UTF-8 (overlong C0 AF, UTF-8 surrogate ED A0 80, >U+10FFFF F4 90 80 80).
+  const std::string bad_utf8 =
+      "1\n00:00:01,000 --> 00:00:02,000\nX\xC0\xAFY\xED\xA0\x80Z\n";
+  const auto bad_utf8_strict = parse_srt(bad_utf8, strict);
+  ASSERT_FALSE(bad_utf8_strict.has_value());
+  EXPECT_EQ(bad_utf8_strict.error(), ErrorCode::invalid_argument);
+  const auto bad_utf8_tol = parse_srt(bad_utf8);
+  ASSERT_TRUE(bad_utf8_tol.has_value());
+  EXPECT_FALSE(bad_utf8_tol.value().warnings.empty());
+  EXPECT_TRUE(bad_utf8_tol.value().document.cues[0].text.find("\xEF\xBF\xBD") != std::string::npos);
+  const auto asr_out = serialize_subtitle(bad_utf8_tol.value().document, SubtitleFormat::asr_json);
+  ASSERT_TRUE(asr_out.has_value());
+}
+
+TEST(SubtitleCodec, UniformEndLeStartPolicyAcrossAllFormats) {
+  SubtitleParseOptions strict{};
+  strict.fault_tolerant = false;
+
+  const std::string srt_neg = "1\n00:00:03,000 --> 00:00:01,000\nNeg\n\n"
+                              "2\n00:00:02,000 --> 00:00:02,000\nZero\n\n"
+                              "3\n00:00:04,000 --> 00:00:05,000\nGood\n";
+  const std::string vtt_neg = "WEBVTT\n\n00:00:03.000 --> 00:00:01.000\nNeg\n\n"
+                              "00:00:02.000 --> 00:00:02.000\nZero\n\n"
+                              "00:00:04.000 --> 00:00:05.000\nGood\n";
+  const std::string ass_neg =
+      "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+      "Dialogue: 0,0:00:03.00,0:00:01.00,Default,,0,0,0,,Neg\n"
+      "Dialogue: 0,0:00:02.00,0:00:02.00,Default,,0,0,0,,Zero\n"
+      "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,Good\n";
+  const std::string asr_neg = R"({"segments":[
+      {"start":3.0,"end":1.0,"text":"Neg"},
+      {"start":2.0,"end":2.0,"text":"Zero"},
+      {"start":4.0,"end":5.0,"text":"Good"}]})";
+
+  for (const auto& [fmt, text] : std::vector<std::pair<SubtitleFormat, std::string>>{
+           {SubtitleFormat::srt, srt_neg},
+           {SubtitleFormat::vtt, vtt_neg},
+           {SubtitleFormat::ass, ass_neg},
+           {SubtitleFormat::asr_json, asr_neg}}) {
+    const auto strict_res = parse_subtitle(text, fmt, strict);
+    ASSERT_FALSE(strict_res.has_value());
+    EXPECT_EQ(strict_res.error(), ErrorCode::invalid_argument);
+
+    const auto tol_res = parse_subtitle(text, fmt);
+    ASSERT_TRUE(tol_res.has_value());
+    ASSERT_EQ(tol_res.value().document.cues.size(), 1U);
+    EXPECT_EQ(tol_res.value().document.cues[0].text, "Good");
+    bool found_zero_warn = false;
+    for (const auto& w : tol_res.value().warnings) {
+      if (w.find("zero_duration_cue") != std::string::npos) found_zero_warn = true;
+    }
+    EXPECT_TRUE(found_zero_warn);
+  }
+}
+
+TEST(SubtitleCodec, AssDefaultsOverridesEscapesSpansAndCjkKaraoke) {
+  // Omitted PlayRes defaults to 384x288; ScaledBorderAndShadow & WrapStyle preserved.
+  const std::string ass =
+      "[Script Info]\n"
+      "ScaledBorderAndShadow: no\n"
+      "WrapStyle: 2\n\n"
+      "[V4+ Styles]\n"
+      "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+      "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+      "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+      "Style: Default,Inter,40,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,-1,0,0,0,"
+      "100,100,0,0,1,2,1,2,10,10,10,1\n"
+      "Style: Alt,Roboto,30,&H0000FF00,&H0000FFFF,&H00000000,&H00000000,0,-1,0,0,"
+      "100,100,0,0,1,2,1,2,10,10,10,1\n\n"
+      "[Events]\n"
+      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+      "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Base{\\b400\\fnMono\\fs24}Thin"
+      "{\\b700}Heavy{\\rAlt}Alt\\h\\{lit\\}\\nL2\n"
+      "Dialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\\k50}你好{\\k50}世界\n";
+
+  const auto parsed = parse_ass(ass);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(parsed.value().document.play_res_x, 384);
+  EXPECT_EQ(parsed.value().document.play_res_y, 288);
+  EXPECT_FALSE(parsed.value().document.scaled_border_and_shadow);
+  EXPECT_EQ(parsed.value().document.wrap_style, 2);
+  ASSERT_EQ(parsed.value().document.cues.size(), 2U);
+
+  const auto& c0 = parsed.value().document.cues[0];
+  EXPECT_EQ(c0.text, "BaseThinHeavyAlt\xC2\xA0{lit}\nL2");
+  ASSERT_TRUE(c0.spans.size() >= 4U);
+  EXPECT_TRUE(c0.spans[0].style.bold);  // inherited from Default style
+  EXPECT_FALSE(c0.spans[1].style.bold);  // \b400
+  ASSERT_TRUE(c0.spans[1].style.font_family.has_value());
+  EXPECT_EQ(*c0.spans[1].style.font_family, "Mono");
+  ASSERT_TRUE(c0.spans[1].style.font_size.has_value());
+  EXPECT_EQ(*c0.spans[1].style.font_size, 24.0);
+  EXPECT_TRUE(c0.spans[2].style.bold);  // \b700
+  EXPECT_TRUE(c0.spans[3].style.italic);  // \rAlt
+
+  SubtitleSerializeOptions ser_opts{};
+  ser_opts.emit_word_timestamps = true;
+  ser_opts.emit_inline_tags = true;
+  const auto serialized = serialize_ass(parsed.value().document, ser_opts);
+  ASSERT_TRUE(serialized.has_value());
+  EXPECT_TRUE(serialized.value().find("ScaledBorderAndShadow: no") != std::string::npos);
+  EXPECT_TRUE(serialized.value().find("WrapStyle: 2") != std::string::npos);
+  EXPECT_TRUE(serialized.value().find("\\{lit\\}") != std::string::npos);
+  EXPECT_TRUE(serialized.value().find("\\h") != std::string::npos);
+  // CJK karaoke words must not get an injected ASCII space.
+  EXPECT_TRUE(serialized.value().find("{\\k50}你好{\\k50}世界") != std::string::npos);
+
+  const auto reparsed = parse_ass(serialized.value());
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(reparsed.value().document.cues[0].text, c0.text);
+  EXPECT_EQ(reparsed.value().document.cues[1].text, "你好世界");
+}
+
+TEST(SubtitleCodec, VttAndSrtRoundTripEntitiesSettingsSpansAndEscaping) {
+  const std::string vtt =
+      "WEBVTT\n\n"
+      "00:00:01.000 --> 00:00:03.000 vertical:rl region:r1 align:start size:80% "
+      "position:20%,line-left line:-1,end\n"
+      "<v Bob>A &amp; B &lt;3&gt; &nbsp;&lrm;&rlm; <unknown> <b>bold</b></v>\n";
+  const auto parsed = parse_vtt(vtt);
+  ASSERT_TRUE(parsed.has_value());
+  ASSERT_EQ(parsed.value().document.cues.size(), 1U);
+  const auto& c = parsed.value().document.cues[0];
+  EXPECT_EQ(c.vtt_vertical, "rl");
+  EXPECT_EQ(c.vtt_region, "r1");
+  ASSERT_TRUE(c.vtt_size.has_value());
+  EXPECT_EQ(*c.vtt_size, 80.0);
+  ASSERT_TRUE(c.vtt_line_number.has_value());
+  EXPECT_EQ(*c.vtt_line_number, -1);
+  EXPECT_EQ(c.vtt_line_align, "end");
+  EXPECT_EQ(c.vtt_position_align, "line-left");
+  EXPECT_EQ(c.speaker_id, "Bob");
+  EXPECT_TRUE(c.text.find("A & B <3>") != std::string::npos);
+  EXPECT_TRUE(c.text.find("\xC2\xA0\xE2\x80\x8E\xE2\x80\x8F") != std::string::npos);
+  EXPECT_TRUE(c.text.find("<unknown>") != std::string::npos);
+
+  // Round-trip spans, settings, and escaping of "-->" & "\n\n".
+  auto doc = parsed.value().document;
+  yacut::text::SubtitleCue tricky{};
+  tricky.start = milliseconds{4000};
+  tricky.end = milliseconds{6000};
+  tricky.speaker_id = "Alice";
+  tricky.text = "a --> b\n\nc";
+  tricky.words = {{"Hi", milliseconds{4000}, milliseconds{5000}, 1.0F, "Alice"},
+                  {"there", milliseconds{5000}, milliseconds{6000}, 1.0F, "Alice"}};
+  doc.cues.push_back(tricky);
+
+  SubtitleSerializeOptions ser_opts{};
+  ser_opts.emit_word_timestamps = true;
+  const auto out_vtt = serialize_vtt(doc, ser_opts);
+  ASSERT_TRUE(out_vtt.has_value());
+  EXPECT_TRUE(out_vtt.value().find("vertical:rl") != std::string::npos);
+  EXPECT_TRUE(out_vtt.value().find("line:-1,end") != std::string::npos);
+  EXPECT_TRUE(out_vtt.value().find("<b>bold</b>") != std::string::npos);
+  EXPECT_TRUE(out_vtt.value().find("<v Alice>Hi <00:00:05.000>there</v>") != std::string::npos);
+
+  // Without word timestamps, tricky cue's "-->" & "\n\n" must be escaped so reparsing keeps 2 cues.
+  ser_opts.emit_word_timestamps = false;
+  const auto out_vtt2 = serialize_vtt(doc, ser_opts);
+  ASSERT_TRUE(out_vtt2.has_value());
+  EXPECT_TRUE(out_vtt2.value().find("--&gt;") != std::string::npos);
+  const auto reparsed = parse_vtt(out_vtt2.value());
+  ASSERT_TRUE(reparsed.has_value());
+  ASSERT_EQ(reparsed.value().document.cues.size(), 2U);
+
+  // SRT strikeout round-trip.
+  const std::string srt_strike = "1\n00:00:01,000 --> 00:00:02,000\n<s>struck</s>\n";
+  const auto srt_p = parse_srt(srt_strike);
+  ASSERT_TRUE(srt_p.has_value());
+  ASSERT_EQ(srt_p.value().document.cues[0].spans.size(), 1U);
+  EXPECT_TRUE(srt_p.value().document.cues[0].spans[0].style.strikeout);
+  const auto srt_s = serialize_srt(srt_p.value().document);
+  ASSERT_TRUE(srt_s.has_value());
+  EXPECT_TRUE(srt_s.value().find("<s>struck</s>") != std::string::npos);
+}
+
+TEST(SubtitleCodec, AsrJsonIntegerSpeakerSegmentRewrapAndScriptSpacing) {
+  // Integer speaker IDs + multi-speaker segment routed through wrap_words_to_cues + accented Latin.
+  const std::string asr = R"({
+    "language": "fr",
+    "segments": [
+      {
+        "start": 0.0,
+        "end": 3.0,
+        "speaker": 0,
+        "words": [
+          {"word": "café", "start": 0.0, "end": 0.5, "speaker": 0},
+          {"word": "au", "start": 0.5, "end": 1.0, "speaker": 0},
+          {"word": "lait", "start": 1.0, "end": 1.5, "speaker": 0},
+          {"word": "merci", "start": 1.6, "end": 2.5, "speaker": 1}
+        ]
+      },
+      {
+        "start": 4.0,
+        "end": 5.0,
+        "speaker": 2,
+        "words": [
+          {"word": "你好", "start": 4.0, "end": 4.5},
+          {"word": "世界", "start": 4.5, "end": 5.0}
+        ]
+      }
+    ]
+  })";
+  const auto parsed = parse_asr_json(asr);
+  ASSERT_TRUE(parsed.has_value());
+  ASSERT_EQ(parsed.value().document.cues.size(), 3U);
+  EXPECT_EQ(parsed.value().document.cues[0].speaker_id, "0");
+  EXPECT_EQ(parsed.value().document.cues[0].text, "café au lait");
+  EXPECT_EQ(parsed.value().document.cues[1].speaker_id, "1");
+  EXPECT_EQ(parsed.value().document.cues[1].text, "merci");
+  EXPECT_EQ(parsed.value().document.cues[2].speaker_id, "2");
+  EXPECT_EQ(parsed.value().document.cues[2].text, "你好世界");
+}
