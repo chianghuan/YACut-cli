@@ -13,13 +13,13 @@
 
 ```mermaid
 flowchart TB
-    M7["7. 字幕 I/O 与 Agent-Native CLI<br/>SRT/VTT/ASS 解析 · 软字幕封包 · 命令行闭环"]
-    M4["4. 草稿数据模型与时间线接入<br/>L3 字体资产 · L2 文本片段 · L1 热更样式与校验"]
-    M6["6. 文字动效与词级时间驱动<br/>入出场/逐字动效 · 卡拉OK词级高亮 · 联动 .yafx"]
-    M5["5. 渲染管线集成与缓存<br/>RenderPlan 算子 · 静态纹理/Atlas 缓存 · HDR 色彩"]
-    M3["3. 字形光栅化与样式合成<br/>Bitmap/SDF/轮廓 · 多级描边/阴影/底板 · Emoji"]
-    M2["2. 文本塑形与排版引擎<br/>BiDi/分段 · Shaping · CJK 断行 · 几何包围盒"]
-    M1["1. 字体资产与管理<br/>加载/系统发现 · Fallback 链 · 确定性快照"]
+    M7["7. 字幕 I/O 与 Agent-Native CLI\nSRT/VTT/ASS 解析 · 软字幕封包 · 命令行闭环"]
+    M4["4. 草稿数据模型与时间线接入\nL3 字体资产 · L2 文本片段 · L1 热更样式与校验"]
+    M6["6. 文字动效与词级时间驱动\n入出场/逐字动效 · 卡拉OK词级高亮 · 联动 .yafx"]
+    M5["5. 渲染管线集成与缓存\nRenderPlan 算子 · 静态纹理/Atlas 缓存 · HDR 色彩"]
+    M3["3. 字形光栅化与样式合成\nBitmap/SDF/轮廓 · 多级描边/阴影/底板 · Emoji"]
+    M2["2. 文本塑形与排版引擎\nBiDi/分段 · Shaping · CJK 断行 · 几何包围盒"]
+    M1["1. 字体资产与管理\n加载/系统发现 · Fallback 链 · 确定性快照"]
 
     M7 --> M4
     M4 --> M6
@@ -34,7 +34,7 @@ flowchart TB
 
 | 模块 | 建议归属目录 | 核心职责 | 与现有引擎的衔接点 |
 | --- | --- | --- | --- |
-| **1. 字体资产与管理** | `src/yacut/text/` + `src/yacut/platform/` | 工程随附字体加载（`.ttf`/`.otf`/`.ttc`/`.woff2`）、内置兜底字体、可选 OS 系统字体发现、Family/Weight/Variable Font 匹配、多级 Fallback 链（中英/CJK/Emoji/生僻字）、线程安全不可变快照 | 参照 `EffectPackageRegistry` 的 `clone_snapshot()` 模式，支撑 `retarget` / `clone()` 并发安全 |
+| **1. 字体资产与管理** | `src/yacut/text/` + `src/yacut/platform/` | 工程随附字体加载（Phase 1B 支持 `.ttf`/`.otf`/`.ttc`/`.otc`/`.woff`，`.woff2` 延后至 Phase 2）、内置兜底字体、可选 OS 系统字体发现、Family/Weight/Variable Font 匹配、多级 Fallback 链（中英/CJK/Emoji/生僻字）、线程安全不可变快照 | 参照 `EffectPackageRegistry` 的 `clone_snapshot()` 模式，支撑 `retarget` / `clone()` 并发安全 |
 | **2. 文本塑形与排版引擎** | `src/yacut/text/`（纯逻辑，零 GPU 依赖） | UTF-8 解析、Unicode BiDi（双向文本）、Script/富文本 Span 切分、Shaping（Glyph ID/Kerning/Ligature/Tracking）、UAX #14 断行（含 CJK 避头尾与标点）、对齐与行高、可选竖排、整体与逐字/逐词几何度量 | 整体包围盒直连 `query_clip_bounds` / `hit_test`；逐词坐标供卡拉 OK 与动效消费 |
 | **3. 字形光栅化与样式合成** | `src/yacut/text/` | 位图/SDF/矢量轮廓提取、Glyph Atlas 缓存、填充（纯色/渐变）、多级描边（外描边防尖刺）、阴影（偏移/模糊）、背景框/圆角胶囊底板、下划线/删除线、彩色 Emoji | sRGB 字形正确转入线性预乘工作空间（`RGBA16F` / `bt709_sdr` / `bt2020_hdr` / `aces_cg`），支持 HDR **参考白亮度（Reference White，如 203 nits）** |
 | **4. 草稿模型与时间线接入** | `src/yacut/draft/` + `docs/schema/` | **L3** 注册字体资产与外部字幕引用；**L2** 新增 `ClipKind::text`（或字幕轨）与时间窗口；**L1** 热更文案/样式/关键帧（修改文字与颜色不重建 L3/L2）；Schema 扩展与离线校验 | 对齐 [`draft_model.hpp`](../src/yacut/draft/draft_model.hpp) 三段式规范与 [`draft.v1.schema.json`](schema/draft.v1.schema.json) |
@@ -57,9 +57,9 @@ flowchart TB
 | **2a. 文本塑形（Shaping）** | **HarfBuzz** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **Old MIT**（静态链接零障碍，行业事实标准） | DirectWrite / CoreText / Pango（LGPL v2.1+）：跨端字距/行高不一致，不推荐作主排版核 |
 | **2b. 双向文本（Unicode BiDi）** | **SheenBidi** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **Apache-2.0**（纯 C、零依赖、极轻、商业闭源静态链接合规） | **FriBidi**（**LGPL v2.1+**，商业闭源须动态链接）；**ICU**（Unicode-3.0，数据文件 ~30MB 偏重） |
 | **2c. 断行与字素/词边界（UAX #14 / #29）** | **libunibreak** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **zlib/libpng**（纯 C、零依赖、商业闭源静态链接零障碍） | **ICU**（Unicode-3.0，重）；自研简化规则（难以覆盖完整 CJK 避头尾与复杂 Emoji ZWJ 序列） |
-| **3a. 字形光栅化与轮廓提取** | **FreeType 2** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL**（商业闭源合规）；支持灰度/LCD、Variable Font、轮廓 Path、CBDT/COLR | **Skia**（BSD-3，体量过大且与现有 Metal/Vulkan/ACES 管线冲突）；OS 原生光栅化（跨端像素不一致） |
-| **3b. 2D 矢量样式合成（描边/渐变/圆角底板/OT-SVG）** | **自研/复用仓库内置 ThorVG** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **MIT**（仓库统一集成 `third_party/thorvg` `v1.0.0` 用于 SVG/Lottie/矢量渲染，零新增外部重依赖） | **Cairo**（LGPL v2.1 / MPL-1.1，偏重）；**Skia**（BSD-3，过重）；GPU MSDF 路径可选 **msdfgen**（MIT） |
-| **3c. 彩色 Emoji 渲染** | **FreeType（CBDT/CBLC 位图 + COLRv0/v1）+ ThorVG（OT-SVG）** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL + MIT**（配合开源 Noto Color Emoji 跨端统一） | 系统 Emoji 渲染（Apple/Segoe）存在版权与跨端视觉差异，不适合无头一致渲染 |
+| **3a. 字形光栅化与轮廓提取** | **FreeType 2** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL**（商业闭源合规）；Phase 1B 支持灰度/轮廓 Path/Variable Font/COLRv0·v1（CBDT PNG 与 OT-SVG 延后至 Phase 2） | **Skia**（BSD-3，体量过大且与现有 Metal/Vulkan/ACES 管线冲突）；OS 原生光栅化（跨端像素不一致） |
+| **3b. 2D 矢量样式合成（描边/渐变/圆角底板/COLR/9-Slice）** | **自研/复用仓库内置 ThorVG** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **MIT**（仓库统一集成 `third_party/thorvg` `v1.0.0` 用于 SVG/Lottie/COLR 矢量合成，零新增外部重依赖；OT-SVG 延后至 Phase 2） | **Cairo**（LGPL v2.1 / MPL-1.1，偏重）；**Skia**（BSD-3，过重）；GPU MSDF 路径可选 **msdfgen**（MIT） |
+| **3c. 彩色 Emoji 渲染** | **Phase 1B：FreeType（COLRv0/v1）+ ThorVG**<br>**Phase 2：扩展 CBDT PNG + OT-SVG** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL + MIT**（Phase 1B 统一内置 **Noto Color Emoji COLRv1 矢量 TTF**，OFL-1.1，零新增解码依赖） | 系统 Emoji 渲染（Apple/Segoe）存在版权与跨端视觉差异，不适合无头一致渲染 |
 | **5. GPU 合成与 HDR 色彩** | **复用 YACut 现有 Metal / Vulkan / CPU Renderer** | ✅ Vulkan + CPU | ✅ Metal + CPU | ✅ Vulkan + CPU | ⏳ Metal + CPU | ⏳ Vulkan + CPU | ⏳ Vulkan + CPU | 自有代码（与 `RGBA16F` / `bt2020_hdr` / `aces_cg` 原生贯通） | — |
 | **7a. SRT / WebVTT 解析与生成** | **自研纯 C++20 模块** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | 自有代码（零依赖、易做 Fuzz 模糊测试） | 无须引入第三方库 |
 | **7b. ASS / SSA 支持** | **一期：自研解析映射至内部模型**<br>**二期可选：`libass` 旁路** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | 自研零风险；**`libass` 本体为 ISC（等同 MIT）**，但强依赖 **FriBidi（LGPL v2.1+）**，商业闭源引入时须动态链接 FriBidi 并设 `-DYACUT_ENABLE_LIBASS=OFF/ON` 开关 | `libass` 是完整兼容复杂粉丝字幕/卡拉 OK 特效的唯一实用方案，但与 YACut 原生 `.yafx`/HDR 管线需隔离为独立渲染源 |
@@ -70,8 +70,26 @@ flowchart TB
 - **轻量核心组合（一期推荐）**：`FreeType 2 (FTL)` + `HarfBuzz (MIT)` + `SheenBidi (Apache-2.0)` + `libunibreak (zlib)` + 仓库统一集成的 `third_party/thorvg`（`v1.0.0`, MIT）+ 自研 `SRT/VTT/基础ASS` 解析器。
 - **体积与合规优势**：无 ICU 数据包膨胀、无 Skia 构建与显存冲突、无任何 GPL/AGPL 依赖、静态链接完全符合商业闭源要求，且在 Windows / macOS / 无头 Linux / 移动端输出**比特级/像素级一致**的字幕画面。
 - **渲染路径分阶段建议**：
-  - **Phase 1（MVP）**：CPU 排版 + CPU 光栅化（含描边/阴影/底板）→ 预乘 sRGB 上传至现有 GPU 纹理（经 `ColorNormalizeOp` 进线性工作空间与 HDR 参考白缩放）+ 静态字幕整块纹理缓存。实现周期短、三端天然一致、静态字幕每帧开销几乎为零。
-  - **Phase 2（动态增强）**：引入 Glyph Atlas 缓存与词级/逐字 Quad 批量提交，支撑高频逐字动效、卡拉 OK 实时扫色与 3D/曲线变形。
+  - **Phase 1B（MVP 硬烧录）**：CPU 排版 + CPU 4-Pass 样式光栅化 → 输出 **Straight-Alpha `BGRA8`/`RGBA8`（sRGB8 + 线性 Alpha，内部预乘合成后在输出端单次解预乘）**，供阶段 1 `ColorNormalizeOp` 与阶段 2 Post-ODT 终端 Sink 直接做线性化与色域/亮度映射（杜绝双重预乘与非线性 EOTF 暗边 Halo），配合静态字幕整块纹理缓存。实现周期短、三端天然一致、静态字幕每帧开销几乎为零。
+  - **Phase 2（动态增强）**：引入 GPU Glyph Atlas 缓存与词级/逐字 Instanced Quad 批量提交，支撑高频逐字动效、卡拉 OK 实时扫色与 3D/曲线变形。
+
+### 2.3 字体能力边界、线程安全与确定性契约（Phase 1B）
+
+1. **内建三方能力对齐（Phase 1B 零新增依赖）**：
+   - **支持字体格式**：`.ttf`、`.otf`、`.ttc`/`.otc`、`.woff`（复用 FreeType `ftgzip`）。仓库内置 `ftoption.h` 默认关闭 `FT_CONFIG_OPTION_USE_BROTLI`，因此 **Phase 1B 不支持 `.woff2`**，`draft_validator` 遇到 `.woff2` 必须返回 `ErrorCode::unsupported_format`（`UNSUPPORTED_FONT_FORMAT`）；`.woff2` 延后至 Phase 2 引入 MIT `brotli` 后开放。
+   - **彩色 Emoji 统一路径**：Phase 1B 标准化采用 **COLRv0/v1**（配合 `Noto Color Emoji` COLRv1 矢量 TTF，OFL-1.1），通过 `FT_Get_Color_Glyph_Paint` / `FT_Get_Color_Glyph_Layer` 经仓库内置 `third_party/thorvg`（`v1.0.0`, MIT）矢量合成。**CBDT/CBLC PNG**（`FT_CONFIG_OPTION_USE_PNG` 已关闭）与 **OT-SVG**（`FT_CONFIG_OPTION_SVG` / `svg.c` 已关闭）明确延后至 Phase 2（升级路径：CBDT/sbix PNG 可复用 ThorVG 内置 `tvgLodePng.cpp` 或引入 `libpng`；OT-SVG 启用 `FT_CONFIG_OPTION_SVG` 并通过 `SVG_RendererHooks` 桥接 `yacut_thorvg`）。
+2. **线程安全 `FontRegistry` 与 FreeType 确定性配置**：
+   - **不可变内存快照**：`FontRegistry::clone_snapshot()` 持有不可变堆内存缓冲（`std::shared_ptr<const std::vector<uint8_t>>`，单字体上限 `64–128 MiB`），规避 `FT_New_Face` 文件句柄占用/Windows 文件锁及 `mmap` 的 `SIGBUS` 风险。
+   - **HarfBuzz 塑形（无锁且天然 Unhinted）**：通过 `hb_blob_create(..., HB_MEMORY_MODE_READONLY)` 构造不可变 `hb_face_t` / `hb_font_t`，并**统一使用 `hb_ot_font_set_funcs(hb_font)`**（**禁止**使用非线程安全的 `hb_ft_font_create`）。直接读取 OpenType 表既保证在 `clip_io_exec` 多工作线程间完全无锁并发，又天然以设计单位（Design Units）浮点度量输出无 Hinting 的跨分辨率一致排版。
+   - **FreeType 光栅化/轮廓提取（线程局部隔离）**：每个工作线程维护独立的 `thread_local FT_Library` 与 `thread_local` LRU `FT_Face` 缓存（键为 `(font_id, face_index)`，通过 `FT_New_Memory_Face` 打开），光栅化与轮廓加载**始终传入 `FT_LOAD_NO_HINTING`**。
+   - **确定性与构建裁剪**：在 `third_party/freetype/config/freetype/config/ftoption.h` 中取消定义 `FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES`（阻断宿主机 `FREETYPE_PROPERTIES` 环境变量引发的渲染漂移），并关闭无用的 `FT_CONFIG_OPTION_USE_LZW`、`FT_CONFIG_OPTION_MAC_FONTS` 与 `TT_CONFIG_OPTION_BDF`。
+3. **字体解析、集合、可变字体、合成样式与系统发现**：
+   - **`.ttc`/`.otc` 字体集合**：加载时枚举全部子字面（`face_index = -1` 获取总数 → 遍历 `0..num_faces-1`），按 `(family, weight, italic, lang/script)` 建索引，并在 L3 `DraftAsset` 支持可选 `face_index`（默认 `0`）。
+   - **可变字体（Variable Fonts）**：将 `font_weight`→`wght`、`italic`→`ital`/`slnt`、`font_size`→`opsz` 钳位至对应轴合法区间，并强制**双端同步**：将完全一致的设计轴坐标同时下发给 `hb_font_set_variations()` 与 `FT_Set_Var_Design_Coordinates()`。
+   - **合成粗体 / 斜体（Synthetic Bold / Italic）**：无真实粗体/斜体字面或可变轴时，在**描边扩张之前**对轮廓执行 `FT_Outline_Embolden`（并在排版期同步补偿 advance 宽度）与确定性斜切变换（`~12°` / `0.2125` 倾角）。
+   - **逐字素簇 Fallback 链**：按 UAX #29 字素簇粒度解析字体（绝不拆散 Emoji ZWJ/肤色修饰/组合变音符号），尊重变体选择符 `U+FE0E`（文本样式）/ `U+FE0F`（彩色 Emoji 样式）。优先级：`span.font_asset_id` → `clip`/`track` `font_asset_id` → `font_family` → 按 Script 感知的内置兜底字体（Latin → CJK → Emoji）→ `.notdef`（GID 0）+ `missing_glyph` 诊断告警。
+   - **系统字体发现开关**：提供 `FontDiscoveryMode::bundled_only`（无头/CI 默认，严格确定性）与 `FontDiscoveryMode::system_fallback`（Linux 目录扫描覆盖 `~/.local/share/fonts`、`/usr/local/share/fonts`、`/usr/share/fonts`，配合仅读头部的元数据缓存）。
+   - **Phase 2 竖排（`vertical_rl`）前置契约**：需具备 UAX #50 竖排字符朝向（`U`/`R`）、`HB_DIRECTION_TTB` + OpenType `vert`/`vrt2` 特性，以及在 `!FT_HAS_VERTICAL` 字体上的合成竖排步进兜底。
 
 ---
 
@@ -92,9 +110,31 @@ flowchart TB
 | **AI/结构化词级字幕** | **ASR 词级 JSON**（Whisper / Deepgram / ElevenLabs / 剪映等结构化输出） | **AI Agent 与口播短视频最核心来源**；包含毫秒级 `word` 词级时间戳、说话人分离（`speaker_id`）与置信度 | **自研适配器**：基于仓库已内置的 `nlohmann/json`，映射为 YACut 原生词级字幕轨道，驱动自动断句与卡拉 OK 逐词高亮 | 复用仓库已有 `third_party/nlohmann/json.hpp`（**MIT**，零新增） | **Phase 1（必选）** |
 | **歌词同步字幕** | **LRC / Enhanced LRC (`.lrc`)** | 音乐 MV、唱见/翻唱视频、播客歌词同步；Enhanced LRC 支持 `<mm:ss.xx>` 词级时间戳 | **自研**纯 C++20 轻量解析器（按行/词时间戳直接生成 YACut 字幕片段） | 自有代码（零依赖） | **Phase 2（按需）** |
 | **广播/OTT 专业字幕** | **TTML / IMSC1 / EBU-TT-D / DFXP (`.ttml` / `.xml`)** | Netflix / Apple TV+ / Disney+ / 欧洲广播联盟（EBU）专业交付；支持 HDR `itts:luminanceGain` 亮度元数据与 CMAF/MP4 `stpp` 封包 | **半自研（XML 解析用库 + 语义映射自研）**：底层用轻量 XML 库解析 DOM，提取 `<p begin end>` 与核心样式映射到内部模型 | **`pugixml`（MIT）** 或 **`expat`（MIT）**，商业闭源静态链接零障碍 | **Phase 2 / 3（专业 OTT 按需）** |
-| **容器内封文本流** | **MOV Text / 3GPP Timed Text (`tx3g` / `mov_text`)** | MP4 / MOV 容器标准软字幕轨（QuickTime / iOS / macOS / 常见桌面播放器原生支持开关字幕） | **用库（复用现有 FFmpeg）**：通过 `libavformat` / `libavcodec` 读取解封装文本包或将内部字幕流写入 MP4/MOV 软字幕轨 | 复用现有动态链接 FFmpeg（**LGPL v2.1+**，零新增依赖） | **Phase 1（探测与读取）**<br>**Phase 2（软封包导出）** |
+| **容器内封文本流** | **MOV Text / 3GPP Timed Text (`tx3g` / `mov_text`)** | MP4 / MOV 容器标准软字幕轨（QuickTime / iOS / macOS / 常见桌面播放器原生支持开关字幕） | **用库（复用现有 FFmpeg）**：通过 `libavformat` / `libavcodec` 读取解封装文本包或将内部字幕流写入 MP4/MOV 软字幕轨 | 复用现有动态链接 FFmpeg（**LGPL v2.1+**，零新增依赖） | **Phase 1A（基础软封包已落地）**<br>**Phase 1B（`styl` 样式、clear packet、重叠拆分）** |
 | **广电嵌入式闭路字幕** | **CEA-608 / CEA-708 (Closed Captions)** | 北美广电（ATSC）、电视录像、部分专业摄影机 H.264/HEVC/MPEG-2 视频码流 SEI 载荷中携带的闭路字幕 | **用库（仅走 FFmpeg 侧）**：通过 FFmpeg `AV_FRAME_DATA_A53_CC` / `cc_dec` 读取文本；⚠️ **严禁引入 `CCExtractor`** | FFmpeg 路径为动态链接 **LGPL v2.1+**；⚠️ `CCExtractor` 为 **GPLv2**，商业闭源禁用 | **Phase 3 / 观察性按需** |
 | **光盘/广播位图字幕** | **PGS (`.sup` 蓝光) / VobSub (`.idx`/`.sub` DVD) / DVB Subtitle** | 蓝光原盘（MKV/M2TS）、DVD 翻录、数字电视 TS 广播流；**本质是带 Alpha 的位图序列而非文本**，不可改字体/改文案（除非外部 OCR） | **用库（复用现有 FFmpeg）**：通过 `libavcodec`（`pgssub` / `dvdsub` / `dvbsub`）解码出 `AVSubtitleRect` RGBA 位图，作为透明图像层叠加（仅支持硬烧录/透传，不转为可编辑文字） | 复用现有动态链接 FFmpeg（**LGPL v2.1+**，零新增依赖） | **Phase 2（`probe` 识别 + 按需硬烧录）** |
+
+#### 3.1.1 字幕编解码器边界与容错契约
+
+1. **字符编码契约**：
+   - 内部与输出统一采用 **UTF-8**（默认无 BOM，支持 `SubtitleSerializeOptions::emit_bom` 可选写出）。
+   - 输入解码（`subtitle_codec_internal`）自动剥离 UTF-8 BOM（`EF BB BF`），识别 **UTF-16 LE（`FF FE`）** 与 **UTF-16 BE（`FE FF`）** BOM 并带严格代理对校验转码为 UTF-8。
+   - 非法 UTF-8 序列（过长编码、截断尾字节、`> U+10FFFF`、UTF-8 编码代理项 `U+D800..U+DFFF`）：`fault_tolerant == false` 时返回 `ErrorCode::invalid_argument`；`fault_tolerant == true` 时按 **WHATWG maximal-subpart** 规则替换为 `U+FFFD` 并输出告警（避免 `serialize_asr_json` 触发 `nlohmann::json::dump()` 异常）。无 BOM 的历史编码（GBK / Shift-JIS）不在解析器职责内，需调用方先转 UTF-8。
+2. **统一 `end <= start` 与单轨重叠策略**：
+   - `parse_srt` / `parse_vtt` / `parse_ass` / `parse_asr_json` 行为一致：`end < start` 在严格模式下报错（`invalid_argument`），容错模式下告警并丢弃；`end == start` 统一告警 `zero_duration_cue` 并丢弃（绝不输出零时长 Cue/Packet）。
+   - 单轨内时间重叠的 Cue 在 `SubtitleDocument` 中完整保留并按 `(start, end, original_index)` 稳定排序：`burn_in` 按 `anchor_preset` 垂直堆叠（或遵循显式 `\pos`/layer）；`mov_text`（`tx3g`）在封包期拆分为不重叠的多行数据包（见 §3.3）。
+3. **ASS 解析与序列化契约（`parse_ass` / `serialize_ass`）**：
+   - 缺省 `[Script Info]` 的 `PlayResX`/`PlayResY` 按 ASS 规范默认为 **`384×288`**（而非 `1920×1080`）；在 `SubtitleDocument` 保留 `ScaledBorderAndShadow`（默认 `yes`）与 `WrapStyle`（`0..3`，默认 `0`）。
+   - `parse_ass_text` 在应用行内覆写标签前先继承基础 `SubtitleStyle`，支持 `\r[style]`、`\b0`/`\b1`/`\b<weight>`（如 `\b700`）、`\fn`、`\fs`；映射 `\N` → `\n`、`\n` 遵循 `WrapStyle`、`\h` → 不换行空格 `U+00A0`（非 ASCII 空格）。
+   - `escape_ass_text` / `serialize_ass` 转义字面 `{`、`}`、`\`，写出 `cue.spans[]`，且对 CJK 卡拉 OK（`\k`）词组使用脚本感知间距（不盲插 ASCII 空格）。
+4. **WebVTT 与 SRT 往返契约**：
+   - `parse_vtt` 保留整数 `line:-1`/`line:0`、`size:`、`vertical:`、`region:` 及带逗号对齐的 `position`/`line`；反转义 HTML/VTT 实体（`&amp;`、`&lt;`、`&gt;`、`&nbsp;`、`&lrm;`、`&rlm;`）；保留未知 `<...>` 字面文本。
+   - `serialize_vtt` 写出 `cue.spans[]`，在 `emit_word_timestamps == true` 时保留 `<v Speaker>`，并对 Cue 正文中的 `-->`（`--&gt;`）与 `\n\n` 做转义。
+   - `serialize_srt` 对 `strikeout` span 写出 `<s>...</s>`。
+5. **ASR JSON 与 `wrap_words_to_cues` 契约**：
+   - `read_speaker` 同时兼容字符串（`"SPEAKER_00"`）与整数（`0` → `"0"`，Deepgram/pyannote）说话人 ID。
+   - `parse_asr_json` 当 `segments[]` 含 `words[]` 且超出 `max_chars_per_cue` / `max_cue_duration` 或发生说话人切换时，统一经 `wrap_words_to_cues` 重新断句。
+   - 共享 `needs_space_between(prev, next)` 遵循 Unicode Script 感知规则：CJK/假名/谚文/泰/老挝/高棉/缅甸文不自动插空格；拉丁文（含重音拉丁如 `café`+`au`）、西里尔、希腊、阿拉伯、希伯来与数字之间按需插空格（标点抑制除外），移除 `subtitle_asr_json.cpp` 中的无条件空格拼接。
 
 ### 3.2 “自研 vs 用库”核心决策总结
 
@@ -156,10 +196,12 @@ struct ExportSubtitleOptions {
   SubtitleSidecarFormat sidecar_format = SubtitleSidecarFormat::none;
   // 空列表表示全部字幕轨；非空时仅导出指定 track_id（多语言并存时可筛选主轨）。
   std::vector<std::string> track_ids;
+  // Phase 2（仅 MKV 软封包生效，默认关闭）：是否将字体附件嵌入容器，受 §5.4 许可边界约束。
+  bool embed_fonts = false;
 };
 ```
 
-   - **Export Preset 默认值**：[`presets.hpp`](../src/yacut/editor/presets.hpp) 中的各档 Export Preset 可携带默认 `ExportSubtitleOptions`（例如短视频 Preset 默认 `burn_in`，专业母版/归档 Preset 可选 `none` 或 `soft_mux`）。
+   - **Export Preset 默认值**：[`presets.hpp`](../src/yacut/editor/presets.hpp) 中的各档 Export Preset 可携带默认 `ExportSubtitleOptions`（短视频 Preset 默认 `burn_in`；**ProRes 母版/代理及透明通道 Preset（`preserve_alpha == true`）默认 `SubtitleExportMode::none`**，确保输出干净母版且不与 Phase 1A/带字幕草稿冲突）。
    - **CLI 参数覆写（`yacut export`）**：
      - `--subtitles burn|soft|none`（覆写 `subtitle.mode`，默认沿用 Preset / `burn`）
      - `--subtitle-codec auto|mov_text|srt|ass|vtt`（覆写 `subtitle.soft_codec`，仅 `soft` 生效）
@@ -168,7 +210,23 @@ struct ExportSubtitleOptions {
    - **Preflight 一致性校验（`validate_preset_compatibility()`）**：
      - 纯音频导出（`video.enabled == false`）时禁止 `burn_in` / `soft_mux`（允许 `none + sidecar`）；
      - 容器与软字幕编码不兼容时（如 `mp4` 指定 `webvtt`，或 `webm` 指定 `mov_text`/`ass`）直接报错阻断；
-     - `burn_in` 模式下若存在多条同时间重叠的字幕轨且未通过 `track_ids` 过滤，输出诊断告警提示。
+     - `subtitle.track_ids` 中若包含草稿不存在的轨道 ID，直接返回错误 `UNKNOWN_SUBTITLE_TRACK_ID`；
+     - `burn_in` 模式下针对**实际生效的已选轨道集合**检测时间重叠（只要已选集合中 `>= 2` 条轨重叠即输出诊断告警，无论 `track_ids` 是否为空）；
+     - 当 `mode != soft_mux` 却显式设置了 `soft_codec != auto_select` 时输出告警提示。
+
+#### 导出封包、旁挂去重与时间同步细则
+
+1. **ASS `PlayRes` 导出缩放**：`prepare_subtitle_export` 严禁在不做坐标缩放的情况下直接用画布分辨率覆盖外部 `.ass` 的 `play_res_x/y`。对于 ASS 软封包/旁挂透传应保留源 `play_res_x/y`；若需归一化至画布空间，必须同步等比缩放 `font_size`、`outline_width`、`shadow_depth`、`margin_l/r/v` 与 `\pos(x,y)`。
+2. **`export_in` / `export_out` 区间裁剪同步裁剪 `cue.words[]`**：将 Cue 钳位到 `[export_in, export_out)` 并平移 `-export_in` 时，同步剔除区间外的 `cue.words[]`，并将保留词的时间戳 `start`/`end` 钳位并平移 `-export_in`。
+3. **多轨 `sidecar` 大小写不敏感去重**：单轨输出 `<stem>.<ext>`；多轨以清洗后的 `language`（非空时）或 `track_id` 作为后缀 token，在**大小写不敏感（`ascii_lower`）**的 `used_names` 集合中判重（防止 Windows/macOS 下 `en` vs `EN`、`sub/1` vs `sub:1` 或 `language="en"` 与 `track_id="en"` 互相覆盖），冲突时依次追加 `_2`、`_3`…。
+4. **多语言软封包元数据、Disposition 与容器约束**：
+   - `hal::SubtitleStreamParams` 扩展 `bool is_forced = false`、`bool is_hearing_impaired = false`（映射至 `AV_DISPOSITION_DEFAULT` / `FORCED` / `HEARING_IMPAIRED`）及 `std::string bcp47_language`。
+   - `to_mux_language_tag` 补齐完整 ISO-639-1 → ISO-639-2/T 映射表（约 184 项，含 `nl→nld`、`pl→pol`、`tr→tur`、`uk→ukr`、`id→ind`）供 MP4 `mdhd` 使用；MKV 同步写入完整 `LanguageBCP47`（如 `zh-Hans`/`zh-Hant`）与去歧义流 `title`。
+   - **容器演进**：
+     - **MP4/MOV `mov_text`**：Phase 1B 在 `kDefaultMovTextExtradata` 中按画布尺寸填入 `defaultTextBox`，为富文本 span 生成 `styl` atom，在 Cue 间隙写入 `0x00 0x00` 清屏包，并将单轨重叠 Cue 切分为不重叠的多行包；
+     - **MKV `ass` / WebM `webvtt`**：Phase 1B 在数据包载荷中完整保留 `\an`/`\pos`/`\k`/`spans`（ASS）与 Cue 设置/`<v>`/`spans`（WebVTT）；
+     - **MKV 字体附件（`AVMEDIA_TYPE_ATTACHMENT`）**：归属 **Phase 2**，默认关闭（`embed_fonts = false`），受 §5.4 许可边界强制校验。
+5. **变速与非整数帧率同步**：所有字幕时间戳均以**时间线媒体时间**（纳秒 / 精确有理秒，绝不使用丢帧 SMPTE Timecode）存储与换算，确保 `24000/1001`、`30000/1001`、`60000/1001` 帧率下零 `1.001×` 漂移（软封包走 `av_rescale_q(ns, {1, 1e9}, stream_tb)`，`burn_in` 按精确帧 PTS 查询）。视频片段的 `speed`/`reversed` **不**隐式拉伸独立的 `TrackKind::subtitle`；外部字幕轨通过 L2 显式 `offset_ms` 与 `source_in_ms` 做时间对齐。
 
 ---
 
@@ -194,7 +252,7 @@ struct ExportSubtitleOptions {
 | **Roboto** | 拉丁/西里尔/希腊，多字重 | **Apache-2.0** | ✅ 可以 | ✅ 可以 | 经典西文无衬线，数字清晰 |
 | **JetBrains Mono / Fira Code** | 拉丁/编程连字，多字重 | **OFL-1.1** | ✅ 可以 | ✅ 可以 | 代码与终端字幕 |
 | **Montserrat / Lato / Open Sans / Oswald** | 拉丁，多字重 | **OFL-1.1** | ✅ 可以 | ✅ 可以 | 英文短视频/YouTube 标题与正文高频字体 |
-| **Noto Color Emoji** | 全量 Unicode Emoji（CBDT / COLRv1） | **OFL-1.1** | ✅ 可以 | ✅ 可以 | **跨平台彩色 Emoji 唯一推荐内置兜底**，替代专有的 Apple/Segoe Emoji |
+| **Noto Color Emoji** | 全量 Unicode Emoji（Phase 1B 采用 **COLRv1 矢量 TTF**；CBDT 位图延后至 Phase 2） | **OFL-1.1** | ✅ 可以 | ✅ 可以 | **跨平台彩色 Emoji 唯一推荐内置兜底**，替代专有的 Apple/Segoe Emoji |
 | **Twemoji** | 全量 Unicode Emoji（SVG/PNG） | **CC-BY 4.0**（图形） | ✅ 可以（需显式署名） | ✅ 可以（需署名） | 扁平风格 Emoji；注意 CC-BY 4.0 署名要求不如 OFL 省心，优先 Noto Color Emoji |
 
 ---
@@ -234,20 +292,318 @@ struct ExportSubtitleOptions {
 
 ## 五、工程合规落地策略（针对 `yacut-cli`）
 
-1. **发行包内置“最小合规字体集”**：
-   - 默认仅打包 **OFL-1.1** 字体（建议：`Noto Sans CJK SC` 常规+粗体 作为中文兜底 + `Inter` 作为西文兜底 + `Noto Color Emoji` 作为 Emoji 兜底），并在安装包 `share/licenses/fonts/` 目录完整附带各字体 `OFL.txt` 与版权声明。
-   - 若追求极小 CLI 二进制体积，可将字体包设为独立可下载资源包或可选 CMake 打包项。
-2. **草稿资产自包含与外部字体挂载**：
-   - 草稿 L3 `assets` 允许用户显式指向本地自有授权字体文件（`.ttf`/`.otf`/`.ttc`），引擎只负责加载与渲染，授权责任清晰归属素材提供方。
-   - 推荐工作流（尤其 Agent-Native 与跨机 CI/云端无头渲染）始终在草稿内显式指定字体文件，避免隐式依赖宿主机系统字体导致排版漂移。
-3. **`yacut validate` 静态合规与可移植性检查**：
-   - 当草稿仅填写了字体族名（如 `"Microsoft YaHei"` / `"PingFang SC"` / `"Arial"`）而未绑定工程内字体文件时，`validate` 输出结构化告警（`font_not_bundled` / `font_license_warning`），提示跨平台跑版风险与潜在商业版权风险，并给出表 A 的开源替代建议。
+### 5.1 发行包内置“最小合规字体集”与体积预算
+
+- 默认仅打包 **OFL-1.1** 字体，总预算控制在 **压缩 `<= 15–20 MB` / 未压缩 `<= 25 MB`**：
+  - **`Inter`**（Variable TTF，约 `0.8 MB`）：西文/数字主力兜底；
+  - **`Noto Color Emoji`（COLRv1 矢量 TTF，约 `2.5 MB`）**：因内建 FreeType 已关闭 `FT_CONFIG_OPTION_USE_PNG` 与 `FT_CONFIG_OPTION_SVG`，Phase 1B **强制采用 COLRv1 矢量版本**（取代约 `11 MB` 的 CBDT PNG 版本）；
+  - **`Noto Sans CJK SC`**（常规 + 粗体，或裁剪子集）：中文兜底。⚠️ **OFL-1.1 保留字体名称（RFN）红线**：凡经子集化或修改的字体，**必须重命名以避开原保留字体名**，并在安装包 `share/licenses/fonts/` 目录完整附带各字体 `OFL.txt` 与版权声明。
+- 提供构建开关 `-DYACUT_BUNDLE_FONTS=ON/OFF`：精简/无头发行版可通过 `YACUT_FONT_PACK_DIR` 或 `--font-dir` 挂载外置字体包，且默认启用 `FontDiscoveryMode::bundled_only`。
+
+### 5.2 草稿资产自包含与外部字体挂载
+
+- 草稿 L3 `assets` 允许用户显式指向本地自有授权字体文件（Phase 1B 支持 `.ttf`/`.otf`/`.ttc`/`.otc`/`.woff`；`.woff2` 延后至 Phase 2），引擎只负责加载与渲染，授权责任清晰归属素材提供方。
+- 推荐工作流（尤其 Agent-Native 与跨机 CI/云端无头渲染）始终在草稿内显式指定字体文件，避免隐式依赖宿主机系统字体导致排版漂移。
+
+### 5.3 `yacut validate` 静态合规与可移植性检查
+
+- **名称规范化与漏报修复**：
+  - 查表前统一规范化 `font_family`（转小写、去除 `-`/`_`/多余空格、剥离字重/风格/PostScript 后缀 `regular|bold|italic|oblique|medium|semibold|light|thin|black|mt|psmt|sc|tc|hk`）。
+  - 扩充表 C 高风险匹配集：新增 `futura`、`gotham`、`din`、`hiragino sans gb`、`dengxian`/`等线`、`yu gothic`、`meiryo`、`malgun gothic`，以及商用字库前缀（`方正`/`fz`、`汉仪`/`hy`、`华康`/`df`/`dynafont`、`造字工房`、`文鼎`）。
+  - 新增表 B 匹配集（`alibaba puhuiti`/`阿里巴巴普惠体`、`harmonyos sans`、`misans`、`oppo sans`、`vivo sans`、`honor sans`、`zcool`/`站酷*`），输出独立诊断码 `font_redistribution_restricted`（提示用户自行下载商用可，禁止随软件打包或嵌入 MKV）。
+  - 除检查 L2/L1 `font_family` 外，同步检查 L3 `assets[id].font_family` 与 `assets[id].path` 文件名主干（如 `msyh.ttc`、`pingfang.ttc`、`simsun.ttc`、`arial.ttf`）。
+- **误报修复**：
+  - 对通用族别名（`sans-serif`、`serif`、`monospace`、`system-ui`、`emoji`、`sans`）**不**触发 `font_not_bundled`；
+  - 当草稿已绑定 L3 字体文件（`has_font_asset == true`）且该资产显式声明 `"license_ack": true`（用户确认已持有效商业授权）时，抑制 `font_license_warning`。
+
+### 5.4 MKV 字体附件嵌入的法律与技术边界（Phase 2）
+
+将 `.ttf`/`.otf` 写入 MKV 附件轨在法律上属于**字体软件再分发**，子集化属于**修改**。该能力归属 Phase 2 且默认关闭（`embed_fonts = false`，仅限 MKV），启用时必须强制通过三重闸门：
+1. **TrueType `OS/2.fsType` 位掩码校验**：遇到 `0x0002`（Restricted License）或 `0x0200`（Bitmap Embedding Only）直接拒绝并返回 `FONT_EMBEDDING_RESTRICTED`；遇到 `0x0100`（No Subsetting）禁止执行字体子集化。
+2. **表 B / 表 C 阻断**：默认阻断表 B/C 字体嵌入，除非显式传入 `--allow-unverified-font-embed` 或 L3 资产声明 `license_ack: true`（同时记录审计告警）。
+3. **OFL-1.1 合规**：嵌入时附带许可声明元数据；若执行子集化，必须同步重命名 Family/PostScript 名称以符合 RFN 条款。
 
 ---
 
-## 六、Phase 1A 落地状态（`feat/subtitle-and-font`）
+## 六、Phase 1A 落地状态与 Phase 1B 运行时统一
+
+### 6.1 Phase 1A 已完成能力（`feat/subtitle-and-font`）
 
 - **字幕编解码模块（`src/yacut/text/`，`yacut::text`）**：纯 C++20 零第三方头泄漏实现 SRT / WebVTT / 基础 ASS / ASR 词级 JSON 解析与序列化、格式探测（`detect_subtitle_format`）及词级自动断句（`wrap_words_to_cues`）。
-- **三段式草稿与字体合规校验（`src/yacut/draft/`）**：扩展 L3 `AssetKind::font`/`subtitle`、L2 `TrackKind::subtitle`/`ClipKind::text`、L1 `TextStyleParams`（含 RFC 7396 Merge Patch 热更），并落地 §5.3 字体可移植性与商用许可静态校验（`font_not_bundled` / `font_license_warning` + 表 A 开源替代建议）。
-- **导出层、软字幕封包与 CLI（`hal` / `ffmpeg` / `editor` / `apps/yacut_cli`）**：新增 `ExportSubtitleOptions`（`burn_in` / `soft_mux` / `none` + 正交 `sidecar_format` + `track_ids`）、`validate_preset_compatibility()` 预检规则、FFmpeg 软字幕流封包（MP4/MOV `mov_text`、MKV `subrip`/`ass`/`webvtt`、WebM `webvtt`）、原子旁挂 `.srt`/`.vtt`/`.ass` 写出，以及 `yacut export` 的 `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks` 参数。
-- **下一步（Phase 1B）**：接入 `FreeType 2 + HarfBuzz + SheenBidi + libunibreak` 与 `TextRenderOp`，打通 `SubtitleExportMode::burn_in` 视频帧硬烧录与 HDR 参考白合成（Phase 1A 中对含活跃字幕轨的 `burn_in` 返回 `ErrorCode::unsupported_format`，无字幕轨草稿保持零变更）。
+- **三段式草稿与字体合规校验（`src/yacut/draft/`）**：扩展 L3 `AssetKind::font`/`subtitle`、L2 `TrackKind::subtitle`/`ClipKind::text`、L1 `TextStyleParams`（含 RFC 7396 Merge Patch 热更），并落地 §5.3 基础字体可移植性与商用许可静态校验。
+- **导出层、软字幕封包与 CLI（`hal` / `ffmpeg` / `editor` / `apps/yacut_cli`）**：新增 `ExportSubtitleOptions`（`burn_in` / `soft_mux` / `none` + 正交 `sidecar_format` + `track_ids`）、`validate_preset_compatibility()` 预检规则、FFmpeg 软字幕流封包（MP4/MOV `mov_text`、MKV `subrip`/`ass`/`webvtt`、WebM `webvtt`）、原子旁挂 `.srt`/`.vtt`/`.ass` 写出，以及 `yacut export` 字幕 CLI 参数。
+- **Phase 1A 已知限制（Caveats）**：
+  1. `compile_draft()`（`draft_compiler.cpp`）当前会静默跳过位于 `TrackKind::video` 上的 `ClipKind::text`；
+  2. `YACutEditor::update_params()` 尚未将字幕轨 L1 样式/文案热更传播至 `VideoPipeline` 与 `YACutGrabber`；
+  3. `EditorContent::duration` 尚未计入 `subtitle_tracks`（及文字片段）时长，纯字幕草稿无法直接通过导出激活校验；
+  4. 含活跃字幕轨的 `SubtitleExportMode::burn_in` 当前返回 `ErrorCode::unsupported_format`（无字幕轨草稿保持零变更）。
+
+### 6.2 Phase 1B 运行时快照统一契约
+
+- **不可变字幕时间线快照**：以 `SequenceSpec` 引用的不可变 `std::shared_ptr<const SubtitleTimelineSnapshot>` 替代有损的 `EditorContent::subtitle_tracks`（`SubtitleClipEntry`），完整保留 L2 Cue、`words[]`、`spans[]`、外部轨道元数据及 `default`/`forced`/`sdh` 标志。
+- **L1 原子热更通道**：将 L1 热更的 `AnimatedTextStyleParams` / `TextStyleParams` 与 `SubtitlePositionParams` 存入 `EffectParams`（经 `EffectParamsVersion` 原子发布），使 `YACutEditor::update_params()` 以零 L2 重建开销同步刷新 `VideoPipeline` 与 `YACutGrabber`。
+- **总时长对齐**：修正 `EditorContent::duration = max(timeline.duration(), max_text_clip_end, max_subtitle_cue_end)`，确保纯文字或纯字幕草稿顺利通过 `YACutExporter::activate()`。
+
+---
+
+## 七、文字素材与字幕轨的两段式渲染架构（RenderPlan 组织定稿）
+
+为避免字幕被全局调色 / ACES 2.0 ODT 改色，同时允许轨道文字像画中画一样在任意 `layer` 自由穿插，引擎明确区分两条不同阶段的渲染路径：
+
+| 维度 | 轨道文字素材（`ClipKind::text` on `TrackKind::video`） | 字幕轨（`TrackKind::subtitle`） |
+| --- | --- | --- |
+| **定位与层级** | 场景内视觉素材，可在**任意 `layer`**（支持放在画中画下方、两层画面之间、人物抠像背后） | 最终成片之上的独立叠加层，**永远位于所有画面、调节层与全局调色/ODT 之后的最顶层** |
+| **色彩管线位置** | 进 `TextRenderOp`（输出 Straight-Alpha `BGRA8`/`RGBA8` sRGB8 + 线性 A）→ `ColorNormalizeOp`（跳过 YUV 解码与元数据 `rotation_cw`，置 `max_output_width = max_output_height = 0` 绕过降采样预算；执行 `srgb_to_linear(RGB)` → 目标工作色域/IDT 矩阵（含 `aces_cg` AP1 D60）→ 仅 `working_hdr_passthrough` 开启时乘 `luminance_scale = reference_white_nits / 203.0` → 乘 Alpha 预乘入 `RGBA16F`）→ `EffectOp`/`TransitionOp` → `CompositorOp` | 走 **Post-ODT Terminal Sink 融合叠加（显示参考空间）**：`RenderPlan` 仍终结于 `CompositorOp`（**不**新增虚构的 `ODT` 或 `SubtitleOverlayOp` 算子节点），而是将可选 `SubtitleOverlayDesc` 传入全部 5 条终端 Sink，在视频 ODT 之后、TPDF 抖动/YUV 打包之前于**线性显示光（Display Light）**下混合，严格保真 `#RRGGBB` 颜色与 `reference_white_nits`（默认 203 nits） |
+| **旋转职责分工** | `ColorNormalizeOp` 仅处理源视频元数据朝向纠偏（文字 `rotation_cw=0` 自动跳过）；用户草稿设置的任意角度旋转/缩放/位移/镜像由 `CompositorOp` 的 `LayerTransform` 统一处理 | 字幕轨不参与画面间转场与场景调色；支持安全区定位、对齐与轻量词级高亮 |
+| **导出开关** | 属于画面本身，Clean Feed 永远包含 | 受 `ExportSubtitleOptions` 控制（`burn_in` 开启 Post-ODT 叠加；`soft_mux` / `none` 跳过，同一 `EditorContent` 零重建） |
+
+```mermaid
+flowchart LR
+  subgraph Scene["阶段 1：场景合成 DAG（WorkingColorSpace，RenderPlan 终结于 CompositorOp）"]
+    V1["ClipDecodeOp / ImageLoadOp\n(底层视频 · layer 0)"] --> CN1["ColorNormalizeOp"]
+    T1["TextRenderOp\n(Straight sRGB8+A · layer 1)"] --> CN2["ColorNormalizeOp\n(sRGB→Working Gamut/IDT→Premul)"]
+    V2["ClipDecodeOp / ImageLoadOp\n(前景画中画 · layer 2)"] --> CN3["ColorNormalizeOp"]
+    CN1 --> COMP["CompositorOp (按 layer: V1 → Text → V2)"]
+    CN2 --> EF["EffectOp / TransitionOp (可选)"] --> COMP
+    CN3 --> COMP
+  end
+
+  SUB["SubtitleRasterizer (CPU 排版光栅化 + LRU 缓存)\n产出可选 SubtitleOverlayDesc (Straight sRGB8+A + Rect + ref_white_nits)"]
+
+  subgraph Sinks["阶段 2：5 条终端 Sink（融合 Video ODT + Post-ODT 线性显示光字幕叠加 + Dither/Pack）"]
+    S1["1. Vulkan Direct Preview\n(present.frag · ODT后 / ICC LUT前)"]
+    S2["2. Metal Direct Preview\n(mf_present_fs / pso_{hdr,sdr}_overlay)"]
+    S3["3. Non-Passthrough Readback\n(ReadbackPresenterAdapter → IGpuContext::readback)"]
+    S4["4. Zero-Copy HW Export\n(readback.comp / mf_export · rb_encode_rgb后 / Dither+YUV前)"]
+    S5["5. CPU/Readback Export & YACutGrabber\n(含 inspect-video 及 !same_size resample后)"]
+  end
+
+  COMP --> S1
+  COMP --> S2
+  COMP --> S3
+  COMP --> S4
+  COMP --> S5
+  SUB -.->|"SubtitleOverlayDesc"| S1
+  SUB -.->|"SubtitleOverlayDesc"| S2
+  SUB -.->|"SubtitleOverlayDesc"| S3
+  SUB -.->|"SubtitleOverlayDesc"| S4
+  SUB -.->|"SubtitleOverlayDesc"| S5
+```
+
+### 7.1 Post-ODT 终端 Sink 接入契约（5 路径融合）
+
+`RenderPlan` 终结于 `CompositorOp`（工作线性空间），不额外引入 `ODT` 或 `SubtitleOverlayOp` 节点。引擎在最终呈现/回读/编码边界统一传入可选的 `SubtitleOverlayDesc`（Straight-Alpha sRGB8+A GPU/CPU 纹理 + 目标放置矩形 + `reference_white_nits`）：
+
+1. **Vulkan Direct Preview（`present.frag` / `VulkanSwapchain`）**：在 `present.frag` 内完成视频 ODT 之后、Windows ICC `display_lut` 之前采样混合字幕；**严禁**对 PQ `A2B10G10R10_UNORM` 交换链启用硬件混合。
+2. **Metal Direct Preview（`mf_present_fs` / `MetalLayerPresenter`）**：在 `mf_present_fs` 中融合叠加，或在 `MetalLayerPresenter` 新增带混合的 `pso_hdr_overlay` / `pso_sdr_overlay` PSO。
+3. **Non-Passthrough Preview Readback（`ReadbackPresenterAdapter`）**：将 `SubtitleOverlayDesc` 透传至 `IGpuContext::readback()`。
+4. **Zero-Copy HW Export（`VideoCommitter` → `export_platform_buffer()`）**：在 Vulkan `readback.comp` 与 Metal `mf_export_to_{nv12,p010,p210}_tex` 中，于 **`rb_encode_rgb()` 之后、TPDF 抖动与 YUV 4:2:0/4:2:2 打包之前**完成字幕叠加。
+5. **CPU / Readback Export 与 `YACutGrabber`**：将 `SubtitleOverlayDesc` 接入 `YACutGrabber`（打通 `inspect-video` 视觉自检）、CPU 回读导出（`same_size && cpu_buffer`），以及 `!same_size` 导出路径中 **`resample_bgra_frame()` 之后**的目标分辨率 `target_w × target_h` 画面。
+
+### 7.2 显示光（Display-Light）线性混合、透明通道与空帧公式
+
+CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预乘为 **Straight-Alpha `BGRA8`/`RGBA8`（sRGB8 + 线性 Alpha）**。令 `C_lin709 = srgb_to_linear(S_srgb)`、`A = S_a`，Post-ODT 混合一律在**线性显示光**下执行：
+
+- **PQ（ST.2084）**：`V_nits = pq_to_nits(V_pq)`；`S_nits = (M_709_to_2020 * C_lin709) * ref_white_nits`；`Out = nits_to_pq(S_nits * A + V_nits * (1 - A))` → 10-bit TPDF 抖动 → YUV。
+- **HLG（BT.2100）**：`V_nits = hlg_rgb_to_nits(V_hlg)`（标称峰值 1000 nits，`γ = 1.2`）；`S_nits = (M_709_to_2020 * C_lin709) * min(ref_white_nits, 1000.0)`；`Out = nits_to_hlg_rgb(S_nits * A + V_nits * (1 - A))`。
+- **Vulkan scRGB（`RGBA16F`，`1.0 == 80 nits`）**：线性硬件预乘混合（`ONE, ONE_MINUS_SRC_ALPHA`），`S_scrgb = C_lin709 * (ref_white_nits / 80.0)`（移除硬编码 `203/80`）。
+- **macOS Metal EDR（`RGBA16F`，`1.0 == 203 nits`）**：线性硬件预乘混合，`S_edr = (M_709_to_layer_prim * C_lin709) * (ref_white_nits / 203.0)`。
+- **SDR（sRGB / BT.709）**：`V_lin = EOTF_dst(V_odt)`；`Out = OETF_dst(C_dst * A + V_lin * (1 - A))`。
+- **透明通道保留（`preserve_alpha` / `unpremultiply != 0`）**：线性光下 Straight-Alpha Porter-Duff `source_over`：`Out_a = S_a + V_a * (1 - S_a)`；`Out_rgb = (Out_a > 1e-5) ? (S_lin * S_a + V_lin * V_a * (1 - S_a)) / Out_a : vec3(0)`。
+- **视频空帧 / 间隙帧（Gap Frames）**：即使当前时刻无活跃视频片段（`Exporter` / `YACutGrabber` 的 `black_pool` `cpu_buffer`、`PreviewSink` 的 `no_material` 空帧），Post-ODT 字幕叠加仍**必须**执行。
+
+### 7.3 引擎核心接入清单（`core::Clip`、求值器守卫与 L1 热更）
+
+- **`core::Clip` 媒体类型与求值器守卫**：在 `core::Clip` 增加 `ClipMediaKind { video, image, text }`（或 `bool is_text = false`）；`PlanCompiler::compile_clip()` 为文字片段发射 `TextRenderOp`；在 `VideoPipeline::compile()`、`scan_prewarm_window()`、`position_sources()`、`reset_local()` 及解码会话重绑路径上增加 `!clip.is_text` 守卫，避免对无视频源路径的文字片段触发文件存在性报错或解码器分配。
+- **L1 原子热更与 `find_effect_owner_clip()`**：`EffectParams` 持有 `AnimatedTextStyleParams`（经 `EffectParamsVersion` 原子发布），`CachedRenderPlanBuilder::apply_effect_params()` 原地刷新 `TextRenderOp`；扩展 `find_effect_owner_clip()` 识别 `TextRenderOp`（并穿透内部子 `CompositorOp`）。`span.effects[]` 拓扑声明（出口数与特效绑定）归属 L2（或变更时递增 `SequenceSpecSnapshot`）。
+
+---
+
+## 八、画面几何、排版参数与富文本局部样式（`spans[]`）契约
+
+### 8.1 几何尺寸模型：`LayerSizingMode::native_size` 与精确变换矩阵
+
+- 现有 `fit_transform_matrix()` 用于视频/图片等比撑满画布；文字纹理**不可**走等比撑满，否则 2 个字与 20 个字会被缩放到完全不同的视觉字号。
+- **逻辑画布 vs 物理画布解耦**：在 `SequenceSpec` 与 `TextRenderOp` 上同时维护不可变的草稿逻辑画布 `logical_canvas_w/h` 与物理渲染画布 `canvas_w/h`（防止 `preview_scale < 1.0` 降分预览或导出分辨率覆写破坏 `raster_scale`）：
+  - **`canvas_scale` 与 `fill_mode`**：`aspect_fit` 取 `min(canvas_w / logical_canvas_w, canvas_h / logical_canvas_h)`，`aspect_fill` 取 `max(...)`。
+  - **高分导出原生矢量光栅化**：`exporter.cpp` 允许上采样 `render_resolution_override`（如 1080p → 4K）使阶段 1 文字直接在目标物理分辨率光栅化；阶段 2 字幕在 `resample_bgra_frame()` 之后按 `raster_scale = min(target_w / logical_canvas_w, target_h / logical_canvas_h)` 光栅化。
+  - **放大锐度分桶（`zoom_bucket`）**：`raster_scale = canvas_scale * zoom_bucket`，其中 `zoom_bucket` 为片段峰值 `max(|scale_x|, |scale_y|)` 向上取 2 的幂次桶（`1x / 2x / 4x`），并受 GPU 最大纹理尺寸上限钳位。
+  - **位移换算**：`draft_compiler` 以草稿逻辑像素烘焙的 `LayerTransform::translate_x/y` 按 `(canvas_w / logical_canvas_w, canvas_h / logical_canvas_h)` 换算为物理画布偏移 `(tx_scaled, ty_scaled)`。
+- **防双重缩放 `native_size` 变换矩阵**：
+  - `CompositorLayerDesc` 区分 `LayerSizingMode::fit_canvas`（视频/图片默认）与 `LayerSizingMode::native_size`（文字/贴纸），并携带 `tex_scale = raster_scale / canvas_scale`（等价于物理画布上的逻辑尺寸 `quad_w = src_tex->width / tex_scale`、`quad_h = src_tex->height / tex_scale`）。
+  - 锚点基准 `A = (canvas_w * 0.5 + tx_scaled, canvas_h * 0.5 + ty_scaled)`，最终合成矩阵为：
+    `M = T(A) * R(theta) * S(flip_x ? -sx : sx, flip_y ? -sy : sy) * T(-anchor_x' * quad_w, -anchor_y' * quad_h)`（其中 `anchor_x'/y'` 为经外扩补偿后的锚点，见 §8.5）。
+- **跨分辨率缩放与断行不变性**：
+  1. **全逻辑像素参数同乘 `raster_scale`**：`font_size`、`letter_spacing`、`stroke_width`、`shadow_offset_x/y`、`shadow_blur`、`background_radius`、`background_padding_x/y`、`baseline_offset`、`bounds_padding` 与 `animators[].offset_x/y` 统一等比缩放，防止高分导出描边/圆角变细；
+  2. **跨分辨率断行不变性**：HarfBuzz 使用线程安全且天然 Unhinted 的 **`hb_ot_font_set_funcs(hb_font)`**，与 `libunibreak` 始终在草稿逻辑画布浮点度量下完成塑形与断行；FreeType 仅在光栅化阶段以 `FT_LOAD_NO_HINTING` 乘以 `raster_scale` 输出，确保 720p / 1080p / 4K 断行位置与行数 100% 严格一致。
+- **`BoundsIndex` 与 `hit_test`**：扩展 `BoundsIndex` 通过按 `(clip, style, font_size(pts))` 索引的 CPU 排版缓存解析 `ClipKind::text` 包围盒（而非探测空的 `asset_path`）；`query_clip_bounds` / `hit_test` 基于紧凑逻辑 `content_rect` 返回精准 OBB。
+
+### 8.2 两类实体的定位方式与 L3/L2/L1 Schema 扩展
+
+| 实体 | 定位模型 | 核心参数 |
+| --- | --- | --- |
+| **轨道文字素材**（`ClipKind::text` on `TrackKind::video`） | **自由画布对象** | 复用 L1 `DraftTransform`（`translate_x/y` 相对画布中心、`scale_x/y`、`rotation_deg`、`anchor_x/y` 相对文字自身包围盒、`flip_x/y`）+ 可选排版框 `box_width`（`0` 不折行，`(0, 1]` 归一化画布宽）与 `box_height` |
+| **字幕轨**（`TrackKind::subtitle`） | **九宫格锚点 + 安全区** | L1 轨道级默认（单句可覆写）：`SubtitlePositionParams` 含 `anchor_preset`（默认 `bottom_center`，`bottom_*` 多行向上生长、`top_*` 向下生长）、`margin_x`/`margin_y`（归一化安全边距，默认 `0.08`，自动推导最大换行宽）、`offset_x`/`offset_y`（默认 `0.0`）微调 |
+
+- **L3 `DraftAsset` 扩展**：`kind == "font"` 新增可选 `face_index`（`uint32_t`，默认 `0`，用于 `.ttc`/`.otc`）与 `license_ack`（`bool`，默认 `false`）；校验器允许 `.ttf`/`.otf`/`.ttc`/`.otc`/`.woff`，遇到 `.woff2` 返回 `UNSUPPORTED_FONT_FORMAT`。`DraftTrack::asset_id`（JSON `"asset"`）必须校验为 `AssetKind::subtitle`（否则报错 `ASSET_KIND_MISMATCH`）。**L1 字体热切换红线**：L1 `font_asset`（含片段级与 `spans[]`）仅允许引用已在 L3 `assets{}` 注册的 `AssetKind::font` ID（或内置/系统族名），禁止在 L1 出现裸磁盘路径。
+- **L2 `DraftTrack` / `DraftClip` 扩展**：
+  - `TrackKind::subtitle` 新增 `default`（`is_default`，`bool`，默认 `false`；若均未设置则 `soft_mux` 默认取轨 0；多轨设为 `true` 时告警 `MULTIPLE_DEFAULT_SUBTITLE_TRACKS`）、`forced`（`bool`，默认 `false`）、`sdh`（`bool`，默认 `false`）、`offset_ms`（`int64_t`，默认 `0`）、`source_in_ms`（`int64_t`，默认 `0`）。
+  - **局部特效严格归属 L2 拓扑**：`DraftClipEffect`（位于 L2 `DraftClip::effects[]`）新增可选 UTF-32 码点区间 `[start, end)`（默认空 = 整段特效；非空 = 局部 span 特效）。动态参数与 `bypass` 开关照常走 L1 `params.effects[id]`，彻底保证 L1 热更绝不改变 `RenderPlan` DAG 拓扑与 `SequenceSpecSnapshot`。
+- **L1 级联继承（Cascade）与三段式 Canonical 裁剪对齐**：
+  - **轨道级 `DraftTrackParams::text_style`**：采用确定值语义 `TextStyleParams`（省略即引擎默认值，与原三段式 Canonical 裁剪完全一致）+ `SubtitlePositionParams subtitle_position{}`。
+  - **片段级 `DraftClipParams::text_style` 与 `TextSpan`**：采用稀疏覆写类型 `TextStyleOverride`（字段为 `std::optional<T>`：`nullopt` 表示继承上级，有值表示显式覆写——避免“显式改回引擎默认白色”与“省略以继承轨道黄色”混淆；全 `nullopt` 等价于空覆写，依然完美满足 `DraftParams::set_clip_params()` 的 Canonical 裁剪与 `operator==` 零假 diff）。
+  - 最终生效样式按以下优先级逐级合入：
+    `引擎默认值 → L1 DraftTrackParams (TextStyleParams) → L2 DraftClip (text / font_asset / font_family) → L1 DraftClipParams (TextStyleOverride) → L1 spans[]（纯样式稀疏覆写，按声明顺序）→ 运行时卡拉 OK 高亮层`。
+
+### 8.3 排版参数体系（L1 `TextStyleParams` 扩展与兼容契约）
+
+- **JSON ↔ C++ 规范字段命名与向后兼容**：
+  - **字体资产引用**：规范 JSON 键名为 **`"font_asset"`**（与 Phase 1A `draft_json_text.cpp` / `draft_validator_text.cpp` 保持一致），对应 C++ 成员 `font_asset_id`。反序列化与校验器接受 `"font_asset_id"` 作为弃用别名（若同时出现两者则报错 `CONFLICTING_FONT_ASSET_FIELD`），规范序列化器始终输出 `"font_asset"`。
+  - **底板内边距**：C++ `TextStyleParams` 使用 `background_padding_x` / `background_padding_y`（默认 `0.0`）。JSON 读取器兼容历史标量 `"background_padding": v` 并展开为 `(v, v)`（显式 `_x`/`_y` 优先覆盖对应轴），规范序列化器始终输出 `background_padding_x` / `background_padding_y`。
+- **完整字段集（对齐 `draft_model.hpp`）**：
+  - **字体与字号**：`font_asset`（C++ `font_asset_id`）、`font_family`、`font_size`（画布逻辑像素，支持 `AnimTrack<double>` 关键帧，随导出分辨率自动矢量重光栅化）、`font_weight` (`100..900`)、`italic`、`underline`、`strikethrough`。
+  - **段落与断行**：`align`（`left`/`center`/`right`）、`line_height`（默认 `1.2`）、`letter_spacing`（逻辑像素；**行尾不加尾部 `letter_spacing`，阿拉伯语连写草书簇内自动禁用 `letter_spacing`**）、`wrap_mode`（`auto_wrap` / `no_wrap` / 二期 `balanced`）、`max_lines`（`0` 不限）、`overflow`（`visible` / `clip` / `shrink_to_fit`）、`min_font_size`（默认 `8.0` 逻辑像素）、`direction`（`auto` / `ltr` / `rtl`）、`writing_mode`（一期 `horizontal_tb`，二期 `vertical_rl`）、`box_width`/`box_height`（`0.0` 或 `(0, 1]` 归一化，仅 `ClipKind::text`）。
+  - **装饰与底板**：`color`、`stroke_color` + `stroke_width`（**外描边半径**，逻辑像素，FreeType 26.6 定点为 `stroke_width * raster_scale * 64`，强制使用 `FT_STROKER_LINEJOIN_ROUND` + `FT_STROKER_LINECAP_ROUND` 防 `A/V/W` 尖刺；纯轮廓 `FT_Stroker` 跳过 COLR/位图 Emoji，可选 Alpha 膨胀兜底）、`shadow_color` + `shadow_offset_x/y` + `shadow_blur`、`background_color` + `background_radius` + `background_padding_x/y` + `background_mode`（`block` / `per_line`）、`reference_white_nits`（HDR 默认 `203.0`）、`spans[]`、`words[]`。
+- **`shrink_to_fit` 二分求解契约**：
+  - 当 `box_width == 0 && max_lines == 0`（无排版约束）时为 no-op。
+  - 在 `[min_font_size / base_size, 1.0]` 上二分搜索 `shrink_factor`（上界为当前帧 `font_size(t)`，下界 `min_font_size = 8.0` 逻辑像素且钳位 `<= font_size(t)`），最多迭代 `10–12` 次（或容差 `0.5` 逻辑像素）；若缩至 `min_font_size` 仍溢出，回退执行 `overflow = clip`。
+
+### 8.4 局部样式（Rich-Text `spans[]`）、`words[]` 与 UTF-32 全链路索引
+
+- **严格 UTF-8 → UTF-32 规范化一致性**：`draft_validator` 与排版引擎共享同一个 `normalize_and_decode_utf32()`，保证 `spans[]` 0-based UTF-32 码点索引与 HarfBuzz `glyph_info.cluster` 1:1 零漂移：
+  1. 剥离单个前导 BOM `U+FEFF`；
+  2. 将 `\r\n` 与 `\r` 统一规范化为 `\n`；
+  3. 严格 UTF-8 标量解码，拒绝过长编码、截断尾字节、`> U+10FFFF` 与 UTF-8 代理项 `U+D800..U+DFFF`（`draft_validator` 报 `INVALID_UTF8` 并拒绝 `U+0000`；运行时排版按 WHATWG maximal-subpart 替换为 `U+FFFD`）；
+  4. 执行完全一致的 C0 控制字符过滤。
+- **`spans[]` 稀疏合并、运行时钳位与字号优先级**：
+  - 区间 `[start, end)` 为 0-based Unicode 标量值半开区间；所有**纯样式**覆写字段均为 `std::optional<T>`（含 `font_asset`/`font_asset_id`、`font_family`、`font_weight`、`italic`、`underline`、`strikethrough`、`font_size`、`font_size_scale`、`color`、`stroke_color`、`stroke_width`、`background_color`、`baseline_offset`；局部 `.yafx` 特效归属 L2 `DraftClip::effects[]` 的可选 `[start, end)`，不放入 L1 `spans[]`），重叠时按声明顺序**逐字段稀疏合并**（仅已设置字段覆写，绝不重置未声明字段）。
+  - 运行时强制将 `[start, end)` 钳位至 `[0, codepoint_count]`（防止 L1 `text` 热更缩短文案后越界，丢弃空/反向区间）；若 Span 边界劈裂 UAX #29 字素簇，以该字素簇**首个码点**的解析样式为准。
+  - **字号合成公式**：`eff_size = span.font_size.value_or(base_font_size(t)) * span.font_size_scale.value_or(1.0) * shrink_factor`。
+- **`words[]` 词级时间戳模型**：`{ text, start_ms, end_ms, start?, end?, confidence?, speaker_id? }`（片段局部毫秒，`0 <= start_ms <= end_ms`，可选 UTF-32 `[start, end)` 区间）。
+- **塑形、BiDi 胶囊与分层绘制**：
+  - UTF-32 缓冲直接喂给 `SheenBidi`（`SBStringEncodingUTF32`）、`libunibreak`（`*_utf32`）与 `HarfBuzz`（`hb_buffer_add_utf32`）。仅在字体/字号/字重/斜体/字间距/方向/Script 变化时切分 HarfBuzz Run；单纯换颜色/背景/描边不切 Run，保留完整 Kerning 与连字。
+  - 同行混排字号按基线（Baseline）对齐，行高取本行最大 `ascent`/`descent`。
+  - **BiDi 视觉连续段胶囊与 `background_mode::per_line`**：`span.background_color` 必须按每行内的**连续视觉段（contiguous visual run）**绘制，绝不取逻辑起止点的最小/最大 X；`background_mode::per_line` 跳过空行，并在半透明底板下将垂直内边距钳位至 `<= 0.5 * inter_line_gap`（或以 Alpha 钳位遮罩绘制 Pass 1 底板），防止行间重叠双重混合。
+  - 整句 4-Pass 分层绘制（① 底板/高亮胶囊 → ② 阴影 → ③ 外描边 → ④ 字形填充/Emoji + 下划线/删除线），防止相邻字描边遮挡字肉。
+
+### 8.5 视觉特效与局部 Span 特效（L2 `clip.effects[]` + `.yafx` + Multi-Outlet）
+
+- **基础花字 vs 高级动态特效分工**：
+  - 字体文件只提供轮廓与几何度量；颜色、外描边、阴影、圆角底板、下划线/删除线均由 `TextRenderOp` 内置实现。
+  - **火焰、霓虹发光、金属拉丝、故障风、流光**等动态视觉效果不写死进 `TextStyleParams`，统一复用现有 `.yafx` 动态特效包与 `params.effects[id]` L1 关键帧体系。
+- **互斥桶分流（Disjoint Bucket Partitioning）与上限校验**：
+  - 整段特效与局部特效统一声明在 **L2 `DraftClip::effects[]`** 中：`DraftClipEffect` 未指定 `[start, end)` 时作用于整段文字，指定 UTF-32 码点区间 `[start, end)` 时作为局部 span 特效（如 `{ "id": "fx_fire_1", "asset_id": "fire_text", "start": 4, "end": 7 }`），参数与 `bypass` 热更走 L1 `params.effects["fx_fire_1"]`。
+  - 为防止重叠局部特效导致字素被重复绘制，`TextRenderOp` 在单次统一排版后将每个 UAX #29 字素簇分配到**唯一一个**特效链互斥桶：`port 0` = 无局部特效的普通底字 + 共享 `block`/`per_line` 底板；`port 1..k` = 按首次出现顺序排列的各不相同非空局部特效链。
+  - **强制校验**：局部特效仅允许 `EffectKind::filter`（拒绝 `transition` / `generator`）；`draft_validator` 与 `RenderPlan` 构建器统一强制 **`kMaxSpanEffectOutlets = 16`**（彻底杜绝 `PortIndex` `uint8_t` 溢出与显存爆炸）。
+- **内部子 `CompositorOp` 合流**：
+  - 所有端口 `0..k` 共享完全相同的外扩纹理尺寸与坐标原点，各自经 `ColorNormalizeOp`（`max_output_width = max_output_height = 0`）→ 对应 `EffectOp` 链后，在进入 `clip.effects[]`、`TransitionOp` 与主场景 `CompositorOp` **之前**，先经一个**内部子 `CompositorOp`** 合流（原生外扩尺寸、单位变换、显式设置 `CompositorOp::clear_transparent = true` 局部覆写——绝不修改全局 `ctx.runtime.clear_transparent_canvas`），完整保留整段 `opacity`、`blend_mode` 与 4-Pass 层级关系。
+- **`EffectManifest::bounds_padding`、锚点补偿与紧凑 `content_rect`**：
+  - 扩展 `EffectManifest` schema 新增静态最坏外扩 `bounds_padding: { top, right, bottom, left }`（逻辑像素，默认 `0`，校验 `>= 0` 且单边上限 `<= 2048` 防止 OOM DoS）。
+  - 所有外扩（Multi-Outlet 各端口 `bounds_padding` 取 `max`，串联 `clip.effects[]` 取和，再叠加 §9.3 `anim_padding`）统一乘以 `raster_scale` 后应用于所有端口纹理。
+  - **锚点补偿公式**：令紧凑逻辑文本包围盒为 `(W, H)`、外扩为 `(pad_l, pad_r, pad_t, pad_b)`，补偿后锚点为：
+    `anchor_x' = (pad_l + ax * W) / (W + pad_l + pad_r)`，`anchor_y' = (pad_t + ay * H) / (H + pad_t + pad_b)`。
+  - 同步携带紧凑逻辑 `content_rect` 内缩矩形，确保 `LayerCrop`、`query_clip_bounds` 与 `hit_test` 始终作用于真实文字边界而非特效透明留白区。
+- **生效边界**：轨道文字素材（`ClipKind::text` on `TrackKind::video`）原生完整支持 `clip.effects[]` 与 `span.effects[]`；字幕轨（`TrackKind::subtitle`）一期聚焦 Post-ODT 保色样式与词级高亮，后续按需在 Post-ODT 阶段开放轻量特效。
+
+---
+
+## 九、文字动画与逐字 / 逐词动画设计
+
+### 9.1 三层动画模型
+
+| 层级 | 适用场景 | 驱动方式 | 渲染开销 |
+| --- | --- | --- | --- |
+| **1. 整体动画（Clip-level）** | 整段文字淡入淡出、整体飞入/缩放/旋转、转场 | 直接复用 L1 `DraftTransform` + `opacity` + `crop` 的 `AnimTrack<T>` 关键帧、`transitions[]` 与 `.yafx` 参数关键帧 | 极低（100% 命中静态 `TextRasterCache`，仅 `CompositorOp` 变矩阵） |
+| **2. 单元级序列动画（`animators[]`）** | 逐字/逐词/逐行打字机、上浮淡入、Q 弹砸字、波浪循环、逐字飞散 | 声明式 `TextStyleParams::animators[]`（可叠加多条：入场 + 循环 + 出场） | 低（排版只算 1 次，每帧只算轻量仿射变换） |
+| **3. 词级时间驱动（Word-Timed）** | 口播字幕跟读高亮、当前词弹跳、卡拉 OK 平滑扫色 | 由 `local_ts` 直查 `words[i].start_ms .. end_ms` 得出词内进度 `p ∈ [0, 1]` | 低（复用同一套单元渲染底座） |
+
+### 9.2 `animators[]` 核心参数契约与确定性求值公式
+
+- **切分粒度（`unit`）、空白排除与排序空间**：
+  - `grapheme`（**UAX #29 字素簇**，逐字默认——防止组合 Emoji 被拆散）；
+  - `word`（优先级：① 显式 ASR/字幕 `words[]`，对齐至字素簇边界；② 回退 `libunibreak` UAX #29，注：CJK/泰文无空格场景下按字素/单字切分）；
+  - `line`（排版折行）。
+  - **空白排除**：纯空白单元（`White_Space`）不计入交错计数 `N` 与 `rank` 分配（保留排版步进宽度，恒等变换）。
+  - **排序空间与作用域**：支持 `order_space = logical | visual`（默认 `logical`，确保 RTL `typewriter` 从右向左逐字显现；`visual` 按视觉 X 排序适用于空间波浪）与 `scope = text | line`（默认 `text`）。
+- **时间调度、相位钳位与交错公式**：
+  - **`in` + `out` 钳位**：若 `in_dur + out_dur > clip_dur`，按比例钳位 `in' = clip_dur * in_dur / (in_dur + out_dur)`、`out' = clip_dur - in'`。
+  - **`phase = range`**：显式 `[start_ms, end_ms]` 钳位至 `[0, clip_dur]`（`end_ms <= start_ms` 为 no-op）。
+  - **`phase = loop`**：要求 `period_ms > 0`，`raw_u = fmod(max(0, local_ts - delay_ms), period_ms) / period_ms`。
+  - **交错时间公式**：设非空白单元数为 `N`（`N <= 1` 守卫：`unit_dur = dur`，`unit_start = 0`），`overlap ∈ [0.0, 1.0]`：
+    - `unit_dur = dur / (1.0 + (N - 1) * (1.0 - overlap))`
+    - `unit_start(rank) = rank * unit_dur * (1.0 - overlap)`（`rank ∈ [0, N-1]`）
+    - `raw_u = clamp((t_phase - unit_start(rank)) / unit_dur, 0.0, 1.0)`，`u = eval_easing(easing, ease, raw_u)`。
+  - **缓动限制**：`animators[].easing` 限定为 `{linear, hold, ease_in, ease_out, ease_in_out, bezier}`；`draft_validator` 明确拒绝 `EasingKind::handles`（`anim_track.hpp` 的 `eval_easing()` 不支持）。
+  - **确定性 `random` 顺序**：严禁使用跨标准库实现不一致的 `std::mt19937` / `std::uniform_*_distribution` / `std::shuffle`；强制使用 **SplitMix64 + 显式 Fisher-Yates（无偏拒绝采样取模）**，种子为 `uint64_t seed`（缺省为 `clip_id` 确定性哈希或固定 `0`，绝不使用 `std::random_device`）。
+- **多条 Animator 叠加运算与 `spans[]` 优先级**：
+  - 在每个单元经 `spans[]` 解析后的基础样式之上，按声明顺序叠加所有活跃 Animator：
+    - **加性（Additive）**：`offset_x`、`offset_y`、`rotation_deg`、`tracking_offset`；
+    - **乘性（Multiplicative）**：`scale_x`、`scale_y`、`opacity`（最终钳位 `[0, 1]`）；
+    - **颜色（Color）**：默认在 `ColorInterpMode::linear_rgba`（可选 `oklab`/`hsv`/`srgb`，对齐 `anim_track.hpp`）下按声明顺序覆写/混合于 `spans[].color` 之上。
+  - **`tracking_offset` 行轴累积公式**：沿行步进轴累积施加（**非**绕单元 `pivot`），且不含行尾字距：`cum[i] = sum_{k=0}^{i-1} trk[k]`，`ΔL = cum[M-1]`；按对齐方式平移：`left` → `cum[i]`，`center` → `cum[i] - 0.5 * ΔL`，`right` → `cum[i] - ΔL`（RTL 基础方向下镜像）。
+- **双层逐行视觉段 `karaoke_sweep`**：
+  - 取代离散 `span` 模型，采用**双层遮罩合成**：将当前活跃词拆分为**逐行连续视觉段（per-line contiguous visual runs）**，以累计步进宽 `W_total = sum(run.advance_w)` 参数化词内进度 `p = clamp((local_ts - w.start_ms) / (w.end_ms - w.start_ms), 0, 1)`。
+  - 每段填充比例 `f = clamp((p * W_total - W_start) / run.advance_w, 0, 1)`：LTR 段从左向右扫 `[x0, x0 + f * adv]`，RTL 段从右向左扫 `[x1 - f * adv, x1]`，垂直裁剪覆盖整行墨迹高度（兼容斜体出界）。
+- **内置高频预设语法糖**：`typewriter` / `fade_up` / `pop_in` / `wave_loop` / `karaoke_sweep`（展开为原生 C++ 快路径）。
+
+### 9.3 高性能渲染、两级字节加权缓存与 `CachedRenderPlanBuilder`
+
+1. **排版与动画解耦**：文案/样式不变时 `SheenBidi` + `libunibreak` + `HarfBuzz` 仅运行 1 次，产出 `CachedTextLayout`（各字素基准坐标、`pivot`、Glyph ID）。
+2. **两级字节加权 LRU 缓存**（严格按 `w * h * bpp + overhead` 计量字节，绝不按条目数粗略计数）：
+   - **预算上限**：桌面端 `TextRasterCache` **64–128 MiB**（默认 96 MiB）、`GlyphBitmapCache` **32–64 MiB**（默认 48 MiB）；移动端 `TextRasterCache` **16–32 MiB**（默认 24 MiB）、`GlyphBitmapCache` **8–16 MiB**（默认 12 MiB）。
+   - **字形缓存键**：`(face_id, var_axes_hash, glyph_id, quantized_px, quantized_stroke_px, subpixel_bin_x, is_color)`（`var_axes_hash` 编码可变字体轴坐标与合成粗体/斜体标志）。
+   - **动态 `font_size` √2 Mip 分桶**：当 `!font_size.is_constant()` 时，将光栅化字号按 √2 幂次分桶 `mip_px = pow(sqrt(2), ceil(log(req_px) / log(sqrt(2))))`（钳位至 `[8, kMaxGlyphMipPx]`），再以 `req_px / mip_px ∈ (0.707, 1.0]` 预乘双线性下采样（纯缩放类动效优先引导走 `LayerTransform::scale_x/y`）。
+   - **子像素分桶与旋转/缩放重采样**：仅平移且 `px <= 48` 时采用 **1/4 像素水平子像素分桶**（`bin_x = floor(frac(x) * 4) ∈ {0..3}`，经 `FT_Outline_Translate(bin_x * 16, 0)`）；含旋转/缩放或 `px > 48` 动画时置 `subpixel_bin_x = 0`，字形在预乘 Alpha 下附带 **1px 透明边缘**，使用预乘双线性（或 Catmull-Rom）重采样消除裁边与暗边。
+   - **Pass 2 脏包围盒阴影模糊**：仅对活跃可见单元的紧凑脏包围盒 `union(visible_unit_bboxes) + ceil(3 * shadow_blur_px)` 执行可分离高斯模糊；当 `shadow_blur_px >= 8.0` 时先 `0.5×` 下采样模糊再上采样。
+   - 无逐字动画直接命中整句 `TextRasterCache`；有逐字动画时每帧纯数学求值各单元仿射变换（`< 5μs`）并从 `GlyphBitmapCache` 合成（Phase 1B）；Phase 2 平滑升级至 **GPU Glyph Atlas + Instanced Quads**。
+3. **静态 `anim_padding` 与 `CachedRenderPlanBuilder` 接入**：
+   - **静态最坏 `anim_padding`（C++ 预设）**：由最大 `offset_x/y`、最大 `scale_x/y`、三次贝塞尔 `Y(s)` 在 `s ∈ [0,1]` 上的解析超调极值及旋转后单元对角半长 `0.5 * hypot(w, h)` 静态求得，并同步补偿锚点。
+   - **`CachedRenderPlanBuilder` 管线改造**：新增 `text_bindings_` 与 `subtitle_bindings_`，区间复用时原地刷新 `TextRenderOp::local_ts` 与 L1 `EffectParams`（`TextStyleParams`）；更新 `find_effect_owner_clip()` 识别 `TextRenderOp`；移除 `!spec->compound_clips.empty()` 缓存绕过，新增按 `(compound_id, version, active_interval)` 索引的**复合片段子树缓存**。
+
+---
+
+## 十、花字预设、文字模板与现有 Lua 5.4 沙箱复用
+
+### 10.1 花字预设、文字模板、9-Slice（`ThorVG`）与安全守卫
+
+- **花字预设（Text Style Preset）**：`TextStyleParams` + `spans[]` + `effects[]`（`.yafx`）+ `animators[]` 的单片段配方。
+- **文字模板（Text Template，如综艺气泡、Lower Third 信息条、片头标题卡）**：多图层参数化小合成，组合 4 类元素：
+  1. **底图/动效背景层**（文字下方 `layer`）：Lottie 矢量动效与 SVG/9-Slice 九宫格底板（统一复用仓库内置 **`ThorVG`**）、透明视频/动图、或程序化 `.yafx` 底板（毛玻璃/扫描框/动态下划线）；
+  2. **文字槽位层（1~N 个 `ClipKind::text`）**：如 `title` + `subtitle`；
+  3. **前景装饰层**（文字上方 `layer`）：高光扫过、粒子 Lottie、Track Matte 遮罩；
+  4. **包围盒联动（Layout-Driven Binding）**：由排版引擎 `measure_text_bounds()` 产出真实 `(text_w, text_h, line_count)` 驱动底板拉伸、9-Slice 尺寸、`.yafx` `u_content_size` 或贴纸相对锚点（如闪星永远贴在文字右上角）。
+- **9-Slice（`ThorVG`）规范**：
+  - 参数：`slice_insets: {top, right, bottom, left}`（源逻辑像素）、可选 `content_insets: {top, right, bottom, left}`（气泡文字安全区）、`edge_mode: stretch | tile`（默认 `stretch`）、`center_mode: stretch | tile`（默认 `stretch`）。
+  - 退化目标保护：当 `target_w < left + right` 时，按 `target_w / (left + right)` 等比收缩左右角块（高度同理）。
+  - 矢量预光栅化：先按 `source_logical_size * raster_scale` 经 `ThorVG` 预光栅化 SVG 源图，再将 `slice_insets` 乘以 `raster_scale` 执行 9-Slice 拼装。
+- **`compound_clips` 递归安全与画布继承**：
+  - `draft_validator` 与 `PlanCompiler::compile_sequence()` 共同维护 `visited` `const SequenceSpec*` 栈与 **`kMaxCompoundDepth = 8`**，检测到循环引用或深度 `> 8` 返回 `ErrorCode::invalid_argument`。
+  - 复合片段的 `logical_canvas_width/height` 默认 `0` 表示继承父序列（避免在 1080p/4K 下退回 `1280×720` 默认值），配合 `LayerSizingMode::native_size` 支撑包围盒联动模板。
+- **模板包安全守卫**：
+  - 所有模板资产、脚本、SVG、Lottie 路径强制通过 `is_safe_relative_package_path()` 校验；
+  - 在 `ThorVG` SVG/Lottie 加载器中彻底禁用外部 URI 加载（`file://`、`http://`、`https://`）；
+  - 强制资源上限：解压后总大小 `<= 32 MiB`、文件数 `<= 256`、SVG/Lottie 节点/图层数 `<= 4096`、DOM 嵌套深度 `<= 64`。
+- **分期落地**：
+  - **Phase 1（草稿展开）**：模板包按参数展开为标准多 `layer` 片段组（零新算子，展开后仍可微调每层）；
+  - **Phase 2（参数化复合片段）**：接入 `SequenceSpec::compound_clips`，L1 热更文案槽位实时联动重算底图布局。
+
+### 10.2 复用现有 `.yafx` Lua 5.4 沙箱引擎（[`lua_effect_evaluator.hpp`](../src/yacut/effect/lua_effect_evaluator.hpp)）
+
+从 `lua_effect_evaluator.{hpp,cpp}` 下沉抽离通用 **`LuaSandboxVm`**，保持 2 MiB 堆内存上限、冻结白名单 `math`/`string`/`table`、独立 `_ENV` 及**跨 `longjmp` 无非平凡 C++ 局部变量**不变量，并补齐以下跨场景安全与确定性契约：
+
+- **Chunk 缓存键与确定性辅助库**：`run_protected(sha256_source_key, ...)` 按**脚本源码 SHA-256**（而非 `package.sha256`，避免多脚本模板碰撞）索引；向沙箱暴露冻结的纯函数辅助库 `yacut.hash01(seed, idx)`（SplitMix64 → `[0, 1)`）与 `yacut.bezier(x1, y1, x2, y2, u)`（`eval_cubic_bezier_1d`）。内置预设保持纯 C++，不懒创建 `lua_State`。
+- **分域指令预算、单元上限与 SoA 输出**：
+  - 指令数熔断预算（2 MiB 堆上限不变）：`effect` = **`10,000`**、`template_expr` = **`20,000`**、`text_animator` = **`min(200,000, 10,000 + 500 * unit_count)`**。
+  - 动画单元数硬上限 **`kMaxAnimatedUnits = 512`**（超出时自动降级 `grapheme → word → line` 或截断并输出诊断告警）。
+  - Lua 逐字动画脚本返回扁平 **SoA 数组**（`dx/dy/sx/sy/rot/opacity`，省略字段视作恒等变换）以降低 GC 压力；超时或 OOM 时确定性回退至恒等变换并记录告警。
+- **强制 Lua `bounds_padding` 与硬安全钳位**：
+  - Lua 动画包 `manifest.json` **必须**声明 `bounds_padding: {top, right, bottom, left}`（或 `max_offset_px` + `max_scale`），校验 `>= 0`。
+  - 硬安全钳位：单边外扩 `<= min(2048, max(logical_canvas_w, logical_canvas_h))` 逻辑像素；物理纹理尺寸 `<= min(gpu_max_tex_dim, 8192 desktop / 4096 mobile)`；运行时将 Lua 输出的各单元位移/缩放钳位在声明的 `bounds_padding` 内，且 `LayerTransform` 锚点始终对齐未外扩的紧凑逻辑文字包围盒。
+
+| 场景 | 是否复用 Lua 5.4 沙箱 | 说明 |
+| --- | --- | --- |
+| **花字 `.yafx` 特效参数动画**（火焰/霓虹/故障等） | ✅ **已原生支持（零改动）** | 挂在 `clip.effects[]` / `span.effects[]` 上直接复用现有 `LuaEffectParamEvaluator`（预算 `10,000`） |
+| **自定义逐字/逐词动画脚本**（非标物理弹簧、定制节奏、AI 生成逐字动效） | ✅ **非常适合复用** | 每帧单次纯函数调用返回 SoA 数组（预算 `min(200,000, 10,000 + 500 * unit_count)`，上限 512 单元）；天然保证 Seek/倒放确定性一致 |
+| **文字模板包围盒联动表达式**（类似 AE Expressions） | ✅ **非常适合复用** | 根据 `title_bounds` / `subtitle_bounds` / `canvas` 动态计算底板尺寸、9-Slice 与贴纸锚点坐标（预算 `20,000`） |
+| **高频内置逐字预设**（`typewriter` / `fade_up` / `pop_in` / `wave_loop`） | ❌ **原生 C++ 快路径** | 参照 `DirectUniformEvaluator` 原则：无脚本时不懒创建 `lua_State`，零 VM 开销 |
+| **底层排版、塑形与像素光栅化** | ❌ **纯 C++20** | FreeType / HarfBuzz / SheenBidi / libunibreak 绝不进脚本层 |
