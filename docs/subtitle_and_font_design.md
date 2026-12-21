@@ -602,8 +602,40 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
 
 | 场景 | 是否复用 Lua 5.4 沙箱 | 说明 |
 | --- | --- | --- |
-| **花字 `.yafx` 特效参数动画**（火焰/霓虹/故障等） | ✅ **已原生支持（零改动）** | 挂在 `clip.effects[]` / `span.effects[]` 上直接复用现有 `LuaEffectParamEvaluator`（预算 `10,000`） |
+| **花字 `.yafx` 特效参数动画**（火焰/霓虹/故障等） | ✅ **已原生支持（零改动）** | 挂在 L2 `clip.effects[]`（整段或局部 `[start, end)`）上直接复用现有 `LuaEffectParamEvaluator`（预算 `10,000`） |
 | **自定义逐字/逐词动画脚本**（非标物理弹簧、定制节奏、AI 生成逐字动效） | ✅ **非常适合复用** | 每帧单次纯函数调用返回 SoA 数组（预算 `min(200,000, 10,000 + 500 * unit_count)`，上限 512 单元）；天然保证 Seek/倒放确定性一致 |
 | **文字模板包围盒联动表达式**（类似 AE Expressions） | ✅ **非常适合复用** | 根据 `title_bounds` / `subtitle_bounds` / `canvas` 动态计算底板尺寸、9-Slice 与贴纸锚点坐标（预算 `20,000`） |
 | **高频内置逐字预设**（`typewriter` / `fade_up` / `pop_in` / `wave_loop`） | ❌ **原生 C++ 快路径** | 参照 `DirectUniformEvaluator` 原则：无脚本时不懒创建 `lua_State`，零 VM 开销 |
 | **底层排版、塑形与像素光栅化** | ❌ **纯 C++20** | FreeType / HarfBuzz / SheenBidi / libunibreak 绝不进脚本层 |
+
+---
+
+## 十一、线程模型、执行器亲和性与零 UI 阻塞 IO 契约
+
+严格复用现有 [`EditorRuntime`](../src/yacut/editor/editor_runtime.hpp) 分层执行器与 [`.agents/rules/concurrency-sync.md`](../.agents/rules/concurrency-sync.md) 同步规范，**不新增任何常驻线程池**，并守住 **控制面（UI 线程）零磁盘 IO** 红线：
+
+### 11.1 执行器与线程分配
+
+| 阶段 / 操作 | 归属执行器 / 线程 | 核心约束与理由 |
+| --- | --- | --- |
+| **字体路径登记** (`load_draft` / `register_font`) | **控制面 (`control` / UI 驱动线程)** | `control` 为 `InlineExecutor` 直接跑在 UI 线程，**严禁做磁盘 IO**；仅记录轻量路径元信息 `{font_id, path, face_index}`（微秒级）。 |
+| **字体文件后台预加载** | **`EditorRuntime::prewarm` strand (`prewarm_pool`)** | 草稿加载后随视频首拍预热在后台异步读盘，构建不可变堆缓冲 `FontBuffer` 与不可变 `hb_face_t`（受 `CancelView` 取消治理），首帧播放零冷启掉帧。 |
+| **渲染期按需兜底加载** | **`EditorRuntime::pool`（`clip_io_exec` / 字幕工作线程）** | 若首帧先于预热到达，在 `pool` 工作线程按需读盘；通过 `std::mutex + std::condition_variable` 做 **Single-Flight 去重**（同 `ClipSessionManager::opening_clips` 模式），避免同帧多片段重复读取同一大字体文件。 |
+| **阶段 1 轨道文字** (`TextRenderOp`) | **`OpContext::clip_io_exec(clip_id)`**（`pool` 上每片段 `SerialExecutor`） | 与 `ImageLoadOp` 一致：同帧多片段并发排版光栅化、绝不阻塞 GPU strand；同 `clip_id` 串行化避免连续帧重复算布局。 |
+| **阶段 2 顶层字幕** (`SubtitleRenderOp`) | **CPU 光栅化跑在 `pool`**（与主场景 DAG 经 `when_all` 并行）→ **叠加跑在末端 Sink (`IGpuContext::executor()` / `render` strand)** | 主视频解码合成与字幕 CPU 光栅化并行执行，静态字幕 99% 直接命中缓存；`CompositorOp` 出帧后零等待带 `SubtitleOverlayDesc` 进 GPU ODT Pass。 |
+| **GPU 上传 / 色彩 / `.yafx` / 合成 / Post-ODT** | **`IGpuContext::executor()`**（纯 CPU 回落 `EditorRuntime::render` strand） | `pool` 工作线程只产出 CPU 像素，绝不触碰 Vulkan/Metal 上下文。 |
+| **UI 拾取查询** (`query_clip_bounds` / `hit_test`) | **UI 调用线程（纯只读，零 IO）** | 字体已就绪时查 `CachedTextLayout` / 无锁 HarfBuzz 度量；若字体仍在后台加载中，返回 `not_ready` 或上一帧缓存，**绝不在 UI 线程同步读盘**。 |
+| **音频线程池** (`audio_pool`) | **完全隔离** | 文字/字幕任务绝不进入 `audio_pool`，守住音频零欠载红线。 |
+
+### 11.2 第三方库并发安全、缓存隔离与取消治理
+
+1. **FreeType 线程局部 RAII（`ThreadLocalFreeTypeContext`）**：
+   - 每条 `pool` 工作线程独享 1 个 `FT_Library` + 线程局部 LRU `FT_Face` 缓存（键 `(font_id, face_index)`）。
+   - 每个 `FT_Face` 条目必须持有 `std::shared_ptr<const FontBuffer>` 保活底层堆内存，防止草稿卸载后悬空；线程退出析构时严格先 `FT_Done_Face` 清空本地缓存，再 `FT_Done_FreeType`。
+2. **HarfBuzz 跨线程无锁共享**：
+   - `hb_face_t` / `hb_font_t` 经 `hb_blob_create(..., HB_MEMORY_MODE_READONLY)` + `hb_ot_font_set_funcs()` 构建并调用 `hb_*_make_immutable()` 后跨任意线程并发只读 `hb_shape()` 安全；每帧仅使用栈/线程局部 `hb_buffer_t`。
+3. **缓存同步与实例隔离（遵循 `concurrency-sync.md`）**：
+   - `TextRasterCache`、`CachedTextLayout`、`GlyphBitmapCache` 按 **`OpContext`** 隔离（`Player` / `Exporter` / `Grabber` / `clone()` 各自独立，并发导出与实时预览零锁竞争、零缓存污染）。
+   - 单个 `OpContext` 内每张缓存表使用一把简单 `std::mutex`，严格遵循 **“持短锁查表 → 释放锁在锁外执行排版/光栅化 → 持短锁写回”**，绝不持锁跑 FreeType/HarfBuzz/ThorVG；三张缓存表互不嵌套加锁，零 ABBA 死锁。
+4. **代次取消治理**：
+   - `TextRenderOp` 与 `SubtitleRenderOp` 统一通过 `core::run_on<NodeOutputs>()` 执行，享有入队前、切线程后、出站前 3 道 `EpochSource` / `CancelView` 硬取消门，快速 Scrub 拖拽时过期任务立即短路放弃。
