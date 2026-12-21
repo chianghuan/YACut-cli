@@ -106,12 +106,21 @@ struct ReadbackUniformsCpu {
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
   float lut_domain_min[4] = {0.0F, 0.0F, 0.0F, 0.0F};
   float lut_domain_inv_span[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  std::uint32_t sub_enabled = 0;
+  std::uint32_t sub_pad0 = 0;
+  std::uint32_t sub_pad1 = 0;
+  std::uint32_t sub_pad2 = 0;
+  float sub_rect_px[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float sub_gamut_row0[4] = {1.0F, 0.0F, 0.0F, 203.0F};
+  float sub_gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+  float sub_gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
 };
-static_assert(sizeof(ReadbackUniformsCpu) == 144);
+static_assert(sizeof(ReadbackUniformsCpu) == 224);
 
 ReadbackUniformsCpu build_readback_uniforms(
     const MetalTextureStorage& storage, hal::PixelFormat dst_fmt, const hal::ColorInfo& out_color,
-    bool unpremultiply_alpha = false, const core::BakedColorLut3D* color_lut = nullptr) noexcept {
+    bool unpremultiply_alpha = false, const core::BakedColorLut3D* color_lut = nullptr,
+    const hal::SubtitleOverlayDesc* sub = nullptr) noexcept {
   ReadbackUniformsCpu u{};
   u.width = storage.width;
   u.height = storage.height;
@@ -169,6 +178,30 @@ ReadbackUniformsCpu build_readback_uniforms(
   u.kr = r2y.kr;
   u.kg = r2y.kg;
   u.kb = r2y.kb;
+  if (sub != nullptr && sub->valid()) {
+    const std::uint32_t dst_w = sub->effective_dst_width();
+    const std::uint32_t dst_h = sub->effective_dst_height();
+    if (dst_w > 0 && dst_h > 0) {
+      u.sub_enabled = 1U;
+      u.sub_rect_px[0] = static_cast<float>(sub->dst_x);
+      u.sub_rect_px[1] = static_cast<float>(sub->dst_y);
+      u.sub_rect_px[2] = static_cast<float>(dst_w);
+      u.sub_rect_px[3] = static_cast<float>(dst_h);
+      const hal::ColorPrimaries sub_dst_prim =
+          (u.dst_transfer == core::color_math::kTransferPq ||
+           u.dst_transfer == core::color_math::kTransferHlg)
+              ? hal::ColorPrimaries::bt2020
+              : dp;
+      const core::color_math::Mat3 sm =
+          core::color_math::gamut_matrix(hal::ColorPrimaries::bt709, sub_dst_prim);
+      for (int j = 0; j < 3; ++j) {
+        u.sub_gamut_row0[j] = sm.m[0][j];
+        u.sub_gamut_row1[j] = sm.m[1][j];
+        u.sub_gamut_row2[j] = sm.m[2][j];
+      }
+      u.sub_gamut_row0[3] = sub->reference_white_nits;
+    }
+  }
   return u;
 }
 
@@ -348,6 +381,9 @@ struct MetalGpuContext::Impl {
       pso_readback_u8 = nil;
       readback_lut_cache.clear();
       dummy_readback_lut_3d = nil;
+      dummy_sub_tex = nil;
+      sub_upload_tex = nil;
+      sub_upload_gen = 0;
       readback_lut_sampler = nil;
       rb_primary_buf = nil;
       rb_primary_cap = 0;
@@ -410,6 +446,8 @@ struct MetalGpuContext::Impl {
       rb_uv_buf = nil;
       rb_uv_cap = 0;
       readback_lut_cache.clear();
+      sub_upload_tex = nil;
+      sub_upload_gen = 0;
     }
   }
 
@@ -469,7 +507,7 @@ struct MetalGpuContext::Impl {
     std::lock_guard<std::mutex> lock(pools_mutex);
     if (pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
         pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil &&
-        readback_lut_sampler != nil && dummy_readback_lut_3d != nil) {
+        readback_lut_sampler != nil && dummy_readback_lut_3d != nil && dummy_sub_tex != nil) {
       return true;
     }
     if (device == nil) {
@@ -530,9 +568,27 @@ struct MetalGpuContext::Impl {
         }
       }
 
+      if (dummy_sub_tex == nil) {
+        MTLTextureDescriptor* sdesc2d =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        sdesc2d.usage = MTLTextureUsageShaderRead;
+        sdesc2d.storageMode = MTLStorageModeShared;
+        dummy_sub_tex = [device newTextureWithDescriptor:sdesc2d];
+        if (dummy_sub_tex != nil) {
+          const std::uint8_t zero_sub[4] = {0, 0, 0, 0};
+          [dummy_sub_tex replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                           mipmapLevel:0
+                             withBytes:zero_sub
+                           bytesPerRow:4];
+        }
+      }
+
       return pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
              pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil &&
-             readback_lut_sampler != nil && dummy_readback_lut_3d != nil;
+             readback_lut_sampler != nil && dummy_readback_lut_3d != nil && dummy_sub_tex != nil;
     }
   }
 
@@ -595,6 +651,74 @@ struct MetalGpuContext::Impl {
     }
   }
 
+  id<MTLTexture> resolve_readback_subtitle_locked(const hal::SubtitleOverlayDesc* sub) noexcept {
+    if (sub == nullptr || !sub->valid() || device == nil) {
+      return dummy_sub_tex;
+    }
+    const std::uint8_t* upload_ptr = nullptr;
+    std::uint32_t upload_w = 0;
+    std::uint32_t upload_h = 0;
+    std::size_t upload_stride = 0;
+    hal::PixelFormat upload_fmt = hal::PixelFormat::rgba8;
+    if (sub->texture.valid()) {
+      const auto* gtex = sub->texture.as<hal::GpuTexture>();
+      if (gtex != nullptr && gtex->kind == hal::TextureKind::native_texture) {
+        const auto* st = hal::texture_storage_cast<MetalTextureStorage>(sub->texture.payload());
+        if (st != nullptr && st->plane_count > 0 && st->planes[0] != nil) {
+          return st->planes[0];
+        }
+        return dummy_sub_tex;
+      }
+      if (gtex != nullptr && gtex->kind == hal::TextureKind::cpu_buffer &&
+          gtex->native_texture != nullptr) {
+        upload_ptr = static_cast<const std::uint8_t*>(gtex->native_texture);
+        upload_w = gtex->width;
+        upload_h = gtex->height;
+        upload_stride = static_cast<std::size_t>(upload_w) * 4U;
+        upload_fmt = gtex->format;
+      }
+    } else if (sub->cpu_pixels != nullptr) {
+      upload_ptr = sub->cpu_pixels;
+      upload_w = sub->src_width;
+      upload_h = sub->src_height;
+      upload_stride =
+          sub->src_stride == 0 ? (static_cast<std::size_t>(upload_w) * 4U) : sub->src_stride;
+      upload_fmt = sub->format;
+    }
+    if (upload_ptr == nullptr || upload_w == 0 || upload_h == 0) {
+      return dummy_sub_tex;
+    }
+    const MTLPixelFormat mtl_fmt =
+        (upload_fmt == hal::PixelFormat::bgra8) ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA8Unorm;
+    if (sub->generation != 0 && sub_upload_gen == sub->generation && sub_upload_tex != nil &&
+        sub_upload_tex.width == upload_w && sub_upload_tex.height == upload_h &&
+        sub_upload_tex.pixelFormat == mtl_fmt) {
+      return sub_upload_tex;
+    }
+    @autoreleasepool {
+      if (sub_upload_tex == nil || sub_upload_tex.width != upload_w ||
+          sub_upload_tex.height != upload_h || sub_upload_tex.pixelFormat != mtl_fmt) {
+        MTLTextureDescriptor* tdesc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mtl_fmt
+                                                               width:upload_w
+                                                              height:upload_h
+                                                           mipmapped:NO];
+        tdesc.usage = MTLTextureUsageShaderRead;
+        tdesc.storageMode = MTLStorageModeShared;
+        sub_upload_tex = [device newTextureWithDescriptor:tdesc];
+      }
+      if (sub_upload_tex == nil) {
+        return dummy_sub_tex;
+      }
+      [sub_upload_tex replaceRegion:MTLRegionMake2D(0, 0, upload_w, upload_h)
+                        mipmapLevel:0
+                          withBytes:upload_ptr
+                        bytesPerRow:upload_stride];
+      sub_upload_gen = sub->generation;
+      return sub_upload_tex;
+    }
+  }
+
   struct ExportCvKey {
     hal::PixelFormat format = hal::PixelFormat::nv12;
     std::uint32_t width = 0;
@@ -643,14 +767,17 @@ struct MetalGpuContext::Impl {
   id<MTLComputePipelineState> pso_export_p210_tex = nil;
   id<MTLSamplerState> readback_lut_sampler = nil;
   id<MTLTexture> dummy_readback_lut_3d = nil;
+  id<MTLTexture> dummy_sub_tex = nil;
 
-  // 保护持久复用的 Unified Memory 回读缓冲与 ODT 3D LUT 纹理缓存，避免每帧分配 MTLBuffer。
+  // 保护持久复用的 Unified Memory 回读缓冲、ODT 3D LUT 与字幕上传纹理缓存，避免每帧分配。
   std::mutex readback_mutex;
   id<MTLBuffer> rb_primary_buf = nil;
   std::size_t rb_primary_cap = 0;
   id<MTLBuffer> rb_uv_buf = nil;
   std::size_t rb_uv_cap = 0;
   std::vector<ReadbackLutEntry> readback_lut_cache;
+  id<MTLTexture> sub_upload_tex = nil;
+  std::uint64_t sub_upload_gen = 0;
 };
 
 MetalGpuContext::MetalGpuContext() : impl_(std::make_unique<Impl>()) {}
@@ -935,10 +1062,18 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
       target.unpremultiply_alpha && (storage->color.alpha == hal::AlphaMode::premultiplied);
   const core::BakedColorLut3D* active_lut =
       (target.color_lut != nullptr && target.color_lut->valid()) ? target.color_lut.get() : nullptr;
-  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010，或预乘反解，或 ODT 3D LUT。
+  const bool sub_active =
+      (target.subtitle_overlay != nullptr && target.subtitle_overlay->valid());
+  if (sub_active && target.subtitle_overlay->texture.valid()) {
+    const core::FrameSync sub_sync = target.subtitle_overlay->texture.sync();
+    if (!sub_sync.ready() && !wait_cpu(sub_sync)) {
+      return core::ErrorCode::render_failed;
+    }
+  }
+  // GPU Compute 转换回读路径：rgba16f -> bgra8/rgba8，或任意支持格式 -> NV12 / P010，或预乘反解，或 ODT 3D LUT / 字幕叠加。
   if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
       target.format == hal::PixelFormat::p010 || unpremultiply_to_straight ||
-      active_lut != nullptr) {
+      active_lut != nullptr || sub_active) {
     if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
       return core::ErrorCode::render_failed;
     }
@@ -947,9 +1082,12 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
     id<MTLTexture> lut_tex = impl_->ensure_readback_lut_texture_locked(active_lut);
     const bool lut_bound =
         (active_lut != nullptr && lut_tex != nil && lut_tex != impl_->dummy_readback_lut_3d);
+    id<MTLTexture> sub_tex = impl_->resolve_readback_subtitle_locked(target.subtitle_overlay);
+    const bool sub_bound =
+        (sub_active && sub_tex != nil && sub_tex != impl_->dummy_sub_tex);
     const ReadbackUniformsCpu u = build_readback_uniforms(
         *storage, target.format, target.output_color, target.unpremultiply_alpha,
-        lut_bound ? active_lut : nullptr);
+        lut_bound ? active_lut : nullptr, sub_bound ? target.subtitle_overlay : nullptr);
 
     @autoreleasepool {
       id<MTLTexture> mtl_tex = storage->planes[0];
@@ -985,6 +1123,7 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
         [enc setComputePipelineState:is_p010 ? impl_->pso_readback_p010 : impl_->pso_readback_nv12];
         [enc setTexture:mtl_tex atIndex:0];
         [enc setTexture:lut_tex atIndex:3];
+        [enc setTexture:sub_tex atIndex:4];
         [enc setSamplerState:impl_->readback_lut_sampler atIndex:0];
         [enc setBuffer:y_buf offset:0 atIndex:0];
         [enc setBuffer:uv_buf offset:0 atIndex:1];
@@ -1036,6 +1175,7 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
       [enc setComputePipelineState:impl_->pso_readback_u8];
       [enc setTexture:mtl_tex atIndex:0];
       [enc setTexture:lut_tex atIndex:3];
+      [enc setTexture:sub_tex atIndex:4];
       [enc setSamplerState:impl_->readback_lut_sampler atIndex:0];
       [enc setBuffer:dst_buf offset:0 atIndex:0];
       [enc setBytes:&u length:sizeof(u) atIndex:1];
@@ -1253,7 +1393,8 @@ core::FrameBufferPool& MetalGpuContext::Impl::export_cv_pool(const ExportCvKey& 
 
 core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
     const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
-    const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut) {
+    const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut,
+    const hal::SubtitleOverlayDesc* subtitle_overlay) {
   if (!frame.valid() || impl_ == nullptr || impl_->device == nil || impl_->command_queue == nil ||
       impl_->cv_cache == nullptr) {
     return core::ErrorCode::unsupported_format;
@@ -1299,16 +1440,31 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
 
   const core::BakedColorLut3D* active_lut =
       (output_color_lut != nullptr && output_color_lut->valid()) ? output_color_lut.get() : nullptr;
+  const bool sub_active = (subtitle_overlay != nullptr && subtitle_overlay->valid());
+  if (sub_active && subtitle_overlay->texture.valid()) {
+    const core::FrameSync sub_sync = subtitle_overlay->texture.sync();
+    if (!sub_sync.ready() && !wait_cpu(sub_sync)) {
+      return core::ErrorCode::render_failed;
+    }
+  }
   id<MTLTexture> lut_tex = impl_->dummy_readback_lut_3d;
+  id<MTLTexture> sub_tex = impl_->dummy_sub_tex;
   bool lut_bound = false;
-  if (active_lut != nullptr) {
+  bool sub_bound = false;
+  if (active_lut != nullptr || sub_active) {
     std::lock_guard<std::mutex> rlock(impl_->readback_mutex);
-    lut_tex = impl_->ensure_readback_lut_texture_locked(active_lut);
-    lut_bound = (lut_tex != nil && lut_tex != impl_->dummy_readback_lut_3d);
+    if (active_lut != nullptr) {
+      lut_tex = impl_->ensure_readback_lut_texture_locked(active_lut);
+      lut_bound = (lut_tex != nil && lut_tex != impl_->dummy_readback_lut_3d);
+    }
+    if (sub_active) {
+      sub_tex = impl_->resolve_readback_subtitle_locked(subtitle_overlay);
+      sub_bound = (sub_tex != nil && sub_tex != impl_->dummy_sub_tex);
+    }
   }
   const ReadbackUniformsCpu u = build_readback_uniforms(
       *storage, format, output_color, /*unpremultiply_alpha=*/false,
-      lut_bound ? active_lut : nullptr);
+      lut_bound ? active_lut : nullptr, sub_bound ? subtitle_overlay : nullptr);
   const bool is_10bit = (format == hal::PixelFormat::p010 || format == hal::PixelFormat::p210);
 
   @autoreleasepool {
@@ -1367,6 +1523,7 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
     [enc setTexture:y_tex atIndex:1];
     [enc setTexture:uv_tex atIndex:2];
     [enc setTexture:lut_tex atIndex:3];
+    [enc setTexture:sub_tex atIndex:4];
     [enc setSamplerState:impl_->readback_lut_sampler atIndex:0];
     [enc setBytes:&u length:sizeof(u) atIndex:0];
     const MTLSize tg = MTLSizeMake(16, 16, 1);

@@ -26,6 +26,7 @@
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/grab_common.hpp"
 #include "yacut/editor/editor_pipeline.hpp"
+#include "yacut/editor/subtitle_overlay_renderer.hpp"
 #include "yacut/hal/renderer.hpp"
 
 namespace yacut::editor {
@@ -203,6 +204,7 @@ class YACutGrabber::Impl {
     graph_ = std::move(graph);
     content_ = std::move(content);
     config_ = std::move(config);
+    subtitle_renderer_ = std::make_unique<SubtitleOverlayRenderer>(*runtime_);
     current_epoch_ = epoch > 0 ? epoch : 1;
     epochs_.advance();
     next_token_id_ = 1;
@@ -253,6 +255,7 @@ class YACutGrabber::Impl {
     }
     committer_.on_commit = nullptr;
     committer_.captured.reset();
+    subtitle_renderer_.reset();
     black_pool_.reset();
     encoders_.clear();
     graph_.reset();
@@ -330,11 +333,11 @@ class YACutGrabber::Impl {
     GrabbedFrame out;
     out.expect_pts = pts;
     out.actual_pts = pts;
+    const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                  hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                  hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
     std::shared_ptr<const core::BakedColorLut3D> output_lut;
     if (runtime_ != nullptr && runtime_->color_backend != nullptr) {
-      const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
-                                    hal::MatrixCoefficients::identity, hal::ColorRange::full,
-                                    hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
       output_lut = runtime_->color_backend->bake_output_lut(runtime_->working_primaries, srgb_out);
     }
     std::vector<std::uint8_t> readback_scratch;
@@ -344,6 +347,13 @@ class YACutGrabber::Impl {
     committer_.captured.reset();
     if (!rb_st.ok()) {
       return rb_st.error();
+    }
+    if (subtitle_renderer_ != nullptr) {
+      if (const auto sub = subtitle_renderer_->render_at(pts, out.width, out.height);
+          sub.has_value() && sub->valid()) {
+        composite_subtitle_overlay_bgra_cpu(out.pixels.data(), out.width, out.height, out.stride,
+                                            sub->desc, srgb_out, /*preserve_alpha=*/false);
+      }
     }
 
     has_grabbed_ = !options.keyframe_only;
@@ -457,16 +467,24 @@ class YACutGrabber::Impl {
       GrabbedFrame out;
       out.expect_pts = groups[gidx].effective_pts;
       out.actual_pts = groups[gidx].effective_pts;
+      const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
+                                    hal::MatrixCoefficients::identity, hal::ColorRange::full,
+                                    hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
       std::shared_ptr<const core::BakedColorLut3D> batch_lut;
       if (runtime != nullptr && runtime->color_backend != nullptr) {
-        const hal::ColorInfo srgb_out{hal::ColorPrimaries::bt709, hal::TransferFunction::srgb,
-                                      hal::MatrixCoefficients::identity, hal::ColorRange::full,
-                                      hal::BitDepth::bit8, hal::AlphaMode::premultiplied};
         batch_lut = runtime->color_backend->bake_output_lut(runtime->working_primaries, srgb_out);
       }
       Status st = detail::readback_or_copy_bgra_frame(
           gpu_ctx, frame, gpu_tex->width, gpu_tex->height, target_size, options.fill_mode, out,
           readback_scratch, std::move(batch_lut));
+      if (st.ok() && subtitle_renderer_ != nullptr) {
+        if (const auto sub = subtitle_renderer_->render_at(groups[gidx].effective_pts, out.width,
+                                                           out.height);
+            sub.has_value() && sub->valid()) {
+          composite_subtitle_overlay_bgra_cpu(out.pixels.data(), out.width, out.height, out.stride,
+                                              sub->desc, srgb_out, /*preserve_alpha=*/false);
+        }
+      }
       if (st.ok()) {
         st = on_group_frame(groups[gidx], std::move(out));
       }
@@ -764,6 +782,7 @@ class YACutGrabber::Impl {
   EditorContent content_;
   GrabberConfig config_;
   std::vector<std::unique_ptr<hal::IImageEncoder>> encoders_;
+  std::unique_ptr<SubtitleOverlayRenderer> subtitle_renderer_;
   std::unique_ptr<core::FrameBufferPool> black_pool_;
   CaptureCommitter committer_;
   core::EpochSource epochs_;

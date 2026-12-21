@@ -62,6 +62,8 @@ struct Clip {
   bool offline = false;
   // 静态图片片段：跳过 Demux/Decode/Reorder，走 ImageLoadOp 单次解码与纹理缓存。
   bool is_image = false;
+  // 轨道文字片段（ClipKind::text）：跳过 Demux/Decode/Reorder，走 TextRenderOp 矢量排版与光栅化。
+  bool is_text = false;
   // 源素材越界采样策略（handle 模式转场外推超出源片边界时由解码算子消费）。
   EdgeOverflowPolicy overflow_policy = EdgeOverflowPolicy::transparent;
 };

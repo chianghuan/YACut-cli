@@ -186,14 +186,16 @@ core::simd::IntMatrixQ13 select_yuv_matrix(const hal::ColorInfo& color) noexcept
 void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_count,
                                       const hal::ColorInfo& src,
                                       const std::optional<hal::HdrStaticMetadata>& hdr_meta,
-                                      const hal::ColorInfo& dst, bool source_has_alpha) noexcept {
+                                      const hal::ColorInfo& dst, bool source_has_alpha,
+                                      float luminance_scale = 1.0F) noexcept {
   const hal::ColorPrimaries sp = core::color_math::effective_primaries(src.primaries);
   const hal::ColorPrimaries dp = core::color_math::effective_primaries(dst.primaries);
   const bool need_gamut = (sp != dp);
   const std::uint32_t src_tf = core::color_math::transfer_code(src.transfer);
   const std::uint32_t dst_tf = core::color_math::transfer_code(dst.transfer);
   const bool is_hdr = core::color_math::is_hdr_transfer_code(src_tf);
-  const bool need_transfer = is_hdr || (src_tf != dst_tf);
+  const bool need_luma_scale = std::abs(luminance_scale - 1.0F) > 1e-4F;
+  const bool need_transfer = is_hdr || (src_tf != dst_tf) || need_luma_scale;
   const bool need_color = need_gamut || need_transfer;
   const bool src_premult = !source_has_alpha || (src.alpha == hal::AlphaMode::premultiplied);
   const bool dst_premult = (dst.alpha == hal::AlphaMode::premultiplied);
@@ -268,6 +270,11 @@ void apply_color_and_premult_bgra_cpu(std::uint8_t* bgra, std::size_t pixel_coun
         g = ng;
         b = nb;
       }
+    }
+    if (need_luma_scale) {
+      r *= luminance_scale;
+      g *= luminance_scale;
+      b *= luminance_scale;
     }
     const float cr = std::clamp(r, 0.0F, 1.0F);
     const float cg = std::clamp(g, 0.0F, 1.0F);
@@ -623,11 +630,22 @@ core::Task<core::NodeOutputs> eval_color_normalize(OpContext& ctx, const core::C
     cpu_idt_lut =
         ctx.runtime.color_backend->bake_input_lut(effective_src_color, kWorkingColor.primaries);
   }
+  const float eff_luma_scale =
+      (ctx.runtime.working_hdr_passthrough && std::isfinite(op.luminance_scale) &&
+       op.luminance_scale > 0.0)
+          ? static_cast<float>(op.luminance_scale)
+          : 1.0F;
   auto* dst_storage = hal::texture_storage_cast<CpuTextureStorage>(dst_h.data());
   if (!convert_cpu_packet_to_bgra(*pkt, kWorkingColor, dst_storage->pixels.data(),
                                   &effective_src_color, cpu_idt_lut.get())
            .ok()) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+  }
+  if (std::abs(eff_luma_scale - 1.0F) > 1e-4F) {
+    apply_color_and_premult_bgra_cpu(dst_storage->pixels.data(),
+                                     static_cast<std::size_t>(pkt->width) * pkt->height,
+                                     kWorkingColor, std::nullopt, kWorkingColor,
+                                     pipeline::has_alpha_layout(pkt->layout), eff_luma_scale);
   }
   dst_storage->color = kWorkingColor;
 

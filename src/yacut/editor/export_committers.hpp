@@ -29,6 +29,7 @@
 #include "yacut/core/runtime/video_token.hpp"
 #include "yacut/editor/bgra_utils.hpp"
 #include "yacut/editor/export_wav.hpp"
+#include "yacut/editor/subtitle_overlay_renderer.hpp"
 #include "yacut/ffmpeg/muxer.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/hal/audio_encoder.hpp"
@@ -210,6 +211,8 @@ struct VideoCommitterConfig {
   std::function<void(std::uint64_t done_frames, std::chrono::nanoseconds pts, double progress,
                      bool has_progress)>
       on_frame_committed;
+  const SubtitleOverlayRenderer* subtitle_renderer = nullptr;
+  std::vector<std::string> subtitle_track_ids{};
 };
 
 class VideoCommitter final : public core::IFrameCommitter {
@@ -231,7 +234,7 @@ class VideoCommitter final : public core::IFrameCommitter {
     core::FrameRef to_encode = frame;
     bool tried_platform_export = false;
     if (const core::Status prep =
-            prepare_frame(frame, *src_tex, to_encode, tried_platform_export);
+            prepare_frame(token.timeline_ts, frame, *src_tex, to_encode, tried_platform_export);
         !prep.ok()) {
       return prep;
     }
@@ -273,25 +276,53 @@ class VideoCommitter final : public core::IFrameCommitter {
   }
 
  private:
-  core::Status prepare_frame(const core::FrameRef& frame, const hal::GpuTexture& src_tex,
-                             core::FrameRef& to_encode, bool& tried_platform_export) {
+  core::Status prepare_frame(std::chrono::nanoseconds pts, const core::FrameRef& frame,
+                             const hal::GpuTexture& src_tex, core::FrameRef& to_encode,
+                             bool& tried_platform_export) {
+    const std::optional<RenderedSubtitleOverlay> sub_overlay =
+        cfg_.subtitle_renderer != nullptr
+            ? cfg_.subtitle_renderer->render_at(pts, cfg_.target_w, cfg_.target_h,
+                                                cfg_.subtitle_track_ids)
+            : std::nullopt;
+    const hal::SubtitleOverlayDesc* sub_ptr =
+        (sub_overlay.has_value() && sub_overlay->valid()) ? &sub_overlay->desc : nullptr;
+
     const bool need_readback = (src_tex.kind != hal::TextureKind::cpu_buffer);
     const bool same_size = (src_tex.width == cfg_.target_w && src_tex.height == cfg_.target_h);
 
     if (need_readback && same_size) {
-      return prepare_same_size_gpu_frame(frame, to_encode, tried_platform_export);
+      return prepare_same_size_gpu_frame(frame, sub_ptr, to_encode, tried_platform_export);
     }
     if (!same_size) {
-      return prepare_resampled_frame(frame, src_tex, need_readback, to_encode);
+      return prepare_resampled_frame(frame, src_tex, need_readback, sub_ptr, to_encode);
+    }
+    if (sub_ptr != nullptr) {
+      core::BufferHandle handle = cfg_.resample_pool.acquire();
+      if (!handle.valid()) {
+        return core::ErrorCode::encode_failed;
+      }
+      auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
+      dst_tex->format = hal::PixelFormat::bgra8;
+      dst_tex->color = cfg_.export_color;
+      const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, cfg_.target_w, cfg_.target_h,
+                                   hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
+                                   cfg_.output_color_lut, cfg_.preserve_alpha, sub_ptr};
+      if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
+        return st;
+      }
+      to_encode = core::FrameRef(std::move(handle));
     }
     return {};
   }
 
-  core::Status prepare_same_size_gpu_frame(const core::FrameRef& frame, core::FrameRef& to_encode,
+  core::Status prepare_same_size_gpu_frame(const core::FrameRef& frame,
+                                           const hal::SubtitleOverlayDesc* subtitle_overlay,
+                                           core::FrameRef& to_encode,
                                            bool& tried_platform_export) {
     if (prefer_platform_export_) {
       auto exported = cfg_.gpu_ctx.export_platform_buffer(
-          frame, cfg_.platform_export_fmt, cfg_.export_color, cfg_.output_color_lut);
+          frame, cfg_.platform_export_fmt, cfg_.export_color, cfg_.output_color_lut,
+          subtitle_overlay);
       if (exported) {
         to_encode = std::move(exported.value());
         tried_platform_export = true;
@@ -319,7 +350,7 @@ class VideoCommitter final : public core::IFrameCommitter {
       const hal::ReadbackTarget rb{y_ptr,      y_stride,  cfg_.target_w,
                                    cfg_.target_h, cfg_.yuv_readback_fmt,
                                    uv_ptr,     uv_stride, cfg_.export_color,
-                                   cfg_.output_color_lut};
+                                   cfg_.output_color_lut, false, subtitle_overlay};
       const core::Status st = cfg_.gpu_ctx.readback(frame, rb);
       if (st.ok()) {
         to_encode = core::FrameRef(std::move(yuv_handle));
@@ -339,7 +370,7 @@ class VideoCommitter final : public core::IFrameCommitter {
     dst_tex->color = cfg_.export_color;
     const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, cfg_.target_w, cfg_.target_h,
                                  hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
-                                 cfg_.output_color_lut, cfg_.preserve_alpha};
+                                 cfg_.output_color_lut, cfg_.preserve_alpha, subtitle_overlay};
     if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
       return st;
     }
@@ -348,7 +379,9 @@ class VideoCommitter final : public core::IFrameCommitter {
   }
 
   core::Status prepare_resampled_frame(const core::FrameRef& frame, const hal::GpuTexture& src_tex,
-                                       bool need_readback, core::FrameRef& to_encode) {
+                                       bool need_readback,
+                                       const hal::SubtitleOverlayDesc* subtitle_overlay,
+                                       core::FrameRef& to_encode) {
     core::BufferHandle handle = cfg_.resample_pool.acquire();
     if (!handle.valid()) {
       return core::ErrorCode::encode_failed;
@@ -372,6 +405,11 @@ class VideoCommitter final : public core::IFrameCommitter {
       resample_bgra_frame(static_cast<const std::uint8_t*>(src_tex.native_texture), src_tex.width,
                           src_tex.height, dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h,
                           cfg_.fill_mode);
+    }
+    if (subtitle_overlay != nullptr) {
+      composite_subtitle_overlay_bgra_cpu(dst_tex->pixels.data(), cfg_.target_w, cfg_.target_h, 0,
+                                          *subtitle_overlay, cfg_.export_color,
+                                          cfg_.preserve_alpha);
     }
     to_encode = core::FrameRef(std::move(handle));
     return {};

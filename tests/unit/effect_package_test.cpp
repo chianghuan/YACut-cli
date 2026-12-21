@@ -1011,3 +1011,55 @@ TEST(effect_package, MultiShaderPerPassLayoutFallbackAndPackageLoadValidation) {
                 .error(),
             ErrorCode::unsupported_format);
 }
+
+TEST(effect_package, ManifestBoundsPaddingParsingAndValidation) {
+  // 1) 缺省 bounds_padding 默认全 0。
+  const auto def_parsed = yacut::effect::parse_effect_manifest(kSampleManifestJson);
+  ASSERT_TRUE(def_parsed.has_value());
+  EXPECT_TRUE(def_parsed.value().bounds_padding.is_zero());
+
+  // 2) 合法边界值 [0.0, 2048.0] 精确解析（含部分字段省略）。
+  const auto valid_bp = yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1,
+    "id": "com.yacut.filter.glow",
+    "kind": "filter",
+    "bounds_padding": { "top": 12.5, "right": 24, "bottom": 0, "left": 2048.0 },
+    "entry_shader": { "metal_msl": "shaders/glow.metal" }
+  })");
+  ASSERT_TRUE(valid_bp.has_value());
+  EXPECT_FALSE(valid_bp.value().bounds_padding.is_zero());
+  EXPECT_NEAR(valid_bp.value().bounds_padding.top, 12.5, 1e-9);
+  EXPECT_NEAR(valid_bp.value().bounds_padding.right, 24.0, 1e-9);
+  EXPECT_NEAR(valid_bp.value().bounds_padding.bottom, 0.0, 1e-9);
+  EXPECT_NEAR(valid_bp.value().bounds_padding.left, 2048.0, 1e-9);
+
+  // 3) 非法值：负数、超出 2048、非对象、非数字均返回 invalid_argument。
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "filter",
+    "bounds_padding": { "top": -1.0 },
+    "entry_shader": { "metal_msl": "shaders/a.metal" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "filter",
+    "bounds_padding": { "right": 2048.5 },
+    "entry_shader": { "metal_msl": "shaders/a.metal" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "filter",
+    "bounds_padding": 16,
+    "entry_shader": { "metal_msl": "shaders/a.metal" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "filter",
+    "bounds_padding": { "left": "bad" },
+    "entry_shader": { "metal_msl": "shaders/a.metal" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+}

@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <memory>
@@ -18,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/coroutine/detached.hpp"
+#include "yacut/core/coroutine/task.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
 #include "yacut/editor/editor_runtime.hpp"
@@ -180,6 +183,160 @@ std::vector<SubtitleTrackEntry> compile_subtitle_tracks(
   return out;
 }
 
+std::uint64_t next_text_snapshot_generation() noexcept {
+  static std::atomic<std::uint64_t> gen{1};
+  return gen.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
+    const draft::DraftDocument& doc, const draft::DraftIdRegistry& id_registry,
+    const AssetTable& assets, std::uint32_t canvas_w, std::uint32_t canvas_h,
+    text::FontRegistrySnapshot fonts) {
+  auto snap = std::make_shared<TextRuntimeSnapshot>();
+  snap->generation = next_text_snapshot_generation();
+  snap->logical_canvas_width = canvas_w;
+  snap->logical_canvas_height = canvas_h;
+  snap->fonts = std::move(fonts);
+  if (!doc.topology) {
+    return snap;
+  }
+  const draft::DraftParams empty_params{};
+  const draft::DraftParams& params = doc.params ? *doc.params : empty_params;
+
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    const auto rt_track =
+        id_registry.find_track(draft::DraftIdRegistry::make_track_key({}, track.id));
+    const draft::DraftTrackParams& tp = params.track_params(track.id);
+
+    if (track.kind == draft::TrackKind::video) {
+      if (!rt_track.has_value()) {
+        continue;
+      }
+      for (const draft::DraftClip& clip : track.clips) {
+        if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+          continue;
+        }
+        const auto rt_clip =
+            id_registry.find_clip(draft::DraftIdRegistry::make_clip_key({}, track.id, clip.id));
+        if (!rt_clip.has_value()) {
+          continue;
+        }
+        const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
+        TextClipRuntimeData data;
+        data.clip_id = *rt_clip;
+        data.track_id = *rt_track;
+        data.draft_track_id = track.id;
+        data.draft_clip_id = clip.id;
+        data.timeline_start = std::chrono::milliseconds(clip.timeline_start_ms);
+        data.timeline_end = std::chrono::milliseconds(clip.timeline_end_ms);
+        data.style = draft::resolve_text_style(tp.text_style, &clip, cp.text_style);
+        data.spans = cp.text_style.spans;
+        data.words = clip.words;
+        snap->text_clips.emplace(*rt_clip, std::move(data));
+      }
+      continue;
+    }
+
+    if (track.kind == draft::TrackKind::subtitle) {
+      SubtitleTrackRuntimeData tr;
+      tr.track_id = track.id;
+      tr.language = track.language;
+      tr.is_default = track.is_default;
+      tr.forced = track.forced;
+      tr.sdh = track.sdh;
+      tr.offset_ms = track.offset_ms;
+      tr.source_in_ms = track.source_in_ms;
+      tr.track_style = tp.text_style;
+      tr.position = tp.subtitle_position;
+      if (!track.asset_id.empty()) {
+        if (const auto aid = id_registry.find_asset(track.asset_id); aid.has_value()) {
+          if (const auto it = assets.find(*aid); it != assets.end()) {
+            tr.asset_path = it->second.path;
+          }
+        }
+        if (tr.language.empty() && doc.media != nullptr) {
+          if (const auto ait = doc.media->assets.find(track.asset_id);
+              ait != doc.media->assets.end()) {
+            tr.language = ait->second.language;
+          }
+        }
+      }
+      tr.inline_clips.reserve(track.clips.size());
+      for (const draft::DraftClip& clip : track.clips) {
+        if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+          continue;
+        }
+        const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
+        TextClipRuntimeData data;
+        if (const auto rt_clip = id_registry.find_clip(
+                draft::DraftIdRegistry::make_clip_key({}, track.id, clip.id));
+            rt_clip.has_value()) {
+          data.clip_id = *rt_clip;
+        }
+        if (rt_track.has_value()) {
+          data.track_id = *rt_track;
+        }
+        data.draft_track_id = track.id;
+        data.draft_clip_id = clip.id;
+        data.timeline_start = std::chrono::milliseconds(clip.timeline_start_ms);
+        data.timeline_end = std::chrono::milliseconds(clip.timeline_end_ms);
+        data.style = draft::resolve_text_style(tp.text_style, &clip, cp.text_style);
+        data.spans = cp.text_style.spans;
+        data.words = clip.words;
+        tr.inline_clips.push_back(std::move(data));
+      }
+      snap->subtitle_tracks.push_back(std::move(tr));
+    }
+  }
+  return snap;
+}
+
+std::chrono::nanoseconds compute_max_subtitle_end(const EditorContent& content) noexcept {
+  std::chrono::nanoseconds max_end{0};
+  for (const SubtitleTrackEntry& track : content.subtitle_tracks) {
+    for (const SubtitleClipEntry& clip : track.clips) {
+      if (clip.timeline_end_ms > 0) {
+        max_end = std::max(max_end,
+                           std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::milliseconds(clip.timeline_end_ms)));
+      }
+    }
+  }
+  if (content.text_snapshot) {
+    for (const auto& [clip_id, data] : content.text_snapshot->text_clips) {
+      (void)clip_id;
+      max_end = std::max(max_end, data.timeline_end);
+    }
+  }
+  return max_end;
+}
+
+core::Task<void> preload_fonts_task(text::FontRegistrySnapshot snap) {
+  static_cast<void>(snap.preload_all());
+  co_return;
+}
+
+text::FontRegistrySnapshot register_and_prewarm_fonts(
+    EditorRuntime& runtime, const std::unordered_map<std::string, FontAssetEntry>& font_assets) {
+  if (!runtime.font_registry) {
+    return {};
+  }
+  bool any_registered = false;
+  for (const auto& [font_id, entry] : font_assets) {
+    if (entry.path.empty()) {
+      continue;
+    }
+    if (runtime.font_registry->register_font_path(font_id, entry.path, entry.face_index).ok()) {
+      any_registered = true;
+    }
+  }
+  text::FontRegistrySnapshot snap = runtime.font_registry->clone_snapshot();
+  if (any_registered) {
+    core::dispatch_on(runtime.prewarm, preload_fonts_task(snap));
+  }
+  return snap;
+}
+
 }  // namespace
 
 YACutEditor::YACutEditor(EditorConfig config)
@@ -238,6 +395,10 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->runtime_->effect_packages =
       runtime_->effect_packages ? runtime_->effect_packages->clone_snapshot()
                                 : std::make_shared<effect::EffectPackageRegistry>();
+  copy->runtime_->font_registry = runtime_->font_registry;
+  if (auto tsnap = runtime_->text_snapshot.acquire()) {
+    copy->runtime_->text_snapshot.publish(std::move(tsnap));
+  }
   runtime_->backends.copy_to(copy->runtime_->backends);
   if (core::EffectParamsVersion::Snapshot snap = runtime_->params.acquire()) {
     auto cloned_params = std::make_shared<core::EffectParams>(*snap);
@@ -297,10 +458,20 @@ Status YACutEditor::update_params(const draft::DraftParams& next_params) {
         std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
     runtime_->params.publish(std::move(compiled_params));
     content_.subtitle_tracks = compile_subtitle_tracks(next_doc, id_registry_, content_.assets);
+    text::FontRegistrySnapshot reused_fonts =
+        content_.text_snapshot ? content_.text_snapshot->fonts
+                               : (runtime_->font_registry ? runtime_->font_registry->clone_snapshot()
+                                                          : text::FontRegistrySnapshot{});
+    content_.text_snapshot = compile_text_runtime_snapshot(
+        next_doc, id_registry_, content_.assets, content_.canvas_width, content_.canvas_height,
+        std::move(reused_fonts));
+    runtime_->text_snapshot.publish(content_.text_snapshot);
     document_ = std::move(next_doc);
     last_change_level_ = draft::DraftChangeLevel::l1_params;
     if (target_ == EditorTarget::player) {
       static_cast<void>(player_->refresh_current_frame());
+    } else if (target_ == EditorTarget::grabber) {
+      grabber_->update_content(content_);
     }
     return {};
   }
@@ -373,11 +544,21 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
         std::make_shared<core::EffectParams>(draft::build_effect_params(next_doc, id_registry_));
     runtime_->params.publish(std::move(compiled_params));
     content_.subtitle_tracks = compile_subtitle_tracks(next_doc, id_registry_, content_.assets);
+    text::FontRegistrySnapshot reused_fonts =
+        content_.text_snapshot ? content_.text_snapshot->fonts
+                               : (runtime_->font_registry ? runtime_->font_registry->clone_snapshot()
+                                                          : text::FontRegistrySnapshot{});
+    content_.text_snapshot = compile_text_runtime_snapshot(
+        next_doc, id_registry_, content_.assets, content_.canvas_width, content_.canvas_height,
+        std::move(reused_fonts));
+    runtime_->text_snapshot.publish(content_.text_snapshot);
     document_ = next_doc;
     warnings_ = std::move(parse_warnings);
     last_change_level_ = draft::DraftChangeLevel::l1_params;
     if (target_ == EditorTarget::player) {
       static_cast<void>(player_->refresh_current_frame());
+    } else if (target_ == EditorTarget::grabber) {
+      grabber_->update_content(content_);
     }
     return {};
   }
@@ -407,6 +588,24 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
                                                                     : TrackKind::video);
   }
   next.subtitle_tracks = compile_subtitle_tracks(result.document, next_id_registry, next.assets);
+  if (result.document.media) {
+    for (const auto& [asset_key, asset] : result.document.media->assets) {
+      if (asset.kind != draft::AssetKind::font) {
+        continue;
+      }
+      const std::string& fid = asset.id.empty() ? asset_key : asset.id;
+      if (const auto aid = next_id_registry.find_asset(fid); aid.has_value()) {
+        if (const auto pit = next.assets.find(*aid); pit != next.assets.end()) {
+          next.font_assets.emplace(fid, FontAssetEntry{pit->second.path, asset.face_index});
+        }
+      }
+    }
+  }
+  text::FontRegistrySnapshot font_snap = register_and_prewarm_fonts(*runtime_, next.font_assets);
+  next.text_snapshot = compile_text_runtime_snapshot(
+      result.document, next_id_registry, next.assets, result.canvas_width, result.canvas_height,
+      std::move(font_snap));
+  runtime_->text_snapshot.publish(next.text_snapshot);
   next.track_modifiers = std::move(result.track_modifiers);
   next.clip_effects = std::move(result.clip_effects);
   for (const auto& [asset_id, idt] : result.asset_idts) {
@@ -492,7 +691,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
 
   next.canvas_width = result.canvas_width;
   next.canvas_height = result.canvas_height;
-  next.duration = next.timeline.duration();
+  next.duration = std::max(next.timeline.duration(), compute_max_subtitle_end(next));
 
   auto params = std::make_shared<core::EffectParams>(std::move(result.effect_params));
 
@@ -782,6 +981,12 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
               oss << ", path=\"" << p << "\"";
             }
             oss << ")";
+          } else if constexpr (std::is_same_v<T, core::TextRenderOp>) {
+            oss << "TextRender(clip=" << op.clip_id;
+            if (const auto name = id_registry_.find_clip_name(op.clip_id); name.has_value()) {
+              oss << " \"" << *name << "\"";
+            }
+            oss << ", out=" << static_cast<unsigned>(op.output_count) << ")";
           } else if constexpr (std::is_same_v<T, core::ColorNormalizeOp>) {
             oss << "ColorNorm(clip=" << op.clip_id << ", asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, core::EffectOp>) {

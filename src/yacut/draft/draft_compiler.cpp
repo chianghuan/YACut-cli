@@ -746,12 +746,13 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
           "track '" + track_spec.id + "' clip #" + std::to_string(exp.spec_index);
 
       const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
-      if (clip_spec.kind == ClipKind::text) {
-        if (!clip_spec.font_asset_id.empty() &&
-            result.assets.find(clip_spec.font_asset_id) == result.assets.end()) {
-          result.warnings.push_back(label + ": font asset '" + clip_spec.font_asset_id +
-                                    "' is unavailable");
-        }
+      const bool is_text = (clip_spec.kind == ClipKind::text);
+      if (is_text && !clip_spec.font_asset_id.empty() &&
+          result.assets.find(clip_spec.font_asset_id) == result.assets.end()) {
+        result.warnings.push_back(label + ": font asset '" + clip_spec.font_asset_id +
+                                  "' is unavailable");
+      }
+      if (is_text && track_spec.kind == TrackKind::subtitle) {
         const ClipId text_clip_id = registry.intern_clip(
             DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
         expanded_clip_ids[idx] = text_clip_id;
@@ -760,8 +761,8 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         continue;
       }
 
-      const auto asset_it = result.assets.find(clip_spec.asset_id);
-      const bool offline = (asset_it == result.assets.end());
+      const auto asset_it = is_text ? result.assets.end() : result.assets.find(clip_spec.asset_id);
+      const bool offline = !is_text && (asset_it == result.assets.end());
       if (offline) {
         result.warnings.push_back(label + ": asset '" + clip_spec.asset_id +
                                   "' is unavailable; clip kept offline");
@@ -791,7 +792,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       clip.id = registry.intern_clip(
           DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
       clip.track = track;
-      clip.asset_id = offline ? AssetId{0} : asset_it->second;
+      clip.asset_id = (offline || is_text) ? AssetId{0} : asset_it->second;
       clip.layer = clip_spec.layer;
       clip.timeline_start = ms_to_ns(exp.timeline_start_ms);
       clip.source_in = exp.source_in;
@@ -803,7 +804,8 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       clip.fade_in = exp.is_image ? Timestamp{0} : fade_in;
       clip.fade_out = exp.is_image ? Timestamp{0} : fade_out;
       clip.offline = offline;
-      clip.is_image = exp.is_image;
+      clip.is_image = (clip_spec.kind == ClipKind::image);
+      clip.is_text = is_text;
       clip.overflow_policy = exp.overflow_policy;
 
       const core::Status added = result.timeline.add_clip(clip);
@@ -848,6 +850,8 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
           spec.kind = "yafx";
           spec.instance_id = effect_id;
           spec.package_asset_id = package_asset_id;
+          spec.span_start = fx.start;
+          spec.span_end = fx.end;
           compiled_fx.push_back(std::move(spec));
           populate_effect_entry(result.effect_params, effect_id, params.effect_params(fx.id));
         }

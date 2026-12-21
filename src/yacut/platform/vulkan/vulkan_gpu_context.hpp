@@ -69,7 +69,8 @@ class YACUT_API VulkanGpuContext final : public hal::IGpuContext {
   // 2-plane NV12/P010 纹理，支持可选 ODT 3D LUT，返回 kind == platform_buffer 供硬编零拷贝直吞。
   core::Expected<core::FrameRef> export_platform_buffer(
       const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
-      const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut = nullptr) override;
+      const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut = nullptr,
+      const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr) override;
 
   // 停播排空后调用：等待 GPU 空闲并释放纹理池及上游 FrameRef owner。
   void clear_pools() noexcept;

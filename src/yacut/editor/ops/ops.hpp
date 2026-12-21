@@ -31,6 +31,7 @@
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/effect_gpu_cache.hpp"
+#include "yacut/editor/subtitle_overlay_renderer.hpp"
 #include "yacut/effect/effect_evaluator.hpp"
 #include "yacut/effect/effect_package.hpp"
 #include "yacut/hal/image_decoder.hpp"
@@ -189,6 +190,16 @@ class OpContext {
   EffectGpuCache& effect_gpu_cache() noexcept { return effect_gpu_cache_; }
   const EffectGpuCache& effect_gpu_cache() const noexcept { return effect_gpu_cache_; }
 
+  // 文本排版/单字形/整句光栅化隔离缓存（按 OpContext 实例隔离，零跨会话锁竞争）。
+  TextLayoutCache& text_layout_cache() noexcept { return text_layout_cache_; }
+  text::GlyphBitmapCache& glyph_bitmap_cache() noexcept { return glyph_bitmap_cache_; }
+  text::TextRasterCache& text_raster_cache() noexcept { return text_raster_cache_; }
+  text::FontRegistrySnapshot font_snapshot() const;
+
+  // 记录/查询文本片段最近一次光栅化的紧凑内容区 content_rect（供 CompositorOp 锚点补偿）。
+  void set_text_content_rect(core::ClipId clip_id, const core::LayerCrop& content_rect);
+  std::optional<core::LayerCrop> find_text_content_rect(core::ClipId clip_id) const;
+
   void shutdown() noexcept;
 
   EditorRuntime& runtime;
@@ -210,6 +221,10 @@ class OpContext {
   std::unordered_set<core::AssetId> failed_idt_luts_;
   core::BoundedLruCache<core::AssetId, core::FrameRef> image_cache_{
       kDefaultImageCacheMaxEntries, kDefaultImageCacheMaxBytes};
+  TextLayoutCache text_layout_cache_;
+  text::GlyphBitmapCache glyph_bitmap_cache_;
+  text::TextRasterCache text_raster_cache_;
+  std::unordered_map<core::ClipId, core::LayerCrop> text_content_rects_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_io_execs_;
 
@@ -248,6 +263,10 @@ core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipD
 core::Task<core::NodeOutputs> eval_image_load(OpContext& ctx, const core::ImageLoadOp& op,
                                               std::span<const core::EvaluatedInput> inputs,
                                               const core::VideoToken& token);
+
+core::Task<core::NodeOutputs> eval_text_render(OpContext& ctx, const core::TextRenderOp& op,
+                                               std::span<const core::EvaluatedInput> inputs,
+                                               const core::VideoToken& token);
 
 core::Task<core::NodeOutputs> eval_color_normalize(
     OpContext& ctx, const core::ColorNormalizeOp& op,

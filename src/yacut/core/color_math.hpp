@@ -704,4 +704,165 @@ inline constexpr Mat3 gamut_matrix(ColorPrimaries src, ColorPrimaries dst) noexc
   return compute_gamut_matrix(effective_primaries(src), effective_primaries(dst));
 }
 
+// ─── Post-ODT 字幕显示光（Display-Light）线性混合与 Straight-Alpha Porter-Duff（§7.2）───
+
+inline constexpr std::array<float, 3> mul_mat3_vec3(const Mat3& m,
+                                                    const std::array<float, 3>& v) noexcept {
+  return {
+      m.m[0][0] * v[0] + m.m[0][1] * v[1] + m.m[0][2] * v[2],
+      m.m[1][0] * v[0] + m.m[1][1] * v[1] + m.m[1][2] * v[2],
+      m.m[2][0] * v[0] + m.m[2][1] * v[1] + m.m[2][2] * v[2],
+  };
+}
+
+inline std::array<float, 3> srgb_to_linear_rgb(const std::array<float, 3>& srgb) noexcept {
+  return {srgb_to_linear(srgb[0]), srgb_to_linear(srgb[1]), srgb_to_linear(srgb[2])};
+}
+
+// 将 Straight-Alpha 字幕的 sRGB8 颜色解码为线性光并转换到目标原色空间（非负裁剪）。
+inline std::array<float, 3> subtitle_srgb_to_dst_linear(
+    const std::array<float, 3>& sub_srgb, ColorPrimaries dst_primaries) noexcept {
+  const auto lin709 = srgb_to_linear_rgb(sub_srgb);
+  const auto dst = mul_mat3_vec3(gamut_matrix(ColorPrimaries::bt709, dst_primaries), lin709);
+  return {std::max(dst[0], 0.0F), std::max(dst[1], 0.0F), std::max(dst[2], 0.0F)};
+}
+
+// 线性显示光下的 Straight-Alpha Porter-Duff source_over 混合：
+//   Out_a   = S_a + V_a * (1 - S_a)
+//   Out_rgb = (Out_a > 1e-5) ? (S_lin * S_a + V_lin * V_a * (1 - S_a)) / Out_a : (0, 0, 0)
+// 当 preserve_alpha == false 时视为不透明视频底图（V_a = 1, Out_a = 1）。
+inline constexpr std::array<float, 4> blend_display_light_over(
+    const std::array<float, 3>& src_lin, float src_a, const std::array<float, 3>& dst_lin,
+    float dst_a, bool preserve_alpha) noexcept {
+  const float sa = std::clamp(src_a, 0.0F, 1.0F);
+  const float inv_sa = 1.0F - sa;
+  if (!preserve_alpha) {
+    return {
+        src_lin[0] * sa + dst_lin[0] * inv_sa,
+        src_lin[1] * sa + dst_lin[1] * inv_sa,
+        src_lin[2] * sa + dst_lin[2] * inv_sa,
+        1.0F,
+    };
+  }
+  const float va = std::clamp(dst_a, 0.0F, 1.0F);
+  const float out_a = sa + va * inv_sa;
+  if (out_a <= 1e-5F) {
+    return {0.0F, 0.0F, 0.0F, 0.0F};
+  }
+  const float dst_w = va * inv_sa;
+  const float inv_out_a = 1.0F / out_a;
+  return {
+      (src_lin[0] * sa + dst_lin[0] * dst_w) * inv_out_a,
+      (src_lin[1] * sa + dst_lin[1] * dst_w) * inv_out_a,
+      (src_lin[2] * sa + dst_lin[2] * dst_w) * inv_out_a,
+      out_a,
+  };
+}
+
+// PQ (ST.2084) Post-ODT 显示光线性混合：消除 PQ 码值域直接混合导致的 ~11.7x 暗边光晕。
+inline std::array<float, 4> composite_subtitle_post_odt_pq(
+    const std::array<float, 3>& video_pq, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, float ref_white_nits = kSdrReferenceWhiteNits,
+    bool preserve_alpha = false) noexcept {
+  const float sa = std::clamp(sub_a, 0.0F, 1.0F);
+  if (sa <= 1e-6F) {
+    return {video_pq[0], video_pq[1], video_pq[2], preserve_alpha ? std::clamp(video_a, 0.0F, 1.0F) : 1.0F};
+  }
+  const std::array<float, 3> v_nits = {pq_to_nits(video_pq[0]), pq_to_nits(video_pq[1]),
+                                       pq_to_nits(video_pq[2])};
+  const float white = std::max(ref_white_nits, 0.0F);
+  const auto s_2020 = subtitle_srgb_to_dst_linear(sub_srgb, ColorPrimaries::bt2020);
+  const std::array<float, 3> s_nits = {s_2020[0] * white, s_2020[1] * white, s_2020[2] * white};
+  const auto blended = blend_display_light_over(s_nits, sa, v_nits, video_a, preserve_alpha);
+  return {nits_to_pq(blended[0]), nits_to_pq(blended[1]), nits_to_pq(blended[2]), blended[3]};
+}
+
+// HLG (BT.2100) Post-ODT 显示光线性混合（标称峰值 1000 nits，系统 gamma = 1.2）。
+inline std::array<float, 4> composite_subtitle_post_odt_hlg(
+    const std::array<float, 3>& video_hlg, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, float ref_white_nits = kSdrReferenceWhiteNits,
+    bool preserve_alpha = false) noexcept {
+  const float sa = std::clamp(sub_a, 0.0F, 1.0F);
+  if (sa <= 1e-6F) {
+    return {video_hlg[0], video_hlg[1], video_hlg[2],
+            preserve_alpha ? std::clamp(video_a, 0.0F, 1.0F) : 1.0F};
+  }
+  const auto v_nits = hlg_rgb_to_nits(video_hlg[0], video_hlg[1], video_hlg[2]);
+  const float white = std::clamp(ref_white_nits, 0.0F, kHlgNominalPeakNits);
+  const auto s_2020 = subtitle_srgb_to_dst_linear(sub_srgb, ColorPrimaries::bt2020);
+  const std::array<float, 3> s_nits = {s_2020[0] * white, s_2020[1] * white, s_2020[2] * white};
+  const auto blended = blend_display_light_over(s_nits, sa, v_nits, video_a, preserve_alpha);
+  const auto hlg = nits_to_hlg_rgb(blended[0], blended[1], blended[2]);
+  return {hlg[0], hlg[1], hlg[2], blended[3]};
+}
+
+// Vulkan scRGB (RGBA16F, 1.0 == 80 nits, BT.709 原色) Post-ODT 显示光线性混合。
+inline std::array<float, 4> composite_subtitle_post_odt_scrgb(
+    const std::array<float, 3>& video_scrgb, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, float ref_white_nits = kSdrReferenceWhiteNits,
+    bool preserve_alpha = false) noexcept {
+  const float sa = std::clamp(sub_a, 0.0F, 1.0F);
+  if (sa <= 1e-6F) {
+    return {video_scrgb[0], video_scrgb[1], video_scrgb[2],
+            preserve_alpha ? std::clamp(video_a, 0.0F, 1.0F) : 1.0F};
+  }
+  const float scale = std::max(ref_white_nits, 0.0F) / 80.0F;
+  const auto lin709 = srgb_to_linear_rgb(sub_srgb);
+  const std::array<float, 3> s_scrgb = {lin709[0] * scale, lin709[1] * scale, lin709[2] * scale};
+  return blend_display_light_over(s_scrgb, sa, video_scrgb, video_a, preserve_alpha);
+}
+
+// macOS Metal EDR (RGBA16F, 1.0 == 203 nits, 目标层原色) Post-ODT 显示光线性混合。
+inline std::array<float, 4> composite_subtitle_post_odt_edr(
+    const std::array<float, 3>& video_edr, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, ColorPrimaries layer_primaries = ColorPrimaries::bt709,
+    float ref_white_nits = kSdrReferenceWhiteNits, bool preserve_alpha = false) noexcept {
+  const float sa = std::clamp(sub_a, 0.0F, 1.0F);
+  if (sa <= 1e-6F) {
+    return {video_edr[0], video_edr[1], video_edr[2],
+            preserve_alpha ? std::clamp(video_a, 0.0F, 1.0F) : 1.0F};
+  }
+  const float scale = std::max(ref_white_nits, 0.0F) / kSdrReferenceWhiteNits;
+  const auto s_prim = subtitle_srgb_to_dst_linear(sub_srgb, layer_primaries);
+  const std::array<float, 3> s_edr = {s_prim[0] * scale, s_prim[1] * scale, s_prim[2] * scale};
+  return blend_display_light_over(s_edr, sa, video_edr, video_a, preserve_alpha);
+}
+
+// SDR (Linear / sRGB / BT.709) Post-ODT 显示光线性混合。
+inline std::array<float, 4> composite_subtitle_post_odt_sdr(
+    const std::array<float, 3>& video_odt, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, std::uint32_t dst_tf = kTransferSrgb,
+    ColorPrimaries dst_primaries = ColorPrimaries::bt709, bool preserve_alpha = false) noexcept {
+  const float sa = std::clamp(sub_a, 0.0F, 1.0F);
+  if (sa <= 1e-6F) {
+    return {video_odt[0], video_odt[1], video_odt[2],
+            preserve_alpha ? std::clamp(video_a, 0.0F, 1.0F) : 1.0F};
+  }
+  const std::array<float, 3> v_lin = {to_linear(video_odt[0], dst_tf),
+                                      to_linear(video_odt[1], dst_tf),
+                                      to_linear(video_odt[2], dst_tf)};
+  const auto s_lin = subtitle_srgb_to_dst_linear(sub_srgb, dst_primaries);
+  const auto blended = blend_display_light_over(s_lin, sa, v_lin, video_a, preserve_alpha);
+  return {from_linear(std::clamp(blended[0], 0.0F, 1.0F), dst_tf),
+          from_linear(std::clamp(blended[1], 0.0F, 1.0F), dst_tf),
+          from_linear(std::clamp(blended[2], 0.0F, 1.0F), dst_tf), blended[3]};
+}
+
+// 统一 Post-ODT 字幕叠加分发（供 CPU 回读路径与单元测试与 GPU Shader 对拍）。
+inline std::array<float, 4> composite_subtitle_post_odt(
+    const std::array<float, 3>& video_odt, float video_a, const std::array<float, 3>& sub_srgb,
+    float sub_a, std::uint32_t dst_tf, ColorPrimaries dst_primaries = ColorPrimaries::bt709,
+    float ref_white_nits = kSdrReferenceWhiteNits, bool preserve_alpha = false) noexcept {
+  if (dst_tf == kTransferPq) {
+    return composite_subtitle_post_odt_pq(video_odt, video_a, sub_srgb, sub_a, ref_white_nits,
+                                          preserve_alpha);
+  }
+  if (dst_tf == kTransferHlg) {
+    return composite_subtitle_post_odt_hlg(video_odt, video_a, sub_srgb, sub_a, ref_white_nits,
+                                           preserve_alpha);
+  }
+  return composite_subtitle_post_odt_sdr(video_odt, video_a, sub_srgb, sub_a, dst_tf, dst_primaries,
+                                         preserve_alpha);
+}
+
 }  // namespace yacut::core::color_math

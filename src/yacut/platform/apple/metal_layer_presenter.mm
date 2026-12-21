@@ -19,6 +19,7 @@
 #include "yacut/core/hdr_display_policy.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/platform/apple/metal_color_convert_shaders.hpp"
+#include "yacut/platform/apple/metal_texture_storage.hpp"
 
 namespace yacut::platform::apple {
 namespace {
@@ -33,8 +34,16 @@ struct PresentFragUniforms {
   float gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
   float odt_domain_min[4] = {0.0F, 0.0F, 0.0F, 0.0F};
   float odt_domain_inv_span[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  std::uint32_t sub_enabled = 0U;
+  std::uint32_t sub_pad0 = 0U;
+  std::uint32_t sub_pad1 = 0U;
+  std::uint32_t sub_pad2 = 0U;
+  float sub_rect_uv[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float sub_gamut_row0[4] = {1.0F, 0.0F, 0.0F, 203.0F};
+  float sub_gamut_row1[4] = {0.0F, 1.0F, 0.0F, 0.0F};
+  float sub_gamut_row2[4] = {0.0F, 0.0F, 1.0F, 0.0F};
 };
-static_assert(sizeof(PresentFragUniforms) == 96);
+static_assert(sizeof(PresentFragUniforms) == 176);
 
 }  // namespace
 
@@ -52,6 +61,10 @@ struct MetalLayerPresenter::Impl {
   id<MTLRenderPipelineState> pso_hdr = nil;
   id<MTLSamplerState> sampler = nil;
   id<MTLTexture> dummy_odt_lut = nil;
+  id<MTLTexture> dummy_sub_tex = nil;
+  id<MTLTexture> dummy_black_tex = nil;
+  id<MTLTexture> sub_upload_tex = nil;
+  std::uint64_t sub_upload_gen = 0;
   id<MTLTexture> odt_lut_tex = nil;
   std::uint64_t odt_lut_hash = 0;
   std::uint32_t odt_lut_edge = 0;
@@ -113,6 +126,10 @@ void MetalLayerPresenter::detach() noexcept {
   impl_->pso_hdr = nil;
   impl_->sampler = nil;
   impl_->dummy_odt_lut = nil;
+  impl_->dummy_sub_tex = nil;
+  impl_->dummy_black_tex = nil;
+  impl_->sub_upload_tex = nil;
+  impl_->sub_upload_gen = 0;
   impl_->odt_lut_tex = nil;
   impl_->odt_lut_hash = 0;
   impl_->odt_lut_edge = 0;
@@ -123,8 +140,11 @@ void MetalLayerPresenter::detach() noexcept {
 core::Status MetalLayerPresenter::present_texture(
     const void* mtl_texture, const void* mtl_command_queue, core::FrameRef frame,
     std::uint32_t rect_x, std::uint32_t rect_y, std::uint32_t rect_w, std::uint32_t rect_h,
-    std::shared_ptr<void> completion_guard, const hal::ColorInfo& src_color) {
-  if (mtl_texture == nullptr || mtl_command_queue == nullptr || rect_w == 0U || rect_h == 0U) {
+    std::shared_ptr<void> completion_guard, const hal::ColorInfo& src_color,
+    const hal::SubtitleOverlayDesc* subtitle_overlay) {
+  const bool sub_requested = (subtitle_overlay != nullptr && subtitle_overlay->valid());
+  if ((mtl_texture == nullptr && !sub_requested) || mtl_command_queue == nullptr || rect_w == 0U ||
+      rect_h == 0U) {
     return core::ErrorCode::invalid_argument;
   }
 
@@ -134,6 +154,9 @@ core::Status MetalLayerPresenter::present_texture(
     id<MTLRenderPipelineState> pso_hdr = nil;
     id<MTLSamplerState> sampler = nil;
     id<MTLTexture> odt_lut_tex = nil;
+    id<MTLTexture> sub_tex = nil;
+    id<MTLTexture> dummy_black_tex = nil;
+    core::FrameRef held_sub_frame;
     std::shared_ptr<const core::BakedColorLut3D> active_odt_lut;
     std::uint32_t vp_w = 1;
     std::uint32_t vp_h = 1;
@@ -209,6 +232,26 @@ core::Status MetalLayerPresenter::present_texture(
                      bytesPerImage:sizeof(zero_rgba)];
           impl_->dummy_odt_lut = dummy_tex;
         }
+
+        MTLTextureDescriptor* tdesc2d =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        tdesc2d.usage = MTLTextureUsageShaderRead;
+        tdesc2d.storageMode = MTLStorageModeShared;
+        id<MTLTexture> dsub = [device newTextureWithDescriptor:tdesc2d];
+        if (dsub != nil) {
+          const std::uint8_t zero_sub[4] = {0, 0, 0, 0};
+          [dsub replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero_sub bytesPerRow:4];
+          impl_->dummy_sub_tex = dsub;
+        }
+        id<MTLTexture> dblk = [device newTextureWithDescriptor:tdesc2d];
+        if (dblk != nil) {
+          const std::uint8_t blk[4] = {0, 0, 0, 255};
+          [dblk replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:blk bytesPerRow:4];
+          impl_->dummy_black_tex = dblk;
+        }
       }
 
       pso_sdr = impl_->pso_sdr;
@@ -248,9 +291,80 @@ core::Status MetalLayerPresenter::present_texture(
         odt_lut_tex = impl_->dummy_odt_lut;
         active_odt_lut.reset();
       }
+      dummy_black_tex = impl_->dummy_black_tex;
+      sub_tex = impl_->dummy_sub_tex;
+      if (sub_requested) {
+        const std::uint8_t* upload_ptr = nullptr;
+        std::uint32_t upload_w = 0;
+        std::uint32_t upload_h = 0;
+        std::size_t upload_stride = 0;
+        hal::PixelFormat upload_fmt = hal::PixelFormat::rgba8;
+        if (subtitle_overlay->texture.valid()) {
+          const auto* gtex = subtitle_overlay->texture.as<hal::GpuTexture>();
+          if (gtex != nullptr && gtex->kind == hal::TextureKind::native_texture) {
+            const auto* st =
+                hal::texture_storage_cast<MetalTextureStorage>(subtitle_overlay->texture.payload());
+            if (st != nullptr && st->plane_count > 0 && st->planes[0] != nil) {
+              sub_tex = st->planes[0];
+              held_sub_frame = subtitle_overlay->texture;
+            }
+          } else if (gtex != nullptr && gtex->kind == hal::TextureKind::cpu_buffer &&
+                     gtex->native_texture != nullptr) {
+            upload_ptr = static_cast<const std::uint8_t*>(gtex->native_texture);
+            upload_w = gtex->width;
+            upload_h = gtex->height;
+            upload_stride = static_cast<std::size_t>(upload_w) * 4U;
+            upload_fmt = gtex->format;
+          }
+        } else if (subtitle_overlay->cpu_pixels != nullptr) {
+          upload_ptr = subtitle_overlay->cpu_pixels;
+          upload_w = subtitle_overlay->src_width;
+          upload_h = subtitle_overlay->src_height;
+          upload_stride = subtitle_overlay->src_stride == 0
+                              ? (static_cast<std::size_t>(upload_w) * 4U)
+                              : subtitle_overlay->src_stride;
+          upload_fmt = subtitle_overlay->format;
+        }
+        if (upload_ptr != nullptr && upload_w > 0 && upload_h > 0) {
+          const MTLPixelFormat mtl_fmt = (upload_fmt == hal::PixelFormat::bgra8)
+                                             ? MTLPixelFormatBGRA8Unorm
+                                             : MTLPixelFormatRGBA8Unorm;
+          const bool cached = (subtitle_overlay->generation != 0 &&
+                               impl_->sub_upload_gen == subtitle_overlay->generation &&
+                               impl_->sub_upload_tex != nil &&
+                               impl_->sub_upload_tex.width == upload_w &&
+                               impl_->sub_upload_tex.height == upload_h &&
+                               impl_->sub_upload_tex.pixelFormat == mtl_fmt);
+          if (!cached) {
+            if (impl_->sub_upload_tex == nil || impl_->sub_upload_tex.width != upload_w ||
+                impl_->sub_upload_tex.height != upload_h ||
+                impl_->sub_upload_tex.pixelFormat != mtl_fmt) {
+              MTLTextureDescriptor* sdesc =
+                  [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mtl_fmt
+                                                                     width:upload_w
+                                                                    height:upload_h
+                                                                 mipmapped:NO];
+              sdesc.usage = MTLTextureUsageShaderRead;
+              sdesc.storageMode = MTLStorageModeShared;
+              impl_->sub_upload_tex = [device newTextureWithDescriptor:sdesc];
+            }
+            if (impl_->sub_upload_tex != nil) {
+              [impl_->sub_upload_tex replaceRegion:MTLRegionMake2D(0, 0, upload_w, upload_h)
+                                       mipmapLevel:0
+                                         withBytes:upload_ptr
+                                       bytesPerRow:upload_stride];
+              impl_->sub_upload_gen = subtitle_overlay->generation;
+            }
+          }
+          if (impl_->sub_upload_tex != nil) {
+            sub_tex = impl_->sub_upload_tex;
+          }
+        }
+      }
     }
 
-    if (pso_sdr == nil || sampler == nil || odt_lut_tex == nil) {
+    if (pso_sdr == nil || sampler == nil || odt_lut_tex == nil || sub_tex == nil ||
+        dummy_black_tex == nil) {
       return core::ErrorCode::render_failed;
     }
 
@@ -258,7 +372,10 @@ core::Status MetalLayerPresenter::present_texture(
       layer.device = device;
     }
 
-    id<MTLTexture> src_tex = (__bridge id<MTLTexture>)mtl_texture;
+    const bool has_video = (mtl_texture != nullptr);
+    id<MTLTexture> src_tex =
+        has_video ? (__bridge id<MTLTexture>)mtl_texture : dummy_black_tex;
+    const bool sub_bound = (sub_requested && sub_tex != impl_->dummy_sub_tex);
     const bool src_is_fp16 = (src_tex.pixelFormat == MTLPixelFormatRGBA16Float);
     const hal::PixelFormat src_pf =
         src_is_fp16 ? hal::PixelFormat::rgba16f : hal::PixelFormat::bgra8;
@@ -338,7 +455,9 @@ core::Status MetalLayerPresenter::present_texture(
     }
     frag_u.dst_mode = drawable_is_fp16 ? 2U : 0U;
 
-    if (active_odt_lut != nullptr && active_odt_lut->valid()) {
+    const hal::ColorPrimaries dst_prim =
+        drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
+    if (has_video && active_odt_lut != nullptr && active_odt_lut->valid()) {
       frag_u.odt_shaper = (active_odt_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
       for (std::size_t i = 0; i < 3U; ++i) {
         frag_u.odt_domain_min[i] = active_odt_lut->domain_min[i];
@@ -347,9 +466,7 @@ core::Status MetalLayerPresenter::present_texture(
         frag_u.odt_domain_inv_span[i] = 1.0F / span;
       }
       frag_u.odt_domain_min[3] = static_cast<float>(active_odt_lut->edge_size);
-    } else {
-      const hal::ColorPrimaries dst_prim =
-          drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
+    } else if (has_video) {
       if (eff_src_prim != dst_prim) {
         const core::color_math::Mat3 gm = core::color_math::gamut_matrix(eff_src_prim, dst_prim);
         frag_u.apply_gamut = 1U;
@@ -364,22 +481,46 @@ core::Status MetalLayerPresenter::present_texture(
         frag_u.gamut_row2[2] = gm.m[2][2];
       }
     }
+    if (sub_bound) {
+      const float canvas_w = static_cast<float>(
+          (has_video && src_tex.width > 0) ? src_tex.width : rect_w);
+      const float canvas_h = static_cast<float>(
+          (has_video && src_tex.height > 0) ? src_tex.height : rect_h);
+      frag_u.sub_enabled = 1U;
+      frag_u.sub_rect_uv[0] = static_cast<float>(subtitle_overlay->dst_x) / canvas_w;
+      frag_u.sub_rect_uv[1] = static_cast<float>(subtitle_overlay->dst_y) / canvas_h;
+      frag_u.sub_rect_uv[2] =
+          static_cast<float>(subtitle_overlay->effective_dst_width()) / canvas_w;
+      frag_u.sub_rect_uv[3] =
+          static_cast<float>(subtitle_overlay->effective_dst_height()) / canvas_h;
+      const core::color_math::Mat3 sm =
+          core::color_math::gamut_matrix(hal::ColorPrimaries::bt709, dst_prim);
+      for (int i = 0; i < 3; ++i) {
+        frag_u.sub_gamut_row0[i] = sm.m[0][i];
+        frag_u.sub_gamut_row1[i] = sm.m[1][i];
+        frag_u.sub_gamut_row2[i] = sm.m[2][i];
+      }
+      frag_u.sub_gamut_row0[3] = subtitle_overlay->reference_white_nits;
+    }
 
     [enc setRenderPipelineState:active_pso];
     [enc setVertexBytes:rect_norm length:sizeof(rect_norm) atIndex:0];
     [enc setFragmentTexture:src_tex atIndex:0];
     [enc setFragmentTexture:odt_lut_tex atIndex:1];
+    [enc setFragmentTexture:sub_tex atIndex:2];
     [enc setFragmentSamplerState:sampler atIndex:0];
     [enc setFragmentBytes:&frag_u length:sizeof(frag_u) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
 
-    if (frame.valid() || completion_guard != nullptr) {
+    if (frame.valid() || held_sub_frame.valid() || completion_guard != nullptr) {
       auto held_frame = std::make_shared<core::FrameRef>(std::move(frame));
+      auto held_sub = std::make_shared<core::FrameRef>(std::move(held_sub_frame));
       auto guard_box = std::make_shared<std::shared_ptr<void>>(std::move(completion_guard));
       [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed_buffer) {
         (void)completed_buffer;
         *held_frame = core::FrameRef{};
+        *held_sub = core::FrameRef{};
         guard_box->reset();
       }];
     }

@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <unordered_set>
@@ -603,6 +604,32 @@ core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
     return ErrorCode::unsupported_format;
   }
   manifest.kind = *kind;
+
+  // bounds_padding (可选静态外扩，单边范围 [0.0, 2048.0] 逻辑像素)
+  if (const json* bp_obj = find_field(root, "bounds_padding");
+      bp_obj != nullptr && !bp_obj->is_null()) {
+    if (!bp_obj->is_object()) {
+      return ErrorCode::invalid_argument;
+    }
+    auto read_pad = [&](const char* key, double& dst) -> bool {
+      const json* v = find_field(*bp_obj, key);
+      if (v == nullptr || v->is_null()) {
+        return true;
+      }
+      const auto n = read_number(*v);
+      if (!n.has_value() || !std::isfinite(*n) || *n < 0.0 || *n > kMaxBoundsPaddingPx) {
+        return false;
+      }
+      dst = *n;
+      return true;
+    };
+    if (!read_pad("top", manifest.bounds_padding.top) ||
+        !read_pad("right", manifest.bounds_padding.right) ||
+        !read_pad("bottom", manifest.bounds_padding.bottom) ||
+        !read_pad("left", manifest.bounds_padding.left)) {
+      return ErrorCode::invalid_argument;
+    }
+  }
 
   // entry_shader (单 Pass 入口)
   if (const json* entry_shader = find_field(root, "entry_shader");

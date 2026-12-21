@@ -54,7 +54,8 @@ class MetalGpuContext final : public hal::IGpuContext {
   // CVPixelBuffer（NV12 / P010 / P210），支持可选 ODT 3D LUT，零 CPU 回读直送 VideoToolbox。
   core::Expected<core::FrameRef> export_platform_buffer(
       const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
-      const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut = nullptr) override;
+      const std::shared_ptr<const core::BakedColorLut3D>& output_color_lut = nullptr,
+      const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr) override;
 
   // 追踪在途 Metal 命令缓冲的 CPU 侧 addCompletedHandler 生命周期：
   // 捕获返回的 RAII token 至 completion handler 末尾释放，确保 clear_pools() 与析构前全部回调归零。

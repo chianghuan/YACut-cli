@@ -20,6 +20,7 @@
 namespace yacut::effect {
 
 inline constexpr std::uint32_t kSupportedManifestSchemaVersion = 1U;
+inline constexpr double kMaxBoundsPaddingPx = 2048.0;
 
 enum class EffectKind : std::uint8_t {
   transition = 0,
@@ -169,12 +170,26 @@ struct EffectScriptDecl {
   bool operator==(const EffectScriptDecl&) const noexcept = default;
 };
 
+// 特效静态最坏外扩（画布逻辑像素，单边合法范围 [0.0, 2048.0]）。
+struct BoundsPadding {
+  double top = 0.0;
+  double right = 0.0;
+  double bottom = 0.0;
+  double left = 0.0;
+
+  bool is_zero() const noexcept {
+    return top == 0.0 && right == 0.0 && bottom == 0.0 && left == 0.0;
+  }
+  bool operator==(const BoundsPadding&) const noexcept = default;
+};
+
 // NOLINTNEXTLINE(bugprone-exception-escape) — MSVC std::unordered_map move ctor is not noexcept
 struct EffectManifest {
   std::uint32_t schema_version = kSupportedManifestSchemaVersion;
   std::string id;
   std::string version;
   EffectKind kind = EffectKind::transition;
+  BoundsPadding bounds_padding;
   EffectShaderEntry entry_shader;
   // Phase 5 多 Pass：按命名索引多个着色器。
   std::unordered_map<std::string, EffectShaderEntry> shaders;

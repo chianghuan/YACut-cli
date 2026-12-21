@@ -136,6 +136,9 @@ struct VulkanGpuContext::Impl {
     VkPipeline pipe_p010 = VK_NULL_HANDLE;
     VulkanLut3DEntry dummy_lut;
     std::vector<VulkanLut3DEntry> lut_cache;
+    VulkanPlane dummy_sub_plane;
+    VulkanPlane sub_upload_plane;
+    std::uint64_t sub_upload_gen = 0;
   };
 
   struct ExportSurfaceSlot {
@@ -145,6 +148,8 @@ struct VulkanGpuContext::Impl {
     VkImage image = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage staging_image = VK_NULL_HANDLE;
+    VkDeviceMemory staging_memory = VK_NULL_HANDLE;
     std::shared_ptr<hal::ExternalPlatformBufferBox> box;
   };
 
@@ -185,7 +190,8 @@ struct VulkanGpuContext::Impl {
                                const hal::ReadbackTarget& target) noexcept;
   core::Expected<core::FrameRef> export_platform_buffer_native(
       const core::FrameRef& frame, hal::PixelFormat format, const hal::ColorInfo& output_color,
-      const core::BakedColorLut3D* output_color_lut) noexcept;
+      const core::BakedColorLut3D* output_color_lut,
+      const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr) noexcept;
   bool create_image_plane(VkFormat format, std::uint32_t width, std::uint32_t height,
                           VkImageUsageFlags usage, VulkanPlane& out) noexcept;
   bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties,

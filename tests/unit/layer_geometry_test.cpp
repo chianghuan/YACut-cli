@@ -312,3 +312,84 @@ TEST(LayerGeometry, FlipXAndFlipYReflectInPlaceAndRoundTrip) {
   ASSERT_TRUE(rt.has_value());
   EXPECT_TRUE(rt.value().document == parsed.value().document);
 }
+
+TEST(LayerGeometry, NativeSizeNoDoubleScaleWithTexScaleAndLogicalCanvas) {
+  using yacut::core::LayerGeometryOptions;
+  using yacut::core::LayerSizingMode;
+
+  // 1) 200x50 纹理在 1920x1080 画布上以 native_size 居中，不被拉伸撑满画布。
+  LayerGeometryOptions opts;
+  opts.sizing_mode = LayerSizingMode::native_size;
+  opts.tex_scale = 1.0;
+  const LayerBounds base =
+      yacut::core::compute_layer_bounds(200, 50, 1920, 1080, LayerTransform{}, LayerCrop{}, opts);
+  EXPECT_FALSE(base.clipped_empty);
+  EXPECT_NEAR(base.min_x, 860.0, 1e-4);
+  EXPECT_NEAR(base.max_x, 1060.0, 1e-4);
+  EXPECT_NEAR(base.min_y, 515.0, 1e-4);
+  EXPECT_NEAR(base.max_y, 565.0, 1e-4);
+  EXPECT_NEAR(base.anchor.x, 960.0, 1e-4);
+  EXPECT_NEAR(base.anchor.y, 540.0, 1e-4);
+
+  // 2) 防双重缩放：2x 过采样纹理 (400x100, tex_scale=2.0) 叠加 scale=2.0 -> 屏幕尺寸为 400x100，而非 800x200。
+  LayerTransform scaled{};
+  scaled.scale_x = 2.0;
+  scaled.scale_y = 2.0;
+  opts.tex_scale = 2.0;
+  const LayerBounds zoomed =
+      yacut::core::compute_layer_bounds(400, 100, 1920, 1080, scaled, LayerCrop{}, opts);
+  EXPECT_FALSE(zoomed.clipped_empty);
+  EXPECT_NEAR(zoomed.width(), 400.0, 1e-4);
+  EXPECT_NEAR(zoomed.height(), 100.0, 1e-4);
+  EXPECT_NEAR(zoomed.min_x, 760.0, 1e-4);
+  EXPECT_NEAR(zoomed.max_x, 1160.0, 1e-4);
+
+  // 3) 逻辑画布 960x540 -> 物理画布 1920x1080：逻辑位移 (100, -50) 换算为物理偏移 (200, -100)。
+  LayerTransform moved{};
+  moved.translate_x = 100.0;
+  moved.translate_y = -50.0;
+  moved.rotation_deg = 90.0;
+  moved.flip_x = true;
+  opts.tex_scale = 1.0;
+  opts.logical_canvas_width = 960;
+  opts.logical_canvas_height = 540;
+  const LayerBounds rot =
+      yacut::core::compute_layer_bounds(200, 50, 1920, 1080, moved, LayerCrop{}, opts);
+  EXPECT_FALSE(rot.clipped_empty);
+  EXPECT_NEAR(rot.anchor.x, 1160.0, 1e-4);
+  EXPECT_NEAR(rot.anchor.y, 440.0, 1e-4);
+  // 顺时针旋转 90° 后宽 50 高 200。
+  EXPECT_NEAR(rot.width(), 50.0, 1e-4);
+  EXPECT_NEAR(rot.height(), 200.0, 1e-4);
+}
+
+TEST(LayerGeometry, NativeSizeContentRectInsetAnchorCompensationAndHitTest) {
+  using yacut::core::LayerGeometryOptions;
+  using yacut::core::LayerSizingMode;
+
+  // 紧凑内容 200x100 + 不对称特效外扩 (left=40, right=20, top=10, bottom=30) -> 纹理 260x140。
+  const Vec2 padded_anchor =
+      yacut::core::compute_padded_anchor(0.5, 0.5, 200.0, 100.0, 40.0, 20.0, 10.0, 30.0);
+  EXPECT_NEAR(padded_anchor.x, 140.0 / 260.0, 1e-6);
+  EXPECT_NEAR(padded_anchor.y, 60.0 / 140.0, 1e-6);
+
+  LayerGeometryOptions opts;
+  opts.sizing_mode = LayerSizingMode::native_size;
+  opts.tex_scale = 1.0;
+  opts.content_rect = LayerCrop{40.0 / 260.0, 10.0 / 140.0, 20.0 / 260.0, 30.0 / 140.0};
+
+  const LayerBounds tight =
+      yacut::core::compute_layer_bounds(260, 140, 1000, 600, LayerTransform{}, LayerCrop{}, opts);
+  EXPECT_FALSE(tight.clipped_empty);
+  // 锚点仍精确落在画布中心 (500, 300)，紧凑 OBB 严格包住 200x100 文字区 [400, 600] x [250, 350]。
+  EXPECT_NEAR(tight.anchor.x, 500.0, 1e-4);
+  EXPECT_NEAR(tight.anchor.y, 300.0, 1e-4);
+  EXPECT_NEAR(tight.min_x, 400.0, 1e-4);
+  EXPECT_NEAR(tight.max_x, 600.0, 1e-4);
+  EXPECT_NEAR(tight.min_y, 250.0, 1e-4);
+  EXPECT_NEAR(tight.max_y, 350.0, 1e-4);
+
+  // 点击文字中心命中，点击左侧透明特效外扩留白区 (380, 300) 不命中。
+  EXPECT_TRUE(yacut::core::point_in_obb(tight, Vec2{500.0, 300.0}));
+  EXPECT_FALSE(yacut::core::point_in_obb(tight, Vec2{380.0, 300.0}));
+}

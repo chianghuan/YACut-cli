@@ -116,6 +116,9 @@ make_d3d11_export_surface_allocator() {
       tex->Release();
       return nullptr;
     }
+    if (holder->context != nullptr) {
+      holder->context->Flush();
+    }
 
     struct SharedTexOwner {
       std::shared_ptr<D3D11DeviceHolder> dev_holder;

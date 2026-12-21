@@ -841,6 +841,12 @@ class YACutExporter::Impl {
                                    /*fill_black=*/!preserve_alpha),
         2);
 
+    std::unique_ptr<SubtitleOverlayRenderer> burn_in_subtitles;
+    if (run.config.subtitle.mode == SubtitleExportMode::burn_in &&
+        run.content.has_subtitle_tracks()) {
+      burn_in_subtitles = std::make_unique<SubtitleOverlayRenderer>(*run.runtime);
+    }
+
     const hal::ExportVideoTimeBase video_tb =
         hal::compute_export_video_time_base(export_fps.num, export_fps.den);
     detail::VideoCommitter video_committer(detail::VideoCommitterConfig{
@@ -874,6 +880,8 @@ class YACutExporter::Impl {
           }
           notify_progress(snap);
         },
+        burn_in_subtitles.get(),
+        run.config.subtitle.track_ids,
     });
 
     auto transparent_factory = [&black_pool]() -> core::FrameRef {

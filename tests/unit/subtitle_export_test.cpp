@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 extern "C" {
 #include <libavformat/avformat.h>
 #include <libavutil/dict.h>
@@ -104,6 +105,21 @@ std::string make_draft_with_subtitles(std::string_view video_rel, std::string_vi
   }
   json += "}";
   return json;
+}
+
+void configure_commercial_safe_video(editor::ExportConfig& cfg, bool mp4_container) {
+#if !YACUT_ALLOW_GPL_CODECS
+  if (mp4_container) {
+    cfg.video.codec = hal::VideoCodec::vp9;
+    cfg.video.speed_preset = hal::EncoderSpeedPreset::fast;
+  } else {
+    cfg.video.codec = hal::VideoCodec::prores;
+    cfg.video.profile = hal::VideoProfile::prores_422;
+  }
+#else
+  (void)cfg;
+  (void)mp4_container;
+#endif
 }
 
 core::Status run_export_sync(editor::YACutEditor& ed, const editor::ExportConfig& cfg) {
@@ -242,23 +258,26 @@ TEST(SubtitleExport, BurnInGuardAndSidecarExport) {
   editor::ExportConfig default_cfg{};
   default_cfg.output_path = core::path_to_utf8(dir / "no_sub.mp4");
   default_cfg.audio.enabled = false;
+  configure_commercial_safe_video(default_cfg, /*mp4_container=*/true);
   EXPECT_EQ(default_cfg.subtitle.mode, editor::SubtitleExportMode::burn_in);
   EXPECT_TRUE(run_export_sync(ed, default_cfg).ok());
   EXPECT_TRUE(std::filesystem::exists(dir / "no_sub.mp4"));
 
-  // 2) Draft WITH subtitle tracks: burn_in fails with unsupported_format in Phase 1A.
+  // 2) Draft WITH subtitle tracks: burn_in succeeds in Phase 1B.
   ASSERT_TRUE(ed.load(make_draft_with_subtitles("clip-a.mp4", "")).ok());
   editor::ExportConfig burn_cfg{};
-  burn_cfg.output_path = core::path_to_utf8(dir / "burn_fail.mp4");
+  burn_cfg.output_path = core::path_to_utf8(dir / "burn_ok.mp4");
   burn_cfg.audio.enabled = false;
+  configure_commercial_safe_video(burn_cfg, /*mp4_container=*/true);
   const core::Status burn_st = run_export_sync(ed, burn_cfg);
-  EXPECT_FALSE(burn_st.ok());
-  EXPECT_EQ(burn_st.error(), core::ErrorCode::unsupported_format);
+  EXPECT_TRUE(burn_st.ok());
+  EXPECT_TRUE(std::filesystem::exists(dir / "burn_ok.mp4"));
 
   // 3) none + sidecar SRT with export_in=200ms trims and shifts cues cleanly.
   editor::ExportConfig sidecar_cfg{};
   sidecar_cfg.output_path = core::path_to_utf8(dir / "clean.mp4");
   sidecar_cfg.audio.enabled = false;
+  configure_commercial_safe_video(sidecar_cfg, /*mp4_container=*/true);
   sidecar_cfg.export_in = std::chrono::milliseconds(200);
   sidecar_cfg.export_out = std::chrono::milliseconds(800);
   sidecar_cfg.subtitle.mode = editor::SubtitleExportMode::none;
@@ -300,6 +319,7 @@ TEST(SubtitleExport, SoftMuxMkvAndMp4RoundTripWithProbe) {
   mkv_cfg.output_path = core::path_to_utf8(dir / "dual.mkv");
   mkv_cfg.container.format = "mkv";
   mkv_cfg.audio.enabled = false;
+  configure_commercial_safe_video(mkv_cfg, /*mp4_container=*/false);
   mkv_cfg.subtitle.mode = editor::SubtitleExportMode::soft_mux;
   mkv_cfg.subtitle.soft_codec = editor::SubtitleSoftCodec::auto_select;
   mkv_cfg.subtitle.sidecar_format = editor::SubtitleSidecarFormat::vtt;
@@ -333,6 +353,7 @@ TEST(SubtitleExport, SoftMuxMkvAndMp4RoundTripWithProbe) {
   mp4_cfg.output_path = core::path_to_utf8(dir / "dual.mp4");
   mp4_cfg.container.format = "mp4";
   mp4_cfg.audio.enabled = false;
+  configure_commercial_safe_video(mp4_cfg, /*mp4_container=*/true);
   mp4_cfg.subtitle.mode = editor::SubtitleExportMode::soft_mux;
   mp4_cfg.subtitle.soft_codec = editor::SubtitleSoftCodec::auto_select;
   ASSERT_TRUE(run_export_sync(ed, mp4_cfg).ok());
@@ -370,11 +391,19 @@ TEST(SubtitleExport, CliFlagsAndSidecar) {
   EXPECT_NE(run_cli("export " + draft_arg + " -o " + out_mp4 +
                     " --subtitles soft --subtitle-codec vtt --json"),
             0);
-  EXPECT_EQ(run_cli("export " + draft_arg + " -o " + out_mp4 +
+#if YACUT_ALLOW_GPL_CODECS
+  const std::filesystem::path cli_out_path = dir / "cli_out.mp4";
+  const std::string cli_preset_flag;
+#else
+  const std::filesystem::path cli_out_path = dir / "cli_out.mov";
+  const std::string cli_preset_flag = " --preset proxy_prores";
+#endif
+  const std::string cli_out_arg = "\"" + core::path_to_utf8(cli_out_path) + "\"";
+  EXPECT_EQ(run_cli("export " + draft_arg + " -o " + cli_out_arg + cli_preset_flag +
                     " --subtitles none --subtitle-sidecar vtt --subtitle-tracks sub_en"
                     " --no-audio --cpu --json"),
             0);
-  EXPECT_TRUE(std::filesystem::exists(dir / "cli_out.mp4"));
+  EXPECT_TRUE(std::filesystem::exists(cli_out_path));
   EXPECT_TRUE(std::filesystem::exists(dir / "cli_out.vtt"));
 }
 #endif

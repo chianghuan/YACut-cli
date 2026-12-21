@@ -117,6 +117,7 @@ std::string_view op_metric_name(const RenderOp& op) noexcept try {
         using T = std::decay_t<decltype(value)>;
         if constexpr (std::is_same_v<T, ClipDecodeOp>) return "fg.decode";
         if constexpr (std::is_same_v<T, ImageLoadOp>) return "fg.image";
+        if constexpr (std::is_same_v<T, TextRenderOp>) return "fg.text";
         if constexpr (std::is_same_v<T, ColorNormalizeOp>) return "fg.color";
         if constexpr (std::is_same_v<T, EffectOp>) return "fg.effect";
         if constexpr (std::is_same_v<T, TransitionOp>) return "fg.transition";

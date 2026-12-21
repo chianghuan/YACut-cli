@@ -28,6 +28,14 @@
 
 namespace yacut::core {
 
+// 图层尺寸适配模式：
+// - fit_canvas: 等比 letterbox 撑满画布（视频/图片默认）；
+// - native_size: 按纹理相对画布的原生逻辑像素尺寸绘制（文字/贴纸，防止不同字数被等比拉伸）。
+enum class LayerSizingMode : std::uint8_t {
+  fit_canvas = 0,
+  native_size,
+};
+
 // 源画面四边归一化内缩裁剪比例 [0.0, 1.0)。
 struct LayerCrop {
   double left = 0.0;

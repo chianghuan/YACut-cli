@@ -39,6 +39,8 @@ using NodeId = std::uint32_t;
 using PortIndex = std::uint8_t;
 
 inline constexpr NodeId kInvalidNodeId = std::numeric_limits<NodeId>::max();
+inline constexpr PortIndex kMaxSpanEffectOutlets = 16;
+inline constexpr std::uint32_t kMaxCompoundDepth = 8;
 
 // 精确指向某上游节点的某个输出口（支持多 Outlet 与 1-to-N 扇出）。
 struct PortRef {
@@ -73,6 +75,33 @@ struct ImageLoadOp {
   std::uint32_t layer = 0;
 };
 
+// 局部 Span 特效互斥桶出口描述（Disjoint Bucket Partitioning）：
+// port 0 为普通底字 + 共享底板；port 1..k 对应各不相同的非空局部特效链。
+struct SpanEffectOutlet {
+  PortIndex port = 1;
+  // 该互斥桶覆盖的一个或多个不相交 UTF-32 码点半开区间 [start, end)。
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> codepoint_ranges;
+  // 按声明顺序施加于该互斥桶的特效实例 ID 链。
+  std::vector<EffectId> effect_ids;
+
+  bool operator==(const SpanEffectOutlet&) const noexcept = default;
+};
+
+struct TextRenderOp {
+  ClipId clip_id = 0;
+  TrackId track_id = 0;
+  std::uint32_t layer = 0;
+  Timestamp local_ts{0};
+  std::uint32_t logical_canvas_width = 0;
+  std::uint32_t logical_canvas_height = 0;
+  std::uint32_t canvas_width = 0;
+  std::uint32_t canvas_height = 0;
+  double raster_scale = 1.0;
+  PortIndex output_count = 1;
+  // port 1..(output_count-1) 的局部特效互斥桶元数据（空表示单出口无局部特效）。
+  std::vector<SpanEffectOutlet> span_effect_outlets;
+};
+
 // 将原始解码帧或图片帧归一化到统一工作空间（RGBA16F/BGRA8 / 展示朝向与 SAR）。
 // max_output_width / max_output_height 为建图期按画布与片段全周期最大缩放反推的静态分桶上限
 // （0 表示不限制，保持素材原生分辨率），用于控制多轨 4K/8K 源片的中间显存占用。
@@ -81,6 +110,8 @@ struct ColorNormalizeOp {
   AssetId asset_id = 0;
   std::uint32_t max_output_width = 0;
   std::uint32_t max_output_height = 0;
+  // 阶段 1 HDR 参考白亮度缩放系数（working_hdr_passthrough 时为 reference_white_nits / 203.0，默认 1.0）。
+  double luminance_scale = 1.0;
 };
 
 struct EffectOp {
@@ -125,16 +156,23 @@ struct CompositorLayerDesc {
   double opacity = 1.0;
   LayerCrop crop{};
   BlendMode blend_mode = BlendMode::source_over;
+  LayerSizingMode sizing_mode = LayerSizingMode::fit_canvas;
+  // 纹理相对物理画布的过采样倍率（native_size 模式下 quad_w = src_w / tex_scale，默认 1.0）。
+  double tex_scale = 1.0;
+  // 紧凑内容区相对外扩纹理四边的归一化内缩 [0.0, 1.0)（全 0 表示无特效外扩留白）。
+  LayerCrop content_rect{};
 };
 
 struct CompositorOp {
   std::uint32_t canvas_width = 0;
   std::uint32_t canvas_height = 0;
   std::vector<CompositorLayerDesc> layers;
+  // 可选局部清屏覆写：std::nullopt 时沿用全局设置；内部子 CompositorOp 显式置为 true。
+  std::optional<bool> clear_transparent = std::nullopt;
 };
 
-using RenderOp = std::variant<ClipDecodeOp, ImageLoadOp, ColorNormalizeOp, EffectOp, TransitionOp,
-                              MaskApplyOp, CompositorOp>;
+using RenderOp = std::variant<ClipDecodeOp, ImageLoadOp, TextRenderOp, ColorNormalizeOp, EffectOp,
+                              TransitionOp, MaskApplyOp, CompositorOp>;
 
 struct RenderNode {
   NodeId id = 0;
@@ -165,6 +203,13 @@ struct ClipEffectSpec {
   PortIndex output_count = 1;  // 如 AI 抠像设为 2（port 0 = RGB，port 1 = AlphaMask）
   double intensity = 1.0;
   AssetId package_asset_id = 0;
+  // 可选 UTF-32 码点半开区间 [span_start, span_end)：空表示整段特效，非空表示局部 span 特效。
+  std::optional<std::uint32_t> span_start = std::nullopt;
+  std::optional<std::uint32_t> span_end = std::nullopt;
+
+  bool is_span_effect() const noexcept {
+    return span_start.has_value() && span_end.has_value() && *span_end > *span_start;
+  }
 };
 
 struct TransitionBindingSpec {
@@ -199,6 +244,9 @@ struct SequenceSpec {
   std::shared_ptr<const Timeline> timeline;
   std::uint32_t canvas_width = 1280;
   std::uint32_t canvas_height = 720;
+  // 草稿逻辑画布尺寸（0 表示回退到 canvas_width/canvas_height；复合片段为 0 时继承父序列）。
+  std::uint32_t logical_canvas_width = 0;
+  std::uint32_t logical_canvas_height = 0;
   // 按 ClipId 附加的单片段滤镜列表。
   std::unordered_map<ClipId, std::vector<ClipEffectSpec>> clip_effects;
   // 按 ClipId 绑定的复合片段子序列（存在该项则视为 Compound Clip，递归编译）。
@@ -247,6 +295,10 @@ class YACUT_API CachedRenderPlanBuilder {
     NodeId node_id = kInvalidNodeId;
     Clip clip{};
   };
+  struct CachedTextBinding {
+    NodeId node_id = kInvalidNodeId;
+    Clip clip{};
+  };
   struct CachedTransitionBinding {
     NodeId node_id = kInvalidNodeId;
     Timestamp start{0};
@@ -263,6 +315,7 @@ class YACUT_API CachedRenderPlanBuilder {
   bool cached_has_compound_ = false;
   RenderPlan cached_plan_;
   std::vector<CachedDecodeBinding> decode_bindings_;
+  std::vector<CachedTextBinding> text_bindings_;
   std::vector<CachedTransitionBinding> transition_bindings_;
   std::vector<CachedEffectBinding> effect_bindings_;
   std::uint64_t cache_hits_ = 0;

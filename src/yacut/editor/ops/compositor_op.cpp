@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/layer_geometry.hpp"
 #include "yacut/editor/ops/ops.hpp"
 
 namespace yacut::editor {
@@ -15,6 +16,30 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
   if (token.expired_for_playback()) {
     co_return core::NodeOutputs::skipped();
   }
+
+  std::uint32_t out_w = op.canvas_width;
+  std::uint32_t out_h = op.canvas_height;
+  if (out_w == 0U || out_h == 0U) {
+    // 内部子 CompositorOp（Multi-Outlet 文本局部特效合流）：继承首个有效输入的原生外扩尺寸。
+    for (const core::EvaluatedInput& in : inputs) {
+      if (in.status == core::ExecStatus::ok && in.frame.valid()) {
+        if (const auto* tex = in.frame.as<hal::GpuTexture>();
+            tex != nullptr && tex->width > 0U && tex->height > 0U) {
+          out_w = tex->width;
+          out_h = tex->height;
+          break;
+        }
+      }
+    }
+  }
+
+  std::uint32_t logical_w = 0U;
+  std::uint32_t logical_h = 0U;
+  if (const auto tsnap = ctx.runtime.text_snapshot.acquire()) {
+    logical_w = tsnap->logical_canvas_width;
+    logical_h = tsnap->logical_canvas_height;
+  }
+
   std::vector<hal::RenderLayer> render_layers;
   render_layers.reserve(inputs.size());
   bool all_transparent_eos = !inputs.empty();
@@ -37,8 +62,21 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
         // 全透明或全裁空视为确定性透明输出，不触发缺帧保底，直接跳过绘制。
         continue;
       }
-      layer.transform = fit_transform_matrix(desc.transform, src_w, src_h, op.canvas_width,
-                                             op.canvas_height);
+      core::LayerGeometryOptions geom_opts;
+      geom_opts.sizing_mode = desc.sizing_mode;
+      geom_opts.tex_scale = desc.tex_scale;
+      geom_opts.content_rect = desc.content_rect;
+      if (desc.sizing_mode == core::LayerSizingMode::native_size && geom_opts.content_rect.is_full()) {
+        if (const auto cached_rect = ctx.find_text_content_rect(desc.clip); cached_rect.has_value()) {
+          geom_opts.content_rect = *cached_rect;
+        }
+      }
+      if (op.canvas_width > 0U && op.canvas_height > 0U) {
+        geom_opts.logical_canvas_width = logical_w;
+        geom_opts.logical_canvas_height = logical_h;
+      }
+      layer.transform =
+          core::fit_transform_matrix(desc.transform, src_w, src_h, out_w, out_h, geom_opts);
       layer.opacity = static_cast<float>(desc.opacity);
       layer.crop_rect = {
           static_cast<float>(desc.crop.left),
@@ -48,8 +86,8 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
       };
       layer.blend = desc.blend_mode;
     } else {
-      layer.transform = fit_transform_matrix(core::LayerTransform{}, src_w, src_h, op.canvas_width,
-                                             op.canvas_height);
+      layer.transform =
+          core::fit_transform_matrix(core::LayerTransform{}, src_w, src_h, out_w, out_h);
       layer.opacity = 1.0F;
       layer.blend = hal::BlendMode::source_over;
     }
@@ -60,13 +98,18 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
     // 返回 missing 让预览保持上一帧，绝不误清屏闪黑。
     co_return core::NodeOutputs::missing();
   }
+  if (out_w == 0U || out_h == 0U) {
+    co_return core::NodeOutputs::no_material();
+  }
+  const bool clear_transparent =
+      op.clear_transparent.value_or(ctx.runtime.clear_transparent_canvas.load(std::memory_order_acquire));
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(render_layers.data(), render_layers.size()),
-      .output = ctx.output_descriptor(op.canvas_width, op.canvas_height),
+      .output = ctx.output_descriptor(out_w, out_h),
       .output_color = ctx.working_color(),
       .pts = token.timeline_ts,
       .epoch = token.context.epoch,
-      .clear_transparent = ctx.runtime.clear_transparent_canvas.load(std::memory_order_acquire),
+      .clear_transparent = clear_transparent,
   };
   auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
   if (!rendered || !rendered.value().frame.valid()) {

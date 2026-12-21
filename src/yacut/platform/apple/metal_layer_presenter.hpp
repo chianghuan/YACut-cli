@@ -19,6 +19,7 @@
 #include "yacut/core/runtime/frame_ref.hpp"
 #include "yacut/export.hpp"
 #include "yacut/hal/media_info.hpp"
+#include "yacut/hal/renderer.hpp"
 
 namespace yacut::platform::apple {
 
@@ -57,7 +58,8 @@ class YACUT_API MetalLayerPresenter {
                                core::FrameRef frame, std::uint32_t rect_x, std::uint32_t rect_y,
                                std::uint32_t rect_w, std::uint32_t rect_h,
                                std::shared_ptr<void> completion_guard,
-                               const hal::ColorInfo& src_color = {});
+                               const hal::ColorInfo& src_color = {},
+                               const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
 
   // 解除与外部 CAMetalLayer 的绑定并释放 GPU 呈现管线资源。
   void detach() noexcept;

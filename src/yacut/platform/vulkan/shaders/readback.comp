@@ -9,6 +9,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D src_tex;
 layout(set = 0, binding = 1) uniform sampler3D color_lut;
+layout(set = 0, binding = 5) uniform sampler2D sub_tex;
 
 layout(std430, set = 0, binding = 2) writeonly buffer OutPrimaryBuffer {
   uint out_primary[];
@@ -32,7 +33,7 @@ layout(std140, set = 0, binding = 4) uniform ReadbackUBO {
   uint y_stride_u32;
   uint uv_stride_u32;
   uint dither_enabled;
-  uint _pad0;
+  uint sub_enabled;
   float y_offset;
   float y_scale;
   float uv_offset;
@@ -46,6 +47,10 @@ layout(std140, set = 0, binding = 4) uniform ReadbackUBO {
   vec4 gamut_row2;
   vec4 lut_domain_min;
   vec4 lut_domain_inv_span;
+  vec4 sub_rect_px;
+  vec4 sub_gamut_row0;
+  vec4 sub_gamut_row1;
+  vec4 sub_gamut_row2;
 } u;
 
 float rb_srgb_to_linear(float v) {
@@ -99,6 +104,18 @@ float rb_hlg_oetf(float e) {
   return (e <= (1.0 / 12.0)) ? sqrt(3.0 * e) : (0.17883277 * log(12.0 * e - 0.28466892) + 0.55991073);
 }
 
+float rb_hlg_oetf_inverse(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.5) ? ((v * v) / 3.0) : ((exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0);
+}
+
+vec3 rb_hlg_rgb_to_nits(vec3 hlg) {
+  vec3 s = vec3(rb_hlg_oetf_inverse(hlg.r), rb_hlg_oetf_inverse(hlg.g), rb_hlg_oetf_inverse(hlg.b));
+  float ys = dot(vec3(0.2627, 0.6780, 0.0593), s);
+  float ootf = (ys > 1e-7) ? (1000.0 * pow(ys, 0.2)) : 0.0;
+  return s * ootf;
+}
+
 vec3 rb_nits_to_hlg_rgb(vec3 nits) {
   vec3 d = max(nits, vec3(0.0)) / 1000.0;
   float yd = dot(vec3(0.2627, 0.6780, 0.0593), d);
@@ -149,7 +166,7 @@ vec3 rb_acescct_encode_vec3(vec3 c) {
   return vec3(rb_acescct_encode_ch(c.r), rb_acescct_encode_ch(c.g), rb_acescct_encode_ch(c.b));
 }
 
-vec3 rb_encode_rgb(vec3 rgb, vec2 xy, float dither_inv_levels) {
+vec3 rb_encode_rgb(vec3 rgb) {
   if (u.lut_size > 1.0) {
     vec3 inp = rgb;
     if (u.lut_shaper != 0u) {
@@ -163,11 +180,7 @@ vec3 rb_encode_rgb(vec3 rgb, vec2 xy, float dither_inv_levels) {
       inp = (inp - u.lut_domain_min.xyz) * u.lut_domain_inv_span.xyz;
     }
     vec3 uvw = (clamp(inp, 0.0, 1.0) * (u.lut_size - 1.0) + 0.5) / u.lut_size;
-    vec3 encoded = clamp(texture(color_lut, uvw).rgb, 0.0, 1.0);
-    if (u.dither_enabled != 0u && dither_inv_levels > 0.0) {
-      encoded = clamp(encoded + vec3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
-    }
-    return encoded;
+    return clamp(texture(color_lut, uvw).rgb, 0.0, 1.0);
   }
   bool need_linear =
       (u.src_transfer == 0u) || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
@@ -207,6 +220,68 @@ vec3 rb_encode_rgb(vec3 rgb, vec2 xy, float dither_inv_levels) {
       encoded = vec3(rb_linear_to_bt709(lin.r), rb_linear_to_bt709(lin.g), rb_linear_to_bt709(lin.b));
     }
   }
+  return clamp(encoded, 0.0, 1.0);
+}
+
+void rb_composite_subtitle_post_odt(inout vec3 v_odt, inout float v_a, vec2 xy) {
+  if (u.sub_enabled == 0u) return;
+  vec2 rel = (xy + vec2(0.5) - u.sub_rect_px.xy) / max(u.sub_rect_px.zw, vec2(1e-5));
+  if (rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0) return;
+  vec4 s = texture(sub_tex, rel);
+  float sa = clamp(s.a, 0.0, 1.0);
+  if (sa <= 1e-6) return;
+
+  vec3 s_lin709 = vec3(rb_srgb_to_linear(s.r), rb_srgb_to_linear(s.g), rb_srgb_to_linear(s.b));
+  vec3 s_dst = max(vec3(dot(u.sub_gamut_row0.xyz, s_lin709),
+                        dot(u.sub_gamut_row1.xyz, s_lin709),
+                        dot(u.sub_gamut_row2.xyz, s_lin709)),
+                   vec3(0.0));
+  float ref_white = max(u.sub_gamut_row0.w, 0.0);
+
+  vec3 v_lin;
+  vec3 s_lin;
+  if (u.dst_transfer == 3u) {
+    v_lin = vec3(rb_pq_to_nits(v_odt.r), rb_pq_to_nits(v_odt.g), rb_pq_to_nits(v_odt.b));
+    s_lin = s_dst * ref_white;
+  } else if (u.dst_transfer == 4u) {
+    v_lin = rb_hlg_rgb_to_nits(v_odt);
+    s_lin = s_dst * min(ref_white, 1000.0);
+  } else if (u.dst_transfer == 0u) {
+    v_lin = clamp(v_odt, 0.0, 1.0);
+    s_lin = s_dst;
+  } else if (u.dst_transfer == 2u) {
+    v_lin = vec3(rb_srgb_to_linear(v_odt.r), rb_srgb_to_linear(v_odt.g), rb_srgb_to_linear(v_odt.b));
+    s_lin = s_dst;
+  } else {
+    v_lin = vec3(rb_bt709_to_linear(v_odt.r), rb_bt709_to_linear(v_odt.g), rb_bt709_to_linear(v_odt.b));
+    s_lin = s_dst;
+  }
+
+  vec3 blended;
+  if (u.unpremultiply != 0u) {
+    float out_a = sa + v_a * (1.0 - sa);
+    blended = (out_a > 1e-5) ? ((s_lin * sa + v_lin * v_a * (1.0 - sa)) / out_a) : vec3(0.0);
+    v_a = out_a;
+  } else {
+    blended = s_lin * sa + v_lin * (1.0 - sa);
+  }
+
+  if (u.dst_transfer == 3u) {
+    v_odt = vec3(rb_nits_to_pq(blended.r), rb_nits_to_pq(blended.g), rb_nits_to_pq(blended.b));
+  } else if (u.dst_transfer == 4u) {
+    v_odt = rb_nits_to_hlg_rgb(blended);
+  } else if (u.dst_transfer == 0u) {
+    v_odt = clamp(blended, 0.0, 1.0);
+  } else if (u.dst_transfer == 2u) {
+    v_odt = vec3(rb_linear_to_srgb(blended.r), rb_linear_to_srgb(blended.g), rb_linear_to_srgb(blended.b));
+  } else {
+    v_odt = vec3(rb_linear_to_bt709(blended.r), rb_linear_to_bt709(blended.g), rb_linear_to_bt709(blended.b));
+  }
+}
+
+vec3 rb_finalize_rgb(vec3 raw_rgb, inout float v_a, vec2 xy, float dither_inv_levels) {
+  vec3 encoded = rb_encode_rgb(raw_rgb);
+  rb_composite_subtitle_post_odt(encoded, v_a, xy);
   if (u.dither_enabled != 0u && dither_inv_levels > 0.0) {
     encoded = clamp(encoded + vec3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
   } else {
@@ -227,7 +302,7 @@ void main() {
   vec4 c = texelFetch(src_tex, ivec2(x, y), 0);
   float a = clamp(c.a, 0.0, 1.0);
   vec3 raw_rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (c.rgb / a) : vec3(0.0)) : c.rgb;
-  vec3 rgb = rb_encode_rgb(raw_rgb, vec2(float(x), float(y)), 1.0 / 255.0);
+  vec3 rgb = rb_finalize_rgb(raw_rgb, a, vec2(float(x), float(y)), 1.0 / 255.0);
   uint r8 = quant_u8(rgb.r), g8 = quant_u8(rgb.g), b8 = quant_u8(rgb.b), a8 = quant_u8(a);
   out_primary[y * u.y_stride_u32 + x] =
       (u.dst_bgra != 0u) ? (b8 | (g8 << 8u) | (r8 << 16u) | (a8 << 24u))
@@ -247,7 +322,7 @@ vec3 fetch_encoded(uint x, uint y) {
   vec4 s = texelFetch(src_tex, ivec2(x, y), 0);
   float a = clamp(s.a, 0.0, 1.0);
   vec3 rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (s.rgb / a) : vec3(0.0)) : s.rgb;
-  return rb_encode_rgb(rgb, vec2(float(x), float(y)), 1.0 / 255.0);
+  return rb_finalize_rgb(rgb, a, vec2(float(x), float(y)), 1.0 / 255.0);
 }
 
 void main() {
@@ -302,7 +377,7 @@ vec3 fetch_encoded(uint x, uint y) {
   vec4 s = texelFetch(src_tex, ivec2(x, y), 0);
   float a = clamp(s.a, 0.0, 1.0);
   vec3 rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (s.rgb / a) : vec3(0.0)) : s.rgb;
-  return rb_encode_rgb(rgb, vec2(float(x), float(y)), 1.0 / 1023.0);
+  return rb_finalize_rgb(rgb, a, vec2(float(x), float(y)), 1.0 / 1023.0);
 }
 
 void main() {

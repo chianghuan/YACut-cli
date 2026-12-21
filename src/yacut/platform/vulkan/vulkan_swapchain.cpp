@@ -34,14 +34,15 @@ struct PresentPushConstants {
   std::uint32_t apply_gamut;
   std::uint32_t is_overlay;
   float lut_size;
-  std::uint32_t color_flags;  // bit0: src_is_linear; bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB); bit3: odt_shaper
+  std::uint32_t color_flags;  // bit0: src_is_linear; bits1..2: dst_mode; bit3: odt_shaper; bit4: sub_enabled
   float gamut_row0[4];
   float gamut_row1[4];
   float gamut_row2[4];
   float odt_domain_min[4];      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT LUT)
-  float odt_domain_inv_span[4]; // xyz = 1 / (domain_max - domain_min), w = 0
+  float odt_domain_inv_span[4]; // xyz = 1 / (domain_max - domain_min), w = sub_ref_white_nits
+  float sub_rect_uv[4];         // (u0, v0, du, dv) in video UV [0, 1] space
 };
-static_assert(sizeof(PresentPushConstants) == 112);
+static_assert(sizeof(PresentPushConstants) == 128);
 
 void set_gamut_matrix(PresentPushConstants& pc, const core::color_math::Mat3& gm) noexcept {
   pc.apply_gamut = 1U;
@@ -68,6 +69,7 @@ struct VulkanSwapchain::Impl {
     VkSemaphore render_finished = VK_NULL_HANDLE;
     VkFence in_flight = VK_NULL_HANDLE;
     core::FrameRef held_video;
+    core::FrameRef held_subtitle;
   };
 
   Impl(VulkanGpuContext& context, std::uint64_t surface_handle, VulkanSwapchainOptions options)
@@ -104,7 +106,7 @@ struct VulkanSwapchain::Impl {
       return false;
     }
 
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    VkDescriptorSetLayoutBinding bindings[4]{};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[0].descriptorCount = 1;
@@ -117,9 +119,13 @@ struct VulkanSwapchain::Impl {
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[3].binding = 3;
+    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo dsl_info{};
     dsl_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_info.bindingCount = 3;
+    dsl_info.bindingCount = 4;
     dsl_info.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(dev, &dsl_info, nullptr, &set_layout) != VK_SUCCESS) {
       return false;
@@ -160,7 +166,7 @@ struct VulkanSwapchain::Impl {
 
       VkDescriptorPoolSize pool_size{};
       pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      pool_size.descriptorCount = 12;
+      pool_size.descriptorCount = 16;
       VkDescriptorPoolCreateInfo dp_info{};
       dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
       dp_info.maxSets = 4;
@@ -199,9 +205,147 @@ struct VulkanSwapchain::Impl {
                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, dummy_odt_lut)) {
       return false;
     }
+    const std::uint8_t dummy_sub_px[4] = {0, 0, 0, 0};
+    const std::uint8_t dummy_blk_px[4] = {0, 0, 0, 255};
+    if (!upload_rgba8_plane_locked(dummy_sub_plane, VK_FORMAT_R8G8B8A8_UNORM, dummy_sub_px, 1U, 1U,
+                                   4U) ||
+        !upload_rgba8_plane_locked(dummy_black_plane, VK_FORMAT_R8G8B8A8_UNORM, dummy_blk_px, 1U,
+                                   1U, 4U)) {
+      return false;
+    }
     lut_generation = 0;
     has_custom_lut = false;
     return true;
+  }
+
+  void destroy_plane(VulkanPlane& p) noexcept {
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+      return;
+    }
+    VkDevice dev = ctx_impl->device;
+    if (p.view != VK_NULL_HANDLE) vkDestroyImageView(dev, p.view, nullptr);
+    if (p.image != VK_NULL_HANDLE) vkDestroyImage(dev, p.image, nullptr);
+    if (p.memory != VK_NULL_HANDLE) vkFreeMemory(dev, p.memory, nullptr);
+    p = {};
+  }
+
+  bool upload_rgba8_plane_locked(VulkanPlane& plane, VkFormat vk_fmt, const std::uint8_t* pixels,
+                                 std::uint32_t w, std::uint32_t h,
+                                 std::size_t src_stride) noexcept {
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE || pixels == nullptr || w == 0 ||
+        h == 0) {
+      return false;
+    }
+    const std::size_t row_bytes = static_cast<std::size_t>(w) * 4U;
+    const std::size_t eff_stride = (src_stride == 0) ? row_bytes : src_stride;
+    if (eff_stride < row_bytes) {
+      return false;
+    }
+    std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+    if (plane.image == VK_NULL_HANDLE || plane.width != w || plane.height != h ||
+        plane.format != vk_fmt) {
+      if (plane.image != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(ctx_impl->device);
+        destroy_plane(plane);
+      }
+      if (!ctx_impl->create_image_plane(
+              vk_fmt, w, h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, plane)) {
+        return false;
+      }
+    }
+    const VkDeviceSize bytes = static_cast<VkDeviceSize>(row_bytes) * h;
+    auto* slot = ctx_impl->acquire_upload_slot_locked(bytes);
+    if (slot == nullptr) {
+      return false;
+    }
+    if (eff_stride == row_bytes) {
+      std::memcpy(slot->mapped, pixels, static_cast<std::size_t>(bytes));
+    } else {
+      auto* dst = static_cast<std::uint8_t*>(slot->mapped);
+      for (std::uint32_t y = 0; y < h; ++y) {
+        std::memcpy(dst + static_cast<std::size_t>(y) * row_bytes,
+                    pixels + static_cast<std::size_t>(y) * eff_stride, row_bytes);
+      }
+    }
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(slot->cmd, &bi) != VK_SUCCESS) {
+      return false;
+    }
+    vk_cmd_transition_image(slot->cmd, plane.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy region{};
+    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.imageSubresource.layerCount = 1;
+    region.imageExtent = {w, h, 1};
+    vkCmdCopyBufferToImage(slot->cmd, slot->buffer, plane.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vk_cmd_transition_image(slot->cmd, plane.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    plane.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
+      return false;
+    }
+    vkResetFences(ctx_impl->device, 1, &slot->fence);
+    const std::uint64_t wait_seq = ctx_impl->last_timeline_seq_locked();
+    return ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq,
+                                   ctx_impl->next_timeline_seq_locked()) &&
+           vkWaitForFences(ctx_impl->device, 1, &slot->fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+
+  VkImageView resolve_subtitle_locked(const hal::SubtitleOverlayDesc* sub,
+                                      std::uint64_t& sub_seq,
+                                      core::FrameRef& held_sub) noexcept {
+    sub_seq = 0;
+    held_sub.reset();
+    if (sub == nullptr || !sub->valid()) {
+      return dummy_sub_plane.view;
+    }
+    if (sub->texture.valid()) {
+      const auto* gtex = sub->texture.as<hal::GpuTexture>();
+      if (gtex != nullptr && gtex->kind == hal::TextureKind::native_texture) {
+        const auto* st = hal::texture_storage_cast<VulkanTextureStorage>(sub->texture.payload());
+        if (st != nullptr && st->plane_count > 0 && st->planes[0].view != VK_NULL_HANDLE) {
+          sub_seq = sub->texture.sync().seq;
+          held_sub = sub->texture;
+          return st->planes[0].view;
+        }
+      } else if (gtex != nullptr && gtex->kind == hal::TextureKind::cpu_buffer &&
+                 gtex->native_texture != nullptr) {
+        const VkFormat fmt = (gtex->format == hal::PixelFormat::bgra8) ? VK_FORMAT_B8G8R8A8_UNORM
+                                                                       : VK_FORMAT_R8G8B8A8_UNORM;
+        const bool cached = (sub->generation != 0 && sub_upload_gen == sub->generation &&
+                             sub_upload_plane.view != VK_NULL_HANDLE &&
+                             sub_upload_plane.width == gtex->width &&
+                             sub_upload_plane.height == gtex->height &&
+                             sub_upload_plane.format == fmt);
+        if (cached || upload_rgba8_plane_locked(
+                          sub_upload_plane, fmt,
+                          static_cast<const std::uint8_t*>(gtex->native_texture), gtex->width,
+                          gtex->height, 0)) {
+          sub_upload_gen = sub->generation;
+          return sub_upload_plane.view;
+        }
+      }
+    } else if (sub->cpu_pixels != nullptr) {
+      const VkFormat fmt = (sub->format == hal::PixelFormat::bgra8) ? VK_FORMAT_B8G8R8A8_UNORM
+                                                                    : VK_FORMAT_R8G8B8A8_UNORM;
+      const bool cached = (sub->generation != 0 && sub_upload_gen == sub->generation &&
+                           sub_upload_plane.view != VK_NULL_HANDLE &&
+                           sub_upload_plane.width == sub->src_width &&
+                           sub_upload_plane.height == sub->src_height &&
+                           sub_upload_plane.format == fmt);
+      if (cached || upload_rgba8_plane_locked(sub_upload_plane, fmt, sub->cpu_pixels,
+                                              sub->src_width, sub->src_height, sub->src_stride)) {
+        sub_upload_gen = sub->generation;
+        return sub_upload_plane.view;
+      }
+    }
+    return dummy_sub_plane.view;
   }
 
   VkImageView sync_odt_lut_locked() noexcept {
@@ -431,6 +575,7 @@ struct VulkanSwapchain::Impl {
     last_video_frame.reset();
     for (PresentSync& s : syncs) {
       s.held_video.reset();
+      s.held_subtitle.reset();
     }
   }
 
@@ -452,6 +597,7 @@ struct VulkanSwapchain::Impl {
     last_video_frame.reset();
     for (PresentSync& s : syncs) {
       s.held_video.reset();
+      s.held_subtitle.reset();
       if (s.in_flight != VK_NULL_HANDLE) {
         vkDestroyFence(dev, s.in_flight, nullptr);
         s.in_flight = VK_NULL_HANDLE;
@@ -474,6 +620,10 @@ struct VulkanSwapchain::Impl {
     vk_destroy_lut3d_entry(dev, dummy_odt_lut);
     pending_odt_lut.reset();
     destroy_overlay_image();
+    destroy_plane(sub_upload_plane);
+    destroy_plane(dummy_sub_plane);
+    destroy_plane(dummy_black_plane);
+    sub_upload_gen = 0;
     destroy_swapchain_only();
     if (cmd_pool != VK_NULL_HANDLE) {
       vkDestroyCommandPool(dev, cmd_pool, nullptr);
@@ -877,7 +1027,8 @@ struct VulkanSwapchain::Impl {
                               std::uint32_t viewport_height, std::uint32_t rect_x,
                               std::uint32_t rect_y, std::uint32_t rect_w, std::uint32_t rect_h,
                               const DisplayColorTransform& display_color,
-                              const OverlayBitmap* overlay) noexcept {
+                              const OverlayBitmap* overlay,
+                              const hal::SubtitleOverlayDesc* subtitle_overlay) noexcept {
     if (!ready || destroyed) {
       return core::ErrorCode::not_ready;
     }
@@ -907,6 +1058,7 @@ struct VulkanSwapchain::Impl {
     PresentSync& sync = syncs[frame_cursor];
     vkWaitForFences(dev, 1, &sync.in_flight, VK_TRUE, UINT64_MAX);
     sync.held_video.reset();
+    sync.held_subtitle.reset();
 
     std::uint32_t image_index = 0;
     VkResult acq = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, sync.image_available,
@@ -930,8 +1082,15 @@ struct VulkanSwapchain::Impl {
     const bool odt_lut_active =
         (pending_odt_lut != nullptr && pending_odt_lut->valid() &&
          odt_lut_view != VK_NULL_HANDLE && odt_lut_view != dummy_odt_lut.view);
+    std::uint64_t sub_seq = 0;
+    const VkImageView sub_view =
+        resolve_subtitle_locked(subtitle_overlay, sub_seq, sync.held_subtitle);
+    const bool sub_active =
+        (subtitle_overlay != nullptr && subtitle_overlay->valid() &&
+         sub_view != VK_NULL_HANDLE && sub_view != dummy_sub_plane.view);
 
-    auto make_set = [&](VkImageView view, VkImageView odt_view) -> VkDescriptorSet {
+    auto make_set = [&](VkImageView view, VkImageView odt_view,
+                        VkImageView s_view) -> VkDescriptorSet {
       VkDescriptorSetAllocateInfo ai{};
       ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
       ai.descriptorPool = sync.desc_pool;
@@ -953,8 +1112,12 @@ struct VulkanSwapchain::Impl {
       ii2.sampler = sampler;
       ii2.imageView = odt_view;
       ii2.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      VkDescriptorImageInfo ii3{};
+      ii3.sampler = sampler;
+      ii3.imageView = s_view;
+      ii3.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
-      VkWriteDescriptorSet writes[3]{};
+      VkWriteDescriptorSet writes[4]{};
       writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       writes[0].dstSet = set;
       writes[0].dstBinding = 0;
@@ -976,7 +1139,14 @@ struct VulkanSwapchain::Impl {
       writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
       writes[2].pImageInfo = &ii2;
 
-      vkUpdateDescriptorSets(dev, 3, writes, 0, nullptr);
+      writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[3].dstSet = set;
+      writes[3].dstBinding = 3;
+      writes[3].descriptorCount = 1;
+      writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[3].pImageInfo = &ii3;
+
+      vkUpdateDescriptorSets(dev, 4, writes, 0, nullptr);
       return set;
     };
 
@@ -1014,11 +1184,16 @@ struct VulkanSwapchain::Impl {
     scissor.extent = extent;
     vkCmdSetScissor(sync.cmd, 0, 1, &scissor);
 
-    if (video_frame.valid() && rect_w > 0 && rect_h > 0) {
-      const auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(video_frame.payload());
-      if (storage != nullptr && storage->plane_count > 0 &&
-          storage->planes[0].view != VK_NULL_HANDLE) {
-        VkDescriptorSet vid_set = make_set(storage->planes[0].view, odt_lut_view);
+    if ((video_frame.valid() || sub_active) && rect_w > 0 && rect_h > 0) {
+      const auto* storage =
+          video_frame.valid() ? hal::texture_storage_cast<VulkanTextureStorage>(video_frame.payload())
+                              : nullptr;
+      const bool has_video =
+          (storage != nullptr && storage->plane_count > 0 && storage->planes[0].view != VK_NULL_HANDLE);
+      const VkImageView base_view = has_video ? storage->planes[0].view : dummy_black_plane.view;
+      if (base_view != VK_NULL_HANDLE) {
+        VkDescriptorSet vid_set =
+            make_set(base_view, has_video ? odt_lut_view : dummy_odt_lut.view, sub_view);
         if (vid_set != VK_NULL_HANDLE) {
           vkCmdBindPipeline(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_video);
           vkCmdBindDescriptorSets(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1,
@@ -1032,12 +1207,12 @@ struct VulkanSwapchain::Impl {
           pc.rect_norm[2] = static_cast<float>(rect_x + rect_w) * inv_w;
           pc.rect_norm[3] = static_cast<float>(rect_y + rect_h) * inv_h;
           const bool src_is_linear =
-              (storage->format == hal::PixelFormat::rgba16f) ||
-              (storage->color.transfer == hal::TransferFunction::linear);
+              has_video && ((storage->format == hal::PixelFormat::rgba16f) ||
+                            (storage->color.transfer == hal::TransferFunction::linear));
           pc.color_flags = core::pack_vulkan_present_color_flags(src_is_linear, active_mode);
           pc.is_overlay = 0U;
 
-          if (odt_lut_active) {
+          if (has_video && odt_lut_active) {
             if (pending_odt_lut->shaper == core::ColorShaperMode::acescct) {
               pc.color_flags |= (1U << 3U);
             }
@@ -1064,7 +1239,8 @@ struct VulkanSwapchain::Impl {
             }
           } else {
             const hal::ColorPrimaries eff_src_prim =
-                core::color_math::effective_primaries(storage->color.primaries);
+                has_video ? core::color_math::effective_primaries(storage->color.primaries)
+                          : hal::ColorPrimaries::bt709;
             if (active_mode == core::HdrDisplayMode::hdr10_pq) {
               if (eff_src_prim != hal::ColorPrimaries::bt2020) {
                 set_gamut_matrix(
@@ -1097,17 +1273,34 @@ struct VulkanSwapchain::Impl {
               }
             }
           }
+          if (sub_active) {
+            const float canvas_w = static_cast<float>(
+                (has_video && storage->width > 0) ? storage->width : rect_w);
+            const float canvas_h = static_cast<float>(
+                (has_video && storage->height > 0) ? storage->height : rect_h);
+            pc.color_flags |= (1U << 4U);
+            pc.odt_domain_inv_span[3] = subtitle_overlay->reference_white_nits;
+            pc.sub_rect_uv[0] = static_cast<float>(subtitle_overlay->dst_x) / canvas_w;
+            pc.sub_rect_uv[1] = static_cast<float>(subtitle_overlay->dst_y) / canvas_h;
+            pc.sub_rect_uv[2] =
+                static_cast<float>(subtitle_overlay->effective_dst_width()) / canvas_w;
+            pc.sub_rect_uv[3] =
+                static_cast<float>(subtitle_overlay->effective_dst_height()) / canvas_h;
+          }
           vkCmdPushConstants(sync.cmd, pipe_layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                              sizeof(pc), &pc);
           vkCmdDraw(sync.cmd, 4, 1, 0, 0);
-          sync.held_video = video_frame;
+          if (has_video) {
+            sync.held_video = video_frame;
+          }
         }
       }
     }
 
     if (has_overlay_uploaded && overlay_plane.view != VK_NULL_HANDLE) {
-      VkDescriptorSet ov_set = make_set(overlay_plane.view, dummy_odt_lut.view);
+      VkDescriptorSet ov_set =
+          make_set(overlay_plane.view, dummy_odt_lut.view, dummy_sub_plane.view);
       if (ov_set != VK_NULL_HANDLE) {
         vkCmdBindPipeline(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_overlay);
         vkCmdBindDescriptorSets(sync.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1,
@@ -1147,7 +1340,8 @@ struct VulkanSwapchain::Impl {
 
     // 零回读 GPU-to-GPU 同步：通过 timeline semaphore 让片元着色器在 GPU 侧等待上游合成完成，
     // 呈现线程无需调用 wait_cpu() 阻塞等待。
-    const std::uint64_t video_seq = sync.held_video.valid() ? sync.held_video.sync().seq : 0;
+    const std::uint64_t video_seq =
+        std::max(sync.held_video.valid() ? sync.held_video.sync().seq : 0ULL, sub_seq);
     if (video_seq > 0 && ctx_impl->timeline_sem != VK_NULL_HANDLE) {
       wait_sems[1] = ctx_impl->timeline_sem;
       wait_values[1] = video_seq;
@@ -1222,6 +1416,10 @@ struct VulkanSwapchain::Impl {
   VulkanPlane overlay_plane{};
   std::uint64_t overlay_generation = 0;
   bool has_overlay_uploaded = false;
+  VulkanPlane dummy_sub_plane{};
+  VulkanPlane dummy_black_plane{};
+  VulkanPlane sub_upload_plane{};
+  std::uint64_t sub_upload_gen = 0;
 
   VkImage lut_image = VK_NULL_HANDLE;
   VkDeviceMemory lut_memory = VK_NULL_HANDLE;
@@ -1296,7 +1494,8 @@ core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
                                       std::uint32_t rect_x, std::uint32_t rect_y,
                                       std::uint32_t rect_w, std::uint32_t rect_h,
                                       const DisplayColorTransform& display_color,
-                                      const OverlayBitmap* overlay) {
+                                      const OverlayBitmap* overlay,
+                                      const hal::SubtitleOverlayDesc* subtitle_overlay) {
   std::lock_guard<std::mutex> lock(impl_->present_mutex);
   impl_->last_video_frame = video_frame;
   impl_->last_rect_x = rect_x;
@@ -1304,20 +1503,22 @@ core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
   impl_->last_rect_w = rect_w;
   impl_->last_rect_h = rect_h;
   return impl_->present_locked(video_frame, viewport_width, viewport_height, rect_x, rect_y, rect_w,
-                               rect_h, display_color, overlay);
+                               rect_h, display_color, overlay, subtitle_overlay);
 }
 
 core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
                                                 std::uint32_t viewport_height,
                                                 const DisplayColorTransform& display_color,
-                                                const OverlayBitmap* overlay) {
+                                                const OverlayBitmap* overlay,
+                                                const hal::SubtitleOverlayDesc* subtitle_overlay) {
   std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  if (!impl_->last_video_frame.valid()) {
+  if (!impl_->last_video_frame.valid() &&
+      (subtitle_overlay == nullptr || !subtitle_overlay->valid())) {
     return {};
   }
   return impl_->present_locked(impl_->last_video_frame, viewport_width, viewport_height,
                                impl_->last_rect_x, impl_->last_rect_y, impl_->last_rect_w,
-                               impl_->last_rect_h, display_color, overlay);
+                               impl_->last_rect_h, display_color, overlay, subtitle_overlay);
 }
 
 void VulkanSwapchain::release_cached_frame() noexcept { impl_->release_cached_frame(); }

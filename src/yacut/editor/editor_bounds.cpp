@@ -25,6 +25,8 @@
 #include "yacut/core/layer_geometry.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/media_probe.hpp"
+#include "yacut/editor/subtitle_overlay_renderer.hpp"
+#include "yacut/text/text_layout.hpp"
 
 namespace yacut::editor {
 
@@ -40,6 +42,7 @@ struct VideoClipEntry {
   core::Timestamp timeline_end{0};
   std::string asset_path;
   bool offline = false;
+  bool is_text = false;
 };
 
 struct BoundsSnapshot {
@@ -114,15 +117,59 @@ struct BoundsIndex {
 
 namespace {
 
-ClipBounds evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
-                          const VideoClipEntry& entry, core::Timestamp pts,
-                          const core::EffectParams* params) {
-  const auto [src_w, src_h] =
-      index.resolve_dimensions(entry.asset_path, snap.canvas_width, snap.canvas_height);
+std::optional<ClipBounds> evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
+                                         const VideoClipEntry& entry, core::Timestamp pts,
+                                         const core::EffectParams* params,
+                                         const EditorRuntime& runtime) {
+  const double local_ms =
+      static_cast<double>((pts - entry.timeline_start).count()) / 1'000'000.0;
+  std::uint32_t src_w = snap.canvas_width;
+  std::uint32_t src_h = snap.canvas_height;
+  core::LayerGeometryOptions geom_opts{};
+
+  if (entry.is_text) {
+    const auto text_snap = runtime.text_snapshot.acquire();
+    if (!text_snap) {
+      return std::nullopt;
+    }
+    const auto it = text_snap->text_clips.find(entry.runtime_clip_id);
+    if (it == text_snap->text_clips.end() || it->second.style.text.empty()) {
+      return std::nullopt;
+    }
+    const TextClipRuntimeData& clip_data = it->second;
+    const text::FontRegistrySnapshot fonts =
+        text_snap->fonts.valid() ? text_snap->fonts
+                                 : (runtime.font_registry ? runtime.font_registry->clone_snapshot()
+                                                          : text::FontRegistrySnapshot{});
+    // 零 UI 线程磁盘 IO 红线：显式绑定的字体仍在后台预加载时返回 not_ready（nullopt）。
+    if (!clip_data.style.font_asset_id.empty() &&
+        !fonts.try_get_loaded(clip_data.style.font_asset_id).has_value()) {
+      return std::nullopt;
+    }
+    const float max_w = clip_data.style.box_width > 0.0
+                            ? static_cast<float>(clip_data.style.box_width * snap.canvas_width)
+                            : 0.0F;
+    const float max_h = clip_data.style.box_height > 0.0
+                            ? static_cast<float>(clip_data.style.box_height * snap.canvas_height)
+                            : 0.0F;
+    const text::TextLayoutStyle layout_style =
+        to_text_layout_style(clip_data.style, local_ms, max_w, max_h);
+    const auto span_overrides = to_text_span_overrides(clip_data.spans);
+    const text::TextBounds measured =
+        text::measure_text_bounds(clip_data.style.text, layout_style, span_overrides, fonts);
+    if (measured.width <= 0.0F || measured.height <= 0.0F) {
+      return std::nullopt;
+    }
+    src_w = static_cast<std::uint32_t>(std::max<long>(1L, std::lround(measured.width)));
+    src_h = static_cast<std::uint32_t>(std::max<long>(1L, std::lround(measured.height)));
+    geom_opts.sizing_mode = core::LayerSizingMode::native_size;
+  } else {
+    std::tie(src_w, src_h) =
+        index.resolve_dimensions(entry.asset_path, snap.canvas_width, snap.canvas_height);
+  }
+
   core::EvaluatedLayerParams lp{};
   if (params != nullptr) {
-    const double local_ms =
-        static_cast<double>((pts - entry.timeline_start).count()) / 1'000'000.0;
     if (const std::optional<core::EvaluatedLayerParams> evaluated =
             params->eval_layer(entry.runtime_track_id, entry.runtime_clip_id, local_ms);
         evaluated.has_value()) {
@@ -136,7 +183,7 @@ ClipBounds evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
   out.runtime_clip_id = entry.runtime_clip_id;
   out.layer = entry.layer;
   out.bounds = core::compute_layer_bounds(src_w, src_h, snap.canvas_width, snap.canvas_height,
-                                          lp.transform, lp.crop);
+                                          lp.transform, lp.crop, geom_opts);
   return out;
 }
 
@@ -201,7 +248,8 @@ void YACutEditor::publish_bounds_snapshot() {
       entry.timeline_start = compiled_clip.timeline_start;
       entry.timeline_end = core::clip_end(compiled_clip);
       entry.offline = compiled_clip.offline;
-      if (!compiled_clip.offline) {
+      entry.is_text = compiled_clip.is_text;
+      if (!compiled_clip.offline && !compiled_clip.is_text) {
         if (const auto asset_it = content_.assets.find(compiled_clip.asset_id);
             asset_it != content_.assets.end()) {
           entry.asset_path = asset_it->second.path;
@@ -261,7 +309,7 @@ std::optional<ClipBounds> YACutEditor::query_clip_bounds(std::string_view track_
     return std::nullopt;
   }
   const core::EffectParamsVersion::Snapshot params = runtime_->params.acquire();
-  return evaluate_entry(*bounds_index_, *snap, entry, pts, params.get());
+  return evaluate_entry(*bounds_index_, *snap, entry, pts, params.get(), *runtime_);
 }
 
 std::optional<ClipBounds> YACutEditor::query_clip_bounds(std::string_view clip_id,
@@ -285,7 +333,7 @@ std::optional<ClipBounds> YACutEditor::query_clip_bounds(std::string_view clip_i
     return std::nullopt;
   }
   const core::EffectParamsVersion::Snapshot params = runtime_->params.acquire();
-  return evaluate_entry(*bounds_index_, *snap, entry, pts, params.get());
+  return evaluate_entry(*bounds_index_, *snap, entry, pts, params.get(), *runtime_);
 }
 
 std::optional<ClipBounds> YACutEditor::hit_test(core::Timestamp pts, double norm_x,
@@ -306,8 +354,8 @@ std::optional<ClipBounds> YACutEditor::hit_test(core::Timestamp pts, double norm
     if (!clip_active_at(entry, pts)) {
       continue;
     }
-    ClipBounds candidate = evaluate_entry(*bounds_index_, *snap, entry, pts, params.get());
-    if (core::point_in_obb(candidate.bounds, pt)) {
+    auto candidate = evaluate_entry(*bounds_index_, *snap, entry, pts, params.get(), *runtime_);
+    if (candidate.has_value() && core::point_in_obb(candidate->bounds, pt)) {
       return candidate;
     }
   }
@@ -329,7 +377,11 @@ std::vector<ClipBounds> YACutEditor::query_layer_bounds(core::Timestamp pts) con
     if (!clip_active_at(entry, pts)) {
       continue;
     }
-    results.push_back(evaluate_entry(*bounds_index_, *snap, entry, pts, params.get()));
+    if (auto candidate =
+            evaluate_entry(*bounds_index_, *snap, entry, pts, params.get(), *runtime_);
+        candidate.has_value()) {
+      results.push_back(std::move(*candidate));
+    }
   }
   return results;
 }

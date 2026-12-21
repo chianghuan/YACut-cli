@@ -240,7 +240,7 @@ core::Expected<PreparedSubtitleExport> prepare_subtitle_export(
 
   out.has_active_tracks = true;
   if (config.subtitle.mode == SubtitleExportMode::burn_in) {
-    return core::ErrorCode::unsupported_format;
+    if (!config.video.enabled) return core::ErrorCode::invalid_argument;
   }
   if (config.subtitle.mode == SubtitleExportMode::soft_mux) {
     if (!config.video.enabled) return core::ErrorCode::invalid_argument;

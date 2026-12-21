@@ -80,17 +80,19 @@ class YACUT_API VulkanSwapchain {
   bool hdr_passthrough_active() const noexcept;
   core::HdrDisplayMode active_display_mode() const noexcept;
 
-  // 提交一帧工作空间原生纹理上屏；video_frame 允许为空（仅刷新叠层或清黑）。
+  // 提交一帧工作空间原生纹理上屏；video_frame 允许为空（仅刷新叠层、字幕空帧或清黑）。
   core::Status present(const core::FrameRef& video_frame, std::uint32_t viewport_width,
                        std::uint32_t viewport_height, std::uint32_t rect_x, std::uint32_t rect_y,
                        std::uint32_t rect_w, std::uint32_t rect_h,
                        const DisplayColorTransform& display_color,
-                       const OverlayBitmap* overlay = nullptr);
+                       const OverlayBitmap* overlay = nullptr,
+                       const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
 
   // 仅使用上一帧已提交的视频纹理重绘（用于暂停时更新叠层/拖拽进度条）。
   core::Status represent_overlay(std::uint32_t viewport_width, std::uint32_t viewport_height,
                                  const DisplayColorTransform& display_color,
-                                 const OverlayBitmap* overlay);
+                                 const OverlayBitmap* overlay,
+                                 const hal::SubtitleOverlayDesc* subtitle_overlay = nullptr);
 
   // 释放缓存的视频帧引用（在停播拆图前调用，避免钉住渲染器纹理池）。
   void release_cached_frame() noexcept;

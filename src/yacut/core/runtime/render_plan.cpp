@@ -4,8 +4,6 @@
 #include "yacut/core/runtime/render_plan.hpp"
 
 #include <algorithm>
-#include <cstdio>
-#include <sstream>
 #include <utility>
 
 namespace yacut::core {
@@ -19,7 +17,7 @@ class PlanCompiler {
   RenderPlan compile(Timestamp pts) {
     plan_.timeline_ts = pts;
     compute_valid_interval(root_spec_, pts);
-    const std::optional<PortRef> root = compile_sequence(root_spec_, pts);
+    const std::optional<PortRef> root = compile_sequence(root_spec_, pts, 0U, 0U);
     if (root.has_value()) {
       plan_.root = root->node;
     } else {
@@ -82,10 +80,9 @@ class PlanCompiler {
     plan_.valid_end = hi;
   }
 
-  PortRef apply_clip_effects(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
-                             Timestamp local_ts, PortRef current) {
-    const auto it = spec.clip_effects.find(clip.id);
-    if (it == spec.clip_effects.end()) {
+  PortRef apply_effect_list(const std::vector<const ClipEffectSpec*>& effects, const Clip& clip,
+                            Timestamp pts, Timestamp local_ts, PortRef current) {
+    if (effects.empty()) {
       return current;
     }
     const Timestamp end = clip_end(clip);
@@ -101,16 +98,16 @@ class PlanCompiler {
     const double local_ms =
         static_cast<double>((pts - clip.timeline_start).count()) / 1'000'000.0;
 
-    for (const ClipEffectSpec& fx : it->second) {
+    for (const ClipEffectSpec* fx : effects) {
       EffectOp op;
-      op.kind = fx.kind;
-      op.instance_id = fx.instance_id;
-      op.package_asset_id = fx.package_asset_id;
+      op.kind = fx->kind;
+      op.instance_id = fx->instance_id;
+      op.package_asset_id = fx->package_asset_id;
       op.local_ts = local_ts;
       op.clip_timeline_start = clip.timeline_start;
       op.progress = progress;
       op.duration_sec = duration_sec;
-      op.intensity = fx.intensity;
+      op.intensity = fx->intensity;
       if (effect_params_ != nullptr && op.instance_id != 0) {
         if (std::optional<EvaluatedEffectParams> evaluated =
                 effect_params_->eval_effect(op.instance_id, local_ms);
@@ -119,9 +116,179 @@ class PlanCompiler {
           op.evaluated_args = std::move(evaluated->args);
         }
       }
-      current = PortRef{add_node({current}, std::move(op), fx.output_count), 0};
+      current = PortRef{add_node({current}, std::move(op), fx->output_count), 0};
     }
     return current;
+  }
+
+  PortRef apply_clip_effects(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
+                             Timestamp local_ts, PortRef current) {
+    const auto it = spec.clip_effects.find(clip.id);
+    if (it == spec.clip_effects.end()) {
+      return current;
+    }
+    std::vector<const ClipEffectSpec*> whole;
+    whole.reserve(it->second.size());
+    for (const ClipEffectSpec& fx : it->second) {
+      if (!fx.is_span_effect()) {
+        whole.push_back(&fx);
+      }
+    }
+    return apply_effect_list(whole, clip, pts, local_ts, current);
+  }
+
+  double text_zoom_bucket(const Clip& clip) const noexcept {
+    const double max_s =
+        (effect_params_ != nullptr) ? effect_params_->max_abs_scale(clip.track, clip.id) : 1.0;
+    if (max_s <= 1.0 + 1e-6) {
+      return 1.0;
+    }
+    if (max_s <= 2.0 + 1e-6) {
+      return 2.0;
+    }
+    return 4.0;
+  }
+
+  struct SpanBucketPlan {
+    SpanEffectOutlet outlet;
+    std::vector<const ClipEffectSpec*> effects;
+  };
+
+  std::vector<SpanBucketPlan> partition_span_effects(
+      const std::vector<const ClipEffectSpec*>& span_effects) const {
+    std::vector<SpanBucketPlan> buckets;
+    if (span_effects.empty()) {
+      return buckets;
+    }
+    std::vector<std::uint32_t> cuts;
+    cuts.reserve(span_effects.size() * 2U);
+    for (const ClipEffectSpec* fx : span_effects) {
+      cuts.push_back(*fx->span_start);
+      cuts.push_back(*fx->span_end);
+    }
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+
+    const std::size_t max_extra_ports = static_cast<std::size_t>(kMaxSpanEffectOutlets - 1U);
+    for (std::size_t i = 0U; i + 1U < cuts.size(); ++i) {
+      const std::uint32_t seg_lo = cuts[i];
+      const std::uint32_t seg_hi = cuts[i + 1U];
+      if (seg_hi <= seg_lo) {
+        continue;
+      }
+      std::vector<const ClipEffectSpec*> active;
+      for (const ClipEffectSpec* fx : span_effects) {
+        if (*fx->span_start <= seg_lo && seg_hi <= *fx->span_end) {
+          active.push_back(fx);
+        }
+      }
+      if (active.empty()) {
+        continue;
+      }
+      auto found = std::find_if(buckets.begin(), buckets.end(),
+                                [&](const SpanBucketPlan& b) { return b.effects == active; });
+      if (found != buckets.end()) {
+        auto& ranges = found->outlet.codepoint_ranges;
+        if (!ranges.empty() && ranges.back().second == seg_lo) {
+          ranges.back().second = seg_hi;
+        } else {
+          ranges.emplace_back(seg_lo, seg_hi);
+        }
+      } else if (buckets.size() < max_extra_ports) {
+        SpanBucketPlan plan;
+        plan.outlet.port = static_cast<PortIndex>(buckets.size() + 1U);
+        plan.outlet.codepoint_ranges.emplace_back(seg_lo, seg_hi);
+        plan.outlet.effect_ids.reserve(active.size());
+        for (const ClipEffectSpec* fx : active) {
+          plan.outlet.effect_ids.push_back(fx->instance_id);
+        }
+        plan.effects = std::move(active);
+        buckets.push_back(std::move(plan));
+      }
+    }
+    return buckets;
+  }
+
+  PortRef compile_text_clip(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
+                            Timestamp local_ts, std::uint32_t eff_logical_w,
+                            std::uint32_t eff_logical_h) {
+    std::vector<const ClipEffectSpec*> span_effects;
+    std::vector<const ClipEffectSpec*> whole_effects;
+    if (const auto it = spec.clip_effects.find(clip.id); it != spec.clip_effects.end()) {
+      for (const ClipEffectSpec& fx : it->second) {
+        if (fx.is_span_effect()) {
+          span_effects.push_back(&fx);
+        } else {
+          whole_effects.push_back(&fx);
+        }
+      }
+    }
+
+    const std::vector<SpanBucketPlan> buckets = partition_span_effects(span_effects);
+    const double canvas_scale =
+        (eff_logical_w > 0U && eff_logical_h > 0U && spec.canvas_width > 0U &&
+         spec.canvas_height > 0U)
+            ? std::min(static_cast<double>(spec.canvas_width) / static_cast<double>(eff_logical_w),
+                       static_cast<double>(spec.canvas_height) / static_cast<double>(eff_logical_h))
+            : 1.0;
+
+    TextRenderOp text_op;
+    text_op.clip_id = clip.id;
+    text_op.track_id = clip.track;
+    text_op.layer = clip.layer;
+    text_op.local_ts = local_ts;
+    text_op.logical_canvas_width = eff_logical_w;
+    text_op.logical_canvas_height = eff_logical_h;
+    text_op.canvas_width = spec.canvas_width;
+    text_op.canvas_height = spec.canvas_height;
+    text_op.raster_scale = canvas_scale * text_zoom_bucket(clip);
+    text_op.output_count = static_cast<PortIndex>(1U + buckets.size());
+    text_op.span_effect_outlets.reserve(buckets.size());
+    for (const SpanBucketPlan& b : buckets) {
+      text_op.span_effect_outlets.push_back(b.outlet);
+    }
+    const PortIndex out_count = text_op.output_count;
+    const NodeId text_node = add_node({}, std::move(text_op), out_count);
+
+    auto make_text_norm = [&](PortIndex port) -> PortRef {
+      ColorNormalizeOp norm;
+      norm.clip_id = clip.id;
+      norm.asset_id = clip.asset_id;
+      norm.max_output_width = 0U;
+      norm.max_output_height = 0U;
+      return PortRef{add_node({PortRef{text_node, port}}, norm, 1), 0};
+    };
+
+    PortRef current = make_text_norm(0U);
+    if (!buckets.empty()) {
+      std::vector<PortRef> merge_inputs;
+      merge_inputs.reserve(1U + buckets.size());
+      CompositorOp sub_comp;
+      sub_comp.canvas_width = 0U;
+      sub_comp.canvas_height = 0U;
+      sub_comp.clear_transparent = true;
+      sub_comp.layers.reserve(1U + buckets.size());
+
+      auto push_merge_layer = [&](PortRef ref, std::uint32_t sub_layer) {
+        merge_inputs.push_back(ref);
+        CompositorLayerDesc ld;
+        ld.track = clip.track;
+        ld.clip = clip.id;
+        ld.layer = sub_layer;
+        ld.clip_timeline_start = clip.timeline_start;
+        sub_comp.layers.push_back(ld);
+      };
+
+      push_merge_layer(current, 0U);
+      for (const SpanBucketPlan& b : buckets) {
+        PortRef branch = make_text_norm(b.outlet.port);
+        branch = apply_effect_list(b.effects, clip, pts, local_ts, branch);
+        push_merge_layer(branch, static_cast<std::uint32_t>(b.outlet.port));
+      }
+      current = PortRef{add_node(std::move(merge_inputs), std::move(sub_comp), 1), 0};
+    }
+
+    return apply_effect_list(whole_effects, clip, pts, local_ts, current);
   }
 
   void apply_color_norm_budget(const SequenceSpec& spec, const Clip& clip,
@@ -145,16 +312,19 @@ class PlanCompiler {
   }
 
   std::optional<PortRef> compile_clip(const SequenceSpec& spec, const Clip& clip, Timestamp pts,
-                                      bool in_overlap) {
+                                      bool in_overlap, std::uint32_t eff_logical_w,
+                                      std::uint32_t eff_logical_h) {
     const Timestamp local_ts = warp(clip, pts);
     std::optional<PortRef> current;
 
     if (const auto comp_it = spec.compound_clips.find(clip.id);
         comp_it != spec.compound_clips.end() && comp_it->second != nullptr) {
-      current = compile_sequence(*comp_it->second, local_ts);
+      current = compile_sequence(*comp_it->second, local_ts, eff_logical_w, eff_logical_h);
       if (!current.has_value()) {
         return std::nullopt;
       }
+    } else if (clip.is_text) {
+      return compile_text_clip(spec, clip, pts, local_ts, eff_logical_w, eff_logical_h);
     } else if (clip.is_image) {
       ImageLoadOp load;
       load.clip_id = clip.id;
@@ -196,6 +366,8 @@ class PlanCompiler {
     ClipId primary_clip = 0;
     std::uint32_t layer = 0;
     Timestamp clip_timeline_start{0};
+    LayerSizingMode sizing_mode = LayerSizingMode::fit_canvas;
+    double tex_scale = 1.0;
   };
 
   struct TrackMemoKey {
@@ -215,7 +387,8 @@ class PlanCompiler {
   };
 
   std::optional<TrackCompiled> compile_track(const SequenceSpec& spec, TrackId track,
-                                             Timestamp pts) {
+                                             Timestamp pts, std::uint32_t eff_logical_w,
+                                             std::uint32_t eff_logical_h) {
     const TrackMemoKey memo_key{&spec, track, pts.count()};
     if (const auto found = track_memo_.find(memo_key); found != track_memo_.end()) {
       return found->second;
@@ -235,11 +408,20 @@ class PlanCompiler {
 
     if (query.clips.size() == 1) {
       const Clip& clip = *query.clips[0].clip;
-      const std::optional<PortRef> out = compile_clip(spec, clip, pts, /*in_overlap=*/false);
+      const std::optional<PortRef> out =
+          compile_clip(spec, clip, pts, /*in_overlap=*/false, eff_logical_w, eff_logical_h);
       if (!out.has_value()) {
         return std::nullopt;
       }
-      const TrackCompiled compiled{*out, clip.id, clip.layer, clip.timeline_start};
+      const bool is_text_clip = clip.is_text && spec.compound_clips.find(clip.id) == spec.compound_clips.end();
+      const TrackCompiled compiled{
+          *out,
+          clip.id,
+          clip.layer,
+          clip.timeline_start,
+          is_text_clip ? LayerSizingMode::native_size : LayerSizingMode::fit_canvas,
+          is_text_clip ? text_zoom_bucket(clip) : 1.0,
+      };
       track_memo_.emplace(memo_key, compiled);
       return compiled;
     }
@@ -278,8 +460,8 @@ class PlanCompiler {
                               (modifier != nullptr ? modifier->transition_extra_clips.size() : 0U));
     for (std::size_t idx = 0; idx < query.clips.size(); ++idx) {
       const std::size_t src_idx = (swapped_pair && idx < 2U) ? (1U - idx) : idx;
-      const std::optional<PortRef> compiled_clip =
-          compile_clip(spec, *query.clips[src_idx].clip, pts, /*in_overlap=*/true);
+      const std::optional<PortRef> compiled_clip = compile_clip(
+          spec, *query.clips[src_idx].clip, pts, /*in_overlap=*/true, eff_logical_w, eff_logical_h);
       if (compiled_clip.has_value()) {
         transition_inputs.push_back(*compiled_clip);
       }
@@ -288,7 +470,7 @@ class PlanCompiler {
       for (const Clip& extra : modifier->transition_extra_clips) {
         if (!extra.offline && pts >= extra.timeline_start && pts < clip_end(extra)) {
           const std::optional<PortRef> compiled_extra =
-              compile_clip(spec, extra, pts, /*in_overlap=*/true);
+              compile_clip(spec, extra, pts, /*in_overlap=*/true, eff_logical_w, eff_logical_h);
           if (compiled_extra.has_value()) {
             transition_inputs.push_back(*compiled_extra);
           }
@@ -375,10 +557,30 @@ class PlanCompiler {
     return PortRef{add_node(std::move(inputs), std::move(op), 1), 0};
   }
 
-  std::optional<PortRef> compile_sequence(const SequenceSpec& spec, Timestamp pts) {
-    if (spec.timeline == nullptr) {
+  std::optional<PortRef> compile_sequence(const SequenceSpec& spec, Timestamp pts,
+                                          std::uint32_t inherited_logical_w,
+                                          std::uint32_t inherited_logical_h) {
+    if (spec.timeline == nullptr || visited_specs_.size() > kMaxCompoundDepth) {
       return std::nullopt;
     }
+    if (std::find(visited_specs_.begin(), visited_specs_.end(), &spec) != visited_specs_.end()) {
+      return std::nullopt;
+    }
+    visited_specs_.push_back(&spec);
+    struct VisitedPopGuard {
+      std::vector<const SequenceSpec*>& stack;
+      ~VisitedPopGuard() { stack.pop_back(); }
+    } pop_guard{visited_specs_};
+
+    const std::uint32_t eff_logical_w =
+        spec.logical_canvas_width > 0U
+            ? spec.logical_canvas_width
+            : (inherited_logical_w > 0U ? inherited_logical_w : spec.canvas_width);
+    const std::uint32_t eff_logical_h =
+        spec.logical_canvas_height > 0U
+            ? spec.logical_canvas_height
+            : (inherited_logical_h > 0U ? inherited_logical_h : spec.canvas_height);
+
     const std::vector<TrackQuery> active_queries = spec.timeline->query(pts);
     if (active_queries.empty()) {
       return std::nullopt;
@@ -413,7 +615,8 @@ class PlanCompiler {
         continue;
       }
 
-      const std::optional<TrackCompiled> compiled = compile_track(spec, q.track, pts);
+      const std::optional<TrackCompiled> compiled =
+          compile_track(spec, q.track, pts, eff_logical_w, eff_logical_h);
       if (!compiled.has_value()) {
         continue;
       }
@@ -421,7 +624,7 @@ class PlanCompiler {
 
       if (modifier != nullptr && modifier->matte_source_track.has_value()) {
         const std::optional<TrackCompiled> matte =
-            compile_track(spec, *modifier->matte_source_track, pts);
+            compile_track(spec, *modifier->matte_source_track, pts, eff_logical_w, eff_logical_h);
         if (matte.has_value()) {
           const PortRef matte_ref{matte->output.node, modifier->matte_source_port};
           MaskApplyOp mask_op;
@@ -435,6 +638,8 @@ class PlanCompiler {
       desc.clip = compiled->primary_clip;
       desc.layer = compiled->layer;
       desc.clip_timeline_start = compiled->clip_timeline_start;
+      desc.sizing_mode = compiled->sizing_mode;
+      desc.tex_scale = compiled->tex_scale;
       if (effect_params_ != nullptr && &spec == &root_spec_) {
         const double local_ms =
             static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
@@ -459,6 +664,7 @@ class PlanCompiler {
   const SequenceSpec& root_spec_;
   const EffectParams* effect_params_ = nullptr;
   RenderPlan plan_;
+  std::vector<const SequenceSpec*> visited_specs_;
   std::unordered_map<TrackMemoKey, TrackCompiled, TrackMemoHash> track_memo_;
 };
 
@@ -468,302 +674,6 @@ RenderPlan build_render_plan(const SequenceSpec& spec, Timestamp pts,
                              const EffectParams* effect_params) {
   PlanCompiler compiler(spec, effect_params);
   return compiler.compile(pts);
-}
-
-std::vector<ClipDecodeOp> extract_decode_targets(const RenderPlan& plan) {
-  std::vector<ClipDecodeOp> targets;
-  for (const RenderNode& node : plan.nodes) {
-    if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
-      targets.push_back(*dec);
-    }
-  }
-  return targets;
-}
-
-bool validate_render_plan(const RenderPlan& plan) noexcept {
-  if (plan.nodes.empty()) {
-    return plan.root == kInvalidNodeId;
-  }
-  if (plan.root >= plan.nodes.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
-    const RenderNode& node = plan.nodes[i];
-    if (node.id != static_cast<NodeId>(i) || node.output_count == 0) {
-      return false;
-    }
-    for (const PortRef& in : node.inputs) {
-      // 严格拓扑有序：所有上游节点下标必须严格小于当前节点，天然无环。
-      if (in.node >= node.id) {
-        return false;
-      }
-      if (in.port >= plan.nodes[in.node].output_count) {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
-std::string dump_render_plan(const RenderPlan& plan) {
-  std::ostringstream oss;
-  char hdr[128];
-  std::snprintf(hdr, sizeof(hdr), "RenderPlan(ts=%.3fs, nodes=%zu, root=%u)\n",
-                static_cast<double>(plan.timeline_ts.count()) / 1e9, plan.nodes.size(), plan.root);
-  oss << hdr;
-  for (const RenderNode& node : plan.nodes) {
-    oss << "  [" << node.id << "] ";
-    std::visit(
-        [&](const auto& op) {
-          using T = std::decay_t<decltype(op)>;
-          if constexpr (std::is_same_v<T, ClipDecodeOp>) {
-            char buf[160];
-            std::snprintf(buf, sizeof(buf), "ClipDecode(clip=%llu src=%llu src_ts=%.3fs overlap=%d)",
-                          static_cast<unsigned long long>(op.clip_id),
-                          static_cast<unsigned long long>(op.asset_id),
-                          static_cast<double>(op.source_ts.count()) / 1e9,
-                          op.is_overlap_transition ? 1 : 0);
-            oss << buf;
-          } else if constexpr (std::is_same_v<T, ImageLoadOp>) {
-            oss << "ImageLoad(clip=" << op.clip_id << " asset=" << op.asset_id << ")";
-          } else if constexpr (std::is_same_v<T, ColorNormalizeOp>) {
-            oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id;
-            if (op.max_output_width > 0U && op.max_output_height > 0U) {
-              oss << " max=" << op.max_output_width << "x" << op.max_output_height;
-            }
-            oss << ")";
-          } else if constexpr (std::is_same_v<T, EffectOp>) {
-            if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
-              char buf[160];
-              std::snprintf(buf, sizeof(buf),
-                            "Effect(%s out=%u fx=%llu pkg=%llu progress=%.3f bypass=%d args=%zu)",
-                            op.kind.c_str(), static_cast<unsigned>(node.output_count),
-                            static_cast<unsigned long long>(op.instance_id),
-                            static_cast<unsigned long long>(op.package_asset_id),
-                            static_cast<double>(op.progress), op.bypass ? 1 : 0,
-                            op.evaluated_args.size());
-              oss << buf;
-            } else {
-              oss << "Effect(" << op.kind << " out=" << static_cast<unsigned>(node.output_count)
-                  << ")";
-            }
-          } else if constexpr (std::is_same_v<T, TransitionOp>) {
-            char buf[160];
-            if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
-              std::snprintf(
-                  buf, sizeof(buf),
-                  "Transition(%s progress=%.3f dur=%.3fs fx=%llu pkg=%llu bypass=%d args=%zu)",
-                  op.mode.c_str(), static_cast<double>(op.progress), op.duration_sec,
-                  static_cast<unsigned long long>(op.instance_id),
-                  static_cast<unsigned long long>(op.package_asset_id), op.bypass ? 1 : 0,
-                  op.evaluated_args.size());
-            } else {
-              std::snprintf(buf, sizeof(buf), "Transition(%s progress=%.3f)", op.mode.c_str(),
-                            static_cast<double>(op.progress));
-            }
-            oss << buf;
-          } else if constexpr (std::is_same_v<T, MaskApplyOp>) {
-            oss << "MaskApply(invert=" << (op.invert ? 1 : 0) << ")";
-          } else if constexpr (std::is_same_v<T, CompositorOp>) {
-            oss << "Compositor(" << op.canvas_width << "x" << op.canvas_height
-                << " layers=" << op.layers.size() << ")";
-          }
-        },
-        node.op);
-    if (!node.inputs.empty()) {
-      oss << " <- [";
-      for (std::size_t i = 0; i < node.inputs.size(); ++i) {
-        if (i > 0) oss << ", ";
-        oss << node.inputs[i].node << ":" << static_cast<unsigned>(node.inputs[i].port);
-      }
-      oss << "]";
-    }
-    oss << "\n";
-  }
-  return oss.str();
-}
-
-namespace {
-
-std::optional<Clip> find_spec_clip(const SequenceSpec& spec, ClipId clip_id) {
-  if (spec.timeline != nullptr) {
-    for (const Clip& clip : spec.timeline->clips()) {
-      if (clip.id == clip_id) {
-        return clip;
-      }
-    }
-  }
-  for (const auto& [track_id, modifier] : spec.track_modifiers) {
-    (void)track_id;
-    for (const Clip& extra : modifier.transition_extra_clips) {
-      if (extra.id == clip_id) {
-        return extra;
-      }
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effect_node_id) {
-  NodeId cur = effect_node_id;
-  for (std::size_t depth = 0; depth < plan.nodes.size(); ++depth) {
-    if (cur >= plan.nodes.size()) {
-      return std::nullopt;
-    }
-    const RenderNode& node = plan.nodes[cur];
-    if (std::holds_alternative<EffectOp>(node.op)) {
-      if (node.inputs.empty()) {
-        return std::nullopt;
-      }
-      cur = node.inputs[0].node;
-      continue;
-    }
-    if (const auto* norm = std::get_if<ColorNormalizeOp>(&node.op)) {
-      return norm->clip_id;
-    }
-    if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
-      return dec->clip_id;
-    }
-    if (const auto* img = std::get_if<ImageLoadOp>(&node.op)) {
-      return img->clip_id;
-    }
-    // 例如 CompositorOp（调节层特效）：不归属单个 Clip，local_ts 等于序列 pts。
-    return std::nullopt;
-  }
-  return std::nullopt;
-}
-
-void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* effect_params) {
-  if (effect_params == nullptr) {
-    return;
-  }
-  for (RenderNode& node : plan.nodes) {
-    if (auto* comp = std::get_if<CompositorOp>(&node.op)) {
-      for (CompositorLayerDesc& layer : comp->layers) {
-        const double local_ms =
-            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<EvaluatedLayerParams> lp =
-                effect_params->eval_layer(layer.track, layer.clip, local_ms);
-            lp.has_value()) {
-          layer.transform = lp->transform;
-          layer.opacity = lp->opacity;
-          layer.crop = lp->crop;
-          layer.blend_mode = lp->blend_mode;
-        }
-      }
-    } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {
-      if (trans->instance_id != 0) {
-        if (std::optional<EvaluatedEffectParams> evaluated =
-                effect_params->eval_effect(trans->instance_id, static_cast<double>(trans->progress));
-            evaluated.has_value()) {
-          trans->bypass = evaluated->bypass;
-          trans->evaluated_args = std::move(evaluated->args);
-        }
-      }
-    } else if (auto* fx = std::get_if<EffectOp>(&node.op)) {
-      if (fx->instance_id != 0) {
-        const double local_ms =
-            static_cast<double>((pts - fx->clip_timeline_start).count()) / 1'000'000.0;
-        if (std::optional<EvaluatedEffectParams> evaluated =
-                effect_params->eval_effect(fx->instance_id, local_ms);
-            evaluated.has_value()) {
-          fx->bypass = evaluated->bypass;
-          fx->evaluated_args = std::move(evaluated->args);
-        }
-      }
-    }
-  }
-}
-
-}  // namespace
-
-RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Timestamp pts,
-                                          const EffectParams* effect_params) {
-  if (!spec) {
-    invalidate();
-    return {};
-  }
-
-  const SequenceSpecSnapshot locked = cached_spec_.lock();
-  const bool can_reuse = has_cache_ && !cached_has_compound_ && locked && locked == spec &&
-                         spec->compound_clips.empty() && pts >= cached_plan_.valid_start &&
-                         pts < cached_plan_.valid_end;
-  if (can_reuse) {
-    ++cache_hits_;
-    RenderPlan out = cached_plan_;
-    out.timeline_ts = pts;
-    for (const CachedDecodeBinding& binding : decode_bindings_) {
-      auto& dec = std::get<ClipDecodeOp>(out.nodes[binding.node_id].op);
-      dec.source_ts = warp(binding.clip, pts);
-    }
-    for (const CachedTransitionBinding& binding : transition_bindings_) {
-      auto& trans = std::get<TransitionOp>(out.nodes[binding.node_id].op);
-      if (binding.end > binding.start) {
-        const double ratio = static_cast<double>((pts - binding.start).count()) /
-                             static_cast<double>((binding.end - binding.start).count());
-        trans.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
-      }
-    }
-    for (const CachedEffectBinding& binding : effect_bindings_) {
-      auto& fx = std::get<EffectOp>(out.nodes[binding.node_id].op);
-      if (binding.clip.has_value()) {
-        fx.local_ts = warp(*binding.clip, pts);
-        const Timestamp end = clip_end(*binding.clip);
-        if (end > binding.clip->timeline_start) {
-          const double ratio =
-              static_cast<double>((pts - binding.clip->timeline_start).count()) /
-              static_cast<double>((end - binding.clip->timeline_start).count());
-          fx.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
-        }
-      } else {
-        fx.local_ts = pts;
-      }
-    }
-    apply_effect_params(out, pts, effect_params);
-    return out;
-  }
-
-  ++cache_misses_;
-  // 模板本身不烘焙每帧 EffectParams，避免后续帧参数移除或传入 nullptr 时残留旧变换。
-  RenderPlan fresh = build_render_plan(*spec, pts, nullptr);
-  cached_plan_ = fresh;
-  cached_spec_ = spec;
-  cached_has_compound_ = !spec->compound_clips.empty();
-  decode_bindings_.clear();
-  transition_bindings_.clear();
-  effect_bindings_.clear();
-
-  if (spec->timeline != nullptr && !cached_has_compound_) {
-    for (const RenderNode& node : fresh.nodes) {
-      if (const auto* dec = std::get_if<ClipDecodeOp>(&node.op)) {
-        if (std::optional<Clip> clip = find_spec_clip(*spec, dec->clip_id); clip.has_value()) {
-          decode_bindings_.push_back(CachedDecodeBinding{node.id, *clip});
-        }
-      } else if (const auto* trans = std::get_if<TransitionOp>(&node.op)) {
-        const TrackQuery q = spec->timeline->query_track(trans->track_id, pts);
-        if (q.clips.size() >= 2) {
-          const Timestamp start =
-              std::max(q.clips[0].clip->timeline_start, q.clips[1].clip->timeline_start);
-          const Timestamp end =
-              std::min(clip_end(*q.clips[0].clip), clip_end(*q.clips[1].clip));
-          transition_bindings_.push_back(CachedTransitionBinding{node.id, start, end});
-        }
-      } else if (std::holds_alternative<EffectOp>(node.op)) {
-        std::optional<Clip> owner_clip;
-        if (const std::optional<ClipId> clip_id = find_effect_owner_clip(fresh, node.id);
-            clip_id.has_value()) {
-          owner_clip = find_spec_clip(*spec, *clip_id);
-        }
-        effect_bindings_.push_back(CachedEffectBinding{node.id, owner_clip});
-      }
-    }
-    has_cache_ = true;
-  } else {
-    has_cache_ = false;
-  }
-
-  apply_effect_params(fresh, pts, effect_params);
-  return fresh;
 }
 
 }  // namespace yacut::core

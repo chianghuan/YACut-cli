@@ -33,6 +33,7 @@ add_library(yacut_editor STATIC
   ops/effect_op.cpp
   ops/image_load_op.cpp
   ops/op_context.cpp
+  ops/text_render_op.cpp
   ops/transition_op.cpp
   player.cpp
   player_audio.cpp
@@ -41,6 +42,8 @@ add_library(yacut_editor STATIC
   player_state.cpp
   presets.cpp
   render_node_evaluator.cpp
+  subtitle_overlay_renderer.cpp
+  text_style_bridge.cpp
   video_pipeline.cpp
 )
 
@@ -49,6 +52,6 @@ add_library(yacut::editor ALIAS yacut_editor)
 target_include_directories(yacut_editor PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
-  PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect
-  PRIVATE yacut::ffmpeg yacut::platform_common yacut::text)
+  PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect yacut::text
+  PRIVATE yacut::ffmpeg yacut::platform_common)
 yacut_set_project_options(yacut_editor)

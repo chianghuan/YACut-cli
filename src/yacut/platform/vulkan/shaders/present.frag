@@ -6,18 +6,20 @@ layout(location = 0) out vec4 out_color;
 layout(set = 0, binding = 0) uniform sampler2D tex;
 layout(set = 0, binding = 1) uniform sampler3D display_lut;
 layout(set = 0, binding = 2) uniform sampler3D odt_lut;
+layout(set = 0, binding = 3) uniform sampler2D sub_tex;
 
 layout(push_constant) uniform PresentPC {
   vec4 rect_norm;
   uint apply_gamut;  // 0 = 直通, 1 = 3x3 线性光矩阵, 2 = 完整 ICC/EDID 3D LUT
   uint is_overlay;
   float lut_size;
-  uint color_flags;  // bit0: src_is_linear(rgba16f); bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB); bit3: odt_shaper (0=linear, 1=ACEScct)
+  uint color_flags;  // bit0: src_is_linear(rgba16f); bits1..2: dst_mode (0=SDR, 1=HDR10_PQ, 2=scRGB); bit3: odt_shaper; bit4: sub_enabled
   vec4 gamut_row0;
   vec4 gamut_row1;
   vec4 gamut_row2;
   vec4 odt_domain_min;      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT 3D LUT)
-  vec4 odt_domain_inv_span; // xyz = 1 / (domain_max - domain_min), w = reserved
+  vec4 odt_domain_inv_span; // xyz = 1 / (domain_max - domain_min), w = sub_ref_white_nits
+  vec4 sub_rect_uv;         // (u0, v0, du, dv) in video UV [0, 1] space
 } pc;
 
 float srgb_to_linear_ch(float v) {
@@ -102,6 +104,34 @@ vec3 acescct_encode_vec3(vec3 c) {
   return vec3(acescct_encode_ch(c.r), acescct_encode_ch(c.g), acescct_encode_ch(c.b));
 }
 
+// Post-ODT 字幕显示光线性混合（视频 ODT 之后、Windows ICC display_lut 与 TPDF 抖动之前）。
+vec3 composite_subtitle_present(vec3 v_odt, uint dst_mode, vec2 uv) {
+  if (((pc.color_flags >> 4u) & 1u) == 0u) return v_odt;
+  vec2 rel = (uv - pc.sub_rect_uv.xy) / max(pc.sub_rect_uv.zw, vec2(1e-5));
+  if (rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0) return v_odt;
+  vec4 s = texture(sub_tex, rel);
+  float sa = clamp(s.a, 0.0, 1.0);
+  if (sa <= 1e-6) return v_odt;
+  vec3 s_lin709 = srgb_to_linear_vec3(s.rgb);
+  float ref_white = max(pc.odt_domain_inv_span.w, 0.0);
+  if (dst_mode == 1u) {
+    vec3 s_2020 = max(vec3(
+        0.6274040 * s_lin709.r + 0.3292820 * s_lin709.g + 0.0433136 * s_lin709.b,
+        0.0690970 * s_lin709.r + 0.9195400 * s_lin709.g + 0.0113612 * s_lin709.b,
+        0.0163916 * s_lin709.r + 0.0880132 * s_lin709.g + 0.8955950 * s_lin709.b), vec3(0.0));
+    vec3 v_nits = vec3(pq_to_nits(v_odt.r), pq_to_nits(v_odt.g), pq_to_nits(v_odt.b));
+    vec3 out_nits = (s_2020 * ref_white) * sa + v_nits * (1.0 - sa);
+    return vec3(nits_to_pq(out_nits.r), nits_to_pq(out_nits.g), nits_to_pq(out_nits.b));
+  }
+  if (dst_mode == 2u) {
+    vec3 s_scrgb = s_lin709 * (ref_white / 80.0);
+    return s_scrgb * sa + v_odt * (1.0 - sa);
+  }
+  vec3 v_lin = srgb_to_linear_vec3(v_odt);
+  vec3 out_lin = clamp(s_lin709 * sa + v_lin * (1.0 - sa), 0.0, 1.0);
+  return vec3(linear_to_srgb_ch(out_lin.r), linear_to_srgb_ch(out_lin.g), linear_to_srgb_ch(out_lin.b));
+}
+
 void main() {
   const uint src_is_linear = pc.color_flags & 1u;
   const uint dst_mode = (pc.color_flags >> 1u) & 3u;
@@ -148,16 +178,18 @@ void main() {
     vec3 mapped = texture(odt_lut, uvw).rgb;
 
     if (dst_mode == 1u) {
-      vec3 pq = clamp(mapped + vec3(dither_tpdf(gl_FragCoord.xy, 1.0 / 1023.0)), 0.0, 1.0);
+      vec3 pq = composite_subtitle_present(clamp(mapped, 0.0, 1.0), 1u, v_uv);
+      pq = clamp(pq + vec3(dither_tpdf(gl_FragCoord.xy, 1.0 / 1023.0)), 0.0, 1.0);
       out_color = vec4(pq, 1.0);
       return;
     }
     if (dst_mode == 2u) {
-      out_color = vec4(mapped * (203.0 / 80.0), 1.0);
+      vec3 sc = composite_subtitle_present(mapped * (203.0 / 80.0), 2u, v_uv);
+      out_color = vec4(sc, 1.0);
       return;
     }
 
-    mapped = clamp(mapped, 0.0, 1.0);
+    mapped = composite_subtitle_present(clamp(mapped, 0.0, 1.0), 0u, v_uv);
     if (pc.apply_gamut == 2u && pc.lut_size > 1.0) {
       vec3 duvw = (mapped * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
       mapped = clamp(texture(display_lut, duvw).rgb, 0.0, 1.0);
@@ -187,6 +219,7 @@ void main() {
     }
     vec3 nits = lin * 203.0;
     vec3 pq = vec3(nits_to_pq(nits.r), nits_to_pq(nits.g), nits_to_pq(nits.b));
+    pq = composite_subtitle_present(pq, 1u, v_uv);
     pq = clamp(pq + vec3(dither_tpdf(gl_FragCoord.xy, 1.0 / 1023.0)), 0.0, 1.0);
     out_color = vec4(pq, 1.0);
     return;
@@ -201,7 +234,8 @@ void main() {
                  dot(pc.gamut_row1.xyz, lin),
                  dot(pc.gamut_row2.xyz, lin));
     }
-    out_color = vec4(lin * (203.0 / 80.0), 1.0);
+    vec3 sc = composite_subtitle_present(lin * (203.0 / 80.0), 2u, v_uv);
+    out_color = vec4(sc, 1.0);
     return;
   }
 
@@ -223,6 +257,7 @@ void main() {
     rgb = vec3(linear_to_srgb_ch(mapped.r),
                linear_to_srgb_ch(mapped.g),
                linear_to_srgb_ch(mapped.b));
+    rgb = composite_subtitle_present(rgb, 0u, v_uv);
   } else {
     if (src_is_linear != 0u) {
       vec3 lin = max(rgb, vec3(0.0));
@@ -236,6 +271,7 @@ void main() {
     } else {
       rgb = clamp(rgb, 0.0, 1.0);
     }
+    rgb = composite_subtitle_present(rgb, 0u, v_uv);
     if (pc.apply_gamut == 2u && pc.lut_size > 1.0) {
       vec3 uvw = (rgb * (pc.lut_size - 1.0) + 0.5) / pc.lut_size;
       rgb = clamp(texture(display_lut, uvw).rgb, 0.0, 1.0);

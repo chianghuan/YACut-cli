@@ -42,6 +42,9 @@ struct OpDispatcher {
   core::Task<core::NodeOutputs> operator()(const core::ImageLoadOp& op) const {
     return eval_image_load(ctx, op, inputs, token);
   }
+  core::Task<core::NodeOutputs> operator()(const core::TextRenderOp& op) const {
+    return eval_text_render(ctx, op, inputs, token);
+  }
   core::Task<core::NodeOutputs> operator()(const core::ColorNormalizeOp& op) const {
     return eval_color_normalize(ctx, op, inputs, token);
   }
@@ -111,6 +114,9 @@ core::Executor& RenderNodeEvaluator::executor_for(const core::RenderNode& node) 
   if (const auto* img = std::get_if<core::ImageLoadOp>(&node.op)) {
     return impl_->ctx.clip_io_exec(img->clip_id);
   }
+  if (const auto* txt = std::get_if<core::TextRenderOp>(&node.op)) {
+    return impl_->ctx.clip_io_exec(txt->clip_id);
+  }
   return impl_->ctx.gpu_or_render_exec();
 }
 
@@ -156,7 +162,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
   future_clips.reserve(8);
 
   for (const core::Clip& clip : clips) {
-    if (clip.offline || clip.is_image) {
+    if (clip.offline || clip.is_image || clip.is_text) {
       continue;
     }
     const core::Timestamp start = clip.timeline_start;
@@ -184,7 +190,8 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
     const core::Timestamp c_start = c.timeline_start;
     const core::Timestamp c_end = core::clip_end(c);
     for (const core::Clip& other : clips) {
-      if (other.id == c.id || other.offline || other.is_image || other.track != c.track) {
+      if (other.id == c.id || other.offline || other.is_image || other.is_text ||
+          other.track != c.track) {
         continue;
       }
       const core::Timestamp o_start = other.timeline_start;

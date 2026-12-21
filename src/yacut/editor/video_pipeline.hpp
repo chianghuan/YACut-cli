@@ -31,6 +31,7 @@
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/epoch_barrier.hpp"
 #include "yacut/editor/render_node_evaluator.hpp"
+#include "yacut/editor/subtitle_overlay_renderer.hpp"
 #include "yacut/hal/renderer.hpp"
 #include "yacut/pipeline/clip_session_manager.hpp"
 
@@ -140,6 +141,10 @@ class VideoPipeline final : public EpochParticipant {
   core::IFrameCommitter* export_committer_ = nullptr;
 
   std::unique_ptr<RenderNodeEvaluator> evaluator_;
+  std::unique_ptr<SubtitleOverlayRenderer> subtitle_renderer_;
+  std::unique_ptr<core::FrameBufferPool> preview_gap_pool_;
+  std::uint32_t preview_gap_w_ = 0;
+  std::uint32_t preview_gap_h_ = 0;
 
   mutable std::mutex plan_mutex_;
   EditorContent content_snapshot_;

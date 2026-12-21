@@ -497,6 +497,14 @@ struct PresentFragmentUniforms {
   float4 gamut_row2;
   float4 odt_domain_min;      // xyz = domain_min, w = odt_lut_size (>1.0 启用 ODT 3D LUT)
   float4 odt_domain_inv_span; // xyz = 1 / (domain_max - domain_min), w = 0
+  uint32_t sub_enabled;       // 1 = Post-ODT 字幕显示光线性混合
+  uint32_t _sub_pad0;
+  uint32_t _sub_pad1;
+  uint32_t _sub_pad2;
+  float4 sub_rect_uv;         // (u0, v0, du, dv) in video UV [0, 1] space
+  float4 sub_gamut_row0;      // xyz = M_709_to_layer_prim row 0, w = reference_white_nits
+  float4 sub_gamut_row1;      // xyz = M_709_to_layer_prim row 1, w = 0
+  float4 sub_gamut_row2;      // xyz = M_709_to_layer_prim row 2, w = 0
 };
 
 struct PresentVertexOut {
@@ -606,9 +614,38 @@ static inline float3 mf_acescct_encode_vec3(float3 c) {
   return float3(mf_acescct_encode_ch(c.r), mf_acescct_encode_ch(c.g), mf_acescct_encode_ch(c.b));
 }
 
+static inline float3 mf_composite_subtitle_present(float3 v_odt, float2 uv,
+                                                   texture2d<float> sub_tex, sampler s,
+                                                   constant PresentFragmentUniforms& u) {
+  if (u.sub_enabled == 0u) return v_odt;
+  float2 rel = (uv - u.sub_rect_uv.xy) / max(u.sub_rect_uv.zw, float2(1e-5));
+  if (rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0) return v_odt;
+  float4 sub = sub_tex.sample(s, rel);
+  float sa = clamp(sub.a, 0.0, 1.0);
+  if (sa <= 1e-6) return v_odt;
+  float3 s_lin709 = float3(mf_srgb_to_linear(sub.r), mf_srgb_to_linear(sub.g), mf_srgb_to_linear(sub.b));
+  float3 s_dst = max(float3(dot(u.sub_gamut_row0.xyz, s_lin709),
+                            dot(u.sub_gamut_row1.xyz, s_lin709),
+                            dot(u.sub_gamut_row2.xyz, s_lin709)),
+                     float3(0.0));
+  if (u.dst_mode == 2u) {
+    float3 s_edr = s_dst * (max(u.sub_gamut_row0.w, 0.0) / 203.0);
+    return s_edr * sa + v_odt * (1.0 - sa);
+  }
+  if (u.dst_mode == 1u) {
+    float3 v_lin = float3(mf_bt709_to_linear(v_odt.r), mf_bt709_to_linear(v_odt.g), mf_bt709_to_linear(v_odt.b));
+    float3 out_lin = clamp(s_dst * sa + v_lin * (1.0 - sa), 0.0, 1.0);
+    return float3(mf_linear_to_bt709(out_lin.r), mf_linear_to_bt709(out_lin.g), mf_linear_to_bt709(out_lin.b));
+  }
+  float3 v_lin = float3(mf_srgb_to_linear(v_odt.r), mf_srgb_to_linear(v_odt.g), mf_srgb_to_linear(v_odt.b));
+  float3 out_lin = clamp(s_dst * sa + v_lin * (1.0 - sa), 0.0, 1.0);
+  return float3(mf_linear_to_srgb(out_lin.r), mf_linear_to_srgb(out_lin.g), mf_linear_to_srgb(out_lin.b));
+}
+
 fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                               texture2d<float> tex [[texture(0)]],
                               texture3d<float> odt_lut [[texture(1)]],
+                              texture2d<float> sub_tex [[texture(2)]],
                               sampler s [[sampler(0)]],
                               constant PresentFragmentUniforms& u [[buffer(0)]]) {
   float3 rgb = tex.sample(s, in.uv).rgb;
@@ -630,8 +667,10 @@ fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
     float3 uvw = (clamp(inp, 0.0, 1.0) * (odt_lut_size - 1.0) + 0.5) / odt_lut_size;
     float3 mapped = odt_lut.sample(s, uvw).rgb;
     if (u.dst_mode == 2u) {
+      mapped = mf_composite_subtitle_present(mapped, in.uv, sub_tex, s, u);
       return float4(mapped, 1.0);
     }
+    mapped = mf_composite_subtitle_present(clamp(mapped, 0.0, 1.0), in.uv, sub_tex, s, u);
     mapped = clamp(mapped + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
     return float4(mapped, 1.0);
   }
@@ -649,6 +688,7 @@ fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
                    dot(u.gamut_row2.xyz, lin));
       lin = max(lin, float3(0.0));
     }
+    lin = mf_composite_subtitle_present(lin, in.uv, sub_tex, s, u);
     return float4(lin, 1.0);
   }
 
@@ -678,6 +718,7 @@ fragment float4 mf_present_fs(PresentVertexOut in [[stage_in]],
       rgb = float3(mf_linear_to_srgb(lin.r), mf_linear_to_srgb(lin.g), mf_linear_to_srgb(lin.b));
     }
   }
+  rgb = mf_composite_subtitle_present(clamp(rgb, 0.0, 1.0), in.uv, sub_tex, s, u);
   rgb = clamp(rgb + float3(mf_dither_tpdf(in.pos.xy)), 0.0, 1.0);
   return float4(rgb, 1.0);
 }
@@ -709,6 +750,14 @@ struct ReadbackUniforms {
   float4 gamut_row2;
   float4 lut_domain_min;
   float4 lut_domain_inv_span;
+  uint32_t sub_enabled;
+  uint32_t _sub_pad0;
+  uint32_t _sub_pad1;
+  uint32_t _sub_pad2;
+  float4 sub_rect_px;
+  float4 sub_gamut_row0;
+  float4 sub_gamut_row1;
+  float4 sub_gamut_row2;
 };
 
 static inline float rb_srgb_to_linear(float v) {
@@ -762,6 +811,18 @@ static inline float rb_hlg_oetf(float e) {
   return (e <= (1.0 / 12.0)) ? sqrt(3.0 * e) : (0.17883277 * log(12.0 * e - 0.28466892) + 0.55991073);
 }
 
+static inline float rb_hlg_oetf_inverse(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.5) ? ((v * v) / 3.0) : ((exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0);
+}
+
+static inline float3 rb_hlg_rgb_to_nits(float3 hlg) {
+  float3 s = float3(rb_hlg_oetf_inverse(hlg.r), rb_hlg_oetf_inverse(hlg.g), rb_hlg_oetf_inverse(hlg.b));
+  float ys = dot(float3(0.2627, 0.6780, 0.0593), s);
+  float ootf = (ys > 1e-7) ? (1000.0 * pow(ys, 0.2)) : 0.0;
+  return s * ootf;
+}
+
 static inline float3 rb_nits_to_hlg_rgb(float3 nits) {
   float3 d = max(nits, float3(0.0)) / 1000.0;
   float yd = dot(float3(0.2627, 0.6780, 0.0593), d);
@@ -812,8 +873,7 @@ static inline float3 rb_acescct_encode_vec3(float3 c) {
   return float3(rb_acescct_encode_ch(c.r), rb_acescct_encode_ch(c.g), rb_acescct_encode_ch(c.b));
 }
 
-static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUniforms& u,
-                                   float dither_inv_levels,
+static inline float3 rb_encode_rgb(float3 rgb, constant ReadbackUniforms& u,
                                    texture3d<float> color_lut, sampler lut_sampler) {
   if (u.lut_size > 1.0) {
     float3 inp = rgb;
@@ -828,11 +888,7 @@ static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUnifo
       inp = (inp - u.lut_domain_min.xyz) * u.lut_domain_inv_span.xyz;
     }
     float3 uvw = (clamp(inp, 0.0, 1.0) * (u.lut_size - 1.0) + 0.5) / u.lut_size;
-    float3 encoded = clamp(color_lut.sample(lut_sampler, uvw).rgb, 0.0, 1.0);
-    if (dither_inv_levels > 0.0) {
-      encoded = clamp(encoded + float3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
-    }
-    return encoded;
+    return clamp(color_lut.sample(lut_sampler, uvw).rgb, 0.0, 1.0);
   }
   const bool need_linear =
       (u.src_transfer == 0u) || (u.apply_gamut != 0u) || (u.src_transfer != u.dst_transfer);
@@ -872,6 +928,73 @@ static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUnifo
       encoded = float3(rb_linear_to_bt709(lin.r), rb_linear_to_bt709(lin.g), rb_linear_to_bt709(lin.b));
     }
   }
+  return clamp(encoded, 0.0, 1.0);
+}
+
+static inline void rb_composite_subtitle_post_odt(thread float3& v_odt, thread float& v_a,
+                                                  float2 xy, constant ReadbackUniforms& u,
+                                                  texture2d<float> sub_tex, sampler lut_sampler) {
+  if (u.sub_enabled == 0u) return;
+  float2 rel = (xy + float2(0.5) - u.sub_rect_px.xy) / max(u.sub_rect_px.zw, float2(1e-5));
+  if (rel.x < 0.0 || rel.x > 1.0 || rel.y < 0.0 || rel.y > 1.0) return;
+  float4 s = sub_tex.sample(lut_sampler, rel);
+  float sa = clamp(s.a, 0.0, 1.0);
+  if (sa <= 1e-6) return;
+
+  float3 s_lin709 = float3(rb_srgb_to_linear(s.r), rb_srgb_to_linear(s.g), rb_srgb_to_linear(s.b));
+  float3 s_dst = max(float3(dot(u.sub_gamut_row0.xyz, s_lin709),
+                            dot(u.sub_gamut_row1.xyz, s_lin709),
+                            dot(u.sub_gamut_row2.xyz, s_lin709)),
+                     float3(0.0));
+  float ref_white = max(u.sub_gamut_row0.w, 0.0);
+
+  float3 v_lin;
+  float3 s_lin;
+  if (u.dst_transfer == 3u) {
+    v_lin = float3(rb_pq_to_nits(v_odt.r), rb_pq_to_nits(v_odt.g), rb_pq_to_nits(v_odt.b));
+    s_lin = s_dst * ref_white;
+  } else if (u.dst_transfer == 4u) {
+    v_lin = rb_hlg_rgb_to_nits(v_odt);
+    s_lin = s_dst * min(ref_white, 1000.0);
+  } else if (u.dst_transfer == 0u) {
+    v_lin = clamp(v_odt, 0.0, 1.0);
+    s_lin = s_dst;
+  } else if (u.dst_transfer == 2u) {
+    v_lin = float3(rb_srgb_to_linear(v_odt.r), rb_srgb_to_linear(v_odt.g), rb_srgb_to_linear(v_odt.b));
+    s_lin = s_dst;
+  } else {
+    v_lin = float3(rb_bt709_to_linear(v_odt.r), rb_bt709_to_linear(v_odt.g), rb_bt709_to_linear(v_odt.b));
+    s_lin = s_dst;
+  }
+
+  float3 blended;
+  if (u.unpremultiply != 0u) {
+    float out_a = sa + v_a * (1.0 - sa);
+    blended = (out_a > 1e-5) ? ((s_lin * sa + v_lin * v_a * (1.0 - sa)) / out_a) : float3(0.0);
+    v_a = out_a;
+  } else {
+    blended = s_lin * sa + v_lin * (1.0 - sa);
+  }
+
+  if (u.dst_transfer == 3u) {
+    v_odt = float3(rb_nits_to_pq(blended.r), rb_nits_to_pq(blended.g), rb_nits_to_pq(blended.b));
+  } else if (u.dst_transfer == 4u) {
+    v_odt = rb_nits_to_hlg_rgb(blended);
+  } else if (u.dst_transfer == 0u) {
+    v_odt = clamp(blended, 0.0, 1.0);
+  } else if (u.dst_transfer == 2u) {
+    v_odt = float3(rb_linear_to_srgb(blended.r), rb_linear_to_srgb(blended.g), rb_linear_to_srgb(blended.b));
+  } else {
+    v_odt = float3(rb_linear_to_bt709(blended.r), rb_linear_to_bt709(blended.g), rb_linear_to_bt709(blended.b));
+  }
+}
+
+static inline float3 rb_finalize_rgb(float3 raw_rgb, thread float& v_a, float2 xy,
+                                     constant ReadbackUniforms& u, float dither_inv_levels,
+                                     texture3d<float> color_lut, texture2d<float> sub_tex,
+                                     sampler lut_sampler) {
+  float3 encoded = rb_encode_rgb(raw_rgb, u, color_lut, lut_sampler);
+  rb_composite_subtitle_post_odt(encoded, v_a, xy, u, sub_tex, lut_sampler);
   if (dither_inv_levels > 0.0) {
     encoded = clamp(encoded + float3(rb_dither_tpdf(xy, dither_inv_levels)), 0.0, 1.0);
   } else {
@@ -882,6 +1005,7 @@ static inline float3 rb_encode_rgb(float3 rgb, float2 xy, constant ReadbackUnifo
 
 kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
                               texture3d<float> color_lut [[texture(3)]],
+                              texture2d<float> sub_tex [[texture(4)]],
                               sampler lut_sampler [[sampler(0)]],
                               device uchar4* dst [[buffer(0)]],
                               constant ReadbackUniforms& u [[buffer(1)]],
@@ -895,7 +1019,7 @@ kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
   if (u.unpremultiply != 0u) {
     raw_rgb = (a > 1e-5) ? (raw_rgb / a) : float3(0.0);
   }
-  float3 rgb = rb_encode_rgb(raw_rgb, float2(gid), u, 1.0 / 255.0, color_lut, lut_sampler);
+  float3 rgb = rb_finalize_rgb(raw_rgb, a, float2(gid), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
   uchar4 px;
   if (u.dst_bgra != 0u) {
     px = uchar4(uchar(round(rgb.b * 255.0)),
@@ -911,8 +1035,19 @@ kernel void mf_readback_to_u8(texture2d<float, access::read> src [[texture(0)]],
   dst[gid.y * u.width + gid.x] = px;
 }
 
+static inline float3 rb_fetch_and_finalize(texture2d<float, access::read> src, uint2 coord,
+                                           constant ReadbackUniforms& u, float dither_inv_levels,
+                                           texture3d<float> color_lut, texture2d<float> sub_tex,
+                                           sampler lut_sampler) {
+  float4 s = src.read(coord);
+  float a = clamp(s.a, 0.0, 1.0);
+  float3 rgb = (u.unpremultiply != 0u) ? ((a > 1e-5) ? (s.rgb / a) : float3(0.0)) : s.rgb;
+  return rb_finalize_rgb(rgb, a, float2(coord), u, dither_inv_levels, color_lut, sub_tex, lut_sampler);
+}
+
 kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]],
                                 texture3d<float> color_lut [[texture(3)]],
+                                texture2d<float> sub_tex [[texture(4)]],
                                 sampler lut_sampler [[sampler(0)]],
                                 device uchar* y_out [[buffer(0)]],
                                 device uchar2* uv_out [[buffer(1)]],
@@ -928,10 +1063,10 @@ kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y1 = min(y0 + 1u, u.height - 1u);
 
-  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 255.0, color_lut, lut_sampler);
+  float3 c00 = rb_fetch_and_finalize(src, uint2(x0, y0), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c10 = rb_fetch_and_finalize(src, uint2(x1, y0), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c01 = rb_fetch_and_finalize(src, uint2(x0, y1), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c11 = rb_fetch_and_finalize(src, uint2(x1, y1), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
 
   float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
   float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
@@ -959,6 +1094,7 @@ kernel void mf_readback_to_nv12(texture2d<float, access::read> src [[texture(0)]
 
 kernel void mf_readback_to_p010(texture2d<float, access::read> src [[texture(0)]],
                                 texture3d<float> color_lut [[texture(3)]],
+                                texture2d<float> sub_tex [[texture(4)]],
                                 sampler lut_sampler [[sampler(0)]],
                                 device ushort* y_out [[buffer(0)]],
                                 device ushort2* uv_out [[buffer(1)]],
@@ -974,10 +1110,10 @@ kernel void mf_readback_to_p010(texture2d<float, access::read> src [[texture(0)]
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y1 = min(y0 + 1u, u.height - 1u);
 
-  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 1023.0, color_lut, lut_sampler);
+  float3 c00 = rb_fetch_and_finalize(src, uint2(x0, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c10 = rb_fetch_and_finalize(src, uint2(x1, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c01 = rb_fetch_and_finalize(src, uint2(x0, y1), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c11 = rb_fetch_and_finalize(src, uint2(x1, y1), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
 
   float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
   float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
@@ -1007,6 +1143,7 @@ kernel void mf_export_to_nv12_tex(texture2d<float, access::read> src [[texture(0
                                   texture2d<float, access::write> y_tex [[texture(1)]],
                                   texture2d<float, access::write> uv_tex [[texture(2)]],
                                   texture3d<float> color_lut [[texture(3)]],
+                                  texture2d<float> sub_tex [[texture(4)]],
                                   sampler lut_sampler [[sampler(0)]],
                                   constant ReadbackUniforms& u [[buffer(0)]],
                                   uint2 gid [[thread_position_in_grid]]) {
@@ -1020,10 +1157,10 @@ kernel void mf_export_to_nv12_tex(texture2d<float, access::read> src [[texture(0
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y1 = min(y0 + 1u, u.height - 1u);
 
-  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 255.0, color_lut, lut_sampler);
-  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 255.0, color_lut, lut_sampler);
+  float3 c00 = rb_fetch_and_finalize(src, uint2(x0, y0), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c10 = rb_fetch_and_finalize(src, uint2(x1, y0), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c01 = rb_fetch_and_finalize(src, uint2(x0, y1), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
+  float3 c11 = rb_fetch_and_finalize(src, uint2(x1, y1), u, 1.0 / 255.0, color_lut, sub_tex, lut_sampler);
 
   float y00 = clamp(u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b), 0.0, 1.0);
   float y10 = clamp(u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b), 0.0, 1.0);
@@ -1053,6 +1190,7 @@ kernel void mf_export_to_p010_tex(texture2d<float, access::read> src [[texture(0
                                   texture2d<float, access::write> y_tex [[texture(1)]],
                                   texture2d<float, access::write> uv_tex [[texture(2)]],
                                   texture3d<float> color_lut [[texture(3)]],
+                                  texture2d<float> sub_tex [[texture(4)]],
                                   sampler lut_sampler [[sampler(0)]],
                                   constant ReadbackUniforms& u [[buffer(0)]],
                                   uint2 gid [[thread_position_in_grid]]) {
@@ -1066,10 +1204,10 @@ kernel void mf_export_to_p010_tex(texture2d<float, access::read> src [[texture(0
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y1 = min(y0 + 1u, u.height - 1u);
 
-  float3 c00 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c10 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c01 = rb_encode_rgb(src.read(uint2(x0, y1)).rgb, float2(x0, y1), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c11 = rb_encode_rgb(src.read(uint2(x1, y1)).rgb, float2(x1, y1), u, 1.0 / 1023.0, color_lut, lut_sampler);
+  float3 c00 = rb_fetch_and_finalize(src, uint2(x0, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c10 = rb_fetch_and_finalize(src, uint2(x1, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c01 = rb_fetch_and_finalize(src, uint2(x0, y1), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c11 = rb_fetch_and_finalize(src, uint2(x1, y1), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
 
   float y00 = u.y_offset + u.y_scale * (u.kr * c00.r + u.kg * c00.g + u.kb * c00.b);
   float y10 = u.y_offset + u.y_scale * (u.kr * c10.r + u.kg * c10.g + u.kb * c10.b);
@@ -1096,6 +1234,7 @@ kernel void mf_export_to_p210_tex(texture2d<float, access::read> src [[texture(0
                                   texture2d<float, access::write> y_tex [[texture(1)]],
                                   texture2d<float, access::write> uv_tex [[texture(2)]],
                                   texture3d<float> color_lut [[texture(3)]],
+                                  texture2d<float> sub_tex [[texture(4)]],
                                   sampler lut_sampler [[sampler(0)]],
                                   constant ReadbackUniforms& u [[buffer(0)]],
                                   uint2 gid [[thread_position_in_grid]]) {
@@ -1107,8 +1246,8 @@ kernel void mf_export_to_p210_tex(texture2d<float, access::read> src [[texture(0
   uint x1 = min(x0 + 1u, u.width - 1u);
   uint y0 = gid.y;
 
-  float3 c0 = rb_encode_rgb(src.read(uint2(x0, y0)).rgb, float2(x0, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
-  float3 c1 = rb_encode_rgb(src.read(uint2(x1, y0)).rgb, float2(x1, y0), u, 1.0 / 1023.0, color_lut, lut_sampler);
+  float3 c0 = rb_fetch_and_finalize(src, uint2(x0, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
+  float3 c1 = rb_fetch_and_finalize(src, uint2(x1, y0), u, 1.0 / 1023.0, color_lut, sub_tex, lut_sampler);
 
   float yv0 = u.y_offset + u.y_scale * (u.kr * c0.r + u.kg * c0.g + u.kb * c0.b);
   float yv1 = u.y_offset + u.y_scale * (u.kr * c1.r + u.kg * c1.g + u.kb * c1.b);

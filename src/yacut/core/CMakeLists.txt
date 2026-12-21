@@ -52,6 +52,7 @@ add_library(yacut_core STATIC
   runtime/export_sink.cpp
   runtime/preview_sink.cpp
   runtime/render_plan.cpp
+  runtime/render_plan_cache.cpp
   runtime/render_plan_executor.cpp
   runtime/keyframe_index.cpp
   runtime/media_clock.cpp

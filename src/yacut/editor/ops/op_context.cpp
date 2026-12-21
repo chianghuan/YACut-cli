@@ -132,6 +132,12 @@ OpContext::OpContext(EditorRuntime& rt, hal::IRenderer& rend,
                                          : std::make_shared<effect::EffectPackageRegistry>()),
       effect_evaluator(std::make_shared<effect::LuaEffectParamEvaluator>()),
       effect_gpu_cache_(renderer, image_decoders),
+      glyph_bitmap_cache_(core::memory_profile() == core::MemoryProfile::desktop
+                              ? (48ULL * 1024ULL * 1024ULL)
+                              : (12ULL * 1024ULL * 1024ULL)),
+      text_raster_cache_(core::memory_profile() == core::MemoryProfile::desktop
+                             ? (96ULL * 1024ULL * 1024ULL)
+                             : (24ULL * 1024ULL * 1024ULL)),
       probe_cache_(std::make_unique<SourceProbeCache>()) {
   session_manager_ = std::make_unique<pipeline::ClipSessionManager>(
       session_config,
@@ -427,15 +433,39 @@ std::size_t OpContext::image_cache_bytes() const noexcept {
   return image_cache_.bytes();
 }
 
+text::FontRegistrySnapshot OpContext::font_snapshot() const {
+  if (const auto tsnap = runtime.text_snapshot.acquire(); tsnap && tsnap->fonts.valid()) {
+    return tsnap->fonts;
+  }
+  return runtime.font_registry ? runtime.font_registry->clone_snapshot()
+                               : text::FontRegistrySnapshot{};
+}
+
+void OpContext::set_text_content_rect(core::ClipId clip_id, const core::LayerCrop& content_rect) {
+  std::lock_guard<std::mutex> lock(mutex);
+  text_content_rects_.insert_or_assign(clip_id, content_rect);
+}
+
+std::optional<core::LayerCrop> OpContext::find_text_content_rect(core::ClipId clip_id) const {
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto it = text_content_rects_.find(clip_id);
+  return it != text_content_rects_.end() ? std::optional<core::LayerCrop>(it->second)
+                                         : std::nullopt;
+}
+
 void OpContext::shutdown() noexcept {
   if (session_manager_ != nullptr) {
     session_manager_->clear_idle();
   }
   effect_gpu_cache_.clear();
   clear_image_cache();
+  text_layout_cache_.clear();
+  glyph_bitmap_cache_.clear();
+  text_raster_cache_.clear();
   {
     std::lock_guard<std::mutex> lock(mutex);
     cpu_pools_.clear();
+    text_content_rects_.clear();
   }
   if (probe_cache_ != nullptr) {
     probe_cache_->clear();

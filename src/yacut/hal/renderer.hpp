@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "yacut/core/backend/backend_registry.hpp"
+#include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/cube_lut.hpp"
 #include "yacut/core/error.hpp"
@@ -121,6 +122,71 @@ struct ImportedTexture {
   std::uint64_t completion_fence = 0;      // 0 = 立即完成
 };
 
+// Post-ODT 字幕叠加描述（docs/subtitle_and_font_design.md §7.1–7.2）：
+// - 源纹理须为 Straight-Alpha sRGB8 + 线性 Alpha（RGBA8 或 BGRA8），支持 GPU/CPU FrameRef 或纯 CPU 像素指针；
+// - 在视频 ODT 之后、TPDF 抖动 / YUV 打包 / 显示器 ICC 3D LUT 之前，于线性显示光下混合；
+// - 物理目标矩形 {dst_x, dst_y, dst_width, dst_height} 位于目标输出画面坐标系内（dst_width/height 为 0 时按源尺寸）。
+struct SubtitleOverlayDesc {
+  core::FrameRef texture;                    // 可选：payload 为 hal::GpuTexture（native_texture 或 cpu_buffer）
+  const std::uint8_t* cpu_pixels = nullptr;  // 可选：纯 CPU Straight-Alpha sRGB8+A 像素指针（texture 无效时使用）
+  std::uint32_t src_width = 0;
+  std::uint32_t src_height = 0;
+  std::size_t src_stride = 0;                // 0 表示紧密排列（src_width * 4）
+  PixelFormat format = PixelFormat::rgba8;   // 仅支持 rgba8 / bgra8
+  std::int32_t dst_x = 0;
+  std::int32_t dst_y = 0;
+  std::uint32_t dst_width = 0;               // 0 表示等于源宽
+  std::uint32_t dst_height = 0;              // 0 表示等于源高
+  float reference_white_nits = core::color_math::kSdrReferenceWhiteNits;  // ITU-R BT.2408 默认 203 nits
+  std::uint64_t generation = 0;              // 内容版本号（>0 时呈现器可复用已上传 GPU 纹理）
+
+  bool valid() const noexcept {
+    if (texture.valid()) {
+      const auto* tex = texture.as<GpuTexture>();
+      return tex != nullptr && tex->native_texture != nullptr && tex->width > 0 &&
+             tex->height > 0 &&
+             (tex->format == PixelFormat::rgba8 || tex->format == PixelFormat::bgra8);
+    }
+    return cpu_pixels != nullptr && src_width > 0 && src_height > 0 &&
+           (format == PixelFormat::rgba8 || format == PixelFormat::bgra8);
+  }
+
+  std::uint32_t effective_src_width() const noexcept {
+    if (texture.valid()) {
+      if (const auto* tex = texture.as<GpuTexture>()) {
+        return tex->width;
+      }
+    }
+    return src_width;
+  }
+
+  std::uint32_t effective_src_height() const noexcept {
+    if (texture.valid()) {
+      if (const auto* tex = texture.as<GpuTexture>()) {
+        return tex->height;
+      }
+    }
+    return src_height;
+  }
+
+  PixelFormat effective_format() const noexcept {
+    if (texture.valid()) {
+      if (const auto* tex = texture.as<GpuTexture>()) {
+        return tex->format;
+      }
+    }
+    return format;
+  }
+
+  std::uint32_t effective_dst_width() const noexcept {
+    return dst_width > 0 ? dst_width : effective_src_width();
+  }
+
+  std::uint32_t effective_dst_height() const noexcept {
+    return dst_height > 0 ? dst_height : effective_src_height();
+  }
+};
+
 // GPU→CPU 像素回读目标描述（供导出软编、截帧与非直通 Surface 共用）。
 struct ReadbackTarget {
   std::uint8_t* data = nullptr;
@@ -140,6 +206,8 @@ struct ReadbackTarget {
   // 为 true 且源纹理为 Premultiplied Alpha 时，在回读（线性光或 8-bit）阶段显式反解为 Straight Alpha
   // （用于 ProRes 4444 / VP9 Alpha / HEVC Alpha 透明视频导出，默认 false 保持工作空间语义）。
   bool unpremultiply_alpha = false;
+  // 可选 Post-ODT 字幕叠加描述（非空且有效时，在 ODT 之后、TPDF 抖动/YUV 打包之前于线性显示光下混合）。
+  const SubtitleOverlayDesc* subtitle_overlay = nullptr;
 };
 
 // GPU 上下文：渲染执行器、纹理池与外部纹理导入的归属者。
@@ -180,7 +248,8 @@ class IGpuContext {
   // 不支持时返回 unsupported_format，调用方无感降级到 readback()。
   virtual core::Expected<core::FrameRef> export_platform_buffer(
       const core::FrameRef& /*frame*/, PixelFormat /*format*/, const ColorInfo& /*output_color*/,
-      const std::shared_ptr<const core::BakedColorLut3D>& /*output_color_lut*/ = nullptr) {
+      const std::shared_ptr<const core::BakedColorLut3D>& /*output_color_lut*/ = nullptr,
+      const SubtitleOverlayDesc* /*subtitle_overlay*/ = nullptr) {
     return core::ErrorCode::unsupported_format;
   }
 
@@ -214,18 +283,58 @@ class IGpuContext {
     const auto* src = static_cast<const std::uint8_t*>(tex->native_texture);
     const bool swap_rb = (tex->format != target.format);
     const bool apply_lut = (target.color_lut != nullptr && target.color_lut->valid());
-    if (!apply_lut && !swap_rb && dst_stride == row_bytes) {
+    const SubtitleOverlayDesc* sub =
+        (target.subtitle_overlay != nullptr && target.subtitle_overlay->valid())
+            ? target.subtitle_overlay
+            : nullptr;
+    const std::uint8_t* sub_pixels = nullptr;
+    std::uint32_t sub_src_w = 0;
+    std::uint32_t sub_src_h = 0;
+    std::size_t sub_src_stride = 0;
+    bool sub_is_rgba = true;
+    if (sub != nullptr) {
+      if (sub->texture.valid()) {
+        const auto* stex = sub->texture.as<GpuTexture>();
+        if (stex != nullptr && stex->kind == TextureKind::cpu_buffer &&
+            stex->native_texture != nullptr) {
+          sub_pixels = static_cast<const std::uint8_t*>(stex->native_texture);
+          sub_src_w = stex->width;
+          sub_src_h = stex->height;
+          sub_src_stride = static_cast<std::size_t>(sub_src_w) * 4U;
+          sub_is_rgba = (stex->format == PixelFormat::rgba8);
+        }
+      } else if (sub->cpu_pixels != nullptr) {
+        sub_pixels = sub->cpu_pixels;
+        sub_src_w = sub->src_width;
+        sub_src_h = sub->src_height;
+        sub_src_stride =
+            sub->src_stride == 0 ? (static_cast<std::size_t>(sub_src_w) * 4U) : sub->src_stride;
+        sub_is_rgba = (sub->format == PixelFormat::rgba8);
+      }
+    }
+    const bool apply_sub = (sub_pixels != nullptr && sub_src_w > 0 && sub_src_h > 0);
+    if (!apply_lut && !apply_sub && !swap_rb && dst_stride == row_bytes) {
       std::memcpy(target.data, src, row_bytes * target.height);
       return {};
     }
     const bool src_is_rgba = (tex->format == PixelFormat::rgba8);
     const bool dst_is_bgra = (target.format == PixelFormat::bgra8);
+    const std::uint32_t dst_tf = core::color_math::transfer_code(
+        target.output_color.transfer == TransferFunction::unspecified ? TransferFunction::srgb
+                                                                      : target.output_color.transfer);
+    const ColorPrimaries dst_prim =
+        core::color_math::effective_primaries(target.output_color.primaries);
+    const std::int32_t sub_dx = apply_sub ? sub->dst_x : 0;
+    const std::int32_t sub_dy = apply_sub ? sub->dst_y : 0;
+    const std::uint32_t sub_dw = apply_sub ? sub->effective_dst_width() : 0U;
+    const std::uint32_t sub_dh = apply_sub ? sub->effective_dst_height() : 0U;
+    const float sub_white = apply_sub ? sub->reference_white_nits : core::color_math::kSdrReferenceWhiteNits;
     for (std::uint32_t y = 0; y < target.height; ++y) {
       const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
       std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
-      if (!apply_lut && !swap_rb) {
+      if (!apply_lut && !apply_sub && !swap_rb) {
         std::memcpy(dst_row, src_row, row_bytes);
-      } else if (!apply_lut) {
+      } else if (!apply_lut && !apply_sub) {
         for (std::uint32_t x = 0; x < target.width; ++x) {
           dst_row[x * 4U + 0] = src_row[x * 4U + 2];
           dst_row[x * 4U + 1] = src_row[x * 4U + 1];
@@ -234,17 +343,54 @@ class IGpuContext {
         }
       } else {
         for (std::uint32_t x = 0; x < target.width; ++x) {
-          const float r = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 0U : 2U)]) / 255.0F;
-          const float g = static_cast<float>(src_row[x * 4U + 1U]) / 255.0F;
-          const float b = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 2U : 0U)]) / 255.0F;
-          const auto mapped = target.color_lut->evaluate(r, g, b);
-          const auto ru = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[0], 0.0F, 1.0F) * 255.0F));
-          const auto gu = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[1], 0.0F, 1.0F) * 255.0F));
-          const auto bu = static_cast<std::uint8_t>(std::lround(std::clamp(mapped[2], 0.0F, 1.0F) * 255.0F));
+          float r = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 0U : 2U)]) / 255.0F;
+          float g = static_cast<float>(src_row[x * 4U + 1U]) / 255.0F;
+          float b = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 2U : 0U)]) / 255.0F;
+          float a = static_cast<float>(src_row[x * 4U + 3U]) / 255.0F;
+          if (apply_lut) {
+            const auto mapped = target.color_lut->evaluate(r, g, b);
+            r = std::clamp(mapped[0], 0.0F, 1.0F);
+            g = std::clamp(mapped[1], 0.0F, 1.0F);
+            b = std::clamp(mapped[2], 0.0F, 1.0F);
+          }
+          if (apply_sub && sub_dw > 0 && sub_dh > 0) {
+            const std::int32_t rx = static_cast<std::int32_t>(x) - sub_dx;
+            const std::int32_t ry = static_cast<std::int32_t>(y) - sub_dy;
+            if (rx >= 0 && ry >= 0 && static_cast<std::uint32_t>(rx) < sub_dw &&
+                static_cast<std::uint32_t>(ry) < sub_dh) {
+              const std::uint32_t sx = std::min<std::uint32_t>(
+                  static_cast<std::uint32_t>((static_cast<std::uint64_t>(rx) * sub_src_w) / sub_dw),
+                  sub_src_w - 1U);
+              const std::uint32_t sy = std::min<std::uint32_t>(
+                  static_cast<std::uint32_t>((static_cast<std::uint64_t>(ry) * sub_src_h) / sub_dh),
+                  sub_src_h - 1U);
+              const std::uint8_t* sp = sub_pixels + static_cast<std::size_t>(sy) * sub_src_stride +
+                                       static_cast<std::size_t>(sx) * 4U;
+              const float sa = static_cast<float>(sp[3]) / 255.0F;
+              if (sa > 0.0F) {
+                const std::array<float, 3> s_rgb = {
+                    static_cast<float>(sp[sub_is_rgba ? 0U : 2U]) / 255.0F,
+                    static_cast<float>(sp[1U]) / 255.0F,
+                    static_cast<float>(sp[sub_is_rgba ? 2U : 0U]) / 255.0F,
+                };
+                const auto out = core::color_math::composite_subtitle_post_odt(
+                    {r, g, b}, a, s_rgb, sa, dst_tf, dst_prim, sub_white,
+                    target.unpremultiply_alpha);
+                r = out[0];
+                g = out[1];
+                b = out[2];
+                a = target.unpremultiply_alpha ? out[3] : a;
+              }
+            }
+          }
+          const auto ru = static_cast<std::uint8_t>(std::lround(std::clamp(r, 0.0F, 1.0F) * 255.0F));
+          const auto gu = static_cast<std::uint8_t>(std::lround(std::clamp(g, 0.0F, 1.0F) * 255.0F));
+          const auto bu = static_cast<std::uint8_t>(std::lround(std::clamp(b, 0.0F, 1.0F) * 255.0F));
+          const auto au = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0F, 1.0F) * 255.0F));
           dst_row[x * 4U + 0] = dst_is_bgra ? bu : ru;
           dst_row[x * 4U + 1] = gu;
           dst_row[x * 4U + 2] = dst_is_bgra ? ru : bu;
-          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
+          dst_row[x * 4U + 3] = au;
         }
       }
     }

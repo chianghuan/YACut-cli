@@ -819,3 +819,190 @@ TEST(RenderPlan, ColorNormalizeStaticResolutionBucketingUsesClipMaxScale) {
   EXPECT_EQ(n3->max_output_width, 0U);
   EXPECT_EQ(n3->max_output_height, 0U);
 }
+
+TEST(RenderPlan, TextClipEmitsTextRenderOpWithLogicalCanvasAndZeroColorNormBudget) {
+  auto tl = std::make_shared<Timeline>();
+  Clip txt = make_clip(10, 1, 0, 0, 3000, 1);
+  txt.is_text = true;
+  ASSERT_TRUE(tl->add_clip(txt).ok());
+
+  EffectParams params;
+  params.set(1, 10, LayerTransform{1.5, 1.5, 0.0, 0.0});  // zoom_bucket = 2.0
+
+  SequenceSpec spec;
+  spec.timeline = tl;
+  spec.logical_canvas_width = 1920;
+  spec.logical_canvas_height = 1080;
+  spec.canvas_width = 3840;
+  spec.canvas_height = 2160;  // canvas_scale = 2.0 -> raster_scale = 4.0
+
+  const RenderPlan plan = build_render_plan(spec, ms(1200), &params);
+  ASSERT_TRUE(validate_render_plan(plan));
+  EXPECT_TRUE(extract_decode_targets(plan).empty());
+
+  const TextRenderOp* text_op = nullptr;
+  const ColorNormalizeOp* norm_op = nullptr;
+  for (const RenderNode& n : plan.nodes) {
+    if (const auto* t = std::get_if<TextRenderOp>(&n.op)) text_op = t;
+    if (const auto* cn = std::get_if<ColorNormalizeOp>(&n.op)) norm_op = cn;
+  }
+  ASSERT_TRUE(text_op != nullptr && norm_op != nullptr);
+  EXPECT_EQ(text_op->clip_id, ClipId{10});
+  EXPECT_EQ(text_op->logical_canvas_width, 1920U);
+  EXPECT_EQ(text_op->logical_canvas_height, 1080U);
+  EXPECT_EQ(text_op->canvas_width, 3840U);
+  EXPECT_EQ(text_op->canvas_height, 2160U);
+  EXPECT_NEAR(text_op->raster_scale, 4.0, 1e-6);
+  EXPECT_EQ(text_op->output_count, PortIndex{1});
+  EXPECT_EQ(text_op->local_ts.count(), ms(1200).count());
+
+  EXPECT_EQ(norm_op->max_output_width, 0U);
+  EXPECT_EQ(norm_op->max_output_height, 0U);
+  EXPECT_NEAR(norm_op->luminance_scale, 1.0, 1e-9);
+
+  const auto& root_comp = std::get<CompositorOp>(plan.nodes[plan.root].op);
+  ASSERT_EQ(root_comp.layers.size(), std::size_t{1});
+  EXPECT_EQ(root_comp.layers[0].sizing_mode, LayerSizingMode::native_size);
+  EXPECT_NEAR(root_comp.layers[0].tex_scale, 2.0, 1e-6);
+  EXPECT_FALSE(root_comp.clear_transparent.has_value());
+}
+
+TEST(RenderPlan, TextClipDisjointSpanEffectOutletsSubCompositorAndCachedRefresh) {
+  auto tl = std::make_shared<Timeline>();
+  Clip txt = make_clip(20, 1, 0, 1000, 4000, 1);
+  txt.is_text = true;
+  ASSERT_TRUE(tl->add_clip(txt).ok());
+
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = tl;
+  spec->canvas_width = 1280;
+  spec->canvas_height = 720;
+
+  // 重叠局部特效 [0,6) (fx=101) 与 [4,10) (fx=102) -> 3 个互斥桶 + port 0 = 4 出口；另挂整段特效 201。
+  ClipEffectSpec fx_a{"yafx", 101, 1, 1.0, 501, 0U, 6U};
+  ClipEffectSpec fx_b{"yafx", 102, 1, 1.0, 502, 4U, 10U};
+  ClipEffectSpec fx_whole{"yafx", 201, 1, 1.0, 503};
+  spec->clip_effects[20] = {fx_a, fx_b, fx_whole};
+
+  CachedRenderPlanBuilder builder;
+  const RenderPlan p1 = builder.build(spec, ms(1500));
+  const RenderPlan p2 = builder.build(spec, ms(2500));
+  ASSERT_TRUE(validate_render_plan(p1));
+  ASSERT_TRUE(validate_render_plan(p2));
+  EXPECT_EQ(builder.cache_misses(), std::uint64_t{1});
+  EXPECT_EQ(builder.cache_hits(), std::uint64_t{1});
+
+  const TextRenderOp* t1 = nullptr;
+  const TextRenderOp* t2 = nullptr;
+  const CompositorOp* sub_comp = nullptr;
+  const EffectOp* whole_fx2 = nullptr;
+  for (const RenderNode& n : p1.nodes) {
+    if (const auto* t = std::get_if<TextRenderOp>(&n.op)) t1 = t;
+    if (const auto* c = std::get_if<CompositorOp>(&n.op);
+        c != nullptr && c->clear_transparent.value_or(false)) {
+      sub_comp = c;
+    }
+  }
+  for (const RenderNode& n : p2.nodes) {
+    if (const auto* t = std::get_if<TextRenderOp>(&n.op)) t2 = t;
+    if (const auto* fx = std::get_if<EffectOp>(&n.op); fx != nullptr && fx->instance_id == 201) {
+      whole_fx2 = fx;
+    }
+  }
+  ASSERT_TRUE(t1 != nullptr && t2 != nullptr && sub_comp != nullptr && whole_fx2 != nullptr);
+  EXPECT_EQ(t1->output_count, PortIndex{4});
+  ASSERT_EQ(t1->span_effect_outlets.size(), std::size_t{3});
+  EXPECT_EQ(t1->span_effect_outlets[0].effect_ids, (std::vector<EffectId>{101}));
+  EXPECT_EQ(t1->span_effect_outlets[1].effect_ids, (std::vector<EffectId>{101, 102}));
+  EXPECT_EQ(t1->span_effect_outlets[2].effect_ids, (std::vector<EffectId>{102}));
+  EXPECT_EQ(sub_comp->layers.size(), std::size_t{4});
+  EXPECT_EQ(sub_comp->canvas_width, 0U);
+  EXPECT_EQ(sub_comp->canvas_height, 0U);
+
+  // 缓存命中后 TextRenderOp::local_ts 与穿透子 CompositorOp 的整段 EffectOp::local_ts 均原地刷新。
+  EXPECT_EQ(t1->local_ts.count(), ms(500).count());
+  EXPECT_EQ(t2->local_ts.count(), ms(1500).count());
+  EXPECT_EQ(whole_fx2->local_ts.count(), ms(1500).count());
+
+  // 超过 kMaxSpanEffectOutlets (16) 时强制上限保护。
+  auto cap_spec = std::make_shared<SequenceSpec>();
+  cap_spec->timeline = tl;
+  for (std::uint32_t i = 0; i < 20U; ++i) {
+    cap_spec->clip_effects[20].push_back(
+        ClipEffectSpec{"yafx", EffectId{300 + i}, 1, 1.0, 600 + i, i * 2U, i * 2U + 1U});
+  }
+  const RenderPlan capped = build_render_plan(*cap_spec, ms(1500));
+  ASSERT_TRUE(validate_render_plan(capped));
+  for (const RenderNode& n : capped.nodes) {
+    if (const auto* t = std::get_if<TextRenderOp>(&n.op)) {
+      EXPECT_EQ(t->output_count, kMaxSpanEffectOutlets);
+    }
+  }
+}
+
+TEST(RenderPlan, CompoundClipCycleDetectionDepthLimitAndLogicalCanvasInheritance) {
+  // 1) 循环引用 A -> B -> A 安全中止，不栈溢出。
+  auto tl_a = std::make_shared<Timeline>();
+  ASSERT_TRUE(tl_a->add_clip(make_clip(1, 0, 0, 0, 2000)).ok());
+  auto tl_b = std::make_shared<Timeline>();
+  ASSERT_TRUE(tl_b->add_clip(make_clip(2, 0, 0, 0, 2000)).ok());
+  auto spec_a = std::make_shared<SequenceSpec>();
+  auto spec_b = std::make_shared<SequenceSpec>();
+  spec_a->timeline = tl_a;
+  spec_b->timeline = tl_b;
+  spec_a->compound_clips[1] = spec_b;
+  spec_b->compound_clips[2] = spec_a;
+
+  const RenderPlan cyclic = build_render_plan(*spec_a, ms(500));
+  EXPECT_TRUE(cyclic.empty());
+  EXPECT_TRUE(validate_render_plan(cyclic));
+  spec_b->compound_clips.clear();  // 断开 shared_ptr 环防止内存泄漏
+
+  // 2) 深度超过 kMaxCompoundDepth (8) 的嵌套安全截断。
+  auto leaf_tl = std::make_shared<Timeline>();
+  ASSERT_TRUE(leaf_tl->add_clip(make_clip(99, 0, 500, 0, 2000)).ok());
+  auto cur = std::make_shared<SequenceSpec>();
+  cur->timeline = leaf_tl;
+  for (std::uint32_t d = 0; d < kMaxCompoundDepth + 2U; ++d) {
+    auto parent_tl = std::make_shared<Timeline>();
+    ASSERT_TRUE(parent_tl->add_clip(make_clip(100 + d, 0, 0, 0, 2000)).ok());
+    auto parent = std::make_shared<SequenceSpec>();
+    parent->timeline = parent_tl;
+    parent->compound_clips[100 + d] = cur;
+    cur = parent;
+  }
+  const RenderPlan too_deep = build_render_plan(*cur, ms(500));
+  EXPECT_TRUE(too_deep.empty());
+  EXPECT_TRUE(validate_render_plan(too_deep));
+
+  // 3) 复合片段 logical_canvas_width/height == 0 时继承父序列逻辑画布尺寸。
+  auto child_tl = std::make_shared<Timeline>();
+  Clip child_txt = make_clip(50, 0, 0, 0, 2000);
+  child_txt.is_text = true;
+  ASSERT_TRUE(child_tl->add_clip(child_txt).ok());
+  auto child_spec = std::make_shared<SequenceSpec>();
+  child_spec->timeline = child_tl;
+  child_spec->canvas_width = 3840;
+  child_spec->canvas_height = 2160;
+
+  auto root_tl = std::make_shared<Timeline>();
+  ASSERT_TRUE(root_tl->add_clip(make_clip(51, 0, 0, 0, 2000)).ok());
+  SequenceSpec root_spec;
+  root_spec.timeline = root_tl;
+  root_spec.logical_canvas_width = 1920;
+  root_spec.logical_canvas_height = 1080;
+  root_spec.canvas_width = 3840;
+  root_spec.canvas_height = 2160;
+  root_spec.compound_clips[51] = child_spec;
+
+  const RenderPlan inherited = build_render_plan(root_spec, ms(500));
+  ASSERT_TRUE(validate_render_plan(inherited));
+  const TextRenderOp* inner_txt = nullptr;
+  for (const RenderNode& n : inherited.nodes) {
+    if (const auto* t = std::get_if<TextRenderOp>(&n.op)) inner_txt = t;
+  }
+  ASSERT_TRUE(inner_txt != nullptr);
+  EXPECT_EQ(inner_txt->logical_canvas_width, 1920U);
+  EXPECT_EQ(inner_txt->logical_canvas_height, 1080U);
+  EXPECT_NEAR(inner_txt->raster_scale, 2.0, 1e-6);
+}

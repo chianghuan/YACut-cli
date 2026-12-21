@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 #include "yacut/core/backend/backend_registry.hpp"
@@ -24,10 +25,32 @@
 #include "yacut/core/runtime/effect_params.hpp"
 #include "yacut/core/runtime/request.hpp"
 #include "yacut/core/trace/metrics.hpp"
+#include "yacut/editor/editor_content.hpp"
 #include "yacut/effect/effect_package.hpp"
 #include "yacut/hal/media_info.hpp"
+#include "yacut/text/font_registry.hpp"
 
 namespace yacut::editor {
+
+// 文本/字幕运行时不可变快照版本源（与 EffectParamsVersion 同构，支持 L1 原子热更）。
+class TextRuntimeSnapshotVersion {
+ public:
+  using Snapshot = std::shared_ptr<const TextRuntimeSnapshot>;
+
+  void publish(Snapshot snap) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    current_ = std::move(snap);
+  }
+
+  Snapshot acquire() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  Snapshot current_;
+};
 
 struct EditorRuntime {
   explicit EditorRuntime(core::RationalFps initial_fps = core::RationalFps{30, 1})
@@ -90,6 +113,11 @@ struct EditorRuntime {
   // .yafx 特效包线程安全注册表（跨 Player / Exporter / Grabber / clone 共享不可变快照）。
   std::shared_ptr<effect::EffectPackageRegistry> effect_packages =
       std::make_shared<effect::EffectPackageRegistry>();
+  // 字体资产线程安全注册表（控制面零磁盘 IO 登记路径，prewarm 后台预加载，渲染期 Single-Flight 按需兜底）。
+  std::shared_ptr<text::FontRegistry> font_registry =
+      std::make_shared<text::FontRegistry>(text::FontDiscoveryMode::bundled_only);
+  // 文本/字幕 L1 运行时快照原子发布通道（供 TextRenderOp / SubtitleOverlayRenderer / BoundsIndex 消费）。
+  TextRuntimeSnapshotVersion text_snapshot;
 
   // 声明在 pool 之后：析构时先销毁各轨 strand，再销毁底层线程池。
   std::unordered_map<core::TrackId, std::unique_ptr<core::SerialExecutor>>
