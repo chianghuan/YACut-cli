@@ -302,7 +302,18 @@ struct VulkanSwapchain::Impl {
                                       core::FrameRef& held_sub) noexcept {
     sub_seq = 0;
     held_sub.reset();
-    if (sub == nullptr || !sub->valid()) {
+    if (sub == nullptr) {
+      return dummy_sub_plane.view;
+    }
+    if (!sub->texture.valid() && sub->cpu_pixels == nullptr) {
+      if (sub->generation != 0 && sub_upload_gen == sub->generation &&
+          sub_upload_plane.view != VK_NULL_HANDLE && sub_upload_plane.width == sub->src_width &&
+          sub_upload_plane.height == sub->src_height) {
+        return sub_upload_plane.view;
+      }
+      return dummy_sub_plane.view;
+    }
+    if (!sub->valid()) {
       return dummy_sub_plane.view;
     }
     if (sub->texture.valid()) {
@@ -573,6 +584,8 @@ struct VulkanSwapchain::Impl {
       vkDeviceWaitIdle(ctx_impl->device);
     }
     last_video_frame.reset();
+    has_last_subtitle = false;
+    last_subtitle = {};
     for (PresentSync& s : syncs) {
       s.held_video.reset();
       s.held_subtitle.reset();
@@ -595,6 +608,8 @@ struct VulkanSwapchain::Impl {
       vkDeviceWaitIdle(dev);
     }
     last_video_frame.reset();
+    has_last_subtitle = false;
+    last_subtitle = {};
     for (PresentSync& s : syncs) {
       s.held_video.reset();
       s.held_subtitle.reset();
@@ -1086,8 +1101,8 @@ struct VulkanSwapchain::Impl {
     const VkImageView sub_view =
         resolve_subtitle_locked(subtitle_overlay, sub_seq, sync.held_subtitle);
     const bool sub_active =
-        (subtitle_overlay != nullptr && subtitle_overlay->valid() &&
-         sub_view != VK_NULL_HANDLE && sub_view != dummy_sub_plane.view);
+        (subtitle_overlay != nullptr && sub_view != VK_NULL_HANDLE &&
+         sub_view != dummy_sub_plane.view);
 
     auto make_set = [&](VkImageView view, VkImageView odt_view,
                         VkImageView s_view) -> VkDescriptorSet {
@@ -1433,6 +1448,8 @@ struct VulkanSwapchain::Impl {
   std::shared_ptr<const core::BakedColorLut3D> pending_odt_lut;
 
   core::FrameRef last_video_frame;
+  bool has_last_subtitle = false;
+  hal::SubtitleOverlayDesc last_subtitle{};
   std::uint32_t last_rect_x = 0;
   std::uint32_t last_rect_y = 0;
   std::uint32_t last_rect_w = 0;
@@ -1502,6 +1519,15 @@ core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
   impl_->last_rect_y = rect_y;
   impl_->last_rect_w = rect_w;
   impl_->last_rect_h = rect_h;
+  if (subtitle_overlay != nullptr && subtitle_overlay->valid()) {
+    impl_->last_subtitle = *subtitle_overlay;
+    // 不保存调用方临时 CPU 像素指针，represent_overlay 通过 generation 复用 GPU sub_upload_plane。
+    impl_->last_subtitle.cpu_pixels = nullptr;
+    impl_->has_last_subtitle = true;
+  } else {
+    impl_->has_last_subtitle = false;
+    impl_->last_subtitle = {};
+  }
   return impl_->present_locked(video_frame, viewport_width, viewport_height, rect_x, rect_y, rect_w,
                                rect_h, display_color, overlay, subtitle_overlay);
 }
@@ -1512,13 +1538,15 @@ core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
                                                 const OverlayBitmap* overlay,
                                                 const hal::SubtitleOverlayDesc* subtitle_overlay) {
   std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  if (!impl_->last_video_frame.valid() &&
-      (subtitle_overlay == nullptr || !subtitle_overlay->valid())) {
+  const hal::SubtitleOverlayDesc* effective_sub =
+      subtitle_overlay != nullptr ? subtitle_overlay
+                                  : (impl_->has_last_subtitle ? &impl_->last_subtitle : nullptr);
+  if (!impl_->last_video_frame.valid() && effective_sub == nullptr) {
     return {};
   }
   return impl_->present_locked(impl_->last_video_frame, viewport_width, viewport_height,
                                impl_->last_rect_x, impl_->last_rect_y, impl_->last_rect_w,
-                               impl_->last_rect_h, display_color, overlay, subtitle_overlay);
+                               impl_->last_rect_h, display_color, overlay, effective_sub);
 }
 
 void VulkanSwapchain::release_cached_frame() noexcept { impl_->release_cached_frame(); }
