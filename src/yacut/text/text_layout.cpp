@@ -177,13 +177,33 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
     line.y = pen_y;
     line.baseline_y = pen_y + std::max(0.0F, line.height - (ascent + descent)) * 0.5F + ascent;
 
+    const float cap_pad_x =
+        std::clamp(style.background_padding_x > 0.0F ? style.background_padding_x * 0.30F
+                                                     : style.font_size * 0.18F,
+                   4.0F, std::max(4.0F, style.font_size * 0.22F));
+
     float cursor_x = 0.0F;
+    bool prev_has_bg = false;
+    RgbaColor prev_bg{};
+    bool prev_is_ws = true;
     for (std::uint32_t gi = line.glyph_begin; gi < line.glyph_end; ++gi) {
       auto& g = out.glyphs[gi];
+      const bool has_bg = (g.background_color.a > 0);
+      const bool is_ws =
+          (g.grapheme_index < out.graphemes.size() && out.graphemes[g.grapheme_index].is_whitespace);
+      if (prev_has_bg && (!has_bg || !(g.background_color == prev_bg))) {
+        if (!is_ws) cursor_x += cap_pad_x + 2.0F;
+      }
+      if (has_bg && (!prev_has_bg || !(g.background_color == prev_bg))) {
+        if (gi > line.glyph_begin && !prev_is_ws) cursor_x += cap_pad_x + 2.0F;
+      }
       g.line_index = li;
       g.x += cursor_x;
       g.y += line.baseline_y;
       cursor_x += g.advance_x;
+      prev_has_bg = has_bg;
+      prev_bg = g.background_color;
+      prev_is_ws = is_ws;
     }
     line.width = cursor_x;
     max_line_w = std::max(max_line_w, line.width);
@@ -199,20 +219,38 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
   // 把紧凑包围盒内的文字整体右推导致左右 inner padding 不对称甚至右侧裁切；整块在画布/安全区内的定位
   // 由外层 native_size 锚点或字幕九宫格锚点负责。
   const float align_width = max_line_w;
+  const float cap_pad_x =
+      std::clamp(style.background_padding_x > 0.0F ? style.background_padding_x * 0.30F
+                                                   : style.font_size * 0.18F,
+                 4.0F, std::max(4.0F, style.font_size * 0.22F));
   for (auto& line : out.lines) {
     float dx = 0.0F;
     if (style.align == TextAlignMode::center) dx = (align_width - line.width) * 0.5F;
     else if (style.align == TextAlignMode::right) dx = align_width - line.width;
     line.x = dx;
 
-    float run_cursor = dx;
     std::optional<TextBackgroundCapsule> open_cap;
+    float open_cap_max_fs = 0.0F;
+    auto flush_cap = [&]() {
+      if (!open_cap) return;
+      const float fs = std::max(1.0F, open_cap_max_fs);
+      const float pad_y = std::clamp(fs * 0.16F, 2.0F, 8.0F);
+      const float top = std::max(line.y, line.baseline_y - 0.76F * fs - pad_y);
+      const float bot = std::min(line.y + line.height, line.baseline_y + 0.24F * fs + pad_y);
+      open_cap->x -= cap_pad_x;
+      open_cap->width += 2.0F * cap_pad_x;
+      open_cap->y = top;
+      open_cap->height = std::max(1.0F, bot - top);
+      out.span_capsules.push_back(*open_cap);
+      open_cap.reset();
+      open_cap_max_fs = 0.0F;
+    };
+
     for (std::uint32_t gi = line.glyph_begin; gi < line.glyph_end; ++gi) {
       auto& g = out.glyphs[gi];
       g.x += dx;
-      const float gx0 = run_cursor;
-      const float gx1 = run_cursor + g.advance_x;
-      run_cursor = gx1;
+      const float gx0 = g.x;
+      const float gx1 = g.x + g.advance_x;
 
       auto& gu = out.graphemes[g.grapheme_index];
       gu.line_index = line.line_index;
@@ -239,17 +277,18 @@ CachedTextLayout layout_once(const std::u32string& cps, const TextLayoutStyle& s
         if (open_cap && open_cap->color == g.background_color &&
             std::fabs((open_cap->x + open_cap->width) - gx0) < 0.5F) {
           open_cap->width = gx1 - open_cap->x;
+          open_cap_max_fs = std::max(open_cap_max_fs, g.font_size);
         } else {
-          if (open_cap) out.span_capsules.push_back(*open_cap);
+          flush_cap();
           open_cap = TextBackgroundCapsule{line.line_index, gx0, line.y, g.advance_x, line.height,
                                            g.background_color};
+          open_cap_max_fs = g.font_size;
         }
-      } else if (open_cap) {
-        out.span_capsules.push_back(*open_cap);
-        open_cap.reset();
+      } else {
+        flush_cap();
       }
     }
-    if (open_cap) out.span_capsules.push_back(*open_cap);
+    flush_cap();
   }
   return out;
 }

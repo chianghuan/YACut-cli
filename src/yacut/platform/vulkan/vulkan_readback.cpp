@@ -497,10 +497,8 @@ bool upload_rgba8_plane_sync(VulkanGpuContext::Impl& impl, VulkanPlane& plane, V
   if (plane.image == VK_NULL_HANDLE || plane.width != w || plane.height != h ||
       plane.format != vk_fmt) {
     if (plane.image != VK_NULL_HANDLE) {
-      {
-        std::lock_guard<std::mutex> qlock(impl.queue_mutex);
-        vkDeviceWaitIdle(impl.device);
-      }
+      // readback_mutex 串行化所有回读/导出提交，且每次调用返回前已 wait 对应 fence，
+      // 旧 plane 不会再被任何在途命令引用，无需 vkDeviceWaitIdle 排空全设备。
       destroy_vulkan_plane(impl.device, plane);
     }
     if (!impl.create_image_plane(vk_fmt, w, h,

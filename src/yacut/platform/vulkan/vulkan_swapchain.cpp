@@ -70,6 +70,7 @@ struct VulkanSwapchain::Impl {
     VkFence in_flight = VK_NULL_HANDLE;
     core::FrameRef held_video;
     core::FrameRef held_subtitle;
+    std::vector<VulkanPlane> retired_planes;
   };
 
   Impl(VulkanGpuContext& context, std::uint64_t surface_handle, VulkanSwapchainOptions options)
@@ -245,8 +246,10 @@ struct VulkanSwapchain::Impl {
     if (plane.image == VK_NULL_HANDLE || plane.width != w || plane.height != h ||
         plane.format != vk_fmt) {
       if (plane.image != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(ctx_impl->device);
-        destroy_plane(plane);
+        // 延迟到上一帧 in_flight fence 完成后销毁，避免字幕切句换尺寸时调用 vkDeviceWaitIdle 停顿整条 GPU 管线。
+        const std::size_t prev_slot = (frame_cursor + kFramesInFlight - 1U) % kFramesInFlight;
+        syncs[prev_slot].retired_planes.push_back(plane);
+        plane = {};
       }
       if (!ctx_impl->create_image_plane(
               vk_fmt, w, h, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, plane)) {
@@ -613,6 +616,10 @@ struct VulkanSwapchain::Impl {
     for (PresentSync& s : syncs) {
       s.held_video.reset();
       s.held_subtitle.reset();
+      for (auto& rp : s.retired_planes) {
+        destroy_plane(rp);
+      }
+      s.retired_planes.clear();
       if (s.in_flight != VK_NULL_HANDLE) {
         vkDestroyFence(dev, s.in_flight, nullptr);
         s.in_flight = VK_NULL_HANDLE;
@@ -1074,6 +1081,10 @@ struct VulkanSwapchain::Impl {
     vkWaitForFences(dev, 1, &sync.in_flight, VK_TRUE, UINT64_MAX);
     sync.held_video.reset();
     sync.held_subtitle.reset();
+    for (auto& rp : sync.retired_planes) {
+      destroy_plane(rp);
+    }
+    sync.retired_planes.clear();
 
     std::uint32_t image_index = 0;
     VkResult acq = vkAcquireNextImageKHR(dev, swapchain, UINT64_MAX, sync.image_available,

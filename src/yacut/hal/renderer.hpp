@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "yacut/core/backend/backend_registry.hpp"
+#include "yacut/export.hpp"
 #include "yacut/core/color_math.hpp"
 #include "yacut/core/coroutine/task.hpp"
 #include "yacut/core/cube_lut.hpp"
@@ -210,6 +211,16 @@ struct ReadbackTarget {
   const SubtitleOverlayDesc* subtitle_overlay = nullptr;
 };
 
+// CPU 纹理回读与局部 Post-ODT 字幕合成实现（定义在 renderer.cpp，避免大段实现内联到头文件）。
+YACUT_API core::Status readback_cpu_texture(const GpuTexture& tex,
+                                            const ReadbackTarget& target) noexcept;
+YACUT_API void blend_subtitle_overlay_cpu(std::uint8_t* dst, std::uint32_t width,
+                                          std::uint32_t height, std::size_t stride,
+                                          PixelFormat dst_format,
+                                          const SubtitleOverlayDesc& overlay,
+                                          const ColorInfo& output_color,
+                                          bool preserve_alpha) noexcept;
+
 // GPU 上下文：渲染执行器、纹理池与外部纹理导入的归属者。
 //
 // 线程模型：
@@ -259,142 +270,15 @@ class IGpuContext {
     if (!frame.valid() || target.data == nullptr || target.width == 0 || target.height == 0) {
       return core::ErrorCode::invalid_argument;
     }
-    if (target.format != PixelFormat::bgra8 && target.format != PixelFormat::rgba8) {
-      return core::ErrorCode::unsupported_format;
-    }
     const auto* tex = frame.as<GpuTexture>();
-    if (tex == nullptr || tex->native_texture == nullptr || tex->width != target.width ||
-        tex->height != target.height) {
+    if (tex == nullptr) {
       return core::ErrorCode::invalid_argument;
-    }
-    if (tex->kind != TextureKind::cpu_buffer ||
-        (tex->format != PixelFormat::bgra8 && tex->format != PixelFormat::rgba8)) {
-      return core::ErrorCode::unsupported_format;
     }
     const core::FrameSync sync = frame.sync();
     if (!sync.ready() && !wait_cpu(sync)) {
       return core::ErrorCode::render_failed;
     }
-    const std::size_t row_bytes = static_cast<std::size_t>(target.width) * 4U;
-    const std::size_t dst_stride = target.stride == 0 ? row_bytes : target.stride;
-    if (dst_stride < row_bytes) {
-      return core::ErrorCode::invalid_argument;
-    }
-    const auto* src = static_cast<const std::uint8_t*>(tex->native_texture);
-    const bool swap_rb = (tex->format != target.format);
-    const bool apply_lut = (target.color_lut != nullptr && target.color_lut->valid());
-    const SubtitleOverlayDesc* sub =
-        (target.subtitle_overlay != nullptr && target.subtitle_overlay->valid())
-            ? target.subtitle_overlay
-            : nullptr;
-    const std::uint8_t* sub_pixels = nullptr;
-    std::uint32_t sub_src_w = 0;
-    std::uint32_t sub_src_h = 0;
-    std::size_t sub_src_stride = 0;
-    bool sub_is_rgba = true;
-    if (sub != nullptr) {
-      if (sub->texture.valid()) {
-        const auto* stex = sub->texture.as<GpuTexture>();
-        if (stex != nullptr && stex->kind == TextureKind::cpu_buffer &&
-            stex->native_texture != nullptr) {
-          sub_pixels = static_cast<const std::uint8_t*>(stex->native_texture);
-          sub_src_w = stex->width;
-          sub_src_h = stex->height;
-          sub_src_stride = static_cast<std::size_t>(sub_src_w) * 4U;
-          sub_is_rgba = (stex->format == PixelFormat::rgba8);
-        }
-      } else if (sub->cpu_pixels != nullptr) {
-        sub_pixels = sub->cpu_pixels;
-        sub_src_w = sub->src_width;
-        sub_src_h = sub->src_height;
-        sub_src_stride =
-            sub->src_stride == 0 ? (static_cast<std::size_t>(sub_src_w) * 4U) : sub->src_stride;
-        sub_is_rgba = (sub->format == PixelFormat::rgba8);
-      }
-    }
-    const bool apply_sub = (sub_pixels != nullptr && sub_src_w > 0 && sub_src_h > 0);
-    if (!apply_lut && !apply_sub && !swap_rb && dst_stride == row_bytes) {
-      std::memcpy(target.data, src, row_bytes * target.height);
-      return {};
-    }
-    const bool src_is_rgba = (tex->format == PixelFormat::rgba8);
-    const bool dst_is_bgra = (target.format == PixelFormat::bgra8);
-    const std::uint32_t dst_tf = core::color_math::transfer_code(
-        target.output_color.transfer == TransferFunction::unspecified ? TransferFunction::srgb
-                                                                      : target.output_color.transfer);
-    const ColorPrimaries dst_prim =
-        core::color_math::effective_primaries(target.output_color.primaries);
-    const std::int32_t sub_dx = apply_sub ? sub->dst_x : 0;
-    const std::int32_t sub_dy = apply_sub ? sub->dst_y : 0;
-    const std::uint32_t sub_dw = apply_sub ? sub->effective_dst_width() : 0U;
-    const std::uint32_t sub_dh = apply_sub ? sub->effective_dst_height() : 0U;
-    const float sub_white = apply_sub ? sub->reference_white_nits : core::color_math::kSdrReferenceWhiteNits;
-    for (std::uint32_t y = 0; y < target.height; ++y) {
-      const std::uint8_t* src_row = src + static_cast<std::size_t>(y) * row_bytes;
-      std::uint8_t* dst_row = target.data + static_cast<std::size_t>(y) * dst_stride;
-      if (!apply_lut && !apply_sub && !swap_rb) {
-        std::memcpy(dst_row, src_row, row_bytes);
-      } else if (!apply_lut && !apply_sub) {
-        for (std::uint32_t x = 0; x < target.width; ++x) {
-          dst_row[x * 4U + 0] = src_row[x * 4U + 2];
-          dst_row[x * 4U + 1] = src_row[x * 4U + 1];
-          dst_row[x * 4U + 2] = src_row[x * 4U + 0];
-          dst_row[x * 4U + 3] = src_row[x * 4U + 3];
-        }
-      } else {
-        for (std::uint32_t x = 0; x < target.width; ++x) {
-          float r = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 0U : 2U)]) / 255.0F;
-          float g = static_cast<float>(src_row[x * 4U + 1U]) / 255.0F;
-          float b = static_cast<float>(src_row[x * 4U + (src_is_rgba ? 2U : 0U)]) / 255.0F;
-          float a = static_cast<float>(src_row[x * 4U + 3U]) / 255.0F;
-          if (apply_lut) {
-            const auto mapped = target.color_lut->evaluate(r, g, b);
-            r = std::clamp(mapped[0], 0.0F, 1.0F);
-            g = std::clamp(mapped[1], 0.0F, 1.0F);
-            b = std::clamp(mapped[2], 0.0F, 1.0F);
-          }
-          if (apply_sub && sub_dw > 0 && sub_dh > 0) {
-            const std::int32_t rx = static_cast<std::int32_t>(x) - sub_dx;
-            const std::int32_t ry = static_cast<std::int32_t>(y) - sub_dy;
-            if (rx >= 0 && ry >= 0 && static_cast<std::uint32_t>(rx) < sub_dw &&
-                static_cast<std::uint32_t>(ry) < sub_dh) {
-              const std::uint32_t sx = std::min<std::uint32_t>(
-                  static_cast<std::uint32_t>((static_cast<std::uint64_t>(rx) * sub_src_w) / sub_dw),
-                  sub_src_w - 1U);
-              const std::uint32_t sy = std::min<std::uint32_t>(
-                  static_cast<std::uint32_t>((static_cast<std::uint64_t>(ry) * sub_src_h) / sub_dh),
-                  sub_src_h - 1U);
-              const std::uint8_t* sp = sub_pixels + static_cast<std::size_t>(sy) * sub_src_stride +
-                                       static_cast<std::size_t>(sx) * 4U;
-              const float sa = static_cast<float>(sp[3]) / 255.0F;
-              if (sa > 0.0F) {
-                const std::array<float, 3> s_rgb = {
-                    static_cast<float>(sp[sub_is_rgba ? 0U : 2U]) / 255.0F,
-                    static_cast<float>(sp[1U]) / 255.0F,
-                    static_cast<float>(sp[sub_is_rgba ? 2U : 0U]) / 255.0F,
-                };
-                const auto out = core::color_math::composite_subtitle_post_odt(
-                    {r, g, b}, a, s_rgb, sa, dst_tf, dst_prim, sub_white,
-                    target.unpremultiply_alpha);
-                r = out[0];
-                g = out[1];
-                b = out[2];
-                a = target.unpremultiply_alpha ? out[3] : a;
-              }
-            }
-          }
-          const auto ru = static_cast<std::uint8_t>(std::lround(std::clamp(r, 0.0F, 1.0F) * 255.0F));
-          const auto gu = static_cast<std::uint8_t>(std::lround(std::clamp(g, 0.0F, 1.0F) * 255.0F));
-          const auto bu = static_cast<std::uint8_t>(std::lround(std::clamp(b, 0.0F, 1.0F) * 255.0F));
-          const auto au = static_cast<std::uint8_t>(std::lround(std::clamp(a, 0.0F, 1.0F) * 255.0F));
-          dst_row[x * 4U + 0] = dst_is_bgra ? bu : ru;
-          dst_row[x * 4U + 1] = gu;
-          dst_row[x * 4U + 2] = dst_is_bgra ? ru : bu;
-          dst_row[x * 4U + 3] = au;
-        }
-      }
-    }
-    return {};
+    return readback_cpu_texture(*tex, target);
   }
 };
 

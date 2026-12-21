@@ -5,11 +5,16 @@
 #   yacut_hal        INTERFACE  —— 纯接口头文件（IVideoDecoder、IRenderer 等）
 #   yacut_hal_mock   STATIC    —— null/mock 后端实现（供单元测试 & 缺省后端链接）
 
-add_library(yacut_hal INTERFACE)
+add_library(yacut_hal STATIC
+  renderer.cpp
+)
 add_library(yacut::hal ALIAS yacut_hal)
-target_include_directories(yacut_hal INTERFACE $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
-target_compile_features(yacut_hal INTERFACE cxx_std_20)
-target_link_libraries(yacut_hal INTERFACE yacut_core)
+target_include_directories(yacut_hal PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
+target_compile_features(yacut_hal PUBLIC cxx_std_20)
+target_link_libraries(yacut_hal PUBLIC yacut_core)
+if(COMMAND yacut_apply_sanitizers)
+  yacut_apply_sanitizers(yacut_hal)
+endif()
 
 # mock / null 后端实现。
 add_library(yacut_hal_mock STATIC

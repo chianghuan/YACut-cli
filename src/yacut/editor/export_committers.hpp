@@ -304,9 +304,10 @@ class VideoCommitter final : public core::IFrameCommitter {
       auto* dst_tex = hal::texture_storage_cast<ExportCpuTexture>(handle.data());
       dst_tex->format = hal::PixelFormat::bgra8;
       dst_tex->color = cfg_.export_color;
+      // src_tex 已是同尺寸 CPU 输出帧（与 sub_ptr == nullptr 直送编码器路径一致，无需重复过 output_color_lut）。
       const hal::ReadbackTarget rb{dst_tex->pixels.data(), 0, cfg_.target_w, cfg_.target_h,
                                    hal::PixelFormat::bgra8, nullptr, 0, cfg_.export_color,
-                                   cfg_.output_color_lut, cfg_.preserve_alpha, sub_ptr};
+                                   /*color_lut=*/nullptr, cfg_.preserve_alpha, sub_ptr};
       if (const core::Status st = cfg_.gpu_ctx.readback(frame, rb); !st.ok()) {
         return st;
       }
