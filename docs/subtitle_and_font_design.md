@@ -1,7 +1,7 @@
 # YACut.CLI 字幕与字体能力架构设计、平台选型与许可合规矩阵
 
-> **状态**：Phase 1A 已完成（`feat/subtitle-and-font`）；Phase 1B（`TextRenderOp` 硬烧录渲染）规划中  
-> **基准日期**：2026-12-21  
+> **状态**：Phase 1A 与 Phase 1B 已落地并完成三端验证（`feat/subtitle-font-phase1b`）  
+> **基准日期**：2026-12-22  
 > **许可评估口径**：沿用仓库当前 **AGPL-3.0-or-later + 商业闭源双许可**（见 [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md) 与 [`media_format_support_matrix.md`](media_format_support_matrix.md)）。核心渲染底座要求商业闭源构建（`-DYACUT_ALLOW_GPL_CODECS=OFF`）**零 GPL 污染**、静态链接优先选用 MIT / BSD / Apache-2.0 / FTL / zlib / ISC 许可库；LGPL 库若引入须严格动态链接或置为可选构建开关。  
 > **免责声明**：本文中的软件与字体许可汇总基于各项目公开协议的工程合规梳理，不构成正式法律意见；商业发行前仍应由法务对照对应版本原始 `LICENSE` 文件做最终核验。
 
@@ -343,6 +343,20 @@ struct ExportSubtitleOptions {
 - **不可变字幕时间线快照**：以 `SequenceSpec` 引用的不可变 `std::shared_ptr<const SubtitleTimelineSnapshot>` 替代有损的 `EditorContent::subtitle_tracks`（`SubtitleClipEntry`），完整保留 L2 Cue、`words[]`、`spans[]`、外部轨道元数据及 `default`/`forced`/`sdh` 标志。
 - **L1 原子热更通道**：将 L1 热更的 `AnimatedTextStyleParams` / `TextStyleParams` 与 `SubtitlePositionParams` 存入 `EffectParams`（经 `EffectParamsVersion` 原子发布），使 `YACutEditor::update_params()` 以零 L2 重建开销同步刷新 `VideoPipeline` 与 `YACutGrabber`。
 - **总时长对齐**：修正 `EditorContent::duration = max(timeline.duration(), max_text_clip_end, max_subtitle_cue_end)`，确保纯文字或纯字幕草稿顺利通过 `YACutExporter::activate()`。
+
+### 6.3 Phase 1B 落地与多端实机验证状态（`feat/subtitle-font-phase1b`）
+
+截至 2026-12-22，Phase 1B 核心能力与门禁已全部在 `feat/subtitle-font-phase1b` 落地并通过验证：
+
+- **底层构建与合规**：已静态引入 `FreeType 2.14.3`（FTL，移除 `GPLv2.TXT`，关闭 `FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES` 等死宏）、`HarfBuzz 15.2.0`（Old MIT）、`SheenBidi v3.1.0`（Apache-2.0）、`libunibreak 8.0.1`（Zlib），同步补齐 `generate-notices.py`、`Packaging.cmake`、`verify-license.py`、`README.md` 与 `LICENSE-COMMERCIAL.md` 署名；
+- **字体、排版与 4-Pass 光栅化引擎（`src/yacut/text/`）**：落地 `utf_utils`、`FontRegistry`（零 UI-IO + `prewarm_pool` 异步加载 + Single-Flight + 无锁 `hb_ot_font_set_funcs`）、`TextLayoutEngine`（BiDi/UAX #14/#29/可变字体双端同步/对称 `max_line_w` 对齐）、`TextAnimator`（SplitMix64 + `karaoke_sweep`）与 4-Pass `TextRasterizer`（COLRv0/v1 `ThorVG` + 字节加权 LRU 缓存）；
+- **两段式渲染与 `burn_in` 解锁**：落地 `LayerSizingMode::native_size`、`TextRenderOp`（含 `kMaxSpanEffectOutlets = 16` Multi-Outlet 与 `EffectManifest::bounds_padding`）、Post-ODT `SubtitleOverlayDesc`（Vulkan `readback.comp`/`present.frag` + Metal `mf_export_to_*`/`mf_present_fs` + CPU + `YACutGrabber` + `YACutExporter`）、线性显示光 PQ/HLG/scRGB/EDR/SDR 与 `preserve_alpha` 混合；
+- **多端实机验证与质量门禁**：
+  - **Windows MSYS2 GCC (`build/host`, `-Werror`)**：全量 CTest **10/10 通过**（`yacut_unit_tests` **795/795**、`text_engine_test` 6/6、`font_infra_smoke_test` 4/4、6 个 `fuzz_*` 语料回归）；
+  - **Windows MSVC 商业构建 (`build/windows-msvc`, `GPL=0`, `/WX`)**：`yacut.dll` 0 警告，`TextSubtitle` 2/2、`Subtitle` 24/24、`RenderPlan` 22/22、`text_engine_test` 6/6、`font_infra_smoke_test` 4/4 通过；
+  - **WSL2 Ubuntu-24.04 Linux 无头构建 (`build/wsl-linux`, GCC 13.3.0, `GPL=0`, `-fvisibility=hidden`)**：全部文本/字幕/引擎单测与无头 CLI `burn_in` 导出通过，`readelf -d` 确认 `libyacut.so` 零 `libglib`/`libgraphite2`/`libfribidi`/`libfontconfig` 直接依赖；
+  - **质量与合规门禁**：`jscpd` **0 新增克隆**（0.06% 行重复），巨型源码已拆至 `<= 679L`（新增文件均 `<= 450L`），`verify-license.py --flavor commercial` 全量通过；
+- **跨平台示例测试草稿（`tests/data/drafts/23–27`）**：配套开源 `DejaVuSans*.ttf`（`tests/data/fonts/`）与 `sample-en.srt`，涵盖富文本 `spans[]` + 旋转 `native_size`（`23`）、`Layer 1` 文字穿插画中画（`24`）、Post-ODT 字幕轨与多句覆写（`25`）、`.yafx` 色散棱镜花字 + 外置 `.srt`（`26`）及阿拉伯语 RTL + LTR 混排（`27`）。
 
 ---
 
