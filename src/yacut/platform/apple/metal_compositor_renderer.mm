@@ -238,7 +238,8 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
       } else {
-        if (auto* cur_gpu = cur_frame.as<hal::GpuTexture>(); cur_gpu != nullptr) {
+        if (auto* cur_gpu = static_cast<hal::GpuTexture*>(cur_frame.mutable_payload());
+            cur_gpu != nullptr) {
           cur_gpu->color = out_gpu->color;
           cur_gpu->completion_fence = 0;
           result_gpu = cur_gpu;

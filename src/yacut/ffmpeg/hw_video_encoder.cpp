@@ -143,8 +143,7 @@ int quality_to_qp(const hal::VideoEncoderConfig& config) noexcept {
 }
 
 bool ends_with(std::string_view text, std::string_view suffix) noexcept {
-  return text.size() >= suffix.size() &&
-         text.substr(text.size() - suffix.size()) == suffix;
+  return text.ends_with(suffix);
 }
 
 }  // namespace
@@ -341,9 +340,11 @@ class FFmpegHwVideoEncoder::Impl {
     context_->height = static_cast<int>(config.height);
     context_->time_base = AVRational{1, static_cast<int>(tb.timescale)};
     context_->framerate = AVRational{static_cast<int>(tb.fps_num), static_cast<int>(tb.fps_den)};
-    context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    context_->flags = static_cast<int>(static_cast<unsigned int>(context_->flags) |
+                                       static_cast<unsigned int>(AV_CODEC_FLAG_GLOBAL_HEADER));
     if (config.closed_gop) {
-      context_->flags |= AV_CODEC_FLAG_CLOSED_GOP;
+      context_->flags = static_cast<int>(static_cast<unsigned int>(context_->flags) |
+                                         static_cast<unsigned int>(AV_CODEC_FLAG_CLOSED_GOP));
     }
     context_->color_primaries = to_av_color_primaries(color.primaries);
     context_->color_trc = to_av_color_transfer(color.transfer);
@@ -643,6 +644,8 @@ class FFmpegHwVideoEncoder::Impl {
       }
       return stamp_and_send_frame(context_, hw_frame_, pts_ticks, time_base_.ticks_per_frame);
     }
+#else
+    (void)pts_ticks;
 #endif
     return core::ErrorCode::unsupported_format;
   }

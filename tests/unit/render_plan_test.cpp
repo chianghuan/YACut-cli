@@ -387,14 +387,18 @@ TEST(RenderPlan, CachedBuilderUpdatesClipAndAdjustmentEffectLocalTs) {
     return std::nullopt;
   };
 
-  ASSERT_TRUE(find_fx_ts(p1, 11).has_value());
-  ASSERT_TRUE(find_fx_ts(p1, 22).has_value());
-  ASSERT_TRUE(find_fx_ts(p2, 11).has_value());
-  ASSERT_TRUE(find_fx_ts(p2, 22).has_value());
-  EXPECT_EQ(find_fx_ts(p1, 11)->count(), ms(2000).count());
-  EXPECT_EQ(find_fx_ts(p1, 22)->count(), ms(500).count());
-  EXPECT_EQ(find_fx_ts(p2, 11)->count(), ms(4000).count());
-  EXPECT_EQ(find_fx_ts(p2, 22)->count(), ms(1500).count());
+  const auto p1_11 = find_fx_ts(p1, 11);
+  const auto p1_22 = find_fx_ts(p1, 22);
+  const auto p2_11 = find_fx_ts(p2, 11);
+  const auto p2_22 = find_fx_ts(p2, 22);
+  ASSERT_TRUE(p1_11.has_value());
+  ASSERT_TRUE(p1_22.has_value());
+  ASSERT_TRUE(p2_11.has_value());
+  ASSERT_TRUE(p2_22.has_value());
+  EXPECT_EQ(p1_11->count(), ms(2000).count());
+  EXPECT_EQ(p1_22->count(), ms(500).count());
+  EXPECT_EQ(p2_11->count(), ms(4000).count());
+  EXPECT_EQ(p2_22->count(), ms(1500).count());
 }
 
 TEST(RenderPlan, CachedBuilderRespectsTransitionExtraClipIntervalAndCanvasChange) {

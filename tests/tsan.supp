@@ -1,19 +1,10 @@
-# ThreadSanitizer suppressions for Linux (`tsan` gate).
+# ThreadSanitizer suppressions (primarily for macOS system frameworks).
 #
 # Policy:
 # - NEVER suppress `yacut::*` symbols or project translation units.
-# - Only suppress uninstrumented external system libraries (e.g. distro FFmpeg)
-#   whose internal atomic/thread synchronization is invisible to TSan.
+# - Only suppress known uninstrumented system framework callback edges that lack
+#   TSan happens-before visibility across closed-source OS dispatch internals.
 
-called_from_lib:libavcodec.so
-called_from_lib:libavutil.so
-called_from_lib:libavformat.so
-called_from_lib:libswscale.so
-called_from_lib:libswresample.so
-called_from_lib:libx264.so
-called_from_lib:libx265.so
-called_from_lib:libSvtAv1Enc.so
-called_from_lib:libvpx.so
-race:libvulkan_lvp.so
-race:libLLVM
-deadlock:libvulkan.so
+# Apple Metal framework command buffer completion dispatch (`MTLDispatchListApply`)
+# invokes `addCompletedHandler` on a system Metal queue without TSan instrumentation.
+race:MTLDispatchListApply

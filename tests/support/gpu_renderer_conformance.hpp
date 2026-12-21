@@ -71,9 +71,10 @@ void expect_nv12_and_yuv420_conversion(Renderer& renderer) {
   // 1) NV12 BT.709 limited 纯红 (Y=63, U=102, V=240) → BGRA ≈ (0, 0, 255, 255)
   const std::uint32_t w = 8;
   const std::uint32_t h = 4;
-  std::vector<std::uint8_t> nv12(w * h + w * h / 2, 0);
-  std::fill(nv12.begin(), nv12.begin() + w * h, 63);
-  for (std::size_t i = w * h; i + 1 < nv12.size(); i += 2) {
+  const std::size_t luma_size = static_cast<std::size_t>(w) * h;
+  std::vector<std::uint8_t> nv12(luma_size + luma_size / 2U, 0);
+  std::fill(nv12.begin(), nv12.begin() + static_cast<std::ptrdiff_t>(luma_size), 63);
+  for (std::size_t i = luma_size; i + 1 < nv12.size(); i += 2) {
     nv12[i] = 102;
     nv12[i + 1] = 240;
   }
@@ -106,8 +107,8 @@ void expect_nv12_and_yuv420_conversion(Renderer& renderer) {
   EXPECT_EQ(px[3], 255);       // A
 
   // 2) YUV420P full range (Y=16, U=128, V=128) → BGRA ≈ (16, 16, 16, 255) 不压黑
-  std::vector<std::uint8_t> yuv420(w * h * 3 / 2, 128);
-  std::fill(yuv420.begin(), yuv420.begin() + w * h, 16);
+  std::vector<std::uint8_t> yuv420(luma_size * 3U / 2U, 128);
+  std::fill(yuv420.begin(), yuv420.begin() + static_cast<std::ptrdiff_t>(luma_size), 16);
   ext.native_handle = yuv420.data();
   ext.format = PixelFormat::yuv420p;
   ext.color.range = ColorRange::full;
@@ -241,7 +242,7 @@ void expect_orientation_rotation_and_flip(Renderer& renderer, bool verify_flip) 
 template <typename Renderer>
 void expect_compositor_blend_modes(Renderer& renderer) {
   auto make_solid_tex = [&](std::uint8_t b, std::uint8_t g, std::uint8_t r, std::uint8_t a) {
-    std::vector<std::uint8_t> data(4 * 4 * 4);
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(4) * 4U * 4U);
     for (std::size_t i = 0; i < 16; ++i) {
       data[i * 4 + 0] = b;
       data[i * 4 + 1] = g;

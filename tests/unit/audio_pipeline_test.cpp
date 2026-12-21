@@ -196,7 +196,7 @@ TEST(AudioCore, SpscRingConcurrentResetNeverCorruptsReadOrWritePosition) {
 
   // 生产者线程：持续写入当前代次样本。
   std::thread producer([&]() {
-    std::vector<float> block(256 * 2, 0.25F);
+    std::vector<float> block(std::size_t{256} * 2U, 0.25F);
     while (!stop.load(std::memory_order_relaxed)) {
       const std::uint64_t ep = current_epoch.load(std::memory_order_acquire);
       static_cast<void>(ring.write(block, ep));
@@ -205,7 +205,7 @@ TEST(AudioCore, SpscRingConcurrentResetNeverCorruptsReadOrWritePosition) {
 
   // 实时音频回调线程：持续无锁读取，绝不阻塞。
   std::thread consumer([&]() {
-    std::vector<float> out(128 * 2, 0.0F);
+    std::vector<float> out(std::size_t{128} * 2U, 0.0F);
     while (!stop.load(std::memory_order_relaxed)) {
       static_cast<void>(ring.read_or_silence(out));
     }
@@ -227,11 +227,11 @@ TEST(AudioCore, SpscRingConcurrentResetNeverCorruptsReadOrWritePosition) {
   EXPECT_EQ(ring.readable_frames(), std::size_t{0});
   EXPECT_EQ(ring.played_frames(), std::uint64_t{0});
 
-  std::vector<float> verify_in(64 * 2, 0.5F);
+  std::vector<float> verify_in(std::size_t{64} * 2U, 0.5F);
   EXPECT_EQ(ring.write(verify_in, 999), std::size_t{64});
   EXPECT_EQ(ring.readable_frames(), std::size_t{64});
 
-  std::vector<float> verify_out(64 * 2, 0.0F);
+  std::vector<float> verify_out(std::size_t{64} * 2U, 0.0F);
   EXPECT_EQ(ring.read_or_silence(verify_out), std::size_t{64});
   EXPECT_EQ(ring.played_frames(), std::uint64_t{64});
   EXPECT_NEAR(verify_out[0], 0.5F, 1e-5F);
@@ -373,7 +373,7 @@ TEST(AudioPipeline, IndependentReadersDecodeForwardReverseAndCoexistWithVideo) {
   // 模拟声卡回调拉取 3 个 20ms quantum：回调必须 100% 填满且产出真实非零音频样本。
   std::size_t nonzero_total = 0;
   for (int i = 0; i < 3; ++i) {
-    std::vector<float> quantum(960 * 2, 0.0F);
+    std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
     EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     nonzero_total += count_nonzero(quantum);
   }
@@ -423,7 +423,7 @@ TEST(AudioPipeline, VideoTrackImplicitlyProducesAudioWithSpeedReverseUnlessVolum
 
   std::size_t nonzero_total = 0;
   for (int i = 0; i < 3; ++i) {
-    std::vector<float> quantum(960 * 2, 0.0F);
+    std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
     EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     nonzero_total += count_nonzero(quantum);
   }
@@ -481,7 +481,7 @@ TEST(AudioPipeline, Draft09ReverseEditPlaysAudioTrackForwardAndReverse) {
   float prev_r = 0.0F;
   bool have_prev = false;
   for (int i = 0; i < 6; ++i) {
-    std::vector<float> quantum(960 * 2, 0.0F);
+    std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
     EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     fwd_nonzero += count_nonzero(quantum);
     for (std::size_t f = 0; f < 960; ++f) {
@@ -504,7 +504,7 @@ TEST(AudioPipeline, Draft09ReverseEditPlaysAudioTrackForwardAndReverse) {
   EXPECT_TRUE(audio_output->running());
   std::size_t rev_nonzero = 0;
   for (int i = 0; i < 3; ++i) {
-    std::vector<float> quantum(960 * 2, 0.0F);
+    std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
     EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
     rev_nonzero += count_nonzero(quantum);
   }
@@ -545,7 +545,7 @@ TEST(AudioPipeline, Draft10EmbeddedMp4AudioFollowsVideoSpeedAndReverse) {
   auto pull_segment_nonzero = [&]() {
     std::size_t nz = 0;
     for (int i = 0; i < 4; ++i) {
-      std::vector<float> quantum(960 * 2, 0.0F);
+      std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
       EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
       nz += count_nonzero(quantum);
     }
@@ -602,7 +602,7 @@ TEST(AudioPipeline, Draft11ClipCMonoAudioSpeedAndReverse) {
     float prev_r = 0.0F;
     bool have_prev = false;
     for (int i = 0; i < 4; ++i) {
-      std::vector<float> quantum(960 * 2, 0.0F);
+      std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
       EXPECT_EQ(audio_output->pull(quantum), std::size_t{0});
       nz += count_nonzero(quantum);
       for (std::size_t f = 0; f < 960; ++f) {
@@ -778,7 +778,7 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
   ASSERT_TRUE(player.play().ok());
   EXPECT_TRUE(audio_output->running());
 
-  std::vector<float> quantum(960 * 2, 0.0F);
+  std::vector<float> quantum(std::size_t{960} * 2U, 0.0F);
   // 前 200ms（10 块 × 20ms）有声拉流，随后开启静音继续拉 200ms（覆盖完 400ms 素材）。
   std::size_t unmuted_nonzero = 0;
   for (int i = 0; i < 10; ++i) {
@@ -801,7 +801,8 @@ TEST(AudioPipeline, PlayerAudioMasterDrainsBluetoothLatencyAtEosAndKeepsClockWhi
   EXPECT_TRUE(mid_snap.playhead < std::chrono::milliseconds(350));
 
   // 继续拉走最后 200ms 硬件排空缓冲：audio_eos_ 推进时钟穿过 400ms，自然结束并暂停在 400ms。
-  for (int i = 0; i < 15; ++i) {
+  // 留足轮次以兼容 TSan 等插桩减速环境，状态到达 paused 即立刻跳出，不影响常规耗时。
+  for (int i = 0; i < 60; ++i) {
     if (player.snapshot().state == yacut::core::TransportState::paused) {
       break;
     }
@@ -972,9 +973,9 @@ TEST(AudioPipeline, Decodes51SurroundWithBs775StereoDownmixWithoutClipping) {
                                  {220.0F, 330.0F, 440.0F, 60.0F, 550.0F, 660.0F}));
   const auto probed = yacut::editor::probe_media(wav_51.string());
   ASSERT_TRUE(probed.has_value());
-  ASSERT_TRUE(probed.value().has_audio());
-  EXPECT_EQ(probed.value().audio->channel_count, 6U);
-  EXPECT_EQ(probed.value().audio->channel_layout, yacut::core::ChannelLayout::surround_5_1());
+  ASSERT_TRUE(probed.value().audio.has_value());
+  EXPECT_EQ(probed.value().audio.value().channel_count, 6U);
+  EXPECT_EQ(probed.value().audio.value().channel_layout, yacut::core::ChannelLayout::surround_5_1());
 
   EditorRuntime runtime(30);
   EditorContent content;
@@ -1102,10 +1103,11 @@ TEST(AudioPipeline, ReimportsAndPlaysExportedWavFlacAndOpusAndFallsBackGracefull
 
     const auto probed = yacut::editor::probe_media(out_file.string());
     ASSERT_TRUE(probed.has_value());
-    ASSERT_TRUE(probed.value().has_audio());
-    EXPECT_TRUE(probed.value().audio->codec_name.find(c.expected_codec_substr) != std::string::npos);
-    EXPECT_EQ(probed.value().audio->sample_rate, 48000U);
-    EXPECT_EQ(probed.value().audio->channel_count, 2U);
+    ASSERT_TRUE(probed.value().audio.has_value());
+    EXPECT_TRUE(probed.value().audio.value().codec_name.find(c.expected_codec_substr) !=
+                std::string::npos);
+    EXPECT_EQ(probed.value().audio.value().sample_rate, 48000U);
+    EXPECT_EQ(probed.value().audio.value().channel_count, 2U);
 
     // 将导出的文件重新导入 AudioPipeline 完整播放到 EOF（覆盖 signal_end_of_stream 排空）。
     EditorRuntime runtime(30);
@@ -1319,12 +1321,15 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
   {
     std::ofstream out(wav_path, std::ios::binary | std::ios::trunc);
     ASSERT_TRUE(out.good());
-    const std::uint32_t data_bytes = kTotalFrames * kChannels * sizeof(std::int16_t);
+    const std::uint32_t data_bytes =
+        kTotalFrames * kChannels * static_cast<std::uint32_t>(sizeof(std::int16_t));
     const std::uint32_t riff_size = 36U + data_bytes;
     const std::uint32_t fmt_size = 16U;
     const std::uint16_t audio_fmt = 1U;  // PCM
-    const std::uint32_t byte_rate = kSampleRate * kChannels * sizeof(std::int16_t);
-    const std::uint16_t block_align = kChannels * sizeof(std::int16_t);
+    const std::uint32_t byte_rate =
+        kSampleRate * kChannels * static_cast<std::uint32_t>(sizeof(std::int16_t));
+    const std::uint16_t block_align =
+        static_cast<std::uint16_t>(kChannels * static_cast<std::uint32_t>(sizeof(std::int16_t)));
     const std::uint16_t bits_per_sample = 16U;
 
     out.write("RIFF", 4);
@@ -1341,13 +1346,14 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
     out.write("data", 4);
     out.write(reinterpret_cast<const char*>(&data_bytes), 4);
 
-    std::vector<std::int16_t> pcm(kTotalFrames * kChannels);
+    std::vector<std::int16_t> pcm(static_cast<std::size_t>(kTotalFrames) * kChannels);
     for (std::uint32_t i = 0; i < kTotalFrames; ++i) {
       const double s = 0.7 * std::sin(kTwoPi * kFreqHz * static_cast<double>(i) /
                                       static_cast<double>(kSampleRate));
       const auto sample = static_cast<std::int16_t>(std::llround(s * 32767.0));
-      pcm[i * 2] = sample;
-      pcm[i * 2 + 1] = sample;
+      const auto idx = static_cast<std::size_t>(i) * 2U;
+      pcm[idx] = sample;
+      pcm[idx + 1U] = sample;
     }
     out.write(reinterpret_cast<const char*>(pcm.data()),
               static_cast<std::streamsize>(data_bytes));

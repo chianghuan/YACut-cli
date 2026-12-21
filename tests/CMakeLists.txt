@@ -89,6 +89,7 @@ elseif(YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS)
     unit/macos_window_test.cpp
   )
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_macos)
+  target_compile_definitions(yacut_unit_tests PRIVATE YACUT_HAS_MACOS_DESKTOP_AUDIO=1)
 endif()
 
 if(TARGET yacut::platform_vulkan)

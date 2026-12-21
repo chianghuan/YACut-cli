@@ -164,7 +164,8 @@ def _format_bytes(size: int) -> str:
 
 def _copy_file_writable(src: pathlib.Path, dst: pathlib.Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    if src.resolve() != dst.resolve():
+        shutil.copy2(src, dst)
     try:
         mode = dst.stat().st_mode
         dst.chmod(mode | stat.S_IWUSR)
