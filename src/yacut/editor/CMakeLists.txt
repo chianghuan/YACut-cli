@@ -17,6 +17,8 @@ add_library(yacut_editor STATIC
   editor_pipeline.cpp
   effect_gpu_cache.cpp
   epoch_barrier.cpp
+  export_checkpoint.cpp
+  export_remux.cpp
   export_subtitle.cpp
   export_wav.cpp
   exporter.cpp
@@ -50,6 +52,8 @@ add_library(yacut_editor STATIC
 add_library(yacut::editor ALIAS yacut_editor)
 
 target_include_directories(yacut_editor PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
+# vendored nlohmann/json 仅供 export_checkpoint.cpp 内部序列化，按 SYSTEM PRIVATE 引入，零第三方头泄漏。
+target_include_directories(yacut_editor SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect yacut::text

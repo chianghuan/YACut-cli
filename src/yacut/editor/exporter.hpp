@@ -26,6 +26,7 @@
 #include "yacut/core/runtime/rational_fps.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/core/present_geometry.hpp"
+#include "yacut/editor/export_checkpoint.hpp"
 #include "yacut/hal/media_info.hpp"
 #include "yacut/hal/video_encoder.hpp"
 
@@ -183,6 +184,7 @@ enum class ExportState : std::uint8_t {
   completed,
   cancelled,
   failed,
+  paused,
 };
 
 struct ExportSnapshot {
@@ -218,7 +220,19 @@ class YACUT_API YACutExporter {
   // 请求取消并打断在途任务，等待安全排空后清理残缺临时文件。
   core::Status cancel();
 
-  // 阻塞等待导出结束（completed / cancelled / failed），返回最终状态。
+  // 在当前帧边界安全排空编码器、封口已完成分段、刷盘 PCM 音频位置并释放编解码/GPU 导出资源，
+  // 返回可持久化的 ExportCheckpoint；非运行态调用返回 not_ready。
+  core::Expected<ExportCheckpoint> pause_and_checkpoint();
+
+  // 从断点异步恢复导出（可跨 suspend/deep 或跨进程重启）；
+  // 启动前同步校验 draft_fingerprint、配置快照与磁盘分段/PCM 完整性。
+  core::Status start_from_checkpoint(const ExportCheckpoint& checkpoint,
+                                     ProgressCallback on_progress = {});
+
+  // 主动放弃未完成断点并安全清理磁盘暂存目录及临时分段/PCM 文件（不触碰 output_path）。
+  static void discard_checkpoint(const ExportCheckpoint& checkpoint) noexcept;
+
+  // 阻塞等待导出结束（completed / cancelled / failed / paused），返回最终状态。
   core::Status wait();
 
   // 跨线程只读进度快照。
