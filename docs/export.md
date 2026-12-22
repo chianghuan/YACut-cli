@@ -1,7 +1,7 @@
 # YACut 导出链路与形态切换设计
 
-> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、全平台 GPU 零拷贝硬编导出（Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox、Windows Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`、Linux Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）、Vulkan GPU 3D LUT ODT 回读（`readback.comp`）与 `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、两遍 LUFS 响度归一化（ITU-R BS.1770-4 + 4× 真峰值砖墙限幅）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基、`.part` 原子落盘以及 **Segment-Checkpoint 后台暂停与断点续导**（`ExportCheckpoint` / `pause_and_checkpoint()` / `start_from_checkpoint()` / `discard_checkpoint()`）；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[export_checkpoint.hpp](../src/yacut/editor/export_checkpoint.hpp)、[export_remux.hpp](../src/yacut/editor/export_remux.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，生命周期恢复全景见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
-> **关联模块**：`yacut::editor`、`yacut::pipeline`、`yacut::core`、`yacut::hal`、`yacut::ffmpeg`、`yacut::platform::apple`
+> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 及 iOS `YACut.framework` / Android `:yacut-sdk` AAR 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Android `AMediaCodec`、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、桌面及 Apple 端 GPU 零拷贝硬编导出（Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox、Windows Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`、Linux Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`；Android 当前走 Vulkan `readback.comp` `NV12` → `MediaCodecVideoEncoder`，`AHardwareBuffer` 零拷贝硬编规划中）、Vulkan GPU 3D LUT ODT 回读（`readback.comp`）与 `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、两遍 LUFS 响度归一化（ITU-R BS.1770-4 + 4× 真峰值砖墙限幅）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基、`.part` 原子落盘以及 **Segment-Checkpoint 后台暂停与断点续导**（`ExportCheckpoint` / `pause_and_checkpoint()` / `start_from_checkpoint()` / `discard_checkpoint()`）；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[export_checkpoint.hpp](../src/yacut/editor/export_checkpoint.hpp)、[export_remux.hpp](../src/yacut/editor/export_remux.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，生命周期恢复全景见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
+> **关联模块**：`yacut::editor`、`yacut::pipeline`、`yacut::core`、`yacut::hal`、`yacut::ffmpeg`、`yacut::platform::apple`、`yacut::platform::android`
 
 ## 1. 设计目标与场景约束
 
@@ -105,7 +105,7 @@ flowchart LR
         ESink["ExportSink\n(按 TokenId 严格保序 + CFR 空隙帧)"]
         ESink -->|"同尺寸且无 Alpha + 硬编支持"| ZeroCopy["GPU 零拷贝直通 (export_platform_buffer)\nApple IOSurface / Win D3D11VA NT Handle / Linux VA-API DMA-BUF\n(含 output_color_lut ODT)"]
         ESink -->|"软编 / Alpha / 异尺寸或回落"| Readback["GPU Readback (含 Metal / Vulkan readback.comp 3D LUT)\n(NV12 / P010 或 BGRA8 + Resample)"]
-        ZeroCopy --> VEnc["IVideoEncoder\n(VideoToolbox / FFmpegHw / FFmpegSoft)"]
+        ZeroCopy --> VEnc["IVideoEncoder\n(VideoToolbox / MediaCodec / FFmpegHw / FFmpegSoft)"]
         Readback --> VEnc
     end
 
@@ -143,6 +143,7 @@ flowchart LR
 | 平台 | 硬件 / 平台编码实现 | 探测顺序与支持规格 | 软编兜底（[`soft_video_encoder.cpp`](../src/yacut/ffmpeg/soft_video_encoder.cpp)） |
 | --- | --- | --- | --- |
 | **macOS / iOS** | `VideoToolboxVideoEncoder`<br>([`videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)) | **H.264**（8-bit，低延迟 IPPP 防 B-pyramid 错帧）；<br>**HEVC**（8/10-bit Main10，及 macOS **HEVC with Alpha** `'muxa'` `32BGRA`）；<br>**AV1**（M3+ 强制硬件探测，无硬件返回 `unsupported_format`）；<br>**ProRes**（`apco`/`apcs`/`apcn`/`apch` 10-bit `P210`，及 `ap4h`/`ap4x` 4444/XQ `32BGRA` 带 Alpha）；<br>不支持 VP9（直接回落软编） | H.264 / HEVC / AV1 / VP9 / ProRes（见 5.2 节许可分流） |
+| **Android（API 26+，已落地）** | `MediaCodecVideoEncoder`<br>([`mediacodec_video_encoder.cpp`](../src/yacut/platform/android/mediacodec_video_encoder.cpp)) | **H.264**（`video/avc`，8-bit，最高 4096×4096）；<br>**HEVC**（`video/hevc`，8-bit，最高 4096×4096）；<br>输入依次协商 `COLOR_FormatYUV420SemiPlanar`（NV12）→ `Planar`（I420）→ `Flexible`；`configure()` 内探测单帧预提取 SPS/PPS/VPS 后重建干净编码会话；不支持 10-bit / Alpha / AV1 / VP9 / ProRes（自动回落软编）；运行期遭系统回收返回 `ErrorCode::session_invalidated` | 纯 LGPL 软编（Android 构建强制 `YACUT_ALLOW_GPL_CODECS=OFF`，见 5.2 节） |
 | **Windows** | `FFmpegHwVideoEncoder`<br>([`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)) | **H.264**：`h264_nvenc` → `h264_qsv` → `h264_amf` → `h264_mf`；<br>**HEVC (8/10-bit)**：`hevc_nvenc` → `hevc_qsv` → `hevc_amf` → `hevc_mf`；<br>**AV1 (8/10-bit)**：`av1_nvenc` → `av1_qsv` → `av1_amf` → `av1_mf`；<br>**VP9**：`vp9_qsv`；<br>ProRes 与所有带 Alpha 导出自动跳过硬编走软编 | 同上 |
 | **Linux（桌面 + 嵌入式）** | `FFmpegHwVideoEncoder`<br>([`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)) | **H.264**：`h264_nvenc` → `h264_vaapi` → `h264_v4l2m2m`；<br>**HEVC (8/10-bit)**：`hevc_nvenc` → `hevc_vaapi` → `hevc_v4l2m2m`；<br>**AV1 (8/10-bit)**：`av1_nvenc` → `av1_vaapi`；<br>**VP9**：`vp9_vaapi` → `vp9_qsv`；<br>其中 `*_vaapi` 内部建立 `AV_HWDEVICE_TYPE_VAAPI` 与 `AVHWFramesContext` 将 CPU `NV12`/`P010` 帧上传至 VA-API 表面；`*_v4l2m2m` 禁用 B 帧且优先级高于软编 | 同上 |
 
@@ -170,14 +171,14 @@ flowchart LR
      - **Linux**：Vulkan 经 `VA-API` DMA-BUF 导出共享显存表面送入 `FFmpegHwVideoEncoder`。
    - 全程零 CPU `memcpy`；若运行期编码器或驱动返回 `unsupported_format`，自动关闭直通并平滑回落至 GPU 回读路径。
 2. **GPU 回读路径（软编、Alpha、异尺寸或直通回落场景）**：
-   - **同尺寸且 `!preserve_alpha`**：优先调用 `IGpuContext::readback()` 将 GPU 纹理回读为 `NV12`（8-bit）或 `P010`（10-bit / HDR / ProRes），装入复用的 `yuv_pool` 后直接送 `FFmpegHwVideoEncoder` / `FFmpegSoftVideoEncoder` / `VideoToolboxVideoEncoder`。当携带可选 `BakedColorLut3D` ODT 时，**Metal**（`texture3d`）与 **Vulkan**（`readback.comp` GPU 3D LUT 着色器）均已在 GPU 侧完成 3D LUT ODT 回读。
+   - **同尺寸且 `!preserve_alpha`**：优先调用 `IGpuContext::readback()` 将 GPU 纹理回读为 `NV12`（8-bit）或 `P010`（10-bit / HDR / ProRes），装入复用的 `yuv_pool` 后直接送 `FFmpegHwVideoEncoder` / `FFmpegSoftVideoEncoder` / `VideoToolboxVideoEncoder` / `MediaCodecVideoEncoder`（Android 当前即通过 Vulkan `readback.comp` 回读 `NV12` 送入 `MediaCodecVideoEncoder`）。当携带可选 `BakedColorLut3D` ODT 时，**Metal**（`texture3d`）与 **Vulkan**（`readback.comp` GPU 3D LUT 着色器）均已在 GPU 侧完成 3D LUT ODT 回读。
    - **同尺寸且 `preserve_alpha`（或 YUV 回读不支持）**：回读为 `BGRA8`（`preserve_alpha == true` 时做 Straight Alpha 反预乘并带出 Alpha 通道）。
    - **异尺寸（导出分辨率 != `canvas`）**：GPU 纹理先回读为 `BGRA8`（应用 `output_color_lut` 与 `preserve_alpha`），再经 CPU `resample_bgra_frame` 按 `core::FillMode` 重采样后送编码器。
 
 ### 5.4 音频编码后端与纯音频 WAV 直写
 
 - **通用封装路径（`IAudioEncoder`）**：
-  - 优先按 `ExportAudioOptions::preferred_backend` 或 `BackendRegistry` 中的 `BackendKind::audio_encoder` 探测平台原生编码器（macOS AudioToolbox / Windows Media Foundation），不可用且 `allow_software_fallback == true` 时回落 `ffmpeg::AudioEncoder`（[`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp)）。
+  - 优先按 `ExportAudioOptions::preferred_backend` 或 `BackendRegistry` 中的 `BackendKind::audio_encoder` 探测平台原生编码器（macOS / iOS AudioToolbox、Windows Media Foundation），不可用（含 Android / Linux 默认路径）且 `allow_software_fallback == true` 时回落纯 LGPL `ffmpeg::AudioEncoder`（[`audio_encoder.cpp`](../src/yacut/ffmpeg/audio_encoder.cpp)）。
   - 支持 7 种编码：`aac_lc`（AAC-LC）、`mp3`（`libmp3lame`）、`flac`、`opus`（`libopus`）、`alac`、`pcm_s16le`、`pcm_f32le`。
   - 编码前若采样率或声道布局与 `AudioPipeline` 输出不一致，`AudioCommitter`（[`export_committers.hpp`](../src/yacut/editor/export_committers.hpp)）自动通过 `ffmpeg::SampleConverter` 完成重采样与声道布局映射（含多声道 `core::ChannelLayout` 透传）；若设置了 `ExportAudioOptions::target_lufs`，导出音频链经 [`loudness.hpp`](../src/yacut/core/dsp/loudness.hpp) / [`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp) 执行两遍 ITU-R BS.1770-4 LUFS 响度归一化（Pass 1 计量综合响度，Pass 2 增益补偿 + `true_peak_limit_dbtp` 4× 真峰值砖墙限幅）。
   - **纯音频 MP4/M4A 时间基对齐**：在 [`muxer.cpp`](../src/yacut/ffmpeg/muxer.cpp) 中，纯音频 MP4/M4A 封装会自动将 `movie_timescale` 对齐到音频 `sample_rate`，避免低默认 `movie_timescale` 导致 `elst`（Edit List）时长截断。
@@ -275,16 +276,16 @@ flowchart LR
 
 ### 7.1 跨平台码控与编码参数映射表
 
-| 参数维度 | `hal::VideoEncoderConfig` 字段 | `FFmpegSoftVideoEncoder` | `FFmpegHwVideoEncoder`（NVENC / QSV / AMF / MF / VA-API / V4L2） | Apple `VideoToolboxVideoEncoder` |
-| --- | --- | --- | --- | --- |
-| **自动档位** | `preset_auto` + `quality_preset`（`bitrate > 0` 时自动切 `vbr`） | 支持 CRF 的编码器映射等效 CRF（如 H.264 `28/23/19/15`、AV1 `45/36/30/24`、VP9 `40/32/26/18`）；OpenH264 走自动码率估算 | NVENC `rc=vbr`+`cq`；QSV `global_quality`；AMF `cqp`；MF `rate_control=quality`；VA-API `CQP`；V4L2 走 `bit_rate` | `kVTCompressionPropertyKey_Quality`（`0.35 / 0.55 / 0.72 / 0.88`），不支持时回落 `AverageBitRate` |
-| **恒定画质** | `constant_quality`（`quality` $\in [0, 1]$） | 线性映射 CRF（H.264/HEVC/AV1/VP9） | 映射 `qp`（14..42）至各厂商 CQ/CQP/Quality | `kVTCompressionPropertyKey_Quality`（回落 `AverageBitRate`） |
-| **可变码率** | `vbr`（`bitrate` + `max_bitrate`，默认 1.5×） | `bit_rate` + `rc_max_rate` + `rc_buffer_size` | NVENC `rc=vbr`、QSV `bit_rate`/`rc_max_rate`、AMF `vbr_peak`、MF `u_vbr`、VA-API `VBR` | `AverageBitRate` + `DataRateLimits`（1s 窗口峰值） |
-| **恒定码率** | `cbr`（`bitrate`） | `bit_rate = rc_min_rate = rc_max_rate` + VBV | NVENC/AMF/MF/VA-API 各自 `cbr` 模式 + 峰值约束 | `AverageBitRate` + 等值 `DataRateLimits` |
-| **速度预设** | `speed_preset`（`fast / balanced / quality`） | x264/x265 `veryfast/medium/slow`；SVT-AV1 `10/8/6`；VP9 `cpu-used 6/4/2` | NVENC `p1/p4/p6`；QSV `veryfast/medium/slow`；AMF `speed/balanced/quality` | `RealTime = false`（离线高质量模式） |
-| **GOP / 全 I 帧** | `keyframe_interval`（`0` = All-Intra）、`max_b_frames`、`closed_gop` | `gop_size`、`max_b_frames`、`+cgop`（ProRes 全 I 帧；OpenH264 & VP9 Alpha 禁 B 帧） | 同左（V4L2 M2M 强制禁 B 帧） | `MaxKeyFrameInterval` + `AllowOpenGOP=false`（H.264 走 IPPP，HEVC 按配置允许重排） |
-| **色彩与 HDR** | `input_color` + `hdr_metadata` | 写入 VUI + `Muxer` `colr`/`mdcv`/`clli` | 同左（10-bit 走 `P010LE`） | 写入 `VTCompression` ColorPrimaries/Transfer/YCbCrMatrix + `Muxer` `mdcv`/`clli` |
-| **流式秒开** | `MuxOptions::fast_start` | `movflags=+faststart`（对 `mp4`/`mov`/`m4a` 生效） | 同左 | 同左 |
+| 参数维度 | `hal::VideoEncoderConfig` 字段 | `FFmpegSoftVideoEncoder` | `FFmpegHwVideoEncoder`（NVENC / QSV / AMF / MF / VA-API / V4L2） | Apple `VideoToolboxVideoEncoder` | Android `MediaCodecVideoEncoder` |
+| --- | --- | --- | --- | --- | --- |
+| **自动档位** | `preset_auto` + `quality_preset`（`bitrate > 0` 时自动切 `vbr`） | 支持 CRF 的编码器映射等效 CRF（如 H.264 `28/23/19/15`、AV1 `45/36/30/24`、VP9 `40/32/26/18`）；OpenH264 走自动码率估算 | NVENC `rc=vbr`+`cq`；QSV `global_quality`；AMF `cqp`；MF `rate_control=quality`；VA-API `CQP`；V4L2 走 `bit_rate` | `kVTCompressionPropertyKey_Quality`（`0.35 / 0.55 / 0.72 / 0.88`），不支持时回落 `AverageBitRate` | `bitrate-mode = VBR (1)` + `estimate_auto_video_bitrate()` |
+| **恒定画质** | `constant_quality`（`quality` $\in [0, 1]$） | 线性映射 CRF（H.264/HEVC/AV1/VP9） | 映射 `qp`（14..42）至各厂商 CQ/CQP/Quality | `kVTCompressionPropertyKey_Quality`（回落 `AverageBitRate`） | `bitrate-mode = CQ (0)` |
+| **可变码率** | `vbr`（`bitrate` + `max_bitrate`，默认 1.5×） | `bit_rate` + `rc_max_rate` + `rc_buffer_size` | NVENC `rc=vbr`、QSV `bit_rate`/`rc_max_rate`、AMF `vbr_peak`、MF `u_vbr`、VA-API `VBR` | `AverageBitRate` + `DataRateLimits`（1s 窗口峰值） | `bitrate-mode = VBR (1)` + `bitrate` |
+| **恒定码率** | `cbr`（`bitrate`） | `bit_rate = rc_min_rate = rc_max_rate` + VBV | NVENC/AMF/MF/VA-API 各自 `cbr` 模式 + 峰值约束 | `AverageBitRate` + 等值 `DataRateLimits` | `bitrate-mode = CBR (2)` + `bitrate` |
+| **速度预设** | `speed_preset`（`fast / balanced / quality`） | x264/x265 `veryfast/medium/slow`；SVT-AV1 `10/8/6`；VP9 `cpu-used 6/4/2` | NVENC `p1/p4/p6`；QSV `veryfast/medium/slow`；AMF `speed/balanced/quality` | `RealTime = false`（离线高质量模式） | 沿用设备默认硬编配置 |
+| **GOP / 全 I 帧** | `keyframe_interval`（`0` = All-Intra）、`max_b_frames`、`closed_gop` | `gop_size`、`max_b_frames`、`+cgop`（ProRes 全 I 帧；OpenH264 & VP9 Alpha 禁 B 帧） | 同左（V4L2 M2M 强制禁 B 帧） | `MaxKeyFrameInterval` + `AllowOpenGOP=false`（H.264 走 IPPP，HEVC 按配置允许重排） | `i-frame-interval`（秒，`0` 为全 I 帧） |
+| **色彩与 HDR** | `input_color` + `hdr_metadata` | 写入 VUI + `Muxer` `colr`/`mdcv`/`clli` | 同左（10-bit 走 `P010LE`） | 写入 `VTCompression` ColorPrimaries/Transfer/YCbCrMatrix + `Muxer` `mdcv`/`clli` | 写入 `color-standard` / `color-transfer` / `color-range`（8-bit）+ `Muxer` `colr` |
+| **流式秒开** | `MuxOptions::fast_start` | `movflags=+faststart`（对 `mp4`/`mov`/`m4a` 生效） | 同左 | 同左 | 同左 |
 
 ### 7.2 实际导出接口摘要（与头文件完全一致）
 
@@ -482,4 +483,4 @@ struct EditorConfig {
 
 1. **Windows / Linux GPU 零拷贝硬编宿主机回归与 NVENC 原生外部显存直通**：Apple（Metal → IOSurface `CVPixelBuffer` → VideoToolbox）、Windows（Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`）与 Linux（Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）的 GPU 零拷贝硬编直通及 Vulkan GPU 3D LUT ODT 回读（`readback.comp`）均已落地代码；Windows / Linux 零拷贝直通路径待对应宿主机实机回归验证。
 2. **WAV RF64（>4GB 超大 WAV 文件）**：[`export_wav.cpp`](../src/yacut/editor/export_wav.cpp) 当前仅写出标准 32-bit RIFF 头（44B / 68B），单文件数据区受限于 4GB；超过 4GB 的 RF64/ds64 扩展头待后续补齐。
-3. **移动端硬件编码与异尺寸 GPU 缩放**：Android `AMediaCodec` 与鸿蒙 NEXT `AVCodec Kit` 编码后端尚未落地；当导出分辨率与 `canvas` 比例不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`（同宽高比降采样如 4K → 1080p 已通过管线渲染分辨率覆写直通零拷贝硬编），异比例 GPU 端直接缩放后直出 YUV/IOSurface 待后续下沉。
+3. **移动端进阶硬编与异尺寸 GPU 缩放**：Android `MediaCodecVideoEncoder`（8-bit H.264/HEVC，经 GPU `NV12` 回读送编）已落地，而 Android `AHardwareBuffer` / `Surface` 零拷贝直通硬编、Android 10-bit HDR 硬编与 **鸿蒙 NEXT `AVCodec Kit`** 编码后端尚未落地；当导出分辨率与 `canvas` 比例不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`（同宽高比降采样如 4K → 1080p 已通过管线渲染分辨率覆写直通零拷贝硬编），异比例 GPU 端直接缩放后直出 YUV/IOSurface/AHardwareBuffer 待后续下沉。

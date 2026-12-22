@@ -1,6 +1,6 @@
 # YACut 跨平台架构与硬件加速规划（GPU / 音频 DSP）
 
-> **状态**：设计规划与落地基线（Windows / macOS / Linux / iOS 15+ 主体均已落地）。Windows / macOS / Linux / iOS 后端、Metal / Vulkan 完整渲染、`apps/yacut_cli/`（`yacut` CLI）以及 `proj/iOS/`（`YACut.framework` + `YACutPreview`）均已落地；Android / OHOS 为预留目录。
+> **状态**：设计规划与落地基线（Windows / macOS / Linux / iOS 15+ / Android 8.0+ 主体均已落地）。Windows / macOS / Linux / iOS / Android 后端、Metal / Vulkan 完整渲染、`apps/yacut_cli/`（`yacut` CLI）、`proj/iOS/`（`YACut.framework` + `YACutPreview`）以及 [proj/Android/](../proj/Android/README.md)（`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose 预览 App）均已落地；鸿蒙（OHOS）与 Android 可选增强（`AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder`）为后续规划。
 > **关联模块**：`yacut::hal`、`yacut::core`、`yacut::pipeline`、`yacut::editor`、`yacut::platform`
 
 ---
@@ -16,7 +16,7 @@
 | **Windows** | 桌面预览、离线导出与 CLI | `platform/windows/` | C++ API 与 `apps/yacut_cli/` 已实现 | D3D11VA 硬解 + `FFmpegHwVideoEncoder` 硬编（NVENC/QSV/AMF/MF，均已实现）+ 软解/软编 | WIC（已实现）+ FFmpeg | WASAPI（已实现） | Vulkan（已实现）+ Win32 |
 | **macOS** | 桌面预览、离线导出与 CLI | `platform/apple/` + `platform/macos/` | C++ API 与 `apps/yacut_cli/` 已实现 | VideoToolbox 硬解与 `VideoToolboxVideoEncoder` 硬编（均已实现）+ 软解/软编 | ImageIO（已实现）+ FFmpeg | CoreAudio（已实现） | Metal（已实现）+ AppKit |
 | **iOS** | 移动端嵌入式引擎与 SDK（iOS 15.0+，已落地） | `platform/apple/` + `platform/ios/` + `proj/iOS/` | `YACut.framework` / `YACut.xcframework`（离线导出与断点续导已实现，纯 LGPL 精简 FFmpeg） | VideoToolbox 硬解与硬编（复用 `apple/`，含会话失效恢复）+ 纯 LGPL FFmpeg 软解 | ImageIO（复用 `apple/`，含 HEIC & EXIF，已实现）+ FFmpeg | `AudioQueue` + `AVAudioSession`（已实现，`ios_audio_output.mm`） | Metal 零回读 + `CAMetalLayer`（`IosVideoSurface` + `MetalLayerPresenter`，iOS 16+ 支持 HDR EDR，已实现） |
-| **Android** | 移动端嵌入式引擎（预留） | `platform/android/` | 预留 | MediaCodec（规划） | AImageDecoder + FFmpeg（规划） | AAudio（规划） | Vulkan / GLES3 + ANativeWindow（规划） |
+| **Android** | 移动端嵌入式引擎与 SDK（Android 8.0+ / API 26+，已落地） | `platform/android/` + `proj/Android/` | `:yacut-sdk` AAR + `:app` APK（离线导出与断点续导已实现，纯 LGPL 精简 FFmpeg 7.1.1，NDK `28.2.13676358` / CMake `3.31.6` / `minSdk=26` / `compileSdk=35` / `arm64-v8a` 16KB 页对齐） | `AMediaCodec` 硬解（H.264/HEVC/VP9/AV1）与硬编（H.264/HEVC 8-bit，含会话失效恢复，已实现）+ 纯 LGPL FFmpeg 软解/软编 | FFmpeg（已实现）；`AImageDecoder`（规划） | `AAudio`（已实现，`aaudio_audio_output.cpp`，Float32 优先 + 软膝限幅 + 5ms 淡入 + 断连自愈） | Vulkan 零回读 + `ANativeWindow`（`AndroidVideoSurface` + `VK_KHR_android_surface` + Post-ODT 字幕叠层，无 Vulkan 自动回落 `ANativeWindow_lock` RGBA8，已实现）；`AHardwareBuffer` 零拷贝（规划） |
 | **Linux** | 无头 CLI / 云端批量渲染 / 嵌入式 | `platform/linux/` | C++ API 与 `apps/yacut_cli/` 已实现 | `linux_backends.cpp` 已接入 NVDEC/VA-API/V4L2 M2M 硬解与硬编 + 软解/软编 | FFmpeg | ALSA（已实现，`alsa_audio_output` 动态加载 `libasound`，透明兼容 PipeWire/PulseAudio） | 无头 Vulkan（已实现）+ CPU 兜底 |
 | **鸿蒙（OHOS / HarmonyOS NEXT）** | 移动端嵌入式引擎（预留） | `platform/ohos/` | 预留 | AVCodec Kit（规划） | Image Kit + FFmpeg（规划） | OHAudio（规划） | Vulkan / GLES3 + XComponent（规划） |
 
@@ -72,7 +72,7 @@ flowchart LR
 ### 2.4 分阶段演进路径
 
 - **Phase 1（已落地）**：专用单线程 GPU 提交执行器 + GPU Texture 上传（16 种核心 8/10-bit 像素格式）+ GPU 色转/多轨合成 + 导出端 GPU `NV12` / `P010` / `BGRA8` 回读已在 Metal / Vulkan 全面落地。
-- **Phase 2（外部纹理互操作，桌面 / Linux / iOS 15+ 已落地，Android / OHOS 规划）**：已启用 `IGpuContext::import_texture(ExternalTexture)` 与导出零回读直通，落地 Apple `CVPixelBuffer`（macOS / iOS 8/10-bit 导入 + `IOSurface` 导出直通）、Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）；Android `AHardwareBuffer` 与鸿蒙 `OH_NativeBuffer` 随对应平台推进补齐。
+- **Phase 2（外部纹理互操作，桌面 / Linux / iOS 15+ 已落地，Android `AHardwareBuffer` / OHOS 规划）**：已启用 `IGpuContext::import_texture(ExternalTexture)` 与导出零回读直通，落地 Apple `CVPixelBuffer`（macOS / iOS 8/10-bit 导入 + `IOSurface` 导出直通）、Windows `D3D11VA ↔ Vulkan`（`VK_KHR_external_memory_win32`）与 Linux `VA-API DMA-BUF ↔ Vulkan`（`VK_EXT_external_memory_dma_buf`）；Android 原生 Vulkan 上屏（`VK_KHR_android_surface`）与 `AMediaCodec` 已落地，Android `AHardwareBuffer` 外部纹理零拷贝与鸿蒙 `OH_NativeBuffer` 随后续版本补齐。
 - **Phase 3（渲染效果、字幕叠层与 HDR，核心已落地）**：3D LUT / OCIO（ACES 2.0）、转场、`.yafx` 滤镜特效（`EffectOp`）、Post-ODT 字幕叠层以及 10-bit PQ / HLG `rgba16f` 线性工作空间与 HDR 监视器直通均已落地；`MaskApplyOp` 仍为透传待后续补齐。
 
 ---
@@ -105,7 +105,7 @@ flowchart LR
      - Windows：**WASAPI**（已实现，`src/yacut/platform/windows/wasapi_audio_output.cpp`）
      - macOS：**CoreAudio / `AudioQueue`**（已实现，`src/yacut/platform/macos/coreaudio_output.cpp`）
      - iOS：**`AudioQueue` + `AVAudioSession`**（已实现，`src/yacut/platform/ios/ios_audio_output.mm`，3×20ms 缓冲 + 软膝限幅 + 5ms 淡入防爆音）
-     - Android：**AAudio**
+     - Android：**AAudio**（已实现，`src/yacut/platform/android/aaudio_audio_output.cpp`，API 26+ 低延迟共享流、`2×burst` 缓冲、Float32 优先 / `PCM_I16` 降级、0.85 软膝限幅 + 5ms 淡入防爆音，独立恢复线程自愈断连）
      - 鸿蒙：**OHAudio**（`OH_AudioStreamBuilder`）
      - Linux：**ALSA**（已实现，`src/yacut/platform/linux/alsa_audio_output.{hpp,cpp}` 动态加载 `libasound`，透明兼容 PipeWire / PulseAudio / 嵌入式 ALSA）
 
@@ -122,6 +122,8 @@ flowchart LR
 | --- | --- | --- |
 | **Apple VideoToolbox 解码 / 编码**<br>`platform/apple/videotoolbox_{decoder,encoder}.cpp` | 解码：`kVTInvalidSessionErr`（`-12903`）、`kVTVideoDecoderMalfunctionErr`（`-12911`）；<br>编码：`kVTInvalidSessionErr`（`-12903`）、`kVTVideoEncoderMalfunctionErr`（`-12912`） | 命中后原子标记 `session_invalidated_`、执行 `teardown_broken_session()` 仅拆除损坏会话而保留参数集/编码配置，向上统一返回 `core::ErrorCode::session_invalidated`。解码侧由 `RealClipDecodeSession::recover_after_session_invalidated()` 执行两级有界恢复：先原地 `configure()` 重建硬件会话并清空预读从最近关键帧追帧对齐目标 PTS，失败则自动降级至 `FFmpegSoftVideoDecoder` 软解追帧；编码侧交由导出控制面触发断点保护或重建会话。 |
 | **iOS `AudioQueue` 音频输出**<br>`platform/ios/ios_audio_output.mm` | `AVAudioSessionMediaServicesWereResetNotification`、`AVAudioSessionRouteChangeNotification`（`OldDeviceUnavailable` / 硬件采样率变化）、`AVAudioSessionInterruptionNotification` | 采用 3×20ms `AudioQueue` + 0.85 软膝限幅（`tanh` 压缩至 ±0.985 + NaN/Inf 净化）+ 5ms 淡入防爆音。`MediaServicesWereReset` 触发 `rebuild_and_restart_locked()` 销毁旧队列、重建 `AVAudioSession` 与队列并在先前播放态自动带淡入无缝重启；路由变化或采样率切换时刷新延迟并施加 5ms 淡入，若队列停止（`kAudioQueueProperty_IsRunning == 0`）则唤醒或重建；电话/闹钟中断自动 `AudioQueuePause` 并在中断结束后重启或重建。 |
+| **Android `AMediaCodec` 解码 / 编码**<br>`platform/android/mediacodec_video_{decoder,encoder}.cpp` | 解码：`AMEDIACODEC_ERROR_RECLAIMED`、`AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE`、`AMEDIA_ERROR_UNKNOWN` / `INVALID_OBJECT` / `INVALID_OPERATION` 等运行期致命错误；<br>编码：启动后 `dequeue`/`queue`/排空遇到的系统回收或致命错误 | 命中后原子标记 `session_invalidated_`、执行 `teardown_broken_session()` 销毁坏实例并向上统一返回 `core::ErrorCode::session_invalidated`。解码侧复用 `RealClipDecodeSession::recover_after_session_invalidated()` 先 1× 原地重建硬件会话并从最近关键帧追帧，失败自动降级纯 LGPL `FFmpegSoftVideoDecoder`；编码侧暴露 `session_invalidated()` 交由导出控制面处理或断点保护。 |
+| **Android `AAudio` 音频输出**<br>`platform/android/aaudio_audio_output.cpp` | `error_callback` 捕获 `AAUDIO_ERROR_DISCONNECTED`（耳机/蓝牙路由切换）；`AAudioStream_requestStart` 失败 | 采用 API 26+ 共享模式（优先 `PCM_FLOAT` + `LOW_LATENCY`，逐级降级至 `NONE` / `PCM_I16`）、`2×burst` 缓冲 + 0.85 软膝限幅 + 5ms 淡入。`start()` 失败时原地重建流重试 1 次；运行中断连绝不在 AAudio 回调内关闭流，而是唤醒独立 `recovery_thread_` 按 `{50ms, 150ms, 300ms}` 有界退避最多重试 3 次重建并带 5ms 淡入重启（响应 `stop()`/`close()` 立即中断），全败后释放流交由 `PlaybackClock` 切回静音墙钟。 |
 | **macOS `CoreAudio` 音频输出**<br>`platform/macos/coreaudio_output.cpp` | `kAudioHardwarePropertyDefaultOutputDevice` 默认输出设备变更；休眠唤醒或声卡热插拔导致 `AudioQueueStart` 失败 | 注册 `AudioObjectAddPropertyListener` 监听默认输出设备变化，回调 `default_device_changed()` 实时刷新硬件与队列总延迟（`refresh_latency()`）；`start()` 遇到队列失效时自动 `dispose_queue_locked()` 并原地重建 `AudioQueue` 重试一次。 |
 | **Windows WASAPI 音频输出**<br>`platform/windows/wasapi_audio_output.cpp` | `AUDCLNT_E_DEVICE_INVALIDATED`（`0x88890004`）、`AUDCLNT_E_SERVICE_NOT_RUNNING`（`0x88890010`） | 严格先执行 `teardown_endpoint()` 释放全部旧 COM 接口（`IAudioRenderClient` / `IAudioClient` / `IMMDevice` / `IMMDeviceEnumerator`）与事件句柄，再进入 `recover_and_start()` 按 `{50ms, 150ms, 300ms}` 有界退避最多重试 3 次重枚举默认渲染端点并启动（期间通过 `control_event_` 响应 `stop`/`close` 立即中断）；全部失败或连续 5 次不可恢复错误时彻底清理并退出活跃态，防止音频线程空转。 |
 | **Linux ALSA 音频输出**<br>`platform/linux/alsa_audio_output.cpp` | `-EPIPE`（欠载 XRUN）、`-ESTRPIPE`（系统休眠挂起）、`-ENODEV` / `-EBADFD`（设备热拔除或句柄失效） | `-EPIPE` 调用 `snd_pcm_prepare` 恢复继续写入（单周期上限 8 次）；`-ESTRPIPE` 通过 `recover_suspend()` 有界轮询 `snd_pcm_resume`（最多 50 次 × 10ms，可被 `stop()` 经 `sleep_cv_` 中断），返回 `-ENOSYS` 或失败时回落 `snd_pcm_prepare`；`-ENODEV` / `-EBADFD`（或连续 3 次致命错误）关闭旧句柄并由 `reopen_pcm_bounded()` 按 `{50ms, 150ms, 300ms}` 有界退避重开（自动兼容 `FLOAT_LE` / `S16_LE` 降级与预分配缓冲），失败后干净退出音频线程以便上层切回静音墙钟。 |

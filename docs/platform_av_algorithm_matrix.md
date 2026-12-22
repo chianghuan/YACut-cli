@@ -1,6 +1,6 @@
 # 音视频剪辑算法能力：平台与开源许可矩阵
 
-> 状态：调研基线（2026-12，已同步 Windows / macOS / Linux / iOS 15+ 平台落地现状）  
+> 状态：调研基线（2026-12，已同步 Windows / macOS / Linux / iOS 15+ / Android 8.0+ 平台落地现状）  
 > 关联文档：[跨平台硬件加速架构](platform_acceleration.md) · [生命周期与恢复设计](lifecycle_and_recovery_design.md) · [外部算法插件](external_plugin_design.md) · [高级色彩能力](advanced_color_grading_design.md) · [字幕与字体](subtitle_and_font_design.md) · [格式与合规矩阵](media_format_support_matrix.md)
 
 本文档系统梳理视频剪辑场景下的核心音视频算法能力，对比 **各操作系统平台原生框架** 与 **跨平台开源库/模型** 的能力覆盖、硬件加速路径与开源许可合规边界，为 YACut 商用版（零 GPL/AGPL 污染）与外部插件选型提供依据。
@@ -12,7 +12,7 @@
 | 标记 | 许可类型 | 闭源商用 SDK / 静态分发态度 | 说明 |
 |---|---|---|---|
 | ✅ **绿灯** | MIT / BSD-2 / BSD-3 / Apache-2.0 / zlib / 平台系统 SDK | **可直接集成** | 需按要求保留版权声明与 NOTICE（系统 SDK 限对应平台使用） |
-| 🟡 **黄灯** | LGPL-2.1 / LGPL-3.0 | **仅限动态链接**（或独立进程/插件） | 须允许终端用户替换动态库；iOS 15+ 端通过动态 `YACut.framework`（`mh_dylib`）集成纯 LGPL 精简版 FFmpeg（`--disable-gpl --disable-nonfree`，关闭 `YACUT_ALLOW_GPL_CODECS`），杜绝静态分发 GPL 组件 |
+| 🟡 **黄灯** | LGPL-2.1 / LGPL-3.0 | **仅限动态链接**（或独立进程/插件） | 须允许终端用户替换动态库；iOS 15+ 端通过动态 `YACut.framework`（`mh_dylib`）、Android 8.0+ 端通过 `:yacut-sdk` AAR（`libyacut_jni.so`，`arm64-v8a` 16KB 页对齐）集成纯 LGPL 精简版 FFmpeg 7.1.1（`--disable-gpl --disable-nonfree`，关闭 `YACUT_ALLOW_GPL_CODECS`），杜绝静态分发 GPL 组件 |
 | 🔴 **红灯** | GPL-2.0 / GPL-3.0 / AGPL-3.0 / CC-BY-NC | **严禁进入闭源商用核心** | 仅可用于独立商业授权采购，或由外部用户自行以插件形式加载 |
 
 > [!WARNING]
@@ -47,7 +47,8 @@
 | **macOS**（已落地） | Metal 零回读 + EDR HDR、`VideoToolbox` 8/10-bit 编解码、`ImageIO`、`CoreAudio` / `AudioQueue` | • 复用上述 Apple **VideoToolbox** `-12903` / `-12911` / `-12912` 会话失效恢复与 Metal `trim_caches()`。<br>• **CoreAudio**：监听 `kAudioHardwarePropertyDefaultOutputDevice` 实时刷新延迟；休眠唤醒或热插拔导致启动失败时自动原地重建 `AudioQueue` 重试。 |
 | **Windows**（已落地） | Vulkan 渲染 + Win32 SwapChain（SDR/HDR10/scRGB）、D3D11VA 硬解 + `FFmpegHwVideoEncoder` 硬编、WIC、WASAPI | • **WASAPI**：遇到 `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_SERVICE_NOT_RUNNING` 时严格先拆除旧 COM 接口与句柄，再按 `{50ms, 150ms, 300ms}` 有界退避最多 3 次重开默认端点（可被 `stop`/`close` 中断），全败时干净退出活跃态防止空转。 |
 | **Linux**（已落地） | 无头 Vulkan + CPU 兜底、NVDEC/VA-API/V4L2 M2M 硬编解码、ALSA（动态加载 `libasound` 兼容 PipeWire/PulseAudio） | • **ALSA**：`-EPIPE` 调 `snd_pcm_prepare` 恢复；`-ESTRPIPE` 有界轮询 `snd_pcm_resume`（失败回落 `snd_pcm_prepare`）；`-ENODEV` / `-EBADFD` 关闭旧句柄并按 `{50ms, 150ms, 300ms}` 有界退避重开，全败时干净退出音频线程。 |
-| **Android / HarmonyOS NEXT**（规划） | 预留目录（计划复用 Vulkan 渲染层，接入 MediaCodec / AAudio 与 AVCodec Kit / OHAudio） | 沿用统一 `ErrorCode::session_invalidated` / `surface_lost` / `device_lost` 契约与 `RuntimeEvent` 恢复机制。 |
+| **Android 8.0+ / API 26+**（已落地） | 纯 LGPL 精简版 FFmpeg 7.1.1（`avformat`/`avcodec`/`swresample`/`avutil`，`YACUT_ALLOW_GPL_CODECS=OFF`）、Vulkan 零回读上屏（`AndroidVideoSurface` + `VK_KHR_android_surface` + Post-ODT 字幕叠层，无 Vulkan 自动回落 `ANativeWindow_lock` RGBA8）、`AMediaCodec` 硬件解码（H.264/HEVC/VP9/AV1）与硬件编码（H.264/HEVC 8-bit）、`AAudio`（Float32 优先 / `PCM_I16` 降级 + 软膝限幅）、`:yacut-sdk` Kotlin/JNI AAR（NDK `28.2.13676358`、CMake `3.31.6`、`minSdk=26`/`compileSdk=35`、16KB 页对齐，含 `YACutPerfMetric` 与 `render.*`/`audio.*` 节点指标）与 `:app` Jetpack Compose 预览 App；`AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder` 为后续规划 | • **`AMediaCodec`**：捕获 `AMEDIACODEC_ERROR_RECLAIMED` / `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE` 等运行期致命错误 → 拆除损坏会话返回 `ErrorCode::session_invalidated`，解码侧走 1× 硬件原地重建 + 关键帧追帧，失败自动降级纯 LGPL FFmpeg 软解。<br>• **`AAudio`**：`error_callback` 捕获 `AAUDIO_ERROR_DISCONNECTED` 后唤醒独立恢复线程（不在回调内 `close`）按 `{50ms, 150ms, 300ms}` 有界退避重建并带 5ms 淡入续播，全败交由墙钟静音降级。<br>• **`AndroidVideoSurface`**：`replace_window()` / `detach_window()` 同步持有 `submit_mutex` 排空在途提交杜绝 `surfaceDestroyed` UAF；透传 `surface_lost` / `device_lost` 驱动热重建。 |
+| **HarmonyOS NEXT**（规划） | 预留目录（`platform/ohos/`，计划复用 Vulkan 渲染层，接入 AVCodec Kit / Image Kit / OHAudio / `OH_NativeBuffer`） | 沿用统一 `ErrorCode::session_invalidated` / `surface_lost` / `device_lost` 契约与 `RuntimeEvent` 恢复机制。 |
 
 ---
 
