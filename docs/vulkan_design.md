@@ -37,10 +37,22 @@
      ExportSink  → GPU Compute 回读（`readback.comp` 输出 `BGRA8`/`RGBA8`/`NV12`/`P010`）或零拷贝 `export_platform_buffer` 进编码器
 ```
 
-### 执行器与安全拆除
+### 执行器、安全拆除与运行时容错
 1. **专属 1 线程 GPU 提交执行器**：`VulkanGpuContext` 内持独立 1 线程 `ThreadPoolExecutor(1, "yacut-vk-gpu")` + `SerialExecutor`，与通用 CPU `pool` 物理隔离，满足 Vulkan `VkQueue` / `VkCommandPool` 单线程亲和契约，单线程提交且不被软解/倒放饿死。
 2. **D17 纹理池隔离**：严格按 `(TextureKind, PixelFormat, width, height)` 分池，禁止混池；载荷结构体 `VulkanTextureStorage` 公有继承 `hal::GpuTexture`，通过 `BufferTraits::reset` 归还时清理 `FrameRef owner`。
 3. **安全拆除顺序**：停播排空在途协程 → `on_pipeline_destroy()` 调用 `vkDeviceWaitIdle` + 释放 SwapChain 与纹理池 → 拆管线 → 销毁 `VkDevice` / `VkInstance`。
+4. **`VulkanSwapchain` `0×0` 最小化静默跳过**：
+   - `present_locked()` 在 `viewport_width == 0 || viewport_height == 0` 时直接返回成功；
+   - `rebuild_swapchain()` 在销毁旧对象之前先查询 `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`：若计算出的 `target_extent` 任一维为 `0`（窗口最小化），直接返回 `RebuildResult{{}, /*skipped_minimized=*/true}` 静默跳帧，**严禁先销毁已有 `VkSwapchainKHR` 与呈现 `VkPipeline`**；若 `vkAcquireNextImageKHR` 重建后仍返回 `VK_ERROR_OUT_OF_DATE_KHR` 且表面能力 `currentExtent` 为 `0`，同样静默跳过而非报错。
+5. **显式 `surface_lost` / `device_lost` 错误映射**：
+   - `VulkanSwapchain::Impl::map_vk_error()` 将 `VK_ERROR_SURFACE_LOST_KHR` 映射为 `core::ErrorCode::surface_lost`，将 `VK_ERROR_DEVICE_LOST` 映射为 `core::ErrorCode::device_lost` 并同步调用 `VulkanGpuContext::mark_device_lost()` 记录该 `VkDevice` 失活；
+   - 完整覆盖呈现与同步全链路：SwapChain 重建（`vkGetPhysicalDeviceSurfaceCapabilitiesKHR` / `vkGetPhysicalDeviceSurfaceFormatsKHR` / `vkGetPhysicalDeviceSurfacePresentModesKHR` / `vkDeviceWaitIdle` / `vkCreateSwapchainKHR` / `vkGetSwapchainImagesKHR` / `vkCreateRenderPass` / `vkCreateGraphicsPipelines` / `vkCreateImageView` / `vkCreateFramebuffer`）、帧获取（`vkAcquireNextImageKHR`）、命令录制/提交与呈现（`vkBeginCommandBuffer` / `vkEndCommandBuffer` / `vkResetFences` / `vkQueueSubmit` / `vkQueuePresentKHR`）、围栏等待（`vkWaitForFences` / `wait_upload_fence_locked()`），以及 `VulkanGpuContext` 中的队列提交（`submit_locked()`）、时间线信号量等待（`wait_timeline()` 中的 `vkWaitSemaphores`）、后台围栏监听线程（`watcher_loop()` 中的 `vkWaitForFences`）与 `import_texture()` / `readback()` / `export_platform_buffer()` 入口（检测到 `device_lost()` 时统一返回 `core::ErrorCode::device_lost`），确保上层能准确派发 `RuntimeEventKind::surface_lost` / `device_lost` 执行热替换或渲染器重建。
+6. **非阻塞缓存裁剪（`VulkanRenderer::trim_caches()` 与 `VulkanGpuContext::trim_caches()`）**：
+   - `VulkanRenderer::trim_caches()` 先在 `slot_mutex` 下释放空闲命令槽 `free_slots` 的临时映射 UBO 缓冲（`vk_destroy_mapped_buffer`），再委托 `VulkanGpuContext::trim_caches()`；
+   - `VulkanGpuContext::trim_caches()` 按三阶段安全裁剪：
+     1. 对 `upload_slots` 以 `timeout = 0` 非阻塞轮询 `vkWaitForFences`（遇 `VK_ERROR_DEVICE_LOST` 标记失活），销毁已完成上传槽的 staging 缓冲并在锁外释放 `held_target` 帧引用，绝不影响在途上传；
+     2. 仅裁剪 `pools` 与 `imported_external_pool` 中的空闲保留槽位（`clear_retained()`），在途纹理受 `BufferHandle` 引用计数保活；
+     3. 在 `readback_mutex` 保护下裁剪 `exported_platform_pool` 空闲槽位与 `readback_slots` 的空闲 staging / device 缓冲。
 
 ---
 

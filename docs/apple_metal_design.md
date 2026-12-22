@@ -2,7 +2,7 @@
 
 本文档记录 YACut.CLI 引入 Apple Metal GPU 渲染后端（颜色转换 + 朝向归一化 + 多轨合成 + `CAMetalLayer` 上屏 + `VideoToolbox` 原生缓冲导入）的分层隔离方案、GPU 上下文与执行器管理决策，以及分阶段执行计划。
 
-> **状态**：Milestone 1–3 已在 macOS 全面落地：`VideoToolbox` 8-bit `NV12` 与 10-bit `P010`（`x420`/`xf20`）零拷贝 Metal 导入、`Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读导出、`RGBA16F` 线性工作空间、EDR HDR 监视器直通上屏，以及 3D LUT / OCIO IDT+ODT 均已实现并在 macOS arm64 实机验证。本文保留设计背景并同步当前实现状态。
+> **状态**：Milestone 1–3 已在 macOS 与 iOS 15+ 全面落地：`VideoToolbox` 8-bit `NV12` 与 10-bit `P010`（`x420`/`xf20`）零拷贝 Metal 导入、`Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读导出、`RGBA16F` 线性工作空间、EDR HDR 监视器直通上屏（macOS / iOS 16+）、Post-ODT 字幕叠层、3D LUT / OCIO IDT+ODT，以及轻/深挂起缓存裁剪与前后台 GPU 提交保护均已实现并验证。本文保留设计背景并同步当前实现状态。
 
 ---
 
@@ -41,8 +41,9 @@
 |---|---|---|
 | **HAL 抽象层** | `src/yacut/hal/renderer.hpp` | 纯跨平台、零平台 SDK 头文件：<br>1. `PixelFormat` 补齐 `yuv420p`（与现有 `nv12 / bgra8 / rgba8` 对齐）；<br>2. 渲染能力按接口族拆分：`hal::ICompositorRenderer`（多轨合成，必需）、`hal::IColorConvertRenderer`（单轨色转与可选朝向/SAR 归一化，可选）与 `hal::ICustomShaderRenderer`（`.yafx` 自定义片段着色器、包内静态纹理上传与内置 1×1 占位纹理，可选），三者渲染动作统一为 `render()`；<br>3. `hal::IRenderer` 退化为能力入口：`context()` / `compositor_renderer()` / `color_convert_renderer()` / `custom_shader_renderer()`，本身不承载具体渲染语义。 |
 | **渲染求值层** | `src/yacut/editor/render_node_evaluator.{hpp,cpp}` 与 `src/yacut/editor/ops/` | 纯跨平台算子求值（各算子实现按职责拆分在 `src/yacut/editor/ops/` 下）：`ColorNormalizeOp` 运行在 `IGpuContext::executor()` 上，调用 `hal::IColorConvertRenderer::render()` 异步产出工作空间 `native_texture`；同时服务 Apple Metal 与 Vulkan 后端。 |
-| **Apple 共享层** | `src/yacut/platform/apple/` | **macOS 与 iOS 共用**（与 `VideoToolbox` / `ImageIO` 同级）：<br>- `metal_texture_storage.hpp`：共享 `MetalTextureStorage : hal::GpuTexture` ODR 定义，统一承接池化、静态与内置占位纹理；<br>- `metal_gpu_context.{hpp,mm}`：实现 `hal::IGpuContext`（`MTLDevice`、`MTLCommandQueue`、`CVMetalTextureCacheRef`、纹理池、`MTLSharedEvent`、8/10-bit `CVPixelBuffer` 导入与 `IOSurface` 零回读导出）；<br>- `metal_renderer.{hpp,mm}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`（合成、色转与 `.yafx` 自定义着色器分别落在 `metal_compositor_renderer.mm` / `metal_color_convert_renderer.mm` / `metal_custom_shader_renderer.mm`，支持 `.metallib` 优先 + `metal_msl` 回退 `MTLBinaryArchive` 磁盘缓存）；<br>- `metal_layer_presenter.{hpp,mm}`：共享 `MetalLayerPresenter`，负责 `CAMetalLayer` 零回读上屏、EDR HDR 线性直通（`RGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020`）与 ODT 3D LUT；<br>- 在 `apple_backends.cpp` 注册 `BackendKind::renderer`（`"apple_metal"`）。 |
-| **macOS 窗口层** | `src/yacut/platform/macos/` | 仅负责 AppKit 窗口胶水：`cocoa_metal_presenter.mm` 作为薄 AppKit EDR 适配层对接共享 `MetalLayerPresenter` 完成 `CAMetalLayer` 上屏；保留 `cpu_buffer` → `CGImage` 兼容兜底路径。未来 iOS 仅需换 UIKit 壳即可复用全部 `platform/apple/` 代码（含 `MetalLayerPresenter`）。 |
+| **Apple 共享层** | `src/yacut/platform/apple/` | **macOS 与 iOS 共用**（与 `VideoToolbox` / `ImageIO` 同级）：<br>- `metal_texture_storage.hpp`：共享 `MetalTextureStorage : hal::GpuTexture` ODR 定义，统一承接池化、静态与内置占位纹理；<br>- `metal_gpu_context.{hpp,mm}`：实现 `hal::IGpuContext`（`MTLDevice`、`MTLCommandQueue`、`CVMetalTextureCacheRef`、纹理池、`MTLSharedEvent`、8/10-bit `CVPixelBuffer` 导入、`IOSurface` 零回读导出与非阻塞 `trim_caches()` 缓存裁剪）；<br>- `metal_renderer.{hpp,mm}`：实现 `hal::IRenderer`（能力入口）与 `hal::ICompositorRenderer` / `hal::IColorConvertRenderer` / `hal::ICustomShaderRenderer`（合成、色转与 `.yafx` 自定义着色器分别落在 `metal_compositor_renderer.mm` / `metal_color_convert_renderer.mm` / `metal_custom_shader_renderer.mm`，支持 `.metallib` 优先 + `metal_msl` 回退，真机/macOS 通过 `#if !TARGET_OS_SIMULATOR` 守卫启用 `MTLBinaryArchive` 磁盘缓存）；<br>- `metal_layer_presenter.{hpp,mm}`：共享 `MetalLayerPresenter`，负责 `CAMetalLayer` 零回读上屏、EDR HDR 线性直通（`RGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020`）、ODT 3D LUT、`refresh_display_colorspace()` 与 `nextDrawable == nil` / 零尺寸静默跳帧；<br>- 在 `apple_backends.cpp` 注册 `BackendKind::renderer`（`"apple_metal"`）。 |
+| **macOS 窗口层** | `src/yacut/platform/macos/` | 仅负责 AppKit 窗口胶水：`cocoa_metal_presenter.mm` 作为薄 AppKit EDR 适配层对接共享 `MetalLayerPresenter` 完成 `CAMetalLayer` 上屏；`cocoa_window.mm` 监听 `NSApplicationDidChangeScreenParametersNotification` 及窗口跨屏/配置变化回调刷新 EDR headroom 与显示色彩空间；保留 `cpu_buffer` → `CGImage` 兼容兜底路径。 |
+| **iOS 窗口层** | `src/yacut/platform/ios/` | 复用全部 `platform/apple/` 代码（含 `MetalGpuContext` 与 `MetalLayerPresenter`）：`ios_video_surface.{hpp,mm}`（`IosVideoSurface`）封装宿主 `UIView` 持有的 `CAMetalLayer`，支持 `replace_layer()` / `detach_layer()` 同步 `[CATransaction]` 层热替换与前后台 GPU 提交门控（杜绝后台 Metal 提交触发 `SIGKILL`）。 |
 | **Editor 管线层** | `src/yacut/editor/video_pipeline.cpp` | 运行时通过 `renderer_.color_convert_renderer()` 能力查询自动决定 `ColorNormalizeOp` 路径：<br>- **GPU 路径**：直接上传/导入原生纹理并走 `IColorConvertRenderer::render()` → `ICompositorRenderer::render()`；<br>- **CPU 兜底路径**（无 GPU 环境 / Mock / 特殊格式）：自动回落 CPU SIMD 色彩转换与几何变换。 |
 
 ---
@@ -63,6 +64,10 @@
 - **统一内存（UMA）优化**：Apple Silicon 上 CPU 上传软解 YUV 纹理以及导出回读输出纹理均使用 `MTLStorageModeShared`，免除额外 staging buffer 拷贝。
 - **纹理池键与复用**：严格按 `(TextureKind, PixelFormat, width, height)` 分池（D17，禁止混池），由 `FrameBufferPool` + `BufferTraits::reset` 复用 `MTLTexture` 并清理上游 `FrameRef owner`。
 - **安全拆除顺序**：`stop/pause → 排空所有在途协程（等待已 commit 的 MTLCommandBuffer 回调全部收束） → on_pipeline_destroy() 释放纹理池 → 拆管线 → 销毁 MetalGpuContext`，避免 `MTLTexture` / `FrameRef` 悬空与 UAF。
+- **非阻塞缓存裁剪（`MetalGpuContext::trim_caches()` / `MetalRenderer::trim_caches()`）**：
+  - 面向移动端轻挂起（`SuspendLevel::light`）与内存告警（`didReceiveMemoryWarning`），以非阻塞方式仅销毁各池空闲链表中的保留纹理（对 `pools`、`upload_pools`、`export_cv_pools` 与 `imported_cv_pool` 调用 `clear_retained()`），**绝不销毁 `FrameBufferPool` 实例本身**，在途帧（`live_count > 0`）仍由引用计数保活，天然线程安全；
+  - 同步调用 `CVMetalTextureCacheFlush(cv_cache, 0)` 回收 `CVMetalTextureCache` 中已归零的 `IOSurface` 纹理包装（配合建池时 10ms `kCVMetalTextureCacheMaximumTextureAgeKey` 防止高频 Scrub 显存滞留），并释放瞬态回读共享缓冲（`rb_primary_buf` / `rb_uv_buf`）、字幕上传纹理与 LUT 缓存（`MetalRenderer::trim_caches()` 额外清空 `lut3d_cache`）。
+- **iOS Simulator `MTLBinaryArchive` 序列化守卫**：`metal_custom_shader_renderer.mm` 中 MSL 源码回退路径的 `MTLBinaryArchive` 磁盘缓存（`build_pso_with_binary_archive()`）使用 `#if !TARGET_OS_SIMULATOR` 隔离——因 iOS Simulator 的 Metal 运行时不支持 `[archive serializeToURL:error:]`（内部会触发 `MTLReportFailure` 中止进程），模拟器环境直接编译 PSO，macOS 与 iOS 真机正常享受二进制归档缓存加速。
 
 ---
 
@@ -84,8 +89,12 @@
 - **每层能力**：列主序 4×4 `transform`、`opacity`、全部 6 种混合模式（`source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light`）。
 - **输出**：由单次请求 `RenderRequest::output`（及导出侧 `ReadbackTarget`）显式指定（已彻底移除旧的全局 `RendererConfig::output.kind`）；桌面 Metal 默认渲染至 `RGBA16F` 线性工作空间（预览直出 `CAMetalLayer`），导出侧支持 `Metal → IOSurface CVPixelBuffer → VideoToolbox` 零回读直通，以及 GPU `NV12` / `P010` / `BGRA8` 回读给编码器/抓帧/单测。
 
-### 4.3 macOS 显示端色彩空间
-- 由共享 `MetalLayerPresenter`（`src/yacut/platform/apple/metal_layer_presenter.{hpp,mm}`）配合 `cocoa_metal_presenter.mm`（薄 AppKit EDR 胶水）统一驱动 `CAMetalLayer`：SDR 模式走 `kCGColorSpaceSRGB` / Display P3，HDR/EDR 模式协商 `MTLPixelFormatRGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020` 线性直通，并支持 ODT 3D LUT 与 SDR 屏 BT.2390 软滚降。
+### 4.3 macOS / iOS 显示端色彩空间与呈现健壮性
+- **统一 `MetalLayerPresenter` 上屏与静默跳帧保护**：由共享 `MetalLayerPresenter`（`src/yacut/platform/apple/metal_layer_presenter.{hpp,mm}`）驱动 `CAMetalLayer`：SDR 模式走 `kCGColorSpaceSRGB`，HDR/EDR 模式协商 `MTLPixelFormatRGBA16Float` + `extendedLinearDisplayP3` / `extendedLinearITUR_2020` / `extendedLinearSRGB` 线性直通，并支持 ODT 3D LUT 与 Post-ODT 字幕叠层。当 `present_texture()` 检测到 `layer.drawableSize` 宽或高 `<= 0` 或 `[layer nextDrawable]` 返回 `nil`（退后台瞬间、最小化或高负载抢占）时，直接返回成功静默跳过本帧，不作为 `ErrorCode::render_failed` 终止播放。
+- **macOS 显示参数热刷新**：`cocoa_metal_presenter.mm` 作为薄 AppKit EDR 胶水；`cocoa_window.mm` 中的 `YACutWindowDelegate` 与 `YACutAppDelegate` 监听 `NSApplicationDidChangeScreenParametersNotification`（并响应 `windowDidChangeScreen:`、`windowDidChangeScreenProfile:`、`windowDidChangeBackingProperties:`），在主线程触发 `refresh_screen_parameters_main_thread()` 同步更新 `CAMetalLayer` 的 `contentsScale` / `drawableSize`，并调用 `MetalLayerPresenter::set_display_edr_headroom()` 与 `refresh_display_colorspace()` 动态刷新 EDR 净空与显示色彩空间。
+- **iOS `IosVideoSurface` 热替换与零后台 GPU 提交**：`src/yacut/platform/ios/ios_video_surface.{hpp,mm}` 封装宿主 `CAMetalLayer` 并共享 `MetalGpuContext` / `MetalLayerPresenter`：
+  - `replace_layer()` / `detach_layer()` 在 `submit_mutex` 保护下先 `detach()` 旧 `MetalLayerPresenter`，在发布新 presenter 之前于同步 `[CATransaction begin]` / `[CATransaction setDisableActions:YES]` / `[CATransaction commit]` 事务内完成 `pixelFormat`、`framebufferOnly`、`drawableSize`、`colorspace` 初始化，杜绝异步主队列回调晚于首帧 HDR EDR `present()` 或 `resize()` 覆盖层状态；
+  - 通过 `set_backgrounded(true)` 与 `UIApplicationDidEnterBackgroundNotification` 监听，先置位原子标志 `backgrounded`，再获取 `submit_mutex` 串行排空正在进行的 `present_with_subtitle()` 并释放临时上传纹理 `cpu_upload_tex`，确保退后台后**零 Metal GPU 提交**（防止触发 iOS 后台 GPU `SIGKILL`）；刻意仅在 `DidEnterBackground` 阻断，不在 `WillResignActive` 阻断以免系统弹窗/相册选择器导致丢首帧。
 
 ---
 
