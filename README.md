@@ -2,7 +2,7 @@
 
 **YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
 
-> **核心文档**：[演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
+> **核心文档**：[演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
 
 ---
 
@@ -12,7 +12,7 @@
 - C++20 协程异步管线、`YACutEditor`（`player` / `exporter` / `grabber` 三门面热复用与并发克隆）、硬件主时钟音画同步、连续 Scrub 优化与全链路可取消。
 - 三段式声明式草稿（Draft v1：L3 素材 / L2 轨道 / L1 参数热更）、JSON Schema 2020-12 与字段级校验器。
 - 多视频/音频/图片/动图/文字/字幕轨合成：位移、缩放、旋转、锚点、透明度、镜像翻转、四边裁剪、6 种混合模式、泛型关键帧与关键帧曲线、变速/倒放、线程安全包围盒与点击拾取（`hit_test`）。
-- **跨平台生命周期与硬件资源恢复（L1–L4）**：统一 `YACutEditor::{suspend, resume_player, replace_surface, trim_memory}` 与运行时事件回调，覆盖 L1 硬解/音频/Swapchain 静默自愈、L2 Surface 热替换、L3 轻/深挂起及 L4 GPU Device Lost 全栈重建（iOS / macOS / Windows / Linux 已落地，详见 [docs/lifecycle_and_recovery_design.md](docs/lifecycle_and_recovery_design.md)）。
+- **跨平台生命周期与硬件资源恢复（L1–L4）**：统一 `YACutEditor::{suspend, resume_player, replace_surface, trim_memory}` 与运行时事件回调，覆盖 L1 硬解/音频/Swapchain 静默自愈、L2 Surface 热替换、L3 轻/深挂起及 L4 GPU Device Lost 全栈重建（iOS / Android / macOS / Windows / Linux 已落地，详见 [docs/lifecycle_and_recovery_design.md](docs/lifecycle_and_recovery_design.md)）。
 - **分段断点无损续导（Segment-Checkpoint Export）**：`YACutExporter::{pause_and_checkpoint, start_from_checkpoint, discard_checkpoint}` 支持 GOP 边界封口、`ExportCheckpoint` JSON 持久化、规范化整份草稿与外部资产元数据 SHA-256 指纹校验、无损 PCM 中间件单次 AAC 拼接与 2-Pass LUFS 缓存（未中断路径零额外开销）。
 
 ### 格式、编解码与矢量动效
@@ -41,8 +41,9 @@
 ### 无头 CLI、SDK 与平台后端
 - 独立 `yacut` CLI：`presets`、`doctor`、`--version`、`probe`、`validate`、`inspect-video`（单帧 / 批量 / Contact Sheet / 关键帧）、`extract-audio`、`audio analyze`、`export`（统一 `--json` / JSONL 协议，5 档 Workflow + 17 档 Export Preset，含 `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks`）。
 - 桌面与 Linux 后端：macOS（Metal / VideoToolbox / AudioToolbox / CoreAudio）、Windows（Vulkan / D3D11VA / NVENC·QSV·AMF·MF / WASAPI）、Linux（Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire），支持外部显存零拷贝直通与无 GPU CPU 兜底。
-- **iOS 15+ 原生后端、模块化 SDK 与 Preview App**：复用 `platform/apple/` Metal / VideoToolbox / AudioToolbox / ImageIO 并补齐 `platform/ios/`（`CAMetalLayer` 上屏与 `IosAudioOutput`）；提供 [`proj/iOS/YACut.xcworkspace`](proj/iOS/README.md)、模块化 ObjC/Swift `YACut.framework`（支持 Swift `import YACut` 与 `YACut.xcframework` 双切片分发）及纯 Swift `YACutPreview` App（含生命周期恢复与退后台 `beginBackgroundTask` 断点续导）。
-- 桌面基础预览程序（`macos_preview` / `windows_preview`）、单目标 C++20 SDK（`YACut::yacut`）、CMake Presets（含 `ios-sim-arm64` / `ios-device-arm64`）、Sanitizers / Fuzz / `clang-tidy-diff` / `jscpd` 门禁与性能基准套件。
+- **iOS 15+ 原生后端、模块化 SDK 与 Preview App**：复用 `platform/apple/` Metal / VideoToolbox / AudioToolbox / ImageIO 并补齐 `platform/ios/`（`CAMetalLayer` 上屏与 `IosAudioOutput`）；提供 [`proj/iOS/YACut.xcworkspace`](proj/iOS/README.md)、模块化 ObjC/Swift `YACut.framework`（支持 Swift `import YACut` 与 `YACut.xcframework` 双切片分发）及纯 Swift `YACutPreview` App（含生命周期恢复、退后台 `beginBackgroundTask` 断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能监控）。
+- **Android 8.0+ 原生后端、模块化 Kotlin/JNI SDK 与 Compose Preview App**：支持 API 26+（`minSdk=26`、`compileSdk=35`、`arm64-v8a` 16KB 页对齐），落地 `src/yacut/platform/android/`（`AndroidVideoSurface` `VK_KHR_android_surface` 零回读 Vulkan 上屏 + `ANativeWindow_lock` CPU 回退、`AAudioOutput` 低延迟音频与断连自愈、`MediaCodecVideoDecoder`/`MediaCodecVideoEncoder` 及纯 LGPL FFmpeg 自动回落）；提供 [`proj/Android/`](proj/Android/README.md)（`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose Preview App，含生命周期恢复、断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能 HUD），由 `scripts/android/build-ffmpeg-android.sh` 自动交叉编译纯 LGPL FFmpeg 7.1.1（`YACUT_ALLOW_GPL_CODECS=OFF`）。
+- 桌面基础预览程序（`macos_preview` / `windows_preview`）、单目标 C++20 SDK（`YACut::yacut`）、10 档 CMake Presets（含 `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`）、Sanitizers / Fuzz / `clang-tidy-diff` / `jscpd` 门禁与性能基准套件。
 
 ---
 
@@ -66,7 +67,7 @@
 
 ### 跨平台与高阶工程能力
 - 音视频外部算法插件通路（[设计文档](docs/external_plugin_design.md)）：经 `BackendRegistry` 注入外部视频/音频处理插件，原生纳入 `RenderPlan` / `AudioPipeline` 调度、取消与延迟补偿流水线（支撑自研/第三方 AI 抠像、降噪、人声分离与母带处理）。
-- Android（含生命周期恢复 Phase 4 原生接入）/ 鸿蒙 NEXT 原生后端（渲染、音频与硬编硬解）及移动端无 OCIO 精简相机 Log / RRT·ODT。
+- 鸿蒙 NEXT 原生后端（渲染、音频与硬编硬解）、Android 进阶零拷贝优化（`AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder`）及移动端无 OCIO 精简相机 Log / RRT·ODT。
 - Linux 物理 GPU 硬件回归、Windows 物理 HDR 显示器验收与极端 VFR 脏素材加固。
 - 增量编辑命令 API 与 Undo/Redo、代理剪辑（Proxy Media）。
 
@@ -88,7 +89,7 @@ cmake --build build/preview
 ctest --test-dir build/preview --output-on-failure
 ```
 
-支持 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64`）与单目标 C++20 SDK（`find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`），详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
+支持 `CMakePresets.json`（共 10 档：`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`）与单目标 C++20 SDK（`find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`），详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
 
 ### 桌面预览
 
@@ -116,6 +117,27 @@ open proj/iOS/YACut.xcworkspace
 ```
 
 详见 [proj/iOS/README.md](proj/iOS/README.md)。
+
+### Android 8.0+ SDK 与预览 App
+
+```bash
+# Android Studio 直接打开 proj/Android（默认使用 SDK CMake 3.31.6、NDK 28.2.13676358）
+
+# 命令行一键构建 :yacut-sdk AAR 与 :app Debug APK（自动交叉编译纯 LGPL FFmpeg）
+./scripts/android/build-android-preview.sh
+
+# 构建并通过 adb 安装启动到已连接真机/模拟器
+./scripts/android/build-android-preview.sh --run
+
+# 仅打包对外分发用 :yacut-sdk Release AAR（arm64-v8a，16KB 页对齐）
+./scripts/android/build-android-preview.sh --sdk-only --release
+
+# 独立验证 C++20 核心 Android 交叉编译（CMake Preset）
+./scripts/android/build-ffmpeg-android.sh --abi arm64-v8a
+cmake --preset android-arm64 && cmake --build --preset android-arm64
+```
+
+详见 [proj/Android/README.md](proj/Android/README.md)。
 
 ### `yacut` 无头 CLI
 

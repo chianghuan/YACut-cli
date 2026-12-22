@@ -1,6 +1,6 @@
 # YACut.CLI 音视频、图形与色彩支持现状考察与演进评估
 
-> **考察范围**：基于当前代码库（`hal/`、`core/`、`ffmpeg/`、`pipeline/`、`editor/`、`platform/{apple,windows,linux,vulkan,common}/`）的源码级审计，结合项目「Agent-Native 跨平台剪辑引擎 + CLI」的定位，梳理**已支持 / 部分支持 / 不支持**能力，给出**应支持 vs 不必支持**判断与 **P0–P3 优先级**，并对 **H.265、AV1、H.266/VVC、HDR10/HDR10+、HLG、Dolby Vision** 等先进格式及双许可合规做专项评估。
+> **考察范围**：基于当前代码库（`hal/`、`core/`、`ffmpeg/`、`pipeline/`、`editor/`、`platform/{apple,ios,android,windows,linux,vulkan,common}/`）的源码级审计，结合项目「Agent-Native 跨平台剪辑引擎 + CLI」的定位，梳理**已支持 / 部分支持 / 不支持**能力，给出**应支持 vs 不必支持**判断与 **P0–P3 优先级**，并对 **H.265、AV1、H.266/VVC、HDR10/HDR10+、HLG、Dolby Vision** 等先进格式及双许可合规做专项评估。
 >
 > **许可与专利合规说明**：项目现阶段暂设 **AGPLv3 + 商业授权** 临时双许可及 `YACUT_ALLOW_GPL_CODECS` 分流门禁，**核心动因在于音视频编解码器许可证边界（如 `libx264`/`libx265` 的 GPL v2、FFmpeg 的 LGPL 动态链接约束）与受专利保护编码标准（H.264 / HEVC / AAC / AC-3 等）的商业专利合规考量**（商业闭源需优先走 OS 硬件/原生编解码并辅以 `libdav1d`/`SVT-AV1`/`libvpx`/`OpenH264` 等免专利/Permissive 软库）。
 >
@@ -23,6 +23,7 @@
 >   - **带 Alpha 透明视频导出**：新增 `ExportVideoOptions::preserve_alpha`、`VideoProfile::{prores_4444, prores_4444_xq}` 与显式 `ReadbackTarget::unpremultiply_alpha`（保持默认预乘回读兼容，开启透明导出时清空透明画布并在 Vulkan/Metal/CPU 反预乘为 Straight Alpha）；落地 **ProRes 4444 / 4444 XQ（`.mov`）**（`ap4h`/`ap4x`，`prores_ks` `YUVA444P10LE` 完整 10-bit Alpha 与 Apple VideoToolbox 原生编码）、**WebM / MKV VP9 Alpha（`.webm`/`.mkv`）**（双路同步 `libvpx-vp9` RGB + 全范围灰度 Alpha、`alpha_mode=1` + 8B BE `BlockAddID=1` 附加包）与 **macOS VideoToolbox HEVC with Alpha（`.mov`）**（`'muxa'` + `32BGRA`）。
 >   - **ACES 2.0 + Bradford CAT + 桌面端 OpenColorIO v2（BSD-3）+ `.cube` 3D LUT**：新增 `WorkingColorSpace::aces_cg`（强制 `RGBA16F` AP1 线性）、[`color_math.hpp`](../src/yacut/core/color_math.hpp) 升级 **Bradford CAT（D65↔D60）** 与精确 **ACEScct（S-2016-001）** 及相机广色域/Log 枚举；落地 [`cube_lut.cpp`](../src/yacut/core/cube_lut.cpp)（`.cube` 解析 + 哈希 + CPU 三线性插值）、[`color_management.cpp`](../src/yacut/core/color_management.cpp)（显式 `ColorManagementConfig` 输入/输出色彩契约 + 跨平台轻量 `BuiltinColorBackend`）与桌面专属 [`ocio_color_backend.cpp`](../src/yacut/core/ocio_color_backend.cpp)（**OpenColorIO v2.5 BSD-3**，CMake `YACUT_ENABLE_OCIO=ON` 自动探测且 `NOT IOS AND NOT ANDROID` 自动跳过移动端；支持内置 **ACES 2.0 Studio/CG 配置**、外部 `.ocio` 配置、Look + `.cube` 串联与 **ACEScct Log Shaper + 65³ float 3D LUT** 烘焙缓存），并全链路接入 Vulkan（全部 4 个 GLSL 色转 Shader `binding = 4` `sampler3D` + 3D 纹理缓存 + `vulkan_readback.cpp` 保留 ACEScg 负值后执行 ODT）、Metal 与 CPU。
 >   - **实机验证**：Windows + RTX 3060 Ti 实机（含真实 OCIO v2.5.2 ACES 2.0 与 Vulkan 硬件 3D LUT 管线）通过全量单测 **642/642** 与引擎烟测/压测 **35/35**（`-Werror` 零告警）；此前 macOS arm64 实机已通过 **623/623** 单测与 **35/35** 压测。
+> - **移动端原生后端（iOS 15+ 与 Android 8.0+）已落地**：iOS 15+ 复用 `platform/apple/`（VideoToolbox 硬编硬解 8/10-bit 零拷贝 Metal + AudioToolbox + ImageIO）并补齐 `platform/ios/`（[`ios_video_surface.mm`](../src/yacut/platform/ios/ios_video_surface.mm) + [`ios_audio_output.mm`](../src/yacut/platform/ios/ios_audio_output.mm)）；Android 8.0+（API 26+）落地 `platform/android/`（[`mediacodec_video_decoder.cpp`](../src/yacut/platform/android/mediacodec_video_decoder.cpp) H.264/HEVC/VP9/AV1 与 [`mediacodec_video_encoder.cpp`](../src/yacut/platform/android/mediacodec_video_encoder.cpp) H.264/HEVC，不支持或失效时自动回落纯 LGPL FFmpeg；[`aaudio_audio_output.cpp`](../src/yacut/platform/android/aaudio_audio_output.cpp) 与 [`android_video_surface.cpp`](../src/yacut/platform/android/android_video_surface.cpp) Vulkan/CPU 上屏）。仅余鸿蒙 OHOS AVCodec 与 Android `AHardwareBuffer` 外部纹理零拷贝待后续演进。
 > - **全平台格式与许可汇总表**：详见独立归档文档 [`media_format_support_matrix.md`](media_format_support_matrix.md) 与 [`video_encoding_plan.md`](video_encoding_plan.md)。
 
 ---
@@ -37,7 +38,7 @@
 > 2. ~~**10-bit 视频与手机 HDR 素材打不开**~~ — **✅ 已完整闭环（解码 + 线性 BT.2020 HDR / ACES 2.0 合成 + Metal EDR / Vulkan HDR10 直通预览 + 10-bit P010/IOSurface 零回读导出 + `mdcv`/`clli` 写盘全通）**：`EditorConfig` 支持 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr, aces_cg}`；默认 `bt709_sdr` 经 PQ/HLG + BT.2390 映射至 SDR，开启 `bt2020_hdr` 在 `RGBA16F` 保留线性 HDR 高光，开启 `aces_cg` 强制 `RGBA16F` 并经桌面端 OpenColorIO v2（内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT + ACEScct Log Shaper 65³ 3D LUT）驱动 IDT/ODT；预览侧支持 macOS Metal EDR 与 Win/Linux Vulkan HDR10/scRGB SwapChain 直通上屏（SDR 屏自动 BT.2390 软滚降），导出侧经 Metal/Vulkan 10-bit `P010`（或 Apple IOSurface 零拷贝直通 VideoToolbox）编码并经 `Muxer` 写回 `mdcv`/`clli`；Dolby Vision Profile 8.4/8.1 无缝走基底层，Profile 5 显式拦截。
 > 3. ~~**视频解码只认 H.264 / HEVC**~~ — **✅ 已解决**：已打通 `BitstreamFormat::raw_packet` 非 NALU 透传、Windows D3D11VA（含 MJPEG/MPEG-4 探测与 Vulkan 外部显存导入）、Apple VideoToolbox 与 Linux NVDEC/VA-API（含 DMA-BUF→Vulkan 零拷贝）/V4L2 M2M 硬解，以及通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)（AV1/`libdav1d`、VP9/VP8 含 WebM Alpha/`libvpx`、**ProRes 422/4444 Alpha**、MJPEG、MPEG-4/2/1、WMV1-3/VC-1、**GIF / APNG / Animated WebP**、观察性 H.266/VVC）及全部 8-bit/10-bit 像素格式与 4-plane YUVA Shader。
 > 4. ~~**视频硬编全空与 GPL 编码雷区**~~ — **✅ 已解决（桌面 + 嵌入式 Linux 全面落地，含 Apple 导出零回读直通）**：`YACutExporter` 已接入 `BackendRegistry(BackendKind::encoder)`；Apple 原生 VideoToolbox（H.264/HEVC 8&10-bit/ProRes/AV1 探测 + Metal IOSurface 零拷贝直通）、Windows（NVENC/QSV 含 VP9/AMF/MF）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M）硬件视频编码器已落地；通过 `YACUT_ALLOW_GPL_CODECS` 开关隔离 GPL `libx264`/`libx265`，商业无 GPU 走 `SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`；并完成 WebM（VP9/AV1+Opus）与 MOV（ProRes）导出。
-> 5. **剩余中长期演进**：移动端（iOS/Android/OHOS）原生硬编硬解与音频输出、音频进阶 DSP（Audio Ducking / 静音与波形分析）、文字/字幕轨渲染与 Mask/调节层管线。
+> 5. **剩余中长期演进**：鸿蒙（OHOS）原生硬编硬解与音频输出、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder`、音频进阶 DSP（Audio Ducking 等）与 Mask/调节层管线（iOS 15+ VideoToolbox/AudioToolbox 与 Android 8.0+ `AMediaCodec`/`AAudio`、文字/字幕轨渲染及静音/波形分析均已落地）。
 
 ---
 
@@ -83,7 +84,7 @@
 | **硬件加速** | macOS VideoToolbox 硬解与硬编（8/10-bit/ProRes + 零拷贝 Metal） | ✅ 已支持（实机验收） | 硬解支持 8/10-bit `NV12`/`P010` 零拷贝 Metal 及 ProRes/VP9/AV1 探测；硬编支持 H.264 / HEVC(8/10-bit Main10) / ProRes / AV1 探测及 `Metal → IOSurface → VideoToolbox` 零回读直通（macOS arm64 全量单测 **623/623** 通过） | 已有 | 已有 |
 | **硬件加速** | **Windows 硬件编解码（D3D11VA 8/10-bit + NVENC/QSV/AMF/MF）** | ✅ 已支持（含零拷贝） | [`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp)（8/10-bit，含 MJPEG/MPEG-4 探测与 `D3D11VA ↔ Vulkan` `VK_KHR_external_memory_win32` 外部显存零拷贝导入）+ [`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp)（NVENC → QSV 含 VP9 → AMF → MF） | 已有 | 已有 |
 | **硬件加速** | **Linux（桌面 & 嵌入式）硬件编解码（NVDEC/NVENC / VA-API / V4L2 M2M）** | ✅ 已落地（待宿主机回归） | [`linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp) + [`hw_video_encoder.cpp`](../src/yacut/ffmpeg/hw_video_encoder.cpp) + [`linux_backends.cpp`](../src/yacut/platform/linux/linux_backends.cpp) 已落地 | 已有（待宿主机实测） | 已有 |
-| **硬件加速** | **移动端硬件编解码**（iOS / Android MediaCodec / OHOS AVCodec） | ⏳ 待补 | 移动端随平台落地补齐 | 随平台推进补齐 | **P1/P2** |
+| **硬件加速** | **移动端硬件编解码**（iOS VideoToolbox / Android `AMediaCodec` / OHOS AVCodec） | 🟡 iOS + Android 已落地（OHOS 待补） | **iOS 15+**：复用 [`platform/apple/`](../src/yacut/platform/apple/) VideoToolbox 硬解（8/10-bit 零拷贝 Metal）与硬编；**Android 8.0+**：已落地 [`mediacodec_video_decoder.cpp`](../src/yacut/platform/android/mediacodec_video_decoder.cpp)（H.264/HEVC/VP9/AV1，失败自动回落纯 LGPL FFmpeg）与 [`mediacodec_video_encoder.cpp`](../src/yacut/platform/android/mediacodec_video_encoder.cpp)（H.264/HEVC 硬编，`AHardwareBuffer` 零拷贝留待后续）；**OHOS** AVCodec 随鸿蒙平台推进补齐 | 已有（iOS/Android）；OHOS 随平台补齐 | **OHOS P2** |
 | **专业/冷门** | CinemaDNG / RED R3D / ARRI RAW / BRAW / AVCHD 隔行扫描（Interlaced） | ❌ 不支持 | 电影机 RAW 属专业 DI 领域（DaVinci Resolve 范畴）；隔行扫描仅需按需加去隔行滤镜 | **电影机 RAW 不必支持**；去隔行视脏素材情况低优考虑 | **不做/P3** |
 
 #### 2.2 视频硬/软架构、各平台硬件编解码集合与许可证/专利合规评估
@@ -92,8 +93,9 @@
 - **解码（已落地双桌面端硬件能力探测 + 通用软解自动回落）**：`hal::IVideoDecoder` 已新增 `supports_codec()` 运行期能力探测与 `hardware_accelerated` 标记；`RealClipDecodeSession` 优先经 `BackendRegistry` 探测硬解后端并在不支持编码、携带 Alpha、低于硬件最小分辨率或解码失败时无感回落通用 [`soft_video_decoder.cpp`](../src/yacut/ffmpeg/soft_video_decoder.cpp)：
   - **Windows**：已落地 [`d3d11va_video_decoder.cpp`](../src/yacut/ffmpeg/d3d11va_video_decoder.cpp)（`"windows_d3d11va_video_decoder"`，经 `ID3D11VideoDevice` 枚举 GPU Profile GUID 绕开微软商店 HEVC/AV1/VP9 扩展，已在 RTX 3060 Ti 实机通过 H.264/HEVC/VP9/AV1 硬解及软解回落验收）。
   - **macOS**：[`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp) 已支持 H.264/HEVC 8/10-bit 零拷贝 Metal，并扩展 ProRes/VP9/AV1/MPEG-4/MPEG-2/MJPEG 运行期 `VTIsHardwareDecodeSupported` 探测（已在真实 macOS arm64 宿主通过全量单测与压测验证）。
-  - **Linux**：已落地 [`linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp)（NVDEC / VA-API 含 DMA-BUF→Vulkan 零拷贝 / V4L2 M2M，待 Linux 宿主实机回归）；**移动端**硬解待随平台推进补齐，当前走通用 FFmpeg 软解（含 `libdav1d`、`libvpx`、观察性 `vvc`）。
-- **编码（已落地全桌面 + 嵌入式硬编优先与许可分流软编）**：[`exporter.cpp`](../src/yacut/editor/exporter.cpp) 已接入 `BackendRegistry(BackendKind::encoder)`，按平台优先级自动选用 Apple VideoToolbox（H.264/HEVC 8&10-bit/ProRes/AV1 探测）、Windows（NVENC/QSV 含 VP9/AMF/MF）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M），不可用时按 `YACUT_ALLOW_GPL_CODECS` 许可开关回落至合规软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`，编译期彻底屏蔽 GPL `libx264`/`libx265`）。
+  - **Linux**：已落地 [`linux_hw_video_decoder.cpp`](../src/yacut/ffmpeg/linux_hw_video_decoder.cpp)（NVDEC / VA-API 含 DMA-BUF→Vulkan 零拷贝 / V4L2 M2M，待 Linux 宿主实机回归）。
+  - **移动端（iOS 15+ & Android 8.0+ 已落地，OHOS 待补）**：iOS 15+ 复用 [`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp)（8/10-bit 零拷贝 Metal）；Android 8.0+ 已落地 [`mediacodec_video_decoder.cpp`](../src/yacut/platform/android/mediacodec_video_decoder.cpp)（H.264/HEVC/VP9/AV1，不支持或会话失效时自动回落纯 LGPL FFmpeg 软解，含 `libdav1d`、`libvpx`、观察性 `vvc`）；仅余鸿蒙 OHOS AVCodec 硬解待随平台推进补齐。
+- **编码（已落地桌面、嵌入式与 iOS/Android 硬编优先与许可分流软编）**：[`exporter.cpp`](../src/yacut/editor/exporter.cpp) 已接入 `BackendRegistry(BackendKind::encoder)`，按平台优先级自动选用 Apple VideoToolbox（macOS/iOS：H.264/HEVC 8&10-bit/ProRes/AV1 探测）、Android NDK `AMediaCodec`（[`mediacodec_video_encoder.cpp`](../src/yacut/platform/android/mediacodec_video_encoder.cpp)：H.264/HEVC 硬编）、Windows（NVENC/QSV 含 VP9/AMF/MF）与 Linux（NVENC/VA-API 含 VP9/V4L2 M2M），不可用时按 `YACUT_ALLOW_GPL_CODECS` 许可开关回落至合规软编（商业闭源走 `SVT-AV1` / `OpenH264` / `libvpx-vp9` / `prores_ks`，编译期彻底屏蔽 GPL `libx264`/`libx265`）。
 
 **2. 各平台硬件视频编解码 API 支持集合**
 
@@ -101,7 +103,7 @@
 | --- | --- | --- | --- |
 | **macOS / iOS**<br>`VideoToolbox` | H.264 (8-bit)、HEVC (8/10-bit 4:2:0；M1+ 支持 4:2:2 10-bit)、ProRes (M1 Pro/Max/Ultra+ 专用引擎)、VP9 (macOS 11+)、**AV1 (Apple Silicon M3+ / A17 Pro+)** | H.264、HEVC (8/10-bit，支持 **HEVC Alpha**)、ProRes (422/4444，M1 Pro+ 硬件) | `CVPixelBuffer (IOSurface)` → `CVMetalTextureCache` 零拷贝（8-bit 与 10-bit `x420`/`xf20` 均已落地），且支持 `Metal → IOSurface → VideoToolbox` 零回读导出。**无 AV1 / VP9 硬编**。 |
 | **Windows**<br>`Vulkan Video` / `D3D11VA` / `Media Foundation` (MFT) / 厂商 SDK (NVENC/QSV/AMF) | H.264、HEVC (8/10-bit)、VP9 (8/10-bit)、**AV1 (8/10-bit，RTX 30+/RX 6000+/Intel 11th+)** | H.264、HEVC (8/10-bit)、**AV1 (RTX 40+/RX 7000+/Intel Arc)** | **强烈避坑**：Windows **解码不要只用 MF HEVC MFT**（未购买微软商店 HEVC 扩展会失败），应优先 **`Vulkan Video`（`VK_KHR_video_decode_*`，原生零拷贝进现有 Vulkan 管线）** 或 `D3D11VA`（经 `VK_KHR_external_memory_win32` 导入）；编码优先 MF 硬件 MFT / NVENC / Vulkan Video Encode。 |
-| **Android**<br>NDK `AMediaCodec` | **CDD 强制**：H.264、HEVC (8-bit，中高端 10-bit)、VP8/VP9、**AV1 (Android 14+ 强制，新芯片硬解/旧芯片内置 libdav1d)** | H.264、HEVC (8/10-bit)、VP8/VP9（部分）、AV1（最新旗舰 SoC） | `AImageReader` → `AHardwareBuffer` → Vulkan 外部内存扩展零拷贝。需防芯片厂商步长对齐与 B 帧编码差异。 |
+| **Android**<br>NDK `AMediaCodec` | **CDD 强制**：H.264、HEVC (8-bit，中高端 10-bit)、VP8/VP9、**AV1 (Android 14+ 强制，新芯片硬解/旧芯片内置 libdav1d)** | H.264、HEVC (8/10-bit)、VP8/VP9（部分）、AV1（最新旗舰 SoC） | 当前已落地 `AMediaCodec` CPU-buffer 硬解（H.264/HEVC/VP9/AV1）与硬编（H.264/HEVC）及 LGPL FFmpeg 自动回落（已处理 stride/slice-height/crop 裁剪与 `AMEDIACODEC_ERROR_RECLAIMED` 恢复）；`AImageReader` → `AHardwareBuffer` → Vulkan 外部内存零拷贝留待后续优化。 |
 | **鸿蒙 NEXT / OHOS**<br>`AVCodec Kit` (`OH_VideoDecoder`/`Encoder`) | H.264、HEVC (8/10-bit，含 HDR Vivid / HLG / PQ) | H.264、HEVC (8/10-bit HDR) | `OHNativeWindow` / `OH_NativeBuffer` → Vulkan 零拷贝。AV1 / VP9 硬件覆盖有限，需软解兜底。 |
 | **Linux（桌面 & 云端无头）**<br>`VA-API` / `NVDEC & NVENC` / `Vulkan Video` | H.264、HEVC (8/10-bit)、VP9、AV1（依赖 GPU 代次与驱动，容器需透传 `/dev/dri` 或 NVIDIA runtime） | H.264、HEVC (8/10-bit)、AV1（新卡） | `DMA-BUF` → `VK_EXT_external_memory_dma_buf` 零拷贝；**无 GPU 的云端无头容器必须全靠软解软编兜底**。 |
 
@@ -202,7 +204,7 @@
 | **音频 DSP** | **响度测量/归一化（ITU-R BS.1770-4 LUFS + 4× True Peak Limiter）与静音/波形分析** | ✅ 已支持 | 零依赖纯 C++20 `LoudnessMeter` + `TruePeakLimiter`（[`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp)），支持 `AudioMixer` 可选砖墙限幅与 `YACutExporter` 两遍响度归一化（WAV/复用封装，`-14/-16/-23 LUFS` + `-1.0 dBTP`）；静音检测与波形包络分析已落地 [`media_audio_analyze.{hpp,cpp}`](../src/yacut/editor/media_audio_analyze.cpp) 并接入 `yacut audio analyze` CLI | **必须支持** | 已有 |
 | **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ✅ 已支持 | 零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（[`time_stretcher.cpp`](../src/yacut/core/dsp/time_stretcher.cpp)，0.25×–4.0×、周期 Hann COLA 窗 + 相位一致互相关）+ `clip.preserve_pitch`（默认 `true`，正倒放/预览/导出一致） | **必须支持** | 已有 |
 | **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ⏳ 待补 | 短视频/口播高阶质量项 | **应支持** | **P2** |
-| **音频输出后端** | Windows WASAPI / macOS AudioQueue / Linux ALSA·PipeWire | ✅ 已支持 | Windows WASAPI、macOS CoreAudio AudioQueue（含多声道布局）与 Linux [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）已落地；iOS（AudioUnit）、Android（AAudio）、OHOS（OHAudio）随移动端补齐 | 随平台推进补齐 | 桌面/Linux 已有，移动端 **P2** |
+| **音频输出后端** | Windows WASAPI / macOS AudioQueue / Linux ALSA·PipeWire / iOS AudioQueue / Android AAudio | ✅ 桌面/Linux/iOS/Android 已支持（OHOS 待补） | Windows WASAPI、macOS CoreAudio AudioQueue（含多声道布局）、Linux [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）、iOS [`ios_audio_output.mm`](../src/yacut/platform/ios/ios_audio_output.mm) 与 Android [`aaudio_audio_output.cpp`](../src/yacut/platform/android/aaudio_audio_output.cpp)（API 26+ `AAudio` 低延迟 Float32 + 断连自愈）均已落地；OHOS（`OHAudio`）随鸿蒙平台补齐 | 已有（除 OHOS 外）；OHOS 随平台补齐 | 桌面/Linux/iOS/Android 已有，OHOS **P2** |
 
 #### 5.2 音频硬/软架构、各平台原生编解码集合与许可证合规回落方案
 
@@ -253,7 +255,7 @@
 
 - **推荐分层落地与进展**：
   1. **✅ 已落地（桌面 Windows / macOS + 无头 CLI 软兜底，`36c3775`..`0774f65`）**：已引入 `IAudioDecoder` / `IAudioEncoder` HAL 与 `core::ChannelLayout`，优先走 Windows Media Foundation / Apple AudioToolbox 原生编解码（零第三方依赖），平台缺口与无头环境自动回落动态链接 LGPL FFmpeg 通用软解/软编与 `SwrContext` BS.775 下混；
-  2. **⏳ 后续演进（移动端与无 FFmpeg 商业闭源裁剪）**：Linux 原生 ALSA 音频输出（[`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)）已落地，后续按需补齐 iOS / Android（`AMediaCodec`）/ 鸿蒙（`OH_AudioCodec`）原生后端；若未来移动端商业版需去 LGPL FFmpeg，再以「OS 原生 API + 上表 MIT/BSD 轻量纯软回落栈」替换软件兜底层。
+  2. **⏳ 后续演进（移动端音频编解码与无 FFmpeg 商业闭源裁剪）**：Linux 原生 ALSA 音频输出（[`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)）、iOS 原生音频栈（Apple AudioToolbox + [`ios_audio_output.mm`](../src/yacut/platform/ios/ios_audio_output.mm)）与 Android `AAudio` 音频输出（[`aaudio_audio_output.cpp`](../src/yacut/platform/android/aaudio_audio_output.cpp)）均已落地，后续按需补齐 Android（`AMediaCodec` 音频）/ 鸿蒙（`OH_AudioCodec` + `OHAudio`）原生后端；若未来移动端商业版需去 LGPL FFmpeg，再以「OS 原生 API + 上表 MIT/BSD 轻量纯软回落栈」替换软件兜底层。
 
 ---
 
@@ -291,7 +293,7 @@
 - **编码扩展**：✅ **均已落地**（**带 Alpha 透明视频导出** `ProRes 4444/XQ · WebM VP9 Alpha · macOS HEVC Alpha`、**WebP 图片编码**、AV1 / VP9 / ProRes 视频编码、WebM / MOV·ProRes / MKV / MP3 导出、Opus / FLAC / ALAC / PCM 音频编码）。
 - **先进预览与调色**：✅ **核心已落地**（**ACES 2.0 `WorkingColorSpace::aces_cg` + Bradford CAT + 桌面端 OpenColorIO v2 含内置 ACES 2.0 / 外部 `.ocio` / `.cube` 3D LUT / 相机 Log IDT·ODT**、**SVG / Lottie（ThorVG v1.0.0，`third_party/thorvg`）矢量图层**、**HDR 显示器直通预览（Vulkan HDR10/scRGB SwapChain / macOS Metal EDR）**与 `WorkingColorSpace::{bt709_sdr, display_p3, bt2020_hdr}` 广色域/HDR 线性直通工作空间）；后续按需扩展移动端无 OCIO 依赖的精简 Log/ODT。
 - **VVC / H.266 解码**：随通用 FFmpeg 软解架构自动获得软解能力，不单独优化硬解。
-- **移动端原生后端**：iOS / Android / OHOS 的硬编硬解、原生音频输出与外部纹理直通（Linux 桌面/嵌入式硬编硬解与 ALSA/PipeWire 音频输出已落地）。
+- **移动端原生后端**：iOS 15+（VideoToolbox / AudioToolbox / Metal / `IosAudioOutput`）与 Android 8.0+（`AMediaCodec` 硬解硬编 + `AAudioOutput` + `AndroidVideoSurface` Vulkan/CPU）均已落地；剩余鸿蒙 OHOS 原生后端与 Android `AHardwareBuffer` 外部纹理零拷贝（Linux 桌面/嵌入式硬编硬解与 ALSA/PipeWire 音频输出已落地）。
 
 ### ⚪ 不必支持（建议明确排除在边界之外）
 | 不建议支持的项 | 原因说明 |
@@ -324,7 +326,8 @@
    - ✅ 已落地 WebM（VP9/AV1+Opus）、MOV（ProRes）、MP3 导出、Linux ALSA/PipeWire 音频输出与静音自动降级，以及无头 ICC v2/v4、HEIC/AVIF 10-bit 主图挑选与 **GIF / APNG / Animated WebP** 多帧时间轴播放；
    - ✅ 已落地 **HDR 监视器直通预览**（macOS Metal EDR `RGBA16Float + ExtendedLinear*` & Win/Linux Vulkan HDR10 ST.2084 / scRGB SwapChain + `VK_EXT_hdr_metadata`）与 **WebP 图片编码**（FFmpeg `libwebp` 优先 + 内置纯 C++ RFC 9649 无损 `VP8L` 兜底，贯通 `YACutGrabber`/`MediaGrabber`）；
    - ✅ 已落地 **Lottie 矢量动画**（MIT ThorVG v1.0.0）、**带 Alpha 透明视频导出**（ProRes 4444/XQ `.mov`、WebM/MKV VP9 Alpha、macOS VideoToolbox HEVC Alpha）与 **ACES 2.0 + Bradford CAT + 桌面端 OpenColorIO v2（BSD-3）+ `.cube` 3D LUT**（ACEScct Log Shaper + 65³ 3D LUT 全链路接入 Vulkan/Metal/CPU，Windows + RTX 3060 Ti 实机 **642/642** 单测与 **35/35** 压测全通）；
-   - ⏳ 后续按需扩展：移动端原生后端（iOS / Android / OHOS）与移动端精简内置 Log/ODT。
+   - ✅ 已落地移动端原生后端 **iOS 15+**（复用 Apple VideoToolbox / AudioToolbox / Metal + `IosAudioOutput`）与 **Android 8.0+**（NDK `AMediaCodec` H.264/HEVC/VP9/AV1 硬解与 H.264/HEVC 硬编 + `AAudioOutput` + `AndroidVideoSurface` Vulkan/CPU，纯 LGPL FFmpeg 自动回落）；
+   - ⏳ 后续按需扩展：鸿蒙 OHOS 原生后端、Android `AHardwareBuffer` 外部纹理零拷贝与移动端精简内置 Log/ODT。
 
 ---
 

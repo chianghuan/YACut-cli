@@ -6,7 +6,7 @@
 
 ## 1. 交付物形态与目录结构
 
-YACut.CLI 提供**跨平台桌面/Linux 独立绿色包（Standalone Bundle）**、**无头 Linux Docker 镜像**以及 **iOS 15+ 模块化 SDK（`YACut.framework` / `YACut.xcframework`）与 `YACutPreview` App** 三种标准交付形态。桌面/Linux 独立包均不要求目标机器预装 MSYS2、Homebrew、FFmpeg、OpenColorIO 或 Vulkan SDK。
+YACut.CLI 提供**跨平台桌面/Linux 独立绿色包（Standalone Bundle）**、**无头 Linux Docker 镜像**、**iOS 15+ 模块化 SDK（`YACut.framework` / `YACut.xcframework`）与 `YACutPreview` App** 以及 **Android 8.0+ 模块化 Kotlin/JNI SDK（`yacut-sdk-*.aar`）与 Jetpack Compose Preview App（`app-*.apk`）** 四种标准交付形态。桌面/Linux 独立包均不要求目标机器预装 MSYS2、Homebrew、FFmpeg、OpenColorIO 或 Vulkan SDK。
 
 ### 1.1 独立绿色包命名规范
 
@@ -70,6 +70,29 @@ yacut-<ver>-<os>-<arch>-<flavor>/
   ./scripts/ios/build-ios-preview.sh --device --team <TEAM_ID>
   ```
 
+### 1.4 Android 8.0+ SDK 与预览工程交付（`proj/Android`）
+
+面向 Android 移动端（最低兼容 **Android 8.0 / API 26**，`minSdk = 26`，`compileSdk = 35`，主力 ABI 为 **`arm64-v8a`**，链接 `libyacut_jni.so` 与静态 FFmpeg 均开启 `-Wl,-z,max-page-size=16384` **16KB ELF 页对齐**以兼容 Android 15+），仓库提供模块化 Kotlin/JNI AAR 与纯 Jetpack Compose 预览 App（详见 [proj/Android/README.md](../proj/Android/README.md)）：
+
+- **Gradle 主入口与工具链基线**：`proj/Android/settings.gradle.kts` 聚合 `:yacut-sdk`（输出 `proj/Android/yacut-sdk/build/outputs/aar/yacut-sdk-*.aar`，封装 `com.yacut.sdk.*` Kotlin API、`libyacut_jni.so` 与 `consumer-rules.pro` R8 保活规则，含 `render.*`/`audio.*` 与 `YACutPerfMetric` 性能监控）与 `:app`（输出 `proj/Android/app/build/outputs/apk/{debug,release}/app-*.apk`，仅依赖 `project(":yacut-sdk")`）。默认工具链基线为 Gradle `8.10.2` Wrapper、AGP `8.7.3`、Kotlin `2.0.21`、NDK **`28.2.13676358`** 与 Android Studio 默认 CMake **`3.31.6`**（写入 `proj/Android/yacut-sdk/build.gradle.kts`，可通过 `-Pyacut.cmakeVersion=...` 覆盖）。
+- **Pre-build 自动纯 LGPL FFmpeg 交叉编译**：`:yacut-sdk` 的 `ensureFfmpegAndroid` 任务（绑定 `preBuild`）按目标 ABI 检查 `third_party/ffmpeg-android/<abi>/lib/libavcodec.a`，缺失时自动调用 `scripts/android/build-ffmpeg-android.sh` 交叉编译纯 LGPL 精简版 FFmpeg 7.1.1（`--disable-gpl --disable-nonfree --enable-pic --enable-static`）；`externalNativeBuild` 强制开启 `-DYACUT_ALLOW_GPL_CODECS=OFF -DYACUT_ENABLE_OCIO=OFF -DYACUT_ENABLE_VULKAN=ON -DYACUT_WARNINGS_AS_ERRORS=ON`。
+- **统一命令行构建入口（`scripts/android/build-android-preview.sh`）**：
+  ```bash
+  # 构建 :yacut-sdk Debug AAR 与 :app Debug APK（默认 arm64-v8a）
+  ./scripts/android/build-android-preview.sh
+
+  # 仅打包对外分发用 :yacut-sdk AAR（Debug / Release）
+  ./scripts/android/build-android-preview.sh --sdk-only
+  ./scripts/android/build-android-preview.sh --sdk-only --release
+
+  # 构建并通过 adb 安装启动到已连接真机/模拟器
+  ./scripts/android/build-android-preview.sh --run
+
+  # 独立验证 C++20 核心 Android 交叉编译（CMake Preset）
+  ./scripts/android/build-ffmpeg-android.sh --abi arm64-v8a
+  cmake --preset android-arm64 && cmake --build --preset android-arm64
+  ```
+
 ---
 
 ## 2. 一次性构建环境初始化
@@ -125,7 +148,7 @@ python scripts/env/check-env.py --json
 
 项目采用 **CMakePresets.json (version 6)** 统一管理配置、构建与测试预设，并由 `scripts/build/build.py` 作为跨平台构建入口。
 
-### 3.1 预设矩阵（9 档 Preset，覆盖 AGPL / Commercial / Sanitizers / Fuzz / MSVC / iOS）
+### 3.1 预设矩阵（10 档 Preset，覆盖 AGPL / Commercial / Sanitizers / Fuzz / MSVC / iOS / Android）
 
 | Preset 名称 | 输出目录 | `CMAKE_BUILD_TYPE` | `YACUT_BUILD_TESTS` | `YACUT_ALLOW_GPL_CODECS` | 许可形态与用途 |
 | --- | --- | --- | --- | --- | --- |
@@ -138,6 +161,7 @@ python scripts/env/check-env.py --json
 | `windows-msvc` | `build/windows-msvc` | `RelWithDebInfo` | `ON` | `OFF` | Windows MSVC `/W4 /WX` 零警告与商用动态 SDK 集成验证（配合 `scripts/env/activate-msvc.ps1`） |
 | `ios-sim-arm64` | `build/ios-sim-arm64` | `RelWithDebInfo` | `OFF` | `OFF` | macOS 交叉编译 iOS 15+ 模拟器静态 SDK（`arm64`，`YACUT_ENABLE_OCIO=OFF`） |
 | `ios-device-arm64` | `build/ios-device-arm64` | `Release` | `OFF` | `OFF` | macOS 交叉编译 iOS 15+ 真机静态 SDK（`arm64`，`YACUT_ENABLE_OCIO=OFF`） |
+| `android-arm64` | `build/android-arm64` | `RelWithDebInfo` | `OFF` | `OFF` | Android NDK 交叉编译 Android 8.0+ 静态 SDK（`arm64-v8a` / `android-26`，纯 LGPL FFmpeg + Vulkan，`YACUT_ENABLE_OCIO=OFF`） |
 
 > **注意**：`CMakePresets.json` 与原有手工目录（如 `build/host`）互不冲突，可并行共存。
 
@@ -200,7 +224,7 @@ python scripts/package/bundle.py \
 ```
 
 执行流程：
-1. 调用 `cmake --install <build-dir> --prefix <output-dir>`（基于 `cmake/Packaging.cmake` 安装可执行文件、许可文件与 Draft v1 Schema；若目标未配置 install 规则则自动回落复制 `yacut(.exe)`）。
+1. 调用 `cmake --install <build-dir> --prefix <output-dir>`（基于 `cmake/Packaging.cmake` 与 `src/yacut/CMakeLists.txt` 的 `FILE_SET HEADERS` 安装可执行文件、完整的 C++20 SDK 公开传递头文件闭环与 `YACutConfig.cmake`、许可文件及 Draft v1 Schema；若目标未配置 install 规则则自动回落复制 `yacut(.exe)`）。
 2. 递归解析并收敛非系统动态库：
    - **Windows**：从 `bin/yacut.exe` 递归解析 `objdump -p` 的 `DLL Name:`，跳过操作系统核心 DLL（`kernel32`、`user32`、`ucrtbase`、`d3d11`、`mfplat`、`vulkan-1`、`api-ms-win-*` 等），将剩余运行时 DLL 收敛至 `<output-dir>/bin/`。
    - **macOS**：递归解析 `otool -L`，跳过 `/System/` 与 `/usr/lib/`，将第三方 `.dylib` 收敛至 `<output-dir>/lib/`，使用 `install_name_tool` 改写为 `@executable_path/../lib/` 并执行 ad-hoc `codesign`。
@@ -256,7 +280,7 @@ python scripts/deploy/smoke-test-dist.py --dist-dir build/dist
 6. `yacut inspect-video <sample.mp4> --at 500 -o <tmp>/frame.png --json`
 7. `yacut export <sample-draft.json> --in 0 --out 500 --cpu --json`
 
-针对已安装的 C++20 SDK 产物，可使用 `scripts/deploy/smoke-test-sdk.py` 执行端到端外部工程消费验收（验证 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut` 与 `yacut::register_default_backends()` 运行期自检），发版前也可通过 `scripts/build/release-gate.py` 一键串联本地发版门禁：
+针对已由 `scripts/package/bundle.py` 安装收敛的 C++20 SDK 产物，可使用 `scripts/deploy/smoke-test-sdk.py` 执行端到端外部工程消费验收：脚本在临时目录中**仅依赖安装前缀**（`include/`、`lib/cmake/YACut/`、`lib/`、`bin/`）构建独立 CMake 工程，严格校验公开头文件传递闭环（如 `yacut/config.hpp`、`yacut/sdk.hpp`、`yacut/editor/editor.hpp` 及其传递依赖如 `frame_output.hpp` / `export_checkpoint.hpp` 与平台后端头文件无缺失）、`find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut` 符号导出，以及运行期 `yacut::register_default_backends()` 与 `probe_media()` 自检；发版前也可通过 `scripts/build/release-gate.py` 一键串联本地发版门禁：
 
 ```bash
 # C++20 SDK 离线消费冒烟测试
@@ -327,6 +351,7 @@ docker run --rm -v "$(pwd):/work" yacut-cli:latest validate /work/draft.json --j
 | **增量 `clang-tidy` 静态分析** | `python3 scripts/ci/clang-tidy-diff.py --build-dir build/dev --base origin/master` | 本次变更 `.cpp` 及 include 变更头文件的 TU `--warnings-as-errors=*` 零诊断（Objective-C++ `.mm` 在 Linux 自动列出跳过） |
 | **代码重复度双门禁（`jscpd`）** | `python3 scripts/ci/jscpd-check.py --target src --threshold 0.5 --base origin/master --max-new-clones 0` | `src/` 全量重复率 `<= 0.5%` 且本次改动行 `0` 新增克隆（无 Node.js 环境时提示并优雅返回 0） |
 | **iOS 15+ 零警告构建（macOS）** | `./scripts/ios/build-ios-preview.sh --sim && ./scripts/ios/build-ios-preview.sh --device` | C++ 核心开启 `YACUT_WARNINGS_AS_ERRORS=ON` + `GPL=OFF`，`YACut.framework` 与 `YACutPreview.app` 零警告编过；发版前追加 `--xcframework --release` |
+| **Android 8.0+ 零警告构建** | `cmake --preset android-arm64 && cmake --build --preset android-arm64 && ./scripts/android/build-android-preview.sh` | C++ 核心开启 `YACUT_WARNINGS_AS_ERRORS=ON` + `GPL=OFF` + 纯 LGPL FFmpeg，`yacut-sdk-debug.aar` 与 `app-debug.apk` 零警告编过（`arm64-v8a` 16KB ELF 对齐）；发版前追加 `--sdk-only --release` |
 
 ---
 
