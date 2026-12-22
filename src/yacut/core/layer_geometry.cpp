@@ -4,6 +4,7 @@
 #include "yacut/core/layer_geometry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 

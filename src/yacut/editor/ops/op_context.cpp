@@ -5,6 +5,7 @@
 #include "yacut/editor/ops/ops.hpp"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 #include "yacut/editor/clip_decode_session.hpp"
@@ -370,22 +371,28 @@ std::shared_ptr<const core::BakedColorLut3D> OpContext::resolve_asset_idt_lut(
 }
 
 hal::ColorInfo OpContext::resolve_asset_source_color(
-    core::AssetId asset_id, const hal::ColorInfo& decoded_color) const noexcept {
+    core::AssetId asset_id, const hal::ColorInfo& decoded_color) const noexcept try {
   if (asset_id == 0) {
     return decoded_color;
   }
   std::lock_guard<std::mutex> lock(mutex);
   const auto it = asset_idts_.find(asset_id);
-  if (it == asset_idts_.end() || !it->second.color_override.has_value()) {
+  if (it == asset_idts_.end()) {
+    return decoded_color;
+  }
+  const std::optional<hal::ColorInfo>& color_override = it->second.color_override;
+  if (!color_override.has_value()) {
     return decoded_color;
   }
   hal::ColorInfo out = decoded_color;
-  const hal::ColorInfo& ov = *it->second.color_override;
+  const hal::ColorInfo& ov = *color_override;
   if (ov.primaries != hal::ColorPrimaries::unspecified) out.primaries = ov.primaries;
   if (ov.transfer != hal::TransferFunction::unspecified) out.transfer = ov.transfer;
   if (ov.matrix != hal::MatrixCoefficients::unspecified) out.matrix = ov.matrix;
   if (ov.range != hal::ColorRange::unspecified) out.range = ov.range;
   return out;
+} catch (...) {
+  return decoded_color;
 }
 
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {
@@ -423,14 +430,18 @@ void OpContext::set_image_cache_budget(std::size_t max_entries, std::size_t max_
   return;
 }
 
-std::size_t OpContext::image_cache_size() const noexcept {
+std::size_t OpContext::image_cache_size() const noexcept try {
   std::lock_guard<std::mutex> lock(mutex);
   return image_cache_.size();
+} catch (...) {
+  return 0;
 }
 
-std::size_t OpContext::image_cache_bytes() const noexcept {
+std::size_t OpContext::image_cache_bytes() const noexcept try {
   std::lock_guard<std::mutex> lock(mutex);
   return image_cache_.bytes();
+} catch (...) {
+  return 0;
 }
 
 text::FontRegistrySnapshot OpContext::font_snapshot() const {
@@ -453,7 +464,7 @@ std::optional<core::LayerCrop> OpContext::find_text_content_rect(core::ClipId cl
                                          : std::nullopt;
 }
 
-void OpContext::shutdown() noexcept {
+void OpContext::shutdown() noexcept try {
   if (session_manager_ != nullptr) {
     session_manager_->clear_idle();
   }
@@ -470,6 +481,8 @@ void OpContext::shutdown() noexcept {
   if (probe_cache_ != nullptr) {
     probe_cache_->clear();
   }
+} catch (...) {
+  return;
 }
 
 }  // namespace yacut::editor

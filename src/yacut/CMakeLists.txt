@@ -69,6 +69,7 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/cancel_view.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/effect_params.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/epoch_source.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/frame_output.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/frame_ref.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/media_clock.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/runtime/rational_fps.hpp"
@@ -88,6 +89,7 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_validator.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/editor/editor.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/editor/editor_content.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/editor/export_checkpoint.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/editor/exporter.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/editor/grabber.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/editor/media_audio_analyze.hpp"
@@ -121,6 +123,8 @@ if(TARGET yacut_editor)
   endif()
   if(WIN32 AND TARGET yacut::platform_windows)
     list(APPEND _yacut_public_headers
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/mf_audio_decoder.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/mf_audio_encoder.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/wasapi_audio_output.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/windows_backends.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/windows/win32_display_color.hpp"
@@ -138,6 +142,7 @@ if(TARGET yacut_editor)
     endif()
   elseif(UNIX AND TARGET yacut::platform_linux)
     list(APPEND _yacut_public_headers
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/linux/alsa_audio_output.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/linux/linux_backends.hpp"
     )
   endif()

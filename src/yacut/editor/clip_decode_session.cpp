@@ -3,6 +3,7 @@
 
 #include "yacut/editor/clip_decode_session.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

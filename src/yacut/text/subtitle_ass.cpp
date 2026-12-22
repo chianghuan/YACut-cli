@@ -4,6 +4,7 @@
 #include "yacut/text/subtitle_codec.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -155,13 +156,8 @@ void parse_ass_overrides(std::string_view block, const std::vector<SubtitleStyle
       }
     } else if (!tag.empty() && (tag[0] == 'r' || tag[0] == 'R')) {
       const std::string_view target = trim_ascii(tag.substr(1));
-      if (target.empty()) {
-        st = base_span;
-      } else if (const SubtitleStyle* found = find_ass_style(styles, target); found != nullptr) {
-        st = span_style_from_base(found);
-      } else {
-        st = base_span;
-      }
+      const SubtitleStyle* found = target.empty() ? nullptr : find_ass_style(styles, target);
+      st = (found != nullptr) ? span_style_from_base(found) : base_span;
       has_style = true;
     } else if (istarts_with_ascii(tag, "fn")) {
       const std::string_view fname = trim_ascii(tag.substr(2));

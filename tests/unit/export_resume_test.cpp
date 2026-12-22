@@ -19,8 +19,10 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "yacut/config.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/dsp/loudness.hpp"
 #include "yacut/draft/draft_asset.hpp"
@@ -85,6 +87,37 @@ struct TempDirGuard {
     std::filesystem::remove_all(dir, ec);
   }
 };
+
+std::string test_video_container_format() {
+#if YACUT_ALLOW_GPL_CODECS
+  return "mp4";
+#else
+  return "mov";
+#endif
+}
+
+std::string test_video_container_ext() {
+#if YACUT_ALLOW_GPL_CODECS
+  return ".mp4";
+#else
+  return ".mov";
+#endif
+}
+
+void configure_test_soft_video(ExportConfig& cfg, RationalFps fps) {
+  cfg.container.format = test_video_container_format();
+  cfg.video.enabled = true;
+#if YACUT_ALLOW_GPL_CODECS
+  cfg.video.codec = yacut::hal::VideoCodec::h264;
+#else
+  cfg.video.codec = yacut::hal::VideoCodec::prores;
+  cfg.video.profile = yacut::hal::VideoProfile::prores_422;
+#endif
+  cfg.video.fps = fps;
+  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
+  cfg.video.preferred_backend = "__force_soft_fallback__";
+  cfg.video.allow_software_fallback = true;
+}
 
 std::filesystem::path test_media_720p_dir() {
   return std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "media-720p";
@@ -270,9 +303,21 @@ DecodedVideoY decode_all_y_planes(const std::filesystem::path& mp4) {
       }
       std::vector<std::uint8_t> yuv(lay->total_bytes());
       if (decoder.copy_yuv(f.value().frame, yuv).ok()) {
-        const std::size_t y_len = static_cast<std::size_t>(out.width) * out.height;
-        if (yuv.size() >= y_len) {
-          out.y_planes.emplace_back(yuv.begin(), yuv.begin() + static_cast<std::ptrdiff_t>(y_len));
+        const std::size_t y_samples = static_cast<std::size_t>(out.width) * out.height;
+        if (lay->bytes_per_sample == 2U) {
+          if (yuv.size() >= y_samples * 2U) {
+            std::vector<std::uint8_t> y8(y_samples);
+            for (std::size_t i = 0; i < y_samples; ++i) {
+              const std::uint32_t lo = yuv[2U * i];
+              const std::uint32_t hi = yuv[2U * i + 1U];
+              const std::uint32_t s10 = lo | (hi << 8U);
+              y8[i] = static_cast<std::uint8_t>(std::min<std::uint32_t>(s10 >> 2U, 255U));
+            }
+            out.y_planes.push_back(std::move(y8));
+          }
+        } else if (yuv.size() >= y_samples) {
+          out.y_planes.emplace_back(yuv.begin(),
+                                    yuv.begin() + static_cast<std::ptrdiff_t>(y_samples));
         }
       }
     }
@@ -535,8 +580,8 @@ TEST(ExportResume, TwoPausesAt30And70PercentMatchUninterruptedOutput) {
   ASSERT_TRUE(std::filesystem::exists(audio_src));
 
   TempDirGuard tmp("yacut_export_resume_two_pauses");
-  const std::filesystem::path oneshot_mp4 = tmp.dir / "oneshot.mp4";
-  const std::filesystem::path resumed_mp4 = tmp.dir / "resumed.mp4";
+  const std::filesystem::path oneshot_mp4 = tmp.dir / ("oneshot" + test_video_container_ext());
+  const std::filesystem::path resumed_mp4 = tmp.dir / ("resumed" + test_video_container_ext());
 
   // 3.0s @ 30fps = 90 帧，确保软编运行足够稳定以便在 ~30% 与 ~70% 精确暂停两次。
   const std::string draft_json =
@@ -546,16 +591,10 @@ TEST(ExportResume, TwoPausesAt30And70PercentMatchUninterruptedOutput) {
   auto make_config = [](const std::filesystem::path& out_path) {
     ExportConfig cfg{};
     cfg.output_path = out_path.string();
-    cfg.container.format = "mp4";
-    cfg.container.fast_start = true;
-    cfg.video.enabled = true;
-    cfg.video.codec = yacut::hal::VideoCodec::h264;
-    cfg.video.fps = RationalFps{30, 1};
-    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-    cfg.video.closed_gop = true;
     // 固定走软件编码器确保单段对照与多段续导采用完全一致的编码器参数，便于严格 PSNR 对齐。
-    cfg.video.preferred_backend = "__force_soft_fallback__";
-    cfg.video.allow_software_fallback = true;
+    configure_test_soft_video(cfg, RationalFps{30, 1});
+    cfg.container.fast_start = true;
+    cfg.video.closed_gop = true;
     cfg.audio.enabled = true;
     cfg.audio.codec = AudioExportCodec::aac_lc;
     cfg.audio.sample_rate = 48000;
@@ -797,8 +836,8 @@ TEST(ExportResume, TwoPassLufsCachesMeasuredLufsAcrossPause) {
   ASSERT_TRUE(std::filesystem::exists(audio_src));
 
   TempDirGuard tmp("yacut_export_resume_lufs");
-  const std::filesystem::path oneshot_mp4 = tmp.dir / "oneshot_lufs.mp4";
-  const std::filesystem::path resumed_mp4 = tmp.dir / "resumed_lufs.mp4";
+  const std::filesystem::path oneshot_mp4 = tmp.dir / ("oneshot_lufs" + test_video_container_ext());
+  const std::filesystem::path resumed_mp4 = tmp.dir / ("resumed_lufs" + test_video_container_ext());
   const std::string draft_json =
       make_av_draft(video_src.filename().string(), audio_src.filename().string(), 320, 180, 2000);
   auto opener = std::make_shared<FileExistsOpener>();
@@ -806,10 +845,7 @@ TEST(ExportResume, TwoPassLufsCachesMeasuredLufsAcrossPause) {
   auto make_cfg = [](const std::filesystem::path& out_path) {
     ExportConfig cfg{};
     cfg.output_path = out_path.string();
-    cfg.container.format = "mp4";
-    cfg.video.fps = RationalFps{30, 1};
-    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-    cfg.video.preferred_backend = "__force_soft_fallback__";
+    configure_test_soft_video(cfg, RationalFps{30, 1});
     cfg.audio.enabled = true;
     cfg.audio.codec = AudioExportCodec::aac_lc;
     cfg.audio.sample_rate = 48000;
@@ -891,7 +927,7 @@ TEST(ExportResume, RejectsFingerprintMismatchMissingSegmentAndDiscardCleansStagi
   ASSERT_TRUE(std::filesystem::exists(audio_src));
 
   TempDirGuard tmp("yacut_export_resume_validate");
-  const std::filesystem::path out_mp4 = tmp.dir / "target.mp4";
+  const std::filesystem::path out_mp4 = tmp.dir / ("target" + test_video_container_ext());
   {
     std::ofstream existing(out_mp4, std::ios::binary | std::ios::trunc);
     existing << "PREEXISTING_SENTINEL";
@@ -905,9 +941,7 @@ TEST(ExportResume, RejectsFingerprintMismatchMissingSegmentAndDiscardCleansStagi
 
   ExportConfig cfg{};
   cfg.output_path = out_mp4.string();
-  cfg.video.fps = RationalFps{30, 1};
-  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-  cfg.video.preferred_backend = "__force_soft_fallback__";
+  configure_test_soft_video(cfg, RationalFps{30, 1});
 
   auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
   ASSERT_TRUE(created.has_value());
@@ -963,14 +997,12 @@ TEST(ExportResume, NtscRationalTimebaseAndPureAudioWavResume) {
 
   // 1) NTSC 23.976fps 子区间 [200ms, 2200ms] 暂停续导 -> 精确 1/24000 时间基与 1001 刻度步长。
   {
-    const std::filesystem::path ntsc_mp4 = tmp.dir / "ntsc_resumed.mp4";
+    const std::filesystem::path ntsc_mp4 = tmp.dir / ("ntsc_resumed" + test_video_container_ext());
     const std::string draft_json = make_av_draft(video_src.filename().string(),
                                                  audio_src.filename().string(), 320, 180, 2600);
     ExportConfig cfg{};
     cfg.output_path = ntsc_mp4.string();
-    cfg.video.fps = RationalFps::ntsc_23_976();
-    cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-    cfg.video.preferred_backend = "__force_soft_fallback__";
+    configure_test_soft_video(cfg, RationalFps::ntsc_23_976());
     cfg.audio.enabled = true;
     cfg.audio.sample_rate = 44100;
     cfg.export_in = std::chrono::milliseconds(200);
@@ -1055,7 +1087,7 @@ TEST(ExportResume, EquivalentJsonFormattingProducesIdenticalFingerprintAndResume
   ASSERT_TRUE(std::filesystem::exists(audio_src));
 
   TempDirGuard tmp("yacut_export_resume_canonical_json");
-  const std::filesystem::path out_mp4 = tmp.dir / "canonical.mp4";
+  const std::filesystem::path out_mp4 = tmp.dir / ("canonical" + test_video_container_ext());
   auto opener = std::make_shared<FileExistsOpener>();
 
   const std::string vname = video_src.filename().string();
@@ -1108,9 +1140,7 @@ TEST(ExportResume, EquivalentJsonFormattingProducesIdenticalFingerprintAndResume
 
   ExportConfig cfg{};
   cfg.output_path = out_mp4.string();
-  cfg.video.fps = RationalFps{30, 1};
-  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-  cfg.video.preferred_backend = "__force_soft_fallback__";
+  configure_test_soft_video(cfg, RationalFps{30, 1});
   cfg.audio.enabled = true;
 
   ExportCheckpoint cp_compact;
@@ -1155,7 +1185,7 @@ TEST(ExportResume, RejectsRichTextStyleOnlyMutations) {
   ASSERT_TRUE(std::filesystem::exists(video_src));
 
   TempDirGuard tmp("yacut_export_resume_richtext");
-  const std::filesystem::path out_mp4 = tmp.dir / "richtext.mp4";
+  const std::filesystem::path out_mp4 = tmp.dir / ("richtext" + test_video_container_ext());
   auto opener = std::make_shared<FileExistsOpener>();
 
   auto make_rich_text_draft = [&](double font_size, double stroke_width,
@@ -1174,9 +1204,7 @@ TEST(ExportResume, RejectsRichTextStyleOnlyMutations) {
 
   ExportConfig cfg{};
   cfg.output_path = out_mp4.string();
-  cfg.video.fps = RationalFps{30, 1};
-  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-  cfg.video.preferred_backend = "__force_soft_fallback__";
+  configure_test_soft_video(cfg, RationalFps{30, 1});
   cfg.audio.enabled = false;
 
   auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
@@ -1220,7 +1248,7 @@ TEST(ExportResume, RejectsInPlaceModifiedReferencedAssetFile) {
   TempDirGuard tmp("yacut_export_resume_asset_meta");
   const std::filesystem::path local_video = tmp.dir / "clip.mp4";
   const std::filesystem::path local_audio = tmp.dir / "bgm.m4a";
-  const std::filesystem::path out_mp4 = tmp.dir / "out.mp4";
+  const std::filesystem::path out_mp4 = tmp.dir / ("out" + test_video_container_ext());
   std::filesystem::copy_file(video_src, local_video);
   std::filesystem::copy_file(audio_src, local_audio);
 
@@ -1229,9 +1257,7 @@ TEST(ExportResume, RejectsInPlaceModifiedReferencedAssetFile) {
 
   ExportConfig cfg{};
   cfg.output_path = out_mp4.string();
-  cfg.video.fps = RationalFps{30, 1};
-  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
-  cfg.video.preferred_backend = "__force_soft_fallback__";
+  configure_test_soft_video(cfg, RationalFps{30, 1});
   cfg.audio.enabled = true;
 
   ExportCheckpoint cp;
