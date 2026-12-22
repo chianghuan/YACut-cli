@@ -97,7 +97,7 @@ fi
 if [[ "${NEED_MERGE}" -eq 1 ]]; then
   echo "[YACutSDK] 合并 ${#LIBS[@]} 个静态库 -> ${OUT_LIB}"
   TMP_LIB="${OUT_LIB}.tmp.$$"
-  xcrun libtool -static -o "${TMP_LIB}" "${LIBS[@]}"
+  xcrun libtool -static -no_warning_for_no_symbols -o "${TMP_LIB}" "${LIBS[@]}"
   mv -f "${TMP_LIB}" "${OUT_LIB}"
 else
   echo "[YACutSDK] ${OUT_LIB} 已是最新，跳过合并"

@@ -34,11 +34,16 @@ struct MetricsOverlayView: View {
                             .truncationMode(.middle)
                             .frame(width: 126, alignment: .leading)
                             .foregroundColor(.white.opacity(0.88))
-                        Text(String(format: "%.1f / %.1f ms", item.p50Ms, item.p95Ms))
-                            .foregroundColor(latencyColor(item.p50Ms))
                         if item.hasPresent {
+                            // 汇点节点（editor.sink / audio.realtime_sink）的 wall 包含预渲染提前等待，
+                            // 真正上屏耗时为 presentP50Ms，按 presentP50Ms 着色避免把健康的提前缓冲误标红。
                             Text(String(format: "pres %.1fms", item.presentP50Ms))
-                                .foregroundColor(.white.opacity(0.65))
+                                .foregroundColor(latencyColor(item.presentP50Ms))
+                            Text(String(format: "(buf %.0fms)", item.p50Ms))
+                                .foregroundColor(.white.opacity(0.55))
+                        } else {
+                            Text(String(format: "%.1f / %.1f ms", item.p50Ms, item.p95Ms))
+                                .foregroundColor(latencyColor(item.p50Ms))
                         }
                     }
                     .font(.system(size: 10, design: .monospaced))

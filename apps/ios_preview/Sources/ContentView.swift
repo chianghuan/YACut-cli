@@ -8,6 +8,7 @@ import YACut
 
 private enum ActivePreviewSheet: String, Identifiable {
     case draftPicker
+    case draftJson
     case export
     case photoPicker
     case filePicker
@@ -113,6 +114,8 @@ struct ContentView: View {
                         }
                     }
                 )
+            case .draftJson:
+                DraftJsonSheet(viewModel: viewModel)
             case .export:
                 ExportSheet(viewModel: viewModel)
             case .photoPicker:
@@ -171,11 +174,11 @@ struct ContentView: View {
                     .foregroundColor(.white.opacity(0.9))
             }
 
-            // 缩放模式切换
-            Button(action: { viewModel.toggleFillMode() }) {
-                Image(systemName: viewModel.isAspectFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            // 查看当前草稿 JSON / 渲染计划
+            Button(action: { activeSheet = .draftJson }) {
+                Image(systemName: "doc.text")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(viewModel.isAspectFill ? accentColor : .white.opacity(0.85))
+                    .foregroundColor(.white.opacity(0.88))
                     .frame(width: 32, height: 32)
                     .background(cardBackground)
                     .cornerRadius(8)

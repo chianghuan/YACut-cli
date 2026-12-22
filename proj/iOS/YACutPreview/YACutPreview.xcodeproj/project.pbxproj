@@ -8,10 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		A10000020000000000000002 /* YACutPreviewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000002 /* YACutPreviewApp.swift */; };
+		A10000010000000000000001 /* PreviewEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000010000000000000001 /* PreviewEngine.swift */; };
 		A10000030000000000000003 /* PreviewViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000003 /* PreviewViewModel.swift */; };
 		A10000040000000000000004 /* MetalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000004 /* MetalCanvasView.swift */; };
 		A10000050000000000000005 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000005 /* ContentView.swift */; };
 		A10000060000000000000006 /* DraftPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000060000000000000006 /* DraftPickerSheet.swift */; };
+		A10000110000000000000011 /* DraftJsonSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000120000000000000012 /* DraftJsonSheet.swift */; };
 		A10000070000000000000007 /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000070000000000000007 /* ExportSheet.swift */; };
 		A10000080000000000000008 /* MetricsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000008 /* MetricsOverlayView.swift */; };
 		A10000090000000000000009 /* YACut.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000200000000000000020 /* YACut.framework */; };
@@ -34,10 +36,12 @@
 
 /* Begin PBXFileReference section */
 		A20000020000000000000002 /* YACutPreviewApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YACutPreviewApp.swift; path = ../../../apps/ios_preview/Sources/YACutPreviewApp.swift; sourceTree = "<group>"; };
+		A20000010000000000000001 /* PreviewEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PreviewEngine.swift; path = ../../../apps/ios_preview/Sources/PreviewEngine.swift; sourceTree = "<group>"; };
 		A20000030000000000000003 /* PreviewViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PreviewViewModel.swift; path = ../../../apps/ios_preview/Sources/PreviewViewModel.swift; sourceTree = "<group>"; };
 		A20000040000000000000004 /* MetalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MetalCanvasView.swift; path = ../../../apps/ios_preview/Sources/MetalCanvasView.swift; sourceTree = "<group>"; };
 		A20000050000000000000005 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = ../../../apps/ios_preview/Sources/ContentView.swift; sourceTree = "<group>"; };
 		A20000060000000000000006 /* DraftPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DraftPickerSheet.swift; path = ../../../apps/ios_preview/Sources/DraftPickerSheet.swift; sourceTree = "<group>"; };
+		A20000120000000000000012 /* DraftJsonSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DraftJsonSheet.swift; path = ../../../apps/ios_preview/Sources/DraftJsonSheet.swift; sourceTree = "<group>"; };
 		A20000070000000000000007 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExportSheet.swift; path = ../../../apps/ios_preview/Sources/ExportSheet.swift; sourceTree = "<group>"; };
 		A20000080000000000000008 /* MetricsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MetricsOverlayView.swift; path = ../../../apps/ios_preview/Sources/MetricsOverlayView.swift; sourceTree = "<group>"; };
 		A20000090000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ../../../apps/ios_preview/Info.plist; sourceTree = "<group>"; };
@@ -72,10 +76,12 @@
 			isa = PBXGroup;
 			children = (
 				A20000020000000000000002 /* YACutPreviewApp.swift */,
+				A20000010000000000000001 /* PreviewEngine.swift */,
 				A20000030000000000000003 /* PreviewViewModel.swift */,
 				A20000040000000000000004 /* MetalCanvasView.swift */,
 				A20000050000000000000005 /* ContentView.swift */,
 				A20000060000000000000006 /* DraftPickerSheet.swift */,
+				A20000120000000000000012 /* DraftJsonSheet.swift */,
 				A20000070000000000000007 /* ExportSheet.swift */,
 				A20000080000000000000008 /* MetricsOverlayView.swift */,
 				A20000090000000000000009 /* Info.plist */,
@@ -201,10 +207,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000020000000000000002 /* YACutPreviewApp.swift in Sources */,
+				A10000010000000000000001 /* PreviewEngine.swift in Sources */,
 				A10000030000000000000003 /* PreviewViewModel.swift in Sources */,
 				A10000040000000000000004 /* MetalCanvasView.swift in Sources */,
 				A10000050000000000000005 /* ContentView.swift in Sources */,
 				A10000060000000000000006 /* DraftPickerSheet.swift in Sources */,
+				A10000110000000000000011 /* DraftJsonSheet.swift in Sources */,
 				A10000070000000000000007 /* ExportSheet.swift in Sources */,
 				A10000080000000000000008 /* MetricsOverlayView.swift in Sources */,
 			);

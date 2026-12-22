@@ -64,11 +64,16 @@ final class MetalHostingUIView: UIView {
             didNotifyReady = true
             lastWidthPx = w
             lastHeightPx = h
-            onLayerReady?(metalLayer, w, h)
+            let layer = metalLayer
+            DispatchQueue.main.async { [weak self] in
+                self?.onLayerReady?(layer, w, h)
+            }
         } else if w != lastWidthPx || h != lastHeightPx {
             lastWidthPx = w
             lastHeightPx = h
-            onDrawableResize?(w, h)
+            DispatchQueue.main.async { [weak self] in
+                self?.onDrawableResize?(w, h)
+            }
         }
     }
 }

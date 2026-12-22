@@ -8,18 +8,39 @@
 
 /* Begin PBXBuildFile section */
 		B10000010000000000000001 /* YACut.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000010000000000000001 /* YACut.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		B10000020000000000000002 /* YACutPreviewEngine.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000020000000000000002 /* YACutPreviewEngine.h */; settings = {ATTRIBUTES = (Public, ); }; };
-		B10000030000000000000003 /* YACutPreviewEngine.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000030000000000000003 /* YACutPreviewEngine.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
-		B10000040000000000000004 /* YACutVersion.m in Sources */ = {isa = PBXBuildFile; fileRef = B20000040000000000000004 /* YACutVersion.m */; };
+		B10000020000000000000002 /* YACutTypes.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000020000000000000002 /* YACutTypes.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000030000000000000003 /* YACutMediaProbe.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000030000000000000003 /* YACutMediaProbe.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000040000000000000004 /* YACutPlayer.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000040000000000000004 /* YACutPlayer.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000050000000000000005 /* YACutExporter.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000050000000000000005 /* YACutExporter.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000060000000000000006 /* YACutGrabber.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000060000000000000006 /* YACutGrabber.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000070000000000000007 /* YACutEditor.h in Headers */ = {isa = PBXBuildFile; fileRef = B20000070000000000000007 /* YACutEditor.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B10000110000000000000011 /* YACutTypes.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000110000000000000011 /* YACutTypes.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000120000000000000012 /* YACutMediaProbe.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000120000000000000012 /* YACutMediaProbe.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000130000000000000013 /* YACutPlayer.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000130000000000000013 /* YACutPlayer.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000140000000000000014 /* YACutExporter.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000140000000000000014 /* YACutExporter.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000150000000000000015 /* YACutGrabber.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000150000000000000015 /* YACutGrabber.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000160000000000000016 /* YACutEditor.mm in Sources */ = {isa = PBXBuildFile; fileRef = B20000160000000000000016 /* YACutEditor.mm */; settings = {COMPILER_FLAGS = "-fobjc-arc"; }; };
+		B10000170000000000000017 /* YACutVersion.m in Sources */ = {isa = PBXBuildFile; fileRef = B20000170000000000000017 /* YACutVersion.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		B20000010000000000000001 /* YACut.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = YACut.h; sourceTree = "<group>"; };
-		B20000020000000000000002 /* YACutPreviewEngine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = YACutPreviewEngine.h; path = ../../../apps/ios_preview/Bridge/YACutPreviewEngine.h; sourceTree = "<group>"; };
-		B20000030000000000000003 /* YACutPreviewEngine.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = YACutPreviewEngine.mm; path = ../../../apps/ios_preview/Bridge/YACutPreviewEngine.mm; sourceTree = "<group>"; };
-		B20000040000000000000004 /* YACutVersion.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = YACutVersion.m; sourceTree = "<group>"; };
-		B20000050000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		B20000060000000000000006 /* build_yacut_sdk.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = build_yacut_sdk.sh; path = ../scripts/build_yacut_sdk.sh; sourceTree = "<group>"; };
+		B20000020000000000000002 /* YACutTypes.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutTypes.h; sourceTree = "<group>"; };
+		B20000030000000000000003 /* YACutMediaProbe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutMediaProbe.h; sourceTree = "<group>"; };
+		B20000040000000000000004 /* YACutPlayer.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutPlayer.h; sourceTree = "<group>"; };
+		B20000050000000000000005 /* YACutExporter.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutExporter.h; sourceTree = "<group>"; };
+		B20000060000000000000006 /* YACutGrabber.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutGrabber.h; sourceTree = "<group>"; };
+		B20000070000000000000007 /* YACutEditor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Public/YACutEditor.h; sourceTree = "<group>"; };
+		B20000100000000000000010 /* YACutInternal.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Sources/YACutInternal.h; sourceTree = "<group>"; };
+		B20000110000000000000011 /* YACutTypes.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutTypes.mm; sourceTree = "<group>"; };
+		B20000120000000000000012 /* YACutMediaProbe.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutMediaProbe.mm; sourceTree = "<group>"; };
+		B20000130000000000000013 /* YACutPlayer.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutPlayer.mm; sourceTree = "<group>"; };
+		B20000140000000000000014 /* YACutExporter.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutExporter.mm; sourceTree = "<group>"; };
+		B20000150000000000000015 /* YACutGrabber.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutGrabber.mm; sourceTree = "<group>"; };
+		B20000160000000000000016 /* YACutEditor.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = Sources/YACutEditor.mm; sourceTree = "<group>"; };
+		B20000170000000000000017 /* YACutVersion.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Sources/YACutVersion.m; sourceTree = "<group>"; };
+		B20000200000000000000020 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B20000210000000000000021 /* build_yacut_sdk.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = build_yacut_sdk.sh; path = ../scripts/build_yacut_sdk.sh; sourceTree = "<group>"; };
 		B20000FF00000000000000FF /* YACut.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = YACut.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -37,28 +58,47 @@
 		B40000000000000000000000 = {
 			isa = PBXGroup;
 			children = (
-				B40000010000000000000001 /* YACut */,
+				B40000010000000000000001 /* Public */,
+				B40000040000000000000004 /* Sources */,
 				B40000020000000000000002 /* Scripts */,
 				B40000030000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
 		};
-		B40000010000000000000001 /* YACut */ = {
+		B40000010000000000000001 /* Public */ = {
 			isa = PBXGroup;
 			children = (
 				B20000010000000000000001 /* YACut.h */,
-				B20000020000000000000002 /* YACutPreviewEngine.h */,
-				B20000030000000000000003 /* YACutPreviewEngine.mm */,
-				B20000040000000000000004 /* YACutVersion.m */,
-				B20000050000000000000005 /* Info.plist */,
+				B20000020000000000000002 /* YACutTypes.h */,
+				B20000030000000000000003 /* YACutMediaProbe.h */,
+				B20000040000000000000004 /* YACutPlayer.h */,
+				B20000050000000000000005 /* YACutExporter.h */,
+				B20000060000000000000006 /* YACutGrabber.h */,
+				B20000070000000000000007 /* YACutEditor.h */,
+				B20000200000000000000020 /* Info.plist */,
 			);
-			name = YACut;
+			name = Public;
+			sourceTree = "<group>";
+		};
+		B40000040000000000000004 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				B20000100000000000000010 /* YACutInternal.h */,
+				B20000110000000000000011 /* YACutTypes.mm */,
+				B20000120000000000000012 /* YACutMediaProbe.mm */,
+				B20000130000000000000013 /* YACutPlayer.mm */,
+				B20000140000000000000014 /* YACutExporter.mm */,
+				B20000150000000000000015 /* YACutGrabber.mm */,
+				B20000160000000000000016 /* YACutEditor.mm */,
+				B20000170000000000000017 /* YACutVersion.m */,
+			);
+			name = Sources;
 			sourceTree = "<group>";
 		};
 		B40000020000000000000002 /* Scripts */ = {
 			isa = PBXGroup;
 			children = (
-				B20000060000000000000006 /* build_yacut_sdk.sh */,
+				B20000210000000000000021 /* build_yacut_sdk.sh */,
 			);
 			name = Scripts;
 			sourceTree = "<group>";
@@ -79,7 +119,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000010000000000000001 /* YACut.h in Headers */,
-				B10000020000000000000002 /* YACutPreviewEngine.h in Headers */,
+				B10000020000000000000002 /* YACutTypes.h in Headers */,
+				B10000030000000000000003 /* YACutMediaProbe.h in Headers */,
+				B10000040000000000000004 /* YACutPlayer.h in Headers */,
+				B10000050000000000000005 /* YACutExporter.h in Headers */,
+				B10000060000000000000006 /* YACutGrabber.h in Headers */,
+				B10000070000000000000007 /* YACutEditor.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -90,8 +135,8 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = B60000020000000000000002 /* Build configuration list for PBXNativeTarget "YACut" */;
 			buildPhases = (
-				B70000010000000000000001 /* Build YACut C++ Core (CMake) */,
 				B80000000000000000000001 /* Headers */,
+				B70000010000000000000001 /* Build YACut C++ Core (CMake) */,
 				B80000010000000000000001 /* Sources */,
 				B30000010000000000000001 /* Frameworks */,
 				B90000010000000000000001 /* Resources */,
@@ -175,8 +220,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				B10000030000000000000003 /* YACutPreviewEngine.mm in Sources */,
-				B10000040000000000000004 /* YACutVersion.m in Sources */,
+				B10000110000000000000011 /* YACutTypes.mm in Sources */,
+				B10000120000000000000012 /* YACutMediaProbe.mm in Sources */,
+				B10000130000000000000013 /* YACutPlayer.mm in Sources */,
+				B10000140000000000000014 /* YACutExporter.mm in Sources */,
+				B10000150000000000000015 /* YACutGrabber.mm in Sources */,
+				B10000160000000000000016 /* YACutEditor.mm in Sources */,
+				B10000170000000000000017 /* YACutVersion.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -246,9 +296,10 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)",
+					"$(SRCROOT)/Public",
+					"$(SRCROOT)/Sources",
 					"$(SRCROOT)/../../../src",
-					"$(SRCROOT)/../../../apps",
-					"$(SRCROOT)/../../../apps/ios_preview/Bridge",
 					"$(SRCROOT)/../../../build/ios-xcode-sdk/$(PLATFORM_NAME)-$(CONFIGURATION)/generated",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";
@@ -318,9 +369,10 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
+					"$(SRCROOT)",
+					"$(SRCROOT)/Public",
+					"$(SRCROOT)/Sources",
 					"$(SRCROOT)/../../../src",
-					"$(SRCROOT)/../../../apps",
-					"$(SRCROOT)/../../../apps/ios_preview/Bridge",
 					"$(SRCROOT)/../../../build/ios-xcode-sdk/$(PLATFORM_NAME)-$(CONFIGURATION)/generated",
 				);
 				INFOPLIST_FILE = "$(SRCROOT)/Info.plist";

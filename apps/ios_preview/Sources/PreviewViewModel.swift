@@ -27,19 +27,15 @@ struct ExportPresetOption: Identifiable, Hashable {
 }
 
 final class PreviewViewModel: ObservableObject {
-    @Published var snapshot: YACutPreviewSnapshot
+    @Published var snapshot: PreviewSnapshot = PreviewSnapshot()
     @Published var currentTitle: String = "YACut Preview"
     @Published var currentPath: String = ""
     @Published var isLoading: Bool = false
     @Published var errorMessage: String? = nil
     @Published var warnings: [String] = []
     @Published var showMetricsHUD: Bool = false
-    @Published var isAspectFill: Bool = false
     @Published var isScrubbing: Bool = false
     @Published var scrubFraction: Double = 0.0
-
-    @Published var showDraftPicker: Bool = false
-    @Published var showExportSheet: Bool = false
 
     @Published var isExporting: Bool = false
     @Published var exportProgress: Double = 0.0
@@ -58,14 +54,13 @@ final class PreviewViewModel: ObservableObject {
         ExportPresetOption(id: "audio_podcast_m4a", title: "纯音频播客 (M4A)", detail: "AAC · -16 LUFS", fileExtension: "m4a"),
     ]
 
-    private let engine = YACutPreviewEngine()
+    private let engine = PreviewEngine()
     private var pollTimer: AnyCancellable?
     private var hasAttachedLayer: Bool = false
     private var pendingAutoLoad: Bool = true
     private let engineQueue = DispatchQueue(label: "com.yacut.preview.engine", qos: .userInitiated)
 
     init() {
-        self.snapshot = engine.snapshot()
         self.sampleDrafts = PreviewViewModel.discoverBundledDrafts()
         startPolling()
     }
@@ -76,19 +71,22 @@ final class PreviewViewModel: ObservableObject {
     }
 
     func attachMetalLayer(_ layer: CAMetalLayer, widthPx: UInt32, heightPx: UInt32) {
-        engine.attach(layer, drawableWidth: widthPx, drawableHeight: heightPx)
+        engine.attach(metalLayer: layer, drawableWidth: widthPx, drawableHeight: heightPx)
         hasAttachedLayer = true
         if pendingAutoLoad {
             pendingAutoLoad = false
-            // 默认优先加载综合示例 26（特效 + 富文本 + Post-ODT 字幕），其次退回首个可用草稿。
-            if let preferred = sampleDrafts.first(where: { $0.filename.hasPrefix("26-") }) ?? sampleDrafts.first {
-                loadSampleDraft(preferred, autoPlay: true)
+            // 延后到下一 RunLoop 周期触发，避免在 SwiftUI 布局更新阶段修改 @Published 触发警告。
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if let preferred = self.sampleDrafts.first(where: { $0.filename.hasPrefix("26-") }) ?? self.sampleDrafts.first {
+                    self.loadSampleDraft(preferred, autoPlay: true)
+                }
             }
         }
     }
 
     func updateDrawableSize(widthPx: UInt32, heightPx: UInt32) {
-        engine.updateDrawableWidth(widthPx, height: heightPx)
+        engine.updateDrawableSize(width: widthPx, height: heightPx)
     }
 
     func loadSampleDraft(_ item: SampleDraftItem, autoPlay: Bool = true) {
@@ -97,23 +95,23 @@ final class PreviewViewModel: ObservableObject {
 
     func loadFile(atPath path: String, displayTitle: String, autoPlay: Bool = true) {
         guard hasAttachedLayer else { return }
-        isLoading = true
-        errorMessage = nil
-        warnings = []
-        currentTitle = displayTitle
-        currentPath = path
+        DispatchQueue.main.async {
+            self.isLoading = true
+            self.errorMessage = nil
+            self.warnings = []
+            self.currentTitle = displayTitle
+            self.currentPath = path
+        }
 
         engineQueue.async { [weak self] in
             guard let self = self else { return }
-            var outWarnings: NSArray? = nil
-            let err = self.engine.loadFile(atPath: path, autoPlay: autoPlay, warnings: &outWarnings)
+            let result = self.engine.loadFile(atPath: path, autoPlay: autoPlay)
             let snap = self.engine.snapshot()
-            let warnStrings = (outWarnings as? [String]) ?? []
 
             DispatchQueue.main.async {
                 self.isLoading = false
-                self.errorMessage = err
-                self.warnings = warnStrings
+                self.errorMessage = result.errorMessage
+                self.warnings = result.warnings
                 self.snapshot = snap
                 self.scrubFraction = snap.progress
             }
@@ -190,7 +188,7 @@ final class PreviewViewModel: ObservableObject {
     func beginScrub(fraction: Double) {
         isScrubbing = true
         scrubFraction = min(max(fraction, 0.0), 1.0)
-        engine.beginScrub(atFraction: scrubFraction)
+        engine.beginScrub(fraction: scrubFraction)
     }
 
     func scrub(to fraction: Double) {
@@ -203,34 +201,37 @@ final class PreviewViewModel: ObservableObject {
         scrubFraction = clamped
         engine.endScrub(atFraction: clamped)
         isScrubbing = false
-        refreshSnapshotNow()
+        refreshSnapshotAsync()
     }
 
     func toggleLoop() {
         let next = !snapshot.isLooping
         engine.setLoopEnabled(next)
-        refreshSnapshotNow()
+        refreshSnapshotAsync()
     }
 
     func toggleMute() {
         let next = !snapshot.isMuted
         engine.setMuted(next)
-        refreshSnapshotNow()
+        refreshSnapshotAsync()
     }
 
     func setVolume(_ value: Float) {
         engine.setVolume(value)
-        refreshSnapshotNow()
-    }
-
-    func toggleFillMode() {
-        isAspectFill.toggle()
-        engine.setFillModeAspectFill(isAspectFill)
+        refreshSnapshotAsync()
     }
 
     func setBackgrounded(_ backgrounded: Bool) {
         engine.setBackgrounded(backgrounded)
-        refreshSnapshotNow()
+        refreshSnapshotAsync()
+    }
+
+    func currentDraftJson() -> String {
+        engine.currentDraftJson()
+    }
+
+    func currentPlanDump() -> String {
+        engine.currentPlanDump()
     }
 
     func startExport(preset: ExportPresetOption) {
@@ -323,6 +324,12 @@ final class PreviewViewModel: ObservableObject {
             .sink { [weak self] _ in
                 self?.refreshSnapshotNow()
             }
+    }
+
+    private func refreshSnapshotAsync() {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshSnapshotNow()
+        }
     }
 
     private func refreshSnapshotNow() {

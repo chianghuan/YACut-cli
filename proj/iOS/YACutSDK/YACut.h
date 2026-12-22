@@ -3,8 +3,14 @@
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIKit.h>
 
 FOUNDATION_EXPORT double YACutVersionNumber;
 FOUNDATION_EXPORT const unsigned char YACutVersionString[];
 
-#import <YACut/YACutPreviewEngine.h>
+#import <YACut/YACutTypes.h>
+#import <YACut/YACutMediaProbe.h>
+#import <YACut/YACutPlayer.h>
+#import <YACut/YACutExporter.h>
+#import <YACut/YACutGrabber.h>
+#import <YACut/YACutEditor.h>
