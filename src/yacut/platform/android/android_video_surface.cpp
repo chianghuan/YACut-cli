@@ -134,17 +134,27 @@ struct AndroidVideoSurface::Impl {
 
   core::Status present_cpu_rgba_locked(const std::uint8_t* source, std::uint32_t src_w,
                                        std::uint32_t src_h, bool src_is_rgba, std::uint32_t vp_w,
-                                       std::uint32_t vp_h, const core::PresentMapping& mapping) {
+                                       std::uint32_t vp_h, core::FillMode mode,
+                                       const core::PresentMapping& mapping) {
     if (window == nullptr) {
       return core::ErrorCode::surface_lost;
     }
-    if (!cpu_geometry_configured) {
+    bool need_set_geometry = false;
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      need_set_geometry = !cpu_geometry_configured;
+    }
+    if (need_set_geometry) {
       if (ANativeWindow_setBuffersGeometry(window, static_cast<std::int32_t>(vp_w),
                                            static_cast<std::int32_t>(vp_h),
                                            WINDOW_FORMAT_RGBA_8888) != 0) {
         return core::ErrorCode::surface_lost;
       }
-      cpu_geometry_configured = true;
+      std::lock_guard<std::mutex> lock(state_mutex);
+      // 仅当未在并发 set_drawable_size() 中变更尺寸时标记已配置，避免覆盖新尺寸重配需求。
+      if (width == vp_w && height == vp_h) {
+        cpu_geometry_configured = true;
+      }
     }
 
     ANativeWindow_Buffer buffer{};
@@ -163,7 +173,7 @@ struct AndroidVideoSurface::Impl {
     const core::PresentMapping eff_mapping =
         (buf_w == vp_w && buf_h == vp_h)
             ? mapping
-            : core::compute_present_mapping(src_w, src_h, buf_w, buf_h, fill_mode);
+            : core::compute_present_mapping(src_w, src_h, buf_w, buf_h, mode);
 
     // common::blit_present_bgra 仅做通道 R/B 交换与黑边填充（0xFF000000 在 RGBA8 下同为不透明黑）：
     // - 源为 bgra8 -> swap_red_blue = true  -> 输出 RGBA8；
@@ -514,7 +524,7 @@ core::Status AndroidVideoSurface::present_with_subtitle(
       (texture->format == hal::PixelFormat::bgra8 || texture->format == hal::PixelFormat::rgba8)) {
     submitted = impl_->present_cpu_rgba_locked(
         static_cast<const std::uint8_t*>(texture->native_texture), texture->width, texture->height,
-        texture->format == hal::PixelFormat::rgba8, vp_w, vp_h, mapping);
+        texture->format == hal::PixelFormat::rgba8, vp_w, vp_h, mode, mapping);
   } else if (texture->kind == hal::TextureKind::native_texture && renderer_guard != nullptr) {
     // 极端兜底：渲染器输出 GPU 纹理但当前窗口 SwapChain 不可用时，经 IGpuContext::readback 回读后 CPU 上屏。
     const std::size_t rb_bytes =
@@ -538,7 +548,7 @@ core::Status AndroidVideoSurface::present_with_subtitle(
     }
     submitted = impl_->present_cpu_rgba_locked(impl_->cpu_readback_buf.data(), texture->width,
                                                texture->height, /*src_is_rgba=*/true, vp_w, vp_h,
-                                               mapping);
+                                               mode, mapping);
   } else {
     return core::ErrorCode::unsupported_format;
   }

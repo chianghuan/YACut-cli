@@ -566,7 +566,7 @@ class MediaCodecVideoEncoder::Impl {
         static_cast<std::size_t>((config_.height + 1U) / 2U) * 2U;
     const std::size_t frame_bytes = y_bytes + uv_bytes;
 
-    // 送入 1 帧中性黑 YUV 帧 + EOS，收集 CODEC_CONFIG 参数集。
+    // 1. 先单独送入 1 帧中性黑 YUV 帧（flags = 0），避免部分 OMX/Codec2 编码器在同包携带 EOS 时丢弃负载。
     const ssize_t idx = AMediaCodec_dequeueInputBuffer(codec_, 50'000LL);
     if (idx < 0) {
       return false;
@@ -580,27 +580,57 @@ class MediaCodecVideoEncoder::Impl {
     std::memset(dst, 0x10, y_bytes);
     std::memset(dst + y_bytes, 0x80, uv_bytes);
     if (AMediaCodec_queueInputBuffer(codec_, static_cast<std::size_t>(idx), 0, frame_bytes, 0,
-                                     AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != AMEDIA_OK) {
+                                     0U) != AMEDIA_OK) {
       return false;
+    }
+
+    // 2. 先短暂收割已就绪的 CODEC_CONFIG / OUTPUT_FORMAT_CHANGED；若尚未产出则再送独立 0 字节 EOS 冲出。
+    auto has_param_sets = [this]() {
+      std::lock_guard<std::mutex> lock(mutex_);
+      return !parameter_sets_.empty();
+    };
+    for (int poll = 0; poll < 10; ++poll) {
+      if (!drain_outputs(10'000LL, /*probing=*/true).ok()) {
+        return false;
+      }
+      if (has_param_sets()) {
+        return true;
+      }
+    }
+
+    for (int attempt = 0; attempt < 10; ++attempt) {
+      if (!drain_outputs(/*timeout_us=*/0, /*probing=*/true).ok()) {
+        return false;
+      }
+      if (has_param_sets()) {
+        return true;
+      }
+      const ssize_t eos_idx = AMediaCodec_dequeueInputBuffer(codec_, 20'000LL);
+      if (eos_idx >= 0) {
+        if (AMediaCodec_queueInputBuffer(codec_, static_cast<std::size_t>(eos_idx), 0, 0, 0,
+                                         AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != AMEDIA_OK) {
+          return false;
+        }
+        break;
+      }
+      if (eos_idx != AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
+        return false;
+      }
     }
 
     for (int poll = 0; poll < 60; ++poll) {
       if (!drain_outputs(10'000LL, /*probing=*/true).ok()) {
         return false;
       }
-      {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!parameter_sets_.empty()) {
-          return true;
-        }
+      if (has_param_sets()) {
+        return true;
       }
       if (output_eos_seen_) {
         break;
       }
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    return !parameter_sets_.empty();
+    return has_param_sets();
   }
 
   core::Status submit_frame_internal(const core::FrameRef& frame, std::int64_t pts_ticks) {
