@@ -248,7 +248,12 @@ class YACUT_API YACutExporter {
   YACutExporter();
 
   core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
-                        EditorContent content, ExportConfig config, std::uint64_t epoch);
+                        EditorContent content, ExportConfig config, std::uint64_t epoch,
+                        std::string draft_context_hash,
+                        std::vector<std::string> extra_external_paths = {});
+  // 空闲/暂停态草稿 L1 参数或特效包注册表变更时同步刷新快照与上下文哈希（不中断运行态）。
+  void update_draft_context(EditorContent content, std::string draft_context_hash,
+                            std::vector<std::string> extra_external_paths = {});
   // 退出导出态：若正在 running 返回 invalid_argument（防误触掐断导出）；
   // 否则等待工作线程收束、卸下导出 Sink 并立即释放全部编码/封装资源，保留终态快照。
   core::Status deactivate();

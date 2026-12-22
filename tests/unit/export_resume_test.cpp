@@ -1046,3 +1046,234 @@ TEST(ExportResume, NtscRationalTimebaseAndPureAudioWavResume) {
     ASSERT_TRUE(editor.release_resources().ok());
   }
 }
+
+TEST(ExportResume, EquivalentJsonFormattingProducesIdenticalFingerprintAndResumes) {
+  const std::filesystem::path media_dir = test_media_720p_dir();
+  const std::filesystem::path video_src = media_dir / "BigBuckBunny-720p-av.mp4";
+  const std::filesystem::path audio_src = media_dir / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(video_src));
+  ASSERT_TRUE(std::filesystem::exists(audio_src));
+
+  TempDirGuard tmp("yacut_export_resume_canonical_json");
+  const std::filesystem::path out_mp4 = tmp.dir / "canonical.mp4";
+  auto opener = std::make_shared<FileExistsOpener>();
+
+  const std::string vname = video_src.filename().string();
+  const std::string aname = audio_src.filename().string();
+  const std::string draft_compact = make_av_draft(vname, aname, 320, 180, 2000);
+  // 语义完全等价，但顶层与嵌套键顺序打乱且包含多行缩进与多余空白。
+  const std::string draft_reordered_pretty =
+      "{\n"
+      "  \"tracks\": [\n"
+      "    {\n"
+      "      \"clips\": [\n"
+      "        {\n"
+      "          \"source\": { \"out\": 2000, \"in\": 0 },\n"
+      "          \"timeline\": { \"end\": 2000, \"start\": 0 },\n"
+      "          \"has_audio\": false,\n"
+      "          \"layer\": 0,\n"
+      "          \"asset\": \"v1\",\n"
+      "          \"type\": \"video\",\n"
+      "          \"id\": \"cv1\"\n"
+      "        }\n"
+      "      ],\n"
+      "      \"kind\": \"video\",\n"
+      "      \"id\": \"tv1\"\n"
+      "    },\n"
+      "    {\n"
+      "      \"clips\": [\n"
+      "        {\n"
+      "          \"source\": { \"out\": 2000, \"in\": 0 },\n"
+      "          \"timeline\": { \"end\": 2000, \"start\": 0 },\n"
+      "          \"asset\": \"a1\",\n"
+      "          \"type\": \"audio\",\n"
+      "          \"id\": \"ca1\"\n"
+      "        }\n"
+      "      ],\n"
+      "      \"kind\": \"audio\",\n"
+      "      \"id\": \"ta1\"\n"
+      "    }\n"
+      "  ],\n"
+      "  \"assets\": {\n"
+      "    \"a1\": \"" +
+      aname +
+      "\",\n"
+      "    \"v1\": \"" +
+      vname +
+      "\"\n"
+      "  },\n"
+      "  \"canvas\": { \"height\": 180, \"width\": 320 },\n"
+      "  \"version\": 2\n"
+      "}\n";
+
+  ExportConfig cfg{};
+  cfg.output_path = out_mp4.string();
+  cfg.video.fps = RationalFps{30, 1};
+  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
+  cfg.video.preferred_backend = "__force_soft_fallback__";
+  cfg.audio.enabled = true;
+
+  ExportCheckpoint cp_compact;
+  {
+    auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    ASSERT_TRUE(editor.load(draft_compact).ok());
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+
+    std::vector<double> prog;
+    auto cp = run_until_progress_and_pause(editor.exporter(), std::nullopt, 0.25, prog);
+    ASSERT_TRUE(cp.has_value());
+    cp_compact = std::move(cp.value());
+    ASSERT_TRUE(editor.release_resources().ok());
+  }
+
+  // 使用键序打乱且带缩进的等价 JSON 加载新 Editor，续导应严格命中同一指纹并完整收尾。
+  {
+    auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    ASSERT_TRUE(editor.load(draft_reordered_pretty).ok());
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+
+    std::vector<double> prog2;
+    auto cp2 = run_until_progress_and_pause(editor.exporter(), cp_compact, 0.65, prog2);
+    ASSERT_TRUE(cp2.has_value());
+    EXPECT_EQ(cp2.value().draft_fingerprint, cp_compact.draft_fingerprint);
+
+    ASSERT_TRUE(editor.exporter().start_from_checkpoint(cp2.value()).ok());
+    ASSERT_TRUE(editor.exporter().wait().ok());
+    EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+    EXPECT_EQ(editor.exporter().snapshot().committed_frames, std::uint64_t{60});
+    ASSERT_TRUE(editor.release_resources().ok());
+  }
+}
+
+TEST(ExportResume, RejectsRichTextStyleOnlyMutations) {
+  const std::filesystem::path media_dir = test_media_720p_dir();
+  const std::filesystem::path video_src = media_dir / "BigBuckBunny-720p-av.mp4";
+  ASSERT_TRUE(std::filesystem::exists(video_src));
+
+  TempDirGuard tmp("yacut_export_resume_richtext");
+  const std::filesystem::path out_mp4 = tmp.dir / "richtext.mp4";
+  auto opener = std::make_shared<FileExistsOpener>();
+
+  auto make_rich_text_draft = [&](double font_size, double stroke_width,
+                                  const std::string& span_color, int anim_duration_ms) {
+    return R"json({"version":2,"canvas":{"width":320,"height":180},"assets":{"v1":")json" +
+           video_src.filename().string() +
+           R"json("},"tracks":[{"id":"tv1","kind":"video","clips":[{"id":"cv1","type":"video","asset":"v1","layer":0,"has_audio":false,"timeline":{"start":0,"end":2000},"source":{"in":0,"out":2000}}]},{"id":"tt1","kind":"video","clips":[{"id":"ct1","type":"text","text":"Hello World","layer":1,"timeline":{"start":0,"end":2000}}]}],"params":{"clips":{"ct1":{"text_style":{"font_size":)json" +
+           std::to_string(font_size) + R"json(,"stroke_width":)json" +
+           std::to_string(stroke_width) +
+           R"json(,"spans":[{"start":0,"end":5,"color":")json" + span_color +
+           R"json("}],"animators":[{"preset":"fade_up","unit":"word","phase":"in","duration_ms":)json" +
+           std::to_string(anim_duration_ms) + R"json(}]}}}}})json";
+  };
+
+  const std::string base_draft = make_rich_text_draft(48.0, 2.0, "#FF0000FF", 300);
+
+  ExportConfig cfg{};
+  cfg.output_path = out_mp4.string();
+  cfg.video.fps = RationalFps{30, 1};
+  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
+  cfg.video.preferred_backend = "__force_soft_fallback__";
+  cfg.audio.enabled = false;
+
+  auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+  ASSERT_TRUE(editor.load(base_draft).ok());
+  ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+
+  std::vector<double> prog;
+  auto cp_res = run_until_progress_and_pause(editor.exporter(), std::nullopt, 0.25, prog);
+  ASSERT_TRUE(cp_res.has_value());
+  const ExportCheckpoint cp = std::move(cp_res.value());
+
+  // 文本字符串保持 "Hello World" 不变，仅修改富文本样式细节均必须拒绝续导。
+  const std::vector<std::string> mutated_drafts = {
+      make_rich_text_draft(64.0, 2.0, "#FF0000FF", 300),   // 仅改 font_size
+      make_rich_text_draft(48.0, 6.0, "#FF0000FF", 300),   // 仅改 stroke_width
+      make_rich_text_draft(48.0, 2.0, "#00FF00FF", 300),   // 仅改 spans 局部颜色
+      make_rich_text_draft(48.0, 2.0, "#FF0000FF", 600),   // 仅改 animators 时长
+  };
+  for (const std::string& mutated : mutated_drafts) {
+    ASSERT_TRUE(editor.load(mutated).ok());
+    EXPECT_EQ(editor.exporter().start_from_checkpoint(cp).error(), ErrorCode::invalid_argument);
+  }
+
+  // 恢复原始样式后必须可正常续导完成。
+  ASSERT_TRUE(editor.load(base_draft).ok());
+  ASSERT_TRUE(editor.exporter().start_from_checkpoint(cp).ok());
+  ASSERT_TRUE(editor.exporter().wait().ok());
+  EXPECT_EQ(editor.exporter().snapshot().state, ExportState::completed);
+  ASSERT_TRUE(editor.release_resources().ok());
+}
+
+TEST(ExportResume, RejectsInPlaceModifiedReferencedAssetFile) {
+  const std::filesystem::path media_dir = test_media_720p_dir();
+  const std::filesystem::path video_src = media_dir / "BigBuckBunny-720p-av.mp4";
+  const std::filesystem::path audio_src = media_dir / "bgm-11s.m4a";
+  ASSERT_TRUE(std::filesystem::exists(video_src));
+  ASSERT_TRUE(std::filesystem::exists(audio_src));
+
+  TempDirGuard tmp("yacut_export_resume_asset_meta");
+  const std::filesystem::path local_video = tmp.dir / "clip.mp4";
+  const std::filesystem::path local_audio = tmp.dir / "bgm.m4a";
+  const std::filesystem::path out_mp4 = tmp.dir / "out.mp4";
+  std::filesystem::copy_file(video_src, local_video);
+  std::filesystem::copy_file(audio_src, local_audio);
+
+  const std::string draft_json = make_av_draft("clip.mp4", "bgm.m4a", 320, 180, 2000);
+  auto opener = std::make_shared<FileExistsOpener>();
+
+  ExportConfig cfg{};
+  cfg.output_path = out_mp4.string();
+  cfg.video.fps = RationalFps{30, 1};
+  cfg.video.speed_preset = yacut::hal::EncoderSpeedPreset::balanced;
+  cfg.video.preferred_backend = "__force_soft_fallback__";
+  cfg.audio.enabled = true;
+
+  ExportCheckpoint cp;
+  {
+    auto created = YACutEditor::create(EditorConfig{tmp.dir.string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    ASSERT_TRUE(editor.load(draft_json).ok());
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+
+    std::vector<double> prog;
+    auto cp_res = run_until_progress_and_pause(editor.exporter(), std::nullopt, 0.25, prog);
+    ASSERT_TRUE(cp_res.has_value());
+    cp = std::move(cp_res.value());
+    ASSERT_TRUE(editor.release_resources().ok());
+  }
+
+  // 同路径原地修改底层素材文件（大小与 mtime 均变更），草稿 JSON 保持逐字节一致。
+  {
+    std::ofstream append_out(local_audio, std::ios::binary | std::ios::app);
+    const char extra_bytes[] = "YACUT_ASSET_MUTATION";
+    append_out.write(extra_bytes, static_cast<std::streamsize>(sizeof(extra_bytes) - 1U));
+    ASSERT_TRUE(append_out.good());
+  }
+  {
+    std::error_code ec;
+    const auto old_time = std::filesystem::last_write_time(local_audio, ec);
+    if (!ec) {
+      std::filesystem::last_write_time(local_audio, old_time + std::chrono::seconds(2), ec);
+    }
+  }
+
+  {
+    auto created = YACutEditor::create(EditorConfig{tmp.dir.string(), opener});
+    ASSERT_TRUE(created.has_value());
+    YACutEditor& editor = *created.value();
+    ASSERT_TRUE(editor.load(draft_json).ok());
+    ASSERT_TRUE(editor.attach_exporter(cfg).ok());
+    EXPECT_EQ(editor.exporter().start_from_checkpoint(cp).error(), ErrorCode::invalid_argument);
+    ASSERT_TRUE(editor.release_resources().ok());
+  }
+
+  YACutExporter::discard_checkpoint(cp);
+  EXPECT_FALSE(std::filesystem::exists(cp.staging_dir));
+}

@@ -10,18 +10,19 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
-#include <map>
+#include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "yacut/core/color_management.hpp"
 #include "yacut/core/dsp/loudness.hpp"
 #include "yacut/core/platform/atomic_file.hpp"
-#include "yacut/core/runtime/effect_params.hpp"
+#include "yacut/draft/draft_loader.hpp"
 #include "yacut/editor/editor_content.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/effect/sha256.hpp"
@@ -79,15 +80,6 @@ void hash_f32(effect::Sha256& h, float v) noexcept {
   hash_u32(h, bits);
 }
 
-void hash_f64(effect::Sha256& h, double v) noexcept {
-  if (v == 0.0) {
-    v = 0.0;
-  }
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, &v, sizeof(bits));
-  hash_u64(h, bits);
-}
-
 void hash_str(effect::Sha256& h, std::string_view s) noexcept {
   hash_u64(h, static_cast<std::uint64_t>(s.size()));
   h.update(s);
@@ -102,92 +94,39 @@ void hash_color_info(effect::Sha256& h, const hal::ColorInfo& c) noexcept {
   hash_u8(h, static_cast<std::uint8_t>(c.alpha));
 }
 
-template <typename T>
-void hash_anim_value_scalar(effect::Sha256& h, const T& v) noexcept {
-  if constexpr (std::is_same_v<T, double>) {
-    hash_f64(h, v);
-  } else if constexpr (std::is_same_v<T, float>) {
-    hash_f32(h, v);
-  } else if constexpr (std::is_same_v<T, bool>) {
-    hash_bool(h, v);
-  } else if constexpr (std::is_same_v<T, std::int64_t>) {
-    hash_i64(h, v);
-  } else if constexpr (std::is_same_v<T, std::string>) {
-    hash_str(h, v);
-  } else if constexpr (std::is_same_v<T, core::BigNumber>) {
-    hash_bool(h, v.negative);
-    hash_str(h, v.digits);
-    hash_i64(h, static_cast<std::int64_t>(v.scale));
-  } else if constexpr (std::is_same_v<T, core::Vec2>) {
-    hash_f64(h, v.x);
-    hash_f64(h, v.y);
-  } else if constexpr (std::is_same_v<T, core::Vec3>) {
-    hash_f64(h, v.x);
-    hash_f64(h, v.y);
-    hash_f64(h, v.z);
-  } else if constexpr (std::is_same_v<T, core::Vec4>) {
-    hash_f64(h, v.x);
-    hash_f64(h, v.y);
-    hash_f64(h, v.z);
-    hash_f64(h, v.w);
-  } else if constexpr (std::is_same_v<T, core::ColorRGBA>) {
-    hash_f32(h, v.r);
-    hash_f32(h, v.g);
-    hash_f32(h, v.b);
-    hash_f32(h, v.a);
-  }
-}
+void hash_file_metadata(effect::Sha256& h, const std::string& utf8_path) noexcept {
+  hash_str(h, utf8_path);
+  try {
+    const std::filesystem::path p = core::utf8_to_path(utf8_path);
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::status(p, ec);
+    if (ec || !std::filesystem::exists(st)) {
+      hash_u8(h, 0U);
+      hash_u64(h, 0U);
+      hash_i64(h, 0);
+      return;
+    }
+    const bool is_reg = std::filesystem::is_regular_file(st);
+    const bool is_dir = std::filesystem::is_directory(st);
+    hash_u8(h, is_reg ? 1U : (is_dir ? 2U : 3U));
 
-template <typename T>
-void hash_anim_track(effect::Sha256& h, const core::AnimTrack<T>& tr) noexcept {
-  hash_anim_value_scalar(h, tr.constant);
-  hash_u64(h, static_cast<std::uint64_t>(tr.keyframes.size()));
-  for (const auto& kf : tr.keyframes) {
-    hash_f64(h, kf.t);
-    hash_anim_value_scalar(h, kf.value);
-    hash_u8(h, static_cast<std::uint8_t>(kf.easing));
-    hash_f32(h, kf.ease[0]);
-    hash_f32(h, kf.ease[1]);
-    hash_f32(h, kf.ease[2]);
-    hash_f32(h, kf.ease[3]);
-    hash_f64(h, kf.in_dt);
-    hash_f64(h, kf.in_dv);
-    hash_f64(h, kf.out_dt);
-    hash_f64(h, kf.out_dv);
-    hash_u8(h, kf.mode);
-  }
-}
+    std::uint64_t fsize = 0U;
+    if (is_reg) {
+      ec.clear();
+      const auto sz = std::filesystem::file_size(p, ec);
+      fsize = ec ? 0U : static_cast<std::uint64_t>(sz);
+    }
+    hash_u64(h, fsize);
 
-void hash_anim_value(effect::Sha256& h, const core::AnimValue& av) {
-  hash_u64(h, static_cast<std::uint64_t>(av.index()));
-  std::visit([&h](const auto& tr) { hash_anim_track(h, tr); }, av);
-}
-
-void hash_animated_layer_transform(effect::Sha256& h,
-                                   const core::AnimatedLayerTransform& lt) noexcept {
-  hash_anim_track(h, lt.scale_x);
-  hash_anim_track(h, lt.scale_y);
-  hash_anim_track(h, lt.translate_x);
-  hash_anim_track(h, lt.translate_y);
-  hash_anim_track(h, lt.rotation_deg);
-  hash_anim_track(h, lt.anchor_x);
-  hash_anim_track(h, lt.anchor_y);
-  hash_anim_track(h, lt.opacity);
-  hash_anim_track(h, lt.crop_left);
-  hash_anim_track(h, lt.crop_top);
-  hash_anim_track(h, lt.crop_right);
-  hash_anim_track(h, lt.crop_bottom);
-  hash_bool(h, lt.flip_x);
-  hash_bool(h, lt.flip_y);
-  hash_u8(h, static_cast<std::uint8_t>(lt.blend_mode));
-}
-
-void hash_animated_effect_params(effect::Sha256& h, const core::AnimatedEffectParams& ep) {
-  hash_bool(h, ep.bypass);
-  hash_u64(h, static_cast<std::uint64_t>(ep.args.size()));
-  for (const core::NamedAnimParam& arg : ep.args) {
-    hash_str(h, arg.name);
-    hash_anim_value(h, arg.value);
+    ec.clear();
+    const auto mtime = std::filesystem::last_write_time(p, ec);
+    const std::int64_t mtime_ticks =
+        ec ? std::int64_t{0} : static_cast<std::int64_t>(mtime.time_since_epoch().count());
+    hash_i64(h, mtime_ticks);
+  } catch (...) {
+    hash_u8(h, 0U);
+    hash_u64(h, 0U);
+    hash_i64(h, 0);
   }
 }
 
@@ -516,23 +455,67 @@ core::Expected<ExportCheckpoint> ExportCheckpoint::from_json(std::string_view js
 
 namespace detail {
 
-std::string compute_export_fingerprint(const EditorContent& content, const ExportConfig& config,
+std::string compute_draft_context_hash(const DraftContextFingerprintInput& input) {
+  effect::Sha256 h;
+  hash_str(h, "yacut-draft-context-v1");
+
+  if (input.document != nullptr) {
+    hash_bool(h, true);
+    const std::string canonical_json = draft::serialize_draft(*input.document, /*indent=*/-1);
+    hash_str(h, canonical_json);
+  } else {
+    hash_bool(h, false);
+  }
+
+  hash_u8(h, input.working_precision);
+  hash_u8(h, input.working_color_space);
+  if (input.color_management != nullptr) {
+    const core::ColorManagementConfig& cm = *input.color_management;
+    hash_bool(h, cm.enabled);
+    hash_str(h, cm.ocio_config_path);
+    hash_str(h, cm.ocio_builtin_config);
+    hash_str(h, cm.working_color_space);
+    hash_str(h, cm.display_name);
+    hash_str(h, cm.view_name);
+    hash_str(h, cm.look_name);
+    hash_str(h, cm.creative_lut_cube_path);
+    hash_u32(h, cm.lut_edge_size);
+  } else {
+    hash_bool(h, false);
+  }
+
+  hash_str(h, input.resource_root);
+
+  hash_u64(h, static_cast<std::uint64_t>(input.registered_effect_packages.size()));
+  for (const RegisteredPackageFingerprintEntry& pkg : input.registered_effect_packages) {
+    hash_str(h, pkg.id);
+    hash_str(h, pkg.local_path);
+    hash_str(h, pkg.sha256);
+  }
+
+  return h.finalize_hex();
+}
+
+std::string compute_export_fingerprint(std::string_view draft_context_hash,
+                                       const EditorContent& content, const ExportConfig& config,
                                        std::chrono::nanoseconds export_in,
                                        std::chrono::nanoseconds export_out,
-                                       const core::EffectParams* effect_params,
                                        core::RationalFps resolved_fps, std::uint32_t target_w,
-                                       std::uint32_t target_h, bool has_audio_stream) {
+                                       std::uint32_t target_h, bool has_audio_stream,
+                                       std::span<const std::string> extra_external_paths) {
   effect::Sha256 h;
-  hash_str(h, "yacut-export-checkpoint-v1");
+  hash_str(h, "yacut-export-checkpoint-v2");
 
-  // 1. Export range & canvas.
+  // 1. Canonical whole-document + editor rendering/color/package context hash.
+  hash_str(h, draft_context_hash);
+
+  // 2. Export range, canvas, and ExportConfig (container, video, audio, subtitle).
   hash_i64(h, export_in.count());
   hash_i64(h, export_out.count());
   hash_u32(h, content.canvas_width);
   hash_u32(h, content.canvas_height);
   hash_i64(h, content.duration.count());
 
-  // 2. ExportConfig (container, video, audio, subtitle).
   hash_str(h, config.container.format);
   hash_bool(h, config.container.fast_start);
   hash_u64(h, static_cast<std::uint64_t>(config.container.metadata.size()));
@@ -590,161 +573,46 @@ std::string compute_export_fingerprint(const EditorContent& content, const Expor
     hash_str(h, tid);
   }
 
-  // 3. Sorted Assets & Track Kinds (deterministic across unordered_map layouts).
-  std::map<core::AssetId, std::string_view> sorted_assets;
+  // 3. Sorted unique external referenced file metadata (existence + size + mtime).
+  std::set<std::string> external_paths;
+  auto add_path = [&external_paths](const std::string& p) {
+    if (!p.empty()) {
+      external_paths.insert(p);
+    }
+  };
   for (const auto& [aid, entry] : content.assets) {
-    sorted_assets.emplace(aid, entry.path);
+    (void)aid;
+    add_path(entry.path);
   }
-  hash_u64(h, static_cast<std::uint64_t>(sorted_assets.size()));
-  for (const auto& [aid, path] : sorted_assets) {
-    hash_u64(h, aid);
-    hash_str(h, path);
+  for (const auto& [fid, entry] : content.font_assets) {
+    (void)fid;
+    add_path(entry.path);
   }
-
-  std::map<core::TrackId, TrackKind> sorted_track_kinds(content.track_kinds.begin(),
-                                                        content.track_kinds.end());
-  hash_u64(h, static_cast<std::uint64_t>(sorted_track_kinds.size()));
-  for (const auto& [tid, kind] : sorted_track_kinds) {
-    hash_u64(h, tid);
-    hash_u8(h, static_cast<std::uint8_t>(kind));
-    if (effect_params != nullptr) {
-      if (const auto* ta = effect_params->find_track_audio(tid); ta != nullptr) {
-        hash_u8(h, 1U);
-        hash_bool(h, ta->mute);
-        hash_anim_track(h, ta->volume);
-      } else {
-        hash_u8(h, 0U);
-      }
-    }
-  }
-
-  // 4. Timeline Clips + per-clip L1 params + clip effects.
-  const auto& clips = content.timeline.clips();
-  hash_u64(h, static_cast<std::uint64_t>(clips.size()));
-  for (const core::Clip& c : clips) {
-    hash_u64(h, c.id);
-    hash_u64(h, c.track);
-    hash_u64(h, c.asset_id);
-    hash_u32(h, c.layer);
-    hash_i64(h, c.timeline_start.count());
-    hash_i64(h, c.source_in.count());
-    hash_i64(h, c.source_out.count());
-    hash_f64(h, c.speed);
-    hash_bool(h, c.preserve_pitch);
-    hash_bool(h, c.reversed);
-    hash_f32(h, c.volume);
-    hash_i64(h, c.fade_in.count());
-    hash_i64(h, c.fade_out.count());
-    hash_bool(h, c.offline);
-    hash_bool(h, c.is_image);
-    hash_bool(h, c.is_text);
-    hash_u8(h, static_cast<std::uint8_t>(c.overflow_policy));
-
-    if (effect_params != nullptr) {
-      if (const auto* lt = effect_params->find_animated(c.track, c.id); lt != nullptr) {
-        hash_u8(h, 1U);
-        hash_animated_layer_transform(h, *lt);
-      } else {
-        hash_u8(h, 0U);
-      }
-      if (const auto* ca = effect_params->find_clip_audio(c.track, c.id); ca != nullptr) {
-        hash_u8(h, 1U);
-        hash_bool(h, ca->mute);
-        hash_i64(h, ca->fade_in_ms);
-        hash_i64(h, ca->fade_out_ms);
-        hash_anim_track(h, ca->volume);
-      } else {
-        hash_u8(h, 0U);
-      }
-    }
-
-    if (const auto fx_it = content.clip_effects.find(c.id); fx_it != content.clip_effects.end()) {
-      hash_u64(h, static_cast<std::uint64_t>(fx_it->second.size()));
-      for (const core::ClipEffectSpec& fx : fx_it->second) {
-        hash_u64(h, fx.instance_id);
-        hash_str(h, fx.kind);
-        hash_f64(h, fx.intensity);
-        hash_u64(h, fx.package_asset_id);
-        if (effect_params != nullptr) {
-          if (const auto* ep = effect_params->find_effect(fx.instance_id); ep != nullptr) {
-            hash_u8(h, 1U);
-            hash_animated_effect_params(h, *ep);
-          } else {
-            hash_u8(h, 0U);
-          }
-        }
-      }
-    } else {
-      hash_u64(h, 0U);
-    }
-  }
-
-  // 5. Track modifiers (transitions).
-  std::map<core::TrackId, const core::TrackModifierSpec*> sorted_mods;
-  for (const auto& [tid, mod] : content.track_modifiers) {
-    sorted_mods.emplace(tid, &mod);
-  }
-  hash_u64(h, static_cast<std::uint64_t>(sorted_mods.size()));
-  for (const auto& [tid, mod] : sorted_mods) {
-    hash_u64(h, tid);
-    hash_u64(h, static_cast<std::uint64_t>(mod->transitions.size()));
-    for (const core::TransitionBindingSpec& tr : mod->transitions) {
-      hash_u64(h, tr.instance_id);
-      hash_u64(h, tr.from_clip);
-      hash_u64(h, tr.to_clip);
-      hash_str(h, tr.mode);
-      hash_u64(h, tr.package_asset_id);
-      if (effect_params != nullptr) {
-        if (const auto* ep = effect_params->find_effect(tr.instance_id); ep != nullptr) {
-          hash_u8(h, 1U);
-          hash_animated_effect_params(h, *ep);
-        } else {
-          hash_u8(h, 0U);
-        }
-      }
-    }
-  }
-
-  // 6. Subtitle tracks.
-  hash_u64(h, static_cast<std::uint64_t>(content.subtitle_tracks.size()));
   for (const SubtitleTrackEntry& st : content.subtitle_tracks) {
-    hash_str(h, st.id);
-    hash_str(h, st.language);
-    hash_str(h, st.asset_path);
-    hash_u64(h, static_cast<std::uint64_t>(st.clips.size()));
-    for (const SubtitleClipEntry& sc : st.clips) {
-      hash_str(h, sc.id);
-      hash_i64(h, sc.timeline_start_ms);
-      hash_i64(h, sc.timeline_end_ms);
-      hash_str(h, sc.text);
-      hash_str(h, sc.font_family);
-      hash_f64(h, sc.font_size);
-      hash_bool(h, sc.bold);
-      hash_bool(h, sc.italic);
-      hash_bool(h, sc.underline);
-      hash_str(h, sc.color);
-      hash_str(h, sc.stroke_color);
-      hash_f64(h, sc.stroke_width);
+    add_path(st.asset_path);
+  }
+  if (content.text_snapshot != nullptr) {
+    for (const SubtitleTrackRuntimeData& st : content.text_snapshot->subtitle_tracks) {
+      add_path(st.asset_path);
     }
   }
+  for (const auto& [aid, binding] : content.effect_package_bindings) {
+    (void)aid;
+    if (!binding.is_logical_id) {
+      add_path(binding.ref);
+    }
+  }
+  for (const auto& [aid, entry] : content.asset_idts) {
+    (void)aid;
+    add_path(entry.lut_path);
+  }
+  for (const std::string& p : extra_external_paths) {
+    add_path(p);
+  }
 
-  // 7. Text clips (if any).
-  if (content.text_snapshot != nullptr) {
-    std::map<core::ClipId, const TextClipRuntimeData*> sorted_text;
-    for (const auto& [cid, data] : content.text_snapshot->text_clips) {
-      sorted_text.emplace(cid, &data);
-    }
-    hash_u64(h, static_cast<std::uint64_t>(sorted_text.size()));
-    for (const auto& [cid, data] : sorted_text) {
-      hash_u64(h, cid);
-      hash_i64(h, data->timeline_start.count());
-      hash_i64(h, data->timeline_end.count());
-      hash_str(h, data->style.text);
-      hash_str(h, data->style.font_family);
-      hash_str(h, data->style.color);
-    }
-  } else {
-    hash_u64(h, 0U);
+  hash_u64(h, static_cast<std::uint64_t>(external_paths.size()));
+  for (const std::string& p : external_paths) {
+    hash_file_metadata(h, p);
   }
 
   return h.finalize_hex();

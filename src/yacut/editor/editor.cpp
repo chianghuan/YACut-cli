@@ -22,10 +22,12 @@
 
 #include "yacut/core/coroutine/detached.hpp"
 #include "yacut/core/coroutine/task.hpp"
+#include "yacut/core/platform/atomic_file.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
 #include "yacut/editor/editor_runtime.hpp"
 #include "yacut/editor/effect_gpu_cache.hpp"
+#include "yacut/editor/export_checkpoint.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
@@ -428,6 +430,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->warnings_ = warnings_;
   copy->track_order_ = track_order_;
   copy->loaded_ = loaded_;
+  copy->registered_effect_packages_ = registered_effect_packages_;
   copy->runtime_->metrics_owner = runtime_->metrics_owner;
   copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
@@ -512,6 +515,9 @@ Status YACutEditor::update_params(const draft::DraftParams& next_params) {
       static_cast<void>(player_->refresh_current_frame());
     } else if (target_ == EditorTarget::grabber) {
       grabber_->update_content(content_);
+    } else if (target_ == EditorTarget::exporter) {
+      exporter_->update_draft_context(content_, compute_draft_context_hash(),
+                                      collect_extra_external_paths());
     }
     return {};
   }
@@ -599,6 +605,9 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       static_cast<void>(player_->refresh_current_frame());
     } else if (target_ == EditorTarget::grabber) {
       grabber_->update_content(content_);
+    } else if (target_ == EditorTarget::exporter) {
+      exporter_->update_draft_context(content_, compute_draft_context_hash(),
+                                      collect_extra_external_paths());
     }
     return {};
   }
@@ -747,6 +756,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     // 若新草稿与原 ExportConfig 不兼容则完整回滚至旧草稿与旧导出会话。
     const std::optional<ExportConfig> saved_cfg = active_exporter_config_;
     const EditorContent prev_content = content_;
+    const draft::DraftDocument prev_document = document_;
     const auto prev_params = runtime_->params.acquire();
     if (const Status detached = detach_target(); !detached.ok()) {
       return detached;
@@ -759,12 +769,14 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       return ErrorCode::invalid_argument;
     }
     content_ = std::move(next);
+    document_ = result.document;
     content_moved = true;
     runtime_->params.publish(std::move(params));
     if (saved_cfg.has_value()) {
       const Status reattached = attach_exporter(*saved_cfg);
       if (!reattached.ok()) {
         content_ = prev_content;
+        document_ = prev_document;
         runtime_->params.publish(prev_params);
         if (shared_pipeline_) {
           static_cast<void>(shared_pipeline_->compile(content_));
@@ -814,10 +826,17 @@ Status YACutEditor::register_effect_package(std::string package_id,
   if (!runtime_ || !runtime_->effect_packages) {
     return ErrorCode::not_ready;
   }
+  const std::string key = package_id;
   const Status st =
       runtime_->effect_packages->register_package(std::move(package_id), local_path);
-  if (st.ok() && loaded_ && target_ == EditorTarget::player) {
-    static_cast<void>(player_->refresh_current_frame());
+  if (st.ok()) {
+    registered_effect_packages_[key] = core::path_to_utf8(local_path);
+    if (loaded_ && target_ == EditorTarget::player) {
+      static_cast<void>(player_->refresh_current_frame());
+    } else if (loaded_ && target_ == EditorTarget::exporter && !exporter_->running()) {
+      exporter_->update_draft_context(content_, compute_draft_context_hash(),
+                                      collect_extra_external_paths());
+    }
   }
   return st;
 }
@@ -826,9 +845,15 @@ void YACutEditor::unregister_effect_package(std::string_view package_id) {
   if (!runtime_ || !runtime_->effect_packages) {
     return;
   }
-  if (runtime_->effect_packages->unregister_package(package_id) && loaded_ &&
-      target_ == EditorTarget::player) {
-    static_cast<void>(player_->refresh_current_frame());
+  const bool removed = runtime_->effect_packages->unregister_package(package_id);
+  registered_effect_packages_.erase(std::string(package_id));
+  if (removed && loaded_) {
+    if (target_ == EditorTarget::player) {
+      static_cast<void>(player_->refresh_current_frame());
+    } else if (target_ == EditorTarget::exporter && !exporter_->running()) {
+      exporter_->update_draft_context(content_, compute_draft_context_hash(),
+                                      collect_extra_external_paths());
+    }
   }
 }
 
@@ -1322,6 +1347,48 @@ Status YACutEditor::attach_surface(const std::shared_ptr<hal::VideoSurface>& sur
                             /*restore_bookmark=*/false);
 }
 
+std::string YACutEditor::compute_draft_context_hash() const {
+  std::vector<detail::RegisteredPackageFingerprintEntry> pkgs;
+  pkgs.reserve(registered_effect_packages_.size());
+  for (const auto& [pkg_id, local_path] : registered_effect_packages_) {
+    detail::RegisteredPackageFingerprintEntry entry;
+    entry.id = pkg_id;
+    entry.local_path = local_path;
+    if (runtime_ && runtime_->effect_packages) {
+      if (const auto loaded_pkg = runtime_->effect_packages->find_by_id(pkg_id)) {
+        entry.sha256 = loaded_pkg->sha256;
+      }
+    }
+    pkgs.push_back(std::move(entry));
+  }
+
+  detail::DraftContextFingerprintInput input;
+  input.document = loaded_ ? &document_ : nullptr;
+  input.working_precision = static_cast<std::uint8_t>(config_.working_precision);
+  input.working_color_space = static_cast<std::uint8_t>(config_.working_color_space);
+  input.color_management = &config_.color_management;
+  input.resource_root = config_.resource_root;
+  input.registered_effect_packages = pkgs;
+  return detail::compute_draft_context_hash(input);
+}
+
+std::vector<std::string> YACutEditor::collect_extra_external_paths() const {
+  std::vector<std::string> paths;
+  if (!config_.color_management.ocio_config_path.empty()) {
+    paths.push_back(config_.color_management.ocio_config_path);
+  }
+  if (!config_.color_management.creative_lut_cube_path.empty()) {
+    paths.push_back(config_.color_management.creative_lut_cube_path);
+  }
+  for (const auto& [pkg_id, local_path] : registered_effect_packages_) {
+    (void)pkg_id;
+    if (!local_path.empty()) {
+      paths.push_back(local_path);
+    }
+  }
+  return paths;
+}
+
 Status YACutEditor::attach_exporter(ExportConfig config) {
   if (!loaded_) {
     return ErrorCode::not_ready;
@@ -1345,8 +1412,11 @@ Status YACutEditor::attach_exporter(ExportConfig config) {
 
   ++retarget_epoch_;
   ExportConfig stored_cfg = config;
-  const Status activated =
-      exporter_->activate(runtime_, shared_pipeline_, content_, std::move(config), retarget_epoch_);
+  std::string draft_context_hash = compute_draft_context_hash();
+  std::vector<std::string> extra_external_paths = collect_extra_external_paths();
+  const Status activated = exporter_->activate(
+      runtime_, shared_pipeline_, content_, std::move(config), retarget_epoch_,
+      std::move(draft_context_hash), std::move(extra_external_paths));
   if (!activated.ok()) {
     return activated;
   }

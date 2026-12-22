@@ -41,6 +41,7 @@ enum ExportRunOutcome {
 /// 持久化到 Caches/YACutResume 的导出断点元数据。
 private struct PersistedExportCheckpoint: Codable {
     let draftPath: String
+    let draftJSON: String?
     let presetId: String
     let outputPath: String
     let checkpointJSON: String
@@ -78,6 +79,7 @@ final class PreviewEngine {
     private var activeExportPresetId: String = ""
     private var activeExportOutputPath: String = ""
     private var activeExportDraftPath: String = ""
+    private var activeExportDraftJSON: String = ""
     private var activeExportProgress: Double = 0.0
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private let exportQueue = DispatchQueue(label: "com.yacut.preview.export", qos: .userInitiated)
@@ -135,6 +137,15 @@ final class PreviewEngine {
             draftJSON = try prepareDraftJSON(for: url)
         } catch {
             return ("无法解析草稿或媒体文件：\(error.localizedDescription)", [])
+        }
+
+        // 若磁盘草稿内容已变化，主动清理过期断点，避免误向用户展示失效续导入口。
+        if let persisted = Self.loadPersistedCheckpoint() {
+            let pathMismatch = persisted.draftPath.isEmpty || persisted.draftPath != path
+            let jsonMismatch = (persisted.draftJSON != nil && persisted.draftJSON != draftJSON)
+            if pathMismatch || jsonMismatch {
+                clearPersistedCheckpoint(discardFiles: true)
+            }
         }
 
         lock.lock()
@@ -568,6 +579,7 @@ final class PreviewEngine {
         let previewEd = self.editor
         let exporting = self.isExportingFlag
         let draftPath = self.activeExportDraftPath
+        let draftJSON = self.activeExportDraftJSON
         let presetId = self.activeExportPresetId
         let outputPath = self.activeExportOutputPath
         let progress = self.activeExportProgress
@@ -582,6 +594,7 @@ final class PreviewEngine {
                 let latestProgress = max(progress, min(max(snap.progress, 0.0), 1.0))
                 let persisted = PersistedExportCheckpoint(
                     draftPath: draftPath,
+                    draftJSON: draftJSON.isEmpty ? nil : draftJSON,
                     presetId: presetId,
                     outputPath: outputPath,
                     checkpointJSON: cp.toJSON(),
@@ -693,10 +706,12 @@ final class PreviewEngine {
             return false
         }
         let draftPath = self.currentDraftPath
+        let draftJSON = self.currentDraftJSON
         self.isExportingFlag = true
         self.activeExportPresetId = presetName
         self.activeExportOutputPath = outputPath
         self.activeExportDraftPath = draftPath
+        self.activeExportDraftJSON = draftJSON
         self.activeExportProgress = 0.0
         lock.unlock()
 
@@ -736,6 +751,7 @@ final class PreviewEngine {
         }
         lock.lock()
         let currentPath = self.currentDraftPath
+        let currentJSON = self.currentDraftJSON
         let exporting = self.isExportingFlag
         let hasEditor = (self.editor != nil)
         lock.unlock()
@@ -745,7 +761,16 @@ final class PreviewEngine {
         if !persisted.draftPath.isEmpty && !currentPath.isEmpty && persisted.draftPath != currentPath {
             return false
         }
-        return (try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON))?.valid == true
+        if let savedJSON = persisted.draftJSON, !currentJSON.isEmpty, savedJSON != currentJSON {
+            clearPersistedCheckpoint(discardFiles: true)
+            return false
+        }
+        guard let checkpoint = try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON),
+              checkpoint.valid else {
+            clearPersistedCheckpoint(discardFiles: true)
+            return false
+        }
+        return true
     }
 
     func pendingExportCheckpointInfo() -> (presetId: String, progress: Double, outputPath: String)? {
@@ -763,7 +788,7 @@ final class PreviewEngine {
         guard let persisted = Self.loadPersistedCheckpoint(),
               let checkpoint = try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON),
               checkpoint.valid else {
-            clearPersistedCheckpoint(discardFiles: false)
+            clearPersistedCheckpoint(discardFiles: true)
             return false
         }
 
@@ -772,15 +797,21 @@ final class PreviewEngine {
             lock.unlock()
             return false
         }
-        if !persisted.draftPath.isEmpty && !self.currentDraftPath.isEmpty &&
-            persisted.draftPath != self.currentDraftPath {
+        let pathMismatch = !persisted.draftPath.isEmpty && !self.currentDraftPath.isEmpty &&
+            persisted.draftPath != self.currentDraftPath
+        let jsonMismatch = (persisted.draftJSON != nil && !self.currentDraftJSON.isEmpty &&
+            persisted.draftJSON != self.currentDraftJSON)
+        if pathMismatch || jsonMismatch {
             lock.unlock()
+            YACutExporter.discardCheckpoint(checkpoint)
+            clearPersistedCheckpoint(discardFiles: true)
             return false
         }
         self.isExportingFlag = true
         self.activeExportPresetId = persisted.presetId
         self.activeExportOutputPath = persisted.outputPath
         self.activeExportDraftPath = persisted.draftPath
+        self.activeExportDraftJSON = self.currentDraftJSON
         self.activeExportProgress = persisted.progress
         lock.unlock()
 
@@ -836,7 +867,14 @@ final class PreviewEngine {
                     progress(clamped)
                 }
                 if let checkpoint = checkpoint {
-                    try cloned.exporter.start(from: checkpoint, progressHandler: progressBridge)
+                    do {
+                        try cloned.exporter.start(from: checkpoint, progressHandler: progressBridge)
+                    } catch {
+                        // 指纹不匹配（草稿/素材已变更）或断点文件失效时自动清理磁盘残留，防止死锁。
+                        YACutExporter.discardCheckpoint(checkpoint)
+                        self.clearPersistedCheckpoint(discardFiles: true)
+                        throw error
+                    }
                 } else {
                     try cloned.exporter.start(progressHandler: progressBridge)
                 }
@@ -895,6 +933,9 @@ final class PreviewEngine {
                 }
 
                 try? cloned.detachTarget()
+                if let checkpoint = checkpoint {
+                    YACutExporter.discardCheckpoint(checkpoint)
+                }
                 self.clearPersistedCheckpoint(discardFiles: true)
 
                 self.lock.lock()

@@ -336,7 +336,9 @@ class YACutExporter::Impl {
   }
 
   core::Status activate(std::shared_ptr<EditorRuntime> runtime, std::shared_ptr<EditorPipeline> graph,
-                        EditorContent content, ExportConfig config, std::uint64_t epoch) {
+                        EditorContent content, ExportConfig config, std::uint64_t epoch,
+                        std::string draft_context_hash,
+                        std::vector<std::string> extra_external_paths) {
     if (!runtime || !graph) {
       return core::ErrorCode::invalid_argument;
     }
@@ -383,6 +385,8 @@ class YACutExporter::Impl {
       graph_ = std::move(graph);
       content_ = std::move(content);
       config_ = std::move(config);
+      draft_context_hash_ = std::move(draft_context_hash);
+      extra_external_paths_ = std::move(extra_external_paths);
       export_in_ = in_ts;
       export_out_ = out_ts;
       epoch_ = epoch;
@@ -403,6 +407,17 @@ class YACutExporter::Impl {
     return {};
   }
 
+  void update_draft_context(EditorContent content, std::string draft_context_hash,
+                            std::vector<std::string> extra_external_paths) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_ || snapshot_.state == ExportState::running) {
+      return;
+    }
+    content_ = std::move(content);
+    draft_context_hash_ = std::move(draft_context_hash);
+    extra_external_paths_ = std::move(extra_external_paths);
+  }
+
   core::Status deactivate() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -417,6 +432,8 @@ class YACutExporter::Impl {
       active_ = false;
       graph = std::move(graph_);
       runtime_.reset();
+      draft_context_hash_.clear();
+      extra_external_paths_.clear();
     }
     if (graph) {
       graph->video().detach_sink();
@@ -606,6 +623,8 @@ class YACutExporter::Impl {
     std::shared_ptr<EditorPipeline> graph;
     EditorContent content;
     ExportConfig config;
+    std::string draft_context_hash;
+    std::vector<std::string> extra_external_paths;
     std::chrono::nanoseconds export_in{0};
     std::chrono::nanoseconds export_out{0};
     std::chrono::nanoseconds export_duration{0};
@@ -707,6 +726,8 @@ class YACutExporter::Impl {
       ctx.graph = graph_;
       ctx.content = content_;
       ctx.config = config_;
+      ctx.draft_context_hash = draft_context_hash_;
+      ctx.extra_external_paths = extra_external_paths_;
       ctx.export_in = export_in_;
       ctx.export_out = export_out_;
       ctx.resume_checkpoint = resume_checkpoint_;
@@ -760,10 +781,9 @@ class YACutExporter::Impl {
       }
     }
 
-    const auto params_snap = runtime_->params.acquire();
     const std::string expected_fp = detail::compute_export_fingerprint(
-        content_, config_, export_in_, export_out_, params_snap.get(), video_fps, target_w,
-        target_h, has_audio);
+        draft_context_hash_, content_, config_, export_in_, export_out_, video_fps, target_w,
+        target_h, has_audio, extra_external_paths_);
     if (cp.draft_fingerprint != expected_fp) {
       return core::ErrorCode::invalid_argument;
     }
@@ -878,10 +898,9 @@ class YACutExporter::Impl {
     cp.schema_version = ExportCheckpoint::kCurrentSchemaVersion;
     cp.output_path = run.config.output_path;
     cp.staging_dir = core::path_to_utf8(staging_dir);
-    const auto params_snap = run.runtime->params.acquire();
     cp.draft_fingerprint = detail::compute_export_fingerprint(
-        run.content, run.config, run.export_in, run.export_out, params_snap.get(), export_fps,
-        target_w, target_h, run.has_audio);
+        run.draft_context_hash, run.content, run.config, run.export_in, run.export_out, export_fps,
+        target_w, target_h, run.has_audio, run.extra_external_paths);
 
     cp.config.container_format = run.config.container.format;
     cp.config.fast_start = run.config.container.fast_start;
@@ -2098,6 +2117,8 @@ class YACutExporter::Impl {
   std::shared_ptr<EditorPipeline> graph_;
   EditorContent content_;
   ExportConfig config_;
+  std::string draft_context_hash_;
+  std::vector<std::string> extra_external_paths_;
   std::chrono::nanoseconds export_in_{0};
   std::chrono::nanoseconds export_out_{0};
   std::uint64_t epoch_ = 1;
@@ -2153,9 +2174,18 @@ bool YACutExporter::running() const noexcept { return impl_->running(); }
 
 core::Status YACutExporter::activate(std::shared_ptr<EditorRuntime> runtime,
                                      std::shared_ptr<EditorPipeline> graph, EditorContent content,
-                                     ExportConfig config, std::uint64_t epoch) {
+                                     ExportConfig config, std::uint64_t epoch,
+                                     std::string draft_context_hash,
+                                     std::vector<std::string> extra_external_paths) {
   return impl_->activate(std::move(runtime), std::move(graph), std::move(content),
-                         std::move(config), epoch);
+                         std::move(config), epoch, std::move(draft_context_hash),
+                         std::move(extra_external_paths));
+}
+
+void YACutExporter::update_draft_context(EditorContent content, std::string draft_context_hash,
+                                         std::vector<std::string> extra_external_paths) {
+  impl_->update_draft_context(std::move(content), std::move(draft_context_hash),
+                              std::move(extra_external_paths));
 }
 
 core::Status YACutExporter::deactivate() { return impl_->deactivate(); }

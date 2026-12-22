@@ -131,6 +131,10 @@ final class PreviewViewModel: ObservableObject {
                 self.scrubFraction = snap.progress
                 if result.errorMessage == nil && self.engine.hasPendingExportCheckpoint() {
                     self.resumeExportFromCheckpointIfNeeded()
+                } else {
+                    self.isExportPausedForResume = false
+                    self.isExportResuming = false
+                    self.exportStatusNote = nil
                 }
             }
         }

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,8 +27,12 @@
 #include "yacut/hal/video_encoder.hpp"
 
 namespace yacut::core {
-class EffectParams;
+struct ColorManagementConfig;
 }  // namespace yacut::core
+
+namespace yacut::draft {
+struct DraftDocument;
+}  // namespace yacut::draft
 
 namespace yacut::editor {
 
@@ -93,13 +98,34 @@ struct YACUT_API ExportCheckpoint {
 
 namespace detail {
 
-// 计算草稿内容、L1 动画参数与导出配置的确定性 SHA-256 十六进制指纹（跨进程稳定）。
-std::string compute_export_fingerprint(const EditorContent& content, const ExportConfig& config,
+struct RegisteredPackageFingerprintEntry {
+  std::string id;
+  std::string local_path;
+  std::string sha256;
+};
+
+struct DraftContextFingerprintInput {
+  const draft::DraftDocument* document = nullptr;
+  std::uint8_t working_precision = 0;
+  std::uint8_t working_color_space = 0;
+  const core::ColorManagementConfig* color_management = nullptr;
+  std::string_view resource_root;
+  // 已按 package_id 字典序排列的已注册逻辑特效包快照。
+  std::span<const RegisteredPackageFingerprintEntry> registered_effect_packages;
+};
+
+// 计算规范化整份 DraftDocument（serialize_draft(doc, -1)）与编辑器级色彩/资源包配置的
+// 确定性 SHA-256 十六进制上下文哈希；仅在挂载/更新 Exporter 时惰性调用。
+std::string compute_draft_context_hash(const DraftContextFingerprintInput& input);
+
+// 计算草稿上下文哈希、导出配置与外部引用文件元数据（size + mtime）的确定性 SHA-256 十六进制指纹。
+std::string compute_export_fingerprint(std::string_view draft_context_hash,
+                                       const EditorContent& content, const ExportConfig& config,
                                        std::chrono::nanoseconds export_in,
                                        std::chrono::nanoseconds export_out,
-                                       const core::EffectParams* effect_params,
                                        core::RationalFps resolved_fps, std::uint32_t target_w,
-                                       std::uint32_t target_h, bool has_audio_stream);
+                                       std::uint32_t target_h, bool has_audio_stream,
+                                       std::span<const std::string> extra_external_paths = {});
 
 // 根据目标输出路径推导同目录隐藏暂存目录（.<filename>.yacut_resume）。
 std::string make_resume_staging_dir(const std::string& output_path);

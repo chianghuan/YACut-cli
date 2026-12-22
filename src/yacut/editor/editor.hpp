@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -302,6 +303,8 @@ class YACUT_API YACutEditor {
   core::Status attach_player_impl(const std::shared_ptr<hal::VideoSurface>& surface,
                                   std::shared_ptr<hal::IAudioOutput> audio_output,
                                   PlayerConfig config, bool restore_bookmark);
+  std::string compute_draft_context_hash() const;
+  std::vector<std::string> collect_extra_external_paths() const;
 
   EditorConfig config_;
   // 使用 shared_ptr：停机排空若遇到极端卡死转交后台回收，可保证线程池与执行器活到最后一个在途协程退出。
@@ -332,6 +335,7 @@ class YACUT_API YACutEditor {
   std::unique_ptr<YACutExporter> exporter_;
   std::unique_ptr<YACutGrabber> grabber_;
   std::optional<ExportConfig> active_exporter_config_;
+  std::map<std::string, std::string> registered_effect_packages_;
   std::shared_ptr<BoundsIndex> bounds_index_;
 };
 
