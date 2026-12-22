@@ -108,6 +108,7 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/surface.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/hal/external_platform_buffer.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/platform/common/present_blit.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/text/font_registry.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/text/subtitle_codec.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/text/subtitle_types.hpp"
   )
@@ -195,6 +196,10 @@ if(TARGET yacut_editor)
       yacut_thorvg
       yacut_miniz
       yacut_lua54
+      yacut_freetype
+      yacut_harfbuzz
+      yacut_sheenbidi
+      yacut_libunibreak
       CACHE INTERNAL "Internal targets exported alongside static YACut::yacut"
     )
   endif()
