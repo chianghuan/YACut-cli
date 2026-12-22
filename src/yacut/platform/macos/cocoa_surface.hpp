@@ -51,6 +51,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   bool using_metal() const noexcept;
   bool hdr_edr_active() const noexcept;
   float display_edr_headroom() const noexcept;
+  void refresh_display_parameters() noexcept;
   // 键盘按下回调，透传给窗口。
   void set_key_callback(DesktopWindow::KeyCallback callback);
   // 左上角文本叠层，透传给窗口。

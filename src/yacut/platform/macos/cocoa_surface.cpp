@@ -56,6 +56,10 @@ float DesktopVideoSurface::display_edr_headroom() const noexcept {
   return window_.display_edr_headroom();
 }
 
+void DesktopVideoSurface::refresh_display_parameters() noexcept {
+  window_.refresh_display_parameters();
+}
+
 hal::SurfaceInfo DesktopVideoSurface::info() const {
   const auto [width, height] = window_.client_size();
   return hal::SurfaceInfo{width, height};

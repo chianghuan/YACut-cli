@@ -38,6 +38,10 @@ class MetalGpuContext final : public hal::IGpuContext {
   // 停播排空后调用：释放池中持有的 MTLTexture 与上游 FrameRef owner，避免析构顺序 UAF。
   void clear_pools() noexcept;
 
+  // 轻挂起或内存告警时调用：刷新 CVMetalTextureCache 并仅释放各池中的空闲保留纹理及瞬态缓冲，
+  // 不破坏仍在途帧引用（依托 FrameBufferPool 共享状态壳天然安全）。
+  void trim_caches() noexcept;
+
   // GPU 侧 timeline：MTLSharedEvent 的 signaledValue 天然是 timeline 值，
   // 提交时 encodeSignalEvent 推进，CPU 侧 waitUntilSignaledValue 等待同一数值。
   // 设备不支持共享事件时返回 false，各提交退回"提交后阻塞等待"的同步语义。

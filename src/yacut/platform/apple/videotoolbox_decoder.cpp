@@ -141,6 +141,10 @@ bool is_p010_cv_format(OSType fmt) noexcept {
   return fmt == kCvPixFmtP010Video || fmt == kCvPixFmtP010Full;
 }
 
+bool is_vt_decoder_session_invalidated(OSStatus status) noexcept {
+  return status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr;
+}
+
 CFStringRef sample_desc_atom_key(CodecKind kind) noexcept {
   switch (kind) {
     case CodecKind::vp9:
@@ -406,21 +410,38 @@ class VideoToolboxVideoDecoder::Impl {
       return core::ErrorCode::unsupported_format;
     }
     const bool nalu_stream = is_nalu_codec(codec);
-    if (nalu_stream && options_.strict_parameter_sets && config.parameter_sets.empty()) {
+    const bool prev_invalidated = session_invalidated_.load(std::memory_order_acquire);
+    const bool can_reuse_preserved_ps =
+        prev_invalidated && codec_ == codec && !preserved_parameter_sets_.empty();
+    const bool can_reuse_preserved_extradata =
+        prev_invalidated && codec_ == codec && !preserved_extradata_.empty();
+    if (nalu_stream && options_.strict_parameter_sets && config.parameter_sets.empty() &&
+        !can_reuse_preserved_ps) {
       return core::ErrorCode::missing_parameter_sets;
+    }
+
+    std::vector<std::vector<std::uint8_t>> prev_ps;
+    std::vector<std::uint8_t> prev_extradata;
+    if (can_reuse_preserved_ps) {
+      prev_ps = preserved_parameter_sets_;
+    }
+    if (can_reuse_preserved_extradata) {
+      prev_extradata = preserved_extradata_;
     }
 
     reset_session();
     codec_ = codec;
     codec_tag_ = config.codec_tag;
+    configured_width_ = config.width;
+    configured_height_ = config.height;
     output_color_ = config.output_color;
     request_10bit_ = (config.output_color.bit_depth == hal::BitDepth::bit10 ||
                       config.output_color.hdr() || codec == CodecKind::prores);
     prefer_platform_buffer_ = config.prefer_platform_buffer;
 
     if (nalu_stream) {
+      std::vector<std::vector<std::uint8_t>> ps;
       if (!config.parameter_sets.empty()) {
-        std::vector<std::vector<std::uint8_t>> ps;
         ps.reserve(config.parameter_sets.size());
         for (const std::span<const std::uint8_t> set : config.parameter_sets) {
           const std::span<const std::uint8_t> clean = strip_start_code(set);
@@ -428,27 +449,42 @@ class VideoToolboxVideoDecoder::Impl {
             ps.emplace_back(clean.begin(), clean.end());
           }
         }
+      } else if (!prev_ps.empty()) {
+        ps = std::move(prev_ps);
+      }
+      if (!ps.empty()) {
         if (const core::Status created = create_session_from_parameter_sets(ps); !created.ok()) {
           reset_session();
           return created;
         }
+        preserved_parameter_sets_ = std::move(ps);
         has_parameter_sets_ = true;
       }
     } else {
+      const std::span<const std::uint8_t> effective_extradata =
+          !config.extradata.empty()
+              ? config.extradata
+              : std::span<const std::uint8_t>(prev_extradata.data(), prev_extradata.size());
       if (const core::Status created =
-              create_session_for_non_nalu(config.width, config.height, config.extradata);
+              create_session_for_non_nalu(config.width, config.height, effective_extradata);
           !created.ok()) {
         reset_session();
         return created;
       }
+      preserved_extradata_.assign(effective_extradata.begin(), effective_extradata.end());
       has_parameter_sets_ = true;
     }
 
+    session_invalidated_.store(false, std::memory_order_release);
     configured_ = true;
     return {};
   }
 
   core::Status submit(const hal::EncodedPacket& packet) {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     if (!configured_) {
       return core::ErrorCode::not_ready;
     }
@@ -498,6 +534,7 @@ class VideoToolboxVideoDecoder::Impl {
           !created.ok()) {
         return created;
       }
+      preserved_parameter_sets_ = std::move(in_band_ps);
       has_parameter_sets_ = true;
     }
     if (session_ == nullptr || format_desc_ == nullptr) {
@@ -568,7 +605,16 @@ class VideoToolboxVideoDecoder::Impl {
         }
       }
       log_osstatus("VTDecompressionSessionDecodeFrame", status);
+      if (is_vt_decoder_session_invalidated(status)) {
+        session_invalidated_.store(true, std::memory_order_release);
+        teardown_broken_session();
+        return core::ErrorCode::session_invalidated;
+      }
       return core::ErrorCode::decode_failed;
+    }
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
     }
     return {};
   }
@@ -582,6 +628,10 @@ class VideoToolboxVideoDecoder::Impl {
   }
 
   core::Task<core::Expected<hal::DecodedFrame>> retrieve(core::VideoToken token) {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      co_return core::ErrorCode::session_invalidated;
+    }
     if (!configured_) {
       co_return core::ErrorCode::not_ready;
     }
@@ -592,8 +642,21 @@ class VideoToolboxVideoDecoder::Impl {
     // 流尾排空：通知 VideoToolbox 吐出所有延迟帧并等待异步回调全部收束。
     if (eos_signaled_ && !eos_drained_) {
       if (session_ != nullptr) {
-        VTDecompressionSessionFinishDelayedFrames(session_);
-        VTDecompressionSessionWaitForAsynchronousFrames(session_);
+        const OSStatus finish_st = VTDecompressionSessionFinishDelayedFrames(session_);
+        const OSStatus wait_st = VTDecompressionSessionWaitForAsynchronousFrames(session_);
+        if (is_vt_decoder_session_invalidated(finish_st) ||
+            is_vt_decoder_session_invalidated(wait_st) ||
+            session_invalidated_.load(std::memory_order_acquire)) {
+          if (finish_st != noErr) {
+            log_osstatus("VTDecompressionSessionFinishDelayedFrames", finish_st);
+          }
+          if (wait_st != noErr) {
+            log_osstatus("VTDecompressionSessionWaitForAsynchronousFrames", wait_st);
+          }
+          session_invalidated_.store(true, std::memory_order_release);
+          teardown_broken_session();
+          co_return core::ErrorCode::session_invalidated;
+        }
       }
       eos_drained_ = true;
     }
@@ -602,42 +665,53 @@ class VideoToolboxVideoDecoder::Impl {
 
     for (;;) {
       std::shared_ptr<core::CallbackAwaiter> waiter;
+      bool invalidated = false;
       {
         std::lock_guard<std::mutex> lock(mutex_);
         if (token.cancelled()) {
           co_return core::ErrorCode::cancelled;
         }
-        if (async_error_ != noErr) {
+        if (session_invalidated_.load(std::memory_order_acquire) ||
+            is_vt_decoder_session_invalidated(async_error_)) {
+          session_invalidated_.store(true, std::memory_order_release);
+          invalidated = true;
+        } else if (async_error_ != noErr) {
           co_return core::ErrorCode::decode_failed;
         }
 
-        const std::size_t total_buffered = ready_frames_.size() + in_flight_pts_.size();
-        if (!ready_frames_.empty()) {
-          const std::int64_t lowest_ready = ready_frames_.begin()->first;
-          const bool no_earlier_in_flight =
-              in_flight_pts_.empty() || lowest_ready <= *in_flight_pts_.begin();
-          if (no_earlier_in_flight && (eos_drained_ || total_buffered > threshold)) {
-            auto node = ready_frames_.begin();
-            hal::DecodedFrame decoded = std::move(node->second);
-            ready_frames_.erase(node);
-            latency_ns_ = decoded.decode_latency.count();
-            co_return decoded;
+        if (!invalidated) {
+          const std::size_t total_buffered = ready_frames_.size() + in_flight_pts_.size();
+          if (!ready_frames_.empty()) {
+            const std::int64_t lowest_ready = ready_frames_.begin()->first;
+            const bool no_earlier_in_flight =
+                in_flight_pts_.empty() || lowest_ready <= *in_flight_pts_.begin();
+            if (no_earlier_in_flight && (eos_drained_ || total_buffered > threshold)) {
+              auto node = ready_frames_.begin();
+              hal::DecodedFrame decoded = std::move(node->second);
+              ready_frames_.erase(node);
+              latency_ns_ = decoded.decode_latency.count();
+              co_return decoded;
+            }
           }
-        }
 
-        if (eos_drained_) {
-          co_return core::ErrorCode::container_eof;
-        }
+          if (eos_drained_) {
+            co_return core::ErrorCode::container_eof;
+          }
 
-        // 尚未积累到超过 B 帧重排深度，且没有足够在途帧能产出结果：立即返回 not_ready，
-        // 让上层继续提交下一包，保持 Apple Media Engine 满流水线运转。
-        if (in_flight_pts_.empty() || total_buffered <= threshold) {
-          co_return core::ErrorCode::not_ready;
-        }
+          // 尚未积累到超过 B 帧重排深度，且没有足够在途帧能产出结果：立即返回 not_ready，
+          // 让上层继续提交下一包，保持 Apple Media Engine 满流水线运转。
+          if (in_flight_pts_.empty() || total_buffered <= threshold) {
+            co_return core::ErrorCode::not_ready;
+          }
 
-        // 有在途帧正在硬件解码且完成后必然可出帧：挂起协程等待异步回调唤醒，不阻塞工作线程。
-        waiter = std::make_shared<core::CallbackAwaiter>();
-        waiter_ = waiter;
+          // 有在途帧正在硬件解码且完成后必然可出帧：挂起协程等待异步回调唤醒，不阻塞工作线程。
+          waiter = std::make_shared<core::CallbackAwaiter>();
+          waiter_ = waiter;
+        }
+      }
+      if (invalidated) {
+        teardown_broken_session();
+        co_return core::ErrorCode::session_invalidated;
       }
 
       co_await *waiter;
@@ -645,6 +719,10 @@ class VideoToolboxVideoDecoder::Impl {
   }
 
   core::Status flush() {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     if (!configured_) {
       return {};
     }
@@ -660,8 +738,15 @@ class VideoToolboxVideoDecoder::Impl {
     }
     if (session_ != nullptr) {
       // 刷新硬件解码管线但保留 VTDecompressionSession 实例，避免每次 Seek/倒放切 GOP 重建开销。
-      VTDecompressionSessionFinishDelayedFrames(session_);
-      VTDecompressionSessionWaitForAsynchronousFrames(session_);
+      const OSStatus finish_st = VTDecompressionSessionFinishDelayedFrames(session_);
+      const OSStatus wait_st = VTDecompressionSessionWaitForAsynchronousFrames(session_);
+      if (is_vt_decoder_session_invalidated(finish_st) ||
+          is_vt_decoder_session_invalidated(wait_st) ||
+          session_invalidated_.load(std::memory_order_acquire)) {
+        session_invalidated_.store(true, std::memory_order_release);
+        teardown_broken_session();
+        return core::ErrorCode::session_invalidated;
+      }
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -688,6 +773,9 @@ class VideoToolboxVideoDecoder::Impl {
   }
 
   bool using_hardware_decoder() const noexcept { return using_hardware_; }
+  bool session_invalidated() const noexcept {
+    return session_invalidated_.load(std::memory_order_acquire);
+  }
 
  private:
   static void output_callback(void* decompression_output_ref_con, void* source_frame_ref_con,
@@ -732,7 +820,10 @@ class VideoToolboxVideoDecoder::Impl {
         }
         if (status != noErr) {
           log_osstatus("VTDecompressionOutputCallback", status);
-          if (async_error_ == noErr) {
+          if (is_vt_decoder_session_invalidated(status)) {
+            session_invalidated_.store(true, std::memory_order_release);
+            async_error_ = status;
+          } else if (async_error_ == noErr) {
             async_error_ = status;
           }
           early_waiter = std::exchange(waiter_, nullptr);
@@ -1079,7 +1170,8 @@ class VideoToolboxVideoDecoder::Impl {
     if (status != noErr || session == nullptr) {
       CFRelease(desc);
       log_osstatus("VTDecompressionSessionCreate", status);
-      return core::ErrorCode::decode_failed;
+      return is_vt_decoder_session_invalidated(status) ? core::ErrorCode::session_invalidated
+                                                       : core::ErrorCode::decode_failed;
     }
 
     using_hardware_ = false;
@@ -1098,6 +1190,39 @@ class VideoToolboxVideoDecoder::Impl {
     format_desc_ = desc;
     session_ = session;
     return {};
+  }
+
+  // 仅销毁已失效的 VTDecompressionSession，保留 SPS/PPS/VPS、extradata 与 format_desc_，
+  // 便于上层在收到 ErrorCode::session_invalidated 后调用 configure() 原地重建。
+  void teardown_broken_session() noexcept {
+    std::shared_ptr<core::CallbackAwaiter> pending_waiter;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ++generation_;
+      pending_waiter = std::exchange(waiter_, nullptr);
+    }
+    if (pending_waiter != nullptr) {
+      pending_waiter->complete();
+    }
+    if (session_ != nullptr) {
+      (void)VTDecompressionSessionWaitForAsynchronousFrames(session_);
+      VTDecompressionSessionInvalidate(session_);
+      CFRelease(session_);
+      session_ = nullptr;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ready_frames_.clear();
+      in_flight_pts_.clear();
+      async_error_ = noErr;
+      pending_waiter = std::exchange(waiter_, nullptr);
+    }
+    if (pending_waiter != nullptr) {
+      pending_waiter->complete();
+    }
+    eos_signaled_ = false;
+    eos_drained_ = false;
+    using_hardware_ = false;
   }
 
   void reset_session() noexcept {
@@ -1133,6 +1258,7 @@ class VideoToolboxVideoDecoder::Impl {
       pool_bps_ = 1;
       latency_ns_ = 0;
     }
+    session_invalidated_.store(false, std::memory_order_release);
     configured_ = false;
     has_parameter_sets_ = false;
     using_hardware_ = false;
@@ -1140,6 +1266,10 @@ class VideoToolboxVideoDecoder::Impl {
     eos_drained_ = false;
     codec_ = CodecKind::unknown;
     codec_tag_ = 0;
+    configured_width_ = 0;
+    configured_height_ = 0;
+    preserved_parameter_sets_.clear();
+    preserved_extradata_.clear();
     request_10bit_ = false;
     has_b_frames_ = false;
     reorder_depth_ = 0;
@@ -1162,6 +1292,11 @@ class VideoToolboxVideoDecoder::Impl {
   bool eos_drained_ = false;
   CodecKind codec_ = CodecKind::unknown;
   std::uint32_t codec_tag_ = 0;
+  std::uint32_t configured_width_ = 0;
+  std::uint32_t configured_height_ = 0;
+  std::vector<std::vector<std::uint8_t>> preserved_parameter_sets_;
+  std::vector<std::uint8_t> preserved_extradata_;
+  std::atomic<bool> session_invalidated_{false};
   bool request_10bit_ = false;
   hal::ColorInfo output_color_;
   bool prefer_platform_buffer_ = false;
@@ -1229,6 +1364,10 @@ std::chrono::nanoseconds VideoToolboxVideoDecoder::latency() const noexcept {
 
 bool VideoToolboxVideoDecoder::using_hardware_decoder() const noexcept {
   return impl_->using_hardware_decoder();
+}
+
+bool VideoToolboxVideoDecoder::session_invalidated() const noexcept {
+  return impl_->session_invalidated();
 }
 
 }  // namespace yacut::platform::apple

@@ -92,8 +92,74 @@ void MetalLayerPresenter::set_drawable_size(std::uint32_t width, std::uint32_t h
 }
 
 void MetalLayerPresenter::set_display_edr_headroom(float headroom) noexcept {
-  std::lock_guard<std::mutex> lock(impl_->mutex);
-  impl_->edr_headroom = std::max(1.0F, headroom);
+  const float clamped = std::max(1.0F, headroom);
+  CAMetalLayer* layer_to_downgrade = nil;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->edr_headroom = clamped;
+    if (impl_->hdr_edr_active && clamped <= 1.01F && impl_->layer != nil) {
+      impl_->hdr_edr_active = false;
+      impl_->layer_primaries = hal::ColorPrimaries::bt709;
+      layer_to_downgrade = impl_->layer;
+    }
+  }
+  if (layer_to_downgrade != nil) {
+    @autoreleasepool {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      layer_to_downgrade.pixelFormat = MTLPixelFormatBGRA8Unorm;
+      if (@available(macOS 10.11, iOS 16.0, *)) {
+        layer_to_downgrade.wantsExtendedDynamicRangeContent = NO;
+      }
+      if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
+        layer_to_downgrade.colorspace = cs;
+        CGColorSpaceRelease(cs);
+      }
+      [CATransaction commit];
+    }
+  }
+}
+
+void MetalLayerPresenter::refresh_display_colorspace() noexcept {
+  CAMetalLayer* layer = nil;
+  bool edr_active = false;
+  hal::ColorPrimaries prim = hal::ColorPrimaries::bt709;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    layer = impl_->layer;
+    edr_active = impl_->hdr_edr_active && impl_->edr_headroom > 1.01F;
+    if (!edr_active && impl_->hdr_edr_active) {
+      impl_->hdr_edr_active = false;
+      impl_->layer_primaries = hal::ColorPrimaries::bt709;
+    }
+    prim = impl_->layer_primaries;
+  }
+  if (layer == nil) {
+    return;
+  }
+  @autoreleasepool {
+    CFStringRef cs_name = kCGColorSpaceSRGB;
+    if (edr_active) {
+      if (prim == hal::ColorPrimaries::bt2020) {
+        cs_name = kCGColorSpaceExtendedLinearITUR_2020;
+      } else if (prim == hal::ColorPrimaries::display_p3) {
+        cs_name = kCGColorSpaceExtendedLinearDisplayP3;
+      } else {
+        cs_name = kCGColorSpaceExtendedLinearSRGB;
+      }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.pixelFormat = edr_active ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+    if (@available(macOS 10.11, iOS 16.0, *)) {
+      layer.wantsExtendedDynamicRangeContent = edr_active ? YES : NO;
+    }
+    if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(cs_name)) {
+      layer.colorspace = cs;
+      CGColorSpaceRelease(cs);
+    }
+    [CATransaction commit];
+  }
 }
 
 void MetalLayerPresenter::set_output_color_lut(
@@ -415,8 +481,14 @@ core::Status MetalLayerPresenter::present_texture(
       impl_->layer_primaries = desired_layer_prim;
     }
 
+    const CGSize drawable_size = layer.drawableSize;
+    if (drawable_size.width <= 0.0 || drawable_size.height <= 0.0) {
+      return {};
+    }
+
     id<CAMetalDrawable> drawable = [layer nextDrawable];
-    if (drawable == nil) {
+    if (drawable == nil || drawable.texture == nil) {
+      // 退后台瞬间或高负载抢占时静默跳过本帧，不作为 render_failed 终止播放。
       return {};
     }
 

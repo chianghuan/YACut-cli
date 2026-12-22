@@ -76,6 +76,8 @@ class DesktopWindow {
   // 查询当前窗口是否处于 macOS Metal EDR（RGBA16F 线性直通）模式及所在屏幕 EDR 动态范围余量（>= 1.0）。
   bool hdr_edr_active() const noexcept;
   float display_edr_headroom() const noexcept;
+  // 切屏或显示参数变更后主动刷新 EDR headroom、backing scale 与 CAMetalLayer 色彩空间。
+  void refresh_display_parameters() noexcept;
 
   // 键盘按下回调，在主线程事件循环触发。
   using KeyCallback = std::function<void(DesktopKey key)>;

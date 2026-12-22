@@ -10,6 +10,7 @@
 #include <VideoToolbox/VideoToolbox.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -302,6 +303,10 @@ std::int64_t ticks_to_ns(std::int64_t ticks, std::uint32_t timescale) noexcept {
   return whole * kNanosecondsPerSecond + (rem * kNanosecondsPerSecond) / den;
 }
 
+bool is_vt_encoder_session_invalidated(OSStatus status) noexcept {
+  return status == kVTInvalidSessionErr || status == kVTVideoEncoderMalfunctionErr;
+}
+
 }  // namespace
 
 class VideoToolboxVideoEncoder::Impl {
@@ -414,12 +419,14 @@ class VideoToolboxVideoEncoder::Impl {
     CVPixelBufferRelease(probe_pb);
     if (enc_st != noErr) {
       close();
-      return core::ErrorCode::unsupported_format;
+      return is_vt_encoder_session_invalidated(enc_st) ? core::ErrorCode::session_invalidated
+                                                       : core::ErrorCode::unsupported_format;
     }
     const OSStatus flush_st = VTCompressionSessionCompleteFrames(session_, kCMTimeInvalid);
     if (flush_st != noErr) {
       close();
-      return core::ErrorCode::unsupported_format;
+      return is_vt_encoder_session_invalidated(flush_st) ? core::ErrorCode::session_invalidated
+                                                         : core::ErrorCode::unsupported_format;
     }
 
     bool probe_ok = false;
@@ -466,6 +473,10 @@ class VideoToolboxVideoEncoder::Impl {
   }
 
   core::Status submit_frame(const core::FrameRef& frame, std::chrono::nanoseconds pts) {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     if (!configured_ || session_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
@@ -477,6 +488,10 @@ class VideoToolboxVideoEncoder::Impl {
 
   core::Status submit_frame_ticks(const core::FrameRef& frame, std::int64_t pts_ticks,
                                   std::uint32_t time_base_num, std::uint32_t time_base_den) {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     if (!configured_ || session_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
@@ -493,6 +508,10 @@ class VideoToolboxVideoEncoder::Impl {
   }
 
   core::Expected<hal::EncodedPacket> retrieve_packet_sync() {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!configured_) {
       return core::ErrorCode::not_ready;
@@ -509,6 +528,10 @@ class VideoToolboxVideoEncoder::Impl {
   }
 
   core::Status flush() {
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     if (!configured_ || session_ == nullptr) {
       return core::ErrorCode::not_ready;
     }
@@ -518,7 +541,17 @@ class VideoToolboxVideoEncoder::Impl {
     const OSStatus st = VTCompressionSessionCompleteFrames(session_, kCMTimeInvalid);
     flushed_ = true;
     if (st != noErr) {
+      if (is_vt_encoder_session_invalidated(st) ||
+          session_invalidated_.load(std::memory_order_acquire)) {
+        session_invalidated_.store(true, std::memory_order_release);
+        teardown_broken_session();
+        return core::ErrorCode::session_invalidated;
+      }
       return core::ErrorCode::encode_failed;
+    }
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
     }
     std::lock_guard<std::mutex> lock(mutex_);
     return callback_error_;
@@ -566,6 +599,9 @@ class VideoToolboxVideoEncoder::Impl {
 
   std::string_view backend_name() const noexcept { return backend_name_; }
   bool using_hardware_encoder() const noexcept { return using_hardware_; }
+  bool session_invalidated() const noexcept {
+    return session_invalidated_.load(std::memory_order_acquire);
+  }
 
  private:
   OSType pixel_buffer_format() const noexcept {
@@ -850,11 +886,22 @@ class VideoToolboxVideoEncoder::Impl {
           session_, ext_pb, pts, duration, nullptr, held_frame, &info_flags);
       if (st != noErr) {
         delete held_frame;
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!submitted_pts_.empty()) {
-          submitted_pts_.pop_back();
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (!submitted_pts_.empty()) {
+            submitted_pts_.pop_back();
+          }
+        }
+        if (is_vt_encoder_session_invalidated(st)) {
+          session_invalidated_.store(true, std::memory_order_release);
+          teardown_broken_session();
+          return core::ErrorCode::session_invalidated;
         }
         return core::ErrorCode::encode_failed;
+      }
+      if (session_invalidated_.load(std::memory_order_acquire)) {
+        teardown_broken_session();
+        return core::ErrorCode::session_invalidated;
       }
       std::lock_guard<std::mutex> lock(mutex_);
       if (!callback_error_.ok()) {
@@ -1049,13 +1096,24 @@ class VideoToolboxVideoEncoder::Impl {
                                                         nullptr, &info_flags);
     CVPixelBufferRelease(pb);
     if (st != noErr) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (!submitted_pts_.empty()) {
-        submitted_pts_.pop_back();
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!submitted_pts_.empty()) {
+          submitted_pts_.pop_back();
+        }
+      }
+      if (is_vt_encoder_session_invalidated(st)) {
+        session_invalidated_.store(true, std::memory_order_release);
+        teardown_broken_session();
+        return core::ErrorCode::session_invalidated;
       }
       return core::ErrorCode::encode_failed;
     }
 
+    if (session_invalidated_.load(std::memory_order_acquire)) {
+      teardown_broken_session();
+      return core::ErrorCode::session_invalidated;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!callback_error_.ok()) {
       return callback_error_;
@@ -1077,7 +1135,17 @@ class VideoToolboxVideoEncoder::Impl {
 
   void on_encoded_sample(OSStatus status, VTEncodeInfoFlags info_flags,
                          CMSampleBufferRef sample_buffer) {
-    if (status != noErr || sample_buffer == nullptr) {
+    if (status != noErr) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (is_vt_encoder_session_invalidated(status)) {
+        session_invalidated_.store(true, std::memory_order_release);
+        callback_error_ = core::ErrorCode::session_invalidated;
+      } else if (callback_error_.ok()) {
+        callback_error_ = core::ErrorCode::encode_failed;
+      }
+      return;
+    }
+    if (sample_buffer == nullptr) {
       std::lock_guard<std::mutex> lock(mutex_);
       if (callback_error_.ok()) {
         callback_error_ = core::ErrorCode::encode_failed;
@@ -1231,6 +1299,17 @@ class VideoToolboxVideoEncoder::Impl {
     }
   }
 
+  // 仅销毁已失效的 VTCompressionSession，保留 config_、parameter_sets_ 与 raw_extradata_，
+  // 便于上层收到 ErrorCode::session_invalidated 后触发断点保护或重新 configure() 重建。
+  void teardown_broken_session() noexcept {
+    destroy_session();
+    std::lock_guard<std::mutex> lock(mutex_);
+    packets_.clear();
+    submitted_pts_.clear();
+    callback_error_ = core::ErrorCode::session_invalidated;
+    using_hardware_ = false;
+  }
+
   void close() noexcept {
     destroy_session();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1240,6 +1319,7 @@ class VideoToolboxVideoEncoder::Impl {
     raw_extradata_.clear();
     backend_name_.clear();
     callback_error_ = {};
+    session_invalidated_.store(false, std::memory_order_release);
     probing_ = false;
     probe_ok_ = false;
     has_last_dts_ = false;
@@ -1266,6 +1346,7 @@ class VideoToolboxVideoEncoder::Impl {
   bool preserve_alpha_ = false;
   bool flushed_ = false;
   bool configured_ = false;
+  std::atomic<bool> session_invalidated_{false};
 
   mutable std::mutex mutex_;
   bool probing_ = false;
@@ -1325,6 +1406,10 @@ std::string_view VideoToolboxVideoEncoder::backend_name() const noexcept {
 
 bool VideoToolboxVideoEncoder::using_hardware_encoder() const noexcept {
   return impl_->using_hardware_encoder();
+}
+
+bool VideoToolboxVideoEncoder::session_invalidated() const noexcept {
+  return impl_->session_invalidated();
 }
 
 }  // namespace yacut::platform::apple

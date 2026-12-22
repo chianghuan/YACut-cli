@@ -137,6 +137,69 @@ void ensure_menu_bar() {
   [NSApp setMainMenu:main_menu];
 }
 
+float query_window_edr_headroom(NSWindow* win) noexcept {
+  @autoreleasepool {
+    NSScreen* screen = (win != nil && [win screen] != nil) ? [win screen] : [NSScreen mainScreen];
+    if (screen == nil) {
+      return 1.0F;
+    }
+    CGFloat headroom = 1.0;
+    if (@available(macOS 10.15, *)) {
+      headroom = std::max(headroom, [screen maximumExtendedDynamicRangeColorComponentValue]);
+      headroom =
+          std::max(headroom, [screen maximumPotentialExtendedDynamicRangeColorComponentValue]);
+    }
+    return static_cast<float>(std::max<CGFloat>(1.0, headroom));
+  }
+}
+
+void refresh_screen_parameters_main_thread(const std::shared_ptr<DesktopWindowImpl>& impl) {
+  if (!impl) {
+    return;
+  }
+  NSWindow* target_window = nil;
+  NSView* target_view = nil;
+  NSView* target_overlay = nil;
+  CAMetalLayer* layer = nil;
+  std::shared_ptr<apple::MetalLayerPresenter> presenter;
+  std::uint32_t width = 1;
+  std::uint32_t height = 1;
+  bool enable_hdr_edr = true;
+  {
+    std::lock_guard<std::mutex> lock(impl->mutex);
+    if (!impl->open) {
+      return;
+    }
+    target_window = impl->window;
+    target_view = (NSView*)impl->view;
+    target_overlay = (NSView*)impl->overlay_view;
+    layer = impl->metal_layer;
+    presenter = impl->metal_presenter;
+    width = std::max<std::uint32_t>(1U, impl->client_width);
+    height = std::max<std::uint32_t>(1U, impl->client_height);
+    enable_hdr_edr = impl->config.enable_hdr_edr;
+  }
+
+  const float headroom = enable_hdr_edr ? query_window_edr_headroom(target_window) : 1.0F;
+  if (layer != nil && target_window != nil) {
+    const CGFloat raw_scale = [target_window backingScaleFactor];
+    const CGFloat scale = raw_scale > 0.0 ? raw_scale : 1.0;
+    layer.contentsScale = scale;
+    layer.drawableSize = CGSizeMake(std::max<CGFloat>(1.0, static_cast<CGFloat>(width) * scale),
+                                    std::max<CGFloat>(1.0, static_cast<CGFloat>(height) * scale));
+  }
+  if (presenter != nullptr) {
+    presenter->set_display_edr_headroom(headroom);
+    presenter->refresh_display_colorspace();
+  }
+  if (target_view != nil) {
+    [target_view setNeedsDisplay:YES];
+  }
+  if (target_overlay != nil) {
+    [target_overlay setNeedsDisplay:YES];
+  }
+}
+
 }  // namespace
 }  // namespace yacut::platform::macos
 
@@ -330,8 +393,10 @@ void ensure_menu_bar() {
 @interface YACutWindowDelegate : NSObject <NSWindowDelegate> {
  @private
   std::weak_ptr<yacut::platform::macos::DesktopWindowImpl> impl_;
+  id<NSObject> screen_params_observer_;
 }
 - (instancetype)initWithImpl:(std::weak_ptr<yacut::platform::macos::DesktopWindowImpl>)impl;
+- (void)detachObservers;
 @end
 
 @implementation YACutWindowDelegate
@@ -340,8 +405,29 @@ void ensure_menu_bar() {
   self = [super init];
   if (self != nil) {
     impl_ = std::move(impl);
+    std::weak_ptr<yacut::platform::macos::DesktopWindowImpl> weak_impl = impl_;
+    screen_params_observer_ = [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification* /*note*/) {
+                  if (auto locked = weak_impl.lock()) {
+                    yacut::platform::macos::refresh_screen_parameters_main_thread(locked);
+                  }
+                }];
   }
   return self;
+}
+
+- (void)detachObservers {
+  if (screen_params_observer_ != nil) {
+    [[NSNotificationCenter defaultCenter] removeObserver:screen_params_observer_];
+    screen_params_observer_ = nil;
+  }
+}
+
+- (void)dealloc {
+  [self detachObservers];
 }
 
 - (void)windowDidResize:(NSNotification*)notification {
@@ -355,6 +441,27 @@ void ensure_menu_bar() {
   auto locked = impl_.lock();
   if (locked) {
     locked->handle_window_resized_main_thread(width, height);
+  }
+}
+
+- (void)windowDidChangeScreen:(NSNotification*)notification {
+  (void)notification;
+  if (auto locked = impl_.lock()) {
+    yacut::platform::macos::refresh_screen_parameters_main_thread(locked);
+  }
+}
+
+- (void)windowDidChangeScreenProfile:(NSNotification*)notification {
+  (void)notification;
+  if (auto locked = impl_.lock()) {
+    yacut::platform::macos::refresh_screen_parameters_main_thread(locked);
+  }
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification*)notification {
+  (void)notification;
+  if (auto locked = impl_.lock()) {
+    yacut::platform::macos::refresh_screen_parameters_main_thread(locked);
   }
 }
 
@@ -391,6 +498,13 @@ void ensure_menu_bar() {
     impl_ = std::move(impl);
   }
   return self;
+}
+
+- (void)applicationDidChangeScreenParameters:(NSNotification*)notification {
+  (void)notification;
+  if (auto locked = impl_.lock()) {
+    yacut::platform::macos::refresh_screen_parameters_main_thread(locked);
+  }
 }
 
 // 拦截 Cmd+Q：先关闭窗口并退出事件循环，让 main() 正常执行 detach_surface() 与排空统计。
@@ -929,6 +1043,7 @@ DesktopWindow::~DesktopWindow() {
     @autoreleasepool {
       impl->close_window_main_thread();
       NSWindow* window_to_close = nil;
+      YACutWindowDelegate* delegate_to_detach = nil;
       NSTimer* timer_to_stop = nil;
       CGColorSpaceRef cs = nullptr;
       CGImageRef img = nullptr;
@@ -946,11 +1061,15 @@ DesktopWindow::~DesktopWindow() {
           impl->metal_presenter.reset();
         }
         impl->metal_active = false;
+        delegate_to_detach = impl->window_delegate;
         impl->window_delegate = nil;
         img = impl->cached_image;
         impl->cached_image = nullptr;
         cs = impl->color_space;
         impl->color_space = nullptr;
+      }
+      if (delegate_to_detach != nil) {
+        [delegate_to_detach detachObservers];
       }
       if (timer_to_stop != nil) {
         [timer_to_stop invalidate];
@@ -1253,6 +1372,22 @@ std::pair<std::uint32_t, std::uint32_t> DesktopWindow::client_size() const noexc
 std::uint32_t DesktopWindow::reserved_bottom_height() const noexcept {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->progress_provider ? static_cast<std::uint32_t>(kScrubBarHeight) : 0U;
+}
+
+void DesktopWindow::refresh_display_parameters() noexcept {
+  if (!impl_) {
+    return;
+  }
+  if ([NSThread isMainThread]) {
+    refresh_screen_parameters_main_thread(impl_);
+  } else {
+    std::weak_ptr<DesktopWindowImpl> weak = impl_;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (auto locked = weak.lock()) {
+        refresh_screen_parameters_main_thread(locked);
+      }
+    });
+  }
 }
 
 core::Status DesktopPresenter::present(const core::VideoToken& /*token*/,

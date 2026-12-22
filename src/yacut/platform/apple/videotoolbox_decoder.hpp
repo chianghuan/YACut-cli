@@ -52,6 +52,9 @@ class VideoToolboxVideoDecoder final : public hal::IVideoDecoder {
   // 当前会话是否运行在真正的硬件加速器上（仅在会话建立后有效，用于诊断与单测）。
   bool using_hardware_decoder() const noexcept;
 
+  // 当前底层 VideoToolbox 会话是否已被系统回收/失效（需重新 configure() 原地重建）。
+  bool session_invalidated() const noexcept;
+
  private:
   class Impl;
   std::unique_ptr<Impl> impl_;

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <span>
 
 #include "yacut/platform/apple/apple_audio_layout.hpp"
@@ -111,6 +112,77 @@ class DesktopAudioOutput::Impl {
     }
     close();
 
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (!create_queue_locked(config)) {
+        return core::ErrorCode::audio_failed;
+      }
+      config_ = config;
+      opened_ = true;
+      refresh_latency();
+    }
+
+    register_device_listener();
+    return {};
+  }
+
+  core::Status start(hal::AudioFillCallback fill, void* user) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (!opened_ || queue_ == nullptr) {
+      return core::ErrorCode::not_ready;
+    }
+    if (fill == nullptr || running_.load(std::memory_order_acquire)) {
+      return core::ErrorCode::invalid_argument;
+    }
+
+    refresh_latency();
+    if (enqueue_and_start_locked(fill, user)) {
+      return {};
+    }
+
+    // 休眠唤醒或声卡热插拔后 AudioQueueStart 可能失败：原地销毁并重建 AudioQueue 重试一次。
+    dispose_queue_locked();
+    if (create_queue_locked(config_)) {
+      refresh_latency();
+      if (enqueue_and_start_locked(fill, user)) {
+        return {};
+      }
+    }
+    fill_.store(nullptr, std::memory_order_release);
+    user_.store(nullptr, std::memory_order_release);
+    return core::ErrorCode::audio_failed;
+  }
+
+  void stop() noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    stop_locked();
+  }
+
+  std::chrono::nanoseconds device_latency() const noexcept {
+    return std::chrono::nanoseconds{latency_ns_.load(std::memory_order_acquire)};
+  }
+
+  hal::AudioOutputConfig format() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return opened_ ? config_ : hal::AudioOutputConfig{};
+  }
+
+  void close() noexcept {
+    unregister_device_listener();
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    stop_locked();
+    dispose_queue_locked();
+    buffer_frames_ = 0;
+    buffer_bytes_ = 0;
+    queued_latency_ns_.store(0, std::memory_order_release);
+    opened_ = false;
+    fill_.store(nullptr, std::memory_order_release);
+    user_.store(nullptr, std::memory_order_release);
+    latency_ns_.store(0, std::memory_order_release);
+  }
+
+ private:
+  bool create_queue_locked(const hal::AudioOutputConfig& config) noexcept {
     const AudioStreamBasicDescription asbd = make_float_asbd(config);
     AudioQueueRef queue = nullptr;
     // inCallbackRunLoop 传 nullptr：让 AudioToolbox 在内部专用音频线程调度回调，
@@ -118,7 +190,7 @@ class DesktopAudioOutput::Impl {
     const OSStatus status =
         AudioQueueNewOutput(&asbd, &Impl::audio_callback, this, nullptr, nullptr, 0, &queue);
     if (status != noErr || queue == nullptr) {
-      return core::ErrorCode::audio_failed;
+      return false;
     }
 
     if (config.channel_count > 2 || config.channel_layout.mask != 0) {
@@ -136,7 +208,7 @@ class DesktopAudioOutput::Impl {
       if (AudioQueueAllocateBuffer(queue, bytes, &buffers[index]) != noErr ||
           buffers[index] == nullptr) {
         (void)AudioQueueDispose(queue, true);
-        return core::ErrorCode::audio_failed;
+        return false;
       }
     }
 
@@ -144,50 +216,43 @@ class DesktopAudioOutput::Impl {
     buffers_ = buffers;
     buffer_frames_ = frames;
     buffer_bytes_ = bytes;
-    config_ = config;
-    opened_ = true;
-
-    const std::int64_t queued_ns = static_cast<std::int64_t>(
-        static_cast<long double>(static_cast<std::uint64_t>(frames) * kBufferCount) *
-        1'000'000'000.0L / static_cast<long double>(config.sample_rate));
-    const std::int64_t hw_ns = std::max<std::int64_t>(0, query_hardware_latency_ns());
-    latency_ns_.store(hw_ns + queued_ns, std::memory_order_release);
-    return {};
+    queued_latency_ns_.store(
+        static_cast<std::int64_t>(
+            static_cast<long double>(static_cast<std::uint64_t>(frames) * kBufferCount) *
+            1'000'000'000.0L / static_cast<long double>(config.sample_rate)),
+        std::memory_order_release);
+    return true;
   }
 
-  core::Status start(hal::AudioFillCallback fill, void* user) {
-    if (!opened_ || queue_ == nullptr) {
-      return core::ErrorCode::not_ready;
+  bool enqueue_and_start_locked(hal::AudioFillCallback fill, void* user) noexcept {
+    if (queue_ == nullptr || fill == nullptr) {
+      return false;
     }
-    if (fill == nullptr || running_.load(std::memory_order_acquire)) {
-      return core::ErrorCode::invalid_argument;
-    }
-
-    fill_ = fill;
-    user_ = user;
+    fill_.store(fill, std::memory_order_release);
+    user_.store(user, std::memory_order_release);
     running_.store(true, std::memory_order_release);
 
     const std::size_t sample_count =
         static_cast<std::size_t>(buffer_frames_) * static_cast<std::size_t>(config_.channel_count);
     for (AudioQueueBufferRef buffer : buffers_) {
-      fill_(user_, std::span<float>(static_cast<float*>(buffer->mAudioData), sample_count));
+      fill(user, std::span<float>(static_cast<float*>(buffer->mAudioData), sample_count));
       buffer->mAudioDataByteSize = buffer_bytes_;
       if (AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr) != noErr) {
         running_.store(false, std::memory_order_release);
         (void)AudioQueueReset(queue_);
-        return core::ErrorCode::audio_failed;
+        return false;
       }
     }
 
     if (AudioQueueStart(queue_, nullptr) != noErr) {
       running_.store(false, std::memory_order_release);
       (void)AudioQueueReset(queue_);
-      return core::ErrorCode::audio_failed;
+      return false;
     }
-    return {};
+    return true;
   }
 
-  void stop() noexcept {
+  void stop_locked() noexcept {
     if (!opened_ || queue_ == nullptr || !running_.load(std::memory_order_acquire)) {
       return;
     }
@@ -197,53 +262,93 @@ class DesktopAudioOutput::Impl {
     (void)AudioQueueReset(queue_);
   }
 
-  std::chrono::nanoseconds device_latency() const noexcept {
-    return std::chrono::nanoseconds{latency_ns_.load(std::memory_order_acquire)};
-  }
-
-  hal::AudioOutputConfig format() const noexcept {
-    return opened_ ? config_ : hal::AudioOutputConfig{};
-  }
-
-  void close() noexcept {
-    stop();
+  void dispose_queue_locked() noexcept {
+    running_.store(false, std::memory_order_release);
     if (queue_ != nullptr) {
+      (void)AudioQueueStop(queue_, true);
       (void)AudioQueueDispose(queue_, true);
       queue_ = nullptr;
     }
     buffers_.fill(nullptr);
-    buffer_frames_ = 0;
-    buffer_bytes_ = 0;
-    opened_ = false;
-    fill_ = nullptr;
-    user_ = nullptr;
-    latency_ns_.store(0, std::memory_order_release);
   }
 
- private:
+  void refresh_latency() noexcept {
+    const std::int64_t hw_ns = std::max<std::int64_t>(0, query_hardware_latency_ns());
+    latency_ns_.store(hw_ns + queued_latency_ns_.load(std::memory_order_acquire),
+                      std::memory_order_release);
+  }
+
+  void register_device_listener() noexcept {
+    if (device_listener_registered_) {
+      return;
+    }
+    const AudioObjectPropertyAddress default_addr{
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    };
+    if (AudioObjectAddPropertyListener(kAudioObjectSystemObject, &default_addr,
+                                       &Impl::default_device_changed, this) == noErr) {
+      device_listener_registered_ = true;
+    }
+  }
+
+  void unregister_device_listener() noexcept {
+    if (!device_listener_registered_) {
+      return;
+    }
+    const AudioObjectPropertyAddress default_addr{
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    };
+    (void)AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &default_addr,
+                                            &Impl::default_device_changed, this);
+    device_listener_registered_ = false;
+  }
+
+  static OSStatus default_device_changed(AudioObjectID /*object_id*/, UInt32 /*num_addresses*/,
+                                         const AudioObjectPropertyAddress* /*addresses*/,
+                                         void* client_data) {
+    auto* self = static_cast<Impl*>(client_data);
+    if (self != nullptr) {
+      self->refresh_latency();
+    }
+    return noErr;
+  }
+
   static void audio_callback(void* user_data, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     auto* self = static_cast<Impl*>(user_data);
     if (self == nullptr || !self->running_.load(std::memory_order_acquire)) {
       return;
     }
+    const hal::AudioFillCallback fill = self->fill_.load(std::memory_order_acquire);
+    void* user = self->user_.load(std::memory_order_acquire);
     const std::size_t sample_count = static_cast<std::size_t>(self->buffer_frames_) *
                                      static_cast<std::size_t>(self->config_.channel_count);
-    self->fill_(self->user_,
-                std::span<float>(static_cast<float*>(buffer->mAudioData), sample_count));
+    if (fill != nullptr) {
+      fill(user, std::span<float>(static_cast<float*>(buffer->mAudioData), sample_count));
+    } else {
+      std::fill(static_cast<float*>(buffer->mAudioData),
+                static_cast<float*>(buffer->mAudioData) + sample_count, 0.0F);
+    }
     buffer->mAudioDataByteSize = self->buffer_bytes_;
     (void)AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
   }
 
+  mutable std::mutex lifecycle_mutex_;
   AudioQueueRef queue_ = nullptr;
   std::array<AudioQueueBufferRef, kBufferCount> buffers_{};
   std::uint32_t buffer_frames_ = 0;
   UInt32 buffer_bytes_ = 0;
   hal::AudioOutputConfig config_{};
+  std::atomic<std::int64_t> queued_latency_ns_{0};
   std::atomic<std::int64_t> latency_ns_{0};
   std::atomic<bool> running_{false};
   bool opened_ = false;
-  hal::AudioFillCallback fill_ = nullptr;
-  void* user_ = nullptr;
+  bool device_listener_registered_ = false;
+  std::atomic<hal::AudioFillCallback> fill_{nullptr};
+  std::atomic<void*> user_{nullptr};
 };
 
 DesktopAudioOutput::DesktopAudioOutput() : impl_(std::make_unique<Impl>()) {}

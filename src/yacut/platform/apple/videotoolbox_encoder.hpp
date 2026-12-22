@@ -52,6 +52,9 @@ class VideoToolboxVideoEncoder final : public hal::IVideoEncoder {
   // 当前会话是否实际运行在硬件加速编码器上（仅 configure 成功后有效）。
   bool using_hardware_encoder() const noexcept;
 
+  // 当前底层 VideoToolbox 编码会话是否已被系统回收/失效（需重新 configure() 原地重建）。
+  bool session_invalidated() const noexcept;
+
  private:
   class Impl;
   std::unique_ptr<Impl> impl_;

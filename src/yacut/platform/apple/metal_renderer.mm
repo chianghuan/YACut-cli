@@ -263,4 +263,14 @@ hal::ICustomShaderRenderer* MetalRenderer::custom_shader_renderer() noexcept {
 
 void MetalRenderer::reset_pools() noexcept { context_.clear_pools(); }
 
+void MetalRenderer::trim_caches() noexcept {
+  context_.trim_caches();
+  if (impl_ != nullptr) {
+    std::lock_guard<std::mutex> lock(impl_->lut_mutex);
+    @autoreleasepool {
+      impl_->lut3d_cache.clear();
+    }
+  }
+}
+
 }  // namespace yacut::platform::apple

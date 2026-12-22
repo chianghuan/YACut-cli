@@ -451,6 +451,53 @@ struct MetalGpuContext::Impl {
     }
   }
 
+  void trim_caches() noexcept {
+    // 非阻塞裁剪：仅销毁各池空闲链表中的保留纹理，绝不销毁 FrameBufferPool 实例本身，
+    // 也不影响正在途（live_count > 0）的 GPU/CPU 帧引用。
+    {
+      std::lock_guard<std::mutex> lock(pools_mutex);
+      @autoreleasepool {
+        for (PoolEntry& entry : pools) {
+          if (entry.pool) {
+            entry.pool->clear_retained();
+          }
+        }
+        for (PoolEntry& entry : upload_pools) {
+          if (entry.pool) {
+            entry.pool->clear_retained();
+          }
+        }
+        for (ExportCvPoolEntry& entry : export_cv_pools) {
+          if (entry.pool) {
+            entry.pool->clear_retained();
+          }
+        }
+        if (imported_cv_pool) {
+          imported_cv_pool->clear_retained();
+        }
+      }
+    }
+    if (cv_cache != nullptr) {
+      std::lock_guard<std::mutex> cv_lock(cv_cache_mutex);
+      @autoreleasepool {
+        CVMetalTextureCacheFlush(cv_cache, 0);
+      }
+      cv_cache_ops = 0;
+    }
+    {
+      std::lock_guard<std::mutex> rlock(readback_mutex);
+      @autoreleasepool {
+        rb_primary_buf = nil;
+        rb_primary_cap = 0;
+        rb_uv_buf = nil;
+        rb_uv_cap = 0;
+        readback_lut_cache.clear();
+        sub_upload_tex = nil;
+        sub_upload_gen = 0;
+      }
+    }
+  }
+
   void trim_lru_pools_locked() noexcept {
     if (pools.size() <= kMaxTexturePools) {
       return;
@@ -1002,6 +1049,12 @@ core::Expected<hal::ImportedTexture> MetalGpuContext::import_texture(
 }
 
 void MetalGpuContext::clear_pools() noexcept { impl_->clear_pools(); }
+
+void MetalGpuContext::trim_caches() noexcept {
+  if (impl_ != nullptr) {
+    impl_->trim_caches();
+  }
+}
 
 std::shared_ptr<void> MetalGpuContext::track_command_completion() noexcept {
   if (!impl_ || !impl_->completion_tracker) {

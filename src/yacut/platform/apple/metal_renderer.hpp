@@ -54,6 +54,9 @@ class MetalRenderer final : public hal::IRenderer,
   // 停播排空后调用，释放 Metal 纹理池与上游引用。
   void reset_pools() noexcept override;
 
+  // 轻挂起或内存告警时调用，刷新 CVMetalTextureCache 并裁剪空闲纹理池与临时 LUT 缓存。
+  void trim_caches() noexcept override;
+
   MetalGpuContext& metal_context() noexcept { return context_; }
 
  private:

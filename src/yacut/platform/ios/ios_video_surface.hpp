@@ -51,6 +51,11 @@ class YACUT_API IosVideoSurface final : public hal::VideoSurface {
   void set_backgrounded(bool backgrounded) noexcept;
   bool is_backgrounded() const noexcept;
 
+  // 热替换或摘除底层 CAMetalLayer（传 nullptr 表示安全摘除，不破坏已附着渲染器引用）。
+  void replace_layer(void* ca_metal_layer, std::uint32_t width_px = 0,
+                     std::uint32_t height_px = 0) noexcept;
+  void detach_layer() noexcept;
+
   bool valid() const noexcept;
   bool using_metal() const noexcept;
   bool hdr_edr_active() const noexcept;
@@ -72,7 +77,7 @@ class YACUT_API IosVideoSurface final : public hal::VideoSurface {
 
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace yacut::platform::ios

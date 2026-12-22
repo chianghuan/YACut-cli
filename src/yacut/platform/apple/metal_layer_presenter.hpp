@@ -45,6 +45,9 @@ class YACUT_API MetalLayerPresenter {
   // 宿主在切换屏幕或收到显示参数变化通知时注入当前屏幕 EDR headroom（>= 1.0）。
   void set_display_edr_headroom(float headroom) noexcept;
 
+  // 切屏或屏幕色彩配置变化时刷新绑定 CAMetalLayer 的色彩空间与 EDR 状态。
+  void refresh_display_colorspace() noexcept;
+
   // 挂载或清除 OCIO 烘焙的 ODT 3D LUT（nullptr 表示直通）。
   void set_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept;
 

@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <span>
 
 #include "yacut/platform/apple/apple_audio_layout.hpp"
@@ -84,6 +86,90 @@ class IosAudioOutput::Impl {
     }
     close();
 
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      configure_audio_session_locked(config);
+      if (!create_queue_locked(config)) {
+        return core::ErrorCode::audio_failed;
+      }
+      config_ = config;
+      opened_ = true;
+      refresh_latency();
+    }
+
+    register_session_observers();
+    return {};
+  }
+
+  core::Status start(hal::AudioFillCallback fill, void* user) {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (!opened_ || queue_ == nullptr) {
+      return core::ErrorCode::not_ready;
+    }
+    if (fill == nullptr || running_.load(std::memory_order_acquire)) {
+      return core::ErrorCode::invalid_argument;
+    }
+
+    @autoreleasepool {
+      NSError* err = nil;
+      [[AVAudioSession sharedInstance] setActive:YES error:&err];
+    }
+    refresh_latency();
+
+    if (enqueue_and_start_locked(fill, user)) {
+      return {};
+    }
+
+    // 音频队列可能已在系统挂起/路由异常后失效：原地重建一次再重试启动。
+    dispose_queue_locked();
+    configure_audio_session_locked(config_);
+    if (create_queue_locked(config_)) {
+      refresh_latency();
+      if (enqueue_and_start_locked(fill, user)) {
+        return {};
+      }
+    }
+    fill_.store(nullptr, std::memory_order_release);
+    user_.store(nullptr, std::memory_order_release);
+    return core::ErrorCode::audio_failed;
+  }
+
+  void stop() noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    stop_locked();
+  }
+
+  std::chrono::nanoseconds device_latency() const noexcept {
+    return std::chrono::nanoseconds{latency_ns_.load(std::memory_order_acquire)};
+  }
+
+  hal::AudioOutputConfig format() const noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    return opened_ ? config_ : hal::AudioOutputConfig{};
+  }
+
+  void close() noexcept {
+    // 必须先摘除通知监听并排空在途回调，再拿 lifecycle_mutex_ 销毁队列，杜绝锁序反转或 UAF。
+    remove_session_observers();
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    stop_locked();
+    dispose_queue_locked();
+    buffer_frames_ = 0U;
+    buffer_bytes_ = 0U;
+    queued_latency_ns_.store(0, std::memory_order_release);
+    last_hw_sample_rate_ = 0.0;
+    opened_ = false;
+    config_ = {};
+    latency_ns_.store(0, std::memory_order_release);
+  }
+
+ private:
+  struct ObserverGate {
+    std::mutex mutex;
+    Impl* owner = nullptr;
+  };
+
+  void configure_audio_session_locked(const hal::AudioOutputConfig& config) noexcept {
     @autoreleasepool {
       AVAudioSession* session = [AVAudioSession sharedInstance];
       NSError* err = nil;
@@ -95,15 +181,21 @@ class IosAudioOutput::Impl {
       [session setPreferredSampleRate:static_cast<double>(config.sample_rate) error:&err];
       err = nil;
       [session setActive:YES error:&err];
+      const double hw_rate = session.sampleRate;
+      if (hw_rate > 0.0) {
+        last_hw_sample_rate_ = hw_rate;
+      }
     }
+  }
 
+  bool create_queue_locked(const hal::AudioOutputConfig& config) noexcept {
     const AudioStreamBasicDescription asbd = make_interleaved_float_asbd(config);
     AudioQueueRef queue = nullptr;
     // inCallbackRunLoop 传 nullptr：由 AudioToolbox 内部专用高优先级音频线程调度，不受主线程 UI 阻塞。
     if (AudioQueueNewOutput(&asbd, &Impl::audio_callback, this, nullptr, nullptr, 0, &queue) !=
             noErr ||
         queue == nullptr) {
-      return core::ErrorCode::audio_failed;
+      return false;
     }
 
     if (config.channel_count > 2U || config.channel_layout.mask != 0U) {
@@ -121,7 +213,7 @@ class IosAudioOutput::Impl {
       if (AudioQueueAllocateBuffer(queue, bytes, &buffers[idx]) != noErr ||
           buffers[idx] == nullptr) {
         (void)AudioQueueDispose(queue, true);
-        return core::ErrorCode::audio_failed;
+        return false;
       }
     }
 
@@ -129,61 +221,17 @@ class IosAudioOutput::Impl {
     buffers_ = buffers;
     buffer_frames_ = frames;
     buffer_bytes_ = bytes;
-    config_ = config;
     fade_total_frames_ =
         std::max<std::uint32_t>(1U, (config.sample_rate * kFadeInMs) / 1000U);
-    queued_latency_ns_ = static_cast<std::int64_t>(
-        static_cast<long double>(static_cast<std::uint64_t>(frames) * kBufferCount) *
-        1'000'000'000.0L / static_cast<long double>(config.sample_rate));
-    opened_ = true;
-
-    refresh_latency();
-    register_session_observers();
-    return {};
+    queued_latency_ns_.store(
+        static_cast<std::int64_t>(
+            static_cast<long double>(static_cast<std::uint64_t>(frames) * kBufferCount) *
+            1'000'000'000.0L / static_cast<long double>(config.sample_rate)),
+        std::memory_order_release);
+    return true;
   }
 
-  core::Status start(hal::AudioFillCallback fill, void* user) {
-    if (!opened_ || queue_ == nullptr) {
-      return core::ErrorCode::not_ready;
-    }
-    if (fill == nullptr || running_.load(std::memory_order_acquire)) {
-      return core::ErrorCode::invalid_argument;
-    }
-
-    @autoreleasepool {
-      NSError* err = nil;
-      [[AVAudioSession sharedInstance] setActive:YES error:&err];
-    }
-    refresh_latency();
-
-    fill_.store(fill, std::memory_order_release);
-    user_.store(user, std::memory_order_release);
-    interrupted_.store(false, std::memory_order_release);
-    fade_remaining_frames_.store(fade_total_frames_, std::memory_order_release);
-    running_.store(true, std::memory_order_release);
-
-    for (AudioQueueBufferRef buffer : buffers_) {
-      fill_and_process_buffer(buffer);
-      if (AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr) != noErr) {
-        running_.store(false, std::memory_order_release);
-        (void)AudioQueueReset(queue_);
-        fill_.store(nullptr, std::memory_order_release);
-        user_.store(nullptr, std::memory_order_release);
-        return core::ErrorCode::audio_failed;
-      }
-    }
-
-    if (AudioQueueStart(queue_, nullptr) != noErr) {
-      running_.store(false, std::memory_order_release);
-      (void)AudioQueueReset(queue_);
-      fill_.store(nullptr, std::memory_order_release);
-      user_.store(nullptr, std::memory_order_release);
-      return core::ErrorCode::audio_failed;
-    }
-    return {};
-  }
-
-  void stop() noexcept {
+  void stop_locked() noexcept {
     if (!opened_ || queue_ == nullptr || !running_.load(std::memory_order_acquire)) {
       return;
     }
@@ -196,34 +244,73 @@ class IosAudioOutput::Impl {
     user_.store(nullptr, std::memory_order_release);
   }
 
-  std::chrono::nanoseconds device_latency() const noexcept {
-    return std::chrono::nanoseconds{latency_ns_.load(std::memory_order_acquire)};
-  }
-
-  hal::AudioOutputConfig format() const noexcept {
-    return opened_ ? config_ : hal::AudioOutputConfig{};
-  }
-
-  void close() noexcept {
-    remove_session_observers();
-    stop();
+  void dispose_queue_locked() noexcept {
+    running_.store(false, std::memory_order_release);
+    interrupted_.store(false, std::memory_order_release);
     if (queue_ != nullptr) {
+      (void)AudioQueueStop(queue_, true);
       (void)AudioQueueDispose(queue_, true);
       queue_ = nullptr;
     }
     buffers_.fill(nullptr);
-    buffer_frames_ = 0U;
-    buffer_bytes_ = 0U;
-    queued_latency_ns_ = 0;
-    opened_ = false;
-    config_ = {};
-    latency_ns_.store(0, std::memory_order_release);
   }
 
- private:
+  bool enqueue_and_start_locked(hal::AudioFillCallback fill, void* user) noexcept {
+    if (queue_ == nullptr || fill == nullptr) {
+      return false;
+    }
+    fill_.store(fill, std::memory_order_release);
+    user_.store(user, std::memory_order_release);
+    interrupted_.store(false, std::memory_order_release);
+    fade_remaining_frames_.store(fade_total_frames_, std::memory_order_release);
+    running_.store(true, std::memory_order_release);
+
+    for (AudioQueueBufferRef buffer : buffers_) {
+      fill_and_process_buffer(buffer);
+      if (AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr) != noErr) {
+        running_.store(false, std::memory_order_release);
+        (void)AudioQueueReset(queue_);
+        return false;
+      }
+    }
+
+    if (AudioQueueStart(queue_, nullptr) != noErr) {
+      running_.store(false, std::memory_order_release);
+      (void)AudioQueueReset(queue_);
+      return false;
+    }
+    return true;
+  }
+
+  void rebuild_and_restart_locked(bool restart_if_running) noexcept {
+    if (!opened_) {
+      return;
+    }
+    const bool was_running = running_.load(std::memory_order_acquire);
+    const hal::AudioFillCallback saved_fill = fill_.load(std::memory_order_acquire);
+    void* saved_user = user_.load(std::memory_order_acquire);
+
+    dispose_queue_locked();
+    configure_audio_session_locked(config_);
+    if (!create_queue_locked(config_)) {
+      fill_.store(nullptr, std::memory_order_release);
+      user_.store(nullptr, std::memory_order_release);
+      return;
+    }
+    refresh_latency();
+
+    if (restart_if_running && was_running && saved_fill != nullptr) {
+      if (!enqueue_and_start_locked(saved_fill, saved_user)) {
+        fill_.store(nullptr, std::memory_order_release);
+        user_.store(nullptr, std::memory_order_release);
+      }
+    }
+  }
+
   void refresh_latency() noexcept {
     const std::int64_t hw_ns = std::max<std::int64_t>(0, query_session_hw_latency_ns());
-    latency_ns_.store(hw_ns + queued_latency_ns_, std::memory_order_release);
+    latency_ns_.store(hw_ns + queued_latency_ns_.load(std::memory_order_acquire),
+                      std::memory_order_release);
   }
 
   void fill_and_process_buffer(AudioQueueBufferRef buffer) noexcept {
@@ -262,6 +349,7 @@ class IosAudioOutput::Impl {
   }
 
   void handle_interruption(NSNotification* note) noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     if (!opened_ || queue_ == nullptr) {
       return;
     }
@@ -284,31 +372,121 @@ class IosAudioOutput::Impl {
         }
         refresh_latency();
         fade_remaining_frames_.store(fade_total_frames_, std::memory_order_release);
-        (void)AudioQueueStart(queue_, nullptr);
+        if (AudioQueueStart(queue_, nullptr) != noErr) {
+          rebuild_and_restart_locked(/*restart_if_running=*/true);
+        }
       }
     }
   }
 
+  void handle_route_change(NSNotification* note) noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (!opened_) {
+      return;
+    }
+
+    AVAudioSessionRouteChangeReason reason = AVAudioSessionRouteChangeReasonUnknown;
+    NSNumber* reason_num = note.userInfo[AVAudioSessionRouteChangeReasonKey];
+    if (reason_num != nil) {
+      reason = static_cast<AVAudioSessionRouteChangeReason>(reason_num.unsignedIntegerValue);
+    }
+
+    double hw_rate = 0.0;
+    @autoreleasepool {
+      hw_rate = [AVAudioSession sharedInstance].sampleRate;
+    }
+    const bool rate_changed =
+        (hw_rate > 0.0 && last_hw_sample_rate_ > 0.0 && std::fabs(hw_rate - last_hw_sample_rate_) > 1.0);
+    if (hw_rate > 0.0) {
+      last_hw_sample_rate_ = hw_rate;
+    }
+
+    refresh_latency();
+
+    const bool old_device_unavailable =
+        (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable);
+    if (!old_device_unavailable && !rate_changed) {
+      return;
+    }
+
+    if (!running_.load(std::memory_order_acquire) || interrupted_.load(std::memory_order_acquire)) {
+      return;
+    }
+
+    // 拔出耳机/蓝牙断连或硬件采样率切换：施加 5ms 淡入防爆音，必要时唤醒或重建停滞的 AudioQueue。
+    fade_remaining_frames_.store(fade_total_frames_, std::memory_order_release);
+    @autoreleasepool {
+      NSError* err = nil;
+      [[AVAudioSession sharedInstance] setActive:YES error:&err];
+    }
+    refresh_latency();
+
+    if (queue_ == nullptr) {
+      rebuild_and_restart_locked(/*restart_if_running=*/true);
+      return;
+    }
+
+    UInt32 is_running = 0;
+    UInt32 prop_size = sizeof(is_running);
+    const OSStatus prop_st =
+        AudioQueueGetProperty(queue_, kAudioQueueProperty_IsRunning, &is_running, &prop_size);
+    if (prop_st != noErr || is_running == 0U) {
+      if (AudioQueueStart(queue_, nullptr) != noErr) {
+        rebuild_and_restart_locked(/*restart_if_running=*/true);
+      }
+    }
+  }
+
+  void handle_media_services_reset() noexcept {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    // mediaserverd 重启后原有 AudioQueue 实例彻底失效：销毁旧队列、重建 AVAudioSession 与队列，
+    // 若先前在播放则带 5ms 淡入自动无缝重启。
+    rebuild_and_restart_locked(/*restart_if_running=*/true);
+  }
+
   void register_session_observers() noexcept {
+    auto gate = std::make_shared<ObserverGate>();
+    gate->owner = this;
+    observer_gate_ = gate;
+
     @autoreleasepool {
       NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
-      Impl* self = this;
+      AVAudioSession* session = [AVAudioSession sharedInstance];
       interruption_obs_ = [nc addObserverForName:AVAudioSessionInterruptionNotification
-                                          object:[AVAudioSession sharedInstance]
+                                          object:session
                                            queue:nil
                                       usingBlock:^(NSNotification* note) {
-                                        self->handle_interruption(note);
+                                        std::lock_guard<std::mutex> glock(gate->mutex);
+                                        if (gate->owner != nullptr) {
+                                          gate->owner->handle_interruption(note);
+                                        }
                                       }];
       route_obs_ = [nc addObserverForName:AVAudioSessionRouteChangeNotification
-                                   object:[AVAudioSession sharedInstance]
+                                   object:session
                                     queue:nil
-                               usingBlock:^(NSNotification* /*note*/) {
-                                 self->refresh_latency();
+                               usingBlock:^(NSNotification* note) {
+                                 std::lock_guard<std::mutex> glock(gate->mutex);
+                                 if (gate->owner != nullptr) {
+                                   gate->owner->handle_route_change(note);
+                                 }
                                }];
+      media_reset_obs_ = [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification
+                                         object:session
+                                          queue:nil
+                                     usingBlock:^(NSNotification* /*note*/) {
+                                       std::lock_guard<std::mutex> glock(gate->mutex);
+                                       if (gate->owner != nullptr) {
+                                         gate->owner->handle_media_services_reset();
+                                       }
+                                     }];
     }
   }
 
   void remove_session_observers() noexcept {
+    if (observer_gate_ != nullptr) {
+      std::lock_guard<std::mutex> glock(observer_gate_->mutex);
+      observer_gate_->owner = nullptr;
+    }
     @autoreleasepool {
       NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
       if (interruption_obs_ != nil) {
@@ -319,7 +497,12 @@ class IosAudioOutput::Impl {
         [nc removeObserver:route_obs_];
         route_obs_ = nil;
       }
+      if (media_reset_obs_ != nil) {
+        [nc removeObserver:media_reset_obs_];
+        media_reset_obs_ = nil;
+      }
     }
+    observer_gate_.reset();
   }
 
   static void audio_callback(void* user_data, AudioQueueRef queue, AudioQueueBufferRef buffer) {
@@ -331,12 +514,15 @@ class IosAudioOutput::Impl {
     (void)AudioQueueEnqueueBuffer(queue, buffer, 0, nullptr);
   }
 
+  mutable std::mutex lifecycle_mutex_;
+  std::shared_ptr<ObserverGate> observer_gate_;
   AudioQueueRef queue_ = nullptr;
   std::array<AudioQueueBufferRef, kBufferCount> buffers_{};
   std::uint32_t buffer_frames_ = 0U;
   UInt32 buffer_bytes_ = 0U;
   std::uint32_t fade_total_frames_ = 240U;
-  std::int64_t queued_latency_ns_ = 0;
+  std::atomic<std::int64_t> queued_latency_ns_{0};
+  double last_hw_sample_rate_ = 0.0;
   hal::AudioOutputConfig config_{};
   bool opened_ = false;
   std::atomic<bool> running_{false};
@@ -347,6 +533,7 @@ class IosAudioOutput::Impl {
   std::atomic<std::int64_t> latency_ns_{0};
   id<NSObject> interruption_obs_ = nil;
   id<NSObject> route_obs_ = nil;
+  id<NSObject> media_reset_obs_ = nil;
 };
 
 IosAudioOutput::IosAudioOutput() : impl_(std::make_unique<Impl>()) {}
