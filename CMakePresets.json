@@ -172,6 +172,27 @@
         "YACUT_ALLOW_GPL_CODECS": "OFF",
         "FFMPEG_DIR": "${sourceDir}/build/ios-deps/ffmpeg/device-arm64/lib/cmake/FFMPEG"
       }
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Android arm64-v8a (API 26+, Static SDK)",
+      "description": "Cross-compile static YACut::yacut SDK for Android arm64-v8a (API 26+, pure LGPL FFmpeg + Vulkan)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/android-ndk.toolchain.cmake",
+      "cacheVariables": {
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-26",
+        "ANDROID_STL": "c++_shared",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_OCIO": "OFF",
+        "YACUT_ENABLE_VULKAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "FFMPEG_DIR": "${sourceDir}/third_party/ffmpeg-android/arm64-v8a/lib/cmake/FFMPEG"
+      }
     }
   ],
   "buildPresets": [
@@ -210,6 +231,10 @@
     {
       "name": "ios-device-arm64",
       "configurePreset": "ios-device-arm64"
+    },
+    {
+      "name": "android-arm64",
+      "configurePreset": "android-arm64"
     }
   ],
   "testPresets": [

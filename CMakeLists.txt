@@ -50,12 +50,39 @@ include(StaticAnalysis)
 
 # 当产出动态库 libyacut 时，所有被聚合的内部静态子库与第三方静态库均需开启 PIC，
 # 且统一以 YACUT_BUILDING_SHARED=1 编译，确保 YACUT_API 符号正确导出。
-if(YACUT_BUILD_SHARED)
+# Android 静态库最终会被链接进 libyacut_jni.so，同样必须开启 PIC。
+if(YACUT_BUILD_SHARED OR ANDROID)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+if(YACUT_BUILD_SHARED)
   if(NOT WIN32)
     set(CMAKE_CXX_VISIBILITY_PRESET hidden)
     set(CMAKE_C_VISIBILITY_PRESET hidden)
     set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+  endif()
+endif()
+
+# Android 交叉编译自动发现预构建的纯 LGPL FFmpeg（third_party/ffmpeg-android/<ABI>），
+# 并补充 macOS 宿主机工具路径（确保 Gradle 子进程能定位 glslangValidator 编译 Vulkan shader）。
+if(ANDROID)
+  set(_yacut_android_abi "${ANDROID_ABI}")
+  if(NOT _yacut_android_abi)
+    set(_yacut_android_abi "arm64-v8a")
+  endif()
+  set(_yacut_android_ffmpeg_root "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ffmpeg-android/${_yacut_android_abi}")
+  set(_yacut_android_ffmpeg_dir "${_yacut_android_ffmpeg_root}/lib/cmake/FFMPEG")
+  if(EXISTS "${_yacut_android_ffmpeg_dir}/FFMPEGConfig.cmake")
+    list(APPEND CMAKE_FIND_ROOT_PATH "${_yacut_android_ffmpeg_root}")
+    if(NOT FFMPEG_DIR)
+      set(FFMPEG_DIR "${_yacut_android_ffmpeg_dir}" CACHE PATH "Prebuilt Android LGPL FFmpeg CMake config directory")
+    endif()
+  endif()
+  if(CMAKE_HOST_APPLE)
+    foreach(_yacut_host_bin IN ITEMS "/opt/homebrew/bin" "/usr/local/bin" "$ENV{HOME}/.homebrew/bin")
+      if(IS_DIRECTORY "${_yacut_host_bin}")
+        list(APPEND CMAKE_PROGRAM_PATH "${_yacut_host_bin}")
+      endif()
+    endforeach()
   endif()
 endif()
 
@@ -84,7 +111,7 @@ if(YACUT_BUILD_IOS_PREVIEW AND IOS)
   add_subdirectory(apps/ios_preview)
 endif()
 
-if(YACUT_BUILD_CLI AND YACUT_FFMPEG_FOUND AND NOT IOS)
+if(YACUT_BUILD_CLI AND YACUT_FFMPEG_FOUND AND NOT IOS AND NOT ANDROID)
   add_subdirectory(apps/yacut_cli)
 endif()
 
@@ -102,7 +129,7 @@ endif()
 
 # 语言服务器（clangd / IDE 内置 C++ 索引）只在工作区根目录找 compile_commands.json，
 # 这里在每次构建时同步一份，避免索引使用默认 C++17 导致 <coroutine> 不可用。
-if(CMAKE_EXPORT_COMPILE_COMMANDS)
+if(CMAKE_EXPORT_COMPILE_COMMANDS AND NOT ANDROID)
   add_custom_target(export_compile_commands ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_BINARY_DIR}/compile_commands.json"

@@ -31,8 +31,10 @@ xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/
 proj/Android/.gradle/
 proj/Android/.cxx/
+proj/Android/**/.cxx/
 proj/Android/local.properties
 proj/Android/**/build/
+third_party/ffmpeg-android/
 
 # Python 缓存
 __pycache__/

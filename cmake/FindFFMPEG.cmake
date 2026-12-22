@@ -18,6 +18,11 @@ endif()
 
 # 1) CONFIG 模式优先：使用第三方或自建的 FFmpegConfig.cmake。
 find_package(FFMPEG CONFIG QUIET)
+if(NOT TARGET FFMPEG::FFMPEG AND FFMPEG_DIR)
+  # Android NDK toolchain 将 CMAKE_FIND_ROOT_PATH_MODE_PACKAGE 设为 ONLY，
+  # 当 FFMPEG_DIR 指向仓库内预构建目录时需要跳过 FIND_ROOT_PATH 过滤。
+  find_package(FFMPEG CONFIG QUIET NO_CMAKE_FIND_ROOT_PATH)
+endif()
 if(TARGET FFMPEG::FFMPEG)
   set(FFMPEG_FOUND TRUE)
   return()
