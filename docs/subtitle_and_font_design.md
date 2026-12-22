@@ -1,6 +1,6 @@
 # YACut.CLI 字幕与字体能力架构设计、平台选型与许可合规矩阵
 
-> **状态**：Phase 1A 与 Phase 1B 已落地并完成三端验证（`feat/subtitle-font-phase1b`）  
+> **状态**：Phase 1A 与 Phase 1B 已落地并合入 `master`（原开发分支 `feat/subtitle-font-phase1b`）  
 > **基准日期**：2026-12-22  
 > **许可评估口径**：沿用仓库当前 **AGPL-3.0-or-later + 商业闭源双许可**（见 [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md) 与 [`media_format_support_matrix.md`](media_format_support_matrix.md)）。核心渲染底座要求商业闭源构建（`-DYACUT_ALLOW_GPL_CODECS=OFF`）**零 GPL 污染**、静态链接优先选用 MIT / BSD / Apache-2.0 / FTL / zlib / ISC 许可库；LGPL 库若引入须严格动态链接或置为可选构建开关。  
 > **免责声明**：本文中的软件与字体许可汇总基于各项目公开协议的工程合规梳理，不构成正式法律意见；商业发行前仍应由法务对照对应版本原始 `LICENSE` 文件做最终核验。
@@ -60,10 +60,10 @@ flowchart TB
 | **3a. 字形光栅化与轮廓提取** | **FreeType 2** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL**（商业闭源合规）；Phase 1B 支持灰度/轮廓 Path/Variable Font/COLRv0·v1（CBDT PNG 与 OT-SVG 延后至 Phase 2） | **Skia**（BSD-3，体量过大且与现有 Metal/Vulkan/ACES 管线冲突）；OS 原生光栅化（跨端像素不一致） |
 | **3b. 2D 矢量样式合成（描边/渐变/圆角底板/COLR/9-Slice）** | **自研/复用仓库内置 ThorVG** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **MIT**（仓库统一集成 `third_party/thorvg` `v1.0.0` 用于 SVG/Lottie/COLR 矢量合成，零新增外部重依赖；OT-SVG 延后至 Phase 2） | **Cairo**（LGPL v2.1 / MPL-1.1，偏重）；**Skia**（BSD-3，过重）；GPU MSDF 路径可选 **msdfgen**（MIT） |
 | **3c. 彩色 Emoji 渲染** | **Phase 1B：FreeType（COLRv0/v1）+ ThorVG**<br>**Phase 2：扩展 CBDT PNG + OT-SVG** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | **FTL + MIT**（Phase 1B 统一内置 **Noto Color Emoji COLRv1 矢量 TTF**，OFL-1.1，零新增解码依赖） | 系统 Emoji 渲染（Apple/Segoe）存在版权与跨端视觉差异，不适合无头一致渲染 |
-| **5. GPU 合成与 HDR 色彩** | **复用 YACut 现有 Metal / Vulkan / CPU Renderer** | ✅ Vulkan + CPU | ✅ Metal + CPU | ✅ Vulkan + CPU | ⏳ Metal + CPU | ⏳ Vulkan + CPU | ⏳ Vulkan + CPU | 自有代码（与 `RGBA16F` / `bt2020_hdr` / `aces_cg` 原生贯通） | — |
+| **5. GPU 合成与 HDR 色彩** | **复用 YACut 现有 Metal / Vulkan / CPU Renderer** | ✅ Vulkan + CPU | ✅ Metal + CPU | ✅ Vulkan + CPU | ✅ Metal + CPU | ⏳ Vulkan + CPU | ⏳ Vulkan + CPU | 自有代码（与 `RGBA16F` / `bt2020_hdr` / `aces_cg` 原生贯通） | — |
 | **7a. SRT / WebVTT 解析与生成** | **自研纯 C++20 模块** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | 自有代码（零依赖、易做 Fuzz 模糊测试） | 无须引入第三方库 |
 | **7b. ASS / SSA 支持** | **一期：自研解析映射至内部模型**<br>**二期可选：`libass` 旁路** | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | ✅ 一致 | 自研零风险；**`libass` 本体为 ISC（等同 MIT）**，但强依赖 **FriBidi（LGPL v2.1+）**，商业闭源引入时须动态链接 FriBidi 并设 `-DYACUT_ENABLE_LIBASS=OFF/ON` 开关 | `libass` 是完整兼容复杂粉丝字幕/卡拉 OK 特效的唯一实用方案，但与 YACut 原生 `.yafx`/HDR 管线需隔离为独立渲染源 |
-| **7c. 软字幕流封包（Soft Subtitles）** | **复用现有 FFmpeg `libavformat`/`libavcodec`** | ✅ `mov_text`/`srt`/`ass` | ✅ 同左 | ✅ 同左 | ⏳ 同左 | ⏳ 同左 | ⏳ 同左 | 动态链接 **LGPL v2.1+**（沿用现有 FFmpeg 边界，无 GPL 组件） | — |
+| **7c. 软字幕流封包（Soft Subtitles）** | **复用现有 FFmpeg `libavformat`/`libavcodec`** | ✅ `mov_text`/`srt`/`ass` | ✅ 同左 | ✅ 同左 | ✅ 同左 | ⏳ 同左 | ⏳ 同左 | 动态链接 **LGPL v2.1+**（沿用现有 FFmpeg 边界，无 GPL 组件） | — |
 
 ### 2.2 推荐技术栈汇总（零 GPL、零 ICU、全 6 端一致）
 
@@ -356,7 +356,7 @@ struct ExportSubtitleOptions {
   - **Windows MSVC 商业构建 (`build/windows-msvc`, `GPL=0`, `/WX`)**：`yacut.dll` 0 警告，`TextSubtitle` 2/2、`Subtitle` 24/24、`RenderPlan` 22/22、`text_engine_test` 6/6、`font_infra_smoke_test` 4/4 通过；
   - **WSL2 Ubuntu-24.04 Linux 无头构建 (`build/wsl-linux`, GCC 13.3.0, `GPL=0`, `-fvisibility=hidden`)**：全部文本/字幕/引擎单测与无头 CLI `burn_in` 导出通过，`readelf -d` 确认 `libyacut.so` 零 `libglib`/`libgraphite2`/`libfribidi`/`libfontconfig` 直接依赖；
   - **质量与合规门禁**：`jscpd` **0 新增克隆**（0.06% 行重复），巨型源码已拆至 `<= 679L`（新增文件均 `<= 450L`），`verify-license.py --flavor commercial` 全量通过；
-- **跨平台示例测试草稿（`tests/data/drafts/23–28`）**：配套开源 `DejaVuSans*.ttf`（`tests/data/fonts/`）、`sample-en.srt` 与固定 `GOP=60` 的 `BigBuckBunny*.mp4`，涵盖富文本 `spans[]` + 旋转 `native_size`（`23`）、`Layer 1` 文字穿插画中画（`24`）、Post-ODT 字幕轨与多句覆写（`25`）、`.yafx` 色散棱镜花字 + 外置 `.srt`（`26`）、阿拉伯语 RTL + LTR 混排（`27`）及 Post-ODT 字幕局部 `spans[]` 胶囊高亮（`28`）。
+- **跨平台示例测试草稿（`tests/data/drafts/23–28`）**：配套开源 `DejaVuSans*.ttf`（`tests/data/fonts/`）、`sample-en.srt` 与固定 `GOP=60` 的 `BigBuckBunny*.mp4`，涵盖富文本 `spans[]` + 旋转 `native_size`（`23`）、`Layer 1` 文字穿插画中画（`24`）、Post-ODT 字幕轨与多句覆写（`25`）、局部区间 `text_neon_fire.yafx`（`start: 11, end: 15`）与整段 `retro_prism.yafx` 叠加 + 片段级关键帧动画（`y`/`scale`/`rotation`/`opacity`）与 `.yafx` 参数关键帧 + 外置 `.srt`（[`26-preview-text-yafx-and-subtitle-720p.json`](../tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)）、阿拉伯语 RTL + LTR 混排（`27`）及 Post-ODT 字幕局部 `spans[]` 胶囊高亮（`28`）。
 - **渲染与预览稳定性/性能优化（2026-12-22 落地）**：
   - `src/yacut/text/text_rasterizer.cpp`：全流程统一 `DirtyRect` 非零包围盒 + 3-Pass Kovesi 滑动窗口 $O(W\cdot H)$ 阴影 Box Blur + 整数定点混合与 256 项 `unpremul_lut`；`text_layout.cpp` 为 `span_capsules` 增加水平内边距并外推紧邻非空白标点。
   - `src/yacut/hal/renderer.cpp`：将 `IGpuContext::readback` 从头文件 `renderer.hpp` 收口至独立 `.cpp`，统一与 `composite_subtitle_overlay_bgra_cpu` 共享 `hal::blend_subtitle_overlay_cpu`，采用局部矩形 + `SdrTransferLuts` 查表消除逐像素 `std::pow`。
@@ -510,7 +510,7 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
   - 字体文件只提供轮廓与几何度量；颜色、外描边、阴影、圆角底板、下划线/删除线均由 `TextRenderOp` 内置实现。
   - **火焰、霓虹发光、金属拉丝、故障风、流光**等动态视觉效果不写死进 `TextStyleParams`，统一复用现有 `.yafx` 动态特效包与 `params.effects[id]` L1 关键帧体系。
 - **互斥桶分流（Disjoint Bucket Partitioning）与上限校验**：
-  - 整段特效与局部特效统一声明在 **L2 `DraftClip::effects[]`** 中：`DraftClipEffect` 未指定 `[start, end)` 时作用于整段文字，指定 UTF-32 码点区间 `[start, end)` 时作为局部 span 特效（如 `{ "id": "fx_fire_1", "asset_id": "fire_text", "start": 4, "end": 7 }`），参数与 `bypass` 热更走 L1 `params.effects["fx_fire_1"]`。
+  - 整段特效与局部特效统一声明在 **L2 `DraftClip::effects[]`** 中：`DraftClipEffect` 未指定 `[start, end)` 时作用于整段文字，指定 UTF-32 码点区间 `[start, end)` 时作为局部 span 特效（JSON 键名为 `"asset"`，对应 C++ `DraftClipEffect::asset_id`，如 `{ "id": "fx_title_neon", "asset": "fx_neon_fire", "start": 11, "end": 15 }`），两者可在同一 `clip.effects[]` 数组中直接叠加（先经 Multi-Outlet 内部子 `CompositorOp` 合流局部特效，再串联整段 `EffectOp`），参数与 `bypass` 热更统一走 L1 `params.effects[id]`（完整实测示例见 [`tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json`](../tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)）。
   - 为防止重叠局部特效导致字素被重复绘制，`TextRenderOp` 在单次统一排版后将每个 UAX #29 字素簇分配到**唯一一个**特效链互斥桶：`port 0` = 无局部特效的普通底字 + 共享 `block`/`per_line` 底板；`port 1..k` = 按首次出现顺序排列的各不相同非空局部特效链。
   - **强制校验**：局部特效仅允许 `EffectKind::filter`（拒绝 `transition` / `generator`）；`draft_validator` 与 `RenderPlan` 构建器统一强制 **`kMaxSpanEffectOutlets = 16`**（彻底杜绝 `PortIndex` `uint8_t` 溢出与显存爆炸）。
 - **内部子 `CompositorOp` 合流**：
@@ -539,7 +539,7 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
 
 | 层级 | 适用场景 | 驱动方式 | 渲染开销 |
 | --- | --- | --- | --- |
-| **1. 整体动画（Clip-level）** | 整段文字淡入淡出、整体飞入/缩放/旋转、转场 | 直接复用 L1 `DraftTransform` + `opacity` + `crop` 的 `AnimTrack<T>` 关键帧、`transitions[]` 与 `.yafx` 参数关键帧 | 极低（100% 命中静态 `TextRasterCache`，仅 `CompositorOp` 变矩阵） |
+| **1. 整体动画（Clip-level）** | 整段文字淡入淡出、整体飞入/缩放/旋转、转场 | 直接复用 L1 `DraftTransform`（`x`/`y`/`scale`/`scale_x`/`scale_y`/`rotation`/`anchor_x`/`anchor_y`）+ `opacity` + `crop_*` 的 `AnimTrack<T>` 关键帧、`transitions[]` 与 `.yafx` 参数关键帧（实测示例见 [`26-preview-text-yafx-and-subtitle-720p.json`](../tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)） | 极低（100% 命中静态 `TextRasterCache`，仅 `CompositorOp` 变矩阵） |
 | **2. 单元级序列动画（`animators[]`）** | 逐字/逐词/逐行打字机、上浮淡入、Q 弹砸字、波浪循环、逐字飞散 | 声明式 `TextStyleParams::animators[]`（可叠加多条：入场 + 循环 + 出场） | 低（排版只算 1 次，每帧只算轻量仿射变换） |
 | **3. 词级时间驱动（Word-Timed）** | 口播字幕跟读高亮、当前词弹跳、卡拉 OK 平滑扫色 | 由 `local_ts` 直查 `words[i].start_ms .. end_ms` 得出词内进度 `p ∈ [0, 1]` | 低（复用同一套单元渲染底座） |
 

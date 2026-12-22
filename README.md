@@ -2,7 +2,7 @@
 
 **YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
 
-> **核心文档**：[演进路线图](docs/roadmap.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
+> **核心文档**：[演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
 
 ---
 
@@ -12,6 +12,8 @@
 - C++20 协程异步管线、`YACutEditor`（`player` / `exporter` / `grabber` 三门面热复用与并发克隆）、硬件主时钟音画同步、连续 Scrub 优化与全链路可取消。
 - 三段式声明式草稿（Draft v1：L3 素材 / L2 轨道 / L1 参数热更）、JSON Schema 2020-12 与字段级校验器。
 - 多视频/音频/图片/动图/文字/字幕轨合成：位移、缩放、旋转、锚点、透明度、镜像翻转、四边裁剪、6 种混合模式、泛型关键帧与关键帧曲线、变速/倒放、线程安全包围盒与点击拾取（`hit_test`）。
+- **跨平台生命周期与硬件资源恢复（L1–L4）**：统一 `YACutEditor::{suspend, resume_player, replace_surface, trim_memory}` 与运行时事件回调，覆盖 L1 硬解/音频/Swapchain 静默自愈、L2 Surface 热替换、L3 轻/深挂起及 L4 GPU Device Lost 全栈重建（iOS / macOS / Windows / Linux 已落地，详见 [docs/lifecycle_and_recovery_design.md](docs/lifecycle_and_recovery_design.md)）。
+- **分段断点无损续导（Segment-Checkpoint Export）**：`YACutExporter::{pause_and_checkpoint, start_from_checkpoint, discard_checkpoint}` 支持 GOP 边界封口、`ExportCheckpoint` JSON 持久化、规范化整份草稿与外部资产元数据 SHA-256 指纹校验、无损 PCM 中间件单次 AAC 拼接与 2-Pass LUFS 缓存（未中断路径零额外开销）。
 
 ### 格式、编解码与矢量动效
 - 容器与视频编解码：MP4 / MOV / MKV / WebM / M4A / MP3 / WAV；H.264 / HEVC（8/10-bit）/ AV1 / VP9 / VP8 / ProRes（含 4444 Alpha）/ MJPEG 等；容器旋转（Display Matrix）与 Edit List 自动纠偏。
@@ -24,8 +26,8 @@
 
 ### 文字与字幕引擎
 - 自包含商用合规字库栈（FreeType + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1），零系统字体重依赖；支持 CJK / RTL / BiDi 混排、描边、阴影、背景框、局部富文本 `spans[]` 与逐字动效 `animators[]`。
-- 两段式渲染：轨道文字经 `TextRenderOp`（`native_size` + Multi-Outlet 局部 `.yafx` 挂接）进入工作空间任意 `layer`；字幕轨经 Post-ODT 显示光（203 nits）在 Vulkan / Metal / CPU 终端与 `YACutGrabber` 叠加。
-- 支持 SRT / WebVTT / ASS / ASR 词级 JSON 解析序列化、字体版权静态校验、`burn_in`（默认）/ `soft_mux` / `none` 导出与旁挂 `.srt` / `.vtt` / `.ass`（示例草稿 `tests/data/drafts/23–28`）。
+- 两段式渲染：轨道文字经 `TextRenderOp`（`native_size` + 片段级 `x`/`y`/`scale`/`rotation`/`opacity` 关键帧动画 + Multi-Outlet 局部区间 `.yafx` 与整段 `.yafx` 叠加）进入工作空间任意 `layer`；字幕轨经 Post-ODT 显示光（203 nits）在 Vulkan / Metal / CPU 终端与 `YACutGrabber` 叠加。
+- 支持 SRT / WebVTT / ASS / ASR 词级 JSON 解析序列化、字体版权静态校验、`burn_in`（默认）/ `soft_mux` / `none` 导出与旁挂 `.srt` / `.vtt` / `.ass`（示例草稿 `tests/data/drafts/23–28`，如 [`26-preview-text-yafx-and-subtitle-720p.json`](tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)）。
 
 ### 特效与转场（`.yafx`）
 - 声明式轨道转场（`track.transitions[]`，含 `handle` / `ripple` / `overflow` 与伴随音频淡化）及单片段滤镜（`clip.effects[]`）。
@@ -39,7 +41,8 @@
 ### 无头 CLI、SDK 与平台后端
 - 独立 `yacut` CLI：`presets`、`doctor`、`--version`、`probe`、`validate`、`inspect-video`（单帧 / 批量 / Contact Sheet / 关键帧）、`extract-audio`、`audio analyze`、`export`（统一 `--json` / JSONL 协议，5 档 Workflow + 17 档 Export Preset，含 `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks`）。
 - 桌面与 Linux 后端：macOS（Metal / VideoToolbox / AudioToolbox / CoreAudio）、Windows（Vulkan / D3D11VA / NVENC·QSV·AMF·MF / WASAPI）、Linux（Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire），支持外部显存零拷贝直通与无 GPU CPU 兜底。
-- 桌面基础预览程序（`macos_preview` / `windows_preview`）、单目标 C++20 SDK（`YACut::yacut`）、CMake Presets、Sanitizers / Fuzz / `clang-tidy` 门禁与性能基准套件。
+- **iOS 15+ 原生后端、模块化 SDK 与 Preview App**：复用 `platform/apple/` Metal / VideoToolbox / AudioToolbox / ImageIO 并补齐 `platform/ios/`（`CAMetalLayer` 上屏与 `IosAudioOutput`）；提供 [`proj/iOS/YACut.xcworkspace`](proj/iOS/README.md)、模块化 ObjC/Swift `YACut.framework`（支持 Swift `import YACut` 与 `YACut.xcframework` 双切片分发）及纯 Swift `YACutPreview` App（含生命周期恢复与退后台 `beginBackgroundTask` 断点续导）。
+- 桌面基础预览程序（`macos_preview` / `windows_preview`）、单目标 C++20 SDK（`YACut::yacut`）、CMake Presets（含 `ios-sim-arm64` / `ios-device-arm64`）、Sanitizers / Fuzz / `clang-tidy-diff` / `jscpd` 门禁与性能基准套件。
 
 ---
 
@@ -63,9 +66,9 @@
 
 ### 跨平台与高阶工程能力
 - 音视频外部算法插件通路（[设计文档](docs/external_plugin_design.md)）：经 `BackendRegistry` 注入外部视频/音频处理插件，原生纳入 `RenderPlan` / `AudioPipeline` 调度、取消与延迟补偿流水线（支撑自研/第三方 AI 抠像、降噪、人声分离与母带处理）。
-- iOS / Android / 鸿蒙 NEXT 原生后端（渲染、音频与硬编硬解）及移动端无 OCIO 精简相机 Log / RRT·ODT。
+- Android（含生命周期恢复 Phase 4 原生接入）/ 鸿蒙 NEXT 原生后端（渲染、音频与硬编硬解）及移动端无 OCIO 精简相机 Log / RRT·ODT。
 - Linux 物理 GPU 硬件回归、Windows 物理 HDR 显示器验收与极端 VFR 脏素材加固。
-- 增量编辑命令 API 与 Undo/Redo、代理剪辑（Proxy Media）与导出断点续导。
+- 增量编辑命令 API 与 Undo/Redo、代理剪辑（Proxy Media）。
 
 ---
 
@@ -85,7 +88,7 @@ cmake --build build/preview
 ctest --test-dir build/preview --output-on-failure
 ```
 
-支持 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc`）与单目标 C++20 SDK（`find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`），详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
+支持 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64`）与单目标 C++20 SDK（`find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`），详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
 
 ### 桌面预览
 
@@ -98,6 +101,21 @@ ctest --test-dir build/preview --output-on-failure
 ```
 
 快捷键：`Space` 播放/暂停、`S` 停止回开头、`R` 回开头、`E` 后台导出 MP4、`M` 静音、`D` 打印当前 `RenderPlan`、`Left/Right` 后退/前进 1s。
+
+### iOS 15+ SDK 与预览 App
+
+```bash
+# Xcode 打开 Workspace（选择 YACutPreview Scheme 直接 ⌘R）
+open proj/iOS/YACut.xcworkspace
+
+# 命令行编译并在 iOS 模拟器启动 YACutPreview
+./scripts/ios/build-ios-preview.sh --sim --run
+
+# 打包双切片分发版 YACut.xcframework（build/ios-xcframework/YACut.xcframework）
+./scripts/ios/build-ios-preview.sh --xcframework --release
+```
+
+详见 [proj/iOS/README.md](proj/iOS/README.md)。
 
 ### `yacut` 无头 CLI
 

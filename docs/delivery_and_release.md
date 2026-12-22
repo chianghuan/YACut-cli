@@ -6,7 +6,7 @@
 
 ## 1. 交付物形态与目录结构
 
-YACut.CLI 提供**开箱即用的跨平台独立绿色包（Standalone Bundle）**与**无头 Linux Docker 镜像**两种标准交付形态。所有平台均不要求目标机器预装 MSYS2、Homebrew、FFmpeg、OpenColorIO 或 Vulkan SDK。
+YACut.CLI 提供**跨平台桌面/Linux 独立绿色包（Standalone Bundle）**、**无头 Linux Docker 镜像**以及 **iOS 15+ 模块化 SDK（`YACut.framework` / `YACut.xcframework`）与 `YACutPreview` App** 三种标准交付形态。桌面/Linux 独立包均不要求目标机器预装 MSYS2、Homebrew、FFmpeg、OpenColorIO 或 Vulkan SDK。
 
 ### 1.1 独立绿色包命名规范
 
@@ -47,6 +47,28 @@ yacut-<ver>-<os>-<arch>-<flavor>/
 - **macOS**：动态库收敛至 `lib/`，二进制与 dylib 内部路径通过 `install_name_tool` 改写为 `@executable_path/../lib/<name>` 并完成 ad-hoc `codesign -f -s -`。
 - **Linux**：动态库收敛至 `lib/`，CMake `INSTALL_RPATH` 与 `patchelf` 统一设置 `$ORIGIN/../lib`，无需外部 `LD_LIBRARY_PATH`。
 - **Docker 镜像**：基于 `ubuntu:24.04` 多阶段构建（`Dockerfile`），运行阶段将独立包安装至 `/opt/yacut`，设置 `ENTRYPOINT ["/opt/yacut/bin/yacut"]`，镜像内零编译工具链残留。
+
+### 1.3 iOS 15+ SDK 与预览工程交付（`proj/iOS`）
+
+面向 Apple 移动端（最低兼容 **iOS 15.0**，`arm64` 真机 + 模拟器），仓库提供模块化 ObjC/Swift 动态库与纯 Swift 预览 App（详见 [proj/iOS/README.md](../proj/iOS/README.md)）：
+
+- **Xcode 主入口**：`proj/iOS/YACut.xcworkspace`，聚合 `proj/iOS/YACutSDK/YACutSDK.xcodeproj`（动态库 Target `YACut.framework`，支持 Swift `import YACut`）与 `proj/iOS/YACutPreview/YACutPreview.xcodeproj`（纯 Swift `YACutPreview.app`，Link + Embed `YACut.framework`）。
+- **Pre-build 自动依赖与引擎编译**：`proj/iOS/scripts/build_yacut_sdk.sh` 按当前 `PLATFORM_NAME`（`iphonesimulator` / `iphoneos`）自动按需调用 `scripts/ios/build-ffmpeg-ios.sh` 准备纯 LGPL FFmpeg，并以 `-DYACUT_ALLOW_GPL_CODECS=OFF -DYACUT_ENABLE_OCIO=OFF` 增量编译并合并单文件静态核心 `libYACutSDK.a` 供 `YACut.framework` 链接。
+- **双切片 XCFramework 打包**：`proj/iOS/scripts/build_xcframework.sh` 一键归档 `iphoneos arm64` + `iphonesimulator arm64`（开启 `BUILD_LIBRARY_FOR_DISTRIBUTION=YES`），输出 `build/ios-xcframework/YACut.xcframework`。
+- **统一命令行构建入口（`scripts/ios/build-ios-preview.sh`）**：
+  ```bash
+  # 仅编译 YACut.framework（模拟器 / 真机）
+  ./scripts/ios/build-ios-preview.sh --framework --sim
+  ./scripts/ios/build-ios-preview.sh --framework --device
+
+  # 打包对外分发用双切片 YACut.xcframework（Release）
+  ./scripts/ios/build-ios-preview.sh --xcframework --release
+
+  # 编译并启动模拟器 YACutPreview.app / 编译真机包
+  ./scripts/ios/build-ios-preview.sh --sim --run
+  ./scripts/ios/build-ios-preview.sh --device                 # 无签名构建验证
+  ./scripts/ios/build-ios-preview.sh --device --team <TEAM_ID>
+  ```
 
 ---
 
@@ -103,7 +125,7 @@ python scripts/env/check-env.py --json
 
 项目采用 **CMakePresets.json (version 6)** 统一管理配置、构建与测试预设，并由 `scripts/build/build.py` 作为跨平台构建入口。
 
-### 3.1 预设矩阵（7 档 Preset，区分 AGPL / Commercial / Sanitizers / Fuzz / MSVC）
+### 3.1 预设矩阵（9 档 Preset，覆盖 AGPL / Commercial / Sanitizers / Fuzz / MSVC / iOS）
 
 | Preset 名称 | 输出目录 | `CMAKE_BUILD_TYPE` | `YACUT_BUILD_TESTS` | `YACUT_ALLOW_GPL_CODECS` | 许可形态与用途 |
 | --- | --- | --- | --- | --- | --- |
@@ -113,7 +135,9 @@ python scripts/env/check-env.py --json
 | `asan-ubsan` | `build/asan-ubsan` | `RelWithDebInfo` | `ON` | `ON` | ASan + UBSan + LSan 内存与未定义行为回归（配合 `tests/lsan.supp`） |
 | `tsan` | `build/tsan` | `RelWithDebInfo` | `ON` | `ON` | ThreadSanitizer 并发数据竞争检测（配合 `tests/tsan.supp`） |
 | `fuzz` | `build/fuzz` | `RelWithDebInfo` | `OFF` | `ON` | LibFuzzer 模糊测试（开启 `YACUT_BUILD_FUZZERS=ON`，构建 6 个 Fuzz 目标） |
-| `windows-msvc` | `build/windows-msvc` | `RelWithDebInfo` | `ON` | `ON` | Windows MSVC `/W4 /WX` 零警告与 SDK 集成验证（配合 `scripts/env/activate-msvc.ps1`） |
+| `windows-msvc` | `build/windows-msvc` | `RelWithDebInfo` | `ON` | `OFF` | Windows MSVC `/W4 /WX` 零警告与商用动态 SDK 集成验证（配合 `scripts/env/activate-msvc.ps1`） |
+| `ios-sim-arm64` | `build/ios-sim-arm64` | `RelWithDebInfo` | `OFF` | `OFF` | macOS 交叉编译 iOS 15+ 模拟器静态 SDK（`arm64`，`YACUT_ENABLE_OCIO=OFF`） |
+| `ios-device-arm64` | `build/ios-device-arm64` | `Release` | `OFF` | `OFF` | macOS 交叉编译 iOS 15+ 真机静态 SDK（`arm64`，`YACUT_ENABLE_OCIO=OFF`） |
 
 > **注意**：`CMakePresets.json` 与原有手工目录（如 `build/host`）互不冲突，可并行共存。
 
@@ -292,6 +316,18 @@ docker run --rm yacut-cli:latest doctor --json
 docker run --rm -v "$(pwd):/work" yacut-cli:latest validate /work/draft.json --json
 ```
 
+### 5.4 本地与合入前质量验证门禁
+
+除 `scripts/build/release-gate.py` 串联的发版打包门禁外，日常开发与合入主干前应按需通过以下标准验证门禁：
+
+| 门禁项 | 标准命令 | 验收标准 |
+| --- | --- | --- |
+| **`dev` 构建 + 全量 CTest** | `python scripts/build/build.py --preset dev` | `-Werror` 零编译警告，全量单元、冒烟与 6 组 Fuzz 语料回归 `ctest` 全绿 |
+| **ASan + UBSan（+ LSan）** | `python scripts/build/build.py --preset asan-ubsan` | 零内存越界/泄漏/UB（配合 `tests/lsan.supp`）；并发变更同步跑 `--preset tsan` |
+| **增量 `clang-tidy` 静态分析** | `python3 scripts/ci/clang-tidy-diff.py --build-dir build/dev --base origin/master` | 本次变更 `.cpp` 及 include 变更头文件的 TU `--warnings-as-errors=*` 零诊断（Objective-C++ `.mm` 在 Linux 自动列出跳过） |
+| **代码重复度双门禁（`jscpd`）** | `python3 scripts/ci/jscpd-check.py --target src --threshold 0.5 --base origin/master --max-new-clones 0` | `src/` 全量重复率 `<= 0.5%` 且本次改动行 `0` 新增克隆（无 Node.js 环境时提示并优雅返回 0） |
+| **iOS 15+ 零警告构建（macOS）** | `./scripts/ios/build-ios-preview.sh --sim && ./scripts/ios/build-ios-preview.sh --device` | C++ 核心开启 `YACUT_WARNINGS_AS_ERRORS=ON` + `GPL=OFF`，`YACut.framework` 与 `YACutPreview.app` 零警告编过；发版前追加 `--xcframework --release` |
+
 ---
 
 ## 6. 自动化发版流程（GitHub Actions）
@@ -302,9 +338,9 @@ docker run --rm -v "$(pwd):/work" yacut-cli:latest validate /work/draft.json --j
 
 - **触发条件**：推送至 `master` / `main` 分支，或针对上述分支的 Pull Request（启用同分支 `concurrency` 自动取消旧运行）。
 - **核心 Job（4 路并行门禁）**：
-  1. **`build-and-test`**：三端矩阵（`ubuntu-24.04` GCC、`macos-15` Clang、`windows-latest` `msys2/setup-msys2@v2` UCRT64），执行依赖安装、`scripts/env/check-env.py` 环境预检、`scripts/build/build.py --preset dev`（`-Werror` 零警告）与全量 `ctest`；失败时自动上传 `build/dev/Testing/Temporary/**` 与 `CMakeConfigureLog.yaml` 日志 Artifact。
-  2. **`clang-tidy-diff`**：基于增量变更执行 `clang-tidy` 静态分析门禁，确保新增与修改代码零告警。
-  3. **`sanitizers-and-fuzz`**：在 Linux（Clang）下执行 `asan-ubsan`（配合 `tests/lsan.supp`）、`tsan`（配合 `tests/tsan.supp`）回归及 `fuzz` 预设下的 6 个 LibFuzzer 目标冒烟。
+  1. **`build-and-test`**：三端矩阵（`ubuntu-24.04` GCC、`macos-15` Clang、`windows-latest` `msys2/setup-msys2@v2` UCRT64），执行依赖安装、`scripts/env/check-env.py` 环境预检、`scripts/build/build.py --preset dev`（`-Werror` 零警告）与全量 `ctest`、Linux 增量 `scripts/ci/clang-tidy-diff.py` 及 `bundle.py` + `smoke-test-sdk.py`；失败时自动上传 `build/dev/Testing/Temporary/**` 与 `CMakeConfigureLog.yaml` 日志 Artifact。
+  2. **`clang-tidy-diff`**：在 `ubuntu-24.04` 上运行 `scripts/ci/clang-tidy-diff.py`（新增与修改代码零告警）以及可选的 `scripts/ci/jscpd-check.py --target src --threshold 0.5 --max-new-clones 0` 重复度双门禁。
+  3. **`sanitizers-and-fuzz`**：在 Linux（Clang）下执行 `asan-ubsan`（配合 `tests/lsan.supp`）、`tsan`（配合 `tests/tsan.supp`）回归及 `fuzz` 预设下的 6 个 LibFuzzer 目标 10s 冒烟。
   4. **`windows-msvc-sdk`**：在 Windows MSVC 环境下构建与验证 `/W4 /WX` 零警告及 C++20 `YACut::yacut` SDK 消费闭环。
 
 ### 6.2 自动化发版（`.github/workflows/release.yml`）

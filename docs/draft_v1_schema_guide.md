@@ -91,7 +91,10 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 |---|---|---|---|---|---|
 | `path` | `string` | **是**（对象形态） | — | 非空相对 POSIX 路径（禁止 `/` 开头、`\`、`盘符:`） | 相对 `resource_root` 的媒体、字体（`.ttf`/`.otf`/`.ttc`）、字幕（`.srt`/`.vtt`/`.ass`/`.json`）或 `.yafx` 路径，允许 `../` |
 | `kind` | `string \| null` | 否 | `"media"` | `"media"`, `"font"`, `"subtitle"` | 素材类别；字体与外置字幕需显式声明 |
-| `license` | `string \| null` | 否 | `null` | 如 `"OFL-1.1"`, `"Apache-2.0"`, `"commercial-licensed"` | 可选字体授权声明（供静态版权校验器检查） |
+| `font_family` | `string \| null` | 否 | `null` | — | 可选逻辑字体族名（`kind == "font"`） |
+| `face_index` | `integer \| null` | 否 | `0` | `[0, 4294967295]` | `.ttc`/`.otc` 字体集合内的子字面索引（`kind == "font"`） |
+| `license_ack` | `boolean \| null` | 否 | `false` | `true` / `false` | 显式确认已持有效商业字体授权（`kind == "font"`，用于抑制 `font_license_warning`） |
+| `language` | `string \| null` | 否 | `null` | BCP-47 标签（如 `"zh-Hans"`, `"en"`） | 外置字幕语言标签（`kind == "subtitle"`） |
 | `idt` | `object \| null` | 否 | `null` | — | 素材级输入色彩变换（3D LUT） |
 | `idt.lut` | `string` | **是**（有 `idt` 时） | — | 相对 POSIX 路径（`.cube`） | 3D LUT 文件相对路径 |
 | `idt.output_transfer` | `string \| null` | 否 | `unspecified` | `"linear"`, `"bt709"`, `"rec709"`, `"bt1886"`, `"sdr"`, `"srgb"`, `"pq"`, `"hlg"` | LUT 输出传递函数 |
@@ -109,7 +112,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，全草稿唯一 | 轨道 ID |
-| `kind` | `string` | **是** | — | `"video"`, `"audio"`, `"subtitle"` | 轨道类型；`subtitle` 轨走 Post-ODT 叠加与软/旁挂导出，支持可选 `language` / `default` / 外置 `asset` / `offset` |
+| `kind` | `string` | **是** | — | `"video"`, `"audio"`, `"subtitle"` | 轨道类型；`subtitle` 轨走 Post-ODT 叠加与软/旁挂导出，支持可选 `language` / `default` / `forced` / `sdh` / 外置 `asset` / `offset_ms` / `source_in_ms` |
 | `clips` | `array<Clip>` | 否 | `[]` | — | 片段列表（解析后按 `(start, end, id)` 规范排序） |
 | `transitions` | `array<Transition>` | 否 | `[]` | 仅 `video` 轨有效 | 声明式转场列表 |
 | `modifiers` | `array<object>` | 否 | `[]` | 预留扩展 | 轨道级修饰器扩展位 |
@@ -119,16 +122,16 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，同轨唯一（推荐全草稿唯一） | 片段 ID |
-| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"text"` 片段支持 `text`、`font_asset`、`words[]`，无需 `asset` 与 `source` |
-| `asset` | `string` | **是** | — | 必须存在于顶层 `assets{}` | 引用的素材 ID |
+| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"text"` 片段支持 `text`、`font_asset`、`font_family`、`words[]`，无需 `asset` 与 `source` |
+| `asset` | `string` | `video`/`audio`/`image` **必填** | `text` 省略 | 必须存在于顶层 `assets{}` | 引用的素材 ID |
 | `layer` | `integer` | 否 | video 轨为轨道下标；audio 轨为 `0` | `[0, 4294967295]` | 合成 z-order 层级 |
 | `timeline` | `object` | **是** | — | `{ "start": int >= 0, "end": int > start }` | 时间线区间 `[start, end)`（ms） |
-| `source` | `object` | `video`/`audio` **必填** | `image` 恒为 `0` | `{ "in": int >= 0 }`（兼容忽略旧 `out`） | 源素材起点（ms） |
+| `source` | `object` | `video`/`audio` **必填** | `image`/`text` 省略 | `{ "in": int >= 0 }`（兼容忽略旧 `out`） | 源素材起点（ms） |
 | `speed` | `number` | 否 | `1.0` | `> 0.0`（推荐 `[0.25, 4.0]`，超出范围报 warning） | 播放倍速（`image` 忽略） |
 | `reversed` | `boolean` | 否 | `false` | `true` / `false` | 是否倒放（`image` 忽略） |
 | `preserve_pitch` | `boolean` | 否 | `true` | `true` / `false` | 变速时是否启用 WSOLA 保持音高（`image` 忽略） |
 | `has_audio` | `boolean` | 否 | `true` | `true` / `false`（仅 `video` 片段有效） | 是否输出视频内嵌音频；音画分离时置 `false` |
-| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨有效；项为 `{ "id": string, "asset": string }` | 片段视觉特效算子链，`id` 在片段内唯一，`asset` 可引用 `assets{}` 或逻辑 `package_id` |
+| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨有效；项为 `{ "id": string, "asset": string, "start"?: uint32, "end"?: uint32, "kind"?: "filter" }` | 片段视觉特效算子链，`id` 在片段内唯一，`asset` 可引用 `assets{}` 或逻辑 `package_id`；`text` 片段可附带 0-based UTF-32 码点半开区间 `[start, end)`（`end > start`）挂接局部 `.yafx`（仅支持 `filter`），并可与省略 `start`/`end` 的整段 `.yafx` 叠加执行，L1 参数与关键帧统一绑定至 `params.effects[id]` |
 
 ### 3.5 转场（`tracks[].transitions[]`，仅视频轨）
 
@@ -157,6 +160,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 #### `params.clips.<clip_id | track_id/clip_id>`
 
 > 键查找优先级：先匹配显式作用域键 `"track_id/clip_id"`，再匹配扁平 `"clip_id"`；孤儿键静默忽略。
+> 轨道文字（`video` 轨上的 `type: "text"` 片段）与 `video`/`image` 片段共用全部几何与透明度关键帧属性（`x`/`y`/`scale`/`scale_x`/`scale_y`/`rotation`/`anchor_x`/`anchor_y`/`opacity`/`crop_*`/`flip_x`/`flip_y`/`blend_mode`）。
 
 | 字段 | 类型 | 默认值 | 适用域 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
@@ -332,6 +336,68 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 }
 ```
 
+### 4.3 轨道文字关键帧动画 + 局部/整段 `.yafx` 叠加 + 外置字幕轨
+
+完整实测示例见 [`tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json`](../tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)。核心片段结构如下：
+
+- 在 L2 `clip.effects[]` 中，带 `"start"` / `"end"`（0-based UTF-32 码点区间 `[11, 15)`）的局部 `.yafx`（`fx_neon_fire`）可与省略 `start`/`end` 的整段 `.yafx`（`fx_retro_prism`）直接叠加；
+- 在 L1 `params.clips["v-fx-text/c-fx-title"]` 中，可为 `text` 片段直接配置 `x`/`y`/`scale`/`rotation`/`opacity` 关键帧动画，并在 `params.effects` 中为局部/整段 `.yafx` 参数绑定关键帧：
+
+```json
+{
+  "tracks": [
+    {
+      "id": "v-fx-text",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c-fx-title",
+          "type": "text",
+          "layer": 1,
+          "timeline": { "start": 0, "end": 3000 },
+          "text": "YAFX PRISM NEON TITLE",
+          "font_asset": "font_bold",
+          "effects": [
+            { "id": "fx_title_neon", "asset": "fx_neon_fire", "start": 11, "end": 15 },
+            { "id": "fx_title_prism", "asset": "fx_retro_prism" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sub-srt",
+      "kind": "subtitle",
+      "language": "en",
+      "default": true,
+      "asset": "srt_en"
+    }
+  ],
+  "params": {
+    "clips": {
+      "v-fx-text/c-fx-title": {
+        "x": 0.0,
+        "y": { "keyframes": [{ "t": 0, "v": -0.30, "easing": "ease_out" }, { "t": 550, "v": -0.22 }] },
+        "scale": { "keyframes": [{ "t": 0, "v": 0.72, "easing": "ease_out" }, { "t": 550, "v": 1.08 }] },
+        "rotation": { "keyframes": [{ "t": 0, "v": -3.5, "easing": "ease_out" }, { "t": 600, "v": 0.0 }] },
+        "opacity": { "keyframes": [{ "t": 0, "v": 0.0, "easing": "ease_out" }, { "t": 450, "v": 1.0 }] },
+        "text_style": { "font_size": 52, "color": "#FFFFFFFF" }
+      }
+    },
+    "effects": {
+      "fx_title_neon": {
+        "bypass": false,
+        "args": {
+          "intensity": {
+            "type": "f64",
+            "keyframes": [{ "t": 0.0, "v": 1.3, "easing": "ease_in_out" }, { "t": 0.5, "v": 2.3 }]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
 ---
 
 ## 5. AI Agent 常见校验错误与修复速查表
@@ -348,7 +414,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `MISSING_TRACKS` / `INVALID_TRACKS_TYPE` | error | `/tracks` | 缺少 `tracks` 或其值不是数组 | 提供数组 `"tracks": [...]` |
 | `DUPLICATE_TRACK_ID` | error | `/tracks/1/id` | 存在重复的轨道 ID | 为每条轨道分配全草稿唯一的 `id` |
 | `DUPLICATE_CLIP_ID` | error | `/tracks/0/clips/1/id` | 同轨道内片段 ID 重复 | 为轨道内每个片段分配唯一 `id`（推荐全草稿唯一） |
-| `INVALID_CLIP_TYPE` | error | `/tracks/0/clips/0/type` | 片段 `type` 与轨道 `kind` 不匹配 | `video` 轨仅允许 `video`/`image`；`audio` 轨仅允许 `audio` |
+| `INVALID_CLIP_TYPE` | error | `/tracks/0/clips/0/type` | 片段 `type` 与轨道 `kind` 不匹配 | `video` 轨允许 `video`/`image`/`text`；`audio` 轨仅允许 `audio`；`subtitle` 轨仅允许 `text` |
 | `DANGLING_ASSET_REF` | error | `/tracks/0/clips/0/asset` | 片段引用了未在 `assets{}` 声明的素材 ID | 在顶层 `assets` 中补充对应键值或修正 `clip.asset` |
 | `INVALID_ASSET_PATH` | error | `/assets/a1/path` | 使用了绝对路径、Windows 反斜杠或盘符 | 改为相对 POSIX 路径（如 `"media/a.mp4"`） |
 | `ASSET_FILE_NOT_FOUND` | error | `/assets/a1/path` | 开启 `check_asset_files` 时文件不存在 | 检查 `resource_root` 与相对路径拼写 |
@@ -360,6 +426,8 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `INVALID_BLEND_MODE` | error | `/params/clips/c1/blend_mode` | 未知混合模式字符串 | 改为 `normal` / `source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light` |
 | `KEYFRAME_TIME_DECREASING` | error | `/params/clips/c1/opacity/keyframes/1/t` | 关键帧时间戳 `t` 出现倒退（`t[i] < t[i-1]`） | 按时间戳 `t` 升序排列 `keyframes[]` |
 | `INVALID_EASING` | error | `/params/clips/c1/x/keyframes/0/easing` | 未知缓动曲线名 | 改为 `linear` / `hold` / `ease_in` / `ease_out` / `ease_in_out` / `bezier` / `handles` |
+| `SPAN_EFFECTS_NOT_ALLOWED_IN_L1` | error | `/params/clips/c1/text_style/spans/0/effects` | 在 L1 `spans[]` 中声明了局部 `.yafx` 特效 | 移至 L2 `clip.effects[]` 并通过 `[start, end)` 指定 UTF-32 码点区间 |
+| `INVALID_EFFECT_SPAN` | error | `/tracks/1/clips/0/effects/0` | 非 `text` 片段使用了 `start`/`end`，或区间不满足 `end > start` | 仅在 `text` 片段使用局部特效区间，并保证 `0 <= start < end` |
 
 ---
 
