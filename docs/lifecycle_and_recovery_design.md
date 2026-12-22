@@ -1,9 +1,9 @@
 # YACut 跨平台 Surface 与硬件资源回收、重建与恢复设计
 
 > **状态**：Phase 1–3 已实施并验证通过；Phase 4（Android 原生接入）待接入
-> **基线**：`master`（设计基线 `8319f35`，Phase 1–3 落地于 `771edb9` 之后）
-> **目标**：在不破坏 YACut 既有架构美学（`YACutEditor` 单一领域主体、三大终身稳定控制面、无 OS 依赖的纯 HAL、零分配错误路径、`InFlightGuard` 确定性排空）的前提下，系统性补齐 **锁屏、休眠、退后台、视图重建、低内存回收、设备热插拔与 GPU 重置** 等全平台场景下的状态保持与无缝恢复能力，并补全 **后台导出暂停 / 回前台断点续导** 缺席能力。
-> **关联文档**：[export.md](export.md)、[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)、[apple_metal_design.md](apple_metal_design.md)、[vulkan_design.md](vulkan_design.md)
+> **基线**：`master`（当前实现基线 `98fd95a`，设计基线 `8319f35`）
+> **目标**：在不破坏 YACut 既有架构美学（`YACutEditor` 单一领域主体、三大终身稳定控制面、无 OS 依赖的纯 HAL、零分配错误路径、`InFlightGuard` 确定性排空）的前提下，系统性补齐 **锁屏、休眠、退后台、视图重建、低内存回收、设备热插拔与 GPU 重置** 等全平台场景下的状态保持与无缝恢复能力，并补全 **后台导出暂停 / 回前台断点续导** 能力。
+> **关联文档**：[export.md](export.md)、[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)、[audio_video_pipeline.md](audio_video_pipeline.md)、[apple_metal_design.md](apple_metal_design.md)、[vulkan_design.md](vulkan_design.md)
 
 ---
 
@@ -30,16 +30,17 @@
 
 ## 2. 当前代码库全平台恢复能力审计
 
-逐文件核查当前 `master`（`8319f35`）各平台后端与编辑器层的真实处理现状：
+逐文件核查当前 `master`（`98fd95a`）各平台后端、编辑器核心与导出层的真实落地现状（Phase 1–3 已全部落地，Phase 4 Android 待接入）：
 
-| 平台 | Surface / Swapchain | GPU Context / 纹理池 | 硬解 / 硬编 | 音频输出 | 现有能力与主要缺口 |
+| 平台 / 层级 | Surface / Swapchain | GPU Context / 纹理池 | 硬解 / 硬编 | 音频输出 | 当前实现状态与剩余边界 |
 | --- | --- | --- | --- | --- | --- |
-| **iOS** | [ios_video_surface.mm](../src/yacut/platform/ios/ios_video_surface.mm)：退后台阻断提交；**无热换 `CAMetalLayer` 原语** | [metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm)：`reset_pools()` 仅在释放时调用，**退后台未 `CVMetalTextureCacheFlush`** | [videotoolbox_decoder.cpp](../src/yacut/platform/apple/videotoolbox_decoder.cpp) / [videotoolbox_encoder.cpp](../src/yacut/platform/apple/videotoolbox_encoder.cpp)：**未处理 `kVTInvalidSessionErr`** | [ios_audio_output.mm](../src/yacut/platform/ios/ios_audio_output.mm)：已处理 `Interruption` / `RouteChange`；**未监听 `MediaServicesWereReset`** | 锁屏久置唤醒后 VT 会话失效导致永久 `decode_failed`；导出遇后台中断无法续导；无低内存分级释放 |
-| **Android**（待接入） | 规划 `ANativeWindow` + Vulkan Surface | 规划 `VulkanGpuContext` + `AHardwareBuffer` | 规划 `AMediaCodec` | 规划 `AAudio` | **必须原生支持无 Surface 挂起、热替换 `ANativeWindow`、硬解重建与 `AAudio` 断连重开** |
-| **Windows** | [vulkan_swapchain.cpp](../src/yacut/platform/vulkan/vulkan_swapchain.cpp)：已处理 `OUT_OF_DATE` / `SUBOPTIMAL`；**`SURFACE_LOST` 直接报错** | [vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp)：**未处理 `VK_ERROR_DEVICE_LOST`** | `FFmpegD3D11VAVideoDecoder` / `FFmpegHwVideoEncoder` 无设备失效重建 | [wasapi_audio_output.cpp](../src/yacut/platform/windows/wasapi_audio_output.cpp)：**未处理 `AUDCLNT_E_DEVICE_INVALIDATED`** | 休眠/插拔耳机后 WASAPI 静默停摆，导致音频主时钟卡死；锁屏/TDR 后画面永久 `render_failed` |
-| **macOS** | [cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp) / [metal_layer_presenter.mm](../src/yacut/platform/apple/metal_layer_presenter.mm)：支持 `layer.device` 同步；切屏后 EDR 未主动刷新 | 休眠切卡后旧池未主动清理 | 同 iOS（未处理 `kVTInvalidSessionErr`） | [coreaudio_output.cpp](../src/yacut/platform/macos/coreaudio_output.cpp)：未监听默认输出设备变更 | 整体较稳定，但长期休眠或切声卡/外接屏仍有偶发黑屏或无声风险 |
-| **Linux** | 同 Vulkan（未处理 `SURFACE_LOST`） | 同 Vulkan（未处理 `DEVICE_LOST`） | VA-API / 软解 | [alsa_audio_output.cpp](../src/yacut/platform/linux/alsa_audio_output.cpp)：未处理 `-ESTRPIPE` 挂起恢复与 `-ENODEV` 重开 | 休眠唤醒后可能无声或渲染报错 |
-| **Editor 核心** | `detach_target()` 保留热管线并记录 `preview_bookmark_playhead_` | `release_resources()` 完整释放 `shared_pipeline_` 与 `renderer_` | `ClipDecodeSession` 遇到 `decode_failed` 直接终止，**无会话重建重试** | 仅启动时支持静音兜底，**运行中音频失效未触发重连/平滑降级** | 底子完备，缺少 **错误语义区分、统一 `suspend/resume`、Surface 热替换与导出断点续导** |
+| **iOS** | [ios_video_surface.mm](../src/yacut/platform/ios/ios_video_surface.mm)：退后台阻断提交（`set_backgrounded` + `weak_ptr` 前后台监听）；已实现 `replace_layer()` / `detach_layer()` 热替换 `CAMetalLayer`；无 layer 返回 `ErrorCode::surface_lost`；回前台自动刷新 EDR Headroom | [metal_gpu_context.mm](../src/yacut/platform/apple/metal_gpu_context.mm) / [metal_renderer.mm](../src/yacut/platform/apple/metal_renderer.mm)：已实现 `IRenderer::trim_caches()`（释放各空闲纹理池 + `CVMetalTextureCacheFlush(cv_cache, 0)` + 清理临时回读与 LUT 缓存） | [videotoolbox_decoder.cpp](../src/yacut/platform/apple/videotoolbox_decoder.cpp) / [videotoolbox_encoder.cpp](../src/yacut/platform/apple/videotoolbox_encoder.cpp)：已识别 `kVTInvalidSessionErr` / `kVTVideoDecoderMalfunctionErr` / `kVTVideoEncoderMalfunctionErr` 并返回 `ErrorCode::session_invalidated`（保留参数集/extradata 便于原地重建） | [ios_audio_output.mm](../src/yacut/platform/ios/ios_audio_output.mm)：已通过 `ObserverGate` 监听 `Interruption`、`RouteChange`（含 `OldDeviceUnavailable` / 采样率变化）与 `AVAudioSessionMediaServicesWereResetNotification`，自动重建 `AVAudioSession` 与 `AudioQueue`（5ms 淡入 + 软膝限幅） | **Phase 1–2 闭环已落地**：`YACutSDK` 与 [PreviewEngine.swift](../apps/ios_preview/Sources/PreviewEngine.swift) 已接入 `suspend`/`resumePlayer`/`replaceSurface`/`trimMemory` 与 `beginBackgroundTask` + `pauseAndCheckpoint()` / `startFromCheckpoint()` |
+| **Android**（Phase 4 待接入） | 规划 `ANativeWindow` + Vulkan Surface | 规划 `VulkanGpuContext` + `AHardwareBuffer` | 规划 `AMediaCodec` | 规划 `AAudio` | **待接入**：将直接对接同一套 L1–L4 契约（无 Surface 挂起、热替换 `ANativeWindow`、硬解 `session_invalidated` 重建与 `AAudio` 断连重开） |
+| **Windows** | [vulkan_swapchain.cpp](../src/yacut/platform/vulkan/vulkan_swapchain.cpp)：已处理 `OUT_OF_DATE` / `SUBOPTIMAL`、`0×0` 最小化静默跳过、`VK_ERROR_SURFACE_LOST_KHR -> ErrorCode::surface_lost`、`VK_ERROR_DEVICE_LOST -> ErrorCode::device_lost` | [vulkan_gpu_context.cpp](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp) / [vulkan_renderer.cpp](../src/yacut/platform/vulkan/vulkan_renderer.cpp)：已实现 `mark_device_lost()` / `device_lost()` 锁存与 `trim_caches()`（非阻塞回收已完成上传槽、空闲池、回读与 UBO 缓冲） | `FFmpegD3D11VAVideoDecoder` / `FFmpegHwVideoEncoder`（由会话级重建与软解/软编兜底承接） | [wasapi_audio_output.cpp](../src/yacut/platform/windows/wasapi_audio_output.cpp)：已检测 `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_SERVICE_NOT_RUNNING`，释放旧 COM 接口并有界退避重试 3 次（50/150/300ms，响应 `stop`/`close` 中断），失败退出活跃态交由墙钟静音兜底 | **Phase 3 已落地**：锁屏、最小化、声卡热插拔与 TDR 均具备 L1/L2/L4 恢复通路 |
+| **macOS** | [cocoa_surface.cpp](../src/yacut/platform/macos/cocoa_surface.cpp) / [cocoa_window.mm](../src/yacut/platform/macos/cocoa_window.mm) / [metal_layer_presenter.mm](../src/yacut/platform/apple/metal_layer_presenter.mm)：支持 `layer.device` 同步、`nextDrawable == nil` 静默跳过；已监听 `NSApplicationDidChangeScreenParametersNotification` 及窗口切屏/色彩配置/Backing 属性变更自动刷新 EDR Headroom | 同 iOS（`MetalGpuContext::trim_caches()` + `MetalRenderer::trim_caches()`） | 同 iOS（`VideoToolbox` 解码/编码均已处理 `session_invalidated`） | [coreaudio_output.cpp](../src/yacut/platform/macos/coreaudio_output.cpp)：已监听 `kAudioHardwarePropertyDefaultOutputDevice` 动态刷新硬件延迟；`AudioQueueStart` 失败时原地重建队列重试一次 | **Phase 1 & 3 已落地**：休眠唤醒、切屏 EDR 与切声卡全闭环 |
+| **Linux** | 同 Vulkan（已支持 `0×0` 静默跳过、`VK_ERROR_SURFACE_LOST_KHR -> surface_lost`、`VK_ERROR_DEVICE_LOST -> device_lost`） | 同 Vulkan（`device_lost` 锁存与 `trim_caches()`） | VA-API / V4L2 M2M / 软解 | [alsa_audio_output.cpp](../src/yacut/platform/linux/alsa_audio_output.cpp)：已处理 `-EINTR`、`-EPIPE`（`snd_pcm_prepare`）、`-ESTRPIPE`（轮询 `snd_pcm_resume` 上限 50 次并回落 `snd_pcm_prepare`）与 `-ENODEV`/`-EBADFD`（有界退避重开 3 次 50/150/300ms） | **Phase 3 已落地**：休眠恢复、欠载与声卡移除不卡死主时钟 |
+| **Editor 核心** | `detach_target()` 保留热管线与 `preview_bookmark_playhead_`；已实现 `replace_surface()`、`suspend(light/deep)`、`resume_player()`、`trim_memory()`、`set_runtime_event_callback()` | `release_resources()` 完整释放 `shared_pipeline_` 与 `renderer_`；`RuntimeEventHub::device_lost_pending` 驱动 L4 全栈重建；`trim_memory()` 同步裁剪 `EffectGpuCache` 与 `IRenderer::trim_caches()` | [clip_decode_session.cpp](../src/yacut/editor/clip_decode_session.cpp)：`RealClipDecodeSession` 已落地 L1 `session_invalidated` 自愈（1× 硬件原地重建 + FFmpeg 软解回落 + 关键帧补解） | [playback_clock.cpp](../src/yacut/core/runtime/playback_clock.cpp) + [player_audio.cpp](../src/yacut/editor/player_audio.cpp)：已支持运行中音频断流无缝墙钟降级（`audio_fallback_silent`）与回调恢复后 C⁰ 平滑重锚（`audio_recovered`） | **Phase 1–3 核心闭环完备** |
+| **Export 导出** | 无 Surface 依赖；支持 `ExportState::paused` 停靠断点并彻底释放编解码与封装句柄 | 暂停封口即释放全部导出缓冲池与硬件编码会话 | 续导分段强制 `closed_gop = true`；无打断单段走零拷贝/零 Remux 快路径 | 续导路径使用无损管线原生 f32 `audio.pcm` 暂存，最终合并阶段单次连续编码（零 AAC priming 缝），支持 2-Pass `measured_lufs` 缓存 | **Phase 2 已落地**：[export_checkpoint.cpp](../src/yacut/editor/export_checkpoint.cpp) `yacut-export-checkpoint-v2` 整份草稿+文件元数据指纹校验与崩溃残留 `audio.pcm` 截断幂等恢复 |
 
 ---
 
@@ -62,58 +63,63 @@ flowchart TD
 
 ### 4.1 最小化的错误码分层（保持零分配错误契约）
 
-在现有 [`src/yacut/core/error.hpp`](../src/yacut/core/error.hpp) 的对应分段中仅补充 **3 个可恢复环境错误码**，将“可自愈的环境失效”与“不可恢复的素材/逻辑错误”彻底解耦：
+在 [`src/yacut/core/error.hpp`](../src/yacut/core/error.hpp) 的对应分段中已新增 **3 个可恢复环境错误码**（与 `error_message()` 常量字符串表完全对齐），将“可自愈的环境失效”与“不可恢复的素材/逻辑错误”彻底解耦：
 
-| 分段 | 新增 `ErrorCode` | 语义与触发源 | 上层预期动作 |
-| --- | --- | --- | --- |
-| 编解码（100–199） | `session_invalidated` | 硬件编解码会话被 OS 回收（iOS `kVTInvalidSessionErr`、Android `MediaCodec.CodecException` 可恢复态、D3D11VA/VA-API 硬件上下文失效） | `ClipDecodeSession` 触发 L1 重建解码器并从最近关键帧补解；导出侧触发 L3/断点保护 |
-| 渲染（200–299） | `surface_lost` | 呈现表面失效（`VK_ERROR_SURFACE_LOST_KHR`、宿主 `ANativeWindow` / `CAMetalLayer` 已失效） | 播放器暂停上屏并通知宿主执行 L2 `replace_surface()` |
-| 渲染（200–299） | `device_lost` | GPU 设备整体丢失（`VK_ERROR_DEVICE_LOST`、Metal 设备移除） | 触发 L4 全栈重建（销毁 `IRenderer` 与 `shared_pipeline_`）并通知宿主 |
+| 分段 | `ErrorCode`（枚举值） | `error_message()` | 语义与触发源 | 上层实际动作 |
+| --- | --- | --- | --- | --- |
+| 编解码（100–199） | `session_invalidated = 104` | `"codec session invalidated"` | 硬件编解码会话被 OS 回收（Apple `kVTInvalidSessionErr` / `kVTVideoDecoderMalfunctionErr` / `kVTVideoEncoderMalfunctionErr`、未来 Android `MediaCodec` 可恢复失效） | `RealClipDecodeSession` 触发 L1 原地重建与关键帧补解（失败回退 FFmpeg 软解）；导出侧 `VideoToolboxVideoEncoder::session_invalidated()` 置位并交由上层错误处理/断点保护 |
+| 渲染（200–299） | `surface_lost = 201` | `"render surface lost"` | 呈现表面失效（`VK_ERROR_SURFACE_LOST_KHR`、iOS `IosVideoSurface` 无有效 `CAMetalLayer` / 宿主 Surface 已销毁） | `YACutPlayer` 暂停上屏、置 `paused_by_runtime_error_` 并发出 `RuntimeEventKind::surface_lost`，宿主调用 L2 `replace_surface()` |
+| 渲染（200–299） | `device_lost = 202` | `"gpu device lost"` | GPU 设备整体丢失（`VK_ERROR_DEVICE_LOST`、Metal 设备移除） | `YACutPlayer` 暂停上屏并发出 `RuntimeEventKind::device_lost`；`YACutEditor::RuntimeEventHub` 置 `device_lost_pending`，下次 `resume_player()` 自动触发 L4 `release_resources()` 全栈重建 |
 
 > **审美说明**：不引入复杂异常体系或动态错误对象，完全延续 `ErrorCode` 轻量枚举 + `error_message()` 常量字符串表的设计。
 
 ---
 
-### 4.2 L1 后端静默自愈设计
+### 4.2 L1 后端静默自愈与 `IRenderer::trim_caches()`
 
-#### A. 硬解码会话失效自愈（VideoToolbox / 未来 MediaCodec）
-- **解码器层**（`VideoToolboxDecoder`）：
-  - 在 `VTDecompressionSessionDecodeFrame` 与异步回调中显式识别 `kVTInvalidSessionErr`（`-12903`）与 `kVTVideoDecoderMalfunctionErr`（`-12911`）。
-  - 捕获后标记 `session_invalidated_ = true`、销毁坏会话，并在 `decode()` / `retrieve()` 返回 `ErrorCode::session_invalidated`（同时保留已解析的 SPS/PPS/VPS 与 `CMFormatDescription` 参数，便于原地重建）。
-- **会话协调层**（`RealClipDecodeSession`）：
-  - 收到 `ErrorCode::session_invalidated` 时，**自动执行一次透明自愈**：
-    1. 重新 `configure()` 硬件解码器（若二次仍失败，回退至 FFmpeg 软解保底，确保绝不黑屏死锁）；
-    2. 利用 `ClipDemuxer` 回溯至当前目标 `pts` 之前最近的关键帧（Keyframe），静默快进解码丢弃中间帧，直至重新对齐目标 `pts` 并输出有效帧。
-  - 每个解码请求最多自愈 1 次，防止坏码流引起死循环。
+#### A. 硬编解码会话失效自愈（VideoToolbox / 未来 MediaCodec）
+- **解码器层**（`VideoToolboxDecoder`，[`videotoolbox_decoder.cpp`](../src/yacut/platform/apple/videotoolbox_decoder.cpp)）：
+  - 通过 `is_vt_decoder_session_invalidated(OSStatus)` 显式识别 `kVTInvalidSessionErr`（`-12903`）与 `kVTVideoDecoderMalfunctionErr`（`-12911`）。
+  - 捕获后标记 `session_invalidated_ = true`、调用 `teardown_broken_session()` 销毁坏会话，并在 `submit()` / `retrieve()` 返回 `ErrorCode::session_invalidated`（同时保留 `preserved_parameter_sets_` 与 extradata，便于 `configure()` 原地重建）。
+- **编码器层**（`VideoToolboxVideoEncoder`，[`videotoolbox_encoder.cpp`](../src/yacut/platform/apple/videotoolbox_encoder.cpp)）：
+  - 通过 `is_vt_encoder_session_invalidated(OSStatus)` 识别 `kVTInvalidSessionErr` 与 `kVTVideoEncoderMalfunctionErr`，暴露 `session_invalidated()` 查询并在 `teardown_broken_session()` 中保留 `config_`、`parameter_sets_` 与 `raw_extradata_`。
+- **会话协调层**（`RealClipDecodeSession`，[`clip_decode_session.cpp`](../src/yacut/editor/clip_decode_session.cpp)）：
+  - 通过内部 `SessionDecodeObserver` + `SessionObservingDecoder` 拦截 `ErrorCode::session_invalidated`，在 `decode()` 失败且观测到会话失效时自动进入 `recover_after_session_invalidated()`（每个解码请求最多自愈 1 次，由 `active_epoch_ops_` / `RecoveryOpGuard` 纳入关闭排空保护）：
+    1. **1× 硬件原地重建**：对当前 `active_decoder_` 重新 `configure(build_decoder_config())`，清空预读器并排空 `io_exec_`（`reset_demux()`），重建 `ClipDecoder`（`require_keyframe_after_flush = true`）从目标 `source_ts` 之前最近关键帧静默补解直至对齐目标帧；
+    2. **FFmpeg 软解保底**：若硬件重建或二次解码仍失败，切换为 `ffmpeg::FFmpegSoftVideoDecoder`，清空 `decoder_backend_`，再次 `reset_demux()` 从最近关键帧补解对齐目标 `source_ts`，并同步更新帧元信息与 `SourceProbeCache`。
 
 #### B. 音频输出断连自愈（全平台统一语义）
-- **不阻塞主时钟铁律**：音频硬件故障时，先在后端内部尝试无感重开设备；若当前无可用输出设备（如拔掉唯一声卡），则**平滑切换回墙钟静音模式**，绝不让音频线程空转拖死 `PlaybackClock`。
-- 各平台具体实现：
-  - **iOS（`IosAudioOutput`）**：新增监听 `AVAudioSessionMediaServicesWereResetNotification` → 销毁旧 `AudioQueue` → 重新配置 `AVAudioSession` → 重建并恢复 `AudioQueue`（带 5ms 淡入防爆音）；`AVAudioSessionRouteChangeNotification` 处理旧设备移除（`OldDeviceUnavailable`）与采样率变更。
-  - **Windows（`DesktopAudioOutput` / WASAPI）**：检测 `GetCurrentPadding` / `GetBuffer` / `ReleaseBuffer` / `Start` 返回 `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_SERVICE_NOT_RUNNING` → 立即释放旧 COM 接口并重新枚举默认端点重开（最多退避重试 3 次，失败后由音频回调回落静音并上报降级）。
-  - **macOS（`DesktopAudioOutput` / CoreAudio）**：监听 `kAudioHardwarePropertyDefaultOutputDevice` 变更刷新硬件延迟；`AudioQueueStart` 失败时重建队列。
-  - **Linux（`AlsaAudioOutput`）**：写循环显式处理 `-EPIPE`（underrun → `snd_pcm_prepare`）、`-ESTRPIPE`（系统休眠恢复 → 轮询 `snd_pcm_resume` 失败则 `snd_pcm_prepare`）与 `-ENODEV`（设备移除 → 重开或降级静音）。
+- **不阻塞主时钟铁律**：音频硬件故障时，先在后端内部尝试无感重开设备；若当前无可用输出设备（如拔掉唯一声卡），则退出活跃流并由 `PlaybackClock`（`audio_stall_threshold = 150ms`）与 `YACutPlayer::Impl::check_audio_clock_fallback()` **平滑切换回 C⁰ 连续墙钟静音模式**（发出 `RuntimeEventKind::audio_fallback_silent`）；硬件回调恢复拉流后以当前播头平滑重锚回 `audio_master` 并发出 `RuntimeEventKind::audio_recovered`。
+- 各平台实际实现：
+  - **iOS（`IosAudioOutput`，[`ios_audio_output.mm`](../src/yacut/platform/ios/ios_audio_output.mm)）**：经 `ObserverGate` 监听 `AVAudioSessionInterruptionNotification`、`AVAudioSessionRouteChangeNotification`（处理 `OldDeviceUnavailable` 与采样率变更）与 `AVAudioSessionMediaServicesWereResetNotification` → `rebuild_and_restart_locked()` 销毁旧 `AudioQueue`、重新配置 `AVAudioSession` 并以 5ms 淡入重建重启；`start()` 失败时亦原地重建重试 1 次。
+  - **Windows（`DesktopAudioOutput` / WASAPI，[`wasapi_audio_output.cpp`](../src/yacut/platform/windows/wasapi_audio_output.cpp)）**：检测 `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_SERVICE_NOT_RUNNING` → 彻底释放旧 COM 接口并按 `{50, 150, 300}ms` 有界退避重试 3 次重枚举默认端点（期间响应 `stop`/`close` 立即中断），全部失败或连续 5 次错误后退出活跃态交由墙钟静音降级。
+  - **macOS（`DesktopAudioOutput` / CoreAudio，[`coreaudio_output.cpp`](../src/yacut/platform/macos/coreaudio_output.cpp)）**：监听 `kAudioHardwarePropertyDefaultOutputDevice` 变更实时刷新硬件延迟；`AudioQueueStart` 失败时原地重建队列重试 1 次。
+  - **Linux（`LinuxAlsaAudioOutput`，[`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)）**：写循环显式处理 `-EINTR`、`-EPIPE`（`snd_pcm_prepare`）、`-ESTRPIPE`（系统休眠恢复：最多 50 次 × 10ms 轮询 `snd_pcm_resume`，失败回落 `snd_pcm_prepare`）与 `-ENODEV` / `-EBADFD`（关闭句柄并按 `{50, 150, 300}ms` 有界退避重开 3 次，失败退出音频线程交由墙钟静音降级）。
 
-#### C. Swapchain / Drawable 瞬态容错
-- **Vulkan（`VulkanSwapchain`）**：
-  - 窗口最小化或尺寸为 `0×0` 时直接静默跳过提交返回 `ok`（不报错、不销毁管线）。
-  - `vkAcquireNextImageKHR` / `vkQueuePresentKHR` 返回 `VK_ERROR_SURFACE_LOST_KHR` 映射为 `ErrorCode::surface_lost`；`VK_ERROR_DEVICE_LOST` 映射为 `ErrorCode::device_lost`。
-- **Apple Metal（`MetalLayerPresenter` & `MetalGpuContext`）**：
-  - `[layer nextDrawable]` 返回 `nil`（退后台瞬间或高负载抢占）时静默跳过当前帧，不作为 `render_failed` 终止播放器。
-  - 新增 `MetalGpuContext::trim_caches()`：调用 `CVMetalTextureCacheFlush(cache, 0)` 并清空空闲纹理池（不破坏在途帧引用，借助既有 `FrameBufferPool` 共享壳机制天然安全）。
+#### C. Swapchain / Drawable 瞬态容错与 `IRenderer::trim_caches()`
+- **HAL 统一裁剪接口**（[`src/yacut/hal/renderer.hpp`](../src/yacut/hal/renderer.hpp)）：`hal::IRenderer` 新增虚方法 `virtual void trim_caches() noexcept {}`（清理空闲瞬态纹理池与外部纹理缓存，绝不破坏在途帧引用与已加载着色器管线）。
+- **Vulkan（[`vulkan_swapchain.cpp`](../src/yacut/platform/vulkan/vulkan_swapchain.cpp) & [`vulkan_gpu_context.cpp`](../src/yacut/platform/vulkan/vulkan_gpu_context.cpp) & [`vulkan_renderer.cpp`](../src/yacut/platform/vulkan/vulkan_renderer.cpp)）**：
+  - 窗口最小化或尺寸为 `0×0` 时直接静默跳过提交返回 `ok`（不报错、不销毁管线）；
+  - `VK_ERROR_SURFACE_LOST_KHR` 映射为 `ErrorCode::surface_lost`；`VK_ERROR_DEVICE_LOST` 调用 `owner_ctx->mark_device_lost()` 并映射为 `ErrorCode::device_lost`；
+  - `VulkanRenderer::trim_caches()` 清理空闲 `CommandSlot` UBO 缓冲并委托 `VulkanGpuContext::trim_caches()`（非阻塞回收已完成上传槽、清空各 `FrameBufferPool` 空闲槽及回读缓冲）。
+- **Apple Metal（[`metal_layer_presenter.mm`](../src/yacut/platform/apple/metal_layer_presenter.mm) & [`metal_gpu_context.mm`](../src/yacut/platform/apple/metal_gpu_context.mm) & [`metal_renderer.mm`](../src/yacut/platform/apple/metal_renderer.mm)）**：
+  - `[layer nextDrawable]` 返回 `nil` 或 `drawableSize <= 0` 时静默跳过当前帧，不作为 `render_failed` 终止播放器；
+  - `MetalRenderer::trim_caches()` 调用 `MetalGpuContext::trim_caches()`（`clear_retained()` 各纹理/上传/导出/导入池 + `CVMetalTextureCacheFlush(cv_cache, 0)` + 释放临时回读与字幕上传缓冲）并清空渲染器 `lut3d_cache`。
+  - `EditorPipeline::trim_caches()` 在调用 `observing_renderer_->trim_caches()` 之前先执行 `EffectGpuCache::trim_for_renderer()`，释放 `.yafx` 静态素材纹理 LRU 缓存而不卸载已编译着色器程序。
 
 ---
 
-### 4.3 L2 & L3：统一生命周期原语（`YACutEditor` 极简扩展）
+### 4.3 L2 & L3：统一生命周期原语（`YACutEditor` 已落地扩展）
 
-不破坏 `YACutEditor` 现有的 `attach_*` / `retarget_to_*` / `detach_target` / `release_resources` 语义，仅在其上补充 **3 个正交、低侵入的生命周期原语**：
+不破坏 `YACutEditor` 现有的 `attach_*` / `retarget_to_*` / `detach_target` / `release_resources` 语义，已在 [`src/yacut/editor/editor.hpp`](../src/yacut/editor/editor.hpp) 与 [`src/yacut/editor/player.hpp`](../src/yacut/editor/player.hpp) 上落地以下正交生命周期原语：
 
 ```cpp
 namespace yacut::editor {
 
+// 定义于 src/yacut/editor/editor.hpp
 enum class SuspendLevel : std::uint8_t {
   // 轻挂起（短时锁屏 / 切后台 / 页面暂离）：
-  // 停播放泵、停音频输出、解绑或静默 Surface、清理瞬态 GPU 缓存池；保留热 Reader/Decoder，回前台毫秒级恢复。
+  // 停播放泵、停音频输出、解绑 Surface、清理瞬态 GPU 缓存池；保留热 Reader/Decoder，回前台毫秒级恢复。
   light = 0,
   // 深挂起（长时退后台 / MemoryWarning / TrimMemory）：
   // 记录 playhead 与播放意图，彻底释放全部 Reader/Decoder/GPU 渲染器与纹理池（复用 release_resources()），
@@ -121,8 +127,9 @@ enum class SuspendLevel : std::uint8_t {
   deep,
 };
 
+// 定义于 src/yacut/editor/player.hpp
 enum class RuntimeEventKind : std::uint8_t {
-  surface_lost = 0,       // 需宿主提供新 Surface 调用 replace_surface / resume
+  surface_lost = 0,       // 需宿主提供新 Surface 调用 replace_surface / resume_player
   device_lost,            // GPU 设备丢失，引擎已或需重建渲染管线
   audio_fallback_silent,  // 音频设备不可用已平滑降级为墙钟静音
   audio_recovered,        // 音频设备重连成功
@@ -136,26 +143,27 @@ struct RuntimeEvent {
 
 using RuntimeEventCallback = std::function<void(const RuntimeEvent&)>;
 
-// 挂起与恢复（在 YACutEditor 上新增）
+// YACutEditor 公开成员（src/yacut/editor/editor.hpp）
 // 1. 轻/深挂起：自动记录当前形态、playhead 书签与 was_playing 意图；幂等可重入。
 core::Status suspend(SuspendLevel level = SuspendLevel::light);
 
-// 2. 恢复预览：可传入原 Surface 或重建后的新 Surface（与可选新 AudioOutput）；
-//    自动重建缺失管线/渲染器，seek 到挂起前书签刷新首帧，并按 resume_playback_if_was_playing 恢复播放。
+// 2. 恢复预览：可传入原 Surface 或重建后的新 Surface（与可选新 AudioOutput / PlayerConfig）；
+//    若收到过 device_lost 则自动先执行 L4 release_resources() 重建缺失管线/渲染器，
+//    seek 到挂起前书签刷新首帧，并按 resume_playback_if_was_playing 恢复播放。
 core::Status resume_player(const std::shared_ptr<hal::VideoSurface>& surface,
                            std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
                            PlayerConfig config = {},
                            bool resume_playback_if_was_playing = true);
 
-// 3. 热替换 Surface（专为 Android surfaceDestroyed/surfaceCreated、视图树重建、VK_SURFACE_LOST 设计）：
+// 3. 热替换 Surface（适用于 surfaceDestroyed/surfaceCreated、视图树重建、VK_SURFACE_LOST 等）：
 //    若当前在播放中，自动停泵→解绑旧 Surface→绑定新 Surface→首帧同步刷新→无缝恢复播放；
-//    传 nullptr 表示仅安全摘除已失效的 Surface（进入“无 Surface 挂起态”），等待新 Surface 到来。
+//    传 nullptr 表示仅安全摘除已失效的 Surface（进入轻挂起无 Surface 态），等待新 Surface 到来。
 core::Status replace_surface(const std::shared_ptr<hal::VideoSurface>& new_surface);
 
-// 4. 仅释放瞬态缓存（响应轻度内存告警，不中断当前附着态）。
+// 4. 仅释放瞬态缓存（响应轻度内存告警，不中断当前附着态；同时裁剪 EffectGpuCache 与 IRenderer::trim_caches()）。
 void trim_memory() noexcept;
 
-// 5. 注册运行时生命周期/故障事件回调（锁外触发）。
+// 5. 注册运行时生命周期/故障事件回调（经 RuntimeEventHub 锁外触发；禁止在回调内同步反调 Editor/Player）。
 void set_runtime_event_callback(RuntimeEventCallback callback);
 
 }  // namespace yacut::editor
@@ -168,7 +176,7 @@ stateDiagram-v2
     [*] --> Idle: create() + load()
     Idle --> Player: attach_surface()
     Player --> Player: replace_surface(new_surf)\n[换层 + 恢复书签 + 保持播放态]
-    Player --> SuspendedLight: suspend(light) / replace_surface(nullptr)\n[保留热管线 + 记书签/was_playing + trim_caches]
+    Player --> SuspendedLight: suspend(light) / replace_surface(nullptr)\n[保留热管线 + 记书签/was_playing + trim_memory]
     Player --> SuspendedDeep: suspend(deep)\n[release_resources + 记书签/was_playing]
     SuspendedLight --> SuspendedDeep: suspend(deep) [收到 MemoryWarning]
     SuspendedLight --> Player: resume_player(surf) / replace_surface(new_surf)
@@ -176,77 +184,88 @@ stateDiagram-v2
 ```
 
 #### 为什么这套设计不破坏原架构审美？
-- `suspend(light)` 内部**直接复用 `detach_target()`**（额外增加 `renderer_->trim_caches()` 与记录 `was_playing_`）；
-- `suspend(deep)` 内部**直接复用 `release_resources()`**（保留 `preview_bookmark_playhead_` 与 `was_playing_`）；
-- `resume_player()` 内部**直接复用 `attach_player_impl(..., restore_bookmark=true)`**，并在 `was_playing_ && resume_playback_if_was_playing` 时调用 `player_->play()`；
-- `replace_surface(nullptr)` 等价于 `suspend(light)`，`replace_surface(new_surf)` 等价于 `detach_target()` + `attach_player_impl(new_surf, prev_audio, prev_cfg, restore_bookmark=true)`！
+- `suspend(light)` 内部**直接复用 `detach_target()`**（额外调用 `trim_memory()` 并记录 `was_playing_before_suspend_`）；
+- `suspend(deep)` 内部**直接复用 `release_resources()`**（保留 `preview_bookmark_playhead_` 与 `was_playing_before_suspend_`）；
+- `resume_player()` 若检测到 `runtime_events_->device_lost_pending` 则自动先走 `release_resources()` 完成 L4 全栈重建，否则复用 `attach_player_impl(..., restore_bookmark=true)`，并在 `was_playing_before_suspend_ && resume_playback_if_was_playing` 时调用 `player_->play()`；
+- `replace_surface(nullptr)` 直接委托 `suspend(SuspendLevel::light)`，`replace_surface(new_surf)` 直接委托 `resume_player(new_surf, nullptr, PlayerConfig{}, true)`（自动沿用 `last_audio_output_` 与 `last_player_config_`）；
 - **所有复杂排空、超时收尸（`OrphanedSession`）、书签恢复全部 100% 走原有单一路径，零重复逻辑**。
 
 ---
 
-### 4.4 后台导出暂停与回前台断点续导（当前缺席能力补全设计）
+### 4.4 后台导出暂停与回前台断点续导（Segment-Checkpoint Export 已实现）
 
-这是移动端（尤其 iOS / Android）视频剪辑导出最关键的生产能力：用户导出一条 3 分钟 4K 视频，中途回微信或锁屏，**绝不能让已经导了 80% 的进度直接作废重来**。
+这是移动端（尤其 iOS / Android）视频剪辑导出最关键的生产能力：用户导出一条 3 分钟 4K 视频，中途回微信或锁屏，**绝不能让已经导了 80% 的进度直接作废重来**。该能力已在 [`export_checkpoint.hpp`](../src/yacut/editor/export_checkpoint.hpp) / [`export_checkpoint.cpp`](../src/yacut/editor/export_checkpoint.cpp)、[`export_remux.hpp`](../src/yacut/editor/export_remux.hpp) / [`export_remux.cpp`](../src/yacut/editor/export_remux.cpp) 与 [`exporter.hpp`](../src/yacut/editor/exporter.hpp) / [`exporter.cpp`](../src/yacut/editor/exporter.cpp) 完整实现。
 
 #### 为什么“仅暂停线程、保活编码器与 Muxer”在移动端行不通？
 1. **iOS 后台约 30 秒强制挂起进程**，锁屏后系统会回收 `VTCompressionSession`，回前台原会话直接报 `kVTInvalidSessionErr`；
 2. 进程在后台随时可能被 Jetsam / Android LMK 杀掉，若只存在内存中，进度全部丢失；
 3. MP4 容器未 `write_trailer()` 前的半成品 `.part` 文件缺少 `moov` 原子，无法直接继续往后追加帧。
 
-#### 推荐架构：GOP 边界分段封口 + 零重编 Remux 断点续导（Segment-Checkpoint Export）
+#### 已实现架构：GOP 边界分段封口 + 零重编 Remux 断点续导（Segment-Checkpoint Export）
 
-利用 YACut 现有的 `ExportConfig::{export_in, export_out}`、`.part` 暂存目录机制以及 `libavformat` 封装能力，设计极简、零画质损失的断点续导模型：
+利用 YACut 现有的 `ExportConfig::{export_in, export_out}`、`.part` 暂存与原子替换机制以及 `MediaStreamReader` / `ffmpeg::Muxer`（底层 `libavformat`）封装能力，实现零画质损失的断点续导模型：
 
 ```mermaid
 flowchart LR
-    S0["开始导出 [0, T)"] --> W0["写分段 seg_000.mp4\n实时推进 committed_pts"]
-    W0 -- "正常完成" --> F0["单段直接 atomic_replace\n零额外拷贝开销!"]
-    W0 -- "退后台 / pause_for_resume()" --> P0["在当前帧排空编码器\n写 trailer 封口 seg_000.mp4\n保存 ExportCheckpoint (JSON/内存)\n释放 Encoder/Decoder/GPU"]
-    P0 -- "回前台 resume(checkpoint)" --> W1["重建编码器与管线\n从 checkpoint.next_video_frame_index\n与 next_audio_sample 续写 seg_001.mp4"]
-    W1 -- "再次退后台" --> P1["封口 seg_001.mp4\n追加至 checkpoint.segments"]
-    W1 -- "全部分段完成" --> M["libavformat 零重编 Remux\n(av_read_frame -> av_interleaved_write_frame)\n生成单一 fast_start 成片 + 原子替换\n清理所有 seg_*.mp4"]
+    S0["开始导出 [in, out)"] --> W0["单段快路径写 .part\n实时推进 committed_frames"]
+    W0 -- "正常完成" --> F0["单段直接 atomic_replace_file\n零额外拷贝 / 零 Remux!"]
+    W0 -- "退后台 / pause_and_checkpoint()" --> P0["排空在途 <=4 帧并 flush 编码器\n写 trailer 封口 seg_000\n返回 ExportCheckpoint (ExportState::paused)\n立即释放 Encoder/Muxer"]
+    P0 -- "回前台 start_from_checkpoint(cp)" --> W1["校验 yacut-export-checkpoint-v2 指纹\n截断崩溃残留 audio.pcm\n续写 seg_001 + 无损 f32 audio.pcm"]
+    W1 -- "再次退后台" --> P1["封口 seg_001 + 刷盘 audio.pcm\n追加至 checkpoint.segment_paths"]
+    W1 -- "全部分段完成" --> M["remux_export_segments() 包级零重编 Remux\n+ ContinuousPcmAudioEncoder 单次连续编码\n+ fast_start + atomic_replace_file\n清理 staging_dir"]
 ```
 
-#### 核心细节与零瑕疵保证
+#### 核心实现细节与零瑕疵保证
 
 1. **零重编、零额外开销（正常路径 0 成本）**：
-   - 未被打断的导出只有 1 个分段，直接复用现有 `atomic_replace_file` 原子重命名，**与现有导出性能完全一致**；
-   - 发生过断点暂停的导出，最终合并阶段使用 `libavformat` Packet-Level Stream Copy（不解码、不重编码），100MB 视频合并耗时 < 200ms，画质 100% 无损。
-2. **断点数据结构（`ExportCheckpoint`）**：
+   - 未被打断的导出走单段直出路径（`run_muxed_export` / `run_wav_export`），直接复用 `atomic_replace_file` 原子重命名，**与断点功能引入前性能完全一致**；
+   - 发生过断点暂停的导出，最终合并阶段通过 `detail::remux_export_segments()`（[`export_remux.cpp`](../src/yacut/editor/export_remux.cpp)）执行 Packet-Level Stream Copy（不解码、不重编码视频），并计算跨段 `global_min_slack_ticks` 保证含 B 帧重排时全局 DTS 严格单调连续。
+2. **断点数据结构与序列化（[`export_checkpoint.hpp`](../src/yacut/editor/export_checkpoint.hpp)）**：
    ```cpp
-   struct ExportCheckpoint {
-     std::uint32_t schema_version = 1;
+   enum class ExportState : std::uint8_t {
+     idle = 0, running, completed, cancelled, failed, paused,
+   };
+
+   struct YACUT_API ExportCheckpoint {
+     static constexpr std::uint32_t kCurrentSchemaVersion = 1;
+
+     std::uint32_t schema_version = kCurrentSchemaVersion;
      std::string output_path;
-     std::string staging_dir;                 // 同目录隐藏暂存目录 .<stem>.yacut_resume/
-     std::string draft_fingerprint;           // 草稿内容 + ExportConfig 校验哈希（防篡改/错配）
-     std::uint64_t next_video_frame_index = 0;// 下一待编码视频帧序号（按 RationalFps 精确还原 PTS）
-     std::int64_t next_audio_sample = 0;      // 下一待编码音频采样序号（精确到样本，无漂移）
-     std::optional<double> measured_lufs;     // 若启用两遍响度归一且 Pass 1 已完成，缓存综合响度免重算
-     std::vector<std::string> segment_paths;  // 已封口的有效分段文件列表（seg_000.mp4, seg_001.mp4...）
+     std::string staging_dir;                   // 同目录隐藏暂存目录 .<filename>.yacut_resume
+     std::string draft_fingerprint;             // yacut-export-checkpoint-v2 SHA-256 十六进制指纹
+     ExportCheckpointConfig config{};           // 容器/视频/音频/响度关键参数快照
+     std::uint64_t next_video_frame_index = 0;  // 下一待编码视频帧序号（按 RationalFps 精确还原 PTS）
+     std::uint64_t total_video_frames = 0;      // 总视频帧数
+     std::int64_t next_audio_sample = 0;        // 下一待编码音频采样序号（精确到样本，无漂移）
+     std::uint64_t audio_pcm_frames = 0;        // audio.pcm 已提交的管线原生 f32 帧数
+     std::optional<double> measured_lufs;       // 两遍响度归一 Pass 1 综合响度缓存（静音序列化为 "-inf"）
+     std::vector<std::string> segment_paths;    // 已封口视频分段路径（seg_000.*, seg_001.*...）
+     std::vector<std::uint64_t> segment_frame_counts;  // 每分段已提交帧数（总和 == next_video_frame_index）
+     std::string audio_pcm_path;                // 无损管线原生 f32 交错暂存音频（staging_dir/audio.pcm）
      std::chrono::nanoseconds export_in{0};
      std::chrono::nanoseconds export_out{0};
+
+     bool valid() const noexcept;
+     std::string to_json() const;
+     static core::Expected<ExportCheckpoint> from_json(std::string_view json_text);
    };
    ```
-3. **音画边界无缝拼接（防拼接处爆音/丢帧/时间戳跳变）**：
-   - **视频**：每个分段起始强制写入 IDR 关键帧（`closed_gop = true`），且所有分段共享同一 `ExportVideoOptions`（相同分辨率、像素格式、SPS/PPS/VPS、色彩 VUI、时间基 `time_base`）；合并时为第 $k$ 段视频包累加精确帧偏移 `seg_start_pts`，确保 `PTS/DTS` 严格单调连续。
-   - **音频（关键！）**：AAC 帧为固定 1024 样本块且带编码器 priming delay（约 1024–2112 样本）。若按分段分别编码 AAC 再硬拼，拼接处可能产生几十毫秒静音缝或爆音。
-     - **方案**：
-       - **优先策略**：中间分段音频采用 **无损 PCM（`.mov`/独立 `.wav` 暂存）或极低开销暂存**，合并阶段统一单次编码为连续 AAC 流（手机端 3 分钟立体声 AAC 硬件编码耗时仅 ~0.3s！彻底根除 AAC priming 拼接缝）；
-       - 或对纯音频导出直接续写 PCM/WAV 后尾部统一封口。
-   - **两遍 LUFS 响度归一兼容**：若用户开启了 `target_lufs`，Pass 1 计量结果写入 `ExportCheckpoint::measured_lufs`；即使在 Pass 2 阶段退后台，回前台续导时直接跳过 Pass 1 沿用同一增益，保证前后分段响度完全一致！
-4. **`YACutExporter` 控制面新增极简接口**：
+3. **防篡改与防错配全量校验指纹（`yacut-export-checkpoint-v2`）**：
+   - **草稿与编辑器上下文哈希（`yacut-draft-context-v1`）**：`detail::compute_draft_context_hash()` 对规范化整份 `DraftDocument`（`draft::serialize_draft(document_, -1)`）连同 `working_precision`、`working_color_space`、`ColorManagementConfig`（OCIO/LUT 配置）、`resource_root` 与字典序排列的 `registered_effect_packages`（`id / local_path / sha256`）计算确定性 SHA-256；空闲/暂停态 L1 参数或特效包变更时由 `YACutExporter::update_draft_context()` 实时同步刷新；
+   - **导出指纹（`yacut-export-checkpoint-v2`）**：`detail::compute_export_fingerprint()` 将上述 `draft_context_hash`、导出区间/画布/总时长、完整 `ExportConfig`（容器/视频/音频/字幕）以及排序去重后的全部外部引用文件元数据（媒体素材、字体、字幕、`.yafx` 包、IDT LUT、OCIO/创意 LUT 的 **存在性 + `file_size` + `last_write_time`**）统一纳入 SHA-256，任意草稿改动、配置变更或磁盘素材替换都会在 `start_from_checkpoint()` 同步被拒绝（返回 `invalid_argument`）。
+4. **音画边界无缝拼接、两遍 LUFS 缓存与崩溃残留幂等恢复**：
+   - **视频**：续导分段强制 `closed_gop = true`，每段局部 `token.context.id` 从 0 递增写入独立分段（临时分段关闭 `fast_start`），最终 Remux 扫描所有分段并按 `ExportVideoTimeBase` 累加 `seg.start_frame` 与全局 `global_min_slack_ticks`，保证跨段 PTS/DTS 严格单调与 CFR 零抖动；
+   - **音频（零 priming 缝）**：分段续导期间由 `PcmStagingCommitter` 按管线原生交错 `float32` 无损追加至 `staging_dir/audio.pcm`；最终合并由 `ContinuousPcmAudioEncoder`（或纯音频 WAV 路径 `finalize_wav_from_pcm()`）从头连续重采样、响度归一化并单次编码为连续目标音频流，彻底消除 AAC priming 拼接缝与限幅器边界跳变；
+   - **两遍 LUFS 响度归一缓存**：若启用了 `target_lufs`，Pass 1 计量结果写入 `ExportCheckpoint::measured_lufs`；续导时经 `build_loudness_plan_from_measured()` 直接跳过 Pass 1 沿用同一增益与限幅参数；
+   - **崩溃残留 `audio.pcm` 幂等截断**：若上次续导中途遭遇进程崩溃/Jetsam 导致 `audio.pcm` 尾部多写了尚未记入断点的孤儿字节，`validate_checkpoint_locked()` 允许 `actual_bytes >= expected_bytes`（仅拒绝 `< expected_bytes` 截断损坏并返回 `container_read_failed`），并在 `run_resumed_segmented_export()` 追加前执行 `std::filesystem::resize_file(audio_pcm_path, expected_bytes, ec)` + `seekp(expected_bytes)` 精确截断回断点位置，保证重复续导严格幂等。
+5. **`YACutExporter` 控制面接口（[`exporter.hpp`](../src/yacut/editor/exporter.hpp)）与 iOS 宿主协作**：
    ```cpp
-   // 在当前帧排空编码器、封口已完成分段、释放编解码/GPU 资源并返回可持久化断点。
    core::Expected<ExportCheckpoint> pause_and_checkpoint();
-
-   // 从断点恢复导出（可跨 suspend/deep 甚至跨进程重启；校验 draft_fingerprint 匹配）。
    core::Status start_from_checkpoint(const ExportCheckpoint& checkpoint,
                                       ProgressCallback on_progress = {});
-
-   // 主动放弃未完成断点并清理磁盘暂存分段。
    static void discard_checkpoint(const ExportCheckpoint& checkpoint) noexcept;
    ```
-   - 配套 **iOS 宿主协作**：导出进行中退后台时，App 申请 `UIApplication.beginBackgroundTask` 获取约 25–30s 窗口；若快到 `expirationHandler` 仍未导出完成，立刻调用 `exporter.pause_and_checkpoint()`（封口仅需 < 300ms），彻底释放硬编/GPU 资源避免被系统强杀，并将 `ExportCheckpoint` 落盘；用户切回前台时自动 `start_from_checkpoint()` 无缝续导！
+   - 配套 **iOS 宿主协作**（[PreviewEngine.swift](../apps/ios_preview/Sources/PreviewEngine.swift)）：导出中退后台时申请 `UIApplication.shared.beginBackgroundTask(withName: "YACutBackgroundExport")`；到期回调或低内存告警触发 `pauseExportAndSuspendDeep()` → 调用 `exporter.pauseAndCheckpoint()`、将断点 JSON 持久化至 `Caches/YACutResume`、执行 `suspend(with: .deep)` 释放硬件编码与 GPU 资源，并经 `isCheckpointingFlag` 护栏确保后台任务在落盘与深挂起完成后再由 `defer` 释放；回前台自动检测断点并触发 `startFromCheckpoint()` 无缝续导。
 
 ---
 
@@ -273,9 +292,11 @@ flowchart LR
 
 ---
 
-## 7. 待审议开放问题
+## 7. 关键设计决策记录（已定稿落地）
 
-1. **错误码粒度**：`session_invalidated` / `surface_lost` / `device_lost` 三个新错误码是否足够清晰，还是希望进一步细分 `audio_device_lost`？
-2. **断点续导音频方案**：对于中途暂停过的导出，是否接受“分段期间音频暂存无损 PCM，最终合并时单次编码连续 AAC”（彻底零拼接缝、几乎无额外耗时），还是要求纯分段 AAC 拼接？
-3. **断点持久化边界**：`ExportCheckpoint` 是仅由 SDK 提供序列化（JSON）辅助让宿主决定是否落盘支持“杀进程后重启续导”，还是由 SDK 自动管理暂存目录清理策略？
-4. **锁屏后回前台自动播放策略**：`resume_player()` 默认保持暂停（只刷出挂起前那一帧，避免用户切回 App 突然外放声音）还是默认按挂起前 `was_playing` 自动续播？（当前草案通过参数 `resume_playback_if_was_playing` 交给宿主决策，iOS 建议默认 `false` 仅刷帧不突兀出声。）
+原草案提出的 4 项开放问题均已在 `master`（`98fd95a`）形成定稿并完成代码落地：
+
+1. **错误码粒度（已定稿）**：保持精简，仅新增 `session_invalidated = 104` / `surface_lost = 201` / `device_lost = 202` 三个 `ErrorCode`，不额外增设 `audio_device_lost`。音频硬件断连优先由各平台后端在 L1 内部重开自愈，不可用时无缝降级至墙钟静音并通过 `RuntimeEventKind::{audio_fallback_silent, audio_recovered}`（携带既有 `ErrorCode::audio_failed` / `ok`）通知宿主。
+2. **断点续导音频方案（已定稿）**：采用**无损管线原生 `f32` 交错 PCM 暂存（`staging_dir/audio.pcm`）+ 最终合并阶段单次连续重采样/响度归一化/音频编码**（`ContinuousPcmAudioEncoder` / `finalize_wav_from_pcm()`），彻底根除分段 AAC priming 拼接缝与真峰值限幅器边界跳变；未被打断的单段导出走零拷贝/零 Remux 快路径，零额外 PCM 写盘开销。
+3. **断点持久化边界（已定稿）**：采用 **SDK 提供序列化与清理原语、宿主掌控持久化与交互策略** 的分层边界——`ExportCheckpoint` 提供 `to_json()` / `from_json()` 与 `YACutExporter::discard_checkpoint()`，由宿主决定是否落盘（如 iOS `PreviewEngine` 持久化至 `Caches/YACutResume` 支持杀进程重启续导）；引擎侧在续导完成或显式 `cancel()` 时自动清理 `staging_dir`，并在续导启动前对崩溃残留的尾部 `audio.pcm` 执行幂等截断。
+4. **锁屏后回前台自动播放策略（已定稿）**：通过 `YACutEditor::resume_player(..., bool resume_playback_if_was_playing = true)` 将决策显式交由宿主——`replace_surface()` 默认传 `true` 保障视图重建/窗口切换无感续播；iOS 宿主 `PreviewEngine.handleWillEnterForeground()` 显式传入 `resumePlayback: false`，回前台只刷新挂起前书签首帧而不突兀外放声音。

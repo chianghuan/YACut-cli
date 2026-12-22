@@ -1,6 +1,6 @@
 # YACut 导出链路与形态切换设计
 
-> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、全平台 GPU 零拷贝硬编导出（Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox、Windows Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`、Linux Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）、Vulkan GPU 3D LUT ODT 回读（`readback.comp`）与 `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、两遍 LUFS 响度归一化（ITU-R BS.1770-4 + 4× 真峰值砖墙限幅）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基与 `.part` 原子落盘；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
+> **状态**：已实现（以 `YACutEditor` / `YACutExporter` C++ API 提供）。已完整落地跨平台硬件与许可分流软件视频编码（Apple VideoToolbox、Windows NVENC/QSV/AMF/MF、Linux NVENC/VA-API/V4L2 M2M、`SVT-AV1`/`OpenH264`/`libvpx-vp9`/`prores_ks`）、全平台 GPU 零拷贝硬编导出（Apple Metal → IOSurface `CVPixelBuffer` → VideoToolbox、Windows Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`、Linux Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）、Vulkan GPU 3D LUT ODT 回读（`readback.comp`）与 `NV12`/`P010`/`BGRA8` 回读导出、10-bit HDR（PQ/HLG + `mdcv`/`clli`）、透明 Alpha 视频导出（ProRes 4444/XQ · WebM/MKV VP9 Alpha · macOS HEVC Alpha）、两遍 LUFS 响度归一化（ITU-R BS.1770-4 + 4× 真峰值砖墙限幅）、多音频编码与纯音频 WAV 44B/68B 直写、有理帧率时间基、`.part` 原子落盘以及 **Segment-Checkpoint 后台暂停与断点续导**（`ExportCheckpoint` / `pause_and_checkpoint()` / `start_from_checkpoint()` / `discard_checkpoint()`）；未实现边界见第 8 节。详细接口以 [exporter.hpp](../src/yacut/editor/exporter.hpp)、[export_checkpoint.hpp](../src/yacut/editor/export_checkpoint.hpp)、[export_remux.hpp](../src/yacut/editor/export_remux.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp) 为准，生命周期恢复全景见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，格式与许可全景见 [media_format_support_matrix.md](media_format_support_matrix.md) 与 [video_encoding_plan.md](video_encoding_plan.md)。
 > **关联模块**：`yacut::editor`、`yacut::pipeline`、`yacut::core`、`yacut::hal`、`yacut::ffmpeg`、`yacut::platform::apple`
 
 ## 1. 设计目标与场景约束
@@ -50,10 +50,10 @@ stateDiagram-v2
   - `retarget_to_exporter(...)` 切走期间（非激活态）：原 `player` 引用**仍然合法、零 UAF**；`player.snapshot()` 安全返回切走前冻结的快照，主动播控调用返回 `ErrorCode::not_ready`；
   - 再次 `retarget_to_player(...)` 切回后：同一个 `player` 引用原地重新激活，并自动按 `preview_bookmark_playhead_` 显式 `seek` 复位共享源游标与首帧。
 - **对已持有的 `exporter` 引用**：
-  - 处于 `EditorTarget::exporter`（激活态）：装入本次 `ExportConfig`，`start() / cancel() / wait() / snapshot() / active() / running()` 全部可用；
-  - `retarget_to_player(...)` 切走后（非激活态）：`deactivate()` 卸下导出 Sink 并确保工作线程收束，所有 `IVideoEncoder` / `IAudioEncoder` / `IMuxer` 均已在导出线程结束时彻底销毁释放；原 `exporter` 引用仍合法，`exporter.snapshot()` 安全保留最近一次导出的终态快照（`completed / cancelled / failed`、总帧数、后端名与错误码）；此时调用 `exporter.start()` 返回 `ErrorCode::not_ready`；
+  - 处于 `EditorTarget::exporter`（激活态）：装入本次 `ExportConfig`，`start() / pause_and_checkpoint() / start_from_checkpoint() / cancel() / wait() / snapshot() / active() / running()` 全部可用；
+  - `retarget_to_player(...)` 切走后（非激活态）：`deactivate()` 卸下导出 Sink 并确保工作线程收束，所有 `IVideoEncoder` / `IAudioEncoder` / `IMuxer` 均已在导出线程结束或暂停封口时彻底销毁释放；原 `exporter` 引用仍合法，`exporter.snapshot()` 安全保留最近一次导出的终态或暂停态快照（`completed / cancelled / failed / paused`、总帧数、后端名与错误码）；此时调用 `exporter.start()` 返回 `ErrorCode::not_ready`；
   - 下次再次 `retarget_to_exporter(new_config)` 时：同一门面装入新配置，状态重置为 `ExportState::idle`，先前通过 `set_progress_callback()` 注册的回调继续保持有效。
-- **防呆保护**：当 `exporter` 处于 `ExportState::running` 时，调用 `retarget_to_player(...)`、`retarget_to_grabber(...)`、`retarget_to_exporter(...)`、`detach_target()` 或 `load()` 均直接返回 `ErrorCode::invalid_argument`，避免误调用掐断正在进行的导出；调用方须先 `wait()` 或显式 `cancel()`。
+- **防呆保护**：当 `exporter` 处于 `ExportState::running` 时，调用 `retarget_to_player(...)`、`retarget_to_grabber(...)`、`retarget_to_exporter(...)`、`detach_target()` 或 `load()` 均直接返回 `ErrorCode::invalid_argument`，避免误调用掐断正在进行的导出；调用方须先 `wait()`、`pause_and_checkpoint()` 或显式 `cancel()`。
 
 ---
 
@@ -247,6 +247,28 @@ flowchart LR
 - [`rational_fps.hpp`](../src/yacut/core/runtime/rational_fps.hpp) 定义 `core::RationalFps{num, den}`（内置 `fps_24 / 25 / 30 / 50 / 60` 与 `ntsc_23_976 / 29_97 / 59_94`），由 `RationalFps::timestamp()` 按商余分解精确计算 $t(n) = \lfloor n \cdot \text{den} \cdot 10^9 / \text{num} \rfloor$。
 - `EditorConfig::fps` 持有编辑器默认有理帧率（默认 `{30, 1}`，随 `clone()` 继承）；`PlayerConfig::fps` 与 `ExportVideoOptions::fps` 均为 `std::optional<core::RationalFps>`：为空时沿用 `EditorConfig::fps`，显式指定时在 `attach` / `retarget` 静默点赋值 `runtime_->fps = target_fps` 切换，无需重建共享解码器，天然完成 CFR 升帧复帧（Frame Hold）与降帧抽帧（Frame Drop）。
 
+### 6.7 后台暂停与断点续导（Segment-Checkpoint Export）
+
+面向移动端退后台 / 锁屏 / 低内存强杀与长任务断点恢复，[`export_checkpoint.hpp`](../src/yacut/editor/export_checkpoint.hpp) / [`export_checkpoint.cpp`](../src/yacut/editor/export_checkpoint.cpp)、[`export_remux.hpp`](../src/yacut/editor/export_remux.hpp) / [`export_remux.cpp`](../src/yacut/editor/export_remux.cpp) 与 [`exporter.cpp`](../src/yacut/editor/exporter.cpp) 完整实现了 **Segment-Checkpoint 断点续导**：
+
+1. **未中断单段零拷贝快路径（0 额外开销）**：
+   - 常规 `start()` 仍走 `run_muxed_export()` / `run_wav_export()`，直接将音视频写入 `<output_path>.mf_<seq>.part` 并在尾部 `atomic_replace_file` 原子替换成片，**零 PCM 暂存、零二次 Remux、零额外磁盘拷贝**。
+2. **安全暂停与封口（`pause_and_checkpoint()` → `ExportState::paused`）**：
+   - 运行期间调用 `YACutExporter::pause_and_checkpoint()`（禁止在进度回调内自调，内部检测 `worker_id_ == this_thread::get_id()` 返回 `invalid_argument`），置位 `pause_requested_` 与 `stop_requested_`（不置 `cancel_requested_`）并经 `join_worker()` 等待导出线程收束；
+   - 导出线程不再强行 `abort` 已入准入槽的在途视频 Token（最多 4 帧），而是等其保序提交完毕后依次执行 `video_encoder->flush()` → 卸下导出 Sink → `muxer.write_trailer()` → `muxer.close()` → 立即销毁 `video_encoder` / `audio_encoder`；
+   - 首段视频封口后原子移入同目录隐藏暂存目录 `.<filename>.yacut_resume/seg_000.<ext>`（由 `detail::make_resume_staging_dir()` 推导，中间分段关闭 `fast_start`），并将状态置为 `ExportState::paused` 返回可持久化的 `ExportCheckpoint`（支持 `to_json()` / `from_json()` 跨进程落盘）；不再续导时可调用 `YACutExporter::discard_checkpoint()` 安全清理暂存目录（绝不触碰 `output_path`）。
+3. **无损 PCM 中间音频 + 单次连续编码（彻底消除 AAC Priming 拼接缝）**：
+   - 续导进入 `run_resumed_segmented_export()` 后，视频分段仅封装单视频流（强制 `closed_gop = true`，每段局部 `token.context.id` 从 0 递增写入 `seg_001.*`、`seg_002.*`...）；
+   - 音频经 `PcmStagingCommitter` 按管线原生交错 `float32` 无损追加至 `staging_dir/audio.pcm`（不跨段保存重采样器、限幅器或 AAC priming 状态）；
+   - 全部分段完成后，[`export_remux.cpp`](../src/yacut/editor/export_remux.cpp) 的 `remux_export_segments()` 对全部视频分段执行 **包级零重编 Stream Copy**（`scan_video_segments()` 提取首段 `parameter_sets`/`extradata` 并计算全局 B 帧 DTS 下界 `global_min_slack_ticks`，按 `ExportVideoTimeBase` 累加 `seg.start_frame + local_frame_indices` 保证跨段 PTS/DTS 严格单调），同时由 `ContinuousPcmAudioEncoder` 从 `audio.pcm` 连续完成重采样、响度归一化与单次连续编码并按 200ms 交错水位封装（含软字幕与最终 `fast_start`）；纯音频 WAV 断点续导走 `finalize_wav_from_pcm()` 直接输出 44B/68B WAV。完成后原子替换目标文件并自动清理 `staging_dir`。
+4. **两遍 LUFS `measured_lufs` 缓存**：
+   - 开启 `ExportAudioOptions::target_lufs` 时，Pass 1 测得的综合响度保存在 `ExportCheckpoint::measured_lufs`（纯静音 `core::kSilenceLufs` 序列化为 `"-inf"`）；若在 Pass 2 阶段暂停并续导，`run_resumed_segmented_export()` 直接调用 `detail::build_loudness_plan_from_measured()` 跳过 Pass 1，保证全片响度增益与真峰值限幅完全一致。
+5. **崩溃残留 `audio.pcm` 幂等截断**：
+   - 若上次续导中途因进程崩溃或系统 Jetsam 强杀导致 `audio.pcm` 尾部多写了尚未写入新断点的孤儿字节，`validate_checkpoint_locked()` 允许 `actual_bytes >= expected_bytes`（仅当 `actual_bytes < expected_bytes` 时判定损坏返回 `container_read_failed`）；进入 `run_resumed_segmented_export()` 追加前，自动调用 `std::filesystem::resize_file(audio_pcm_path, expected_bytes, ec)` 并 `seekp(expected_bytes)` 截断回 `audio_pcm_frames * audio_src_fmt.channel_count * sizeof(float)`，确保任意次崩溃重试严格幂等、音频无重复段。
+6. **`yacut-export-checkpoint-v2` 整份草稿与外部文件元数据指纹校验**：
+   - `detail::compute_draft_context_hash()`（`yacut-draft-context-v1`）对规范化整份草稿 `draft::serialize_draft(document_, -1)`、编辑器 `working_precision` / `working_color_space` / `ColorManagementConfig` / `resource_root` 及已排序的 `registered_effect_packages`（`id / local_path / sha256`）计算 SHA-256；空闲或暂停态发生 L1 参数热更或特效包注册变更时，`YACutEditor` 会通过 `YACutExporter::update_draft_context()` 同步更新；
+   - `detail::compute_export_fingerprint()`（`yacut-export-checkpoint-v2`）合并上述 `draft_context_hash`、导出区间/画布/总时长、完整 `ExportConfig`（容器/视频/音频/字幕）以及排序去重后的全部外部引用文件元数据（媒体素材、字体、字幕、`.yafx` 包、IDT LUT、OCIO/创意 LUT 的 **存在性 + `size` + `mtime`**）生成最终 SHA-256。`start_from_checkpoint()` 启动前同步比对指纹、配置快照与磁盘分段完整性，任何不匹配立即返回错误码。
+
 ---
 
 ## 7. 跨平台码控映射与实际 C++ 接口
@@ -266,7 +288,7 @@ flowchart LR
 
 ### 7.2 实际导出接口摘要（与头文件完全一致）
 
-以下类型分别定义于 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp)、[exporter.hpp](../src/yacut/editor/exporter.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [player.hpp](../src/yacut/editor/player.hpp)：
+以下类型分别定义于 [video_encoder.hpp](../src/yacut/hal/video_encoder.hpp)、[exporter.hpp](../src/yacut/editor/exporter.hpp)、[export_checkpoint.hpp](../src/yacut/editor/export_checkpoint.hpp)、[editor.hpp](../src/yacut/editor/editor.hpp) 与 [player.hpp](../src/yacut/editor/player.hpp)：
 
 ```cpp
 namespace yacut::hal {
@@ -352,16 +374,28 @@ struct ExportContainerOptions {
   std::vector<std::pair<std::string, std::string>> metadata;
 };
 
+enum class SubtitleExportMode : std::uint8_t { burn_in = 0, soft_mux, none };
+enum class SubtitleSoftCodec : std::uint8_t { auto_select = 0, mov_text, subrip, ass, webvtt };
+enum class SubtitleSidecarFormat : std::uint8_t { none = 0, srt, vtt, ass };
+
+struct ExportSubtitleOptions {
+  SubtitleExportMode mode = SubtitleExportMode::burn_in;
+  SubtitleSoftCodec soft_codec = SubtitleSoftCodec::auto_select;
+  SubtitleSidecarFormat sidecar_format = SubtitleSidecarFormat::none;
+  std::vector<std::string> track_ids;
+};
+
 struct ExportConfig {
   std::string output_path;
   ExportContainerOptions container{};
   ExportVideoOptions video{};
   ExportAudioOptions audio{};
+  ExportSubtitleOptions subtitle{};
   std::chrono::nanoseconds export_in{0};
   std::chrono::nanoseconds export_out{0};  // <= 0 表示导出至草稿 duration()
 };
 
-enum class ExportState : std::uint8_t { idle = 0, running, completed, cancelled, failed };
+enum class ExportState : std::uint8_t { idle = 0, running, completed, cancelled, failed, paused };
 
 struct ExportSnapshot {
   ExportState state = ExportState::idle;
@@ -377,12 +411,39 @@ struct ExportSnapshot {
   core::Status error{};
 };
 
+struct ExportCheckpoint {
+  static constexpr std::uint32_t kCurrentSchemaVersion = 1;
+  std::uint32_t schema_version = kCurrentSchemaVersion;
+  std::string output_path;
+  std::string staging_dir;
+  std::string draft_fingerprint;
+  ExportCheckpointConfig config{};
+  std::uint64_t next_video_frame_index = 0;
+  std::uint64_t total_video_frames = 0;
+  std::int64_t next_audio_sample = 0;
+  std::uint64_t audio_pcm_frames = 0;
+  std::optional<double> measured_lufs;
+  std::vector<std::string> segment_paths;
+  std::vector<std::uint64_t> segment_frame_counts;
+  std::string audio_pcm_path;
+  std::chrono::nanoseconds export_in{0};
+  std::chrono::nanoseconds export_out{0};
+
+  bool valid() const noexcept;
+  std::string to_json() const;
+  static core::Expected<ExportCheckpoint> from_json(std::string_view json_text);
+};
+
 class YACutExporter {
  public:
   using ProgressCallback = std::function<void(const ExportSnapshot&)>;
   void set_progress_callback(ProgressCallback callback);
   core::Status start(ProgressCallback on_progress = {});
   core::Status cancel();
+  core::Expected<ExportCheckpoint> pause_and_checkpoint();
+  core::Status start_from_checkpoint(const ExportCheckpoint& checkpoint,
+                                     ProgressCallback on_progress = {});
+  static void discard_checkpoint(const ExportCheckpoint& checkpoint) noexcept;
   core::Status wait();
   ExportSnapshot snapshot() const;
   bool active() const noexcept;
@@ -417,9 +478,8 @@ struct EditorConfig {
 
 ## 8. 当前未实现与后续演进边界
 
-以下能力尚未纳入当前实现，留待后续专项演进：
+以下能力尚未纳入当前实现，留待后续专项演进（注：**断点续导与分段导出**与**两遍 LUFS 响度归一化**均已落地，分别见第 6.7 节与第 5.4 节）：
 
-1. **断点续导与分段导出（Resumable / Chunked Export）**：涉及关键帧对齐、fMP4（Fragmented MP4）或分段切片合并（Concat Mux）与崩溃恢复校验，当前每次导出为单次完整原子写盘。
-2. **Windows / Linux GPU 零拷贝硬编宿主机回归与 NVENC 原生外部显存直通**：Apple（Metal → IOSurface `CVPixelBuffer` → VideoToolbox）、Windows（Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`）与 Linux（Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）的 GPU 零拷贝硬编直通及 Vulkan GPU 3D LUT ODT 回读（`readback.comp`）均已落地代码；Windows / Linux 零拷贝直通路径待对应宿主机实机回归验证（注：两遍 LUFS 响度归一化已于 [`loudness.hpp`](../src/yacut/core/dsp/loudness.hpp) / [`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp) 实现，通过 `ExportAudioOptions::target_lufs` 与 `true_peak_limit_dbtp` 启用）。
-3. **WAV RF64（>4GB 超大 WAV 文件）**：[`export_wav.cpp`](../src/yacut/editor/export_wav.cpp) 当前仅写出标准 32-bit RIFF 头（44B / 68B），单文件数据区受限于 4GB；超过 4GB 的 RF64/ds64 扩展头待后续补齐。
-4. **移动端硬件编码与异尺寸 GPU 缩放**：Android `AMediaCodec` 与鸿蒙 NEXT `AVCodec Kit` 编码后端尚未落地；当导出分辨率与 `canvas` 不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`，尚未下沉到 GPU 端直接缩放后直出 YUV/IOSurface。
+1. **Windows / Linux GPU 零拷贝硬编宿主机回归与 NVENC 原生外部显存直通**：Apple（Metal → IOSurface `CVPixelBuffer` → VideoToolbox）、Windows（Vulkan → `D3D11VA` NT Handle → `FFmpegHwVideoEncoder`）与 Linux（Vulkan → `VA-API` DMA-BUF → `FFmpegHwVideoEncoder`）的 GPU 零拷贝硬编直通及 Vulkan GPU 3D LUT ODT 回读（`readback.comp`）均已落地代码；Windows / Linux 零拷贝直通路径待对应宿主机实机回归验证。
+2. **WAV RF64（>4GB 超大 WAV 文件）**：[`export_wav.cpp`](../src/yacut/editor/export_wav.cpp) 当前仅写出标准 32-bit RIFF 头（44B / 68B），单文件数据区受限于 4GB；超过 4GB 的 RF64/ds64 扩展头待后续补齐。
+3. **移动端硬件编码与异尺寸 GPU 缩放**：Android `AMediaCodec` 与鸿蒙 NEXT `AVCodec Kit` 编码后端尚未落地；当导出分辨率与 `canvas` 比例不一致时，当前先回读 `BGRA8` 再在 CPU 上执行 `resample_bgra_frame`（同宽高比降采样如 4K → 1080p 已通过管线渲染分辨率覆写直通零拷贝硬编），异比例 GPU 端直接缩放后直出 YUV/IOSurface 待后续下沉。
