@@ -239,19 +239,27 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   }
 
   std::vector<const char*> enabled_inst_exts;
+  auto push_unique_inst_ext = [&](const char* name) {
+    for (const char* existing : enabled_inst_exts) {
+      if (std::strcmp(existing, name) == 0) {
+        return;
+      }
+    }
+    enabled_inst_exts.push_back(name);
+  };
   bool has_surface_ext = false;
   for (const std::string& req : opts.required_instance_extensions) {
     if (!has_extension(avail_exts, req.c_str())) {
       return false;
     }
-    enabled_inst_exts.push_back(req.c_str());
+    push_unique_inst_ext(req.c_str());
     if (req == "VK_KHR_surface") {
       has_surface_ext = true;
     }
   }
   for (const std::string& opt : opts.optional_instance_extensions) {
     if (has_extension(avail_exts, opt.c_str())) {
-      enabled_inst_exts.push_back(opt.c_str());
+      push_unique_inst_ext(opt.c_str());
       if (opt == "VK_KHR_surface") {
         has_surface_ext = true;
       } else if (opt == "VK_EXT_swapchain_colorspace") {
@@ -259,10 +267,23 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       }
     }
   }
+#if defined(__ANDROID__)
+  // Android 启用 SwapChain 时自动按需协商 VK_KHR_surface 与 VK_KHR_android_surface，
+  // 允许从 ANativeWindow 创建零回读呈现表面。
+  if (opts.enable_swapchain) {
+    if (has_extension(avail_exts, "VK_KHR_surface")) {
+      push_unique_inst_ext("VK_KHR_surface");
+      has_surface_ext = true;
+    }
+    if (has_surface_ext && has_extension(avail_exts, "VK_KHR_android_surface")) {
+      push_unique_inst_ext("VK_KHR_android_surface");
+    }
+  }
+#endif
   // 启用 SwapChain 时自动按需开启 VK_EXT_swapchain_colorspace，以支持 HDR10 / scRGB 直通上屏。
   if (opts.enable_swapchain && has_surface_ext && !has_swapchain_colorspace &&
       has_extension(avail_exts, "VK_EXT_swapchain_colorspace")) {
-    enabled_inst_exts.push_back("VK_EXT_swapchain_colorspace");
+    push_unique_inst_ext("VK_EXT_swapchain_colorspace");
     has_swapchain_colorspace = true;
   }
 
@@ -334,9 +355,11 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
 
     std::uint32_t gfx_idx = UINT32_MAX;
     bool gfx_has_compute = false;
+    const VkQueueFlags kGfxAndCompute =
+        static_cast<VkQueueFlags>(VK_QUEUE_GRAPHICS_BIT) |
+        static_cast<VkQueueFlags>(VK_QUEUE_COMPUTE_BIT);
     for (std::uint32_t i = 0; i < qf_count; ++i) {
-      if ((qfs[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
-          (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) {
+      if ((qfs[i].queueFlags & kGfxAndCompute) == kGfxAndCompute) {
         gfx_idx = i;
         gfx_has_compute = true;
         break;
@@ -376,7 +399,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
           if (instance_api_version >= VK_API_VERSION_1_1) {
 #if defined(_WIN32)
             ext_win32_ok = has_extension(dexts, "VK_KHR_external_memory_win32");
-#elif defined(__linux__)
+#elif defined(__linux__) && !defined(__ANDROID__)
             ext_dmabuf_ok = has_extension(dexts, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                             has_extension(dexts, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
             ext_drm_mod_ok =

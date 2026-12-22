@@ -31,6 +31,17 @@ HandleT handle_from_u64(std::uint64_t raw) noexcept {
   }
 }
 
+#if defined(__ANDROID__)
+template <typename HandleT>
+std::uint64_t handle_to_u64(HandleT handle) noexcept {
+  if constexpr (std::is_pointer_v<HandleT>) {
+    return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(handle));
+  } else {
+    return static_cast<std::uint64_t>(handle);
+  }
+}
+#endif
+
 struct PresentPushConstants {
   float rect_norm[4];
   std::uint32_t apply_gamut;
@@ -838,6 +849,17 @@ struct VulkanSwapchain::Impl {
       image_count = caps.maxImageCount;
     }
 
+    VkCompositeAlphaFlagBitsKHR composite_alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) == 0U) {
+      if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0U) {
+        composite_alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+      } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U) {
+        composite_alpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+      } else if ((caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) != 0U) {
+        composite_alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+      }
+    }
+
     VkSwapchainCreateInfoKHR sc_info{};  // NOLINT(bugprone-invalid-enum-default-initialization)
     sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc_info.surface = surface;
@@ -848,8 +870,15 @@ struct VulkanSwapchain::Impl {
     sc_info.imageArrayLayers = 1;
     sc_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+#if defined(__ANDROID__)
+    sc_info.preTransform =
+        ((caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
+            : caps.currentTransform;
+#else
     sc_info.preTransform = caps.currentTransform;
-    sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+#endif
+    sc_info.compositeAlpha = composite_alpha;
     sc_info.presentMode = present_mode;
     sc_info.clipped = VK_TRUE;
 
@@ -934,6 +963,7 @@ struct VulkanSwapchain::Impl {
 
     VkResult pipe_res = VK_SUCCESS;
     auto make_present_pipe = [&](bool enable_blend) -> VkPipeline {
+      // NOLINTNEXTLINE(bugprone-invalid-enum-default-initialization)
       std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
       stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
       stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -968,8 +998,10 @@ struct VulkanSwapchain::Impl {
       ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
       VkPipelineColorBlendAttachmentState ba{};
-      ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+      ba.colorWriteMask = static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_R_BIT) |
+                          static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_G_BIT) |
+                          static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_B_BIT) |
+                          static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
       if (enable_blend) {
         ba.blendEnable = VK_TRUE;
         ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -1742,5 +1774,44 @@ core::Status VulkanSwapchain::represent_overlay(std::uint32_t viewport_width,
 void VulkanSwapchain::release_cached_frame() noexcept { impl_->release_cached_frame(); }
 
 void VulkanSwapchain::destroy() noexcept { impl_->destroy(); }
+
+std::uint64_t create_android_surface(VulkanGpuContext& context, void* native_window) noexcept {
+#if defined(__ANDROID__)
+  if (!context.valid() || !context.swapchain_supported() || native_window == nullptr) {
+    return 0U;
+  }
+  auto instance = static_cast<VkInstance>(context.native_instance());
+  if (instance == VK_NULL_HANDLE || vkCreateAndroidSurfaceKHR == nullptr) {
+    return 0U;
+  }
+  VkAndroidSurfaceCreateInfoKHR info{};
+  info.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+  info.window = static_cast<ANativeWindow*>(native_window);
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  if (vkCreateAndroidSurfaceKHR(instance, &info, nullptr, &surface) != VK_SUCCESS ||
+      surface == VK_NULL_HANDLE) {
+    return 0U;
+  }
+  return handle_to_u64(surface);
+#else
+  (void)context;
+  (void)native_window;
+  return 0U;
+#endif
+}
+
+void destroy_surface(VulkanGpuContext& context, std::uint64_t vk_surface_handle) noexcept {
+  if (vk_surface_handle == 0U) {
+    return;
+  }
+  auto instance = static_cast<VkInstance>(context.native_instance());
+  if (instance == VK_NULL_HANDLE || vkDestroySurfaceKHR == nullptr) {
+    return;
+  }
+  VkSurfaceKHR surface = handle_from_u64<VkSurfaceKHR>(vk_surface_handle);
+  if (surface != VK_NULL_HANDLE) {
+    vkDestroySurfaceKHR(instance, surface, nullptr);
+  }
+}
 
 }  // namespace yacut::platform::vulkan

@@ -7,6 +7,9 @@
 // - 通过 VK_NO_PROTOTYPES 解除对 vulkan-1.dll / libvulkan.so.1 的静态导入依赖；
 // - 运行期按需 LoadLibraryA / dlopen 加载 Vulkan Runtime，缺失时优雅失败以回落 CPU 后端。
 
+#if defined(__ANDROID__) && !defined(VK_USE_PLATFORM_ANDROID_KHR)
+#define VK_USE_PLATFORM_ANDROID_KHR
+#endif
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
@@ -43,10 +46,14 @@ extern PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr;
 
 // 实例级可选函数（Vulkan 1.1+ / VK_KHR_surface）
 extern PFN_vkGetPhysicalDeviceFeatures2 vkGetPhysicalDeviceFeatures2;
+extern PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR;
 extern PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
 extern PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR;
 extern PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR;
 extern PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
+#if defined(__ANDROID__)
+extern PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR;
+#endif
 
 // 设备级核心函数（Vulkan 1.0）
 extern PFN_vkDestroyDevice vkDestroyDevice;

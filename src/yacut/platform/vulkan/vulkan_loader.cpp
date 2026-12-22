@@ -38,10 +38,14 @@ PFN_vkCreateDevice vkCreateDevice = nullptr;
 PFN_vkGetDeviceProcAddr vkGetDeviceProcAddr = nullptr;
 
 PFN_vkGetPhysicalDeviceFeatures2 vkGetPhysicalDeviceFeatures2 = nullptr;
+PFN_vkDestroySurfaceKHR vkDestroySurfaceKHR = nullptr;
 PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR vkGetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
 PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
 PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR = nullptr;
 PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR = nullptr;
+#if defined(__ANDROID__)
+PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR = nullptr;
+#endif
 
 PFN_vkDestroyDevice vkDestroyDevice = nullptr;
 PFN_vkDeviceWaitIdle vkDeviceWaitIdle = nullptr;
@@ -125,7 +129,8 @@ template <typename Fn>
 void copy_proc(Fn& dst, PFN_vkVoidFunction src) noexcept {
   if (src != nullptr) {
     static_assert(sizeof(dst) == sizeof(src));
-    std::memcpy(&dst, &src, sizeof(dst));
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — Vulkan vkGet*ProcAddr typed fn ptr
+    std::memcpy(static_cast<void*>(&dst), static_cast<const void*>(&src), sizeof(dst));
   }
 }
 
@@ -168,13 +173,22 @@ bool ensure_library_loaded_locked() noexcept {
     return false;
   }
   static_assert(sizeof(vkGetInstanceProcAddr) == sizeof(raw));
-  std::memcpy(&vkGetInstanceProcAddr, &raw, sizeof(vkGetInstanceProcAddr));
+  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — dynamic loader symbol to typed fn ptr
+  std::memcpy(static_cast<void*>(&vkGetInstanceProcAddr), static_cast<const void*>(&raw),
+              sizeof(vkGetInstanceProcAddr));
 #else
   if (g_vulkan_library == nullptr) {
+#if defined(__ANDROID__)
+    g_vulkan_library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    if (g_vulkan_library == nullptr) {
+      g_vulkan_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    }
+#else
     g_vulkan_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (g_vulkan_library == nullptr) {
       g_vulkan_library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     }
+#endif
   }
   if (g_vulkan_library == nullptr) {
     return false;
@@ -186,7 +200,9 @@ bool ensure_library_loaded_locked() noexcept {
     return false;
   }
   static_assert(sizeof(vkGetInstanceProcAddr) == sizeof(raw));
-  std::memcpy(&vkGetInstanceProcAddr, &raw, sizeof(vkGetInstanceProcAddr));
+  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — dynamic loader symbol to typed fn ptr
+  std::memcpy(static_cast<void*>(&vkGetInstanceProcAddr), static_cast<const void*>(&raw),
+              sizeof(vkGetInstanceProcAddr));
 #endif
 
   return vkGetInstanceProcAddr != nullptr;
@@ -229,10 +245,14 @@ bool load_vulkan_instance_functions(VkInstance instance) noexcept {
 
   // 实例级可选函数
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceFeatures2);
+  YACUT_VK_LOAD_INST(vkDestroySurfaceKHR);
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceSurfaceCapabilitiesKHR);
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceSurfaceFormatsKHR);
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceSurfacePresentModesKHR);
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceSurfaceSupportKHR);
+#if defined(__ANDROID__)
+  YACUT_VK_LOAD_INST(vkCreateAndroidSurfaceKHR);
+#endif
 
   // 设备级核心函数（通过实例级 loader trampoline 加载，多设备并发安全）
   YACUT_VK_LOAD_INST(vkDestroyDevice);
@@ -458,7 +478,8 @@ VulkanProcAddr get_instance_proc_addr(void* instance, const char* name) noexcept
   VulkanProcAddr out = nullptr;
   if (raw != nullptr) {
     static_assert(sizeof(out) == sizeof(raw));
-    std::memcpy(&out, &raw, sizeof(out));
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — opaque VulkanProcAddr export
+    std::memcpy(static_cast<void*>(&out), static_cast<const void*>(&raw), sizeof(out));
   }
   return out;
 }

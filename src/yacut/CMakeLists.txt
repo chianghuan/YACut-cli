@@ -140,6 +140,14 @@ if(TARGET yacut_editor)
         "${PROJECT_SOURCE_DIR}/src/yacut/platform/ios/ios_video_surface.hpp"
       )
     endif()
+  elseif(ANDROID AND TARGET yacut::platform_android)
+    list(APPEND _yacut_public_headers
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/aaudio_audio_output.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/android_backends.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/android_video_surface.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/mediacodec_video_decoder.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/mediacodec_video_encoder.hpp"
+    )
   elseif(UNIX AND TARGET yacut::platform_linux)
     list(APPEND _yacut_public_headers
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/linux/alsa_audio_output.hpp"
@@ -176,6 +184,8 @@ if(TARGET yacut_editor)
       list(APPEND _yacut_internal_libs yacut_platform_ios)
     endif()
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
+  elseif(ANDROID AND TARGET yacut_platform_android)
+    list(APPEND _yacut_internal_libs yacut_platform_android)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_LINUX_BACKENDS=1)

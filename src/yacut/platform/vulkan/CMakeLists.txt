@@ -3,6 +3,11 @@
 
 find_package(Vulkan QUIET)
 find_program(YACUT_GLSLANG_VALIDATOR NAMES glslangValidator)
+if(NOT YACUT_GLSLANG_VALIDATOR)
+  find_program(YACUT_GLSLANG_VALIDATOR NAMES glslangValidator
+    HINTS "$ENV{VULKAN_SDK}/bin" "/opt/homebrew/bin" "/usr/local/bin" "$ENV{HOME}/.homebrew/bin"
+    NO_CMAKE_FIND_ROOT_PATH)
+endif()
 
 set(_YACUT_VULKAN_INC_DIRS "")
 if(Vulkan_FOUND AND Vulkan_INCLUDE_DIRS)
