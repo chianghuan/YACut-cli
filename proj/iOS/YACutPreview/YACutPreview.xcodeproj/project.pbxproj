@@ -1,0 +1,334 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000020000000000000002 /* YACutPreviewApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000020000000000000002 /* YACutPreviewApp.swift */; };
+		A10000030000000000000003 /* PreviewViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000030000000000000003 /* PreviewViewModel.swift */; };
+		A10000040000000000000004 /* MetalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000040000000000000004 /* MetalCanvasView.swift */; };
+		A10000050000000000000005 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000050000000000000005 /* ContentView.swift */; };
+		A10000060000000000000006 /* DraftPickerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000060000000000000006 /* DraftPickerSheet.swift */; };
+		A10000070000000000000007 /* ExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000070000000000000007 /* ExportSheet.swift */; };
+		A10000080000000000000008 /* MetricsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000008 /* MetricsOverlayView.swift */; };
+		A10000090000000000000009 /* YACut.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000200000000000000020 /* YACut.framework */; };
+		A10000100000000000000010 /* YACut.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A20000200000000000000020 /* YACut.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A30000020000000000000002 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				A10000100000000000000010 /* YACut.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A20000020000000000000002 /* YACutPreviewApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = YACutPreviewApp.swift; path = ../../../apps/ios_preview/Sources/YACutPreviewApp.swift; sourceTree = "<group>"; };
+		A20000030000000000000003 /* PreviewViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PreviewViewModel.swift; path = ../../../apps/ios_preview/Sources/PreviewViewModel.swift; sourceTree = "<group>"; };
+		A20000040000000000000004 /* MetalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MetalCanvasView.swift; path = ../../../apps/ios_preview/Sources/MetalCanvasView.swift; sourceTree = "<group>"; };
+		A20000050000000000000005 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ContentView.swift; path = ../../../apps/ios_preview/Sources/ContentView.swift; sourceTree = "<group>"; };
+		A20000060000000000000006 /* DraftPickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DraftPickerSheet.swift; path = ../../../apps/ios_preview/Sources/DraftPickerSheet.swift; sourceTree = "<group>"; };
+		A20000070000000000000007 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExportSheet.swift; path = ../../../apps/ios_preview/Sources/ExportSheet.swift; sourceTree = "<group>"; };
+		A20000080000000000000008 /* MetricsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MetricsOverlayView.swift; path = ../../../apps/ios_preview/Sources/MetricsOverlayView.swift; sourceTree = "<group>"; };
+		A20000090000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ../../../apps/ios_preview/Info.plist; sourceTree = "<group>"; };
+		A20000110000000000000011 /* copy_sample_data.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = copy_sample_data.sh; path = ../scripts/copy_sample_data.sh; sourceTree = "<group>"; };
+		A20000200000000000000020 /* YACut.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = YACut.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000FF00000000000000FF /* YACutPreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YACutPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A30000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000090000000000000009 /* YACut.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A40000000000000000000000 = {
+			isa = PBXGroup;
+			children = (
+				A40000010000000000000001 /* Sources */,
+				A40000030000000000000003 /* Scripts */,
+				A40000050000000000000005 /* Frameworks */,
+				A40000040000000000000004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A40000010000000000000001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A20000020000000000000002 /* YACutPreviewApp.swift */,
+				A20000030000000000000003 /* PreviewViewModel.swift */,
+				A20000040000000000000004 /* MetalCanvasView.swift */,
+				A20000050000000000000005 /* ContentView.swift */,
+				A20000060000000000000006 /* DraftPickerSheet.swift */,
+				A20000070000000000000007 /* ExportSheet.swift */,
+				A20000080000000000000008 /* MetricsOverlayView.swift */,
+				A20000090000000000000009 /* Info.plist */,
+			);
+			name = Sources;
+			sourceTree = "<group>";
+		};
+		A40000030000000000000003 /* Scripts */ = {
+			isa = PBXGroup;
+			children = (
+				A20000110000000000000011 /* copy_sample_data.sh */,
+			);
+			name = Scripts;
+			sourceTree = "<group>";
+		};
+		A40000040000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A20000FF00000000000000FF /* YACutPreview.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A40000050000000000000005 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A20000200000000000000020 /* YACut.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A50000010000000000000001 /* YACutPreview */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A60000020000000000000002 /* Build configuration list for PBXNativeTarget "YACutPreview" */;
+			buildPhases = (
+				A80000010000000000000001 /* Sources */,
+				A30000010000000000000001 /* Frameworks */,
+				A90000010000000000000001 /* Resources */,
+				A30000020000000000000002 /* Embed Frameworks */,
+				A70000020000000000000002 /* Bundle Sample Data */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = YACutPreview;
+			productName = YACutPreview;
+			productReference = A20000FF00000000000000FF /* YACutPreview.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A50000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = A60000010000000000000001 /* Build configuration list for PBXProject "YACutPreview" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				zh_CN,
+				Base,
+			);
+			mainGroup = A40000000000000000000000;
+			productRefGroup = A40000040000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A50000010000000000000001 /* YACutPreview */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A90000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A70000020000000000000002 /* Bundle Sample Data */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Sample Data";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"${SRCROOT}/../scripts/copy_sample_data.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A80000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000020000000000000002 /* YACutPreviewApp.swift in Sources */,
+				A10000030000000000000003 /* PreviewViewModel.swift in Sources */,
+				A10000040000000000000004 /* MetalCanvasView.swift in Sources */,
+				A10000050000000000000005 /* ContentView.swift in Sources */,
+				A10000060000000000000006 /* DraftPickerSheet.swift in Sources */,
+				A10000070000000000000007 /* ExportSheet.swift in Sources */,
+				A10000080000000000000008 /* MetricsOverlayView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AB0000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		AB0000020000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AB0000030000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KDB8W74RCH;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(SRCROOT)/../../../apps/ios_preview/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.yacut.preview.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AB0000040000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = KDB8W74RCH;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(BUILT_PRODUCTS_DIR)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(SRCROOT)/../../../apps/ios_preview/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.yacut.preview.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A60000010000000000000001 /* Build configuration list for PBXProject "YACutPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB0000010000000000000001 /* Debug */,
+				AB0000020000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A60000020000000000000002 /* Build configuration list for PBXNativeTarget "YACutPreview" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB0000030000000000000003 /* Debug */,
+				AB0000040000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A00000010000000000000001 /* Project object */;
+}

@@ -6,6 +6,7 @@
 // draft_validator 内部共享声明：仅供 draft_validator*.cpp 包含，
 // 将 nlohmann/json.hpp 与校验上下文隔离在校验器实现内部。
 
+#include "yacut/core/parse_number.hpp"
 #include "yacut/draft/draft_validator.hpp"
 
 #include "yacut/core/animation/anim_track.hpp"
@@ -106,14 +107,8 @@ inline bool is_valid_u32_non_negative(const json& val) {
 }
 
 inline bool parse_positive_finite_double(std::string_view sv, double& out) noexcept {
-  if (sv.empty()) {
-    return false;
-  }
   double val = 0.0;
-  const char* begin = sv.data();
-  const char* end = sv.data() + sv.size();
-  const auto res = std::from_chars(begin, end, val);
-  if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(val) || val <= 0.0) {
+  if (!core::parse_finite_double(sv, val) || val <= 0.0) {
     return false;
   }
   out = val;

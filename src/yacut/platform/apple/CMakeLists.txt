@@ -41,7 +41,6 @@ target_link_libraries(yacut_platform_apple
   PRIVATE
     "-framework VideoToolbox"
     "-framework AudioToolbox"
-    "-framework CoreAudio"
     "-framework CoreMedia"
     "-framework CoreVideo"
     "-framework CoreFoundation"
@@ -51,4 +50,7 @@ target_link_libraries(yacut_platform_apple
     "-framework Metal"
     "-framework QuartzCore"
 )
+if(NOT IOS)
+  target_link_libraries(yacut_platform_apple PRIVATE "-framework CoreAudio")
+endif()
 yacut_set_project_options(yacut_platform_apple)

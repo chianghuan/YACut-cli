@@ -130,6 +130,12 @@ if(TARGET yacut_editor)
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/apple/apple_backends.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/apple/metal_layer_presenter.hpp"
     )
+    if(IOS AND TARGET yacut::platform_ios)
+      list(APPEND _yacut_public_headers
+        "${PROJECT_SOURCE_DIR}/src/yacut/platform/ios/ios_audio_output.hpp"
+        "${PROJECT_SOURCE_DIR}/src/yacut/platform/ios/ios_video_surface.hpp"
+      )
+    endif()
   elseif(UNIX AND TARGET yacut::platform_linux)
     list(APPEND _yacut_public_headers
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/linux/linux_backends.hpp"
@@ -161,6 +167,9 @@ if(TARGET yacut_editor)
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_WINDOWS_BACKENDS=1)
   elseif(APPLE AND TARGET yacut_platform_apple)
     list(APPEND _yacut_internal_libs yacut_platform_apple)
+    if(IOS AND TARGET yacut_platform_ios)
+      list(APPEND _yacut_internal_libs yacut_platform_ios)
+    endif()
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)

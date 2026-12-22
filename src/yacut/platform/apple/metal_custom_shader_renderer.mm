@@ -14,6 +14,7 @@
 
 #include "yacut/platform/apple/metal_renderer_internal.hpp"
 
+#include <TargetConditionals.h>
 #include <dispatch/dispatch.h>
 #include <unistd.h>
 
@@ -102,6 +103,7 @@ MTLSamplerAddressMode to_mtl_address(hal::SamplerAddress address) noexcept {
   }
 }
 
+#if !TARGET_OS_SIMULATOR
 std::uint64_t fnv1a_64(std::string_view text, std::uint64_t seed = 14695981039346656037ULL) noexcept {
   std::uint64_t h = seed;
   for (unsigned char c : text) {
@@ -124,6 +126,7 @@ std::string binary_archive_filename(std::string_view cache_key, std::string_view
                 static_cast<unsigned long long>(h));
   return std::string(buf);
 }
+#endif
 
 core::BufferTraits standalone_texture_traits() {
   core::BufferTraits traits;
@@ -319,13 +322,18 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
       pipe_desc.colorAttachments[0].pixelFormat = mtl_fmt;
       pipe_desc.colorAttachments[0].blendingEnabled = NO;
 
+#if !TARGET_OS_SIMULATOR
       // MSL 源码回退路径启用可选 MTLBinaryArchive 磁盘缓存（失败不影响正常编译）。
+      // iOS Simulator 的 Metal 运行时不支持 serializeToURL（内部会触发 MTLReportFailure 中止）。
       if (used_msl_fallback && has_cache_key) {
         if (@available(macOS 11.0, iOS 14.0, *)) {
           pso = build_pso_with_binary_archive(pipe_desc, desc.cache_key, entry_str,
                                               desc.output_format);
         }
       }
+#else
+      (void)used_msl_fallback;
+#endif
       if (pso == nil) {
         NSError* err = nil;
         pso = [device_ newRenderPipelineStateWithDescriptor:pipe_desc error:&err];
@@ -668,6 +676,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
   }
 
  private:
+#if !TARGET_OS_SIMULATOR
   API_AVAILABLE(macos(11.0), ios(14.0))
   id<MTLRenderPipelineState> build_pso_with_binary_archive(MTLRenderPipelineDescriptor* pipe_desc,
                                                            std::string_view cache_key,
@@ -749,6 +758,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     }
     return pso;
   }
+#endif
 
   MetalGpuContext& context_;
   id<MTLDevice> device_ = nil;

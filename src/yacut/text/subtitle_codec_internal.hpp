@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "yacut/core/error.hpp"
+#include "yacut/core/parse_number.hpp"
 #include "yacut/text/subtitle_types.hpp"
 
 namespace yacut::text::detail {
@@ -144,16 +145,7 @@ inline bool parse_uint64(std::string_view sv, std::uint64_t& out) noexcept {
 
 inline bool parse_double_sv(std::string_view sv, double& out) noexcept {
   sv = trim_ascii(sv);
-  if (sv.empty()) {
-    return false;
-  }
-  double value = 0.0;
-  const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), value);
-  if (res.ec != std::errc{} || res.ptr != sv.data() + sv.size() || !std::isfinite(value)) {
-    return false;
-  }
-  out = value;
-  return true;
+  return core::parse_finite_double(sv, out);
 }
 
 // 解析 HH:MM:SS,mmm / HH:MM:SS.mmm / MM:SS.mmm / H:MM:SS.cc 格式时间戳。

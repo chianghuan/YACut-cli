@@ -122,6 +122,56 @@
         "YACUT_BUILD_TESTS": "ON",
         "YACUT_ALLOW_GPL_CODECS": "OFF"
       }
+    },
+    {
+      "name": "ios-sim-arm64",
+      "displayName": "iOS Simulator arm64 (iOS 15+, Static SDK)",
+      "description": "Cross-compile static YACut::yacut SDK for iOS Simulator (arm64, iOS 15.0+)",
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphonesimulator",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_OCIO": "OFF",
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "FFMPEG_DIR": "${sourceDir}/build/ios-deps/ffmpeg/sim-arm64/lib/cmake/FFMPEG"
+      }
+    },
+    {
+      "name": "ios-device-arm64",
+      "displayName": "iOS Device arm64 (iOS 15+, Static SDK)",
+      "description": "Cross-compile static YACut::yacut SDK for iOS Device (arm64, iOS 15.0+)",
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_SYSROOT": "iphoneos",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
+        "CMAKE_BUILD_TYPE": "Release",
+        "YACUT_BUILD_SHARED": "OFF",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_OCIO": "OFF",
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "FFMPEG_DIR": "${sourceDir}/build/ios-deps/ffmpeg/device-arm64/lib/cmake/FFMPEG"
+      }
     }
   ],
   "buildPresets": [
@@ -152,6 +202,14 @@
     {
       "name": "windows-msvc",
       "configurePreset": "windows-msvc"
+    },
+    {
+      "name": "ios-sim-arm64",
+      "configurePreset": "ios-sim-arm64"
+    },
+    {
+      "name": "ios-device-arm64",
+      "configurePreset": "ios-device-arm64"
     }
   ],
   "testPresets": [

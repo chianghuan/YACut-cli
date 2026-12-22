@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include "yacut/core/parse_number.hpp"
 #include "yacut/draft/draft_loader_internal.hpp"
 
 #include <algorithm>
@@ -37,14 +38,8 @@ using detail::serialize_anim_value_json;
 using nlohmann::json;
 
 bool parse_positive_finite_double(std::string_view sv, double& out) noexcept {
-  if (sv.empty()) {
-    return false;
-  }
   double val = 0.0;
-  const char* begin = sv.data();
-  const char* end = sv.data() + sv.size();
-  const auto res = std::from_chars(begin, end, val);
-  if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(val) || val <= 0.0) {
+  if (!core::parse_finite_double(sv, val) || val <= 0.0) {
     return false;
   }
   out = val;

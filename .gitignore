@@ -24,6 +24,15 @@ compile_commands.json
 .screenshots/
 temp_memo/
 *.user
+.DS_Store
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+proj/Android/.gradle/
+proj/Android/.cxx/
+proj/Android/local.properties
+proj/Android/**/build/
 
 # Python 缓存
 __pycache__/
