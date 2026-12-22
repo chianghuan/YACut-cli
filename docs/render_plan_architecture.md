@@ -90,7 +90,7 @@ flowchart LR
 - **帧内 `O(1)` 共享槽（`std::vector<NodeEvalSlot>`）**：每个 `NodeEvalSlot` 具备 `idle` / `in_flight` / `done` 三态。当多个下游节点（如主画面与遮罩源、或多输入转场与画中画）并发拉取同一 `NodeId` 时，首达协程将槽位状态置为 `in_flight` 并执行一次算子，其余协程挂起在 `SlotWaitAwaiter` 上；完成后置为 `done` 并唤醒全部等待者（无论成功/失败/取消均必唤醒），以引用计数共享同一份 `NodeOutputs::ports[port]`（不复制像素数据）。
 - **并发上游拉取与跨执行器调度**：
   - 单输入节点通过 `await_on(target_exec, eval_port(...))` 拉取；多输入节点通过 `when_all_on(target_exec, upstream_tasks)` 并发拉取全部上游并自动汇聚回目标执行器；
-  - 每个节点通过 `IRenderNodeEvaluator::executor_for(node)` 声明归属执行器，再经 `core::run_on<NodeOutputs>()` 执行算子并记录对应指标（`fg.decode` / `fg.image` / `fg.color` / `fg.effect` / `fg.transition` / `fg.mask` / `fg.compositor`）。
+  - 每个节点通过 `IRenderNodeEvaluator::executor_for(node)` 声明归属执行器，再经 `core::run_on<NodeOutputs>()` 执行算子并记录对应指标（`render.decode` / `render.image` / `render.text` / `render.color` / `render.effect` / `render.transition` / `render.mask` / `render.compose`）。
 - **线程亲和性（`RenderNodeEvaluator::executor_for`）**：
   - `ClipDecodeOp` → `OpContext::clip_decode_exec(clip_id)`（按 `ClipId` 隔离的 `SerialExecutor`，底层运行在 `EditorRuntime::pool`）；
   - `ImageLoadOp` → `OpContext::clip_io_exec(clip_id)`（按 `ClipId` 隔离的 IO `SerialExecutor`，避免图片解码阻塞 GPU/渲染 strand）；

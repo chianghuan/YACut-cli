@@ -27,7 +27,7 @@ struct PreviewSnapshot {
     var edrHeadroom: Float = 1.0
     var backendSummary: String = "待加载"
     var formattedTimecode: String = "00:00.000"
-    var metrics: [YACutStageMetric] = []
+    var metrics: [YACutPerfMetric] = []
 }
 
 /// 导出终态/暂停态结果，用于驱动 ExportSheet 与后台续导。

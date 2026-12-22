@@ -21,7 +21,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL preferGPU;
 @property(nonatomic, assign) YACutWorkingPrecision workingPrecision;
 @property(nonatomic, assign) YACutWorkingColorSpace workingColorSpace;
-/// 是否开启 1s 窗口分阶段性能采集，默认 NO。
+/// 是否开启 1s 窗口按节点性能采集，默认 NO。
 @property(nonatomic, assign) BOOL enableMetrics;
 @end
 
@@ -136,7 +136,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign, readonly) BOOL usingMetalSurface;
 @property(nonatomic, assign, readonly) BOOL hdrEdrActive;
 @property(nonatomic, assign, readonly) float edrHeadroom;
-@property(nonatomic, copy, readonly) NSArray<YACutStageMetric*>* metricsSnapshot;
+@property(nonatomic, copy, readonly) NSArray<YACutPerfMetric*>* metricsSnapshot;
 
 @end
 

@@ -13,6 +13,8 @@
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/frame_output.hpp"
 #include "yacut/core/runtime/preview_sink.hpp"
+#include "yacut/core/runtime/render_plan.hpp"
+#include "yacut/core/runtime/render_plan_executor.hpp"
 #include "yacut/core/runtime/run_on.hpp"
 #include "yacut/core/runtime/video_result.hpp"
 #include "yacut/core/runtime/video_token.hpp"
@@ -33,24 +35,41 @@ using yacut::core::Metrics;
 using yacut::core::MetricsSink;
 using yacut::core::PhaseSample;
 using yacut::core::PhaseTimer;
-using yacut::core::PreviewSink;
-using yacut::core::run_on;
+using yacut::core::ClipDecodeOp;
+using yacut::core::ColorNormalizeOp;
+using yacut::core::CompositorOp;
+using yacut::core::EffectOp;
+using yacut::core::EvaluatedInput;
 using yacut::core::ExecStatus;
+using yacut::core::execute_render_plan;
+using yacut::core::ImageLoadOp;
+using yacut::core::IRenderNodeEvaluator;
+using yacut::core::MaskApplyOp;
+using yacut::core::NodeOutputs;
+using yacut::core::PortRef;
+using yacut::core::PreviewSink;
+using yacut::core::RenderNode;
+using yacut::core::RenderPlan;
+using yacut::core::run_on;
 using yacut::core::Status;
 using yacut::core::sync_wait;
 using yacut::core::Task;
+using yacut::core::TextRenderOp;
 using yacut::core::TokenId;
+using yacut::core::TransitionOp;
 using yacut::core::VideoResult;
 using yacut::core::VideoToken;
 using yacut::core::WaitPhase;
 
 // 手动时钟：测试注入的耗时完全确定，不依赖真实睡眠。
 struct ManualClock {
-  static inline std::chrono::nanoseconds value{0};
+  static inline std::int64_t value_ns = 0;
 
-  static Metrics::Clock::time_point now() noexcept { return Metrics::Clock::time_point{value}; }
-  static void reset() noexcept { value = std::chrono::nanoseconds::zero(); }
-  static void advance(std::chrono::nanoseconds delta) noexcept { value += delta; }
+  static Metrics::Clock::time_point now() noexcept {
+    return Metrics::Clock::time_point{std::chrono::nanoseconds{value_ns}};
+  }
+  static void reset() noexcept { value_ns = 0; }
+  static void advance(std::chrono::nanoseconds delta) noexcept { value_ns += delta.count(); }
 };
 
 class RecordingSink final : public MetricsSink {
@@ -277,4 +296,53 @@ TEST(Observability, FrameSequenceIdenticalWithCollectionOnAndOff) {
   EXPECT_EQ(plain_seen, traced_seen);
   EXPECT_EQ(plain_status, traced_status);
   EXPECT_FALSE(sink.samples().empty());
+}
+
+TEST(Observability, RenderPlanEmitsUnifiedRenderMetricNames) {
+  ManualClock::reset();
+  InlineExecutor executor;
+  FrameBufferPool pool(byte_buffer_traits(sizeof(int)), 16);
+
+  class StubEvaluator final : public IRenderNodeEvaluator {
+   public:
+    StubEvaluator(Executor& exec, FrameBufferPool& pool_ref) : exec_(exec), pool_(pool_ref) {}
+
+    Executor& executor_for(const RenderNode&) noexcept override { return exec_; }
+
+    Task<NodeOutputs> evaluate(const RenderNode&, const std::vector<EvaluatedInput>&,
+                               const VideoToken&) override {
+      auto handle = pool_.acquire();
+      *handle.as<int>() = 1;
+      co_return NodeOutputs::single(FrameRef(std::move(handle)));
+    }
+
+   private:
+    Executor& exec_;
+    FrameBufferPool& pool_;
+  };
+
+  RenderPlan plan;
+  plan.nodes.push_back(RenderNode{0, {}, 1, ClipDecodeOp{}});
+  plan.nodes.push_back(RenderNode{1, {}, 1, ImageLoadOp{}});
+  plan.nodes.push_back(RenderNode{2, {}, 1, TextRenderOp{}});
+  plan.nodes.push_back(RenderNode{3, {PortRef{0, 0}}, 1, ColorNormalizeOp{}});
+  plan.nodes.push_back(RenderNode{4, {PortRef{3, 0}}, 1, EffectOp{}});
+  plan.nodes.push_back(RenderNode{5, {PortRef{4, 0}, PortRef{1, 0}}, 1, TransitionOp{}});
+  plan.nodes.push_back(RenderNode{6, {PortRef{5, 0}, PortRef{2, 0}}, 1, MaskApplyOp{}});
+  plan.nodes.push_back(RenderNode{7, {PortRef{6, 0}}, 1, CompositorOp{}});
+  plan.root = 7;
+
+  StubEvaluator evaluator(executor, pool);
+  RecordingSink sink;
+  Metrics metrics(sink, &ManualClock::now);
+
+  const VideoResult res =
+      sync_wait(execute_render_plan(plan, make_token(42), evaluator, executor, &metrics));
+  ASSERT_EQ(res.status, ExecStatus::ok);
+
+  for (const std::string_view expected :
+       {"render.decode", "render.image", "render.text", "render.color", "render.effect",
+        "render.transition", "render.mask", "render.compose"}) {
+    EXPECT_TRUE(find_phase(sink, WaitPhase::wall, expected) != nullptr);
+  }
 }

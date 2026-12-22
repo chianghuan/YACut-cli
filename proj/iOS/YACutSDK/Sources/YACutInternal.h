@@ -68,7 +68,7 @@ struct PhaseBucket {
   }
 };
 
-struct StageMetricSummary {
+struct PerfMetricSummary {
   std::string name;
   std::size_t count = 0;
   double p50_ms = 0.0;
@@ -100,7 +100,7 @@ class HudMetricsSink final : public yacut::core::MetricsSink {
     current_[std::string(sample.node)][key].add(sample.duration.count());
   }
 
-  std::vector<StageMetricSummary> latest() const {
+  std::vector<PerfMetricSummary> latest() const {
     const std::lock_guard<std::mutex> lock(mu_);
     return last_snapshot_;
   }
@@ -118,11 +118,11 @@ class HudMetricsSink final : public yacut::core::MetricsSink {
   }
 
   void snapshot_locked() {
-    std::vector<StageMetricSummary> out;
+    std::vector<PerfMetricSummary> out;
     out.reserve(current_.size());
-    for (const auto& [stage, phases] : current_) {
-      StageMetricSummary item;
-      item.name = stage;
+    for (const auto& [node, phases] : current_) {
+      PerfMetricSummary item;
+      item.name = node;
       if (const auto wit = phases.find("wall"); wit != phases.end() && !wit->second.empty()) {
         auto [p50, p95] = wit->second.p50_p95_ns();
         item.count = wit->second.count();
@@ -143,7 +143,7 @@ class HudMetricsSink final : public yacut::core::MetricsSink {
       }
     }
     std::sort(out.begin(), out.end(),
-              [](const StageMetricSummary& a, const StageMetricSummary& b) {
+              [](const PerfMetricSummary& a, const PerfMetricSummary& b) {
                 return a.name < b.name;
               });
     last_snapshot_ = std::move(out);
@@ -151,7 +151,7 @@ class HudMetricsSink final : public yacut::core::MetricsSink {
 
   mutable std::mutex mu_;
   std::unordered_map<std::string, std::unordered_map<std::string, PhaseBucket>> current_;
-  std::vector<StageMetricSummary> last_snapshot_;
+  std::vector<PerfMetricSummary> last_snapshot_;
   std::optional<std::chrono::steady_clock::time_point> window_start_;
 };
 
@@ -327,7 +327,7 @@ inline UIImage* _Nullable make_uiimage_from_bgra(const yacut::editor::GrabbedFra
 - (const yacut::editor::ExportCheckpoint&)cppCheckpoint;
 @end
 
-@interface YACutStageMetric (Internal)
+@interface YACutPerfMetric (Internal)
 - (instancetype)initWithName:(NSString*)name
                        count:(NSUInteger)count
                        p50Ms:(double)p50Ms

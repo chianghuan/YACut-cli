@@ -168,11 +168,11 @@ void VideoPipeline::rebuild_sink(
 
   if (preview_presenter_ != nullptr) {
     sink_ = std::make_unique<core::PreviewSink>(
-        "editor.sink", runtime_.present, *preview_presenter_, core::PreviewSink::NowFn{},
+        "render.present", runtime_.present, *preview_presenter_, core::PreviewSink::NowFn{},
         &runtime_.present_timer);
   } else if (export_committer_ != nullptr) {
     export_sink_ = std::make_unique<core::ExportSink>(
-        "editor.export_sink", runtime_.present, *export_committer_, core::TokenId{0},
+        "render.export", runtime_.present, *export_committer_, core::TokenId{0},
         std::chrono::nanoseconds::zero(), false, std::move(export_transparent_factory));
   }
   sync_sink_metrics();

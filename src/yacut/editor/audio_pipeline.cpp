@@ -1215,9 +1215,9 @@ AudioPipeline::AudioPipeline(EditorRuntime& runtime, AudioPipelineConfig config)
       config_(config),
       ring_(std::make_unique<core::SpscAudioRingBuffer>(config.ring_capacity_frames,
                                                         config.output_format.channel_count)),
-      mixer_(std::make_unique<core::AudioMixer>("audio.mixer", runtime.audio_mix)),
+      mixer_(std::make_unique<core::AudioMixer>("audio.mix", runtime.audio_mix)),
       realtime_sink_(
-          std::make_unique<core::RealtimeAudioSink>("audio.realtime_sink", runtime.audio, *ring_)) {
+          std::make_unique<core::RealtimeAudioSink>("audio.output", runtime.audio, *ring_)) {
   sync_metrics();
 }
 
@@ -1226,8 +1226,8 @@ AudioPipeline::AudioPipeline(EditorRuntime& runtime, core::IAudioCommitter& comm
     : runtime_(runtime),
       config_(config),
       offline_committer_(&committer),
-      mixer_(std::make_unique<core::AudioMixer>("audio.mixer", runtime.audio_mix)),
-      offline_sink_(std::make_unique<core::OfflineAudioSink>("audio.offline_sink", runtime.audio,
+      mixer_(std::make_unique<core::AudioMixer>("audio.mix", runtime.audio_mix)),
+      offline_sink_(std::make_unique<core::OfflineAudioSink>("audio.export", runtime.audio,
                                                              committer)) {
   sync_metrics();
 }
@@ -1262,7 +1262,7 @@ core::Status AudioPipeline::attach_realtime_sink() {
                                                         config_.output_format.channel_count);
   }
   realtime_sink_ =
-      std::make_unique<core::RealtimeAudioSink>("audio.realtime_sink", runtime_.audio, *ring_);
+      std::make_unique<core::RealtimeAudioSink>("audio.output", runtime_.audio, *ring_);
   sync_metrics();
   return {};
 }
@@ -1274,7 +1274,7 @@ core::Status AudioPipeline::attach_offline_sink(core::IAudioCommitter& committer
   offline_committer_ = &committer;
   realtime_sink_.reset();
   ring_.reset();
-  offline_sink_ = std::make_unique<core::OfflineAudioSink>("audio.offline_sink", runtime_.audio,
+  offline_sink_ = std::make_unique<core::OfflineAudioSink>("audio.export", runtime_.audio,
                                                            committer);
   sync_metrics();
   return {};

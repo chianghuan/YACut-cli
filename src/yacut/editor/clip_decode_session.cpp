@@ -554,7 +554,7 @@ std::unique_ptr<pipeline::ClipDecoder> RealClipDecodeSession::make_clip_decoder(
   // 关键帧索引用于正向追帧前跳；reader 生命周期覆盖解码器。
   decode_cfg.keyframes = keyframes_ptr;
   return std::make_unique<pipeline::ClipDecoder>(
-      "fg.clip_decode", decode_exec_, std::move(observing), demux_ref, std::move(decode_cfg));
+      "render.decoder", decode_exec_, std::move(observing), demux_ref, std::move(decode_cfg));
 }
 
 core::Status RealClipDecodeSession::configure_decoder() {

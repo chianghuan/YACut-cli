@@ -5,7 +5,7 @@
 
 NSErrorDomain const YACutErrorDomain = @"com.yacut.sdk.error";
 
-@implementation YACutStageMetric
+@implementation YACutPerfMetric
 
 - (instancetype)initWithName:(NSString*)name
                        count:(NSUInteger)count

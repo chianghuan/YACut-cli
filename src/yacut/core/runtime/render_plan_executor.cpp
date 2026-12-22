@@ -115,18 +115,18 @@ std::string_view op_metric_name(const RenderOp& op) noexcept try {
   return std::visit(
       [](const auto& value) -> std::string_view {
         using T = std::decay_t<decltype(value)>;
-        if constexpr (std::is_same_v<T, ClipDecodeOp>) return "fg.decode";
-        if constexpr (std::is_same_v<T, ImageLoadOp>) return "fg.image";
-        if constexpr (std::is_same_v<T, TextRenderOp>) return "fg.text";
-        if constexpr (std::is_same_v<T, ColorNormalizeOp>) return "fg.color";
-        if constexpr (std::is_same_v<T, EffectOp>) return "fg.effect";
-        if constexpr (std::is_same_v<T, TransitionOp>) return "fg.transition";
-        if constexpr (std::is_same_v<T, MaskApplyOp>) return "fg.mask";
-        if constexpr (std::is_same_v<T, CompositorOp>) return "fg.compositor";
+        if constexpr (std::is_same_v<T, ClipDecodeOp>) return "render.decode";
+        if constexpr (std::is_same_v<T, ImageLoadOp>) return "render.image";
+        if constexpr (std::is_same_v<T, TextRenderOp>) return "render.text";
+        if constexpr (std::is_same_v<T, ColorNormalizeOp>) return "render.color";
+        if constexpr (std::is_same_v<T, EffectOp>) return "render.effect";
+        if constexpr (std::is_same_v<T, TransitionOp>) return "render.transition";
+        if constexpr (std::is_same_v<T, MaskApplyOp>) return "render.mask";
+        if constexpr (std::is_same_v<T, CompositorOp>) return "render.compose";
       },
       op);
 } catch (...) {
-  return "fg.unknown";
+  return "render.unknown";
 }
 
 EvaluatedInput extract_port(const NodeOutputs& outputs, PortIndex port) {

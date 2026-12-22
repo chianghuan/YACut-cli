@@ -105,8 +105,8 @@ typedef NS_ENUM(NSUInteger, YACutImageEncodeFormat) {
   YACutImageEncodeFormatWebP = 3,
 };
 
-/// 单个管线阶段最近 1s 窗口的性能指标快照（毫秒）。
-@interface YACutStageMetric : NSObject
+/// 单个管线节点最近 1s 窗口的性能指标快照（毫秒）。
+@interface YACutPerfMetric : NSObject
 @property(nonatomic, copy, readonly) NSString* name;
 @property(nonatomic, assign, readonly) NSUInteger count;
 @property(nonatomic, assign, readonly) double p50Ms;

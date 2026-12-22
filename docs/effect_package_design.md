@@ -597,7 +597,7 @@ class ICustomShaderRenderer {
 - **验收状态**：
   - `build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `RenderPlan` / `EffectParams` / `DraftTransition` / `TransitionYafxE2E` + `yacut_engine_smoke_tests`）及 `build/asan` / `build/tsan`（零项目代码竞态）全通；
   - `build/bench` 实测 `metal_custom_shader_burn_wipe_1080p` Median `0.294 ms`（`3401 fps`）、`effect_direct_uniform_eval_100k` Median `14.49 ms`（`6.90M frames/s`）；
-  - `yacut_macos_preview tests/data/drafts/17-preview-yafx-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[fg.transition]` p50 `0.251 ms`。
+  - `yacut_macos_preview tests/data/drafts/17-preview-yafx-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[render.transition]` p50 `0.251 ms`。
 
 ---
 
@@ -615,7 +615,7 @@ class ICustomShaderRenderer {
 - **验收状态**：
   - `build/preview` 全量 `ctest`（含 `lua_effect_evaluator` 8 项安全/并发单测 + `TransitionYafxE2E` 8 项含 Draft 18 GPU 渲染/L1 零 rebuild 热更/正倒序 Scrub 像素一致性 + `yacut_engine_smoke_tests`）、`build/asan`（零内存/UB 异常）与 `build/tsan`（8 线程并发零竞态）全通；
   - `build/bench`（Apple M1 Max, Release）实测 `effect_lua_uniform_eval_100k` Median `~193 ms`（**`~1.93 µs/frame`**，`~518k frames/s`）、`effect_direct_uniform_eval_100k` Median `~14.5 ms`（`~6.90M frames/s`）；
-  - `yacut_macos_preview tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[fg.transition]` 稳态 `p50 ≈ 0.318 ms`。
+  - `yacut_macos_preview tests/data/drafts/18-preview-yafx-lua-burn-wipe-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps、`[render.transition]` 稳态 `p50 ≈ 0.318 ms`。
 
 ---
 
@@ -634,4 +634,4 @@ class ICustomShaderRenderer {
   - `build/preview` 全量 `ctest` 100% 通过（2/2：`yacut_unit_tests` 含 `effect_package` 8/8、`effect_gpu_cache` 5/5、`lua_effect_evaluator` 10/10 覆盖 1-Pass 短路/5-Pass 乒乓与全部异常拦截、`TransitionYafxE2E` 9/9 覆盖 Draft 19 5-Pass & 7-Pass GPU 渲染、L1 零 rebuild `glow=0.0` 短路、正倒序 Scrub 像素一致性与 20 帧池复用 + `yacut_engine_smoke_tests`）；
   - `build/asan` 32/32 通过（零 ASan/UBSan 异常）；`build/tsan` 全通（`lua_effect_evaluator` 10/10 含 8 线程压测、`effect_package` 8/8、`effect_gpu_cache` 5/5、`TransitionYafxE2E` 9/9 零项目代码竞态）；
   - `build/bench`（Apple M1 Max, Release, 1080p `rgba16f`）：`effect_direct_uniform_eval_100k` Median `16.35 ms`（`~0.16 µs/frame`）、`effect_lua_uniform_eval_100k` Median `192.75 ms`（`~1.93 µs/frame`）、`metal_custom_shader_burn_wipe_1080p` Median `0.267–0.286 ms`（`3491–3748 fps`）、`metal_custom_shader_multipass_glow_1080p`（5 Pass）Median `0.458–0.523 ms`（`1910–2184 fps`，End GPU Alloc `0.7 MB`）；
-  - `yacut_macos_preview tests/data/drafts/19-preview-yafx-multipass-glow-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps（`editor.sink present p50 ≈ 0.07–0.08 ms`），5-Pass `tr_glow_burn` 稳态 `[fg.transition] p50 = 0.330 ms`，7-Pass `tr_glow_burn_2` 稳态 `p50 = 0.295–0.319 ms`，视觉逐帧抽检通过。
+  - `yacut_macos_preview tests/data/drafts/19-preview-yafx-multipass-glow-720p.json` 实跑验证 Metal 零回读 `CAMetalLayer` 稳定 30fps（`render.present present p50 ≈ 0.07–0.08 ms`），5-Pass `tr_glow_burn` 稳态 `[render.transition] p50 = 0.330 ms`，7-Pass `tr_glow_burn_2` 稳态 `p50 = 0.295–0.319 ms`，视觉逐帧抽检通过。

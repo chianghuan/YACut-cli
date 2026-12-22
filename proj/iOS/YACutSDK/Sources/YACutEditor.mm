@@ -730,7 +730,7 @@ YACutClipBounds* convert_clip_bounds(const yacut::editor::ClipBounds& b, uint32_
   return surf != nullptr ? surf->display_edr_headroom() : 1.0F;
 }
 
-- (NSArray<YACutStageMetric*>*)metricsSnapshot {
+- (NSArray<YACutPerfMetric*>*)metricsSnapshot {
   std::shared_ptr<yacut::ios_sdk::HudMetricsSink> sink;
   {
     std::lock_guard<std::mutex> lock(_state->mutex);
@@ -740,14 +740,14 @@ YACutClipBounds* convert_clip_bounds(const yacut::editor::ClipBounds& b, uint32_
     return @[];
   }
   const auto items = sink->latest();
-  NSMutableArray<YACutStageMetric*>* out = [NSMutableArray arrayWithCapacity:items.size()];
+  NSMutableArray<YACutPerfMetric*>* out = [NSMutableArray arrayWithCapacity:items.size()];
   for (const auto& m : items) {
-    [out addObject:[[YACutStageMetric alloc] initWithName:yacut::ios_sdk::to_nsstring(m.name)
-                                                    count:m.count
-                                                    p50Ms:m.p50_ms
-                                                    p95Ms:m.p95_ms
-                                             presentP50Ms:m.present_p50_ms
-                                               hasPresent:m.has_present ? YES : NO]];
+    [out addObject:[[YACutPerfMetric alloc] initWithName:yacut::ios_sdk::to_nsstring(m.name)
+                                                   count:m.count
+                                                   p50Ms:m.p50_ms
+                                                   p95Ms:m.p95_ms
+                                            presentP50Ms:m.present_p50_ms
+                                              hasPresent:m.has_present ? YES : NO]];
   }
   return out;
 }

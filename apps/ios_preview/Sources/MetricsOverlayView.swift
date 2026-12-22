@@ -7,14 +7,14 @@ import YACut
 #endif
 
 struct MetricsOverlayView: View {
-    let metrics: [YACutStageMetric]
+    let metrics: [YACutPerfMetric]
     let presentedFrames: UInt64
     let lastSeekUs: Int64
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text("STAGE HUD (1s p50/p95)")
+                Text("PERF HUD (1s p50/p95)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundColor(Color(red: 0.35, green: 0.80, blue: 1.0))
                 Text("frames=\(presentedFrames)")
@@ -35,7 +35,7 @@ struct MetricsOverlayView: View {
                             .frame(width: 126, alignment: .leading)
                             .foregroundColor(.white.opacity(0.88))
                         if item.hasPresent {
-                            // 汇点节点（editor.sink / audio.realtime_sink）的 wall 包含预渲染提前等待，
+                            // 汇点节点（render.present / audio.output）的 wall 包含预渲染提前等待，
                             // 真正上屏耗时为 presentP50Ms，按 presentP50Ms 着色避免把健康的提前缓冲误标红。
                             Text(String(format: "pres %.1fms", item.presentP50Ms))
                                 .foregroundColor(latencyColor(item.presentP50Ms))

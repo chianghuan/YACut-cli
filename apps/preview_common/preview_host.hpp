@@ -201,7 +201,7 @@ class ScrubController {
   std::atomic<std::int64_t> last_seek_us_{-1};
 };
 
-// ---- 分 stage 耗时采集（每秒窗口聚合） ----
+// ---- 按节点耗时采集（每秒窗口聚合） ----
 
 struct PhaseBucket {
   std::vector<std::int64_t> samples;  // nanoseconds
@@ -278,14 +278,14 @@ class ConsoleMetricsSink final : public core::MetricsSink {
 
   void flush_locked() {
     if (current_.empty()) return;
-    std::cout << "\n=== Stage 耗时 (最近 1s 窗口) ===\n";
-    std::vector<std::string> stage_names;
-    stage_names.reserve(current_.size());
-    for (const auto& kv : current_) stage_names.push_back(kv.first);
-    std::sort(stage_names.begin(), stage_names.end());
+    std::cout << "\n=== 节点耗时 (最近 1s 窗口) ===\n";
+    std::vector<std::string> node_names;
+    node_names.reserve(current_.size());
+    for (const auto& kv : current_) node_names.push_back(kv.first);
+    std::sort(node_names.begin(), node_names.end());
 
-    for (const auto& stage_name : stage_names) {
-      const auto& phases = current_[stage_name];
+    for (const auto& node_name : node_names) {
+      const auto& phases = current_[node_name];
       PhaseBucket exclusive;
       if (auto wit = phases.find("wall"); wit != phases.end()) {
         exclusive.samples.reserve(wit->second.samples.size());
@@ -300,7 +300,7 @@ class ConsoleMetricsSink final : public core::MetricsSink {
         }
       }
 
-      std::cout << "[" << stage_name << "]\n";
+      std::cout << "[" << node_name << "]\n";
       for (const auto& pk : {"wall", "upstream", "present"}) {
         auto it = phases.find(pk);
         if (it == phases.end() || it->second.empty()) continue;
