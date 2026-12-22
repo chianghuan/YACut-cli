@@ -524,6 +524,9 @@ class IRenderer {
 
   // 彻底释放图后调用：排空在途 GPU 命令并清理纹理池，释放池内持有的上游引用。
   virtual void reset_pools() noexcept {}
+
+  // 轻量内存裁剪：清理空闲瞬态纹理池与外部纹理缓存（不破坏在途帧引用与已加载着色器管线）。
+  virtual void trim_caches() noexcept {}
 };
 
 // 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，

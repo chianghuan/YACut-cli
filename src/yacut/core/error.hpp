@@ -38,9 +38,12 @@ enum class ErrorCode : std::uint16_t {
   unsupported_format = 101,
   missing_parameter_sets = 102,  // configure 硬解码器时缺少 SPS/PPS/VPS（MediaCodec 强制）
   encode_failed = 103,
+  session_invalidated = 104,     // 硬件编解码会话被 OS 回收（如 kVTInvalidSessionErr / MediaCodec 失效）
 
   // 渲染：200-299
   render_failed = 200,
+  surface_lost = 201,            // 呈现表面失效（如 VK_ERROR_SURFACE_LOST_KHR / 宿主 Surface 销毁）
+  device_lost = 202,             // GPU 设备丢失（如 VK_ERROR_DEVICE_LOST / 设备移除）
 
   // 音频：300-399
   audio_failed = 300,
@@ -90,8 +93,14 @@ constexpr std::string_view error_message(ErrorCode code) noexcept {
       return "missing parameter sets (SPS/PPS/VPS required by backend)";
     case ErrorCode::encode_failed:
       return "encode failed";
+    case ErrorCode::session_invalidated:
+      return "codec session invalidated";
     case ErrorCode::render_failed:
       return "render failed";
+    case ErrorCode::surface_lost:
+      return "render surface lost";
+    case ErrorCode::device_lost:
+      return "gpu device lost";
     case ErrorCode::audio_failed:
       return "audio failed";
     case ErrorCode::audio_encode_failed:
