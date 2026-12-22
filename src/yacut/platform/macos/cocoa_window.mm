@@ -409,6 +409,8 @@ namespace yacut::platform::macos {
 
 void DesktopWindowImpl::request_redraw_main_thread() {
   YACutPreviewView* target_view = nil;
+  CAMetalLayer* ml = nil;
+  bool hide_metal = false;
   {
     std::lock_guard<std::mutex> lock(mutex);
     present_pending = false;
@@ -416,6 +418,11 @@ void DesktopWindowImpl::request_redraw_main_thread() {
       return;
     }
     target_view = view;
+    ml = metal_layer;
+    hide_metal = !metal_active;
+  }
+  if (hide_metal && ml != nil && !ml.hidden) {
+    ml.hidden = YES;
   }
   if (target_view != nil) {
     [target_view setNeedsDisplay:YES];
@@ -1080,18 +1087,74 @@ core::Status DesktopWindow::create() {
       impl_->close_requested = false;
     }
 
-    [window makeKeyAndOrderFront:nil];
-    [window makeFirstResponder:view];
-    if (@available(macOS 14.0, *)) {
-      [NSApp activate];
-    } else {
+    if (impl_->config.initially_visible) {
+      [window makeKeyAndOrderFront:nil];
+      [window makeFirstResponder:view];
+      if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+      } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      [NSApp activateIgnoringOtherApps:YES];
+        [NSApp activateIgnoringOtherApps:YES];
 #pragma clang diagnostic pop
+      }
     }
   }
   return {};
+}
+
+void DesktopWindow::show() {
+  auto show_on_main_thread = [](const std::shared_ptr<DesktopWindowImpl>& impl) {
+    @autoreleasepool {
+      NSWindow* target_window = nil;
+      YACutPreviewView* target_view = nil;
+      YACutOverlayView* target_overlay = nil;
+      CAMetalLayer* ml = nil;
+      bool is_metal = false;
+      {
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        if (!impl->open || impl->close_requested || impl->window == nil) {
+          return;
+        }
+        target_window = impl->window;
+        target_view = impl->view;
+        target_overlay = impl->overlay_view;
+        ml = impl->metal_layer;
+        is_metal = impl->metal_active;
+      }
+      if (ml != nil) {
+        ml.hidden = is_metal ? NO : YES;
+      }
+      if (is_metal && target_overlay != nil) {
+        [target_overlay setNeedsDisplay:YES];
+      } else if (target_view != nil) {
+        [target_view setNeedsDisplay:YES];
+      }
+      [target_window makeKeyAndOrderFront:nil];
+      if (target_view != nil) {
+        [target_window makeFirstResponder:target_view];
+      }
+      if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+      } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+      }
+    }
+  };
+
+  if ([NSThread isMainThread]) {
+    show_on_main_thread(impl_);
+  } else {
+    std::weak_ptr<DesktopWindowImpl> weak = impl_;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (auto locked = weak.lock()) {
+        show_on_main_thread(locked);
+      }
+    });
+  }
 }
 
 void DesktopWindow::set_key_callback(KeyCallback callback) {
@@ -1187,6 +1250,11 @@ std::pair<std::uint32_t, std::uint32_t> DesktopWindow::client_size() const noexc
   return {impl_->client_width, impl_->client_height};
 }
 
+std::uint32_t DesktopWindow::reserved_bottom_height() const noexcept {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->progress_provider ? static_cast<std::uint32_t>(kScrubBarHeight) : 0U;
+}
+
 core::Status DesktopPresenter::present(const core::VideoToken& /*token*/,
                                        const core::FrameRef& frame) {
   const auto* texture = frame.as<hal::GpuTexture>();
@@ -1255,6 +1323,10 @@ core::Status DesktopPresenter::submit_pixels(const std::uint8_t* source, std::ui
     std::swap(impl.front_width, impl.back_width);
     std::swap(impl.front_height, impl.back_height);
     ++impl.sequence;
+    if (impl.metal_active) {
+      impl.metal_active = false;
+      need_dispatch = true;
+    }
     if (!impl.present_pending) {
       impl.present_pending = true;
       need_dispatch = true;

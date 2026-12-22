@@ -503,40 +503,33 @@ struct MetalGpuContext::Impl {
     return *upload_pools.back().pool;
   }
 
-  bool ensure_readback_pipelines() noexcept {
-    std::lock_guard<std::mutex> lock(pools_mutex);
-    if (pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
-        pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil &&
-        readback_lut_sampler != nil && dummy_readback_lut_3d != nil && dummy_sub_tex != nil) {
+  enum class ReadbackKernel : std::uint8_t {
+    readback_u8,
+    readback_nv12,
+    readback_p010,
+    export_nv12_tex,
+    export_p010_tex,
+    export_p210_tex,
+  };
+
+  bool ensure_readback_common_locked() noexcept {
+    if (readback_library != nil && readback_lut_sampler != nil && dummy_readback_lut_3d != nil &&
+        dummy_sub_tex != nil) {
       return true;
     }
     if (device == nil) {
       return false;
     }
     @autoreleasepool {
-      NSError* err = nil;
-      MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-      NSString* src = [NSString stringWithUTF8String:kMetalReadbackShaderSource];
-      readback_library = [device newLibraryWithSource:src options:opts error:&err];
       if (readback_library == nil) {
-        return false;
+        NSError* err = nil;
+        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+        NSString* src = [NSString stringWithUTF8String:kMetalReadbackShaderSource];
+        readback_library = [device newLibraryWithSource:src options:opts error:&err];
+        if (readback_library == nil) {
+          return false;
+        }
       }
-      id<MTLFunction> fn_u8 = [readback_library newFunctionWithName:@"mf_readback_to_u8"];
-      id<MTLFunction> fn_nv12 = [readback_library newFunctionWithName:@"mf_readback_to_nv12"];
-      id<MTLFunction> fn_p010 = [readback_library newFunctionWithName:@"mf_readback_to_p010"];
-      id<MTLFunction> fn_exp_nv12 = [readback_library newFunctionWithName:@"mf_export_to_nv12_tex"];
-      id<MTLFunction> fn_exp_p010 = [readback_library newFunctionWithName:@"mf_export_to_p010_tex"];
-      id<MTLFunction> fn_exp_p210 = [readback_library newFunctionWithName:@"mf_export_to_p210_tex"];
-      if (fn_u8 == nil || fn_nv12 == nil || fn_p010 == nil || fn_exp_nv12 == nil ||
-          fn_exp_p010 == nil || fn_exp_p210 == nil) {
-        return false;
-      }
-      pso_readback_u8 = [device newComputePipelineStateWithFunction:fn_u8 error:&err];
-      pso_readback_nv12 = [device newComputePipelineStateWithFunction:fn_nv12 error:&err];
-      pso_readback_p010 = [device newComputePipelineStateWithFunction:fn_p010 error:&err];
-      pso_export_nv12_tex = [device newComputePipelineStateWithFunction:fn_exp_nv12 error:&err];
-      pso_export_p010_tex = [device newComputePipelineStateWithFunction:fn_exp_p010 error:&err];
-      pso_export_p210_tex = [device newComputePipelineStateWithFunction:fn_exp_p210 error:&err];
 
       if (readback_lut_sampler == nil) {
         MTLSamplerDescriptor* sdesc = [[MTLSamplerDescriptor alloc] init];
@@ -586,10 +579,48 @@ struct MetalGpuContext::Impl {
         }
       }
 
-      return pso_readback_u8 != nil && pso_readback_nv12 != nil && pso_readback_p010 != nil &&
-             pso_export_nv12_tex != nil && pso_export_p010_tex != nil && pso_export_p210_tex != nil &&
-             readback_lut_sampler != nil && dummy_readback_lut_3d != nil && dummy_sub_tex != nil;
+      return readback_library != nil && readback_lut_sampler != nil &&
+             dummy_readback_lut_3d != nil && dummy_sub_tex != nil;
     }
+  }
+
+  // 按需编译单个 Compute PSO，避免首次回读或单格式导出时把全部 6 个内核一次性冷编译阻塞呈现线程。
+  bool ensure_readback_kernel(ReadbackKernel kernel) noexcept {
+    std::lock_guard<std::mutex> lock(pools_mutex);
+    if (!ensure_readback_common_locked()) {
+      return false;
+    }
+    auto compile_pso = [this](__strong id<MTLComputePipelineState>& slot,
+                              NSString* fn_name) noexcept -> bool {
+      if (slot != nil) {
+        return true;
+      }
+      @autoreleasepool {
+        id<MTLFunction> fn = [readback_library newFunctionWithName:fn_name];
+        if (fn == nil) {
+          return false;
+        }
+        NSError* err = nil;
+        slot = [device newComputePipelineStateWithFunction:fn error:&err];
+        return slot != nil;
+      }
+    };
+
+    switch (kernel) {
+      case ReadbackKernel::readback_u8:
+        return compile_pso(pso_readback_u8, @"mf_readback_to_u8");
+      case ReadbackKernel::readback_nv12:
+        return compile_pso(pso_readback_nv12, @"mf_readback_to_nv12");
+      case ReadbackKernel::readback_p010:
+        return compile_pso(pso_readback_p010, @"mf_readback_to_p010");
+      case ReadbackKernel::export_nv12_tex:
+        return compile_pso(pso_export_nv12_tex, @"mf_export_to_nv12_tex");
+      case ReadbackKernel::export_p010_tex:
+        return compile_pso(pso_export_p010_tex, @"mf_export_to_p010_tex");
+      case ReadbackKernel::export_p210_tex:
+        return compile_pso(pso_export_p210_tex, @"mf_export_to_p210_tex");
+    }
+    return false;
   }
 
   id<MTLBuffer> ensure_shared_buffer_locked(__strong id<MTLBuffer>& buf, std::size_t& cap,
@@ -1074,7 +1105,13 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
   if (storage->format == hal::PixelFormat::rgba16f || target.format == hal::PixelFormat::nv12 ||
       target.format == hal::PixelFormat::p010 || unpremultiply_to_straight ||
       active_lut != nullptr || sub_active) {
-    if (impl_->device == nil || impl_->command_queue == nil || !impl_->ensure_readback_pipelines()) {
+    const Impl::ReadbackKernel needed_kernel =
+        (target.format == hal::PixelFormat::nv12)
+            ? Impl::ReadbackKernel::readback_nv12
+            : (target.format == hal::PixelFormat::p010 ? Impl::ReadbackKernel::readback_p010
+                                                       : Impl::ReadbackKernel::readback_u8);
+    if (impl_->device == nil || impl_->command_queue == nil ||
+        !impl_->ensure_readback_kernel(needed_kernel)) {
       return core::ErrorCode::render_failed;
     }
 
@@ -1416,7 +1453,12 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
       storage->format != hal::PixelFormat::rgba16f) {
     return core::ErrorCode::unsupported_format;
   }
-  if (!impl_->ensure_readback_pipelines()) {
+  const Impl::ReadbackKernel needed_kernel =
+      (format == hal::PixelFormat::p210)
+          ? Impl::ReadbackKernel::export_p210_tex
+          : (format == hal::PixelFormat::p010 ? Impl::ReadbackKernel::export_p010_tex
+                                              : Impl::ReadbackKernel::export_nv12_tex);
+  if (!impl_->ensure_readback_kernel(needed_kernel)) {
     return core::ErrorCode::render_failed;
   }
 

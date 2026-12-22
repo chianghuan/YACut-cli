@@ -163,6 +163,7 @@ core::Status MetalLayerPresenter::present_texture(
     float edr_headroom = 1.0F;
     bool enable_hdr_edr = true;
     bool prev_edr_active = false;
+    bool sub_bound = false;
     hal::ColorPrimaries prev_layer_primaries = hal::ColorPrimaries::bt709;
 
     id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)mtl_command_queue;
@@ -361,6 +362,7 @@ core::Status MetalLayerPresenter::present_texture(
           }
         }
       }
+      sub_bound = (sub_requested && sub_tex != nil && sub_tex != impl_->dummy_sub_tex);
     }
 
     if (pso_sdr == nil || sampler == nil || odt_lut_tex == nil || sub_tex == nil ||
@@ -375,7 +377,6 @@ core::Status MetalLayerPresenter::present_texture(
     const bool has_video = (mtl_texture != nullptr);
     id<MTLTexture> src_tex =
         has_video ? (__bridge id<MTLTexture>)mtl_texture : dummy_black_tex;
-    const bool sub_bound = (sub_requested && sub_tex != impl_->dummy_sub_tex);
     const bool src_is_fp16 = (src_tex.pixelFormat == MTLPixelFormatRGBA16Float);
     const hal::PixelFormat src_pf =
         src_is_fp16 ? hal::PixelFormat::rgba16f : hal::PixelFormat::bgra8;

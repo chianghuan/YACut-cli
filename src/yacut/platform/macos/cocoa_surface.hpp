@@ -32,6 +32,7 @@ struct DesktopSurfaceConfig {
   bool prefer_metal = true;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
   bool enable_hdr_edr = true;
+  bool initially_visible = true;
 };
 
 class DesktopVideoSurface final : public hal::VideoSurface {
@@ -43,6 +44,7 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   DesktopVideoSurface& operator=(const DesktopVideoSurface&) = delete;
 
   core::Status create();
+  void show();
   int run_message_loop();
   void close() noexcept;
   bool is_open() const noexcept;
@@ -58,6 +60,9 @@ class DesktopVideoSurface final : public hal::VideoSurface {
   void set_scrub_callback(DesktopWindow::ScrubCallback callback);
 
   core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override;
+  bool supports_direct_subtitle_overlay() const noexcept override { return using_metal(); }
+  core::Status present_with_subtitle(const core::VideoToken& token, const core::FrameRef& frame,
+                                     const hal::SubtitleOverlayDesc* subtitle_overlay) override;
   hal::SurfaceInfo info() const override;
   hal::ColorInfo display_color_space() const noexcept override;
   void set_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept override;

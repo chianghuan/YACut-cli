@@ -118,8 +118,14 @@ int run_editor(const PreviewOptions& options) {
 
   const std::string title =
       "YACut 桌面预览 - " + yacut::preview_common::utf8_path(prepared->display_name);
-  auto surface = std::make_shared<DesktopVideoSurface>(DesktopSurfaceConfig{
-      editor.canvas_width(), editor.canvas_height(), title, options.prefer_gpu});
+  DesktopSurfaceConfig surface_config;
+  surface_config.width = editor.canvas_width();
+  surface_config.height = editor.canvas_height();
+  surface_config.title = title;
+  surface_config.prefer_metal = options.prefer_gpu;
+  // 先隐藏建窗，待 Metal 渲染器、CAMetalLayer 与首帧预呈就绪后再显示，避免启动黑屏等待。
+  surface_config.initially_visible = false;
+  auto surface = std::make_shared<DesktopVideoSurface>(std::move(surface_config));
   if (!surface->create().ok()) {
     std::cerr << "无法创建预览窗口。\n";
     return 1;
@@ -175,6 +181,10 @@ int run_editor(const PreviewOptions& options) {
     surface->set_progress_provider({});
   };
 
+  // 同步预呈首帧（完成解码器、字体、.yafx 着色器与 MetalLayerPresenter 冷初始化）后再展示窗口并开播。
+  static_cast<void>(player.seek(std::chrono::nanoseconds::zero()));
+  surface->show();
+
   if (!player.play().ok()) {
     std::cerr << "无法开始播放。\n";
     clear_surface_callbacks();
@@ -209,7 +219,7 @@ int run_editor(const PreviewOptions& options) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::vector<std::string> args;
   args.reserve(argc > 1 ? static_cast<std::size_t>(argc - 1) : 0U);
   for (int i = 1; i < argc; ++i) {
@@ -222,4 +232,6 @@ int main(int argc, char** argv) {
     return 2;
   }
   return run_editor(*options);
+} catch (...) {
+  return 1;
 }

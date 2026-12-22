@@ -186,3 +186,58 @@ TEST(MacosDesktopWindow, MetalHdrEdrPresentShaderAndFallbackPipelineWork) {
   surface.close();
   EXPECT_EQ(surface.run_message_loop(), 0);
 }
+
+TEST(MacosDesktopWindow, MetalDirectSubtitleOverlayAndReservedBottomBarWork) {
+  auto renderer = std::make_shared<yacut::platform::apple::MetalRenderer>();
+  if (!renderer->valid()) {
+    return;
+  }
+
+  DesktopSurfaceConfig cfg{};
+  cfg.width = 320;
+  cfg.height = 180;
+  cfg.title = "YACut Metal Subtitle Test";
+  cfg.prefer_metal = true;
+  cfg.initially_visible = false;
+  DesktopVideoSurface surface(cfg);
+  surface.set_progress_provider([] { return ProgressOverlay{0.0, "00:00.000 / 00:05.000"}; });
+  ASSERT_TRUE(surface.create().ok());
+  EXPECT_FALSE(surface.supports_direct_subtitle_overlay());
+
+  ASSERT_TRUE(surface.attach_renderer(renderer));
+  EXPECT_TRUE(surface.using_metal());
+  EXPECT_TRUE(surface.supports_direct_subtitle_overlay());
+
+  BufferHandle handle =
+      renderer->context()
+          .texture_pool(TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 320, 180})
+          .acquire();
+  ASSERT_TRUE(handle.valid());
+  FrameRef frame(std::move(handle));
+
+  const std::array<std::uint8_t, 16> sub_rgba = {
+      255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255,
+  };
+  yacut::hal::SubtitleOverlayDesc sub{};
+  sub.cpu_pixels = sub_rgba.data();
+  sub.src_width = 2;
+  sub.src_height = 2;
+  sub.src_stride = 8;
+  sub.dst_x = 16;
+  sub.dst_y = 140;
+  sub.dst_width = 80;
+  sub.dst_height = 20;
+  sub.format = PixelFormat::rgba8;
+  sub.generation = 1;
+
+  EXPECT_TRUE(surface.present_with_subtitle(VideoToken{}, frame, &sub).ok());
+  EXPECT_EQ(surface.presented(), std::uint64_t{1});
+  // 注册 progress_provider 后底部预留 44pt 进度条高度，视频呈现区高度 <= 180 - 44 = 136。
+  EXPECT_TRUE(surface.last_rect().y + surface.last_rect().height <= std::uint32_t{136});
+
+  surface.show();
+  surface.detach_renderer();
+  EXPECT_FALSE(surface.supports_direct_subtitle_overlay());
+  surface.close();
+  EXPECT_EQ(surface.run_message_loop(), 0);
+}

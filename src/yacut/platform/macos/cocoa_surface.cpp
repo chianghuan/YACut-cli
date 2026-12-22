@@ -12,7 +12,7 @@ namespace yacut::platform::macos {
 
 DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
     : window_(DesktopWindowConfig{config.width, config.height, std::move(config.title),
-                                  config.enable_hdr_edr}),
+                                  config.enable_hdr_edr, config.initially_visible}),
       presenter_(window_),
       fill_mode_(config.fill_mode),
       prefer_metal_(config.prefer_metal) {}
@@ -20,6 +20,8 @@ DesktopVideoSurface::DesktopVideoSurface(DesktopSurfaceConfig config)
 DesktopVideoSurface::~DesktopVideoSurface() { detach_renderer(); }
 
 core::Status DesktopVideoSurface::create() { return window_.create(); }
+
+void DesktopVideoSurface::show() { window_.show(); }
 
 int DesktopVideoSurface::run_message_loop() { return window_.run_message_loop(); }
 
@@ -103,8 +105,14 @@ void DesktopVideoSurface::detach_renderer() noexcept {
   }
 }
 
-core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
+core::Status DesktopVideoSurface::present(const core::VideoToken& token,
                                           const core::FrameRef& frame) {
+  return present_with_subtitle(token, frame, nullptr);
+}
+
+core::Status DesktopVideoSurface::present_with_subtitle(
+    const core::VideoToken& /*token*/, const core::FrameRef& frame,
+    const hal::SubtitleOverlayDesc* subtitle_overlay) {
   const auto* texture = frame.as<hal::GpuTexture>();
   if (texture == nullptr || texture->native_texture == nullptr || texture->width == 0 ||
       texture->height == 0) {
@@ -115,8 +123,11 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   }
 
   const auto [viewport_width, viewport_height] = window_.client_size();
+  const std::uint32_t reserved_bottom = window_.reserved_bottom_height();
+  const std::uint32_t video_area_height =
+      (viewport_height > reserved_bottom) ? (viewport_height - reserved_bottom) : viewport_height;
   const core::PresentMapping mapping = core::compute_present_mapping(
-      texture->width, texture->height, viewport_width, viewport_height, fill_mode_);
+      texture->width, texture->height, viewport_width, video_area_height, fill_mode_);
   const core::PresentRect& rect = mapping.dst;
   if (rect.width == 0 || rect.height == 0 || mapping.src.width == 0 || mapping.src.height == 0) {
     return core::ErrorCode::invalid_argument;
@@ -124,7 +135,7 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
   last_rect_ = rect;
 
   // Metal 零回读上屏快路径：锁内拷出局部 shared_ptr 保活 MetalGpuContext 与 MTLCommandQueue，
-  // 锁外提交避免与并发 detach_renderer() 发生竞态或 UAF。
+  // 锁外提交避免与并发 detach_renderer() 发生竞态或 UAF，同时零拷贝叠合 Post-ODT 字幕。
   if (texture->kind == hal::TextureKind::native_texture) {
     std::shared_ptr<hal::IRenderer> renderer_guard;
     apple::MetalGpuContext* metal_ctx = nullptr;
@@ -138,7 +149,8 @@ core::Status DesktopVideoSurface::present(const core::VideoToken& /*token*/,
     if (metal_ctx != nullptr) {
       const core::Status submitted = window_.present_metal_texture(
           texture->native_texture, metal_ctx->native_command_queue(), frame, rect.x, rect.y,
-          rect.width, rect.height, metal_ctx->track_command_completion(), texture->color);
+          rect.width, rect.height, metal_ctx->track_command_completion(), texture->color,
+          subtitle_overlay);
       if (submitted.ok()) {
         ++presented_;
       }

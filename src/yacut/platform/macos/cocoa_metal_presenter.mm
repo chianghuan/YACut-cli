@@ -71,13 +71,11 @@ hal::ColorInfo DesktopWindow::metal_display_color_space() const noexcept {
                         hal::BitDepth::bit8};
 }
 
-core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
-                                                  const void* mtl_command_queue,
-                                                  core::FrameRef frame, std::uint32_t rect_x,
-                                                  std::uint32_t rect_y, std::uint32_t rect_w,
-                                                  std::uint32_t rect_h,
-                                                  std::shared_ptr<void> completion_guard,
-                                                  const hal::ColorInfo& src_color) {
+core::Status DesktopWindow::present_metal_texture(
+    const void* mtl_texture, const void* mtl_command_queue, core::FrameRef frame,
+    std::uint32_t rect_x, std::uint32_t rect_y, std::uint32_t rect_w, std::uint32_t rect_h,
+    std::shared_ptr<void> completion_guard, const hal::ColorInfo& src_color,
+    const hal::SubtitleOverlayDesc* subtitle_overlay) {
   std::shared_ptr<apple::MetalLayerPresenter> presenter;
   std::uint32_t vp_w = 1;
   std::uint32_t vp_h = 1;
@@ -128,7 +126,8 @@ core::Status DesktopWindow::present_metal_texture(const void* mtl_texture,
   }
 
   return presenter->present_texture(mtl_texture, mtl_command_queue, std::move(frame), rect_x,
-                                    rect_y, rect_w, rect_h, std::move(completion_guard), src_color);
+                                    rect_y, rect_w, rect_h, std::move(completion_guard), src_color,
+                                    subtitle_overlay);
 }
 
 }  // namespace yacut::platform::macos
