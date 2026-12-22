@@ -35,7 +35,7 @@
 namespace yacut::platform::vulkan {
 namespace {
 
-VkDescriptorSetLayout create_sampler_set_layout(VkDevice device, std::uint32_t count) noexcept {
+VkDescriptorSetLayout create_sampler_set_layout(VkDevice device, std::uint32_t count) {
   std::vector<VkDescriptorSetLayoutBinding> bindings(count);
   for (std::uint32_t i = 0; i < count; ++i) {
     bindings[i].binding = i;
@@ -56,7 +56,7 @@ VkDescriptorSetLayout create_sampler_set_layout(VkDevice device, std::uint32_t c
 }
 
 VkDescriptorSetLayout create_color_convert_set_layout(VkDevice device,
-                                                        std::uint32_t plane_count) noexcept {
+                                                        std::uint32_t plane_count) {
   std::vector<VkDescriptorSetLayoutBinding> bindings;
   bindings.reserve(static_cast<std::size_t>(plane_count) + 1U);
   for (std::uint32_t i = 0; i < plane_count; ++i) {
@@ -109,7 +109,7 @@ VkPipelineLayout create_pipeline_layout(VkDevice device, VkDescriptorSetLayout s
 
 VkRenderPass create_offscreen_render_pass(VkDevice device, VkFormat format,
                                           VkAttachmentLoadOp load_op) noexcept {
-  VkAttachmentDescription att{};
+  VkAttachmentDescription att{};  // NOLINT(bugprone-invalid-enum-default-initialization)
   att.format = format;
   att.samples = VK_SAMPLE_COUNT_1_BIT;
   att.loadOp = load_op;
@@ -203,7 +203,7 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
   raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
   raster.lineWidth = 1.0F;
 
-  VkPipelineMultisampleStateCreateInfo msaa{};
+  VkPipelineMultisampleStateCreateInfo msaa{};  // NOLINT(bugprone-invalid-enum-default-initialization)
   msaa.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
   msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
@@ -471,58 +471,63 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
 }
 
 VulkanRenderer::Impl::~Impl() {
-  if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+  try {
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+      custom_shader.reset();
+      return;
+    }
+    ctx_impl->drain_fences();
+    VkDevice dev = ctx_impl->device;
+    {
+      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+      vkDeviceWaitIdle(dev);
+    }
+    // 严格在 vkDeviceWaitIdle 之后、rp_convert 与 VkDevice 销毁之前释放所有自定义着色器管线与纹理。
+    custom_shader.reset();
+    {
+      std::lock_guard<std::mutex> slock(slot_mutex);
+      free_slots.clear();
+      all_slots.clear();
+    }
+    for (std::size_t f = 0; f < kFormatCount; ++f) {
+      if (pso_nv12[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_nv12[f], nullptr);
+      if (pso_yuv420p[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuv420p[f], nullptr);
+      if (pso_yuva[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuva[f], nullptr);
+      if (pso_rgb[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_rgb[f], nullptr);
+      for (std::size_t b = 0; b < 4; ++b) {
+        if (pso_compose[f][b] != VK_NULL_HANDLE) {
+          vkDestroyPipeline(dev, pso_compose[f][b], nullptr);
+        }
+      }
+      if (pso_compose_blend[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_compose_blend[f], nullptr);
+      if (rp_convert[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_convert[f], nullptr);
+      if (rp_compose[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose[f], nullptr);
+      if (rp_compose_load[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose_load[f], nullptr);
+    }
+    if (layout_nv12 != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_nv12, nullptr);
+    if (layout_yuv420p != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuv420p, nullptr);
+    if (layout_yuva != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuva, nullptr);
+    if (layout_rgb != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_rgb, nullptr);
+    if (layout_compose != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_compose, nullptr);
+    if (layout_compose_blend != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(dev, layout_compose_blend, nullptr);
+    }
+    if (set_layout_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_1, nullptr);
+    if (set_layout_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_2, nullptr);
+    if (set_layout_cc_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_1, nullptr);
+    if (set_layout_cc_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_2, nullptr);
+    if (set_layout_cc_3 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_3, nullptr);
+    if (set_layout_cc_4 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_4, nullptr);
+    for (Lut3DEntry& entry : lut3d_cache) {
+      vk_destroy_lut3d_entry(dev, entry);
+    }
+    lut3d_cache.clear();
+    vk_destroy_lut3d_entry(dev, dummy_lut);
+    if (linear_sampler != VK_NULL_HANDLE) vkDestroySampler(dev, linear_sampler, nullptr);
+  } catch (...) {
     custom_shader.reset();
     return;
   }
-  ctx_impl->drain_fences();
-  VkDevice dev = ctx_impl->device;
-  {
-    std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-    vkDeviceWaitIdle(dev);
-  }
-  // 严格在 vkDeviceWaitIdle 之后、rp_convert 与 VkDevice 销毁之前释放所有自定义着色器管线与纹理。
-  custom_shader.reset();
-  {
-    std::lock_guard<std::mutex> slock(slot_mutex);
-    free_slots.clear();
-    all_slots.clear();
-  }
-  for (std::size_t f = 0; f < kFormatCount; ++f) {
-    if (pso_nv12[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_nv12[f], nullptr);
-    if (pso_yuv420p[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuv420p[f], nullptr);
-    if (pso_yuva[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_yuva[f], nullptr);
-    if (pso_rgb[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_rgb[f], nullptr);
-    for (std::size_t b = 0; b < 4; ++b) {
-      if (pso_compose[f][b] != VK_NULL_HANDLE) {
-        vkDestroyPipeline(dev, pso_compose[f][b], nullptr);
-      }
-    }
-    if (pso_compose_blend[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_compose_blend[f], nullptr);
-    if (rp_convert[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_convert[f], nullptr);
-    if (rp_compose[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose[f], nullptr);
-    if (rp_compose_load[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose_load[f], nullptr);
-  }
-  if (layout_nv12 != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_nv12, nullptr);
-  if (layout_yuv420p != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuv420p, nullptr);
-  if (layout_yuva != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuva, nullptr);
-  if (layout_rgb != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_rgb, nullptr);
-  if (layout_compose != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_compose, nullptr);
-  if (layout_compose_blend != VK_NULL_HANDLE) {
-    vkDestroyPipelineLayout(dev, layout_compose_blend, nullptr);
-  }
-  if (set_layout_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_1, nullptr);
-  if (set_layout_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_2, nullptr);
-  if (set_layout_cc_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_1, nullptr);
-  if (set_layout_cc_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_2, nullptr);
-  if (set_layout_cc_3 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_3, nullptr);
-  if (set_layout_cc_4 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_4, nullptr);
-  for (Lut3DEntry& entry : lut3d_cache) {
-    vk_destroy_lut3d_entry(dev, entry);
-  }
-  lut3d_cache.clear();
-  vk_destroy_lut3d_entry(dev, dummy_lut);
-  if (linear_sampler != VK_NULL_HANDLE) vkDestroySampler(dev, linear_sampler, nullptr);
 }
 
 VkImageView VulkanRenderer::Impl::ensure_color_lut_view(
@@ -530,29 +535,36 @@ VkImageView VulkanRenderer::Impl::ensure_color_lut_view(
   if (lut == nullptr || !lut->valid() || ctx_impl == nullptr) {
     return dummy_lut.view;
   }
-  std::lock_guard<std::mutex> lock(lut_mutex);
-  for (const Lut3DEntry& entry : lut3d_cache) {
-    if (entry.hash == lut->hash && entry.edge_size == lut->edge_size &&
-        entry.view != VK_NULL_HANDLE) {
-      return entry.view;
-    }
-  }
   Lut3DEntry uploaded{};
-  if (!vk_upload_lut3d_entry(*ctx_impl, lut->edge_size, lut->rgba.data(), lut->hash,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, uploaded)) {
+  try {
+    std::lock_guard<std::mutex> lock(lut_mutex);
+    for (const Lut3DEntry& entry : lut3d_cache) {
+      if (entry.hash == lut->hash && entry.edge_size == lut->edge_size &&
+          entry.view != VK_NULL_HANDLE) {
+        return entry.view;
+      }
+    }
+    if (!vk_upload_lut3d_entry(*ctx_impl, lut->edge_size, lut->rgba.data(), lut->hash,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, uploaded)) {
+      return dummy_lut.view;
+    }
+    constexpr std::size_t kMaxCachedLuts = 8U;
+    if (lut3d_cache.size() >= kMaxCachedLuts) {
+      {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        vkDeviceWaitIdle(ctx_impl->device);
+      }
+      vk_destroy_lut3d_entry(ctx_impl->device, lut3d_cache.front());
+      lut3d_cache.erase(lut3d_cache.begin());
+    }
+    lut3d_cache.push_back(uploaded);
+    return uploaded.view;
+  } catch (...) {
+    if (ctx_impl->device != VK_NULL_HANDLE) {
+      vk_destroy_lut3d_entry(ctx_impl->device, uploaded);
+    }
     return dummy_lut.view;
   }
-  constexpr std::size_t kMaxCachedLuts = 8U;
-  if (lut3d_cache.size() >= kMaxCachedLuts) {
-    {
-      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-      vkDeviceWaitIdle(ctx_impl->device);
-    }
-    vk_destroy_lut3d_entry(ctx_impl->device, lut3d_cache.front());
-    lut3d_cache.erase(lut3d_cache.begin());
-  }
-  lut3d_cache.push_back(uploaded);
-  return uploaded.view;
 }
 
 CommandSlot* VulkanRenderer::Impl::acquire_slot() {
@@ -611,11 +623,15 @@ CommandSlot* VulkanRenderer::Impl::acquire_slot() {
 }
 
 void VulkanRenderer::Impl::release_slot(CommandSlot* slot) noexcept {
-  if (slot == nullptr) {
+  try {
+    if (slot == nullptr) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(slot_mutex);
+    free_slots.push_back(slot);
+  } catch (...) {
     return;
   }
-  std::lock_guard<std::mutex> lock(slot_mutex);
-  free_slots.push_back(slot);
 }
 
 VulkanRenderer::VulkanRenderer(VulkanContextOptions options)
@@ -650,15 +666,21 @@ hal::ICustomShaderRenderer* VulkanRenderer::custom_shader_renderer() noexcept {
 void VulkanRenderer::reset_pools() noexcept { context_.clear_pools(); }
 
 void VulkanRenderer::trim_caches() noexcept {
-  if (impl_ != nullptr && impl_->ctx_impl != nullptr && impl_->ctx_impl->device != VK_NULL_HANDLE) {
-    VkDevice dev = impl_->ctx_impl->device;
-    std::lock_guard<std::mutex> slock(impl_->slot_mutex);
-    for (CommandSlot* slot : impl_->free_slots) {
-      if (slot != nullptr && slot->ubo_buffer != VK_NULL_HANDLE) {
-        vk_destroy_mapped_buffer(dev, slot->ubo_buffer, slot->ubo_memory, slot->ubo_mapped,
-                                 slot->ubo_capacity);
+  try {
+    if (impl_ != nullptr && impl_->ctx_impl != nullptr &&
+        impl_->ctx_impl->device != VK_NULL_HANDLE) {
+      VkDevice dev = impl_->ctx_impl->device;
+      std::lock_guard<std::mutex> slock(impl_->slot_mutex);
+      for (CommandSlot* slot : impl_->free_slots) {
+        if (slot != nullptr && slot->ubo_buffer != VK_NULL_HANDLE) {
+          vk_destroy_mapped_buffer(dev, slot->ubo_buffer, slot->ubo_memory, slot->ubo_mapped,
+                                   slot->ubo_capacity);
+        }
       }
     }
+  } catch (...) {
+    context_.trim_caches();
+    return;
   }
   context_.trim_caches();
 }

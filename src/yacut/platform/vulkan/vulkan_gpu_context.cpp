@@ -67,7 +67,7 @@ std::vector<VkDevice>& lost_devices_list() noexcept {
   return lost;
 }
 
-void note_device_lost(VkDevice dev) noexcept {
+void note_device_lost(VkDevice dev) {
   if (dev == VK_NULL_HANDLE) {
     return;
   }
@@ -78,7 +78,7 @@ void note_device_lost(VkDevice dev) noexcept {
   }
 }
 
-bool is_device_lost_handle(VkDevice dev) noexcept {
+bool is_device_lost_handle(VkDevice dev) {
   if (dev == VK_NULL_HANDLE) {
     return false;
   }
@@ -87,7 +87,7 @@ bool is_device_lost_handle(VkDevice dev) noexcept {
   return std::find(lost.begin(), lost.end(), dev) != lost.end();
 }
 
-void forget_device_handle(VkDevice dev) noexcept {
+void forget_device_handle(VkDevice dev) {
   if (dev == VK_NULL_HANDLE) {
     return;
   }
@@ -108,112 +108,118 @@ VulkanGpuContext::Impl::Impl(VulkanContextOptions opts)
 }
 
 VulkanGpuContext::Impl::~Impl() {
-  // 严格先停并排空 gpu_pool 工作线程，确保所有在途渲染/上传任务结束后再拆监控线程与 GPU 资源。
-  gpu_pool.stop();
-  drain_fences();
-  {
-    std::lock_guard<std::mutex> lock(watcher_mutex);
-    watcher_stop = true;
-  }
-  watcher_cv.notify_all();
-  if (watcher_thread.joinable()) {
-    watcher_thread.join();
-  }
+  try {
+    // 严格先停并排空 gpu_pool 工作线程，确保所有在途渲染/上传任务结束后再拆监控线程与 GPU 资源。
+    gpu_pool.stop();
+    drain_fences();
+    {
+      std::lock_guard<std::mutex> lock(watcher_mutex);
+      watcher_stop = true;
+    }
+    watcher_cv.notify_all();
+    if (watcher_thread.joinable()) {
+      watcher_thread.join();
+    }
 
-  clear_pools();
+    clear_pools();
 
-  if (device != VK_NULL_HANDLE) {
-    std::lock_guard<std::mutex> rlock(readback_mutex);
-    std::lock_guard<std::mutex> qlock(queue_mutex);
-    if (vkDeviceWaitIdle != nullptr) {
-      vkDeviceWaitIdle(device);
+    if (device != VK_NULL_HANDLE) {
+      std::lock_guard<std::mutex> rlock(readback_mutex);
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (vkDeviceWaitIdle != nullptr) {
+        vkDeviceWaitIdle(device);
+      }
+      for (ReadbackSlot& slot : readback_slots) {
+        if (slot.ubo_mapped != nullptr && slot.ubo_memory != VK_NULL_HANDLE) {
+          vkUnmapMemory(device, slot.ubo_memory);
+          slot.ubo_mapped = nullptr;
+        }
+        if (slot.ubo_buffer != VK_NULL_HANDLE) {
+          vkDestroyBuffer(device, slot.ubo_buffer, nullptr);
+          slot.ubo_buffer = VK_NULL_HANDLE;
+        }
+        if (slot.ubo_memory != VK_NULL_HANDLE) {
+          vkFreeMemory(device, slot.ubo_memory, nullptr);
+          slot.ubo_memory = VK_NULL_HANDLE;
+        }
+        if (slot.device_buffer != VK_NULL_HANDLE) {
+          vkDestroyBuffer(device, slot.device_buffer, nullptr);
+          slot.device_buffer = VK_NULL_HANDLE;
+        }
+        if (slot.device_memory != VK_NULL_HANDLE) {
+          vkFreeMemory(device, slot.device_memory, nullptr);
+          slot.device_memory = VK_NULL_HANDLE;
+        }
+        if (slot.desc_pool != VK_NULL_HANDLE) {
+          vkDestroyDescriptorPool(device, slot.desc_pool, nullptr);
+          slot.desc_pool = VK_NULL_HANDLE;
+          slot.desc_set = VK_NULL_HANDLE;
+        }
+        if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE) {
+          vkUnmapMemory(device, slot.memory);
+          slot.mapped = nullptr;
+        }
+        if (slot.buffer != VK_NULL_HANDLE) {
+          vkDestroyBuffer(device, slot.buffer, nullptr);
+          slot.buffer = VK_NULL_HANDLE;
+        }
+        if (slot.memory != VK_NULL_HANDLE) {
+          vkFreeMemory(device, slot.memory, nullptr);
+          slot.memory = VK_NULL_HANDLE;
+        }
+        if (slot.fence != VK_NULL_HANDLE) {
+          vkDestroyFence(device, slot.fence, nullptr);
+          slot.fence = VK_NULL_HANDLE;
+        }
+        if (slot.cmd_pool != VK_NULL_HANDLE) {
+          vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
+          slot.cmd_pool = VK_NULL_HANDLE;
+          slot.cmd = VK_NULL_HANDLE;
+        }
+      }
+      readback_slots.clear();
+      destroy_readback_compute_resources();
+      for (UploadSlot& slot : upload_slots) {
+        if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE) {
+          vkUnmapMemory(device, slot.memory);
+          slot.mapped = nullptr;
+        }
+        if (slot.buffer != VK_NULL_HANDLE) {
+          vkDestroyBuffer(device, slot.buffer, nullptr);
+          slot.buffer = VK_NULL_HANDLE;
+        }
+        if (slot.memory != VK_NULL_HANDLE) {
+          vkFreeMemory(device, slot.memory, nullptr);
+          slot.memory = VK_NULL_HANDLE;
+        }
+        if (slot.fence != VK_NULL_HANDLE) {
+          vkDestroyFence(device, slot.fence, nullptr);
+          slot.fence = VK_NULL_HANDLE;
+        }
+        if (slot.cmd_pool != VK_NULL_HANDLE) {
+          vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
+          slot.cmd_pool = VK_NULL_HANDLE;
+          slot.cmd = VK_NULL_HANDLE;
+        }
+      }
+      upload_slots.clear();
+      if (timeline_sem != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device, timeline_sem, nullptr);
+        timeline_sem = VK_NULL_HANDLE;
+      }
     }
-    for (ReadbackSlot& slot : readback_slots) {
-      if (slot.ubo_mapped != nullptr && slot.ubo_memory != VK_NULL_HANDLE) {
-        vkUnmapMemory(device, slot.ubo_memory);
-        slot.ubo_mapped = nullptr;
-      }
-      if (slot.ubo_buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, slot.ubo_buffer, nullptr);
-        slot.ubo_buffer = VK_NULL_HANDLE;
-      }
-      if (slot.ubo_memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, slot.ubo_memory, nullptr);
-        slot.ubo_memory = VK_NULL_HANDLE;
-      }
-      if (slot.device_buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, slot.device_buffer, nullptr);
-        slot.device_buffer = VK_NULL_HANDLE;
-      }
-      if (slot.device_memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, slot.device_memory, nullptr);
-        slot.device_memory = VK_NULL_HANDLE;
-      }
-      if (slot.desc_pool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(device, slot.desc_pool, nullptr);
-        slot.desc_pool = VK_NULL_HANDLE;
-        slot.desc_set = VK_NULL_HANDLE;
-      }
-      if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE) {
-        vkUnmapMemory(device, slot.memory);
-        slot.mapped = nullptr;
-      }
-      if (slot.buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, slot.buffer, nullptr);
-        slot.buffer = VK_NULL_HANDLE;
-      }
-      if (slot.memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, slot.memory, nullptr);
-        slot.memory = VK_NULL_HANDLE;
-      }
-      if (slot.fence != VK_NULL_HANDLE) {
-        vkDestroyFence(device, slot.fence, nullptr);
-        slot.fence = VK_NULL_HANDLE;
-      }
-      if (slot.cmd_pool != VK_NULL_HANDLE) {
-        vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
-        slot.cmd_pool = VK_NULL_HANDLE;
-        slot.cmd = VK_NULL_HANDLE;
-      }
-    }
-    readback_slots.clear();
-    destroy_readback_compute_resources();
-    for (UploadSlot& slot : upload_slots) {
-      if (slot.mapped != nullptr && slot.memory != VK_NULL_HANDLE) {
-        vkUnmapMemory(device, slot.memory);
-        slot.mapped = nullptr;
-      }
-      if (slot.buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(device, slot.buffer, nullptr);
-        slot.buffer = VK_NULL_HANDLE;
-      }
-      if (slot.memory != VK_NULL_HANDLE) {
-        vkFreeMemory(device, slot.memory, nullptr);
-        slot.memory = VK_NULL_HANDLE;
-      }
-      if (slot.fence != VK_NULL_HANDLE) {
-        vkDestroyFence(device, slot.fence, nullptr);
-        slot.fence = VK_NULL_HANDLE;
-      }
-      if (slot.cmd_pool != VK_NULL_HANDLE) {
-        vkDestroyCommandPool(device, slot.cmd_pool, nullptr);
-        slot.cmd_pool = VK_NULL_HANDLE;
-        slot.cmd = VK_NULL_HANDLE;
-      }
-    }
-    upload_slots.clear();
-    if (timeline_sem != VK_NULL_HANDLE) {
-      vkDestroySemaphore(device, timeline_sem, nullptr);
-      timeline_sem = VK_NULL_HANDLE;
-    }
+
+    // VkDevice 与 VkInstance 交由 device_holder 统一销毁：无残留纹理时当场释放，
+    // 若仍有池外 FrameRef 存活则自动保活至最后一张 VulkanTextureStorage 销毁后再释放。
+    forget_device_handle(device);
+    device = VK_NULL_HANDLE;
+    instance = VK_NULL_HANDLE;
+    device_holder.reset();
+  } catch (...) {
+    device = VK_NULL_HANDLE;
+    instance = VK_NULL_HANDLE;
+    device_holder.reset();
   }
-
-  // VkDevice 与 VkInstance 交由 device_holder 统一销毁：无残留纹理时当场释放，
-  // 若仍有池外 FrameRef 存活则自动保活至最后一张 VulkanTextureStorage 销毁后再释放。
-  forget_device_handle(device);
-  device = VK_NULL_HANDLE;
-  instance = VK_NULL_HANDLE;
-  device_holder.reset();
 }
 
 bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions& opts) {
@@ -507,65 +513,76 @@ std::uint64_t VulkanGpuContext::Impl::next_timeline_seq_locked() noexcept {
 
 bool VulkanGpuContext::Impl::submit_locked(VkCommandBuffer cmd, VkFence fence,
                                            std::uint64_t wait_seq, std::uint64_t signal_seq) noexcept {
-  if (is_device_lost_handle(device)) {
+  try {
+    if (is_device_lost_handle(device)) {
+      if (signal_seq > 0 && signal_seq == timeline_value) {
+        --timeline_value;
+      }
+      return false;
+    }
+    VkTimelineSemaphoreSubmitInfo timeline_submit{};
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+
+    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    std::uint64_t wait_value = wait_seq;
+    std::uint64_t signal_value = signal_seq;
+    if (timeline_sem != VK_NULL_HANDLE) {
+      timeline_submit.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+      timeline_submit.signalSemaphoreValueCount = 1;
+      timeline_submit.pSignalSemaphoreValues = &signal_value;
+      submit.pNext = &timeline_submit;
+      submit.signalSemaphoreCount = 1;
+      submit.pSignalSemaphores = &timeline_sem;
+      if (wait_seq > 0) {
+        timeline_submit.waitSemaphoreValueCount = 1;
+        timeline_submit.pWaitSemaphoreValues = &wait_value;
+        submit.waitSemaphoreCount = 1;
+        submit.pWaitSemaphores = &timeline_sem;
+        submit.pWaitDstStageMask = &wait_stage;
+      }
+    }
+    const VkResult submit_res = vkQueueSubmit(graphics_queue, 1, &submit, fence);
+    if (submit_res == VK_ERROR_DEVICE_LOST) {
+      note_device_lost(device);
+    }
+    const bool submitted = (submit_res == VK_SUCCESS);
+    if (!submitted && signal_seq > 0 && signal_seq == timeline_value) {
+      --timeline_value;
+    }
+    return submitted;
+  } catch (...) {
     if (signal_seq > 0 && signal_seq == timeline_value) {
       --timeline_value;
     }
     return false;
   }
-  VkTimelineSemaphoreSubmitInfo timeline_submit{};
-  VkSubmitInfo submit{};
-  submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-  submit.commandBufferCount = 1;
-  submit.pCommandBuffers = &cmd;
-
-  VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-  std::uint64_t wait_value = wait_seq;
-  std::uint64_t signal_value = signal_seq;
-  if (timeline_sem != VK_NULL_HANDLE) {
-    timeline_submit.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-    timeline_submit.signalSemaphoreValueCount = 1;
-    timeline_submit.pSignalSemaphoreValues = &signal_value;
-    submit.pNext = &timeline_submit;
-    submit.signalSemaphoreCount = 1;
-    submit.pSignalSemaphores = &timeline_sem;
-    if (wait_seq > 0) {
-      timeline_submit.waitSemaphoreValueCount = 1;
-      timeline_submit.pWaitSemaphoreValues = &wait_value;
-      submit.waitSemaphoreCount = 1;
-      submit.pWaitSemaphores = &timeline_sem;
-      submit.pWaitDstStageMask = &wait_stage;
-    }
-  }
-  const VkResult submit_res = vkQueueSubmit(graphics_queue, 1, &submit, fence);
-  if (submit_res == VK_ERROR_DEVICE_LOST) {
-    note_device_lost(device);
-  }
-  const bool submitted = (submit_res == VK_SUCCESS);
-  if (!submitted && signal_seq > 0 && signal_seq == timeline_value) {
-    --timeline_value;
-  }
-  return submitted;
 }
 
 bool VulkanGpuContext::Impl::wait_timeline(std::uint64_t seq) noexcept {
-  if (seq == 0 || timeline_sem == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
-    return true;
-  }
-  if (is_device_lost_handle(device)) {
+  try {
+    if (seq == 0 || timeline_sem == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
+      return true;
+    }
+    if (is_device_lost_handle(device)) {
+      return false;
+    }
+    constexpr std::uint64_t kWaitCpuTimeoutNs = 2'000'000'000ULL;  // 2s 上限，防止驱动异常导致呈现/回读线程永久死锁
+    VkSemaphoreWaitInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+    info.semaphoreCount = 1;
+    info.pSemaphores = &timeline_sem;
+    info.pValues = &seq;
+    const VkResult wait_res = vkWaitSemaphores(device, &info, kWaitCpuTimeoutNs);
+    if (wait_res == VK_ERROR_DEVICE_LOST) {
+      note_device_lost(device);
+    }
+    return wait_res == VK_SUCCESS;
+  } catch (...) {
     return false;
   }
-  constexpr std::uint64_t kWaitCpuTimeoutNs = 2'000'000'000ULL;  // 2s 上限，防止驱动异常导致呈现/回读线程永久死锁
-  VkSemaphoreWaitInfo info{};
-  info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-  info.semaphoreCount = 1;
-  info.pSemaphores = &timeline_sem;
-  info.pValues = &seq;
-  const VkResult wait_res = vkWaitSemaphores(device, &info, kWaitCpuTimeoutNs);
-  if (wait_res == VK_ERROR_DEVICE_LOST) {
-    note_device_lost(device);
-  }
-  return wait_res == VK_SUCCESS;
 }
 
 void VulkanGpuContext::Impl::enqueue_fence(VkFence fence,
@@ -579,11 +596,15 @@ void VulkanGpuContext::Impl::enqueue_fence(VkFence fence,
 }
 
 void VulkanGpuContext::Impl::drain_fences() noexcept {
-  if (!watcher_thread.joinable()) {
+  try {
+    if (!watcher_thread.joinable()) {
+      return;
+    }
+    std::unique_lock<std::mutex> lock(watcher_mutex);
+    watcher_cv.wait(lock, [this] { return pending_fences.empty(); });
+  } catch (...) {
     return;
   }
-  std::unique_lock<std::mutex> lock(watcher_mutex);
-  watcher_cv.wait(lock, [this] { return pending_fences.empty(); });
 }
 
 void VulkanGpuContext::Impl::watcher_loop() {
@@ -626,30 +647,34 @@ void VulkanGpuContext::Impl::watcher_loop() {
 }
 
 void VulkanGpuContext::Impl::clear_pools() noexcept {
-  drain_fences();
-  std::vector<core::FrameRef> released_uploads;
-  if (device != VK_NULL_HANDLE) {
-    std::lock_guard<std::mutex> qlock(queue_mutex);
-    if (vkDeviceWaitIdle != nullptr) {
-      vkDeviceWaitIdle(device);
-    }
-    for (UploadSlot& slot : upload_slots) {
-      slot.in_flight = false;
-      if (slot.held_target.valid()) {
-        released_uploads.push_back(std::move(slot.held_target));
+  try {
+    drain_fences();
+    std::vector<core::FrameRef> released_uploads;
+    if (device != VK_NULL_HANDLE) {
+      std::lock_guard<std::mutex> qlock(queue_mutex);
+      if (vkDeviceWaitIdle != nullptr) {
+        vkDeviceWaitIdle(device);
+      }
+      for (UploadSlot& slot : upload_slots) {
+        slot.in_flight = false;
+        if (slot.held_target.valid()) {
+          released_uploads.push_back(std::move(slot.held_target));
+        }
       }
     }
+    released_uploads.clear();
+    std::vector<PoolEntry> old_pools;
+    std::unique_ptr<core::FrameBufferPool> old_ext_pool;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex);
+      old_pools.swap(pools);
+      old_ext_pool.swap(imported_external_pool);
+    }
+    old_ext_pool.reset();
+    old_pools.clear();
+  } catch (...) {
+    return;
   }
-  released_uploads.clear();
-  std::vector<PoolEntry> old_pools;
-  std::unique_ptr<core::FrameBufferPool> old_ext_pool;
-  {
-    std::lock_guard<std::mutex> lock(queue_mutex);
-    old_pools.swap(pools);
-    old_ext_pool.swap(imported_external_pool);
-  }
-  old_ext_pool.reset();
-  old_pools.clear();
 }
 
 VulkanGpuContext::VulkanGpuContext(VulkanContextOptions options)
@@ -663,12 +688,20 @@ bool VulkanGpuContext::valid() const noexcept {
 }
 
 bool VulkanGpuContext::device_lost() const noexcept {
-  return impl_ != nullptr && is_device_lost_handle(impl_->device);
+  try {
+    return impl_ != nullptr && is_device_lost_handle(impl_->device);
+  } catch (...) {
+    return false;
+  }
 }
 
 void VulkanGpuContext::mark_device_lost() noexcept {
-  if (impl_ != nullptr) {
-    note_device_lost(impl_->device);
+  try {
+    if (impl_ != nullptr) {
+      note_device_lost(impl_->device);
+    }
+  } catch (...) {
+    return;
   }
 }
 
@@ -812,67 +845,71 @@ core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
 void VulkanGpuContext::clear_pools() noexcept { impl_->clear_pools(); }
 
 void VulkanGpuContext::trim_caches() noexcept {
-  if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
-    return;
-  }
-  VkDevice dev = impl_->device;
+  try {
+    if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
+      return;
+    }
+    VkDevice dev = impl_->device;
 
-  // 1) 非阻塞回收已完成上传槽的 staging 缓冲与目标帧持有引用（绝不破坏在途 GPU 上传）。
-  std::vector<core::FrameRef> released_targets;
-  {
-    std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
-    for (Impl::UploadSlot& slot : impl_->upload_slots) {
-      if (slot.in_flight && slot.fence != VK_NULL_HANDLE) {
-        const VkResult wait_res = vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, 0);
-        if (wait_res == VK_ERROR_DEVICE_LOST) {
-          note_device_lost(dev);
-        } else if (wait_res == VK_SUCCESS) {
-          slot.in_flight = false;
-          if (slot.held_target.valid()) {
-            released_targets.push_back(std::move(slot.held_target));
+    // 1) 非阻塞回收已完成上传槽的 staging 缓冲与目标帧持有引用（绝不破坏在途 GPU 上传）。
+    std::vector<core::FrameRef> released_targets;
+    {
+      std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+      for (Impl::UploadSlot& slot : impl_->upload_slots) {
+        if (slot.in_flight && slot.fence != VK_NULL_HANDLE) {
+          const VkResult wait_res = vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, 0);
+          if (wait_res == VK_ERROR_DEVICE_LOST) {
+            note_device_lost(dev);
+          } else if (wait_res == VK_SUCCESS) {
+            slot.in_flight = false;
+            if (slot.held_target.valid()) {
+              released_targets.push_back(std::move(slot.held_target));
+            }
           }
         }
+        if (!slot.in_flight && slot.buffer != VK_NULL_HANDLE) {
+          vk_destroy_mapped_buffer(dev, slot.buffer, slot.memory, slot.mapped, slot.capacity);
+        }
       }
-      if (!slot.in_flight && slot.buffer != VK_NULL_HANDLE) {
+    }
+    // 锁外释放目标帧引用，使归零后的纹理及时回收到空闲池供下一步裁剪。
+    released_targets.clear();
+
+    // 2) 仅裁剪各纹理池的空闲保留槽位（已借出/在途帧由 BufferHandle 引用计数保活不受影响）。
+    {
+      std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+      for (Impl::PoolEntry& entry : impl_->pools) {
+        if (entry.pool) {
+          entry.pool->clear_retained();
+        }
+      }
+      if (impl_->imported_external_pool) {
+        impl_->imported_external_pool->clear_retained();
+      }
+    }
+
+    // 3) 裁剪空闲回读 staging / device 缓冲与导出平台缓冲空闲池（readback_mutex 保证无在途回读）。
+    {
+      std::lock_guard<std::mutex> rlock(impl_->readback_mutex);
+      if (impl_->exported_platform_pool) {
+        impl_->exported_platform_pool->clear_retained();
+      }
+      for (Impl::ReadbackSlot& slot : impl_->readback_slots) {
         vk_destroy_mapped_buffer(dev, slot.buffer, slot.memory, slot.mapped, slot.capacity);
+        if (slot.device_buffer != VK_NULL_HANDLE) {
+          vkDestroyBuffer(dev, slot.device_buffer, nullptr);
+          slot.device_buffer = VK_NULL_HANDLE;
+        }
+        if (slot.device_memory != VK_NULL_HANDLE) {
+          vkFreeMemory(dev, slot.device_memory, nullptr);
+          slot.device_memory = VK_NULL_HANDLE;
+        }
+        slot.device_capacity = 0;
+        slot.needs_invalidate = false;
       }
     }
-  }
-  // 锁外释放目标帧引用，使归零后的纹理及时回收到空闲池供下一步裁剪。
-  released_targets.clear();
-
-  // 2) 仅裁剪各纹理池的空闲保留槽位（已借出/在途帧由 BufferHandle 引用计数保活不受影响）。
-  {
-    std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
-    for (Impl::PoolEntry& entry : impl_->pools) {
-      if (entry.pool) {
-        entry.pool->clear_retained();
-      }
-    }
-    if (impl_->imported_external_pool) {
-      impl_->imported_external_pool->clear_retained();
-    }
-  }
-
-  // 3) 裁剪空闲回读 staging / device 缓冲与导出平台缓冲空闲池（readback_mutex 保证无在途回读）。
-  {
-    std::lock_guard<std::mutex> rlock(impl_->readback_mutex);
-    if (impl_->exported_platform_pool) {
-      impl_->exported_platform_pool->clear_retained();
-    }
-    for (Impl::ReadbackSlot& slot : impl_->readback_slots) {
-      vk_destroy_mapped_buffer(dev, slot.buffer, slot.memory, slot.mapped, slot.capacity);
-      if (slot.device_buffer != VK_NULL_HANDLE) {
-        vkDestroyBuffer(dev, slot.device_buffer, nullptr);
-        slot.device_buffer = VK_NULL_HANDLE;
-      }
-      if (slot.device_memory != VK_NULL_HANDLE) {
-        vkFreeMemory(dev, slot.device_memory, nullptr);
-        slot.device_memory = VK_NULL_HANDLE;
-      }
-      slot.device_capacity = 0;
-      slot.needs_invalidate = false;
-    }
+  } catch (...) {
+    return;
   }
 }
 

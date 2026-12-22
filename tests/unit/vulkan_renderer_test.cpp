@@ -137,7 +137,7 @@ TEST(VulkanRenderer, ImportAndGpuColorConvertNv12WorksEndToEnd) {
   ASSERT_TRUE(converted.value().frame.valid());
 
   const auto px = readback_texture(renderer, converted.value().frame, kW, kH);
-  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW * kH * 4U));
+  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW) * kH * 4U);
   EXPECT_NEAR(px[0], 255, 5);  // B
   EXPECT_NEAR(px[1], 0, 5);    // G
   EXPECT_NEAR(px[2], 0, 5);    // R
@@ -151,7 +151,7 @@ TEST(VulkanRenderer, ReadbackNativeTextureSupportsBgraRgbaAndStride) {
   }
 
   // 4x2 BGRA 纯色输入（B=30, G=120, R=220, A=255）
-  std::vector<std::uint8_t> src(4U * 2U * 4U);
+  std::vector<std::uint8_t> src(std::size_t{4} * 2U * 4U);
   for (std::size_t i = 0; i < 8; ++i) {
     src[i * 4 + 0] = 30;
     src[i * 4 + 1] = 120;
@@ -180,7 +180,7 @@ TEST(VulkanRenderer, ReadbackNativeTextureSupportsBgraRgbaAndStride) {
   ASSERT_TRUE(rendered.value().frame.valid());
 
   // 1) 紧密 BGRA8 回读
-  std::vector<std::uint8_t> bgra(4U * 2U * 4U, 0);
+  std::vector<std::uint8_t> bgra(std::size_t{4} * 2U * 4U, 0);
   yacut::hal::ReadbackTarget t_bgra{bgra.data(), 0, 4, 2, PixelFormat::bgra8};
   ASSERT_TRUE(renderer.context().readback(rendered.value().frame, t_bgra).ok());
   EXPECT_NEAR(bgra[0], 30, 2);
@@ -209,7 +209,7 @@ TEST(VulkanRenderer, FrameRefOutlivingContextDestroysSafely) {
       return;
     }
 
-    std::vector<std::uint8_t> src(4U * 4U * 4U, 128);
+    std::vector<std::uint8_t> src(std::size_t{4} * 4U * 4U, 128);
     ExternalTexture ext;
     ext.native_handle = src.data();
     ext.kind = TextureKind::cpu_buffer;
@@ -306,8 +306,8 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
   constexpr std::uint32_t kH = 4;
 
   // 1) SDR BGRA8 场景（纯黑）+ 局部矩形 (2,1,4,2) 50% 透明白字幕 → 线性显示光 sRGB(0.5) ≈ 188，矩形外保持 0
-  std::vector<std::uint8_t> black_bgra(kW * kH * 4U, 0);
-  for (std::size_t i = 0; i < kW * kH; ++i) {
+  std::vector<std::uint8_t> black_bgra(static_cast<std::size_t>(kW) * kH * 4U, 0);
+  for (std::size_t i = 0; i < static_cast<std::size_t>(kW) * kH; ++i) {
     black_bgra[i * 4 + 3] = 255;
   }
   ExternalTexture ext;
@@ -332,7 +332,7 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
       yacut::core::sync_wait(renderer.compositor_renderer()->render(req, VideoToken{}));
   ASSERT_TRUE(rendered_sdr.has_value());
 
-  std::vector<std::uint8_t> sub_rgba(4U * 2U * 4U);
+  std::vector<std::uint8_t> sub_rgba(std::size_t{4} * 2U * 4U);
   for (std::size_t i = 0; i < 8U; ++i) {
     sub_rgba[i * 4 + 0] = 255;
     sub_rgba[i * 4 + 1] = 255;
@@ -351,7 +351,7 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
   sub.reference_white_nits = 203.0F;
   sub.generation = 1;
 
-  std::vector<std::uint8_t> out_bgra(kW * kH * 4U, 0);
+  std::vector<std::uint8_t> out_bgra(static_cast<std::size_t>(kW) * kH * 4U, 0);
   yacut::hal::ReadbackTarget t_sdr{};
   t_sdr.data = out_bgra.data();
   t_sdr.width = kW;
@@ -365,7 +365,7 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
   EXPECT_EQ(out_bgra[1], 0);
   EXPECT_EQ(out_bgra[2], 0);
   EXPECT_EQ(out_bgra[3], 255);
-  const std::size_t idx_in = (1U * kW + 3U) * 4U;
+  const std::size_t idx_in = (std::size_t{1} * kW + 3U) * 4U;
   const float expected_srgb = cm::linear_to_srgb(128.0F / 255.0F) * 255.0F;
   EXPECT_NEAR(out_bgra[idx_in + 0], expected_srgb, 3.0F);
   EXPECT_NEAR(out_bgra[idx_in + 1], expected_srgb, 3.0F);
@@ -389,8 +389,8 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
   full_sub.dst_height = kH;
   full_sub.generation = 2;
 
-  std::vector<std::uint16_t> y_p010(kW * kH, 0);
-  std::vector<std::uint16_t> uv_p010((kW / 2U) * (kH / 2U) * 2U, 0);
+  std::vector<std::uint16_t> y_p010(static_cast<std::size_t>(kW) * kH, 0);
+  std::vector<std::uint16_t> uv_p010(static_cast<std::size_t>(kW / 2U) * (kH / 2U) * 2U, 0);
   yacut::hal::ReadbackTarget t_p010{};
   t_p010.data = reinterpret_cast<std::uint8_t*>(y_p010.data());
   t_p010.width = kW;
@@ -419,7 +419,7 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
       yacut::core::sync_wait(renderer.compositor_renderer()->render(alpha_req, VideoToken{}));
   ASSERT_TRUE(rendered_alpha.has_value());
 
-  std::vector<std::uint8_t> out_alpha(kW * kH * 4U, 0);
+  std::vector<std::uint8_t> out_alpha(static_cast<std::size_t>(kW) * kH * 4U, 0);
   yacut::hal::ReadbackTarget t_alpha{};
   t_alpha.data = out_alpha.data();
   t_alpha.width = kW;
@@ -446,8 +446,8 @@ TEST(VulkanRenderer, TrimCachesReleasesIdleBuffersWithoutInvalidatingLiveFrames)
 
   constexpr std::uint32_t kW = 8;
   constexpr std::uint32_t kH = 4;
-  std::vector<std::uint8_t> src(kW * kH * 4U);
-  for (std::size_t i = 0; i < kW * kH; ++i) {
+  std::vector<std::uint8_t> src(static_cast<std::size_t>(kW) * kH * 4U);
+  for (std::size_t i = 0; i < static_cast<std::size_t>(kW) * kH; ++i) {
     src[i * 4 + 0] = 40;
     src[i * 4 + 1] = 150;
     src[i * 4 + 2] = 210;
@@ -490,7 +490,7 @@ TEST(VulkanRenderer, TrimCachesReleasesIdleBuffersWithoutInvalidatingLiveFrames)
 
   // 已借出的 live 帧不受 trim_caches 影响，可继续正确回读。
   const auto px = readback_texture(renderer, live.value().frame, kW, kH);
-  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW * kH * 4U));
+  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW) * kH * 4U);
   EXPECT_NEAR(px[0], 40, 2);
   EXPECT_NEAR(px[1], 150, 2);
   EXPECT_NEAR(px[2], 210, 2);
@@ -512,7 +512,7 @@ TEST(VulkanRenderer, DeviceLostStatePropagatesExplicitErrorCode) {
   auto& vk_ctx = renderer.vulkan_context();
   EXPECT_FALSE(vk_ctx.device_lost());
 
-  std::vector<std::uint8_t> src(4U * 4U * 4U, 200);
+  std::vector<std::uint8_t> src(std::size_t{4} * 4U * 4U, 200);
   ExternalTexture ext;
   ext.native_handle = src.data();
   ext.kind = TextureKind::cpu_buffer;
@@ -530,7 +530,7 @@ TEST(VulkanRenderer, DeviceLostStatePropagatesExplicitErrorCode) {
   EXPECT_FALSE(import_after_loss.has_value());
   EXPECT_EQ(import_after_loss.error(), yacut::core::ErrorCode::device_lost);
 
-  std::vector<std::uint8_t> dst(4U * 4U * 4U, 0);
+  std::vector<std::uint8_t> dst(std::size_t{4} * 4U * 4U, 0);
   yacut::hal::ReadbackTarget target{dst.data(), 0, 4, 4, PixelFormat::bgra8};
   const yacut::core::Status rb_status = vk_ctx.readback(imported.value().frame, target);
   EXPECT_EQ(rb_status.error(), yacut::core::ErrorCode::device_lost);

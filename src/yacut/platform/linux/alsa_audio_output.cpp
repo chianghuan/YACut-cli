@@ -59,7 +59,9 @@ struct AlsaApi {
     if (raw == nullptr) {
       return false;
     }
-    std::memcpy(&out, &raw, sizeof(Fn));
+    static_assert(sizeof(out) == sizeof(raw));
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — POSIX dlsym void* to typed fn ptr
+    std::memcpy(static_cast<void*>(&out), static_cast<const void*>(&raw), sizeof(Fn));
     return true;
   }
 
@@ -216,19 +218,26 @@ class LinuxAlsaAudioOutput::Impl {
 
   void stop() noexcept {
 #if defined(__linux__)
-    {
-      std::lock_guard<std::mutex> lock(sleep_mutex_);
+    try {
+      {
+        std::lock_guard<std::mutex> lock(sleep_mutex_);
+        running_.store(false, std::memory_order_release);
+      }
+      sleep_cv_.notify_all();
+      if (device_thread_.joinable()) {
+        device_thread_.join();
+      }
+      if (pcm_ != nullptr && api_.pcm_drop != nullptr) {
+        (void)api_.pcm_drop(pcm_);
+      }
+      fill_ = nullptr;
+      user_ = nullptr;
+    } catch (...) {
       running_.store(false, std::memory_order_release);
+      fill_ = nullptr;
+      user_ = nullptr;
+      return;
     }
-    sleep_cv_.notify_all();
-    if (device_thread_.joinable()) {
-      device_thread_.join();
-    }
-    if (pcm_ != nullptr && api_.pcm_drop != nullptr) {
-      (void)api_.pcm_drop(pcm_);
-    }
-    fill_ = nullptr;
-    user_ = nullptr;
 #endif
   }
 
@@ -296,7 +305,7 @@ class LinuxAlsaAudioOutput::Impl {
     }
   }
 
-  bool sleep_interruptible(std::chrono::milliseconds duration) noexcept {
+  bool sleep_interruptible(std::chrono::milliseconds duration) {
     std::unique_lock<std::mutex> lock(sleep_mutex_);
     sleep_cv_.wait_for(lock, duration, [this] {
       return !running_.load(std::memory_order_acquire);
@@ -305,7 +314,7 @@ class LinuxAlsaAudioOutput::Impl {
   }
 
   // -ESTRPIPE 系统休眠恢复：有界轮询 snd_pcm_resume，若返回 -ENOSYS 或失败则回落 snd_pcm_prepare。
-  int recover_suspend() noexcept {
+  int recover_suspend() {
     int res = -ENOSYS;
     if (api_.pcm_resume != nullptr) {
       for (int attempt = 0;
@@ -333,7 +342,7 @@ class LinuxAlsaAudioOutput::Impl {
   }
 
   // -ENODEV / -EBADFD 设备移除或失效：关闭旧句柄并执行有界退避重开，期间严格响应 stop()。
-  bool reopen_pcm_bounded() noexcept {
+  bool reopen_pcm_bounded() {
     close_pcm_handle();
     for (const int delay_ms : kReopenBackoffMs) {
       if (!running_.load(std::memory_order_acquire)) {
@@ -361,7 +370,7 @@ class LinuxAlsaAudioOutput::Impl {
     return false;
   }
 
-  void run_device_loop() noexcept {
+  void run_device_loop() {
     const std::size_t channels = config_.channel_count;
     const std::uint32_t sample_rate = config_.sample_rate;
     int consecutive_fatal_errors = 0;

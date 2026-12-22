@@ -24,6 +24,7 @@ namespace {
 template <typename HandleT>
 HandleT handle_from_u64(std::uint64_t raw) noexcept {
   if constexpr (std::is_pointer_v<HandleT>) {
+    // NOLINTNEXTLINE(performance-no-int-to-ptr) — opaque VkSurfaceKHR passed across C++ ABI as uint64_t
     return reinterpret_cast<HandleT>(static_cast<std::uintptr_t>(raw));
   } else {
     return static_cast<HandleT>(raw);
@@ -94,7 +95,7 @@ struct VulkanSwapchain::Impl {
 
   ~Impl() { destroy(); }
 
-  bool init_static_resources() noexcept {
+  bool init_static_resources() {
     VkDevice dev = ctx_impl->device;
 
     VkSamplerCreateInfo s_info{};
@@ -194,7 +195,7 @@ struct VulkanSwapchain::Impl {
       }
     }
     // 创建 2×2×2 恒等 3D LUT 占位纹理，确保 binding 1 始终有效（即使直通模式不采样）。
-    const std::array<std::uint16_t, 2 * 2 * 2 * 4> identity_lut = {
+    const std::array<std::uint16_t, std::size_t{2} * 2 * 2 * 4> identity_lut = {
         0, 0, 0, 65535,         65535, 0, 0, 65535,
         0, 65535, 0, 65535,     65535, 65535, 0, 65535,
         0, 0, 65535, 65535,     65535, 0, 65535, 65535,
@@ -226,7 +227,7 @@ struct VulkanSwapchain::Impl {
     bool skipped_minimized = false;
   };
 
-  core::ErrorCode map_vk_error(VkResult res) noexcept {
+  core::ErrorCode map_vk_error(VkResult res) {
     if (res == VK_ERROR_SURFACE_LOST_KHR) {
       return core::ErrorCode::surface_lost;
     }
@@ -239,7 +240,7 @@ struct VulkanSwapchain::Impl {
     return core::ErrorCode::render_failed;
   }
 
-  bool wait_upload_fence_locked(VkFence fence) noexcept {
+  bool wait_upload_fence_locked(VkFence fence) {
     const VkResult res = vkWaitForFences(ctx_impl->device, 1, &fence, VK_TRUE, UINT64_MAX);
     if (res == VK_ERROR_DEVICE_LOST && owner_ctx != nullptr) {
       owner_ctx->mark_device_lost();
@@ -260,7 +261,7 @@ struct VulkanSwapchain::Impl {
 
   bool upload_rgba8_plane_locked(VulkanPlane& plane, VkFormat vk_fmt, const std::uint8_t* pixels,
                                  std::uint32_t w, std::uint32_t h,
-                                 std::size_t src_stride) noexcept {
+                                 std::size_t src_stride) {
     if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE || pixels == nullptr || w == 0 ||
         h == 0) {
       return false;
@@ -330,7 +331,7 @@ struct VulkanSwapchain::Impl {
 
   VkImageView resolve_subtitle_locked(const hal::SubtitleOverlayDesc* sub,
                                       std::uint64_t& sub_seq,
-                                      core::FrameRef& held_sub) noexcept {
+                                      core::FrameRef& held_sub) {
     sub_seq = 0;
     held_sub.reset();
     if (sub == nullptr) {
@@ -390,7 +391,7 @@ struct VulkanSwapchain::Impl {
     return dummy_sub_plane.view;
   }
 
-  VkImageView sync_odt_lut_locked() noexcept {
+  VkImageView sync_odt_lut_locked() {
     if (!pending_odt_lut || !pending_odt_lut->valid()) {
       return dummy_odt_lut.view;
     }
@@ -437,7 +438,7 @@ struct VulkanSwapchain::Impl {
   }
 
   bool upload_lut3d_image(std::uint32_t size, const std::uint16_t* rgba16,
-                          std::size_t byte_size) noexcept {
+                          std::size_t byte_size) {
     if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE || size < 2U ||
         rgba16 == nullptr) {
       return false;
@@ -449,7 +450,7 @@ struct VulkanSwapchain::Impl {
       vkDeviceWaitIdle(dev);
       destroy_lut3d_image();
 
-      VkImageCreateInfo img_info{};
+      VkImageCreateInfo img_info{};  // NOLINT(bugprone-invalid-enum-default-initialization)
       img_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
       img_info.imageType = VK_IMAGE_TYPE_3D;
       img_info.format = VK_FORMAT_R16G16B16A16_UNORM;
@@ -536,7 +537,7 @@ struct VulkanSwapchain::Impl {
            wait_upload_fence_locked(slot->fence);
   }
 
-  void maybe_upload_display_lut(const DisplayColorTransform& display_color) noexcept {
+  void maybe_upload_display_lut(const DisplayColorTransform& display_color) {
     if (!display_color.has_lut()) {
       has_custom_lut = false;
       return;
@@ -609,87 +610,97 @@ struct VulkanSwapchain::Impl {
   }
 
   void release_cached_frame() noexcept {
-    std::lock_guard<std::mutex> lock(present_mutex);
-    if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
-      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-      vkDeviceWaitIdle(ctx_impl->device);
-    }
-    last_video_frame.reset();
-    has_last_subtitle = false;
-    last_subtitle = {};
-    for (PresentSync& s : syncs) {
-      s.held_video.reset();
-      s.held_subtitle.reset();
+    try {
+      std::lock_guard<std::mutex> lock(present_mutex);
+      if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        vkDeviceWaitIdle(ctx_impl->device);
+      }
+      last_video_frame.reset();
+      has_last_subtitle = false;
+      last_subtitle = {};
+      for (PresentSync& s : syncs) {
+        s.held_video.reset();
+        s.held_subtitle.reset();
+      }
+    } catch (...) {
+      return;
     }
   }
 
   void destroy() noexcept {
-    std::lock_guard<std::mutex> lock(present_mutex);
-    if (destroyed) {
+    try {
+      std::lock_guard<std::mutex> lock(present_mutex);
+      if (destroyed) {
+        return;
+      }
+      destroyed = true;
+      ready = false;
+      if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+        return;
+      }
+      VkDevice dev = ctx_impl->device;
+      {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        vkDeviceWaitIdle(dev);
+      }
+      last_video_frame.reset();
+      has_last_subtitle = false;
+      last_subtitle = {};
+      for (PresentSync& s : syncs) {
+        s.held_video.reset();
+        s.held_subtitle.reset();
+        for (auto& rp : s.retired_planes) {
+          destroy_plane(rp);
+        }
+        s.retired_planes.clear();
+        if (s.in_flight != VK_NULL_HANDLE) {
+          vkDestroyFence(dev, s.in_flight, nullptr);
+          s.in_flight = VK_NULL_HANDLE;
+        }
+        if (s.image_available != VK_NULL_HANDLE) {
+          vkDestroySemaphore(dev, s.image_available, nullptr);
+          s.image_available = VK_NULL_HANDLE;
+        }
+        if (s.render_finished != VK_NULL_HANDLE) {
+          vkDestroySemaphore(dev, s.render_finished, nullptr);
+          s.render_finished = VK_NULL_HANDLE;
+        }
+        if (s.desc_pool != VK_NULL_HANDLE) {
+          vkDestroyDescriptorPool(dev, s.desc_pool, nullptr);
+          s.desc_pool = VK_NULL_HANDLE;
+        }
+      }
+      destroy_lut3d_image();
+      vk_destroy_lut3d_entry(dev, active_odt_lut);
+      vk_destroy_lut3d_entry(dev, dummy_odt_lut);
+      pending_odt_lut.reset();
+      destroy_overlay_image();
+      destroy_plane(sub_upload_plane);
+      destroy_plane(dummy_sub_plane);
+      destroy_plane(dummy_black_plane);
+      sub_upload_gen = 0;
+      destroy_swapchain_only();
+      if (cmd_pool != VK_NULL_HANDLE) {
+        vkDestroyCommandPool(dev, cmd_pool, nullptr);
+        cmd_pool = VK_NULL_HANDLE;
+      }
+      if (pipe_layout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(dev, pipe_layout, nullptr);
+        pipe_layout = VK_NULL_HANDLE;
+      }
+      if (set_layout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
+        set_layout = VK_NULL_HANDLE;
+      }
+      if (sampler != VK_NULL_HANDLE) {
+        vkDestroySampler(dev, sampler, nullptr);
+        sampler = VK_NULL_HANDLE;
+      }
+    } catch (...) {
+      destroyed = true;
+      ready = false;
       return;
-    }
-    destroyed = true;
-    ready = false;
-    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
-      return;
-    }
-    VkDevice dev = ctx_impl->device;
-    {
-      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-      vkDeviceWaitIdle(dev);
-    }
-    last_video_frame.reset();
-    has_last_subtitle = false;
-    last_subtitle = {};
-    for (PresentSync& s : syncs) {
-      s.held_video.reset();
-      s.held_subtitle.reset();
-      for (auto& rp : s.retired_planes) {
-        destroy_plane(rp);
-      }
-      s.retired_planes.clear();
-      if (s.in_flight != VK_NULL_HANDLE) {
-        vkDestroyFence(dev, s.in_flight, nullptr);
-        s.in_flight = VK_NULL_HANDLE;
-      }
-      if (s.image_available != VK_NULL_HANDLE) {
-        vkDestroySemaphore(dev, s.image_available, nullptr);
-        s.image_available = VK_NULL_HANDLE;
-      }
-      if (s.render_finished != VK_NULL_HANDLE) {
-        vkDestroySemaphore(dev, s.render_finished, nullptr);
-        s.render_finished = VK_NULL_HANDLE;
-      }
-      if (s.desc_pool != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(dev, s.desc_pool, nullptr);
-        s.desc_pool = VK_NULL_HANDLE;
-      }
-    }
-    destroy_lut3d_image();
-    vk_destroy_lut3d_entry(dev, active_odt_lut);
-    vk_destroy_lut3d_entry(dev, dummy_odt_lut);
-    pending_odt_lut.reset();
-    destroy_overlay_image();
-    destroy_plane(sub_upload_plane);
-    destroy_plane(dummy_sub_plane);
-    destroy_plane(dummy_black_plane);
-    sub_upload_gen = 0;
-    destroy_swapchain_only();
-    if (cmd_pool != VK_NULL_HANDLE) {
-      vkDestroyCommandPool(dev, cmd_pool, nullptr);
-      cmd_pool = VK_NULL_HANDLE;
-    }
-    if (pipe_layout != VK_NULL_HANDLE) {
-      vkDestroyPipelineLayout(dev, pipe_layout, nullptr);
-      pipe_layout = VK_NULL_HANDLE;
-    }
-    if (set_layout != VK_NULL_HANDLE) {
-      vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
-      set_layout = VK_NULL_HANDLE;
-    }
-    if (sampler != VK_NULL_HANDLE) {
-      vkDestroySampler(dev, sampler, nullptr);
-      sampler = VK_NULL_HANDLE;
     }
   }
 
@@ -736,12 +747,12 @@ struct VulkanSwapchain::Impl {
   }
 
   RebuildResult rebuild_swapchain(std::uint32_t width, std::uint32_t height,
-                                  bool want_hdr) noexcept {
+                                  bool want_hdr) {
     VkDevice dev = ctx_impl->device;
     VkPhysicalDevice phys = ctx_impl->physical_device;
 
     // 先查询表面能力：若窗口最小化 / 0x0 尺寸则静默跳过，严禁先销毁已有 SwapChain 与管线。
-    VkSurfaceCapabilitiesKHR caps{};
+    VkSurfaceCapabilitiesKHR caps{};  // NOLINT(bugprone-invalid-enum-default-initialization)
     const VkResult caps_res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &caps);
     if (caps_res != VK_SUCCESS) {
       return {map_vk_error(caps_res), false};
@@ -827,7 +838,7 @@ struct VulkanSwapchain::Impl {
       image_count = caps.maxImageCount;
     }
 
-    VkSwapchainCreateInfoKHR sc_info{};
+    VkSwapchainCreateInfoKHR sc_info{};  // NOLINT(bugprone-invalid-enum-default-initialization)
     sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sc_info.surface = surface;
     sc_info.minImageCount = image_count;
@@ -869,7 +880,7 @@ struct VulkanSwapchain::Impl {
     }
 
     // RenderPass: clear black -> draw video + optional overlay -> PRESENT_SRC_KHR
-    VkAttachmentDescription att{};
+    VkAttachmentDescription att{};  // NOLINT(bugprone-invalid-enum-default-initialization)
     att.format = swapchain_format;
     att.samples = VK_SAMPLE_COUNT_1_BIT;
     att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
@@ -952,7 +963,7 @@ struct VulkanSwapchain::Impl {
       rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
       rs.lineWidth = 1.0F;
 
-      VkPipelineMultisampleStateCreateInfo ms{};
+      VkPipelineMultisampleStateCreateInfo ms{};  // NOLINT(bugprone-invalid-enum-default-initialization)
       ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
       ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
@@ -1050,7 +1061,7 @@ struct VulkanSwapchain::Impl {
     return {{}, false};
   }
 
-  void maybe_upload_overlay(const OverlayBitmap* overlay) noexcept {
+  void maybe_upload_overlay(const OverlayBitmap* overlay) {
     if (overlay == nullptr || overlay->bgra == nullptr || overlay->width == 0 ||
         overlay->height == 0) {
       has_overlay_uploaded = false;
@@ -1124,7 +1135,7 @@ struct VulkanSwapchain::Impl {
                               std::uint32_t rect_y, std::uint32_t rect_w, std::uint32_t rect_h,
                               const DisplayColorTransform& display_color,
                               const OverlayBitmap* overlay,
-                              const hal::SubtitleOverlayDesc* subtitle_overlay) noexcept {
+                              const hal::SubtitleOverlayDesc* subtitle_overlay) {
     if (!ready || destroyed) {
       return core::ErrorCode::not_ready;
     }
@@ -1189,7 +1200,7 @@ struct VulkanSwapchain::Impl {
     }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
       if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-        VkSurfaceCapabilitiesKHR caps{};
+        VkSurfaceCapabilitiesKHR caps{};  // NOLINT(bugprone-invalid-enum-default-initialization)
         const VkResult caps_res =
             vkGetPhysicalDeviceSurfaceCapabilitiesKHR(ctx_impl->physical_device, surface, &caps);
         if (caps_res == VK_ERROR_SURFACE_LOST_KHR || caps_res == VK_ERROR_DEVICE_LOST) {
@@ -1597,45 +1608,65 @@ VulkanSwapchain::~VulkanSwapchain() = default;
 bool VulkanSwapchain::valid() const noexcept { return impl_ != nullptr && impl_->ready; }
 
 void VulkanSwapchain::set_prefer_hdr_output(bool enable) noexcept {
-  if (!impl_) {
+  try {
+    if (!impl_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
+    impl_->prefer_hdr_output = enable;
+  } catch (...) {
     return;
   }
-  std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  impl_->prefer_hdr_output = enable;
 }
 
 void VulkanSwapchain::set_hdr_metadata(std::optional<hal::HdrStaticMetadata> metadata) noexcept {
-  if (!impl_) {
+  try {
+    if (!impl_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
+    impl_->last_hdr_metadata = metadata;
+    impl_->apply_hdr_metadata_locked(impl_->last_hdr_metadata);
+  } catch (...) {
     return;
   }
-  std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  impl_->last_hdr_metadata = metadata;
-  impl_->apply_hdr_metadata_locked(impl_->last_hdr_metadata);
 }
 
 void VulkanSwapchain::set_output_color_lut(
     std::shared_ptr<const core::BakedColorLut3D> lut) noexcept {
-  if (!impl_) {
+  try {
+    if (!impl_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
+    impl_->pending_odt_lut = std::move(lut);
+  } catch (...) {
     return;
   }
-  std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  impl_->pending_odt_lut = std::move(lut);
 }
 
 bool VulkanSwapchain::hdr_passthrough_active() const noexcept {
-  if (!impl_) {
+  try {
+    if (!impl_) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
+    return impl_->active_mode != core::HdrDisplayMode::sdr;
+  } catch (...) {
     return false;
   }
-  std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  return impl_->active_mode != core::HdrDisplayMode::sdr;
 }
 
 core::HdrDisplayMode VulkanSwapchain::active_display_mode() const noexcept {
-  if (!impl_) {
+  try {
+    if (!impl_) {
+      return core::HdrDisplayMode::sdr;
+    }
+    std::lock_guard<std::mutex> lock(impl_->present_mutex);
+    return impl_->active_mode;
+  } catch (...) {
     return core::HdrDisplayMode::sdr;
   }
-  std::lock_guard<std::mutex> lock(impl_->present_mutex);
-  return impl_->active_mode;
 }
 
 core::Status VulkanSwapchain::present(const core::FrameRef& video_frame,
