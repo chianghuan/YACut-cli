@@ -498,6 +498,14 @@ final class PreviewEngine {
     private func beginExportBackgroundTask() {
         let startTask: () -> Void = { [weak self] in
             guard let self = self else { return }
+            self.lock.lock()
+            let shouldStart = self.isExportingFlag && self.backgrounded
+            self.lock.unlock()
+            guard shouldStart else {
+                self.endExportBackgroundTask()
+                return
+            }
+
             self.endExportBackgroundTask()
 
             let taskID = UIApplication.shared.beginBackgroundTask(withName: "YACutBackgroundExport") { [weak self] in
@@ -512,13 +520,13 @@ final class PreviewEngine {
             }
 
             self.lock.lock()
-            let stillExporting = self.isExportingFlag
-            if stillExporting {
+            let shouldKeep = self.isExportingFlag && self.backgrounded
+            if shouldKeep {
                 self.backgroundTaskID = taskID
             }
             self.lock.unlock()
 
-            if !stillExporting {
+            if !shouldKeep {
                 UIApplication.shared.endBackgroundTask(taskID)
             }
         }
@@ -840,8 +848,12 @@ final class PreviewEngine {
                     self.lock.lock()
                     self.exportEditor = nil
                     self.isExportingFlag = false
+                    let checkpointing = self.isCheckpointingFlag
                     self.lock.unlock()
-                    self.endExportBackgroundTask()
+                    // 若由 pauseExportAndSuspendDeep() 触发，则等待其落盘断点与深挂起完成后由 defer 结束后台任务。
+                    if !checkpointing {
+                        self.endExportBackgroundTask()
+                    }
 
                     let pausedProgress = min(max(finalSnap.progress, 0.0), 1.0)
                     DispatchQueue.main.async {
@@ -869,8 +881,11 @@ final class PreviewEngine {
                     self.lock.lock()
                     self.exportEditor = nil
                     self.isExportingFlag = false
+                    let checkpointing = self.isCheckpointingFlag
                     self.lock.unlock()
-                    self.endExportBackgroundTask()
+                    if !checkpointing {
+                        self.endExportBackgroundTask()
+                    }
 
                     let pausedProgress = min(max(finalSnap.progress, 0.0), 1.0)
                     DispatchQueue.main.async {
