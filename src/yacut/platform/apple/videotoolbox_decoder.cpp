@@ -432,8 +432,6 @@ class VideoToolboxVideoDecoder::Impl {
     reset_session();
     codec_ = codec;
     codec_tag_ = config.codec_tag;
-    configured_width_ = config.width;
-    configured_height_ = config.height;
     output_color_ = config.output_color;
     request_10bit_ = (config.output_color.bit_depth == hal::BitDepth::bit10 ||
                       config.output_color.hdr() || codec == CodecKind::prores);
@@ -1266,8 +1264,6 @@ class VideoToolboxVideoDecoder::Impl {
     eos_drained_ = false;
     codec_ = CodecKind::unknown;
     codec_tag_ = 0;
-    configured_width_ = 0;
-    configured_height_ = 0;
     preserved_parameter_sets_.clear();
     preserved_extradata_.clear();
     request_10bit_ = false;
@@ -1292,8 +1288,6 @@ class VideoToolboxVideoDecoder::Impl {
   bool eos_drained_ = false;
   CodecKind codec_ = CodecKind::unknown;
   std::uint32_t codec_tag_ = 0;
-  std::uint32_t configured_width_ = 0;
-  std::uint32_t configured_height_ = 0;
   std::vector<std::vector<std::uint8_t>> preserved_parameter_sets_;
   std::vector<std::uint8_t> preserved_extradata_;
   std::atomic<bool> session_invalidated_{false};

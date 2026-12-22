@@ -103,7 +103,7 @@ class IosAudioOutput::Impl {
 
   core::Status start(hal::AudioFillCallback fill, void* user) {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
-    if (!opened_ || queue_ == nullptr) {
+    if (!opened_) {
       return core::ErrorCode::not_ready;
     }
     if (fill == nullptr || running_.load(std::memory_order_acquire)) {

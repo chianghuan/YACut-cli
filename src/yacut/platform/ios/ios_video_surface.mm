@@ -7,6 +7,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 #import <UIKit/UIKit.h>
 
 #include <algorithm>
@@ -252,9 +253,11 @@ void IosVideoSurface::replace_layer(void* ca_metal_layer, std::uint32_t width_px
     CAMetalLayer* new_layer = (__bridge CAMetalLayer*)ca_metal_layer;
     std::uint32_t w = 1;
     std::uint32_t h = 1;
+    bool enable_hdr_edr = true;
     {
       std::lock_guard<std::mutex> lock(impl_->state_mutex);
       old_presenter = std::move(impl_->presenter);
+      impl_->layer = nil;
       impl_->cpu_upload_tex = nil;
       if (width_px > 0U) {
         impl_->width = width_px;
@@ -264,39 +267,50 @@ void IosVideoSurface::replace_layer(void* ca_metal_layer, std::uint32_t width_px
       }
       w = std::max<std::uint32_t>(1U, impl_->width);
       h = std::max<std::uint32_t>(1U, impl_->height);
-      impl_->layer = new_layer;
+      enable_hdr_edr = impl_->enable_hdr_edr;
+    }
+    if (old_presenter != nullptr) {
+      old_presenter->detach();
+    }
+    if (new_layer != nil) {
+      // 在发布新 presenter 之前于 submit_mutex 保护下同步完成基础层配置，
+      // 杜绝异步主队列回调晚于首帧 HDR EDR present() / resize() 覆盖层状态。
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      new_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+      new_layer.framebufferOnly = YES;
+      new_layer.drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
+      if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
+        new_layer.colorspace = srgb;
+        CGColorSpaceRelease(srgb);
+      }
+      [CATransaction commit];
 
-      if (new_layer != nil) {
-        apple::MetalLayerPresenterOptions opts{};
-        opts.enable_hdr_edr = impl_->enable_hdr_edr;
-        auto pres = std::make_shared<apple::MetalLayerPresenter>(ca_metal_layer, opts);
-        pres->set_drawable_size(w, h);
+      apple::MetalLayerPresenterOptions opts{};
+      opts.enable_hdr_edr = enable_hdr_edr;
+      auto pres = std::make_shared<apple::MetalLayerPresenter>(ca_metal_layer, opts);
+      std::uint32_t latest_w = w;
+      std::uint32_t latest_h = h;
+      {
+        std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        latest_w = std::max<std::uint32_t>(1U, impl_->width);
+        latest_h = std::max<std::uint32_t>(1U, impl_->height);
+        pres->set_drawable_size(latest_w, latest_h);
         if (impl_->has_explicit_headroom) {
           pres->set_display_edr_headroom(impl_->explicit_headroom);
         }
         if (impl_->output_color_lut != nullptr) {
           pres->set_output_color_lut(impl_->output_color_lut);
         }
+        impl_->layer = new_layer;
         impl_->presenter = std::move(pres);
       }
-    }
-    if (old_presenter != nullptr) {
-      old_presenter->detach();
-    }
-    if (new_layer != nil) {
-      auto configure_layer = ^{
-        new_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        new_layer.framebufferOnly = YES;
-        new_layer.drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
-        if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
-          new_layer.colorspace = srgb;
-          CGColorSpaceRelease(srgb);
-        }
-      };
-      if ([NSThread isMainThread]) {
-        configure_layer();
-      } else {
-        dispatch_async(dispatch_get_main_queue(), configure_layer);
+      if (latest_w != w || latest_h != h) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        new_layer.drawableSize =
+            CGSizeMake(static_cast<CGFloat>(latest_w), static_cast<CGFloat>(latest_h));
+        [CATransaction commit];
       }
     }
   }
