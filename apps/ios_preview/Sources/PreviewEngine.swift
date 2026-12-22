@@ -30,9 +30,26 @@ struct PreviewSnapshot {
     var metrics: [YACutStageMetric] = []
 }
 
+/// 导出终态/暂停态结果，用于驱动 ExportSheet 与后台续导。
+enum ExportRunOutcome {
+    case completed(outputURL: URL, presetId: String)
+    case pausedAtCheckpoint(progress: Double, presetId: String, outputURL: URL)
+    case cancelled
+    case failed(String)
+}
+
+/// 持久化到 Caches/YACutResume 的导出断点元数据。
+private struct PersistedExportCheckpoint: Codable {
+    let draftPath: String
+    let presetId: String
+    let outputPath: String
+    let checkpointJSON: String
+    let progress: Double
+}
+
 /// App 层预览引擎编排器：
 /// 基于 YACut.framework 提供的标准 SDK 接口（YACutEditor / YACutPlayer / YACutExporter / YACutGrabber / YACutMediaProbe）
-/// 封装草稿加载、媒体自动封包、Scrub 手势策略、后台克隆导出与生命周期管理。
+/// 封装草稿加载、媒体自动封包、Scrub 手势策略、后台克隆导出、断点续导与生命周期管理。
 final class PreviewEngine {
     private let lock = NSLock()
     private weak var metalLayer: CAMetalLayer?
@@ -40,8 +57,10 @@ final class PreviewEngine {
     private var drawableHeight: UInt32 = 1
 
     private var editor: YACutEditor?
+    private var currentDraftPath: String = ""
     private var currentDraftJSON: String = ""
     private var backgrounded: Bool = false
+    private var suspended: Bool = false
     private var loopEnabled: Bool = true
     private var muted: Bool = false
     private var volume: Float = 1.0
@@ -55,7 +74,18 @@ final class PreviewEngine {
     // 后台导出会话（基于 editor.cloneEditor() 独立导出，不阻塞前台预览）
     private var exportEditor: YACutEditor?
     private var isExportingFlag: Bool = false
+    private var isCheckpointingFlag: Bool = false
+    private var activeExportPresetId: String = ""
+    private var activeExportOutputPath: String = ""
+    private var activeExportDraftPath: String = ""
+    private var activeExportProgress: Double = 0.0
+    private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private let exportQueue = DispatchQueue(label: "com.yacut.preview.export", qos: .userInitiated)
+    private let checkpointQueue = DispatchQueue(label: "com.yacut.preview.checkpoint", qos: .userInitiated)
+
+    // 回调：运行时事件 / 断点状态变更通知给 ViewModel
+    var onRuntimeStatusChanged: (() -> Void)?
+    var onExportCheckpointPaused: ((Double, String) -> Void)?
 
     deinit {
         shutdown()
@@ -90,7 +120,13 @@ final class PreviewEngine {
             return ("文件路径为空", [])
         }
 
-        cancelExport()
+        // 若正在进行其他导出先取消；仅当切到不同草稿时才清理磁盘断点，
+        // 保留同草稿的持久化断点以便冷启动重新加载后自动无损续导。
+        cancelActiveExportOnly()
+        if let persisted = Self.loadPersistedCheckpoint(),
+           !persisted.draftPath.isEmpty && persisted.draftPath != path {
+            clearPersistedCheckpoint(discardFiles: true)
+        }
 
         let url = URL(fileURLWithPath: path)
         let resourceRoot = url.deletingLastPathComponent().path
@@ -111,7 +147,9 @@ final class PreviewEngine {
         let wantVol = self.volume
         let oldEditor = self.editor
         self.editor = nil
+        self.currentDraftPath = ""
         self.currentDraftJSON = ""
+        self.suspended = false
         self.isScrubbing = false
         self.scrubWasPlaying = false
         self.lastSeekUs = -1
@@ -155,6 +193,9 @@ final class PreviewEngine {
         playerCfg.enableHDREDR = true
 
         newEditor.setBackgrounded(isBg)
+        newEditor.setRuntimeEventHandler { [weak self] event in
+            self?.handleRuntimeEvent(event)
+        }
         do {
             try newEditor.attachPlayer(
                 with: targetLayer,
@@ -185,7 +226,9 @@ final class PreviewEngine {
 
         lock.lock()
         self.editor = newEditor
+        self.currentDraftPath = path
         self.currentDraftJSON = draftJSON
+        self.suspended = false
         lock.unlock()
 
         return (nil, warnings)
@@ -300,14 +343,259 @@ final class PreviewEngine {
     }
 
     func setBackgrounded(_ backgrounded: Bool) {
-        lock.lock()
-        self.backgrounded = backgrounded
-        let ed = self.editor
-        lock.unlock()
-        if backgrounded, ed?.player.snapshot.state == .playing {
-            try? ed?.player.pause()
+        if backgrounded {
+            handleDidEnterBackground()
+        } else {
+            handleWillEnterForeground()
         }
-        ed?.setBackgrounded(backgrounded)
+    }
+
+    /// 退后台生命周期入口：
+    /// - 预览态：阻断 Metal 提交并执行 suspend(light)（保留热解码管线便于回前台瞬时恢复）；
+    /// - 导出态：向系统申请 beginBackgroundTask，在即将到期前调用 pauseAndCheckpoint()、落盘断点 JSON 并 suspend(deep)。
+    func handleDidEnterBackground() {
+        lock.lock()
+        if self.backgrounded {
+            lock.unlock()
+            return
+        }
+        self.backgrounded = true
+        let ed = self.editor
+        let exporting = self.isExportingFlag
+        lock.unlock()
+
+        ed?.setBackgrounded(true)
+        if ed != nil {
+            try? ed?.suspend(with: .light)
+            lock.lock()
+            self.suspended = true
+            lock.unlock()
+        }
+
+        if exporting {
+            beginExportBackgroundTask()
+        }
+    }
+
+    /// 内存告警生命周期入口：
+    /// - 后台态：立即执行 suspend(deep)（若在导出则先 pauseAndCheckpoint 落盘再深释放）；
+    /// - 前台活跃态：调用 trimMemory() 裁剪瞬态 GPU/纹理池，不打断当前播放。
+    func handleDidReceiveMemoryWarning() {
+        lock.lock()
+        let isBg = self.backgrounded
+        let ed = self.editor
+        let expEd = self.exportEditor
+        let exporting = self.isExportingFlag
+        lock.unlock()
+
+        if isBg {
+            if exporting {
+                checkpointQueue.async { [weak self] in
+                    self?.pauseExportAndSuspendDeep()
+                }
+            } else if let ed = ed {
+                try? ed.suspend(with: .deep)
+                lock.lock()
+                self.suspended = true
+                lock.unlock()
+            }
+        } else {
+            ed?.trimMemory()
+            expEd?.trimMemory()
+        }
+    }
+
+    /// 回前台生命周期入口：
+    /// - 结束后台任务保活，恢复预览画布并刷新挂起前书签首帧（resumePlayback: false，避免突兀外放声音）；
+    /// - 返回是否存在可自动续导的磁盘断点（由 ViewModel 触发自动续导）。
+    @discardableResult
+    func handleWillEnterForeground() -> Bool {
+        endExportBackgroundTask()
+
+        lock.lock()
+        let wasBackgrounded = self.backgrounded
+        self.backgrounded = false
+        let ed = self.editor
+        let layer = self.metalLayer
+        let drawW = self.drawableWidth
+        let drawH = self.drawableHeight
+        let wasSuspended = self.suspended
+        let wantLoop = self.loopEnabled
+        let wantMute = self.muted
+        let wantVol = self.volume
+        lock.unlock()
+
+        if !wasBackgrounded && !wasSuspended {
+            return hasPendingExportCheckpoint()
+        }
+
+        ed?.setBackgrounded(false)
+
+        if let ed = ed, let layer = layer, (wasSuspended || ed.currentTarget != .player) {
+            let playerCfg = YACutPlayerConfig()
+            playerCfg.fillMode = .aspectFit
+            playerCfg.enableAudio = true
+            playerCfg.allowSilentAudioFallback = true
+            playerCfg.enableHDREDR = true
+
+            if (try? ed.resumePlayer(
+                with: layer,
+                drawableWidth: drawW,
+                drawableHeight: drawH,
+                config: playerCfg,
+                resumePlayback: false
+            )) != nil {
+                try? ed.player.setLoopEnabled(wantLoop)
+                try? ed.player.setMuted(wantMute)
+                try? ed.player.setVolume(wantVol)
+                lock.lock()
+                self.suspended = false
+                lock.unlock()
+            }
+        }
+
+        return hasPendingExportCheckpoint()
+    }
+
+    private func handleRuntimeEvent(_ event: YACutRuntimeEvent) {
+        switch event.kind {
+        case .surfaceLost:
+            lock.lock()
+            let isBg = self.backgrounded
+            let ed = self.editor
+            let layer = self.metalLayer
+            let drawW = self.drawableWidth
+            let drawH = self.drawableHeight
+            lock.unlock()
+            if !isBg, let ed = ed, let layer = layer {
+                try? ed.replaceSurface(with: layer, drawableWidth: drawW, drawableHeight: drawH)
+            }
+        case .deviceLost:
+            lock.lock()
+            let isBg = self.backgrounded
+            let ed = self.editor
+            let layer = self.metalLayer
+            let drawW = self.drawableWidth
+            let drawH = self.drawableHeight
+            lock.unlock()
+            if !isBg, let ed = ed, let layer = layer {
+                try? ed.resumePlayer(
+                    with: layer,
+                    drawableWidth: drawW,
+                    drawableHeight: drawH,
+                    config: nil,
+                    resumePlayback: false
+                )
+            }
+        case .audioFallbackSilent, .audioRecovered, .exportSuspended:
+            break
+        @unknown default:
+            break
+        }
+        onRuntimeStatusChanged?()
+    }
+
+    private func beginExportBackgroundTask() {
+        let startTask: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            self.endExportBackgroundTask()
+
+            let taskID = UIApplication.shared.beginBackgroundTask(withName: "YACutBackgroundExport") { [weak self] in
+                self?.pauseExportAndSuspendDeep()
+            }
+
+            if taskID == .invalid {
+                self.checkpointQueue.async { [weak self] in
+                    self?.pauseExportAndSuspendDeep()
+                }
+                return
+            }
+
+            self.lock.lock()
+            let stillExporting = self.isExportingFlag
+            if stillExporting {
+                self.backgroundTaskID = taskID
+            }
+            self.lock.unlock()
+
+            if !stillExporting {
+                UIApplication.shared.endBackgroundTask(taskID)
+            }
+        }
+
+        if Thread.isMainThread {
+            startTask()
+        } else {
+            DispatchQueue.main.async(execute: startTask)
+        }
+    }
+
+    private func endExportBackgroundTask() {
+        lock.lock()
+        let taskID = self.backgroundTaskID
+        self.backgroundTaskID = .invalid
+        lock.unlock()
+
+        guard taskID != .invalid else { return }
+        if Thread.isMainThread {
+            UIApplication.shared.endBackgroundTask(taskID)
+        } else {
+            DispatchQueue.main.async {
+                UIApplication.shared.endBackgroundTask(taskID)
+            }
+        }
+    }
+
+    private func pauseExportAndSuspendDeep() {
+        defer {
+            endExportBackgroundTask()
+        }
+
+        lock.lock()
+        if self.isCheckpointingFlag {
+            lock.unlock()
+            return
+        }
+        let expEd = self.exportEditor
+        let previewEd = self.editor
+        let exporting = self.isExportingFlag
+        let draftPath = self.activeExportDraftPath
+        let presetId = self.activeExportPresetId
+        let outputPath = self.activeExportOutputPath
+        let progress = self.activeExportProgress
+        if exporting && expEd != nil {
+            self.isCheckpointingFlag = true
+        }
+        lock.unlock()
+
+        if exporting, let expEd = expEd {
+            if let cp = try? expEd.exporter.pauseAndCheckpoint() {
+                let snap = expEd.exporter.snapshot
+                let latestProgress = max(progress, min(max(snap.progress, 0.0), 1.0))
+                let persisted = PersistedExportCheckpoint(
+                    draftPath: draftPath,
+                    presetId: presetId,
+                    outputPath: outputPath,
+                    checkpointJSON: cp.toJSON(),
+                    progress: latestProgress
+                )
+                Self.savePersistedCheckpoint(persisted)
+                DispatchQueue.main.async { [weak self] in
+                    self?.onExportCheckpointPaused?(latestProgress, presetId)
+                }
+            }
+            try? expEd.suspend(with: .deep)
+            lock.lock()
+            self.isCheckpointingFlag = false
+            lock.unlock()
+        }
+
+        if let previewEd = previewEd {
+            try? previewEd.suspend(with: .deep)
+            lock.lock()
+            self.suspended = true
+            lock.unlock()
+        }
     }
 
     func snapshot() -> PreviewSnapshot {
@@ -387,14 +675,21 @@ final class PreviewEngine {
         toPath outputPath: String,
         presetName: String,
         progress: @escaping (Double) -> Void,
-        completion: @escaping (Bool, String?) -> Void
+        completion: @escaping (ExportRunOutcome) -> Void
     ) -> Bool {
+        clearPersistedCheckpoint(discardFiles: true)
+
         lock.lock()
         guard !self.isExportingFlag, let ed = self.editor else {
             lock.unlock()
             return false
         }
+        let draftPath = self.currentDraftPath
         self.isExportingFlag = true
+        self.activeExportPresetId = presetName
+        self.activeExportOutputPath = outputPath
+        self.activeExportDraftPath = draftPath
+        self.activeExportProgress = 0.0
         lock.unlock()
 
         let cloned: YACutEditor
@@ -415,49 +710,251 @@ final class PreviewEngine {
         self.exportEditor = cloned
         lock.unlock()
 
-        exportQueue.async { [weak self] in
-            guard let self = self else { return }
-            do {
-                try cloned.attachExporter(with: cfg)
-                try cloned.exporter.start(progressHandler: { snap in
-                    progress(min(max(snap.progress, 0.0), 1.0))
-                })
-                try cloned.exporter.wait()
-                try? cloned.detachTarget()
-
-                self.lock.lock()
-                self.exportEditor = nil
-                self.isExportingFlag = false
-                self.lock.unlock()
-
-                DispatchQueue.main.async {
-                    completion(true, nil)
-                }
-            } catch {
-                let finalSnap = cloned.exporter.snapshot
-                try? cloned.detachTarget()
-
-                self.lock.lock()
-                self.exportEditor = nil
-                self.isExportingFlag = false
-                self.lock.unlock()
-
-                let msg = (finalSnap.state == .cancelled)
-                    ? "导出已取消"
-                    : "导出失败：\(error.localizedDescription)"
-                DispatchQueue.main.async {
-                    completion(false, msg)
-                }
-            }
-        }
+        runExportWorker(
+            cloned: cloned,
+            config: cfg,
+            checkpoint: nil,
+            presetName: presetName,
+            outputPath: outputPath,
+            progress: progress,
+            completion: completion
+        )
         return true
     }
 
-    func cancelExport() {
+    func hasPendingExportCheckpoint() -> Bool {
+        guard let persisted = Self.loadPersistedCheckpoint() else {
+            return false
+        }
+        lock.lock()
+        let currentPath = self.currentDraftPath
+        let exporting = self.isExportingFlag
+        let hasEditor = (self.editor != nil)
+        lock.unlock()
+        guard hasEditor && !exporting else {
+            return false
+        }
+        if !persisted.draftPath.isEmpty && !currentPath.isEmpty && persisted.draftPath != currentPath {
+            return false
+        }
+        return (try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON))?.valid == true
+    }
+
+    func pendingExportCheckpointInfo() -> (presetId: String, progress: Double, outputPath: String)? {
+        guard let persisted = Self.loadPersistedCheckpoint() else {
+            return nil
+        }
+        return (persisted.presetId, persisted.progress, persisted.outputPath)
+    }
+
+    /// 从持久化断点自动续导（无损拼接分段并清理暂存目录）。
+    func resumePendingExport(
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (ExportRunOutcome) -> Void
+    ) -> Bool {
+        guard let persisted = Self.loadPersistedCheckpoint(),
+              let checkpoint = try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON),
+              checkpoint.valid else {
+            clearPersistedCheckpoint(discardFiles: false)
+            return false
+        }
+
+        lock.lock()
+        guard !self.isExportingFlag, let ed = self.editor else {
+            lock.unlock()
+            return false
+        }
+        if !persisted.draftPath.isEmpty && !self.currentDraftPath.isEmpty &&
+            persisted.draftPath != self.currentDraftPath {
+            lock.unlock()
+            return false
+        }
+        self.isExportingFlag = true
+        self.activeExportPresetId = persisted.presetId
+        self.activeExportOutputPath = persisted.outputPath
+        self.activeExportDraftPath = persisted.draftPath
+        self.activeExportProgress = persisted.progress
+        lock.unlock()
+
+        let cloned: YACutEditor
+        do {
+            cloned = try ed.cloneEditor()
+        } catch {
+            lock.lock()
+            self.isExportingFlag = false
+            lock.unlock()
+            return false
+        }
+
+        let cfg = YACutExportConfig(presetName: persisted.presetId, outputPath: persisted.outputPath)
+        cfg.fpsNum = ed.fpsNum
+        cfg.fpsDen = ed.fpsDen
+
+        lock.lock()
+        self.exportEditor = cloned
+        lock.unlock()
+
+        runExportWorker(
+            cloned: cloned,
+            config: cfg,
+            checkpoint: checkpoint,
+            presetName: persisted.presetId,
+            outputPath: persisted.outputPath,
+            progress: progress,
+            completion: completion
+        )
+        return true
+    }
+
+    private func runExportWorker(
+        cloned: YACutEditor,
+        config cfg: YACutExportConfig,
+        checkpoint: YACutExportCheckpoint?,
+        presetName: String,
+        outputPath: String,
+        progress: @escaping (Double) -> Void,
+        completion: @escaping (ExportRunOutcome) -> Void
+    ) {
+        exportQueue.async { [weak self] in
+            guard let self = self else { return }
+            let outputURL = URL(fileURLWithPath: outputPath)
+            do {
+                try cloned.attachExporter(with: cfg)
+                let progressBridge: (YACutExportSnapshot) -> Void = { [weak self] snap in
+                    let clamped = min(max(snap.progress, 0.0), 1.0)
+                    self?.lock.lock()
+                    self?.activeExportProgress = clamped
+                    self?.lock.unlock()
+                    progress(clamped)
+                }
+                if let checkpoint = checkpoint {
+                    try cloned.exporter.start(from: checkpoint, progressHandler: progressBridge)
+                } else {
+                    try cloned.exporter.start(progressHandler: progressBridge)
+                }
+                try cloned.exporter.wait()
+
+                let finalSnap = cloned.exporter.snapshot
+                if finalSnap.state == .paused {
+                    try? cloned.suspend(with: .deep)
+                    self.lock.lock()
+                    self.exportEditor = nil
+                    self.isExportingFlag = false
+                    self.lock.unlock()
+                    self.endExportBackgroundTask()
+
+                    let pausedProgress = min(max(finalSnap.progress, 0.0), 1.0)
+                    DispatchQueue.main.async {
+                        completion(.pausedAtCheckpoint(progress: pausedProgress, presetId: presetName, outputURL: outputURL))
+                    }
+                    return
+                }
+
+                try? cloned.detachTarget()
+                Self.removePersistedCheckpointFile()
+
+                self.lock.lock()
+                self.exportEditor = nil
+                self.isExportingFlag = false
+                self.lock.unlock()
+                self.endExportBackgroundTask()
+
+                DispatchQueue.main.async {
+                    completion(.completed(outputURL: outputURL, presetId: presetName))
+                }
+            } catch {
+                let finalSnap = cloned.exporter.snapshot
+                if finalSnap.state == .paused {
+                    try? cloned.suspend(with: .deep)
+                    self.lock.lock()
+                    self.exportEditor = nil
+                    self.isExportingFlag = false
+                    self.lock.unlock()
+                    self.endExportBackgroundTask()
+
+                    let pausedProgress = min(max(finalSnap.progress, 0.0), 1.0)
+                    DispatchQueue.main.async {
+                        completion(.pausedAtCheckpoint(progress: pausedProgress, presetId: presetName, outputURL: outputURL))
+                    }
+                    return
+                }
+
+                try? cloned.detachTarget()
+                self.clearPersistedCheckpoint(discardFiles: true)
+
+                self.lock.lock()
+                self.exportEditor = nil
+                self.isExportingFlag = false
+                self.lock.unlock()
+                self.endExportBackgroundTask()
+
+                let outcome: ExportRunOutcome = (finalSnap.state == .cancelled)
+                    ? .cancelled
+                    : .failed("导出失败：\(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    completion(outcome)
+                }
+            }
+        }
+    }
+
+    private func cancelActiveExportOnly() {
         lock.lock()
         let expEd = self.exportEditor
         lock.unlock()
         try? expEd?.exporter.cancel()
+        endExportBackgroundTask()
+    }
+
+    func cancelExport() {
+        cancelActiveExportOnly()
+        clearPersistedCheckpoint(discardFiles: true)
+    }
+
+    func discardPendingCheckpoint() {
+        clearPersistedCheckpoint(discardFiles: true)
+    }
+
+    private func clearPersistedCheckpoint(discardFiles: Bool) {
+        if discardFiles,
+           let persisted = Self.loadPersistedCheckpoint(),
+           let cp = try? YACutExportCheckpoint(fromJSON: persisted.checkpointJSON) {
+            YACutExporter.discardCheckpoint(cp)
+        }
+        Self.removePersistedCheckpointFile()
+    }
+
+    private static func checkpointFileURL() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent("YACutResume", isDirectory: true)
+            .appendingPathComponent("pending_export_checkpoint.json")
+    }
+
+    private static func savePersistedCheckpoint(_ record: PersistedExportCheckpoint) {
+        let url = checkpointFileURL()
+        let dir = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(record)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // 持久化失败不阻塞系统退后台收尾。
+        }
+    }
+
+    private static func loadPersistedCheckpoint() -> PersistedExportCheckpoint? {
+        let url = checkpointFileURL()
+        guard let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(PersistedExportCheckpoint.self, from: data)
+    }
+
+    private static func removePersistedCheckpointFile() {
+        let url = checkpointFileURL()
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// 使用 YACutEditor.cloneEditor() + YACutGrabber 抓取当前播放头单帧 UIImage。
@@ -479,12 +976,13 @@ final class PreviewEngine {
     }
 
     func shutdown() {
-        cancelExport()
+        cancelActiveExportOnly()
         lock.lock()
         let ed = self.editor
         self.editor = nil
         self.exportEditor = nil
         self.isExportingFlag = false
+        self.suspended = false
         lock.unlock()
         try? ed?.releaseResources()
     }

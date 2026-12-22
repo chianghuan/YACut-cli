@@ -397,6 +397,10 @@ YACutClipBounds* convert_clip_bounds(const yacut::editor::ClipBounds& b, uint32_
 
   _state->surface = std::move(surface);
   _state->audio_output = std::move(audio_out);
+  _state->last_fill_mode = surf_cfg.fill_mode;
+  _state->last_enable_hdr_edr = surf_cfg.enable_hdr_edr;
+  _state->last_enable_audio = (cfg.enableAudio == YES);
+  _state->last_player_config = player_cfg;
   return YES;
 }
 
@@ -507,6 +511,153 @@ YACutClipBounds* convert_clip_bounds(const yacut::editor::ClipBounds& b, uint32_
     _state->metrics_sink->clear();
   }
   return yacut::ios_sdk::fill_error(st, error);
+}
+
+- (BOOL)suspendWithLevel:(YACutSuspendLevel)level
+                   error:(NSError* _Nullable* _Nullable)error {
+  std::lock_guard<std::mutex> lock(_state->mutex);
+  if (_state->editor == nullptr) {
+    return yacut::ios_sdk::fill_error(yacut::core::ErrorCode::not_ready, error);
+  }
+  const yacut::editor::SuspendLevel cpp_level =
+      (level == YACutSuspendLevelDeep) ? yacut::editor::SuspendLevel::deep
+                                       : yacut::editor::SuspendLevel::light;
+  const auto st = _state->editor->suspend(cpp_level);
+  if (st.ok()) {
+    _state->surface.reset();
+    if (cpp_level == yacut::editor::SuspendLevel::deep) {
+      _state->audio_output.reset();
+      if (_state->metrics_sink != nullptr) {
+        _state->metrics_sink->clear();
+      }
+    }
+  }
+  return yacut::ios_sdk::fill_error(st, error);
+}
+
+- (BOOL)resumePlayerWithMetalLayer:(CAMetalLayer*)layer
+                     drawableWidth:(uint32_t)widthPx
+                    drawableHeight:(uint32_t)heightPx
+                            config:(nullable YACutPlayerConfig*)config
+                    resumePlayback:(BOOL)resumePlayback
+                             error:(NSError* _Nullable* _Nullable)error {
+  if (layer == nil) {
+    return yacut::ios_sdk::fill_error(yacut::core::ErrorCode::invalid_argument, error,
+                                      @"CAMetalLayer 为空");
+  }
+  std::lock_guard<std::mutex> lock(_state->mutex);
+  if (_state->editor == nullptr) {
+    return yacut::ios_sdk::fill_error(yacut::core::ErrorCode::not_ready, error);
+  }
+
+  const bool has_explicit_cfg = (config != nil);
+  YACutPlayerConfig* cfg = has_explicit_cfg ? config : [[YACutPlayerConfig alloc] init];
+
+  yacut::platform::ios::IosSurfaceConfig surf_cfg{};
+  surf_cfg.ca_metal_layer = (__bridge void*)layer;
+  surf_cfg.width = std::max<uint32_t>(1U, widthPx);
+  surf_cfg.height = std::max<uint32_t>(1U, heightPx);
+  surf_cfg.fill_mode =
+      has_explicit_cfg ? yacut::ios_sdk::to_cpp_fill_mode(cfg.fillMode) : _state->last_fill_mode;
+  surf_cfg.enable_hdr_edr =
+      has_explicit_cfg ? (cfg.enableHDREDR == YES) : _state->last_enable_hdr_edr;
+
+  auto surface = std::make_shared<yacut::platform::ios::IosVideoSurface>(surf_cfg);
+  surface->set_backgrounded(_state->backgrounded);
+
+  const bool want_audio = has_explicit_cfg ? (cfg.enableAudio == YES) : _state->last_enable_audio;
+  std::shared_ptr<yacut::platform::ios::IosAudioOutput> audio_out;
+  if (want_audio) {
+    audio_out = _state->audio_output != nullptr
+                    ? _state->audio_output
+                    : std::make_shared<yacut::platform::ios::IosAudioOutput>();
+  }
+
+  yacut::editor::PlayerConfig player_cfg = _state->last_player_config;
+  if (has_explicit_cfg) {
+    player_cfg = yacut::editor::PlayerConfig{};
+    if (cfg.fpsNum > 0 && cfg.fpsDen > 0) {
+      player_cfg.fps = yacut::core::RationalFps{cfg.fpsNum, cfg.fpsDen};
+    }
+    player_cfg.fill_mode = surf_cfg.fill_mode;
+    player_cfg.preview_scale = std::clamp(cfg.previewScale, 0.1F, 1.0F);
+    player_cfg.allow_silent_audio_fallback = (cfg.allowSilentAudioFallback == YES);
+  }
+
+  const auto st = _state->editor->resume_player(surface, audio_out, player_cfg,
+                                                resumePlayback == YES);
+  if (!st.ok()) {
+    return yacut::ios_sdk::fill_error(st, error);
+  }
+
+  _state->surface = std::move(surface);
+  _state->audio_output = std::move(audio_out);
+  _state->last_fill_mode = surf_cfg.fill_mode;
+  _state->last_enable_hdr_edr = surf_cfg.enable_hdr_edr;
+  _state->last_enable_audio = want_audio;
+  _state->last_player_config = player_cfg;
+  return YES;
+}
+
+- (BOOL)replaceSurfaceWithMetalLayer:(nullable CAMetalLayer*)layer
+                       drawableWidth:(uint32_t)widthPx
+                      drawableHeight:(uint32_t)heightPx
+                               error:(NSError* _Nullable* _Nullable)error {
+  std::lock_guard<std::mutex> lock(_state->mutex);
+  if (_state->editor == nullptr) {
+    return yacut::ios_sdk::fill_error(yacut::core::ErrorCode::not_ready, error);
+  }
+
+  if (layer == nil) {
+    const auto st = _state->editor->replace_surface(nullptr);
+    if (st.ok()) {
+      _state->surface.reset();
+    }
+    return yacut::ios_sdk::fill_error(st, error);
+  }
+
+  yacut::platform::ios::IosSurfaceConfig surf_cfg{};
+  surf_cfg.ca_metal_layer = (__bridge void*)layer;
+  surf_cfg.width = std::max<uint32_t>(1U, widthPx);
+  surf_cfg.height = std::max<uint32_t>(1U, heightPx);
+  surf_cfg.fill_mode = _state->last_fill_mode;
+  surf_cfg.enable_hdr_edr = _state->last_enable_hdr_edr;
+
+  auto surface = std::make_shared<yacut::platform::ios::IosVideoSurface>(surf_cfg);
+  surface->set_backgrounded(_state->backgrounded);
+
+  const auto st = _state->editor->replace_surface(surface);
+  if (!st.ok()) {
+    return yacut::ios_sdk::fill_error(st, error);
+  }
+  _state->surface = std::move(surface);
+  return YES;
+}
+
+- (void)trimMemory {
+  std::lock_guard<std::mutex> lock(_state->mutex);
+  if (_state->editor != nullptr) {
+    _state->editor->trim_memory();
+  }
+}
+
+- (void)setRuntimeEventHandler:(nullable YACutRuntimeEventHandler)handler {
+  std::lock_guard<std::mutex> lock(_state->mutex);
+  if (_state->editor == nullptr) {
+    return;
+  }
+  if (handler == nil) {
+    _state->editor->set_runtime_event_callback({});
+    return;
+  }
+  YACutRuntimeEventHandler copied = [handler copy];
+  _state->editor->set_runtime_event_callback(
+      [copied](const yacut::editor::RuntimeEvent& event) {
+        YACutRuntimeEvent* objc_event = [[YACutRuntimeEvent alloc] initWithCppEvent:event];
+        dispatch_async(dispatch_get_main_queue(), ^{
+          copied(objc_event);
+        });
+      });
 }
 
 - (void)updateDrawableWidth:(uint32_t)widthPx height:(uint32_t)heightPx {

@@ -49,18 +49,51 @@ struct ExportSheet: View {
                     if viewModel.isExporting {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("正在后台硬编导出…")
+                                Text(viewModel.isExportResuming ? "正在从断点无损续导…" : "正在后台硬编导出…")
                                     .font(.subheadline)
                                 Spacer()
                                 Text("\(Int((viewModel.exportProgress * 100).rounded()))%")
                                     .font(.system(.subheadline, design: .monospaced).bold())
                             }
                             ProgressView(value: viewModel.exportProgress)
+                            if let note = viewModel.exportStatusNote {
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
                         }
                         .padding(.vertical, 4)
 
                         Button(role: .destructive, action: { viewModel.cancelExport() }) {
                             Text("取消导出")
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+                    } else if viewModel.isExportPausedForResume {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Label("导出已暂停（断点已保存）", systemImage: "pause.circle.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.blue)
+                                Spacer()
+                                Text("\(Int((viewModel.exportProgress * 100).rounded()))%")
+                                    .font(.system(.subheadline, design: .monospaced).bold())
+                            }
+                            ProgressView(value: viewModel.exportProgress)
+                            if let note = viewModel.exportStatusNote {
+                                Text(note)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        Button(action: { viewModel.resumeExportFromCheckpointIfNeeded() }) {
+                            Label("立即从断点续导", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity, alignment: .center)
+                        }
+
+                        Button(role: .destructive, action: { viewModel.cancelExport() }) {
+                            Text("放弃断点并清理缓存")
                                 .frame(maxWidth: .infinity, alignment: .center)
                         }
                     } else {

@@ -176,6 +176,10 @@ struct EditorState {
   std::shared_ptr<HudMetricsSink> metrics_sink;
   std::shared_ptr<yacut::core::Metrics> metrics;
   bool backgrounded = false;
+  yacut::core::FillMode last_fill_mode = yacut::core::FillMode::aspect_fit;
+  bool last_enable_hdr_edr = true;
+  bool last_enable_audio = true;
+  yacut::editor::PlayerConfig last_player_config{};
 
   ~EditorState() {
     std::lock_guard<std::mutex> lock(mutex);
@@ -241,11 +245,17 @@ inline YACutErrorCode to_objc_error_code(yacut::core::ErrorCode code) noexcept {
     case ErrorCode::decode_failed:
     case ErrorCode::missing_parameter_sets:
       return YACutErrorCodeDecodeFailed;
+    case ErrorCode::session_invalidated:
+      return YACutErrorCodeSessionInvalidated;
     case ErrorCode::unsupported_format:
     case ErrorCode::audio_encode_config_unsupported:
       return YACutErrorCodeUnsupported;
     case ErrorCode::render_failed:
       return YACutErrorCodeRenderFailed;
+    case ErrorCode::surface_lost:
+      return YACutErrorCodeSurfaceLost;
+    case ErrorCode::device_lost:
+      return YACutErrorCodeDeviceLost;
     case ErrorCode::encode_failed:
     case ErrorCode::audio_encode_failed:
       return YACutErrorCodeEncodeFailed;
@@ -307,6 +317,15 @@ inline UIImage* _Nullable make_uiimage_from_bgra(const yacut::editor::GrabbedFra
 }
 
 }  // namespace yacut::ios_sdk
+
+@interface YACutRuntimeEvent (Internal)
+- (instancetype)initWithCppEvent:(const yacut::editor::RuntimeEvent&)event;
+@end
+
+@interface YACutExportCheckpoint (Internal)
+- (instancetype)initWithCppCheckpoint:(yacut::editor::ExportCheckpoint)checkpoint;
+- (const yacut::editor::ExportCheckpoint&)cppCheckpoint;
+@end
 
 @interface YACutStageMetric (Internal)
 - (instancetype)initWithName:(NSString*)name

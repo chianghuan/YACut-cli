@@ -55,6 +55,35 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^YACutExportProgressHandler)(YACutExportSnapshot* snapshot);
 
+/// 后台导出暂停与断点续导的可持久化断点（对应 C++ `ExportCheckpoint`）。
+@interface YACutExportCheckpoint : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
+
+@property(nonatomic, assign, readonly) uint32_t schemaVersion;
+@property(nonatomic, copy, readonly) NSString* outputPath;
+@property(nonatomic, copy, readonly) NSString* stagingDir;
+@property(nonatomic, copy, readonly) NSString* draftFingerprint;
+@property(nonatomic, assign, readonly) uint64_t nextVideoFrameIndex;
+@property(nonatomic, assign, readonly) uint64_t totalVideoFrames;
+@property(nonatomic, assign, readonly) int64_t nextAudioSample;
+@property(nonatomic, assign, readonly) uint64_t audioPcmFrames;
+@property(nonatomic, assign, readonly) BOOL hasMeasuredLUFS;
+@property(nonatomic, assign, readonly) double measuredLUFS;
+@property(nonatomic, copy, readonly) NSArray<NSString*>* segmentPaths;
+@property(nonatomic, assign, readonly) double exportInMs;
+@property(nonatomic, assign, readonly) double exportOutMs;
+@property(nonatomic, assign, readonly) BOOL valid;
+
+/// 序列化为 JSON 字符串，供宿主持久化到磁盘以支持跨挂起/杀进程续导。
+- (NSString*)toJSON;
+
+/// 从 JSON 字符串反序列化断点；格式非法或 schema 不兼容时返回 nil 并填充 error。
++ (nullable instancetype)checkpointFromJSON:(NSString*)json
+                                      error:(NSError* _Nullable* _Nullable)error;
+
+@end
+
 /// 控制面 2：离线导出控制器（生命周期与所属 `YACutEditor` 绑定）。
 @interface YACutExporter : NSObject
 
@@ -69,6 +98,18 @@ typedef void (^YACutExportProgressHandler)(YACutExportSnapshot* snapshot);
 
 /// 请求取消当前导出任务。
 - (BOOL)cancelWithError:(NSError* _Nullable* _Nullable)error;
+
+/// 在当前帧边界安全排空编码器、封口已完成分段并释放编解码/GPU 资源，返回可持久化断点。
+/// 请勿在进度回调内同步调用。
+- (nullable YACutExportCheckpoint*)pauseAndCheckpointWithError:(NSError* _Nullable* _Nullable)error;
+
+/// 从断点异步恢复导出（可跨 suspend(deep) 或跨进程重启）。
+- (BOOL)startFromCheckpoint:(YACutExportCheckpoint*)checkpoint
+            progressHandler:(nullable YACutExportProgressHandler)progressHandler
+                      error:(NSError* _Nullable* _Nullable)error;
+
+/// 主动放弃未完成断点并安全清理磁盘暂存目录及临时分段（不触碰 outputPath）。
++ (void)discardCheckpoint:(YACutExportCheckpoint*)checkpoint;
 
 /// 阻塞等待导出结束（请在后台队列调用，禁止在主线程或进度回调内调用）。
 - (BOOL)waitWithError:(NSError* _Nullable* _Nullable)error;

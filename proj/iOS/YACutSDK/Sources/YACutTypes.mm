@@ -26,3 +26,34 @@ NSErrorDomain const YACutErrorDomain = @"com.yacut.sdk.error";
 }
 
 @end
+
+@implementation YACutRuntimeEvent
+
+- (instancetype)initWithCppEvent:(const yacut::editor::RuntimeEvent&)event {
+  self = [super init];
+  if (self != nil) {
+    switch (event.kind) {
+      case yacut::editor::RuntimeEventKind::surface_lost:
+        _kind = YACutRuntimeEventKindSurfaceLost;
+        break;
+      case yacut::editor::RuntimeEventKind::device_lost:
+        _kind = YACutRuntimeEventKindDeviceLost;
+        break;
+      case yacut::editor::RuntimeEventKind::audio_fallback_silent:
+        _kind = YACutRuntimeEventKindAudioFallbackSilent;
+        break;
+      case yacut::editor::RuntimeEventKind::audio_recovered:
+        _kind = YACutRuntimeEventKindAudioRecovered;
+        break;
+      case yacut::editor::RuntimeEventKind::export_suspended:
+        _kind = YACutRuntimeEventKindExportSuspended;
+        break;
+    }
+    if (!event.status.ok()) {
+      _error = yacut::ios_sdk::make_error(event.status.error());
+    }
+  }
+  return self;
+}
+
+@end

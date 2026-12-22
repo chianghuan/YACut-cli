@@ -23,6 +23,9 @@ typedef NS_ENUM(NSInteger, YACutErrorCode) {
   YACutErrorCodeIOFailed = 12,
   YACutErrorCodeUnsupported = 13,
   YACutErrorCodeInternal = 14,
+  YACutErrorCodeSessionInvalidated = 15,
+  YACutErrorCodeSurfaceLost = 16,
+  YACutErrorCodeDeviceLost = 17,
 };
 
 typedef NS_ENUM(NSUInteger, YACutFillMode) {
@@ -69,7 +72,31 @@ typedef NS_ENUM(NSUInteger, YACutExportState) {
   YACutExportStateCompleted = 2,
   YACutExportStateCancelled = 3,
   YACutExportStateFailed = 4,
+  YACutExportStatePaused = 5,
 };
+
+typedef NS_ENUM(NSUInteger, YACutSuspendLevel) {
+  /// 轻挂起：停播放泵、停音频、解绑 Surface、裁剪瞬态 GPU 缓存；保留热解码管线便于回前台快速恢复。
+  YACutSuspendLevelLight = 0,
+  /// 深挂起：记录播头书签与播放意图后释放全部解码器/GPU 渲染器与缓存池，最低内存防系统强杀。
+  YACutSuspendLevelDeep = 1,
+};
+
+typedef NS_ENUM(NSUInteger, YACutRuntimeEventKind) {
+  YACutRuntimeEventKindSurfaceLost = 0,
+  YACutRuntimeEventKindDeviceLost = 1,
+  YACutRuntimeEventKindAudioFallbackSilent = 2,
+  YACutRuntimeEventKindAudioRecovered = 3,
+  YACutRuntimeEventKindExportSuspended = 4,
+};
+
+/// 引擎运行时生命周期/故障事件（在主队列异步派发）。
+@interface YACutRuntimeEvent : NSObject
+@property(nonatomic, assign, readonly) YACutRuntimeEventKind kind;
+@property(nonatomic, strong, readonly, nullable) NSError* error;
+@end
+
+typedef void (^YACutRuntimeEventHandler)(YACutRuntimeEvent* event);
 
 typedef NS_ENUM(NSUInteger, YACutImageEncodeFormat) {
   YACutImageEncodeFormatPNG = 0,

@@ -38,6 +38,9 @@ final class PreviewViewModel: ObservableObject {
     @Published var scrubFraction: Double = 0.0
 
     @Published var isExporting: Bool = false
+    @Published var isExportResuming: Bool = false
+    @Published var isExportPausedForResume: Bool = false
+    @Published var exportStatusNote: String? = nil
     @Published var exportProgress: Double = 0.0
     @Published var exportOutputURL: URL? = nil
     @Published var exportError: String? = nil
@@ -62,6 +65,18 @@ final class PreviewViewModel: ObservableObject {
 
     init() {
         self.sampleDrafts = PreviewViewModel.discoverBundledDrafts()
+        engine.onRuntimeStatusChanged = { [weak self] in
+            self?.refreshSnapshotAsync()
+        }
+        engine.onExportCheckpointPaused = { [weak self] progress, _ in
+            guard let self = self else { return }
+            self.isExporting = false
+            self.isExportResuming = false
+            self.isExportPausedForResume = true
+            self.exportProgress = progress
+            self.exportError = nil
+            self.exportStatusNote = "导出已在后台安全暂停并保存断点，回到前台将自动无损续导"
+        }
         startPolling()
     }
 
@@ -114,6 +129,9 @@ final class PreviewViewModel: ObservableObject {
                 self.warnings = result.warnings
                 self.snapshot = snap
                 self.scrubFraction = snap.progress
+                if result.errorMessage == nil && self.engine.hasPendingExportCheckpoint() {
+                    self.resumeExportFromCheckpointIfNeeded()
+                }
             }
         }
     }
@@ -222,8 +240,31 @@ final class PreviewViewModel: ObservableObject {
     }
 
     func setBackgrounded(_ backgrounded: Bool) {
-        engine.setBackgrounded(backgrounded)
+        if backgrounded {
+            handleDidEnterBackground()
+        } else {
+            handleWillEnterForeground()
+        }
+    }
+
+    func handleDidEnterBackground() {
+        engine.handleDidEnterBackground()
         refreshSnapshotAsync()
+    }
+
+    func handleDidReceiveMemoryWarning() {
+        engine.handleDidReceiveMemoryWarning()
+        refreshSnapshotAsync()
+    }
+
+    func handleWillEnterForeground() {
+        let hasCheckpoint = engine.handleWillEnterForeground()
+        refreshSnapshotAsync()
+        if hasCheckpoint {
+            DispatchQueue.main.async { [weak self] in
+                self?.resumeExportFromCheckpointIfNeeded()
+            }
+        }
     }
 
     func currentDraftJson() -> String {
@@ -243,6 +284,9 @@ final class PreviewViewModel: ObservableObject {
         let outURL = exportsDir.appendingPathComponent("yacut_\(preset.id)_\(timestamp).\(preset.fileExtension)")
 
         isExporting = true
+        isExportResuming = false
+        isExportPausedForResume = false
+        exportStatusNote = nil
         exportProgress = 0.0
         exportOutputURL = nil
         exportError = nil
@@ -250,34 +294,79 @@ final class PreviewViewModel: ObservableObject {
         exportSavedToPhotos = false
         exportSaveMessage = nil
 
-        let isVideoPreset = (preset.fileExtension == "mp4" || preset.fileExtension == "mov")
         let started = engine.startExport(
             toPath: outURL.path,
             presetName: preset.id,
             progress: { [weak self] progress in
                 self?.exportProgress = progress
             },
-            completion: { [weak self] success, err in
-                guard let self = self else { return }
-                self.isExporting = false
-                if success {
-                    self.exportProgress = 1.0
-                    self.exportOutputURL = outURL
-                    self.exportError = nil
-                    if isVideoPreset {
-                        self.saveVideoToPhotoLibrary(outURL)
-                    } else {
-                        self.exportSaveMessage = "纯音频文件已导出，可点击下方分享或存到“文件”"
-                    }
-                } else {
-                    self.exportError = err ?? "导出失败"
-                }
+            completion: { [weak self] outcome in
+                self?.handleExportOutcome(outcome)
             }
         )
 
         if !started {
             isExporting = false
             exportError = "当前未加载可导出的草稿"
+        }
+    }
+
+    func resumeExportFromCheckpointIfNeeded() {
+        guard !isExporting, engine.hasPendingExportCheckpoint() else { return }
+        let info = engine.pendingExportCheckpointInfo()
+
+        isExporting = true
+        isExportResuming = true
+        isExportPausedForResume = false
+        exportProgress = info?.progress ?? exportProgress
+        exportError = nil
+        exportStatusNote = "检测到未完成的后台导出断点，正在自动无损续导…"
+
+        let started = engine.resumePendingExport(
+            progress: { [weak self] progress in
+                self?.exportProgress = progress
+            },
+            completion: { [weak self] outcome in
+                self?.handleExportOutcome(outcome)
+            }
+        )
+
+        if !started {
+            isExporting = false
+            isExportResuming = false
+            exportStatusNote = nil
+        }
+    }
+
+    private func handleExportOutcome(_ outcome: ExportRunOutcome) {
+        self.isExporting = false
+        self.isExportResuming = false
+        switch outcome {
+        case .completed(let outURL, _):
+            self.isExportPausedForResume = false
+            self.exportStatusNote = nil
+            self.exportProgress = 1.0
+            self.exportOutputURL = outURL
+            self.exportError = nil
+            let ext = outURL.pathExtension.lowercased()
+            if ext == "mp4" || ext == "mov" {
+                self.saveVideoToPhotoLibrary(outURL)
+            } else {
+                self.exportSaveMessage = "纯音频文件已导出，可点击下方分享或存到“文件”"
+            }
+        case .pausedAtCheckpoint(let progress, _, _):
+            self.isExportPausedForResume = true
+            self.exportProgress = progress
+            self.exportError = nil
+            self.exportStatusNote = "导出已在后台安全暂停并保存断点，回到前台将自动无损续导"
+        case .cancelled:
+            self.isExportPausedForResume = false
+            self.exportStatusNote = nil
+            self.exportError = "导出已取消"
+        case .failed(let msg):
+            self.isExportPausedForResume = false
+            self.exportStatusNote = nil
+            self.exportError = msg
         }
     }
 
@@ -316,6 +405,9 @@ final class PreviewViewModel: ObservableObject {
 
     func cancelExport() {
         engine.cancelExport()
+        isExportPausedForResume = false
+        isExportResuming = false
+        exportStatusNote = nil
     }
 
     private func startPolling() {
