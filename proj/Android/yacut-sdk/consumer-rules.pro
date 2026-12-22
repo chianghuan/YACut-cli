@@ -7,6 +7,9 @@
 -keep class com.yacut.sdk.YACutErrorCode {
     public static com.yacut.sdk.YACutErrorCode fromCode(int);
 }
+-keep enum com.yacut.sdk.YACutMediaKind { *; }
+-keep enum com.yacut.sdk.YACutPlayerState { *; }
+-keep enum com.yacut.sdk.YACutExportState { *; }
 -keep class com.yacut.sdk.YACutMediaInfo { <init>(...); }
 -keep class com.yacut.sdk.YACutExportPresetInfo { <init>(...); }
 -keep class com.yacut.sdk.YACutClipBounds { <init>(...); }
