@@ -636,6 +636,46 @@ TEST(ExportResume, TwoPausesAt30And70PercentMatchUninterruptedOutput) {
     ASSERT_TRUE(editor.release_resources().ok());
   }
 
+  // 模拟续导中途崩溃/Jetsam：
+  // 1) 若 audio.pcm 遭截断（< expected_bytes），必须拒绝；
+  // 2) 若 audio.pcm 尾部残留上次崩溃未提交的孤儿字节（> expected_bytes），续导应自动截断回断点位置并无损完成。
+  {
+    const std::filesystem::path pcm_path(cp2_restored.audio_pcm_path);
+    const std::uint64_t expected_pcm_bytes = std::filesystem::file_size(pcm_path);
+    ASSERT_TRUE(expected_pcm_bytes >= 64U);
+
+    // 备份原 PCM，临时截断验证拒绝后再恢复并追加尾部孤儿垃圾字节。
+    std::vector<char> orig_pcm(expected_pcm_bytes);
+    {
+      std::ifstream in(pcm_path, std::ios::binary);
+      in.read(orig_pcm.data(), static_cast<std::streamsize>(orig_pcm.size()));
+      ASSERT_EQ(static_cast<std::uint64_t>(in.gcount()), expected_pcm_bytes);
+    }
+
+    std::error_code ec;
+    std::filesystem::resize_file(pcm_path, expected_pcm_bytes - 16U, ec);
+    ASSERT_FALSE(ec);
+    {
+      auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
+      ASSERT_TRUE(created.has_value());
+      ASSERT_TRUE(created.value()->load(draft_json).ok());
+      ASSERT_TRUE(created.value()->attach_exporter(make_config(resumed_mp4)).ok());
+      EXPECT_EQ(created.value()->exporter().start_from_checkpoint(cp2_restored).error(),
+                ErrorCode::container_read_failed);
+      ASSERT_TRUE(created.value()->release_resources().ok());
+    }
+
+    // 恢复完整 PCM 并在尾部写入 4096 字节崩溃孤儿垃圾数据，验证幂等恢复。
+    {
+      std::ofstream out(pcm_path, std::ios::binary | std::ios::trunc);
+      out.write(orig_pcm.data(), static_cast<std::streamsize>(orig_pcm.size()));
+      std::vector<char> junk(4096U, static_cast<char>(0x7F));
+      out.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+      ASSERT_TRUE(out.good());
+    }
+    EXPECT_EQ(std::filesystem::file_size(pcm_path), expected_pcm_bytes + 4096U);
+  }
+
   {
     auto created = YACutEditor::create(EditorConfig{media_dir.string(), opener});
     ASSERT_TRUE(created.has_value());

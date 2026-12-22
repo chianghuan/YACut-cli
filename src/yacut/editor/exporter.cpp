@@ -832,7 +832,9 @@ class YACutExporter::Impl {
             cp.audio_pcm_frames * static_cast<std::uint64_t>(afmt.channel_count) * sizeof(float);
         const std::uint64_t actual_bytes =
             static_cast<std::uint64_t>(std::filesystem::file_size(pcm_path, ec));
-        if (ec || actual_bytes != expected_bytes) {
+        // 允许 actual_bytes > expected_bytes（上次续导中途崩溃/Jetsam 追加但尚未更新断点），
+        // 启动续导时会将其截断回 expected_bytes；仅拒绝截断损坏（actual_bytes < expected_bytes）。
+        if (ec || actual_bytes < expected_bytes) {
           return core::ErrorCode::container_read_failed;
         }
       }
@@ -1726,13 +1728,20 @@ class YACutExporter::Impl {
         pcm_file.open(audio_pcm_path,
                       std::ios::binary | std::ios::out | std::ios::trunc);
       } else {
+        const std::uint64_t expected_bytes =
+            audio_pcm_frames * static_cast<std::uint64_t>(audio_src_fmt.channel_count) *
+            sizeof(float);
+        std::error_code ec;
+        std::filesystem::resize_file(audio_pcm_path, expected_bytes, ec);
+        if (ec) {
+          seg_muxer.close();
+          return detail::WavExportResult{ExportState::failed,
+                                         core::ErrorCode::container_write_failed, 0};
+        }
         pcm_file.open(audio_pcm_path,
                       std::ios::binary | std::ios::in | std::ios::out);
         if (pcm_file) {
-          const std::streamoff offset = static_cast<std::streamoff>(
-              audio_pcm_frames * static_cast<std::uint64_t>(audio_src_fmt.channel_count) *
-              sizeof(float));
-          pcm_file.seekp(offset, std::ios::beg);
+          pcm_file.seekp(static_cast<std::streamoff>(expected_bytes), std::ios::beg);
         }
       }
       if (!pcm_file) {
