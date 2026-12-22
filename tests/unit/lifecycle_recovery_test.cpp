@@ -391,7 +391,7 @@ class ControlledAudioOutput final : public IAudioOutput {
 
  private:
   void pump_loop() {
-    std::vector<float> buf(960U * 2U, 0.0F);
+    std::vector<float> buf(std::size_t{960U} * std::size_t{2U}, 0.0F);
     while (running_.load(std::memory_order_acquire)) {
       if (!stalled_.load(std::memory_order_acquire)) {
         AudioFillCallback cb = nullptr;

@@ -191,6 +191,7 @@ EffectGpuCache::EffectGpuCache(
     std::lock_guard<std::mutex> lock(reg.mutex);
     reg.instances.push_back(this);
   } catch (...) {
+    return;
   }
 }
 

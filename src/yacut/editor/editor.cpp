@@ -87,9 +87,9 @@ bool has_yafx_suffix(std::string_view path) noexcept {
   if (path.size() < kSuffix.size()) {
     return false;
   }
-  const std::string_view tail = path.substr(path.size() - kSuffix.size());
+  const std::size_t offset = path.size() - kSuffix.size();
   for (std::size_t i = 0; i < kSuffix.size(); ++i) {
-    if (std::tolower(static_cast<unsigned char>(tail[i])) != kSuffix[i]) {
+    if (std::tolower(static_cast<unsigned char>(path[offset + i])) != kSuffix[i]) {
       return false;
     }
   }

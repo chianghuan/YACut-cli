@@ -1,7 +1,7 @@
-# YACut 跨平台 Surface 与硬件资源回收、重建与恢复设计（草案）
+# YACut 跨平台 Surface 与硬件资源回收、重建与恢复设计
 
-> **状态**：设计草案（待审议，尚未改代码）
-> **基线**：`master`（commit `8319f35`）
+> **状态**：Phase 1–3 已实施并验证通过；Phase 4（Android 原生接入）待接入
+> **基线**：`master`（设计基线 `8319f35`，Phase 1–3 落地于 `771edb9` 之后）
 > **目标**：在不破坏 YACut 既有架构美学（`YACutEditor` 单一领域主体、三大终身稳定控制面、无 OS 依赖的纯 HAL、零分配错误路径、`InFlightGuard` 确定性排空）的前提下，系统性补齐 **锁屏、休眠、退后台、视图重建、低内存回收、设备热插拔与 GPU 重置** 等全平台场景下的状态保持与无缝恢复能力，并补全 **后台导出暂停 / 回前台断点续导** 缺席能力。
 > **关联文档**：[export.md](export.md)、[lifetime_and_pointer_audit.md](lifetime_and_pointer_audit.md)、[apple_metal_design.md](apple_metal_design.md)、[vulkan_design.md](vulkan_design.md)
 
@@ -262,14 +262,14 @@ flowchart LR
 
 ---
 
-## 6. 建议分期实施与门禁验证规划（供审议）
+## 6. 分期实施与门禁验证状态
 
-| 阶段 | 范围 | 核心交付 | 自动化验证手段 |
-| --- | --- | --- | --- |
-| **Phase 1（核心契约 + iOS 闭环）** | `core/error` + `YACutEditor` + `VideoToolbox` + `IosAudioOutput` + `MetalGpuContext` + `YACutSDK` | `session_invalidated` / `surface_lost` / `device_lost`；`suspend` / `resume_player` / `replace_surface` / `trim_memory`；VT `kVTInvalidSessionErr` 自愈；iOS `MediaServicesWereReset` 自愈；`YACut.framework` 透出对应 API | 新增 Mock 故障注入单测（模拟 `session_invalidated`、连续 `suspend/resume`、`replace_surface`、ASan/TSan 并发压测）+ iOS 真机锁屏/退后台压测 |
-| **Phase 2（导出断点续导）** | `YACutExporter` + `libavformat` Segment Remux + iOS `beginBackgroundTask` 联动 | `ExportCheckpoint`、`pause_and_checkpoint()`、`start_from_checkpoint()`、无损音频拼接与 2-Pass LUFS 缓存 | 导出 30%/70% 两次中断续导与一次性导出做逐帧 PSNR / 音频波形与总时长一致性自动化校验 |
-| **Phase 3（桌面全平台对齐）** | Vulkan (`SURFACE_LOST` / `DEVICE_LOST`) + Windows `WASAPI` + Linux `ALSA` + macOS 休眠/切屏 | 桌面全平台休眠、设备插拔、TDR 恢复闭环 | Mock + Windows/macOS/Linux CI 门禁回归 |
-| **Phase 4（Android 原生接入）** | `src/yacut/platform/android/` + `proj/Android/` | `ANativeWindow` + Vulkan + `AMediaCodec` + `AAudio` 直接对接上述同一套 L1–L4 契约 | 真机退后台 / 旋转 / 分屏 / 低内存回归 |
+| 阶段 | 状态 | 范围 | 核心交付 | 自动化验证手段 |
+| --- | --- | --- | --- | --- |
+| **Phase 1（核心契约 + iOS 闭环）** | **已完成** | `core/error` + `YACutEditor` + `VideoToolbox` + `IosAudioOutput` + `MetalGpuContext` + `YACutSDK` | `session_invalidated` / `surface_lost` / `device_lost`；`suspend` / `resume_player` / `replace_surface` / `trim_memory`；VT `kVTInvalidSessionErr` 自愈；iOS `MediaServicesWereReset` 自愈；`YACut.framework` 与 `YACutPreview` 透出并接入对应 API | `lifecycle_recovery_test` Mock 故障注入单测（`session_invalidated`、连续 `suspend/resume`、`replace_surface`、音频断流降级）+ ASan/UBSan + iOS Simulator 冒烟验证 |
+| **Phase 2（导出断点续导）** | **已完成** | `YACutExporter` + `libavformat` Segment Remux + iOS `beginBackgroundTask` 联动 | `ExportCheckpoint`（含 JSON 序列化）、`pause_and_checkpoint()`、`start_from_checkpoint()`、`discard_checkpoint()`、无损 PCM 中间件单次 AAC 拼接、崩溃残留截断与 2-Pass LUFS 缓存 | `export_resume_test` 30%/70% 两次中断续导与一次性导出逐帧 PSNR / 音频连续性 / 总时长 / 2-Pass LUFS 一致性自动化校验 |
+| **Phase 3（桌面全平台对齐）** | **已完成** | Vulkan (`SURFACE_LOST` / `DEVICE_LOST`) + Windows `WASAPI` + Linux `ALSA` + macOS 休眠/切屏 | 桌面全平台休眠、设备插拔、`0x0` 最小化静默跳过、TDR 与 `trim_caches()` 恢复闭环 | Mock + 跨平台语法/单测 + macOS/Windows/Linux CI 门禁回归 |
+| **Phase 4（Android 原生接入）** | **待接入** | `src/yacut/platform/android/` + `proj/Android/` | `ANativeWindow` + Vulkan + `AMediaCodec` + `AAudio` 直接对接上述同一套 L1–L4 契约 | 真机退后台 / 旋转 / 分屏 / 低内存回归 |
 
 ---
 
