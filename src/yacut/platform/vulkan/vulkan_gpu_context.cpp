@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,45 @@ bool timeline_supported(VkPhysicalDevice dev, const VkPhysicalDeviceProperties& 
   features.pNext = &features12;
   vkGetPhysicalDeviceFeatures2(dev, &features);
   return features12.timelineSemaphore == VK_TRUE;
+}
+
+std::mutex& lost_devices_mutex() noexcept {
+  static std::mutex m;
+  return m;
+}
+
+std::vector<VkDevice>& lost_devices_list() noexcept {
+  static std::vector<VkDevice> lost;
+  return lost;
+}
+
+void note_device_lost(VkDevice dev) noexcept {
+  if (dev == VK_NULL_HANDLE) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(lost_devices_mutex());
+  auto& lost = lost_devices_list();
+  if (std::find(lost.begin(), lost.end(), dev) == lost.end()) {
+    lost.push_back(dev);
+  }
+}
+
+bool is_device_lost_handle(VkDevice dev) noexcept {
+  if (dev == VK_NULL_HANDLE) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(lost_devices_mutex());
+  const auto& lost = lost_devices_list();
+  return std::find(lost.begin(), lost.end(), dev) != lost.end();
+}
+
+void forget_device_handle(VkDevice dev) noexcept {
+  if (dev == VK_NULL_HANDLE) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(lost_devices_mutex());
+  auto& lost = lost_devices_list();
+  lost.erase(std::remove(lost.begin(), lost.end(), dev), lost.end());
 }
 
 }  // namespace
@@ -170,6 +210,7 @@ VulkanGpuContext::Impl::~Impl() {
 
   // VkDevice 与 VkInstance 交由 device_holder 统一销毁：无残留纹理时当场释放，
   // 若仍有池外 FrameRef 存活则自动保活至最后一张 VulkanTextureStorage 销毁后再释放。
+  forget_device_handle(device);
   device = VK_NULL_HANDLE;
   instance = VK_NULL_HANDLE;
   device_holder.reset();
@@ -466,6 +507,12 @@ std::uint64_t VulkanGpuContext::Impl::next_timeline_seq_locked() noexcept {
 
 bool VulkanGpuContext::Impl::submit_locked(VkCommandBuffer cmd, VkFence fence,
                                            std::uint64_t wait_seq, std::uint64_t signal_seq) noexcept {
+  if (is_device_lost_handle(device)) {
+    if (signal_seq > 0 && signal_seq == timeline_value) {
+      --timeline_value;
+    }
+    return false;
+  }
   VkTimelineSemaphoreSubmitInfo timeline_submit{};
   VkSubmitInfo submit{};
   submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -490,7 +537,11 @@ bool VulkanGpuContext::Impl::submit_locked(VkCommandBuffer cmd, VkFence fence,
       submit.pWaitDstStageMask = &wait_stage;
     }
   }
-  const bool submitted = (vkQueueSubmit(graphics_queue, 1, &submit, fence) == VK_SUCCESS);
+  const VkResult submit_res = vkQueueSubmit(graphics_queue, 1, &submit, fence);
+  if (submit_res == VK_ERROR_DEVICE_LOST) {
+    note_device_lost(device);
+  }
+  const bool submitted = (submit_res == VK_SUCCESS);
   if (!submitted && signal_seq > 0 && signal_seq == timeline_value) {
     --timeline_value;
   }
@@ -501,13 +552,20 @@ bool VulkanGpuContext::Impl::wait_timeline(std::uint64_t seq) noexcept {
   if (seq == 0 || timeline_sem == VK_NULL_HANDLE || device == VK_NULL_HANDLE) {
     return true;
   }
+  if (is_device_lost_handle(device)) {
+    return false;
+  }
   constexpr std::uint64_t kWaitCpuTimeoutNs = 2'000'000'000ULL;  // 2s 上限，防止驱动异常导致呈现/回读线程永久死锁
   VkSemaphoreWaitInfo info{};
   info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
   info.semaphoreCount = 1;
   info.pSemaphores = &timeline_sem;
   info.pValues = &seq;
-  return vkWaitSemaphores(device, &info, kWaitCpuTimeoutNs) == VK_SUCCESS;
+  const VkResult wait_res = vkWaitSemaphores(device, &info, kWaitCpuTimeoutNs);
+  if (wait_res == VK_ERROR_DEVICE_LOST) {
+    note_device_lost(device);
+  }
+  return wait_res == VK_SUCCESS;
 }
 
 void VulkanGpuContext::Impl::enqueue_fence(VkFence fence,
@@ -543,8 +601,12 @@ void VulkanGpuContext::Impl::watcher_loop() {
       item = std::move(pending_fences.front());
     }
 
-    if (device != VK_NULL_HANDLE && item.fence != VK_NULL_HANDLE) {
-      static_cast<void>(vkWaitForFences(device, 1, &item.fence, VK_TRUE, UINT64_MAX));
+    if (device != VK_NULL_HANDLE && item.fence != VK_NULL_HANDLE &&
+        !is_device_lost_handle(device)) {
+      const VkResult wait_res = vkWaitForFences(device, 1, &item.fence, VK_TRUE, UINT64_MAX);
+      if (wait_res == VK_ERROR_DEVICE_LOST) {
+        note_device_lost(device);
+      }
     }
     if (item.on_complete) {
       item.on_complete();
@@ -600,6 +662,16 @@ bool VulkanGpuContext::valid() const noexcept {
          impl_->graphics_queue != VK_NULL_HANDLE;
 }
 
+bool VulkanGpuContext::device_lost() const noexcept {
+  return impl_ != nullptr && is_device_lost_handle(impl_->device);
+}
+
+void VulkanGpuContext::mark_device_lost() noexcept {
+  if (impl_ != nullptr) {
+    note_device_lost(impl_->device);
+  }
+}
+
 bool VulkanGpuContext::swapchain_supported() const noexcept {
   return valid() && impl_->has_swapchain;
 }
@@ -627,11 +699,18 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
   if (!valid()) {
     return core::ErrorCode::not_ready;
   }
+  if (device_lost()) {
+    return core::ErrorCode::device_lost;
+  }
   if (external.native_handle == nullptr || external.width == 0 || external.height == 0) {
     return core::ErrorCode::invalid_argument;
   }
   if (external.kind == hal::TextureKind::platform_buffer) {
-    return impl_->import_external_platform_buffer(external);
+    auto imported = impl_->import_external_platform_buffer(external);
+    if (!imported.has_value() && device_lost()) {
+      return core::ErrorCode::device_lost;
+    }
+    return imported;
   }
   if (external.kind != hal::TextureKind::cpu_buffer) {
     return core::ErrorCode::unsupported_format;
@@ -645,7 +724,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
                                     external.width, external.height};
   core::BufferHandle handle = texture_pool(desc).acquire();
   if (!handle.valid()) {
-    return core::ErrorCode::render_failed;
+    return device_lost() ? core::ErrorCode::device_lost : core::ErrorCode::render_failed;
   }
 
   auto* storage = hal::texture_storage_cast<VulkanTextureStorage>(handle.data());
@@ -665,7 +744,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
                                      static_cast<const std::uint8_t*>(external.native_handle),
                                      external.format, external.width, external.height,
                                      &upload_seq)) {
-      return core::ErrorCode::render_failed;
+      return device_lost() ? core::ErrorCode::device_lost : core::ErrorCode::render_failed;
     }
   }
 
@@ -696,7 +775,14 @@ core::Status VulkanGpuContext::readback(const core::FrameRef& frame,
   if (tex->kind != hal::TextureKind::native_texture || impl_ == nullptr) {
     return core::ErrorCode::unsupported_format;
   }
-  return impl_->readback_native(frame, target);
+  if (device_lost()) {
+    return core::ErrorCode::device_lost;
+  }
+  const core::Status st = impl_->readback_native(frame, target);
+  if (!st.ok() && device_lost()) {
+    return core::ErrorCode::device_lost;
+  }
+  return st;
 }
 
 core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
@@ -710,13 +796,85 @@ core::Expected<core::FrameRef> VulkanGpuContext::export_platform_buffer(
   if (tex == nullptr || tex->kind != hal::TextureKind::native_texture) {
     return core::ErrorCode::unsupported_format;
   }
+  if (device_lost()) {
+    return core::ErrorCode::device_lost;
+  }
   const core::BakedColorLut3D* active_lut =
       (output_color_lut != nullptr && output_color_lut->valid()) ? output_color_lut.get() : nullptr;
-  return impl_->export_platform_buffer_native(frame, format, output_color, active_lut,
-                                              subtitle_overlay);
+  auto exported = impl_->export_platform_buffer_native(frame, format, output_color, active_lut,
+                                                       subtitle_overlay);
+  if (!exported.has_value() && device_lost()) {
+    return core::ErrorCode::device_lost;
+  }
+  return exported;
 }
 
 void VulkanGpuContext::clear_pools() noexcept { impl_->clear_pools(); }
+
+void VulkanGpuContext::trim_caches() noexcept {
+  if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
+    return;
+  }
+  VkDevice dev = impl_->device;
+
+  // 1) 非阻塞回收已完成上传槽的 staging 缓冲与目标帧持有引用（绝不破坏在途 GPU 上传）。
+  std::vector<core::FrameRef> released_targets;
+  {
+    std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+    for (Impl::UploadSlot& slot : impl_->upload_slots) {
+      if (slot.in_flight && slot.fence != VK_NULL_HANDLE) {
+        const VkResult wait_res = vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, 0);
+        if (wait_res == VK_ERROR_DEVICE_LOST) {
+          note_device_lost(dev);
+        } else if (wait_res == VK_SUCCESS) {
+          slot.in_flight = false;
+          if (slot.held_target.valid()) {
+            released_targets.push_back(std::move(slot.held_target));
+          }
+        }
+      }
+      if (!slot.in_flight && slot.buffer != VK_NULL_HANDLE) {
+        vk_destroy_mapped_buffer(dev, slot.buffer, slot.memory, slot.mapped, slot.capacity);
+      }
+    }
+  }
+  // 锁外释放目标帧引用，使归零后的纹理及时回收到空闲池供下一步裁剪。
+  released_targets.clear();
+
+  // 2) 仅裁剪各纹理池的空闲保留槽位（已借出/在途帧由 BufferHandle 引用计数保活不受影响）。
+  {
+    std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
+    for (Impl::PoolEntry& entry : impl_->pools) {
+      if (entry.pool) {
+        entry.pool->clear_retained();
+      }
+    }
+    if (impl_->imported_external_pool) {
+      impl_->imported_external_pool->clear_retained();
+    }
+  }
+
+  // 3) 裁剪空闲回读 staging / device 缓冲与导出平台缓冲空闲池（readback_mutex 保证无在途回读）。
+  {
+    std::lock_guard<std::mutex> rlock(impl_->readback_mutex);
+    if (impl_->exported_platform_pool) {
+      impl_->exported_platform_pool->clear_retained();
+    }
+    for (Impl::ReadbackSlot& slot : impl_->readback_slots) {
+      vk_destroy_mapped_buffer(dev, slot.buffer, slot.memory, slot.mapped, slot.capacity);
+      if (slot.device_buffer != VK_NULL_HANDLE) {
+        vkDestroyBuffer(dev, slot.device_buffer, nullptr);
+        slot.device_buffer = VK_NULL_HANDLE;
+      }
+      if (slot.device_memory != VK_NULL_HANDLE) {
+        vkFreeMemory(dev, slot.device_memory, nullptr);
+        slot.device_memory = VK_NULL_HANDLE;
+      }
+      slot.device_capacity = 0;
+      slot.needs_invalidate = false;
+    }
+  }
+}
 
 void* VulkanGpuContext::native_instance() const noexcept {
   return reinterpret_cast<void*>(impl_->instance);

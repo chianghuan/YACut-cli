@@ -16,6 +16,7 @@
 #include <ksmedia.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -42,6 +43,25 @@ constexpr DWORD kStreamFlagSrcDefaultQuality = 0x08000000U;
 #else
 constexpr DWORD kStreamFlagSrcDefaultQuality = AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
 #endif
+
+#ifndef AUDCLNT_E_DEVICE_INVALIDATED
+constexpr HRESULT kAudclntDeviceInvalidated = static_cast<HRESULT>(0x88890004UL);
+#else
+constexpr HRESULT kAudclntDeviceInvalidated = AUDCLNT_E_DEVICE_INVALIDATED;
+#endif
+
+#ifndef AUDCLNT_E_SERVICE_NOT_RUNNING
+constexpr HRESULT kAudclntServiceNotRunning = static_cast<HRESULT>(0x88890010UL);
+#else
+constexpr HRESULT kAudclntServiceNotRunning = AUDCLNT_E_SERVICE_NOT_RUNNING;
+#endif
+
+inline bool is_device_lost_hr(HRESULT hr) noexcept {
+  return hr == kAudclntDeviceInvalidated || hr == kAudclntServiceNotRunning;
+}
+
+// 音频端点失效后的有界退避重试间隔（最多 3 次，总计 <= 500ms，期间响应 stop/close 立即中断）。
+constexpr std::array<DWORD, 3> kRecoveryBackoffMs = {50U, 150U, 300U};
 
 // 标准 COM / WASAPI GUID（独立定义以避免 MinGW 与 MSVC 之间 __uuidof / uuid 库差异）。
 constexpr GUID kClsidMmDeviceEnumerator = {
@@ -199,9 +219,9 @@ class DesktopAudioOutput::Impl {
     HANDLE audio_event = nullptr;
     UINT32 buffer_frames = 0;
 
-    auto cleanup = [&]() noexcept {
+    auto teardown_endpoint = [&]() noexcept {
       if (client) {
-        client->Stop();
+        (void)client->Stop();
       }
       render_client.reset();
       client.reset();
@@ -211,10 +231,72 @@ class DesktopAudioOutput::Impl {
         CloseHandle(audio_event);
         audio_event = nullptr;
       }
+      buffer_frames = 0;
+    };
+
+    auto open_endpoint = [&]() noexcept -> bool {
+      teardown_endpoint();
+
+      if (FAILED(CoCreateInstance(kClsidMmDeviceEnumerator, nullptr, CLSCTX_ALL,
+                                  kIidImmDeviceEnumerator,
+                                  reinterpret_cast<void**>(enumerator.put()))) ||
+          !enumerator) {
+        teardown_endpoint();
+        return false;
+      }
+
+      if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.put())) || !device) {
+        teardown_endpoint();
+        return false;
+      }
+
+      if (FAILED(device->Activate(kIidIAudioClient, CLSCTX_ALL, nullptr,
+                                  reinterpret_cast<void**>(client.put()))) ||
+          !client) {
+        teardown_endpoint();
+        return false;
+      }
+
+      WAVEFORMATEXTENSIBLE wf = make_float_format(config_);
+      const DWORD stream_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | kStreamFlagAutoConvertPcm |
+                                 kStreamFlagSrcDefaultQuality;
+      if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags,
+                                    kRequestedBufferDuration, 0, &wf.Format, nullptr))) {
+        teardown_endpoint();
+        return false;
+      }
+
+      audio_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+      if (audio_event == nullptr || FAILED(client->SetEventHandle(audio_event))) {
+        teardown_endpoint();
+        return false;
+      }
+
+      if (FAILED(client->GetBufferSize(&buffer_frames)) || buffer_frames == 0) {
+        teardown_endpoint();
+        return false;
+      }
+
+      if (FAILED(client->GetService(kIidIAudioRenderClient,
+                                    reinterpret_cast<void**>(render_client.put()))) ||
+          !render_client) {
+        teardown_endpoint();
+        return false;
+      }
+
+      REFERENCE_TIME stream_latency = 0;
+      (void)client->GetStreamLatency(&stream_latency);
+      const std::int64_t buffer_ns = static_cast<std::int64_t>(
+          static_cast<long double>(buffer_frames) * 1'000'000'000.0L /
+          static_cast<long double>(config_.sample_rate));
+      const std::int64_t total_latency_ns =
+          std::max<std::int64_t>(0, static_cast<std::int64_t>(stream_latency) * 100) + buffer_ns;
+      latency_ns_.store(total_latency_ns, std::memory_order_release);
+      return true;
     };
 
     const auto fail_open = [&]() {
-      cleanup();
+      teardown_endpoint();
       {
         std::lock_guard<std::mutex> lock(mutex_);
         open_status_ = core::ErrorCode::audio_failed;
@@ -223,67 +305,10 @@ class DesktopAudioOutput::Impl {
       cv_.notify_all();
     };
 
-    if (!com_scope.ok()) {
+    if (!com_scope.ok() || !open_endpoint()) {
       fail_open();
       return;
     }
-
-    if (FAILED(CoCreateInstance(kClsidMmDeviceEnumerator, nullptr, CLSCTX_ALL,
-                                kIidImmDeviceEnumerator,
-                                reinterpret_cast<void**>(enumerator.put()))) ||
-        !enumerator) {
-      fail_open();
-      return;
-    }
-
-    if (FAILED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.put())) || !device) {
-      fail_open();
-      return;
-    }
-
-    if (FAILED(device->Activate(kIidIAudioClient, CLSCTX_ALL, nullptr,
-                                reinterpret_cast<void**>(client.put()))) ||
-        !client) {
-      fail_open();
-      return;
-    }
-
-    WAVEFORMATEXTENSIBLE wf = make_float_format(config_);
-    const DWORD stream_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | kStreamFlagAutoConvertPcm |
-                               kStreamFlagSrcDefaultQuality;
-    HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, stream_flags,
-                                    kRequestedBufferDuration, 0, &wf.Format, nullptr);
-    if (FAILED(hr)) {
-      fail_open();
-      return;
-    }
-
-    audio_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (audio_event == nullptr || FAILED(client->SetEventHandle(audio_event))) {
-      fail_open();
-      return;
-    }
-
-    if (FAILED(client->GetBufferSize(&buffer_frames)) || buffer_frames == 0) {
-      fail_open();
-      return;
-    }
-
-    if (FAILED(client->GetService(kIidIAudioRenderClient,
-                                  reinterpret_cast<void**>(render_client.put()))) ||
-        !render_client) {
-      fail_open();
-      return;
-    }
-
-    REFERENCE_TIME stream_latency = 0;
-    (void)client->GetStreamLatency(&stream_latency);
-    const std::int64_t buffer_ns = static_cast<std::int64_t>(
-        static_cast<long double>(buffer_frames) * 1'000'000'000.0L /
-        static_cast<long double>(config_.sample_rate));
-    const std::int64_t total_latency_ns =
-        std::max<std::int64_t>(0, static_cast<std::int64_t>(stream_latency) * 100) + buffer_ns;
-    latency_ns_.store(total_latency_ns, std::memory_order_release);
 
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -292,20 +317,64 @@ class DesktopAudioOutput::Impl {
     }
     cv_.notify_all();
 
-    auto fill_available = [&](UINT32 frames_to_write, hal::AudioFillCallback cb, void* user) {
+    auto fill_available = [&](UINT32 frames_to_write, hal::AudioFillCallback cb,
+                              void* user) noexcept -> HRESULT {
       if (frames_to_write == 0 || cb == nullptr) {
-        return;
+        return S_OK;
+      }
+      if (!render_client) {
+        return kAudclntDeviceInvalidated;
       }
       BYTE* raw = nullptr;
-      if (SUCCEEDED(render_client->GetBuffer(frames_to_write, &raw)) && raw != nullptr) {
-        const std::size_t sample_count =
-            static_cast<std::size_t>(frames_to_write) * static_cast<std::size_t>(config_.channel_count);
-        cb(user, std::span<float>(reinterpret_cast<float*>(raw), sample_count));
-        render_client->ReleaseBuffer(frames_to_write, 0);
+      const HRESULT get_hr = render_client->GetBuffer(frames_to_write, &raw);
+      if (FAILED(get_hr)) {
+        return get_hr;
       }
+      if (raw == nullptr) {
+        (void)render_client->ReleaseBuffer(0, 0);
+        return E_POINTER;
+      }
+      const std::size_t sample_count =
+          static_cast<std::size_t>(frames_to_write) * static_cast<std::size_t>(config_.channel_count);
+      cb(user, std::span<float>(reinterpret_cast<float*>(raw), sample_count));
+      return render_client->ReleaseBuffer(frames_to_write, 0);
+    };
+
+    auto should_abort_recovery = [&]() noexcept -> bool {
+      std::lock_guard<std::mutex> lock(mutex_);
+      return quit_ || pending_cmd_ == Cmd::close || pending_cmd_ == Cmd::stop;
+    };
+
+    auto recover_and_start = [&](hal::AudioFillCallback cb, void* user) noexcept -> bool {
+      // 严禁在旧 COM 接口未释放前重开：先彻底释放旧对象，再按有界退避重枚举默认端点。
+      teardown_endpoint();
+      for (const DWORD delay_ms : kRecoveryBackoffMs) {
+        if (should_abort_recovery()) {
+          return false;
+        }
+        (void)WaitForSingleObject(control_event_, delay_ms);
+        if (should_abort_recovery()) {
+          return false;
+        }
+        if (!open_endpoint()) {
+          continue;
+        }
+        (void)client->Reset();
+        const HRESULT fill_hr = fill_available(buffer_frames, cb, user);
+        if (FAILED(fill_hr)) {
+          teardown_endpoint();
+          continue;
+        }
+        if (SUCCEEDED(client->Start())) {
+          return true;
+        }
+        teardown_endpoint();
+      }
+      return false;
     };
 
     bool active = false;
+    int consecutive_errors = 0;
     hal::AudioFillCallback active_fill = nullptr;
     void* active_user = nullptr;
 
@@ -328,12 +397,29 @@ class DesktopAudioOutput::Impl {
       if (cmd == Cmd::start) {
         core::Status start_status{};
         if (!active) {
-          (void)client->Reset();
-          fill_available(buffer_frames, active_fill, active_user);
-          if (FAILED(client->Start())) {
-            start_status = core::ErrorCode::audio_failed;
-          } else {
+          HRESULT hr = S_OK;
+          if (!client) {
+            hr = open_endpoint() ? S_OK : kAudclntDeviceInvalidated;
+          }
+          if (SUCCEEDED(hr)) {
+            (void)client->Reset();
+            hr = fill_available(buffer_frames, active_fill, active_user);
+            if (SUCCEEDED(hr)) {
+              hr = client->Start();
+            }
+          }
+          if (SUCCEEDED(hr)) {
             active = true;
+            consecutive_errors = 0;
+          } else if (is_device_lost_hr(hr) && recover_and_start(active_fill, active_user)) {
+            active = true;
+            consecutive_errors = 0;
+          } else {
+            if (is_device_lost_hr(hr)) {
+              teardown_endpoint();
+              latency_ns_.store(0, std::memory_order_release);
+            }
+            start_status = core::ErrorCode::audio_failed;
           }
         }
         {
@@ -345,8 +431,10 @@ class DesktopAudioOutput::Impl {
         cv_.notify_all();
       } else if (cmd == Cmd::stop) {
         if (active) {
-          (void)client->Stop();
-          (void)client->Reset();
+          if (client) {
+            (void)client->Stop();
+            (void)client->Reset();
+          }
           active = false;
         }
         {
@@ -359,7 +447,16 @@ class DesktopAudioOutput::Impl {
       }
 
       if (!active) {
-        WaitForSingleObject(control_event_, INFINITE);
+        (void)WaitForSingleObject(control_event_, INFINITE);
+        continue;
+      }
+
+      if (!client || audio_event == nullptr) {
+        teardown_endpoint();
+        active = false;
+        latency_ns_.store(0, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_ = false;
         continue;
       }
 
@@ -368,15 +465,47 @@ class DesktopAudioOutput::Impl {
       if (waited == WAIT_OBJECT_0) {
         continue;  // 收到控制命令（stop / close）
       }
+      if (waited == WAIT_FAILED) {
+        teardown_endpoint();
+        active = false;
+        latency_ns_.store(0, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_ = false;
+        continue;
+      }
       if (waited == WAIT_OBJECT_0 + 1 || waited == WAIT_TIMEOUT) {
         UINT32 padding = 0;
-        if (SUCCEEDED(client->GetCurrentPadding(&padding)) && padding < buffer_frames) {
-          fill_available(buffer_frames - padding, active_fill, active_user);
+        HRESULT hr = client->GetCurrentPadding(&padding);
+        if (SUCCEEDED(hr) && padding < buffer_frames) {
+          hr = fill_available(buffer_frames - padding, active_fill, active_user);
+        }
+        if (SUCCEEDED(hr)) {
+          consecutive_errors = 0;
+        } else if (is_device_lost_hr(hr)) {
+          if (recover_and_start(active_fill, active_user)) {
+            consecutive_errors = 0;
+          } else {
+            // 全部重试失败或收到停机命令：彻底清理旧 COM 接口并退出活跃态，绝不空转音频线程。
+            teardown_endpoint();
+            active = false;
+            consecutive_errors = 0;
+            latency_ns_.store(0, std::memory_order_release);
+            std::lock_guard<std::mutex> lock(mutex_);
+            running_ = false;
+          }
+        } else if (++consecutive_errors >= 5) {
+          // 连续不可恢复错误：退避降级停摆，防止音频事件持续触发导致线程空转。
+          teardown_endpoint();
+          active = false;
+          consecutive_errors = 0;
+          latency_ns_.store(0, std::memory_order_release);
+          std::lock_guard<std::mutex> lock(mutex_);
+          running_ = false;
         }
       }
     }
 
-    cleanup();
+    teardown_endpoint();
   }
 
   hal::AudioOutputConfig config_{};

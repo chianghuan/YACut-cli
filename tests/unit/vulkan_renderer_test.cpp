@@ -437,3 +437,101 @@ TEST(VulkanRenderer, ReadbackCompositesPostOdtSubtitleInSdrPqAndPreserveAlpha) {
   EXPECT_NEAR(out_alpha[2], 255, 3);
   EXPECT_NEAR(out_alpha[3], 128, 2);
 }
+
+TEST(VulkanRenderer, TrimCachesReleasesIdleBuffersWithoutInvalidatingLiveFrames) {
+  VulkanRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  constexpr std::uint32_t kW = 8;
+  constexpr std::uint32_t kH = 4;
+  std::vector<std::uint8_t> src(kW * kH * 4U);
+  for (std::size_t i = 0; i < kW * kH; ++i) {
+    src[i * 4 + 0] = 40;
+    src[i * 4 + 1] = 150;
+    src[i * 4 + 2] = 210;
+    src[i * 4 + 3] = 255;
+  }
+
+  ExternalTexture ext;
+  ext.native_handle = src.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = kW;
+  ext.height = kH;
+  ext.color = working_color();
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  RenderLayer layer;
+  layer.texture = imported.value().frame;
+  std::array<RenderLayer, 1> layers{layer};
+  const TextureDescriptor out_desc{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+  RenderRequest req;
+  req.layers = layers;
+  req.output = out_desc;
+  req.output_color = working_color();
+
+  auto live = yacut::core::sync_wait(renderer.compositor_renderer()->render(req, VideoToken{}));
+  ASSERT_TRUE(live.has_value());
+  ASSERT_TRUE(live.value().frame.valid());
+
+  // 从同一纹理池借出并归还一个临时缓冲，确定性地在空闲链表中留存槽位（避免异步 watcher 竞态）。
+  auto& out_pool = renderer.context().texture_pool(out_desc);
+  {
+    yacut::core::BufferHandle idle_handle = out_pool.acquire();
+    ASSERT_TRUE(idle_handle.valid());
+  }
+  EXPECT_TRUE(out_pool.retained_count() >= 1U);
+
+  renderer.trim_caches();
+  EXPECT_EQ(out_pool.retained_count(), 0U);
+
+  // 已借出的 live 帧不受 trim_caches 影响，可继续正确回读。
+  const auto px = readback_texture(renderer, live.value().frame, kW, kH);
+  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW * kH * 4U));
+  EXPECT_NEAR(px[0], 40, 2);
+  EXPECT_NEAR(px[1], 150, 2);
+  EXPECT_NEAR(px[2], 210, 2);
+  EXPECT_EQ(px[3], 255);
+
+  // trim_caches 之后仍可继续正常导入与渲染。
+  auto after_trim =
+      yacut::core::sync_wait(renderer.compositor_renderer()->render(req, VideoToken{}));
+  ASSERT_TRUE(after_trim.has_value());
+  ASSERT_TRUE(after_trim.value().frame.valid());
+}
+
+TEST(VulkanRenderer, DeviceLostStatePropagatesExplicitErrorCode) {
+  VulkanRenderer renderer;
+  if (!renderer.valid()) {
+    return;
+  }
+
+  auto& vk_ctx = renderer.vulkan_context();
+  EXPECT_FALSE(vk_ctx.device_lost());
+
+  std::vector<std::uint8_t> src(4U * 4U * 4U, 200);
+  ExternalTexture ext;
+  ext.native_handle = src.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = 4;
+  ext.height = 4;
+  ext.color = working_color();
+  auto imported = vk_ctx.import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  vk_ctx.mark_device_lost();
+  EXPECT_TRUE(vk_ctx.device_lost());
+
+  auto import_after_loss = vk_ctx.import_texture(ext);
+  EXPECT_FALSE(import_after_loss.has_value());
+  EXPECT_EQ(import_after_loss.error(), yacut::core::ErrorCode::device_lost);
+
+  std::vector<std::uint8_t> dst(4U * 4U * 4U, 0);
+  yacut::hal::ReadbackTarget target{dst.data(), 0, 4, 4, PixelFormat::bgra8};
+  const yacut::core::Status rb_status = vk_ctx.readback(imported.value().frame, target);
+  EXPECT_EQ(rb_status.error(), yacut::core::ErrorCode::device_lost);
+}

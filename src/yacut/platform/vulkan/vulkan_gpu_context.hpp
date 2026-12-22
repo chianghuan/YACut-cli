@@ -48,6 +48,8 @@ class YACUT_API VulkanGpuContext final : public hal::IGpuContext {
   VulkanGpuContext& operator=(const VulkanGpuContext&) = delete;
 
   bool valid() const noexcept;
+  bool device_lost() const noexcept;
+  void mark_device_lost() noexcept;
   bool swapchain_supported() const noexcept;
   bool swapchain_colorspace_supported() const noexcept;
   bool hdr_metadata_supported() const noexcept;
@@ -74,6 +76,9 @@ class YACUT_API VulkanGpuContext final : public hal::IGpuContext {
 
   // 停播排空后调用：等待 GPU 空闲并释放纹理池及上游 FrameRef owner。
   void clear_pools() noexcept;
+
+  // 轻量内存裁剪：安全释放空闲纹理池缓冲与空闲 staging 缓冲（不破坏在途帧引用与已加载管线）。
+  void trim_caches() noexcept;
 
   // 供平台窗口壳（如 Win32 / X11 / Android）创建 VkSurfaceKHR 时读取不透明 VkInstance 句柄。
   void* native_instance() const noexcept;

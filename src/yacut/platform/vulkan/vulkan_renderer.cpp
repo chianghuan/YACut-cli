@@ -649,4 +649,18 @@ hal::ICustomShaderRenderer* VulkanRenderer::custom_shader_renderer() noexcept {
 
 void VulkanRenderer::reset_pools() noexcept { context_.clear_pools(); }
 
+void VulkanRenderer::trim_caches() noexcept {
+  if (impl_ != nullptr && impl_->ctx_impl != nullptr && impl_->ctx_impl->device != VK_NULL_HANDLE) {
+    VkDevice dev = impl_->ctx_impl->device;
+    std::lock_guard<std::mutex> slock(impl_->slot_mutex);
+    for (CommandSlot* slot : impl_->free_slots) {
+      if (slot != nullptr && slot->ubo_buffer != VK_NULL_HANDLE) {
+        vk_destroy_mapped_buffer(dev, slot->ubo_buffer, slot->ubo_memory, slot->ubo_mapped,
+                                 slot->ubo_capacity);
+      }
+    }
+  }
+  context_.trim_caches();
+}
+
 }  // namespace yacut::platform::vulkan

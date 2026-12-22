@@ -54,6 +54,9 @@ class VulkanRenderer final : public hal::IRenderer,
   // 停播排空后调用，等待 GPU 空闲并释放 Vulkan 纹理池与上游引用。
   void reset_pools() noexcept override;
 
+  // 轻量内存裁剪：安全释放空闲纹理池与空闲 staging 缓冲（不破坏在途帧引用与已加载管线）。
+  void trim_caches() noexcept override;
+
   VulkanGpuContext& vulkan_context() noexcept { return context_; }
 
  private:
