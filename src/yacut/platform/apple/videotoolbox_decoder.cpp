@@ -198,12 +198,12 @@ bool is_parameter_set_nalu(CodecKind codec, std::span<const std::uint8_t> nalu) 
     return false;
   }
   if (codec == CodecKind::h264) {
-    const int type = nalu[0] & 0x1F;
-    return type == 7 || type == 8;
+    const unsigned type = static_cast<unsigned>(nalu[0]) & 0x1FU;
+    return type == 7U || type == 8U;
   }
   if (codec == CodecKind::hevc) {
-    const int type = (nalu[0] >> 1) & 0x3F;
-    return type == 32 || type == 33 || type == 34;
+    const unsigned type = (static_cast<unsigned>(nalu[0]) >> 1U) & 0x3FU;
+    return type == 32U || type == 33U || type == 34U;
   }
   return false;
 }
@@ -218,9 +218,9 @@ bool validate_length_prefixed(std::span<const std::uint8_t> input) noexcept {
     if (input.size() - pos < 4) {
       return false;
     }
-    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24) |
-                            (static_cast<std::size_t>(input[pos + 1]) << 16) |
-                            (static_cast<std::size_t>(input[pos + 2]) << 8) |
+    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24U) |
+                            (static_cast<std::size_t>(input[pos + 1]) << 16U) |
+                            (static_cast<std::size_t>(input[pos + 2]) << 8U) |
                             static_cast<std::size_t>(input[pos + 3]);
     pos += 4;
     if (len == 0 || len > input.size() - pos) {
@@ -275,9 +275,9 @@ bool annexb_to_avcc(std::span<const std::uint8_t> input, CodecKind codec,
         }
       } else {
         const auto len32 = static_cast<std::uint32_t>(nalu_size);
-        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 24) & 0xFFU));
-        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 16) & 0xFFU));
-        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 8) & 0xFFU));
+        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 24U) & 0xFFU));
+        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 16U) & 0xFFU));
+        avcc_out.push_back(static_cast<std::uint8_t>((len32 >> 8U) & 0xFFU));
         avcc_out.push_back(static_cast<std::uint8_t>(len32 & 0xFFU));
         avcc_out.insert(avcc_out.end(), nalu.begin(), nalu.end());
       }
@@ -293,9 +293,9 @@ void extract_avcc_parameter_sets(std::span<const std::uint8_t> input, CodecKind 
                                  std::vector<std::vector<std::uint8_t>>& out) {
   std::size_t pos = 0;
   while (pos + 4 <= input.size()) {
-    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24) |
-                            (static_cast<std::size_t>(input[pos + 1]) << 16) |
-                            (static_cast<std::size_t>(input[pos + 2]) << 8) |
+    const std::size_t len = (static_cast<std::size_t>(input[pos]) << 24U) |
+                            (static_cast<std::size_t>(input[pos + 1]) << 16U) |
+                            (static_cast<std::size_t>(input[pos + 2]) << 8U) |
                             static_cast<std::size_t>(input[pos + 3]);
     pos += 4;
     if (len == 0 || len > input.size() - pos) {
@@ -377,7 +377,7 @@ struct FrameCallbackContext {
 
 class VideoToolboxVideoDecoder::Impl {
  public:
-  explicit Impl(VideoToolboxOptions options) : options_(std::move(options)) {}
+  explicit Impl(VideoToolboxOptions options) : options_(options) {}
   ~Impl() { reset_session(); }
 
   hal::DecoderCapabilities capabilities() const noexcept {
@@ -1176,7 +1176,7 @@ class VideoToolboxVideoDecoder::Impl {
 #if !TARGET_OS_IPHONE
     CFBooleanRef hw_used = nullptr;
     if (VTSessionCopyProperty(session, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
-                              kCFAllocatorDefault, &hw_used) == noErr &&
+                              kCFAllocatorDefault, static_cast<void*>(&hw_used)) == noErr &&
         hw_used != nullptr) {
       using_hardware_ = CFBooleanGetValue(hw_used);
       CFRelease(hw_used);
@@ -1321,7 +1321,7 @@ class VideoToolboxVideoDecoder::Impl {
 };
 
 VideoToolboxVideoDecoder::VideoToolboxVideoDecoder(VideoToolboxOptions options)
-    : impl_(std::make_unique<Impl>(std::move(options))) {}
+    : impl_(std::make_unique<Impl>(options)) {}
 
 VideoToolboxVideoDecoder::~VideoToolboxVideoDecoder() = default;
 

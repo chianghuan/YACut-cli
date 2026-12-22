@@ -498,7 +498,7 @@ struct MetalGpuContext::Impl {
     }
   }
 
-  void trim_lru_pools_locked() noexcept {
+  void trim_lru_pools_locked() {
     if (pools.size() <= kMaxTexturePools) {
       return;
     }
@@ -675,7 +675,8 @@ struct MetalGpuContext::Impl {
     if (buf != nil && cap >= required_bytes) {
       return buf;
     }
-    const std::size_t alloc_bytes = std::max<std::size_t>(required_bytes, 1024U * 1024U);
+    const std::size_t alloc_bytes =
+        std::max<std::size_t>(required_bytes, std::size_t{1024U} * std::size_t{1024U});
     id<MTLBuffer> next =
         [device newBufferWithLength:alloc_bytes options:MTLResourceStorageModeShared];
     if (next == nil) {
@@ -687,7 +688,7 @@ struct MetalGpuContext::Impl {
   }
 
   id<MTLTexture> ensure_readback_lut_texture_locked(
-      const core::BakedColorLut3D* lut) noexcept {
+      const core::BakedColorLut3D* lut) {
     if (lut == nullptr || !lut->valid() || device == nil) {
       return dummy_readback_lut_3d;
     }

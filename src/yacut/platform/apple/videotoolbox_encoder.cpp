@@ -756,7 +756,7 @@ class VideoToolboxVideoEncoder::Impl {
     CFBooleanRef using_hw = nullptr;
     if (VTSessionCopyProperty(session_,
                               kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                              kCFAllocatorDefault, &using_hw) == noErr &&
+                              kCFAllocatorDefault, static_cast<void*>(&using_hw)) == noErr &&
         using_hw != nullptr) {
       using_hardware_ = CFBooleanGetValue(using_hw);
       CFRelease(using_hw);
