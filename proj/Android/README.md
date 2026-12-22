@@ -33,13 +33,13 @@ proj/Android/
 - **Android Studio**：Ladybug (2024.2) 或更高版本（内置或配置 **JDK 17**）
 - **Android SDK**：Platform **35**（`compileSdk = 35`），Build-Tools **35.0.0**
 - **Android NDK**：**`28.2.13676358`**（支持 API 26+ `AAudio`、`AMediaCodec`、`ANativeWindow` 与 16KB 页对齐）
-- **CMake**：**>= 3.25**（若 Android SDK 仅安装 CMake 3.22.1，CLI 脚本会自动在 `proj/Android/local.properties` 写入 `cmake.dir` 指向宿主机 CMake；在 Android Studio 中也可手动于 `local.properties` 配置 `cmake.dir=<宿主机 CMake 前缀>`）
+- **CMake**：**`3.31.6`**（已写入 `yacut-sdk/build.gradle.kts` 默认版本，Android Studio 打开后会自动选用或通过 SDK Manager 自动下载；如需覆盖可通过 `-Pyacut.cmakeVersion=...` 指定）
 - **着色器编译工具**：`glslangValidator`（用于将内置 Vulkan GLSL 着色器预编译为 SPIR-V）
 
 ## 快速开始（Android Studio 一键运行）
 
 1. 在 Android Studio 中选择 **Open** 并打开 `proj/Android` 目录；
-2. 确认 `local.properties` 中的 `sdk.dir`（以及在 SDK 无 CMake >= 3.25 时的 `cmake.dir`）配置正确；
+2. 确认 `local.properties` 中的 `sdk.dir` 配置正确（Gradle 默认使用 Android SDK 内置 CMake `3.31.6`）；
 3. 选择 **`app`** Run Configuration，连接 `arm64-v8a` Android 真机或模拟器并点击 **Run（▶）**：
    - `:yacut-sdk` 在 `preBuild` 阶段自动检查 `third_party/ffmpeg-android/arm64-v8a/`，若不存在则自动调用 `scripts/android/build-ffmpeg-android.sh` 交叉编译纯 LGPL 精简版 FFmpeg 7.1.1（`--disable-gpl --disable-nonfree --enable-pic --enable-static`）；
    - `externalNativeBuild` 增量编译 C++20 引擎（`YACUT_ALLOW_GPL_CODECS=OFF`、`YACUT_ENABLE_VULKAN=ON`）并链接 `libyacut_jni.so`；

@@ -12,8 +12,9 @@ val yacutAbis: List<String> = (project.findProperty("yacut.abis") as String?)
     ?.filter { it.isNotEmpty() }
     ?: listOf("arm64-v8a")
 
-val yacutCmakeVersion: String? = (project.findProperty("yacut.cmakeVersion") as String?)
+val yacutCmakeVersion: String = (project.findProperty("yacut.cmakeVersion") as String?)
     ?.takeIf { it.isNotBlank() }
+    ?: "3.31.6"
 
 android {
     namespace = "com.yacut.sdk"
@@ -63,9 +64,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            if (yacutCmakeVersion != null) {
-                version = yacutCmakeVersion
-            }
+            version = yacutCmakeVersion
         }
     }
 
