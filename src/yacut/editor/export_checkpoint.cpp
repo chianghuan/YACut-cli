@@ -158,7 +158,7 @@ void hash_anim_track(effect::Sha256& h, const core::AnimTrack<T>& tr) noexcept {
   }
 }
 
-void hash_anim_value(effect::Sha256& h, const core::AnimValue& av) noexcept {
+void hash_anim_value(effect::Sha256& h, const core::AnimValue& av) {
   hash_u64(h, static_cast<std::uint64_t>(av.index()));
   std::visit([&h](const auto& tr) { hash_anim_track(h, tr); }, av);
 }
@@ -182,7 +182,7 @@ void hash_animated_layer_transform(effect::Sha256& h,
   hash_u8(h, static_cast<std::uint8_t>(lt.blend_mode));
 }
 
-void hash_animated_effect_params(effect::Sha256& h, const core::AnimatedEffectParams& ep) noexcept {
+void hash_animated_effect_params(effect::Sha256& h, const core::AnimatedEffectParams& ep) {
   hash_bool(h, ep.bypass);
   hash_u64(h, static_cast<std::uint64_t>(ep.args.size()));
   for (const core::NamedAnimParam& arg : ep.args) {
@@ -191,7 +191,7 @@ void hash_animated_effect_params(effect::Sha256& h, const core::AnimatedEffectPa
   }
 }
 
-bool read_u32(const json& obj, const char* key, std::uint32_t& out) noexcept {
+bool read_u32(const json& obj, const char* key, std::uint32_t& out) {
   const auto it = obj.find(key);
   if (it == obj.end() || !it->is_number_integer()) {
     return false;
@@ -204,7 +204,7 @@ bool read_u32(const json& obj, const char* key, std::uint32_t& out) noexcept {
   return true;
 }
 
-bool read_u64(const json& obj, const char* key, std::uint64_t& out) noexcept {
+bool read_u64(const json& obj, const char* key, std::uint64_t& out) {
   const auto it = obj.find(key);
   if (it == obj.end() || (!it->is_number_unsigned() && !it->is_number_integer())) {
     return false;
@@ -221,7 +221,7 @@ bool read_u64(const json& obj, const char* key, std::uint64_t& out) noexcept {
   return true;
 }
 
-bool read_i64(const json& obj, const char* key, std::int64_t& out) noexcept {
+bool read_i64(const json& obj, const char* key, std::int64_t& out) {
   const auto it = obj.find(key);
   if (it == obj.end() || !it->is_number_integer()) {
     return false;
@@ -230,7 +230,7 @@ bool read_i64(const json& obj, const char* key, std::int64_t& out) noexcept {
   return true;
 }
 
-bool read_bool(const json& obj, const char* key, bool& out) noexcept {
+bool read_bool(const json& obj, const char* key, bool& out) {
   const auto it = obj.find(key);
   if (it == obj.end() || !it->is_boolean()) {
     return false;
@@ -248,7 +248,7 @@ bool read_str(const json& obj, const char* key, std::string& out) {
   return true;
 }
 
-bool read_f32(const json& obj, const char* key, float& out) noexcept {
+bool read_f32(const json& obj, const char* key, float& out) {
   const auto it = obj.find(key);
   if (it == obj.end() || !it->is_number()) {
     return false;
@@ -262,7 +262,7 @@ bool read_f32(const json& obj, const char* key, float& out) noexcept {
 }
 
 template <typename EnumT>
-bool read_enum_u8(const json& obj, const char* key, EnumT& out, std::uint8_t max_val) noexcept {
+bool read_enum_u8(const json& obj, const char* key, EnumT& out, std::uint8_t max_val) {
   std::uint32_t raw = 0;
   if (!read_u32(obj, key, raw) || raw > static_cast<std::uint32_t>(max_val)) {
     return false;
@@ -762,35 +762,39 @@ std::string make_resume_staging_dir(const std::string& output_path) {
 }
 
 void discard_checkpoint_files(const ExportCheckpoint& checkpoint) noexcept {
-  std::error_code ec;
-  const std::filesystem::path out_path =
-      checkpoint.output_path.empty() ? std::filesystem::path{}
-                                     : core::utf8_to_path(checkpoint.output_path);
+  try {
+    std::error_code ec;
+    const std::filesystem::path out_path =
+        checkpoint.output_path.empty() ? std::filesystem::path{}
+                                       : core::utf8_to_path(checkpoint.output_path);
 
-  auto safe_remove_file = [&](const std::string& utf8_path) noexcept {
-    if (utf8_path.empty()) {
-      return;
-    }
-    const std::filesystem::path p = core::utf8_to_path(utf8_path);
-    if (!out_path.empty() && p == out_path) {
-      return;
-    }
-    std::error_code local_ec;
-    std::filesystem::remove(p, local_ec);
-  };
+    auto safe_remove_file = [&](const std::string& utf8_path) {
+      if (utf8_path.empty()) {
+        return;
+      }
+      const std::filesystem::path p = core::utf8_to_path(utf8_path);
+      if (!out_path.empty() && p == out_path) {
+        return;
+      }
+      std::error_code local_ec;
+      std::filesystem::remove(p, local_ec);
+    };
 
-  for (const std::string& seg : checkpoint.segment_paths) {
-    safe_remove_file(seg);
-  }
-  safe_remove_file(checkpoint.audio_pcm_path);
-
-  if (!checkpoint.staging_dir.empty()) {
-    const std::filesystem::path dir = core::utf8_to_path(checkpoint.staging_dir);
-    // 防误删根目录或目标文件本身。
-    if (dir.has_filename() && dir != dir.root_path() &&
-        (out_path.empty() || dir != out_path)) {
-      std::filesystem::remove_all(dir, ec);
+    for (const std::string& seg : checkpoint.segment_paths) {
+      safe_remove_file(seg);
     }
+    safe_remove_file(checkpoint.audio_pcm_path);
+
+    if (!checkpoint.staging_dir.empty()) {
+      const std::filesystem::path dir = core::utf8_to_path(checkpoint.staging_dir);
+      // 防误删根目录或目标文件本身。
+      if (dir.has_filename() && dir != dir.root_path() &&
+          (out_path.empty() || dir != out_path)) {
+        std::filesystem::remove_all(dir, ec);
+      }
+    }
+  } catch (...) {
+    return;
   }
 }
 

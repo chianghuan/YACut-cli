@@ -514,8 +514,11 @@ TEST(ExportResume, CheckpointJsonRoundTripAndValidation) {
   cp.measured_lufs = yacut::core::kSilenceLufs;
   auto silent_parsed = ExportCheckpoint::from_json(cp.to_json());
   ASSERT_TRUE(silent_parsed.has_value());
-  ASSERT_TRUE(silent_parsed.value().measured_lufs.has_value());
-  EXPECT_FALSE(std::isfinite(*silent_parsed.value().measured_lufs));
+  const std::optional<double> silent_lufs = silent_parsed.value().measured_lufs;
+  ASSERT_TRUE(silent_lufs.has_value());
+  if (silent_lufs.has_value()) {
+    EXPECT_FALSE(std::isfinite(*silent_lufs));
+  }
 
   // 非法 JSON / 错误 schema_version 必须被拒绝。
   EXPECT_EQ(ExportCheckpoint::from_json("").error(), ErrorCode::invalid_argument);
@@ -839,12 +842,18 @@ TEST(ExportResume, TwoPassLufsCachesMeasuredLufsAcrossPause) {
     std::vector<double> prog;
     auto cp = run_until_progress_and_pause(created.value()->exporter(), std::nullopt, 0.35, prog);
     ASSERT_TRUE(cp.has_value());
-    ASSERT_TRUE(cp.value().measured_lufs.has_value());
-    EXPECT_TRUE(std::isfinite(*cp.value().measured_lufs));
+    const std::optional<double> cp_lufs = cp.value().measured_lufs;
+    ASSERT_TRUE(cp_lufs.has_value());
+    if (cp_lufs.has_value()) {
+      EXPECT_TRUE(std::isfinite(*cp_lufs));
+    }
     auto parsed = ExportCheckpoint::from_json(cp.value().to_json());
     ASSERT_TRUE(parsed.has_value());
-    ASSERT_TRUE(parsed.value().measured_lufs.has_value());
-    EXPECT_NEAR(*parsed.value().measured_lufs, *cp.value().measured_lufs, 1e-6);
+    const std::optional<double> parsed_lufs = parsed.value().measured_lufs;
+    ASSERT_TRUE(parsed_lufs.has_value());
+    if (parsed_lufs.has_value() && cp_lufs.has_value()) {
+      EXPECT_NEAR(*parsed_lufs, *cp_lufs, 1e-6);
+    }
     cp_restored = std::move(parsed.value());
     ASSERT_TRUE(created.value()->release_resources().ok());
   }
@@ -909,7 +918,7 @@ TEST(ExportResume, RejectsFingerprintMismatchMissingSegmentAndDiscardCleansStagi
   std::vector<double> prog;
   auto cp_res = run_until_progress_and_pause(editor.exporter(), std::nullopt, 0.25, prog);
   ASSERT_TRUE(cp_res.has_value());
-  const ExportCheckpoint cp = cp_res.value();
+  const ExportCheckpoint& cp = cp_res.value();
   ASSERT_TRUE(std::filesystem::exists(cp.staging_dir));
   ASSERT_FALSE(cp.segment_paths.empty());
 

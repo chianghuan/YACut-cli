@@ -1619,6 +1619,9 @@ class YACutExporter::Impl {
       const RunContext& run, std::unique_ptr<hal::IVideoEncoder> video_encoder,
       std::uint32_t target_w, std::uint32_t target_h, std::string active_video_backend,
       const detail::PreparedSubtitleExport& subtitle_export) {
+    if (!run.resume_checkpoint.has_value()) {
+      return detail::WavExportResult{ExportState::failed, core::ErrorCode::invalid_argument, 0};
+    }
     const ExportCheckpoint& cp = *run.resume_checkpoint;
     const core::RationalFps export_fps = run.config.video.fps.value_or(run.runtime->fps);
     const std::uint64_t total_frames =

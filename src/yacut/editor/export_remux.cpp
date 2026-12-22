@@ -95,11 +95,12 @@ core::Expected<ScannedVideoPlan> scan_video_segments(
     if (!opened) {
       return opened.error();
     }
-    if (!opened.value().video_stream_index.has_value()) {
+    const std::optional<std::uint8_t> vid_idx_opt = opened.value().video_stream_index;
+    if (!vid_idx_opt.has_value()) {
       return core::ErrorCode::container_read_failed;
     }
     if (k == 0U) {
-      const auto vid_idx = *opened.value().video_stream_index;
+      const std::uint8_t vid_idx = *vid_idx_opt;
       for (const auto& s : opened.value().streams) {
         if (s.kind == ffmpeg::StreamKind::video && s.stream_index == vid_idx) {
           plan.parameter_sets.reserve(s.video.parameter_sets.size());
