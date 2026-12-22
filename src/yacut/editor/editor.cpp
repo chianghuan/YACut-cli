@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -24,6 +25,7 @@
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
 #include "yacut/editor/editor_runtime.hpp"
+#include "yacut/editor/effect_gpu_cache.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
@@ -337,11 +339,42 @@ text::FontRegistrySnapshot register_and_prewarm_fonts(
   return snap;
 }
 
+bool is_default_player_config(const PlayerConfig& cfg) noexcept {
+  return !cfg.fps.has_value() && cfg.fill_mode == core::FillMode::aspect_fit &&
+         cfg.preview_scale == 1.0F && cfg.allow_silent_audio_fallback;
+}
+
 }  // namespace
+
+struct YACutEditor::RuntimeEventHub {
+  std::mutex mutex;
+  RuntimeEventCallback callback;
+  std::atomic<bool> device_lost_pending{false};
+
+  void set_callback(RuntimeEventCallback cb) {
+    std::lock_guard<std::mutex> lock(mutex);
+    callback = std::move(cb);
+  }
+
+  void dispatch(const RuntimeEvent& event) {
+    if (event.kind == RuntimeEventKind::device_lost) {
+      device_lost_pending.store(true, std::memory_order_release);
+    }
+    RuntimeEventCallback cb;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      cb = callback;
+    }
+    if (cb) {
+      cb(event);
+    }
+  }
+};
 
 YACutEditor::YACutEditor(EditorConfig config)
     : config_(std::move(config)),
       runtime_(std::make_shared<EditorRuntime>(config_.fps)),
+      runtime_events_(std::make_shared<RuntimeEventHub>()),
       player_(std::unique_ptr<YACutPlayer>(new YACutPlayer())),
       exporter_(std::unique_ptr<YACutExporter>(new YACutExporter())),
       grabber_(std::unique_ptr<YACutGrabber>(new YACutGrabber())),
@@ -353,6 +386,8 @@ YACutEditor::YACutEditor(EditorConfig config)
   runtime_->working_hdr_passthrough =
       (config_.working_color_space == WorkingColorSpace::bt2020_hdr ||
        config_.working_color_space == WorkingColorSpace::aces_cg);
+  player_->set_runtime_event_callback(
+      [hub = runtime_events_](const RuntimeEvent& event) { hub->dispatch(event); });
 }
 
 Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) {
@@ -372,7 +407,12 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::create(EditorConfig config) 
   return editor;
 }
 
-YACutEditor::~YACutEditor() { static_cast<void>(release_resources()); }
+YACutEditor::~YACutEditor() {
+  if (runtime_events_) {
+    runtime_events_->set_callback(nullptr);
+  }
+  static_cast<void>(release_resources());
+}
 
 const core::IColorManagementBackend* YACutEditor::color_management() const noexcept {
   return runtime_ ? runtime_->color_backend.get() : nullptr;
@@ -1244,6 +1284,7 @@ Status YACutEditor::attach_player_impl(const std::shared_ptr<hal::VideoSurface>&
   } else {
     surface->set_output_color_lut(nullptr);
   }
+  std::shared_ptr<hal::IAudioOutput> remembered_audio = audio_output;
   const Status activated =
       player_->activate(runtime_, surface, content_, shared_pipeline_, std::move(audio_output),
                         config_.drain_timeout, config_.refresh_timeout, direct_gpu,
@@ -1254,6 +1295,13 @@ Status YACutEditor::attach_player_impl(const std::shared_ptr<hal::VideoSurface>&
     return activated;
   }
   target_ = EditorTarget::player;
+  last_audio_output_ = std::move(remembered_audio);
+  last_player_config_ = config;
+  has_last_player_config_ = true;
+  suspend_level_.reset();
+  if (!restore_bookmark) {
+    was_playing_before_suspend_ = false;
+  }
 
   if (restore_bookmark && has_preview_bookmark_) {
     // 即使原书签在 0ms，也必须显式 seek 复位经 Exporter/Grabber 移动过的共享源游标并刷新首帧。
@@ -1384,6 +1432,10 @@ Status YACutEditor::release_resources() {
     // 在途协程已转交后台收尸线程：绝不在调用线程强拆共享管线或重置渲染器，仅交出本侧引用。
     shared_pipeline_.reset();
     renderer_.reset();
+    last_audio_output_.reset();
+    if (runtime_events_) {
+      runtime_events_->device_lost_pending.store(false, std::memory_order_release);
+    }
     shared_pipeline_has_audio_ = false;
     return status;
   }
@@ -1397,6 +1449,10 @@ Status YACutEditor::release_resources() {
     renderer_->reset_pools();
     renderer_.reset();
   }
+  last_audio_output_.reset();
+  if (runtime_events_) {
+    runtime_events_->device_lost_pending.store(false, std::memory_order_release);
+  }
   shared_pipeline_has_audio_ = false;
   return status;
 }
@@ -1406,6 +1462,137 @@ Status YACutEditor::detach_surface() {
     return {};
   }
   return release_resources();
+}
+
+Status YACutEditor::suspend(SuspendLevel level) {
+  if (level == SuspendLevel::light) {
+    if (suspend_level_.has_value() && target_ == EditorTarget::none) {
+      if (*suspend_level_ == SuspendLevel::light) {
+        trim_memory();
+      }
+      return {};
+    }
+    if (target_ == EditorTarget::player) {
+      was_playing_before_suspend_ =
+          (player_->snapshot().state == core::TransportState::playing) ||
+          player_->paused_by_runtime_error();
+    }
+    const Status st = detach_target();
+    if (!st.ok() && st.error() != ErrorCode::timeout) {
+      return st;
+    }
+    trim_memory();
+    suspend_level_ = SuspendLevel::light;
+    return st;
+  }
+
+  // SuspendLevel::deep
+  if (suspend_level_.has_value() && *suspend_level_ == SuspendLevel::deep &&
+      target_ == EditorTarget::none && !shared_pipeline_ && !renderer_) {
+    last_audio_output_.reset();
+    return {};
+  }
+  if (target_ == EditorTarget::player) {
+    preview_bookmark_playhead_ = player_->snapshot().playhead;
+    has_preview_bookmark_ = true;
+    was_playing_before_suspend_ =
+        (player_->snapshot().state == core::TransportState::playing) ||
+        player_->paused_by_runtime_error();
+  }
+  const Status st = release_resources();
+  suspend_level_ = SuspendLevel::deep;
+  return st;
+}
+
+Status YACutEditor::resume_player(const std::shared_ptr<hal::VideoSurface>& surface,
+                                  std::shared_ptr<hal::IAudioOutput> audio_output,
+                                  PlayerConfig config, bool resume_playback_if_was_playing) {
+  if (!loaded_) {
+    return ErrorCode::not_ready;
+  }
+  if (surface == nullptr) {
+    return ErrorCode::invalid_argument;
+  }
+  if (target_ == EditorTarget::exporter && exporter_->running()) {
+    return ErrorCode::invalid_argument;
+  }
+
+  const bool was_deep_suspended =
+      suspend_level_.has_value() && *suspend_level_ == SuspendLevel::deep;
+  const bool need_device_rebuild =
+      runtime_events_ && runtime_events_->device_lost_pending.load(std::memory_order_acquire);
+
+  std::shared_ptr<hal::IAudioOutput> effective_audio =
+      audio_output ? std::move(audio_output)
+                   : (was_deep_suspended ? nullptr : last_audio_output_);
+  const PlayerConfig effective_config =
+      (has_last_player_config_ && is_default_player_config(config)) ? last_player_config_ : config;
+
+  if (need_device_rebuild) {
+    if (target_ == EditorTarget::player) {
+      preview_bookmark_playhead_ = player_->snapshot().playhead;
+      has_preview_bookmark_ = true;
+      was_playing_before_suspend_ =
+          (player_->snapshot().state == core::TransportState::playing) ||
+          player_->paused_by_runtime_error();
+    }
+    const Status released = release_resources();
+    if (!released.ok() && released.error() != ErrorCode::timeout) {
+      return released;
+    }
+  } else if (target_ != EditorTarget::none) {
+    if (target_ == EditorTarget::player) {
+      was_playing_before_suspend_ =
+          (player_->snapshot().state == core::TransportState::playing) ||
+          player_->paused_by_runtime_error();
+    }
+    const Status detached = detach_target();
+    if (!detached.ok() && detached.error() != ErrorCode::timeout) {
+      return detached;
+    }
+  }
+
+  const bool should_resume_play = was_playing_before_suspend_ && resume_playback_if_was_playing;
+  const Status attached =
+      attach_player_impl(surface, std::move(effective_audio), effective_config,
+                         /*restore_bookmark=*/true);
+  if (!attached.ok()) {
+    return attached;
+  }
+  was_playing_before_suspend_ = false;
+  if (runtime_events_) {
+    runtime_events_->device_lost_pending.store(false, std::memory_order_release);
+  }
+  if (should_resume_play && content_.duration > std::chrono::nanoseconds::zero()) {
+    return player_->play();
+  }
+  return {};
+}
+
+Status YACutEditor::replace_surface(const std::shared_ptr<hal::VideoSurface>& new_surface) {
+  if (new_surface == nullptr) {
+    return suspend(SuspendLevel::light);
+  }
+  if (!loaded_) {
+    return ErrorCode::not_ready;
+  }
+  return resume_player(new_surface, nullptr, PlayerConfig{},
+                       /*resume_playback_if_was_playing=*/true);
+}
+
+void YACutEditor::trim_memory() noexcept {
+  if (shared_pipeline_) {
+    shared_pipeline_->trim_caches();
+  } else if (renderer_) {
+    EffectGpuCache::trim_for_renderer(renderer_.get());
+    renderer_->trim_caches();
+  }
+}
+
+void YACutEditor::set_runtime_event_callback(RuntimeEventCallback callback) {
+  if (runtime_events_) {
+    runtime_events_->set_callback(std::move(callback));
+  }
 }
 
 Status YACutEditor::retarget_to_exporter(ExportConfig config) {

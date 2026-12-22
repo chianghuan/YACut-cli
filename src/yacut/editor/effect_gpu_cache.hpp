@@ -70,6 +70,12 @@ class EffectGpuCache {
   // 卸载所有已缓存的 ShaderProgramHandle 并清空静态纹理 LRU（须在渲染器析构前调用）。
   void clear() noexcept;
 
+  // 轻量内存裁剪：清空静态图片纹理 LRU 缓存（在锁外释放 FrameRef），保留已编译着色器管线。
+  void trim_textures() noexcept;
+
+  // 对绑定到指定渲染器的所有活跃 EffectGpuCache 执行轻量纹理裁剪（供 YACutEditor::trim_memory/suspend 调用）。
+  static void trim_for_renderer(const hal::IRenderer* renderer) noexcept;
+
  private:
   struct AssetTextureKey {
     std::string package_sha256;

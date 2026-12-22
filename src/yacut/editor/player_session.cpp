@@ -7,11 +7,57 @@
 #include <utility>
 
 namespace yacut::editor::detail {
+namespace {
+
+class ObservingSurfacePresenter final : public hal::VideoSurface {
+ public:
+  ObservingSurfacePresenter(hal::VideoSurface& inner, PlayerSession& session) noexcept
+      : inner_(inner), session_(session) {}
+
+  hal::SurfaceInfo info() const override { return inner_.info(); }
+  void set_fill_mode(core::FillMode mode) noexcept override { inner_.set_fill_mode(mode); }
+  core::FillMode fill_mode() const noexcept override { return inner_.fill_mode(); }
+  hal::ColorInfo display_color_space() const noexcept override {
+    return inner_.display_color_space();
+  }
+  void set_output_color_lut(std::shared_ptr<const core::BakedColorLut3D> lut) noexcept override {
+    inner_.set_output_color_lut(std::move(lut));
+  }
+  bool attach_renderer(std::shared_ptr<hal::IRenderer> renderer) override {
+    return inner_.attach_renderer(std::move(renderer));
+  }
+  bool supports_direct_subtitle_overlay() const noexcept override {
+    return inner_.supports_direct_subtitle_overlay();
+  }
+  core::Status present(const core::VideoToken& token, const core::FrameRef& frame) override {
+    const core::Status st = inner_.present(token, frame);
+    if (!st.ok()) {
+      session_.record_surface_error(st.error());
+    }
+    return st;
+  }
+  core::Status present_with_subtitle(const core::VideoToken& token, const core::FrameRef& frame,
+                                     const hal::SubtitleOverlayDesc* subtitle_overlay) override {
+    const core::Status st = inner_.present_with_subtitle(token, frame, subtitle_overlay);
+    if (!st.ok()) {
+      session_.record_surface_error(st.error());
+    }
+    return st;
+  }
+  void detach_renderer() noexcept override { inner_.detach_renderer(); }
+
+ private:
+  hal::VideoSurface& inner_;
+  PlayerSession& session_;
+};
+
+}  // namespace
 
 PlayerSession::PlayerSession(EditorRuntime& rt, hal::VideoSurface& surf,
                              std::weak_ptr<ControlChannel> ctrl,
                              std::shared_ptr<EditorPipeline> shared_pipeline)
     : surface(&surf),
+      surface_observer(std::make_unique<ObservingSurfacePresenter>(surf, *this)),
       transport(rt.control),
       graph(std::move(shared_pipeline)),
       control(std::move(ctrl)) {}
@@ -81,6 +127,30 @@ void PlayerSession::reset_consecutive_skipped() noexcept {
   consecutive_skipped = 0;
 }
 
+void PlayerSession::record_surface_error(core::ErrorCode code) noexcept {
+  if (code != core::ErrorCode::surface_lost && code != core::ErrorCode::device_lost) {
+    return;
+  }
+  core::ErrorCode cur = surface_runtime_error.load(std::memory_order_relaxed);
+  while (cur != core::ErrorCode::device_lost) {
+    if (cur == code) {
+      return;
+    }
+    if (surface_runtime_error.compare_exchange_weak(cur, code, std::memory_order_acq_rel,
+                                                    std::memory_order_relaxed)) {
+      return;
+    }
+  }
+}
+
+core::ErrorCode PlayerSession::consume_surface_error() noexcept {
+  return surface_runtime_error.exchange(core::ErrorCode::none, std::memory_order_acq_rel);
+}
+
+void PlayerSession::clear_surface_error() noexcept {
+  surface_runtime_error.store(core::ErrorCode::none, std::memory_order_release);
+}
+
 // 只能在 total_in_flight == 0 之后调用：先按模式拆管线或仅卸下预览汇点，再通知输出面解绑呈现资源。
 void PlayerSession::teardown_after_drain(bool call_surface_detach,
                                          bool preserve_shared_pipeline) noexcept {
@@ -95,6 +165,7 @@ void PlayerSession::teardown_after_drain(bool call_surface_detach,
     }
     graph.reset();
   }
+  surface_observer.reset();
   if (call_surface_detach && surface != nullptr) {
     surface->detach_renderer();
   }

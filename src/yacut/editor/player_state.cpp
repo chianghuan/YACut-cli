@@ -158,8 +158,25 @@ void PublishedState::publish_and_notify(const core::TransportSnapshot& state) {
   }
 }
 
+void PublishedState::set_runtime_event_callback(RuntimeEventCallback callback) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  runtime_event_callback_ = std::move(callback);
+}
+
+void PublishedState::notify_runtime_event(const RuntimeEvent& event) {
+  RuntimeEventCallback callback;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    callback = runtime_event_callback_;
+  }
+  if (callback) {
+    callback(event);
+  }
+}
+
 void AudioOutputState::stop_output() noexcept {
   eos.store(false, std::memory_order_release);
+  in_runtime_fallback = false;
   if (started && device != nullptr) {
     device->stop();
     started = false;
@@ -167,6 +184,7 @@ void AudioOutputState::stop_output() noexcept {
 }
 
 void AudioOutputState::close_device() noexcept {
+  in_runtime_fallback = false;
   if (device_open && device != nullptr) {
     device->close();
     device_open = false;
@@ -177,6 +195,7 @@ void AudioOutputState::release_device() noexcept {
   owner.reset();
   device = nullptr;
   device_open = false;
+  in_runtime_fallback = false;
   channels = 0;
 }
 

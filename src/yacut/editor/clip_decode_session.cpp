@@ -195,6 +195,133 @@ void SourceProbeCache::clear() {
 
 // ---------- RealClipDecodeSession ----------
 
+struct RealClipDecodeSession::SessionDecodeObserver {
+  struct ObservedFrameMeta {
+    bool valid = false;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    hal::PixelFormat pixel_format = hal::PixelFormat::unknown;
+    hal::TextureKind texture_kind = hal::TextureKind::cpu_buffer;
+    hal::ColorInfo color{};
+  };
+
+  std::atomic<bool> session_invalidated{false};
+  mutable std::mutex meta_mutex;
+  ObservedFrameMeta last_meta{};
+
+  void note_error(core::ErrorCode code) noexcept {
+    if (code == core::ErrorCode::session_invalidated) {
+      session_invalidated.store(true, std::memory_order_release);
+    }
+  }
+
+  void record_frame_meta(const hal::DecodedFrame& frame) noexcept {
+    if (frame.width == 0U || frame.height == 0U || frame.pixel_format == hal::PixelFormat::unknown) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(meta_mutex);
+    last_meta.valid = true;
+    last_meta.width = frame.width;
+    last_meta.height = frame.height;
+    last_meta.pixel_format = frame.pixel_format;
+    last_meta.texture_kind = frame.texture_kind;
+    last_meta.color = frame.color;
+  }
+
+  void clear_frame_meta() noexcept {
+    std::lock_guard<std::mutex> lock(meta_mutex);
+    last_meta = ObservedFrameMeta{};
+  }
+
+  ObservedFrameMeta snapshot_frame_meta() const noexcept {
+    std::lock_guard<std::mutex> lock(meta_mutex);
+    return last_meta;
+  }
+};
+
+class RealClipDecodeSession::SessionObservingDecoder final : public hal::IVideoDecoder {
+ public:
+  SessionObservingDecoder(std::shared_ptr<hal::IVideoDecoder> inner,
+                          std::shared_ptr<RealClipDecodeSession::SessionDecodeObserver> observer,
+                          bool skip_first_configure)
+      : inner_(std::move(inner)),
+        observer_(std::move(observer)),
+        skip_first_configure_(skip_first_configure) {}
+
+  hal::DecoderCapabilities query_capabilities() const noexcept override {
+    return inner_->query_capabilities();
+  }
+
+  bool supports_codec(std::string_view codec) const noexcept override {
+    return inner_->supports_codec(codec);
+  }
+
+  core::Status configure(const hal::DecoderConfig& config) override {
+    if (skip_first_configure_) {
+      skip_first_configure_ = false;
+      return {};
+    }
+    const core::Status st = inner_->configure(config);
+    if (!st.ok() && observer_ != nullptr) {
+      observer_->note_error(st.error());
+    }
+    return st;
+  }
+
+  core::Status submit_packet(const hal::EncodedPacket& packet) override {
+    const core::Status st = inner_->submit_packet(packet);
+    if (!st.ok() && observer_ != nullptr) {
+      observer_->note_error(st.error());
+    }
+    return st;
+  }
+
+  core::Task<core::Expected<hal::DecodedFrame>> retrieve(const core::VideoToken& token) override {
+    core::Expected<hal::DecodedFrame> res = co_await inner_->retrieve(token);
+    if (!res) {
+      if (observer_ != nullptr) {
+        observer_->note_error(res.error());
+      }
+    } else if (observer_ != nullptr) {
+      observer_->record_frame_meta(res.value());
+    }
+    co_return res;
+  }
+
+  core::Status signal_end_of_stream() override {
+    const core::Status st = inner_->signal_end_of_stream();
+    if (!st.ok() && observer_ != nullptr) {
+      observer_->note_error(st.error());
+    }
+    return st;
+  }
+
+  core::Status flush() override {
+    const core::Status st = inner_->flush();
+    if (!st.ok() && observer_ != nullptr) {
+      observer_->note_error(st.error());
+    }
+    return st;
+  }
+
+  void set_discard_before_pts(std::optional<std::chrono::nanoseconds> min_pts) noexcept override {
+    inner_->set_discard_before_pts(min_pts);
+  }
+
+  void set_defer_export_flush(bool defer) noexcept override {
+    inner_->set_defer_export_flush(defer);
+  }
+
+  void commit_pending_exports() noexcept override { inner_->commit_pending_exports(); }
+
+  std::chrono::nanoseconds latency() const noexcept override { return inner_->latency(); }
+
+ private:
+  std::shared_ptr<hal::IVideoDecoder> inner_;
+  std::shared_ptr<RealClipDecodeSession::SessionDecodeObserver> observer_;
+  bool skip_first_configure_ = false;
+};
+
 RealClipDecodeSession::RealClipDecodeSession(std::string path,
                                              const core::BackendRegistry& backends,
                                              core::SerialExecutor& io_exec,
@@ -208,7 +335,8 @@ RealClipDecodeSession::RealClipDecodeSession(std::string path,
       decode_exec_(decode_exec),
       fps_numerator_(fps_numerator),
       prefer_platform_buffer_(prefer_platform_buffer),
-      probe_cache_(probe_cache) {}
+      probe_cache_(probe_cache),
+      decode_observer_(std::make_shared<SessionDecodeObserver>()) {}
 
 RealClipDecodeSession::~RealClipDecodeSession() { close(); }
 
@@ -368,6 +496,7 @@ core::Status RealClipDecodeSession::open_container() {
   codec_tag_ = video->video.codec_tag;
   bitstream_format_ = video->video.bitstream_format;
   has_alpha_ = video->video.has_alpha;
+  container_color_ = video->video.color;
   source_color_ = video->video.color;
   hdr_metadata_ = video->video.hdr_metadata;
   parameter_sets_.clear();
@@ -411,6 +540,23 @@ core::Status RealClipDecodeSession::open_container() {
   return {};
 }
 
+std::unique_ptr<pipeline::ClipDecoder> RealClipDecodeSession::make_clip_decoder(
+    std::shared_ptr<hal::IVideoDecoder> decoder, pipeline::ClipDemuxer& demux_ref,
+    const core::KeyframeIndex* keyframes_ptr, bool already_configured) const {
+  auto observing = std::make_unique<SessionObservingDecoder>(
+      std::move(decoder), decode_observer_, already_configured);
+  pipeline::ClipDecoderConfig decode_cfg;
+  decode_cfg.decoder = build_decoder_config();
+  // 真实解码器有帧间依赖：flush 后必须从关键帧起解，否则会缺参考帧。
+  decode_cfg.require_keyframe_after_flush = true;
+  // 重排/倒放窗口的内存预算按分辨率分级：高分辨率单帧更大，固定上限会让窗口只剩几帧。
+  decode_cfg.reorder_budget = pipeline::reorder_budget_for_resolution(width_, height_);
+  // 关键帧索引用于正向追帧前跳；reader 生命周期覆盖解码器。
+  decode_cfg.keyframes = keyframes_ptr;
+  return std::make_unique<pipeline::ClipDecoder>(
+      "fg.clip_decode", decode_exec_, std::move(observing), demux_ref, std::move(decode_cfg));
+}
+
 core::Status RealClipDecodeSession::configure_decoder() {
   SessionPacketSource* packets_ptr = nullptr;
   const core::KeyframeIndex* keyframes_ptr = nullptr;
@@ -442,20 +588,13 @@ core::Status RealClipDecodeSession::configure_decoder() {
     new_demux = std::make_unique<pipeline::ClipDemuxer>(*packets_ptr, io_exec_, decode_exec_, cfg);
   }
   pipeline::ClipDemuxer& demux_ref = new_demux != nullptr ? *new_demux : *existing_demux;
-  auto decoder = create_video_decoder(backends_, decoder_backend_, /*single_thread=*/false);
+  std::shared_ptr<hal::IVideoDecoder> decoder =
+      create_video_decoder(backends_, decoder_backend_, /*single_thread=*/false);
   if (!decoder) {
-    decoder = std::make_unique<ffmpeg::FFmpegSoftVideoDecoder>();
+    decoder = std::make_shared<ffmpeg::FFmpegSoftVideoDecoder>();
   }
-  pipeline::ClipDecoderConfig decode_cfg;
-  decode_cfg.decoder = build_decoder_config();
-  // 真实解码器有帧间依赖：flush 后必须从关键帧起解，否则会缺参考帧。
-  decode_cfg.require_keyframe_after_flush = true;
-  // 重排/倒放窗口的内存预算按分辨率分级：高分辨率单帧更大，固定上限会让窗口只剩几帧。
-  decode_cfg.reorder_budget = pipeline::reorder_budget_for_resolution(width_, height_);
-  // 关键帧索引用于正向追帧前跳；reader 生命周期覆盖解码器。
-  decode_cfg.keyframes = keyframes_ptr;
-  auto new_decoder = std::make_unique<pipeline::ClipDecoder>(
-      "fg.clip_decode", decode_exec_, std::move(decoder), demux_ref, std::move(decode_cfg));
+  auto new_decoder = make_clip_decoder(decoder, demux_ref, keyframes_ptr,
+                                       /*already_configured=*/false);
 
   bool closed = false;
   {
@@ -466,12 +605,14 @@ core::Status RealClipDecodeSession::configure_decoder() {
       if (demux_ == nullptr && new_demux != nullptr) {
         demux_ = std::move(new_demux);
       }
+      active_decoder_ = std::move(decoder);
       clip_decoder_ = std::move(new_decoder);
     }
   }
   if (closed) {
     // 锁外按依赖逆序释放局部对象（ClipDecoder 引用 ClipDemuxer），绝不发布到已关闭会话。
     new_decoder.reset();
+    decoder.reset();
     new_demux.reset();
     return core::ErrorCode::cancelled;
   }
@@ -506,6 +647,7 @@ void RealClipDecodeSession::close() noexcept {
     core::sync_wait(yield_executor(io_exec_));
   }
   std::unique_ptr<pipeline::ClipDecoder> dec;
+  std::shared_ptr<hal::IVideoDecoder> active_dec;
   std::unique_ptr<pipeline::ClipDemuxer> demux;
   std::unique_ptr<SessionPacketSource> packets;
   std::unique_ptr<ffmpeg::MediaStreamReader> reader;
@@ -514,6 +656,7 @@ void RealClipDecodeSession::close() noexcept {
     std::unique_lock<std::mutex> lock(lifecycle_mutex_);
     lifecycle_cv_.wait(lock, [this] { return active_epoch_ops_ == 0; });
     dec = std::move(clip_decoder_);
+    active_dec = std::move(active_decoder_);
     demux = std::move(demux_);
     packets = std::move(packets_);
     reader = std::move(reader_);
@@ -526,6 +669,7 @@ void RealClipDecodeSession::close() noexcept {
     assert(false && "RealClipDecodeSession::close 排空后预读器仍有在途 IO");
   }
   dec.reset();
+  active_dec.reset();
   demux.reset();
   packets.reset();
   reader.reset();
@@ -591,7 +735,157 @@ core::Task<core::VideoResult> RealClipDecodeSession::decode(const core::ClipDeco
   req.source_out = op.source_out;
   req.speed = op.speed;
   req.reversed = op.reversed;
-  co_return co_await clip_decoder_->decode(parent_token, req);
+
+  decode_observer_->session_invalidated.store(false, std::memory_order_release);
+  core::VideoResult result = co_await clip_decoder_->decode(parent_token, req);
+  if (result.status == core::ExecStatus::failed &&
+      decode_observer_->session_invalidated.exchange(false, std::memory_order_acq_rel)) {
+    co_return co_await recover_after_session_invalidated(op, req, parent_token, metrics);
+  }
+  co_return result;
+}
+
+core::Task<core::VideoResult> RealClipDecodeSession::recover_after_session_invalidated(
+    const core::ClipDecodeOp& /*op*/, const core::ClipRequest& req,
+    const core::VideoToken& parent_token, const core::Metrics* metrics) {
+  if (parent_token.cancelled() || parent_token.stale()) {
+    co_return core::VideoResult::cancelled();
+  }
+  co_await core::schedule_on(decode_exec_);
+  if (parent_token.cancelled() || parent_token.stale()) {
+    co_return core::VideoResult::cancelled();
+  }
+
+  SessionPacketSource* packets_ptr = nullptr;
+  pipeline::ClipDemuxer* demux_ptr = nullptr;
+  const core::KeyframeIndex* keyframes_ptr = nullptr;
+  std::shared_ptr<hal::IVideoDecoder> current_hw_decoder;
+  std::string current_backend;
+  {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (closing_ || reader_ == nullptr || packets_ == nullptr || demux_ == nullptr) {
+      co_return core::VideoResult::failed(core::ExecError::execution_failed);
+    }
+    packets_ptr = packets_.get();
+    demux_ptr = demux_.get();
+    keyframes_ptr = &reader_->video_keyframes();
+    current_hw_decoder = active_decoder_;
+    current_backend = decoder_backend_;
+    ++active_epoch_ops_;
+  }
+  struct RecoveryOpGuard {
+    RealClipDecodeSession* self;
+    ~RecoveryOpGuard() {
+      std::lock_guard<std::mutex> lock(self->lifecycle_mutex_);
+      if (--self->active_epoch_ops_ == 0) {
+        self->lifecycle_cv_.notify_all();
+      }
+    }
+  } op_guard{this};
+
+  auto install_decoder = [&](std::shared_ptr<hal::IVideoDecoder> dec,
+                             bool already_configured) -> bool {
+    auto next_cd = make_clip_decoder(dec, *demux_ptr, keyframes_ptr, already_configured);
+    next_cd->set_metrics(metrics);
+    std::unique_ptr<pipeline::ClipDecoder> old_cd;
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        return false;
+      }
+      active_decoder_ = std::move(dec);
+      old_cd = std::move(clip_decoder_);
+      clip_decoder_ = std::move(next_cd);
+    }
+    old_cd.reset();
+    return true;
+  };
+
+  // 清空旧预读并打断可能卡住的在途 IO，使新 ClipDecoder 必然从目标之前最近关键帧重定位并静默追帧至 target PTS。
+  auto reset_demux = [&]() -> core::Task<bool> {
+    demux_ptr->abort(/*preserve_cache=*/false);
+    if (demux_ptr->in_flight() > 0) {
+      co_await core::await_on(decode_exec_, yield_executor(io_exec_));
+    }
+    {
+      std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+      if (closing_) {
+        co_return false;
+      }
+      packets_ptr->clear_abort();
+      demux_ptr->clear_abort();
+    }
+    packets_ptr->adopt_epoch(parent_token.context.epoch);
+    co_return !parent_token.cancelled() && !parent_token.stale();
+  };
+
+  // L1 恢复第 1 步（单次有界）：原地重新 configure 硬件解码器，回溯至最近关键帧补解对齐目标 PTS。
+  if (!current_backend.empty() && current_hw_decoder != nullptr) {
+    decode_observer_->session_invalidated.store(false, std::memory_order_release);
+    if (current_hw_decoder->configure(build_decoder_config()).ok()) {
+      if (!(co_await reset_demux())) {
+        co_return core::VideoResult::cancelled();
+      }
+      if (!install_decoder(current_hw_decoder, /*already_configured=*/true)) {
+        co_return core::VideoResult::cancelled();
+      }
+      decode_observer_->session_invalidated.store(false, std::memory_order_release);
+      core::VideoResult hw_retry = co_await clip_decoder_->decode(parent_token, req);
+      if (hw_retry.status == core::ExecStatus::ok) {
+        session_recovery_count_.fetch_add(1U, std::memory_order_relaxed);
+        co_return hw_retry;
+      }
+      if (hw_retry.status == core::ExecStatus::cancelled ||
+          hw_retry.status == core::ExecStatus::end_of_stream ||
+          hw_retry.status == core::ExecStatus::no_material) {
+        co_return hw_retry;
+      }
+    }
+  }
+
+  // L1 恢复第 2 步（保底降级）：硬件重建或二次解码失败时，切换至 FFmpeg 软解并从最近关键帧对齐目标 PTS。
+  if (parent_token.cancelled() || parent_token.stale()) {
+    co_return core::VideoResult::cancelled();
+  }
+  auto soft_decoder = std::make_shared<ffmpeg::FFmpegSoftVideoDecoder>();
+  if (!soft_decoder->configure(build_decoder_config()).ok()) {
+    co_return core::VideoResult::failed(core::ExecError::execution_failed);
+  }
+  decode_observer_->clear_frame_meta();
+  if (!(co_await reset_demux())) {
+    co_return core::VideoResult::cancelled();
+  }
+  {
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (closing_) {
+      co_return core::VideoResult::cancelled();
+    }
+    decoder_backend_.clear();
+  }
+  if (!install_decoder(soft_decoder, /*already_configured=*/true)) {
+    co_return core::VideoResult::cancelled();
+  }
+  decode_observer_->session_invalidated.store(false, std::memory_order_release);
+  core::VideoResult soft_res = co_await clip_decoder_->decode(parent_token, req);
+  if (soft_res.status == core::ExecStatus::ok) {
+    const auto meta = decode_observer_->snapshot_frame_meta();
+    if (meta.valid) {
+      decoded_width_ = meta.width;
+      decoded_height_ = meta.height;
+      layout_ = meta.pixel_format;
+      texture_kind_ = meta.texture_kind;
+      source_color_ = resolve_source_color(container_color_, meta.color, meta.width, meta.height);
+    } else {
+      texture_kind_ = hal::TextureKind::cpu_buffer;
+    }
+    if (probe_cache_ != nullptr) {
+      probe_cache_->store(path_, SourceProbeMeta{decoder_backend_, decoded_width_, decoded_height_,
+                                                 layout_, texture_kind_, source_color_,
+                                                 hdr_metadata_});
+    }
+    session_recovery_count_.fetch_add(1U, std::memory_order_relaxed);
+  }
+  co_return soft_res;
 }
 
 void RealClipDecodeSession::fill_meta(DynamicDecodedPacket& dst) const noexcept {

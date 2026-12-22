@@ -126,6 +126,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/audio_pipeline_test.cpp
     unit/display_orientation_test.cpp
     unit/editor_test.cpp
+    unit/lifecycle_recovery_test.cpp
     unit/effect_gpu_cache_test.cpp
     unit/transition_yafx_e2e_test.cpp
     unit/layer_geometry_test.cpp

@@ -8,6 +8,7 @@
 // 每个会话独占一条 IO 执行器与一条解码执行器，彻底隔离同源交叠片段的 seek 抖动；
 // 复用 ClipDecoder 的 B 帧重排、倒放、长 GOP 预算与 Scrub 优化能力。
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -146,11 +147,23 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::chrono::nanoseconds duration() const noexcept { return duration_; }
   hal::PixelFormat layout() const noexcept { return layout_; }
   std::string_view active_decoder_backend() const noexcept { return decoder_backend_; }
+  std::uint64_t session_recovery_count() const noexcept {
+    return session_recovery_count_.load(std::memory_order_relaxed);
+  }
 
  private:
+  struct SessionDecodeObserver;
+  class SessionObservingDecoder;
+
   core::Status probe_first_frame(ffmpeg::MediaStreamReader& reader,
                                  const hal::ColorInfo& container_color);
   hal::DecoderConfig build_decoder_config() const;
+  std::unique_ptr<pipeline::ClipDecoder> make_clip_decoder(
+      std::shared_ptr<hal::IVideoDecoder> decoder, pipeline::ClipDemuxer& demux_ref,
+      const core::KeyframeIndex* keyframes_ptr, bool already_configured) const;
+  core::Task<core::VideoResult> recover_after_session_invalidated(
+      const core::ClipDecodeOp& op, const core::ClipRequest& req,
+      const core::VideoToken& parent_token, const core::Metrics* metrics);
 
   std::string path_;
   const core::BackendRegistry& backends_;
@@ -170,8 +183,12 @@ class RealClipDecodeSession final : public pipeline::IClipDecodeSession {
   std::unique_ptr<ffmpeg::MediaStreamReader> reader_;
   std::unique_ptr<SessionPacketSource> packets_;
   std::unique_ptr<pipeline::ClipDemuxer> demux_;
+  std::shared_ptr<SessionDecodeObserver> decode_observer_;
+  std::shared_ptr<hal::IVideoDecoder> active_decoder_;
   std::unique_ptr<pipeline::ClipDecoder> clip_decoder_;
   std::shared_ptr<pipeline::LottieAnimationDecoder> lottie_;
+  std::atomic<std::uint64_t> session_recovery_count_{0U};
+  hal::ColorInfo container_color_{};
 
   std::vector<std::vector<std::uint8_t>> parameter_sets_;
   std::vector<std::uint8_t> extradata_;

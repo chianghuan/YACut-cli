@@ -235,6 +235,74 @@ void YACutPlayer::Impl::set_progress_callback(YACutPlayer::ProgressCallback call
   published_state_.set_progress_callback(std::move(callback));
 }
 
+void YACutPlayer::Impl::set_runtime_event_callback(RuntimeEventCallback callback) {
+  published_state_.set_runtime_event_callback(std::move(callback));
+}
+
+bool YACutPlayer::Impl::paused_by_runtime_error() const noexcept {
+  return paused_by_runtime_error_.load(std::memory_order_acquire);
+}
+
+core::ErrorCode YACutPlayer::Impl::consume_runtime_error() noexcept {
+  core::ErrorCode surface_err =
+      session_ ? session_->consume_surface_error() : core::ErrorCode::none;
+  core::ErrorCode render_err =
+      (session_ && session_->graph != nullptr) ? session_->graph->consume_runtime_error()
+                                               : core::ErrorCode::none;
+  if (surface_err == core::ErrorCode::device_lost || render_err == core::ErrorCode::device_lost) {
+    return core::ErrorCode::device_lost;
+  }
+  if (surface_err == core::ErrorCode::surface_lost || render_err == core::ErrorCode::surface_lost) {
+    return core::ErrorCode::surface_lost;
+  }
+  return core::ErrorCode::none;
+}
+
+void YACutPlayer::Impl::clear_runtime_errors() noexcept {
+  if (session_) {
+    session_->clear_surface_error();
+    if (session_->graph != nullptr) {
+      session_->graph->clear_runtime_error();
+    }
+  }
+}
+
+void YACutPlayer::Impl::emit_runtime_event(const RuntimeEvent& event) {
+  published_state_.notify_runtime_event(event);
+}
+
+void YACutPlayer::Impl::emit_runtime_event_for_error(core::ErrorCode code) {
+  if (code == core::ErrorCode::surface_lost) {
+    emit_runtime_event(RuntimeEvent{RuntimeEventKind::surface_lost, core::Status{code}});
+  } else if (code == core::ErrorCode::device_lost) {
+    emit_runtime_event(RuntimeEvent{RuntimeEventKind::device_lost, core::Status{code}});
+  }
+}
+
+void YACutPlayer::Impl::pause_on_runtime_error() {
+  const core::MediaClockSnapshot master = session_->clock.snapshot();
+  const core::TransportSnapshot snap = core::sync_wait(transport_.snapshot());
+  const std::chrono::nanoseconds pause_pos =
+      std::clamp(master.running ? master.playhead : snap.playhead, std::chrono::nanoseconds::zero(),
+                 content_.duration);
+  stop_audio_output();
+  pump_.stop();
+  playing_ = false;
+  has_suspended_session_ = false;
+  notify_sink_clock_changed();
+
+  core::sync_wait(transport_.pause_at(pause_pos));
+  core::Expected<core::TransportSnapshot> settled =
+      core::sync_wait(transport_.seek(pause_pos, admission_));
+  const core::TransportSnapshot state =
+      settled.has_value() ? settled.value() : core::sync_wait(transport_.snapshot());
+  sync_clock(state);
+  notify_sink_clock_changed();
+  if (abort_and_drain(/*permanent=*/false)) {
+    static_cast<void>(sync_epoch(state.epoch, state.playhead));
+  }
+}
+
 core::TransportSnapshot YACutPlayer::Impl::snapshot() const { return published_state_.snapshot(); }
 
 bool YACutPlayer::Impl::loop_enabled() const noexcept { return published_state_.loop_enabled(); }
@@ -336,8 +404,12 @@ Status YACutPlayer::Impl::attach_video_preview_sink() {
     readback_odt_lut =
         runtime_->color_backend->bake_output_lut(runtime_->working_primaries, display_color);
   }
+  core::IFramePresenter& presenter =
+      session_->surface_observer != nullptr
+          ? static_cast<core::IFramePresenter&>(*session_->surface_observer)
+          : static_cast<core::IFramePresenter&>(*session_->surface);
   return session_->graph->video().attach_preview_sink(
-      *session_->surface, direct_gpu_passthrough_, display_color, std::move(readback_odt_lut));
+      presenter, direct_gpu_passthrough_, display_color, std::move(readback_odt_lut));
 }
 
 // ---- 跨线程命令入口 --------------------------------------------------
@@ -508,10 +580,21 @@ void YACutPlayer::Impl::tick() {
     return;
   }
   if (session_->consume_failed()) {
+    const core::ErrorCode runtime_err = consume_runtime_error();
+    if (runtime_err == core::ErrorCode::surface_lost ||
+        runtime_err == core::ErrorCode::device_lost) {
+      pause_on_runtime_error();
+      paused_by_runtime_error_.store(true, std::memory_order_release);
+      publish();
+      emit_runtime_event_for_error(runtime_err);
+      return;
+    }
     finish_session(/*resume_loop=*/false, /*from_failure=*/true);
     publish();
     return;
   }
+
+  check_audio_clock_fallback();
 
   const Clock::time_point now = Clock::now();
   core::TransportSnapshot state = core::sync_wait(transport_.position(now));
@@ -558,6 +641,8 @@ bool YACutPlayer::Impl::abort_and_drain(bool permanent) {
 
 Status YACutPlayer::Impl::do_play() {
   clear_scrub_state();
+  paused_by_runtime_error_.store(false, std::memory_order_release);
+  clear_runtime_errors();
   if (content_.duration <= std::chrono::nanoseconds::zero()) {
     return core::ErrorCode::not_ready;
   }
@@ -610,6 +695,7 @@ Status YACutPlayer::Impl::do_play() {
 
 Status YACutPlayer::Impl::do_pause() {
   clear_scrub_state();
+  paused_by_runtime_error_.store(false, std::memory_order_release);
   if (!playing_) {
     return {};
   }
@@ -684,6 +770,7 @@ Status YACutPlayer::Impl::rewind_and_sync_to_zero() {
 
 Status YACutPlayer::Impl::do_stop() {
   clear_scrub_state();
+  paused_by_runtime_error_.store(false, std::memory_order_release);
   stop_audio_output();
   pump_.stop();
   playing_ = false;
@@ -840,6 +927,7 @@ Status YACutPlayer::Impl::refresh_frame(const core::TransportSnapshot& state,
   token.context.immediate_present = true;
   token.scrub = scrub_hint;
 
+  clear_runtime_errors();
   auto completion = std::make_shared<RefreshCompletion>();
   InFlightGuard guard(session_, InFlightKind::refresh);
   core::dispatch_on(
@@ -851,9 +939,16 @@ Status YACutPlayer::Impl::refresh_frame(const core::TransportSnapshot& state,
                                    [&completion] { return completion->done; })) {
     return core::ErrorCode::timeout;
   }
-  return completion->result.status == ExecStatus::failed
-             ? core::Status{core::ErrorCode::render_failed}
-             : core::Status{};
+  if (completion->result.status == ExecStatus::failed) {
+    const core::ErrorCode runtime_err = consume_runtime_error();
+    if (runtime_err == core::ErrorCode::surface_lost ||
+        runtime_err == core::ErrorCode::device_lost) {
+      emit_runtime_event_for_error(runtime_err);
+      return core::Status{runtime_err};
+    }
+    return core::Status{core::ErrorCode::render_failed};
+  }
+  return core::Status{};
 }
 
 // ---- 工具 ------------------------------------------------------------
@@ -1051,6 +1146,17 @@ void YACutPlayer::set_progress_callback(ProgressCallback callback) {
   }
 }
 
+void YACutPlayer::set_runtime_event_callback(RuntimeEventCallback callback) {
+  saved_runtime_event_callback_ = callback;
+  if (impl_) {
+    impl_->set_runtime_event_callback(std::move(callback));
+  }
+}
+
+bool YACutPlayer::paused_by_runtime_error() const noexcept {
+  return impl_ != nullptr && impl_->paused_by_runtime_error();
+}
+
 core::TransportSnapshot YACutPlayer::snapshot() const {
   if (impl_) {
     return impl_->snapshot();
@@ -1130,6 +1236,9 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
   static_cast<void>(next->set_mute(saved_muted_));
   if (saved_progress_callback_) {
     next->set_progress_callback(saved_progress_callback_);
+  }
+  if (saved_runtime_event_callback_) {
+    next->set_runtime_event_callback(saved_runtime_event_callback_);
   }
   if (const core::Status initialized = next->initialize(); !initialized.ok()) {
     static_cast<void>(next->shutdown(/*preserve_shared_pipeline=*/true));

@@ -128,6 +128,8 @@ struct PlayerSession {
                 std::shared_ptr<EditorPipeline> shared_pipeline);
 
   hal::VideoSurface* surface = nullptr;
+  std::unique_ptr<hal::VideoSurface> surface_observer;
+  std::atomic<core::ErrorCode> surface_runtime_error{core::ErrorCode::none};
   // Transport 内部持有 EpochSource（CancelView 指向其原子量），放进 PlayerSession
   // 确保超时转交后台回收时所有在途 token 的 CancelView 始终有效。
   core::Transport transport;
@@ -167,6 +169,9 @@ struct PlayerSession {
   bool is_audio_in_flight() noexcept;
   bool should_force_present(std::size_t max_skips) noexcept;
   void reset_consecutive_skipped() noexcept;
+  void record_surface_error(core::ErrorCode code) noexcept;
+  core::ErrorCode consume_surface_error() noexcept;
+  void clear_surface_error() noexcept;
 
   // 只能在 total_in_flight == 0 之后调用：先按模式拆管线或仅卸下预览汇点，再通知输出面解绑呈现资源。
   void teardown_after_drain(bool call_surface_detach,
@@ -237,6 +242,8 @@ class PublishedState {
   core::TransportSnapshot snapshot() const;
   void set_progress_callback(YACutPlayer::ProgressCallback callback);
   void publish_and_notify(const core::TransportSnapshot& state);
+  void set_runtime_event_callback(RuntimeEventCallback callback);
+  void notify_runtime_event(const RuntimeEvent& event);
 
  private:
   mutable std::mutex mutex_;
@@ -247,6 +254,7 @@ class PublishedState {
   std::int64_t duration_ns_ = 0;
   core::TransportSnapshot published_;
   YACutPlayer::ProgressCallback progress_callback_;
+  RuntimeEventCallback runtime_event_callback_;
   core::TransportSnapshot last_progress_{};
   bool has_last_progress_ = false;
 };
@@ -260,6 +268,9 @@ struct AudioOutputState {
   bool started = false;
   std::uint32_t channels = 0;
   std::atomic<bool> eos{false};
+  std::atomic<std::uint64_t> callback_ticks{0};
+  std::uint64_t fallback_tick_snapshot = 0;
+  bool in_runtime_fallback = false;
   std::int64_t next_sample = 0;
 
   void stop_output() noexcept;
@@ -310,6 +321,8 @@ class YACutPlayer::Impl {
   core::Status set_volume(float volume) noexcept;
   core::Status set_mute(bool mute) noexcept;
   void set_progress_callback(YACutPlayer::ProgressCallback callback);
+  void set_runtime_event_callback(RuntimeEventCallback callback);
+  bool paused_by_runtime_error() const noexcept;
   core::TransportSnapshot snapshot() const;
   bool loop_enabled() const noexcept;
   std::chrono::nanoseconds duration() const noexcept;
@@ -332,6 +345,14 @@ class YACutPlayer::Impl {
                                       std::uint32_t sample_rate);
   void preroll_and_start_audio(const core::TransportSnapshot& state);
   void pump_audio_async(const core::TransportSnapshot& state);
+  void check_audio_clock_fallback();
+
+  // ---- 运行时故障观测与事件上报 ----------------------------------------
+  core::ErrorCode consume_runtime_error() noexcept;
+  void clear_runtime_errors() noexcept;
+  void emit_runtime_event(const RuntimeEvent& event);
+  void emit_runtime_event_for_error(core::ErrorCode code);
+  void pause_on_runtime_error();
 
   // ---- 跨线程命令入口 --------------------------------------------------
   core::Status submit(detail::PlayerCommand::Kind kind, std::chrono::nanoseconds position = {},
@@ -420,6 +441,7 @@ class YACutPlayer::Impl {
   bool has_suspended_session_ = false;
   detail::Clock::time_point next_tick_{};
   std::chrono::nanoseconds normal_drop_threshold_{0};
+  std::atomic<bool> paused_by_runtime_error_{false};
   detail::PublishedState published_state_;
 };
 

@@ -34,6 +34,7 @@ Status YACutPlayer::Impl::open_audio_output() {
     session_->graph->audio()->detach_sink();
     audio_.release_device();
     published_state_.set_silent_audio_fallback(true);
+    emit_runtime_event(RuntimeEvent{RuntimeEventKind::audio_fallback_silent, opened});
     return {};
   }
   audio_.device_open = true;
@@ -51,6 +52,7 @@ void YACutPlayer::Impl::audio_fill_callback(void* user,
     std::fill(interleaved_out.begin(), interleaved_out.end(), 0.0F);
     return;
   }
+  self->audio_.callback_ticks.fetch_add(1U, std::memory_order_release);
   const std::size_t consumed =
       self->session_->graph->audio()->ring()->read_or_silence(interleaved_out);
   const std::uint32_t channels = self->audio_.channels;
@@ -93,14 +95,20 @@ void YACutPlayer::Impl::start_audio_output_or_fallback(const core::TransportSnap
   if (audio_.started) {
     return;
   }
-  if (audio_.device->start(&Impl::audio_fill_callback, this).ok()) {
+  audio_.in_runtime_fallback = false;
+  const Status started = audio_.device->start(&Impl::audio_fill_callback, this);
+  if (started.ok()) {
     audio_.started = true;
+    published_state_.set_silent_audio_fallback(false);
     return;
   }
   // 音频设备启动失败时立即切回纯墙钟，不白等启动宽限期。
+  audio_.in_runtime_fallback = true;
+  audio_.fallback_tick_snapshot = audio_.callback_ticks.load(std::memory_order_acquire);
   published_state_.set_silent_audio_fallback(true);
   session_->clock.reset(state.playhead, state.speed, state.epoch, /*running=*/true, start_at,
                         /*audio_expected=*/false, sample_rate);
+  emit_runtime_event(RuntimeEvent{RuntimeEventKind::audio_fallback_silent, started});
 }
 
 void YACutPlayer::Impl::preroll_and_start_audio(const core::TransportSnapshot& state) {
@@ -158,6 +166,34 @@ void YACutPlayer::Impl::pump_audio_async(const core::TransportSnapshot& state) {
   InFlightGuard guard(session_, InFlightKind::audio_block);
   core::dispatch_on(runtime_->audio,
                     run_audio_block(session_, std::move(guard), std::move(req)));
+}
+
+void YACutPlayer::Impl::check_audio_clock_fallback() {
+  if (!audio_enabled() || !audio_.started || !session_) {
+    return;
+  }
+  const core::PlaybackClockMode clock_mode = session_->clock.mode();
+  if (!audio_.in_runtime_fallback && clock_mode == core::PlaybackClockMode::audio_fallback) {
+    audio_.in_runtime_fallback = true;
+    audio_.fallback_tick_snapshot = audio_.callback_ticks.load(std::memory_order_acquire);
+    published_state_.set_silent_audio_fallback(true);
+    emit_runtime_event(RuntimeEvent{RuntimeEventKind::audio_fallback_silent,
+                                    core::Status{core::ErrorCode::audio_failed}});
+  } else if (audio_.in_runtime_fallback) {
+    const std::uint64_t ticks = audio_.callback_ticks.load(std::memory_order_acquire);
+    if (ticks > audio_.fallback_tick_snapshot) {
+      // 音频硬件回调恢复拉流：以当前播头平滑重锚主时钟并解除 fallback 锁存，避免下拍重入降级态。
+      const core::MediaClockSnapshot cur = session_->clock.snapshot();
+      const core::AudioFormat fmt = session_->graph->audio()->format();
+      const std::chrono::nanoseconds anchor =
+          std::clamp(cur.playhead, std::chrono::nanoseconds::zero(), content_.duration);
+      session_->clock.reset(anchor, cur.speed, cur.epoch, /*running=*/true, Clock::now(),
+                            /*audio_expected=*/true, fmt.sample_rate);
+      audio_.in_runtime_fallback = false;
+      published_state_.set_silent_audio_fallback(false);
+      emit_runtime_event(RuntimeEvent{RuntimeEventKind::audio_recovered, core::Status{}});
+    }
+  }
 }
 
 }  // namespace yacut::editor

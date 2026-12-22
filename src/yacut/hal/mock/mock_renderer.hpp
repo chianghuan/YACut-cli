@@ -8,6 +8,7 @@
 // 只记录请求元信息并产出占位纹理：图层顺序、变换、透明度、混合模式与 pts
 // 都能被测试断言；像素合成本身由平台后端负责。
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -60,6 +61,13 @@ class MockRenderer final : public IRenderer, public ICompositorRenderer {
   // ---- hal::IRenderer --------------------------------------------------
   IGpuContext& context() noexcept override;
   ICompositorRenderer* compositor_renderer() noexcept override { return this; }
+  void trim_caches() noexcept override {
+    trim_caches_count_.fetch_add(1U, std::memory_order_relaxed);
+  }
+
+  std::size_t trim_caches_count() const noexcept {
+    return trim_caches_count_.load(std::memory_order_relaxed);
+  }
 
   std::size_t render_count() const noexcept { return calls_.size(); }
   const std::vector<MockRenderCall>& calls() const noexcept { return calls_; }
@@ -76,6 +84,7 @@ class MockRenderer final : public IRenderer, public ICompositorRenderer {
   MockGpuContext context_;
   std::vector<MockRenderCall> calls_;
   core::ErrorCode pending_failure_ = core::ErrorCode::none;
+  std::atomic<std::size_t> trim_caches_count_{0U};
 };
 
 // 诊断入口：非 mock 渲染器返回 nullptr。

@@ -36,6 +36,21 @@ struct EditorRuntime;
 class YACutEditor;
 class EditorPipeline;
 
+enum class RuntimeEventKind : std::uint8_t {
+  surface_lost = 0,       // 需宿主提供新 Surface 调用 replace_surface / resume_player
+  device_lost,            // GPU 设备丢失，引擎已或需重建渲染管线
+  audio_fallback_silent,  // 音频设备不可用已平滑降级为墙钟静音
+  audio_recovered,        // 音频设备重连成功
+  export_suspended,       // 导出已安全停靠在断点（可回前台续导）
+};
+
+struct RuntimeEvent {
+  RuntimeEventKind kind = RuntimeEventKind::surface_lost;
+  core::Status status{};
+};
+
+using RuntimeEventCallback = std::function<void(const RuntimeEvent&)>;
+
 // 预览目标配置：fps 为空时沿用 EditorConfig::fps（默认 30/1），设置时可按需覆写本次预览帧率。
 struct PlayerConfig {
   std::optional<core::RationalFps> fps = std::nullopt;
@@ -139,10 +154,14 @@ class YACUT_API YACutPlayer {
   // preserve_shared_pipeline=true 时仅卸下预览 Sink 与外部设备，保留热 Reader/Decoder 管线供导出复用。
   core::Status shutdown(bool preserve_shared_pipeline = false);
 
+  void set_runtime_event_callback(RuntimeEventCallback callback);
+  bool paused_by_runtime_error() const noexcept;
+
   std::unique_ptr<Impl> impl_;
   core::TransportSnapshot frozen_snapshot_{};
   std::chrono::nanoseconds frozen_duration_{0};
   ProgressCallback saved_progress_callback_;
+  RuntimeEventCallback saved_runtime_event_callback_;
   float saved_volume_ = 1.0F;
   bool saved_muted_ = false;
   bool saved_loop_ = false;

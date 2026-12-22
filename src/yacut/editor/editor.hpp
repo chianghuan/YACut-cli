@@ -73,6 +73,16 @@ enum class EditorTarget : std::uint8_t {
   grabber,
 };
 
+enum class SuspendLevel : std::uint8_t {
+  // 轻挂起（短时锁屏 / 切后台 / 页面暂离）：
+  // 停播放泵、停音频输出、解绑 Surface、清理瞬态 GPU 缓存池；保留热 Reader/Decoder，回前台毫秒级恢复。
+  light = 0,
+  // 深挂起（长时退后台 / MemoryWarning / TrimMemory）：
+  // 记录 playhead 与播放意图，彻底释放全部 Reader/Decoder/GPU 渲染器与纹理池（复用 release_resources()），
+  // 仅保留轻量的 DraftDocument、EffectParams 与恢复书签，内存降至最低防系统强杀。
+  deep,
+};
+
 enum class WorkingPrecision : std::uint8_t {
   // 自动策略：桌面端默认 float16 线性工作空间，移动端默认 bit8。
   auto_detect = 0,
@@ -230,6 +240,28 @@ class YACUT_API YACutEditor {
   // 兼容既有接口：若当前为预览态则执行彻底释放（排空、解绑渲染器并销毁管线）。
   core::Status detach_surface();
 
+  // ---- 跨平台生命周期挂起、恢复、Surface 热替换与内存裁剪 ---------------------------------
+  // 1. 轻/深挂起：自动记录当前形态、playhead 书签与 was_playing 意图；幂等可重入。
+  core::Status suspend(SuspendLevel level = SuspendLevel::light);
+
+  // 2. 恢复预览：可传入原 Surface 或重建后的新 Surface（与可选新 AudioOutput / PlayerConfig）；
+  //    自动重建缺失管线/渲染器，seek 到挂起前书签刷新首帧，并按 resume_playback_if_was_playing 恢复播放。
+  core::Status resume_player(const std::shared_ptr<hal::VideoSurface>& surface,
+                             std::shared_ptr<hal::IAudioOutput> audio_output = nullptr,
+                             PlayerConfig config = {},
+                             bool resume_playback_if_was_playing = true);
+
+  // 3. 热替换 Surface（适用于 surfaceDestroyed/surfaceCreated、视图树重建、VK_SURFACE_LOST 等）：
+  //    若当前在播放中，自动停泵→解绑旧 Surface→绑定新 Surface→首帧同步刷新→无缝恢复播放；
+  //    传 nullptr 表示仅安全摘除已失效的 Surface（进入轻挂起无 Surface 态），等待新 Surface 到来。
+  core::Status replace_surface(const std::shared_ptr<hal::VideoSurface>& new_surface);
+
+  // 4. 仅释放瞬态缓存（响应轻度内存告警，不中断当前附着态）。
+  void trim_memory() noexcept;
+
+  // 5. 注册运行时生命周期/故障事件回调（锁外触发；禁止在回调内同步反调 Editor/Player）。
+  void set_runtime_event_callback(RuntimeEventCallback callback);
+
   // 原位形态切换（移动端主路径：复用热 Reader / Decoder / Compositor，不重复创建硬解会话；
   // 切回 player 时自动恢复离开 player 时记录的 playhead 书签）。
   core::Status retarget_to_exporter(ExportConfig config);
@@ -258,6 +290,8 @@ class YACUT_API YACutEditor {
   const core::BackendRegistry& backends() const noexcept;
 
  private:
+  struct RuntimeEventHub;
+
   explicit YACutEditor(EditorConfig config);
   static std::shared_ptr<BoundsIndex> make_bounds_index();
   void publish_bounds_snapshot();
@@ -288,6 +322,12 @@ class YACUT_API YACutEditor {
   std::uint64_t retarget_epoch_ = 1;
   bool has_preview_bookmark_ = false;
   std::chrono::nanoseconds preview_bookmark_playhead_{0};
+  std::optional<SuspendLevel> suspend_level_;
+  bool was_playing_before_suspend_ = false;
+  std::shared_ptr<hal::IAudioOutput> last_audio_output_;
+  PlayerConfig last_player_config_{};
+  bool has_last_player_config_ = false;
+  std::shared_ptr<RuntimeEventHub> runtime_events_;
   std::unique_ptr<YACutPlayer> player_;
   std::unique_ptr<YACutExporter> exporter_;
   std::unique_ptr<YACutGrabber> grabber_;

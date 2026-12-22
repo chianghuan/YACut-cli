@@ -329,7 +329,10 @@ std::string_view error_code_slug(core::ErrorCode code) noexcept {
     case core::ErrorCode::unsupported_format: return "unsupported_format";
     case core::ErrorCode::missing_parameter_sets: return "missing_parameter_sets";
     case core::ErrorCode::encode_failed: return "encode_failed";
+    case core::ErrorCode::session_invalidated: return "session_invalidated";
     case core::ErrorCode::render_failed: return "render_failed";
+    case core::ErrorCode::surface_lost: return "surface_lost";
+    case core::ErrorCode::device_lost: return "device_lost";
     case core::ErrorCode::audio_failed: return "audio_failed";
     case core::ErrorCode::audio_encode_failed: return "audio_encode_failed";
     case core::ErrorCode::audio_encode_config_unsupported: return "audio_encode_config_unsupported";

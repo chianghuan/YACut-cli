@@ -160,6 +160,16 @@ core::Expected<std::vector<std::uint8_t>> decoded_image_to_tight_rgba8(
   return rgba8;
 }
 
+struct EffectGpuCacheRegistry {
+  std::mutex mutex;
+  std::vector<EffectGpuCache*> instances;
+};
+
+EffectGpuCacheRegistry& effect_gpu_cache_registry() noexcept {
+  static EffectGpuCacheRegistry registry;
+  return registry;
+}
+
 }  // namespace
 
 std::size_t EffectGpuCache::AssetTextureKeyHash::operator()(
@@ -175,9 +185,24 @@ std::size_t EffectGpuCache::AssetTextureKeyHash::operator()(
 EffectGpuCache::EffectGpuCache(
     hal::IRenderer& renderer,
     const std::vector<std::unique_ptr<hal::IImageDecoder>>& image_decoders) noexcept
-    : renderer_(renderer), image_decoders_(image_decoders) {}
+    : renderer_(renderer), image_decoders_(image_decoders) {
+  try {
+    auto& reg = effect_gpu_cache_registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    reg.instances.push_back(this);
+  } catch (...) {
+  }
+}
 
-EffectGpuCache::~EffectGpuCache() { clear(); }
+EffectGpuCache::~EffectGpuCache() {
+  {
+    auto& reg = effect_gpu_cache_registry();
+    std::lock_guard<std::mutex> lock(reg.mutex);
+    auto& vec = reg.instances;
+    vec.erase(std::remove(vec.begin(), vec.end(), this), vec.end());
+  }
+  clear();
+}
 
 core::Expected<hal::ShaderProgramHandle> EffectGpuCache::get_or_load_program(
     const effect::EffectPackage& pkg, std::string_view shader_name,
@@ -395,6 +420,35 @@ void EffectGpuCache::clear() noexcept try {
     }
     program_cache_.clear();
     texture_cache_.clear(evicted_frames);
+  }
+} catch (...) {
+  return;
+}
+
+void EffectGpuCache::trim_textures() noexcept try {
+  std::vector<core::FrameRef> evicted_frames;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    texture_cache_.clear(evicted_frames);
+  }
+} catch (...) {
+  return;
+}
+
+void EffectGpuCache::trim_for_renderer(const hal::IRenderer* renderer) noexcept try {
+  if (renderer == nullptr) {
+    return;
+  }
+  std::vector<core::FrameRef> evicted_frames;
+  {
+    auto& reg = effect_gpu_cache_registry();
+    std::lock_guard<std::mutex> reg_lock(reg.mutex);
+    for (EffectGpuCache* cache : reg.instances) {
+      if (cache != nullptr && &cache->renderer_ == renderer) {
+        std::lock_guard<std::mutex> cache_lock(cache->mutex_);
+        cache->texture_cache_.clear(evicted_frames);
+      }
+    }
   }
 } catch (...) {
   return;
