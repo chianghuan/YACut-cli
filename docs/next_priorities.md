@@ -37,10 +37,14 @@
    - 使用仓库现有测试素材设计 2–3 个真实剪辑任务，实测“仅提供自然语言需求 + Skill”的首次 `validate` 通过率与画面/音画达标率，反哺打磨 Skill 表达精度。
 3. **多平台 Agent 插件生态分发与准入合规策略**：
    - **许可证严格隔离（硬门槛）**：YACut 引擎本体保持 `AGPL-3.0-or-later OR Commercial` 双许可不变，通过 GitHub Releases 预编译包与 Homebrew/Scoop 分发；对外上架各 Agent 商店时单独维护 **MIT / Apache-2.0 宽松许可的插件壳仓库**（仅含 `SKILL.md`、`references/`、模板与各平台 manifest，不含引擎源码或二进制），满足 Cursor Marketplace（禁用 GPL/AGPL/LGPL）与企业级准入要求，并在 README 中明示引擎双许可边界；
-   - **安全审查红线**：插件内不夹带未签名二进制，不做 `curl | sh` 安装钩子，严格声明仅访问用户指定素材与输出目录；优先采用 **纯 Skill + 调用本地 `yacut` CLI**（无需本地 stdio MCP 白名单审批，覆盖终端型 Agent 最轻量），并准备可复现测试素材与 Prompt 供人工审核；
-   - **一仓多 Manifest 分发矩阵**：以 `agentskills.io` 标准 `skills/yacut-editor/SKILL.md` 为共享内核，配套多端薄 manifest 同步上架：
-     - 自动收录/扫描通道：**Gemini CLI Extensions Gallery**（根目录 `gemini-extension.json` + GitHub topic `gemini-cli-extension`）与 **OpenClaw / ClawHub**（`clawhub skill publish`）；
-     - 人工审核商店：**Claude Code 官方目录**（`.claude-plugin/plugin.json` + `claude plugin validate`）、**Cursor Marketplace**（`.cursor-plugin/plugin.json`，MIT/Apache-2.0）、**OpenAI Plugin Directory**（根目录 `plugin.json` + ZIP 打包 + 身份认证）与 **Antigravity Plugin**（`plugin.json` + `skills/`）。
+   - **安全审查红线与打包规范**：插件内不夹带未签名二进制，不做 `curl | sh` 安装钩子，严格声明仅访问用户指定素材与输出目录；ZIP 打包必须剔除 macOS `__MACOSX` / `.DS_Store` 元数据；优先采用 **纯 Skill + 调用本地 `yacut` CLI**（无需本地 stdio MCP 白名单审批，覆盖终端型 Agent 最轻量），并准备可复现测试素材与 Prompt 供人工审核；
+   - **一仓多 Manifest 分发矩阵**（以 `agentskills.io` 标准 `skills/yacut-editor/SKILL.md` 为共享内核）：
+     - **海外自动收录/扫描通道**：**Gemini CLI Extensions Gallery**（根目录 `gemini-extension.json` + GitHub topic `gemini-cli-extension`，24–48h 自动收录）与 **OpenClaw / ClawHub**（`clawhub skill publish`，自动安全扫描上线）；
+     - **海外人工审核商店**：**Claude Code 官方目录**（`.claude-plugin/plugin.json` + `claude plugin validate`）、**Cursor Marketplace**（`.cursor-plugin/plugin.json`，强制 MIT/BSD/Apache-2.0）、**OpenAI Plugin Directory**（根目录 `plugin.json` + ZIP 打包 + 组织/身份认证）与 **Antigravity Plugin**（`plugin.json` + `skills/`）；
+     - **国内本地 Agent 生态（零改造直接复用）**：
+       - **腾讯 WorkBuddy / CodeBuddy**（`open.workbuddy.cn`）：在同仓补充 `.codebuddy-plugin/plugin.json`（唯一命名空间 `name` + 递增语义化 `version`），本地以 `codebuddy --plugin-dir` 验证；上架需完成个人/企业实名认证并通过「安全扫描 + AI 审校 + 人工抽检」三道关卡（支持自主定价商业化，后续也可按需扩展 MCP Apps `ui://` 沙箱审片组件）；
+       - **字节 Trae IDE（内置豆包模型）**：直接兼容标准 `SKILL.md`，支持项目级 `.trae/skills/` 与设置页 `.zip` / `SKILL.md` 一键导入及本地 MCP 接入；
+     - **纯云端对话生态（独立二期：需云端托管服务）**：**豆包 App / 网页端 & 扣子（Coze）商店**运行于云端沙箱，无法直接调用用户本机 `yacut` CLI；上架需完成个人/企业实名认证、部署稳定在线的云端无头 Linux `yacut` HTTPS API / 远端 MCP 服务（配 OpenAPI Schema、OAuth2/API Key 与精选案例）并通过内容安全与接口连通性实测。
 
 ---
 
