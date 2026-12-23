@@ -195,8 +195,8 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 | **Linux** (SDK / CLI) | ✅ | Vulkan rendering, hardware codecs & headless CPU fallback (physical GPU regression in progress) |
 | **iOS 15+** (SDK / Preview App) | ✅ | `YACut.framework` / `xcframework`, Swift/ObjC APIs, embedded AI CLI, lifecycle recovery & resumable export, preview app |
 | **Android 8.0+** (SDK / Preview App) | ✅ | Kotlin AAR (16 KB aligned), Vulkan + MediaCodec + AAudio with pure-LGPL fallback, embedded AI CLI, preview app |
-| **HarmonyOS NEXT** | ⏳ | Native rendering, audio, and hardware codec backends |
-| **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | 🚧 | MIT multi-platform scaffold live; core editing skill authoring and marketplace submissions in progress |
+| **HarmonyOS NEXT** | 🚧 | `platform/ohos/` (OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`) and `proj/OHOS/` HAR/N-API SDK landed (pending OHOS NDK/device verification) |
+| **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | 🚧 | MIT multi-platform core 7-step editing skill, editorial craft guardrails, and 5 validated recipes landed & blind-tested; reviewer kit and marketplace submissions in progress |
 | **Review Deck** | ⏳ | Standalone desktop tool or embeddable app component with `--watch` hot reload, picking, annotations, and A/B compare |
 | **Prebuilt Binaries / Homebrew & Scoop** | 🚧 | Cross-platform release packaging and package-manager distribution channels in progress |
 
@@ -222,7 +222,7 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 
 ### Tests, Presets & SDK Integration
 - Run the test suite: `ctest --test-dir build --output-on-failure`
-- Includes 10 `CMakePresets.json` presets (`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`). C++20 consumers link via `find_package(YACut CONFIG REQUIRED)` and `YACut::yacut`; see [docs/delivery_and_release.md](docs/delivery_and_release.md).
+- Includes 12 `CMakePresets.json` presets (`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64` / `ohos-arm64` / `ohos-x86_64`). C++20 consumers link via `find_package(YACut CONFIG REQUIRED)` and `YACut::yacut`; see [docs/delivery_and_release.md](docs/delivery_and_release.md).
 - Desktop preview shortcuts: `Space` play/pause, `S` stop & rewind, `R` seek to start, `E` background export MP4, `M` mute, `D` dump current render plan, `Left/Right` seek ±1s.
 
 ### iOS & Android Distribution Builds
@@ -271,7 +271,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 | Category | Documents |
 | :--- | :--- |
 | **Planning & Release** | [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Workflow & Export Presets](docs/workflow_and_export_presets.md) · [Cover Export & Platform Specs](docs/cover_export_design.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
-| **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) |
+| **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) · [HarmonyOS (OHOS) Project & SDK](proj/OHOS/README.md) |
 | **Draft, Effects & Plugins** | [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) |
 | **Color, Formats & Licensing** | [Color Management](docs/color_management.md) · [Advanced Color Grading](docs/advanced_color_grading_design.md) · [Format & Compliance Matrix](docs/media_format_support_matrix.md) · [Algorithm & Platform License Matrix](docs/platform_av_algorithm_matrix.md) |
 

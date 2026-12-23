@@ -161,7 +161,7 @@ flowchart LR
   - 已完成分段断点无损续导（`YACutExporter::{pause_and_checkpoint, start_from_checkpoint, discard_checkpoint}`、`ExportCheckpoint` JSON 序列化、规范化整份 `DraftDocument` 与外部资产元数据 SHA-256 指纹校验、无损 PCM 中间件单次 AAC 拼接及 2-Pass LUFS 缓存）。
 - [ ] **Android 进阶零拷贝优化 / 鸿蒙 NEXT 原生落地与移动端精简色彩后端（详见 [platform_acceleration.md](platform_acceleration.md)）**：
   - **Android 进阶优化（未来里程碑）**：在已落地的 Android Phase 4 原生后端基础上，按需补齐 `AHardwareBuffer` 外部纹理零拷贝（`AImageReader` → `AHardwareBuffer` → Vulkan）与 NDK `AImageDecoder` 原生静态图解码；
-  - **鸿蒙 NEXT（OHOS）**：落地 AVCodec Kit 硬编硬解 + `OH_NativeBuffer` 外部纹理、XComponent + Vulkan/GLES3 渲染、Image Kit 与 `OHAudio` 音频输出；
+  - **鸿蒙 NEXT（OHOS）**：已落地 `src/yacut/platform/ohos/`（OHAudio、AVCodec Kit 硬编硬解、`OhosVideoSurface` Vulkan/CPU 上屏）、共享 Vulkan `VK_OHOS_surface`、`ohos-arm64/x86_64` 预设与 `proj/OHOS/` HAR/N-API SDK 及预览 Demo 壳（详见 [proj/OHOS/README.md](../proj/OHOS/README.md)）；剩余 OHOS NDK/真机编译验收、`OH_NativeBuffer` 外部纹理零拷贝与 Image Kit；
   - **移动端精简色彩后端与线性工作空间统一**：将移动端默认 SDR 工作纹理切至硬件 sRGB 格式（`VK_FORMAT_B8G8R8A8_SRGB` / `MTLPixelFormatBGRA8Unorm_sRGB`，维持 4 B/px 预算同时保证 `EffectOp`/`.yafx`/`CompositorOp` 着色器内恒为线性光，跨端画面一致），并在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
 - [ ] **跨平台实机回归与边界加固**：
   - 完成物理 Linux 硬件（GPU / VA-API / NVDEC / V4L2 / ALSA 含 DMA-BUF→VA-API 零拷贝硬编）实机验收与性能基准补跑（Ubuntu 24.04 无头单测/压测/Sanitizers/Fuzz 已通过），以及 Windows 物理 HDR 显示器点亮验收与基准补跑；
@@ -189,6 +189,6 @@ flowchart LR
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | Milestone 3 |
 | 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音、独立音频 CLI 与 STT/TTS | Milestone 4 |
 | 文本与字幕（Phase 2） | GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包（Phase 1A/1B 核心排版/烧录/软封包已落地） | Milestone 4 |
-| 跨平台原生落地 | 鸿蒙 OHOS 原生音频/渲染/硬编硬解、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder` 与移动端精简内置 Log/ODT（iOS 15+、Android 8.0+ Phase 4 与生命周期 Phase 1–4 已落地） | Milestone 5 |
+| 跨平台原生落地 | 鸿蒙 OHOS 真机/NDK 验收与 `OH_NativeBuffer` 零拷贝、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder` 与移动端精简内置 Log/ODT（iOS 15+、Android 8.0+ Phase 4、OHOS 代码底座与生命周期 Phase 1–4 已落地） | Milestone 5 |
 | 跨平台验证与边界 | Linux 物理硬件（GPU/VA-API/NVDEC/V4L2/ALSA）与基准实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | Milestone 5 |
 | 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑（分段断点无损续导已落地） | Milestone 5 |

@@ -1,6 +1,6 @@
 # YACut.CLI 下一阶段工作重点（Next Priorities）
 
-> **基线日期**：2026-12-23（基于 `master` commit `cff0290`，已完成五端原生支持、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、分段断点无损续导与 SDK 内嵌 CLI 解释器）
+> **基线日期**：2026-12-24（基于 `master` commit `e6ebc9c`，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效与转场逐输入层几何修复、生命周期恢复 Phase 1–4、分段断点无损续导与 SDK 内嵌 CLI 解释器）
 > **定位**：随着引擎底层与五端（macOS / Windows / Linux / iOS / Android）原生底座全面成型，下一阶段的核心目标从“补齐底层引擎能力”切换为 **“放大 Agent-Native 剪辑与特效创作闭环的产品杠杆”**。
 > **关联文档**：[roadmap.md](roadmap.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
@@ -10,7 +10,7 @@
 
 | 优先级 | 工作项 | 核心目标 | 杠杆与价值 |
 | :---: | :--- | :--- | :--- |
-| **P0-1** | **官方 Agent-Native 剪辑配套 Skill** | 沉淀标准化剪辑工作流、高频 Recipe、Draft v1 速查与避坑清单，兼容主流 Agent | 投入极小、收益立竿见影；释放 `yacut` CLI 与 SDK 内嵌 CLI（`cff0290`）的全部剪辑能力 |
+| **P0-1** | **官方 Agent-Native 剪辑配套 Skill（🟡 核心已完成）** | 沉淀 7 步剪辑工作流（含多模态感知 → Edit Script 内容编排 → 视觉门禁）、`editorial-craft.md` 审美护栏、高频 Recipe 与 Draft v1 速查，兼容主流 Agent | `chianghuan/YACut-plugin` 核心 Skill + 4 份 Reference 已落地并通过盲测；剩余审核复现套件与各商店上架 |
 | **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
 | **P1-3** | **轻量审片台 `--watch` 热重载 + 画布拾取** | 监听草稿文件毫秒级热更（保播头），点画面即复制 `clip_id` + 时间码 + 坐标给 AI | 把“AI 剪 + 人看片”从反复导 MP4 升级为 `vite dev` 级实时协同体验 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |

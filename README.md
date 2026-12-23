@@ -195,8 +195,8 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 | **Linux**（SDK / CLI） | ✅ | Vulkan 渲染、主流硬件编解码与无 GPU CPU 兜底（物理 GPU 深度回归进行中） |
 | **iOS 15+**（SDK / 预览 App） | ✅ | `YACut.framework` / `xcframework`、Swift/ObjC 接口、内嵌 AI CLI、后台自愈与断点续导、预览 App |
 | **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
-| **鸿蒙 NEXT** | ⏳ | 原生渲染、音频与硬件编解码后端 |
-| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | 🚧 | MIT 多平台插件仓脚手架已建立，核心剪辑 Skill 编写与各 Agent 商店上架进行中 |
+| **鸿蒙 NEXT** | 🚧 | `platform/ohos/`（OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`）与 `proj/OHOS/` HAR/N-API SDK 已合入（待真机/NDK 交叉编译验收） |
+| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | 🚧 | MIT 多平台插件仓核心 7 步剪辑 Skill、反 AI 塑料感审美护栏与 5 套实测 Recipe 已完成并通过盲测，审核套件与各商店上架进行中 |
 | **Review Deck（轻量审片台）** | ⏳ | 桌面独立运行或植入 App，`--watch` 热重载、画布点选、打点批注与 A/B 对比 |
 | **预编译包 / Homebrew & Scoop** | 🚧 | 跨平台 Release 二进制打包与包管理器分发通道建设中 |
 
@@ -222,7 +222,7 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 
 ### 测试、预设与 SDK 集成
 - 运行全套测试：`ctest --test-dir build --output-on-failure`
-- 内置 10 档 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`），C++20 接入方可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
+- 内置 12 档 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64` / `ohos-arm64` / `ohos-x86_64`），C++20 接入方可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
 - 桌面预览快捷键：`Space` 播放/暂停、`S` 停止回开头、`R` 回开头、`E` 后台导出 MP4、`M` 静音、`D` 打印当前渲染计划、`Left/Right` 后退/前进 1s。
 
 ### iOS & Android 分发构建
@@ -269,7 +269,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 | 分类 | 文档 |
 | :--- | :--- |
 | **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
-| **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
+| **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [鸿蒙 OHOS 工程与 SDK](proj/OHOS/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
 | **色彩、格式与合规** | [色彩管理](docs/color_management.md) · [高级调色](docs/advanced_color_grading_design.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) |
 

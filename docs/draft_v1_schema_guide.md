@@ -164,7 +164,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 
 | 字段 | 类型 | 默认值 | 适用域 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `x`, `y` | `AnimDouble` | `0.0` | video 轨 | 有限实数 | 归一化画布平移（编译期乘以 `canvas.width` / `canvas.height`） |
+| `x`, `y` | `AnimDouble` | `0.0` | video 轨 | 有限实数 | 归一化画布平移（编译期乘以 `canvas.width` / `canvas.height`）。注意：`video`/`image` 片段放大（`scale > 1.0`）时需配合 `x = -(scale - 1.0) * 0.5`、`y = -(scale - 1.0) * 0.5` 保持画面居中；`text` 片段 `x=0, y=0` 即画布中心；转场期间各输入片段独立保留自身 `transform`/`crop`/`opacity`，转场前后零拉伸、零跳变 |
 | `scale` | `AnimDouble` | `1.0` | video 轨 | 有限实数 | 等比缩放语法糖，展开至 `scale_x`/`scale_y`（单轴字段可覆盖） |
 | `scale_x`, `scale_y` | `AnimDouble` | `1.0` | video 轨 | 有限实数 | 独立水平/垂直缩放 |
 | `rotation` | `AnimDouble` | `0.0` | video 轨 | 有限实数（度） | 顺时针旋转角度 |
