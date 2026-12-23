@@ -181,6 +181,7 @@ void refresh_screen_parameters_main_thread(const std::shared_ptr<DesktopWindowIm
   }
 
   const float headroom = enable_hdr_edr ? query_window_edr_headroom(target_window) : 1.0F;
+  impl->cached_edr_headroom.store(headroom, std::memory_order_release);
   if (layer != nil && target_window != nil) {
     const CGFloat raw_scale = [target_window backingScaleFactor];
     const CGFloat scale = raw_scale > 0.0 ? raw_scale : 1.0;
@@ -1143,6 +1144,9 @@ core::Status DesktopWindow::create() {
                                                                         impl:impl_];
     [view setWantsLayer:YES];
     CAMetalLayer* metal_layer = [CAMetalLayer layer];
+    if (id<MTLDevice> default_dev = MTLCreateSystemDefaultDevice()) {
+      metal_layer.device = default_dev;
+    }
     metal_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     metal_layer.framebufferOnly = YES;
     metal_layer.displaySyncEnabled = NO;
@@ -1183,6 +1187,10 @@ core::Status DesktopWindow::create() {
                                                      repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
 
+    const float initial_headroom =
+        impl_->config.enable_hdr_edr ? query_window_edr_headroom(window) : 1.0F;
+    impl_->cached_edr_headroom.store(initial_headroom, std::memory_order_release);
+
     {
       std::lock_guard<std::mutex> lock(impl_->mutex);
       impl_->window = window;
@@ -1194,6 +1202,7 @@ core::Status DesktopWindow::create() {
       impl_->metal_presenter = std::make_shared<apple::MetalLayerPresenter>(
           (__bridge void*)metal_layer, presenter_opts);
       impl_->metal_presenter->set_drawable_size(actual_width, actual_height);
+      impl_->metal_presenter->set_display_edr_headroom(initial_headroom);
       if (impl_->metal_pending_odt_lut != nullptr) {
         impl_->metal_presenter->set_output_color_lut(impl_->metal_pending_odt_lut);
       }

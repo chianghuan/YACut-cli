@@ -42,6 +42,9 @@ class YACUT_API MetalLayerPresenter {
   // 宿主在视图尺寸变化时更新目标逻辑/像素尺寸（单位：像素）。
   void set_drawable_size(std::uint32_t width, std::uint32_t height) noexcept;
 
+  // 预绑定用于呈现的 MTLDevice（主线程安全，避免渲染线程修改 CAMetalLayer.device）。
+  void set_device(const void* mtl_device) noexcept;
+
   // 宿主在切换屏幕或收到显示参数变化通知时注入当前屏幕 EDR headroom（>= 1.0）。
   void set_display_edr_headroom(float headroom) noexcept;
 
@@ -69,7 +72,7 @@ class YACUT_API MetalLayerPresenter {
 
  private:
   struct Impl;
-  std::unique_ptr<Impl> impl_;
+  std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace yacut::platform::apple

@@ -9,6 +9,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CATransaction.h>
 #import <UIKit/UIKit.h>
+#import <dispatch/dispatch.h>
 
 #include <algorithm>
 #include <atomic>
@@ -54,15 +55,18 @@ struct IosVideoSurface::Impl {
 
   std::uint32_t width = 1;
   std::uint32_t height = 1;
+  std::uint64_t layer_binding_gen = 0;
   core::FillMode fill_mode = core::FillMode::aspect_fit;
   bool enable_hdr_edr = true;
   bool has_explicit_headroom = false;
   float explicit_headroom = 1.0F;
+  std::atomic<float> cached_edr_headroom{1.0F};
   bool use_metal = false;
   core::PresentRect last_rect{};
   std::uint64_t presented = 0;
 
   std::atomic<bool> backgrounded{false};
+  std::atomic<bool> explicit_background_set{false};
   id<NSObject> resign_observer = nil;
   id<NSObject> bg_observer = nil;
   id<NSObject> active_observer = nil;
@@ -84,6 +88,115 @@ struct IosVideoSurface::Impl {
       }
     }
   }
+
+  static void configure_layer_main_thread(const std::shared_ptr<Impl>& impl,
+                                          CAMetalLayer* target_layer,
+                                          std::uint64_t expected_binding_gen,
+                                          bool full_init) noexcept {
+    if (!impl || target_layer == nil) {
+      return;
+    }
+    @autoreleasepool {
+      std::uint32_t w = 1;
+      std::uint32_t h = 1;
+      std::shared_ptr<apple::MetalLayerPresenter> pres;
+      {
+        std::lock_guard<std::mutex> lock(impl->state_mutex);
+        if (impl->layer != target_layer || impl->layer_binding_gen != expected_binding_gen) {
+          return;
+        }
+        w = std::max<std::uint32_t>(1U, impl->width);
+        h = std::max<std::uint32_t>(1U, impl->height);
+        pres = impl->presenter;
+      }
+
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      if (full_init) {
+        if (target_layer.device == nil) {
+          if (id<MTLDevice> default_dev = MTLCreateSystemDefaultDevice()) {
+            target_layer.device = default_dev;
+          }
+        }
+        target_layer.framebufferOnly = YES;
+        if (pres == nullptr || !pres->hdr_edr_active()) {
+          target_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+          if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
+            target_layer.colorspace = srgb;
+            CGColorSpaceRelease(srgb);
+          }
+        }
+      }
+      target_layer.drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
+      [CATransaction commit];
+    }
+  }
+
+  static void schedule_layer_config_on_main(const std::shared_ptr<Impl>& impl,
+                                            CAMetalLayer* target_layer,
+                                            std::uint64_t expected_binding_gen,
+                                            bool full_init) noexcept {
+    if (!impl || target_layer == nil) {
+      return;
+    }
+    if ([NSThread isMainThread]) {
+      configure_layer_main_thread(impl, target_layer, expected_binding_gen, full_init);
+      return;
+    }
+    std::weak_ptr<Impl> weak_impl = impl;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (auto locked = weak_impl.lock()) {
+        configure_layer_main_thread(locked, target_layer, expected_binding_gen, full_init);
+      }
+    });
+  }
+
+  static void refresh_screen_state_main_thread(const std::shared_ptr<Impl>& impl,
+                                               bool check_initial_background) noexcept {
+    if (!impl) {
+      return;
+    }
+    @autoreleasepool {
+      if (check_initial_background &&
+          !impl->explicit_background_set.load(std::memory_order_acquire)) {
+        const bool already_bg =
+            ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground);
+        if (already_bg) {
+          impl->backgrounded.store(true, std::memory_order_release);
+        }
+      }
+      const float headroom = query_screen_edr_headroom();
+      impl->cached_edr_headroom.store(headroom, std::memory_order_release);
+
+      std::shared_ptr<apple::MetalLayerPresenter> pres;
+      bool refresh_edr = false;
+      {
+        std::lock_guard<std::mutex> lock(impl->state_mutex);
+        pres = impl->presenter;
+        refresh_edr = impl->enable_hdr_edr && !impl->has_explicit_headroom;
+      }
+      if (pres != nullptr && refresh_edr) {
+        pres->set_display_edr_headroom(headroom);
+      }
+    }
+  }
+
+  static void schedule_screen_state_refresh_on_main(
+      const std::shared_ptr<Impl>& impl, bool check_initial_background = false) noexcept {
+    if (!impl) {
+      return;
+    }
+    if ([NSThread isMainThread]) {
+      refresh_screen_state_main_thread(impl, check_initial_background);
+      return;
+    }
+    std::weak_ptr<Impl> weak_impl = impl;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (auto locked = weak_impl.lock()) {
+        refresh_screen_state_main_thread(locked, check_initial_background);
+      }
+    });
+  }
 };
 
 IosVideoSurface::IosVideoSurface(IosSurfaceConfig config) : impl_(std::make_shared<Impl>()) {
@@ -93,26 +206,19 @@ IosVideoSurface::IosVideoSurface(IosSurfaceConfig config) : impl_(std::make_shar
     impl_->fill_mode = config.fill_mode;
     impl_->enable_hdr_edr = config.enable_hdr_edr;
     impl_->layer = (__bridge CAMetalLayer*)config.ca_metal_layer;
-
-    if ([NSThread isMainThread]) {
-      const bool already_bg =
-          ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground);
-      impl_->backgrounded.store(already_bg, std::memory_order_release);
-    }
+    impl_->layer_binding_gen = 1U;
 
     if (impl_->layer != nil) {
-      impl_->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-      impl_->layer.framebufferOnly = YES;
-      impl_->layer.drawableSize = CGSizeMake(impl_->width, impl_->height);
-      if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
-        impl_->layer.colorspace = srgb;
-        CGColorSpaceRelease(srgb);
-      }
+      // 先于 presenter 投递基础层配置到主队列（FIFO 串行队列保证先完成初始化再应用 EDR/Device）。
+      Impl::schedule_layer_config_on_main(impl_, impl_->layer, impl_->layer_binding_gen,
+                                          /*full_init=*/true);
       apple::MetalLayerPresenterOptions opts{};
       opts.enable_hdr_edr = config.enable_hdr_edr;
       impl_->presenter = std::make_shared<apple::MetalLayerPresenter>(config.ca_metal_layer, opts);
       impl_->presenter->set_drawable_size(impl_->width, impl_->height);
     }
+
+    Impl::schedule_screen_state_refresh_on_main(impl_, /*check_initial_background=*/true);
 
     // 监听 App 前后台切换：退到后台时立即阻断 Metal 提交，防止 iOS 后台访问 GPU 触发 SIGKILL；
     // 仅在真正进入后台（DidEnterBackground）阻断，避免系统相册/权限弹窗（WillResignActive）导致丢帧。
@@ -140,18 +246,7 @@ IosVideoSurface::IosVideoSurface(IosSurfaceConfig config) : impl_(std::make_shar
                                              return;
                                            }
                                            locked->backgrounded.store(false, std::memory_order_release);
-                                           std::shared_ptr<apple::MetalLayerPresenter> pres;
-                                           bool refresh_edr = false;
-                                           {
-                                             std::lock_guard<std::mutex> lock(locked->state_mutex);
-                                             pres = locked->presenter;
-                                             refresh_edr = locked->enable_hdr_edr &&
-                                                           !locked->has_explicit_headroom;
-                                           }
-                                           if (pres != nullptr && refresh_edr) {
-                                             pres->set_display_edr_headroom(
-                                                 query_screen_edr_headroom());
-                                           }
+                                           Impl::schedule_screen_state_refresh_on_main(locked);
                                          }];
     impl_->active_observer = [nc addObserverForName:UIApplicationDidBecomeActiveNotification
                                              object:nil
@@ -162,6 +257,7 @@ IosVideoSurface::IosVideoSurface(IosSurfaceConfig config) : impl_(std::make_shar
                                              return;
                                            }
                                            locked->backgrounded.store(false, std::memory_order_release);
+                                           Impl::schedule_screen_state_refresh_on_main(locked);
                                          }];
   }
 }
@@ -169,40 +265,45 @@ IosVideoSurface::IosVideoSurface(IosSurfaceConfig config) : impl_(std::make_shar
 IosVideoSurface::~IosVideoSurface() {
   impl_->remove_observers();
   detach_renderer();
-  std::lock_guard<std::mutex> slock(impl_->submit_mutex);
-  std::lock_guard<std::mutex> lock(impl_->state_mutex);
-  if (impl_->presenter != nullptr) {
-    impl_->presenter->detach();
-    impl_->presenter.reset();
+  CAMetalLayer* detached_layer = nil;
+  {
+    std::lock_guard<std::mutex> slock(impl_->submit_mutex);
+    std::lock_guard<std::mutex> lock(impl_->state_mutex);
+    ++impl_->layer_binding_gen;
+    if (impl_->presenter != nullptr) {
+      impl_->presenter->detach();
+      impl_->presenter.reset();
+    }
+    impl_->cpu_upload_tex = nil;
+    detached_layer = impl_->layer;
+    impl_->layer = nil;
   }
-  impl_->cpu_upload_tex = nil;
-  impl_->layer = nil;
+  if (detached_layer != nil && ![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      (void)detached_layer;
+    });
+  }
 }
 
 void IosVideoSurface::set_drawable_size(std::uint32_t width_px, std::uint32_t height_px) noexcept {
   const std::uint32_t w = std::max<std::uint32_t>(1U, width_px);
   const std::uint32_t h = std::max<std::uint32_t>(1U, height_px);
   CAMetalLayer* ml = nil;
+  std::uint64_t binding_gen = 0;
   std::shared_ptr<apple::MetalLayerPresenter> pres;
   {
     std::lock_guard<std::mutex> lock(impl_->state_mutex);
     impl_->width = w;
     impl_->height = h;
     ml = impl_->layer;
+    binding_gen = impl_->layer_binding_gen;
     pres = impl_->presenter;
   }
   if (pres != nullptr) {
     pres->set_drawable_size(w, h);
   }
   if (ml != nil) {
-    auto apply_size = ^{
-      ml.drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
-    };
-    if ([NSThread isMainThread]) {
-      apply_size();
-    } else {
-      dispatch_async(dispatch_get_main_queue(), apply_size);
-    }
+    Impl::schedule_layer_config_on_main(impl_, ml, binding_gen, /*full_init=*/false);
   }
 }
 
@@ -221,6 +322,7 @@ void IosVideoSurface::set_display_edr_headroom(float headroom) noexcept {
 }
 
 void IosVideoSurface::set_backgrounded(bool backgrounded) noexcept {
+  impl_->explicit_background_set.store(true, std::memory_order_release);
   impl_->backgrounded.store(backgrounded, std::memory_order_release);
   if (backgrounded) {
     // 同步等待正在进行中的 present 退出并释放临时上传纹理，确保返回后不再发起任何新的 Metal 提交。
@@ -228,16 +330,7 @@ void IosVideoSurface::set_backgrounded(bool backgrounded) noexcept {
     std::lock_guard<std::mutex> lock(impl_->state_mutex);
     impl_->cpu_upload_tex = nil;
   } else {
-    std::shared_ptr<apple::MetalLayerPresenter> pres;
-    bool refresh_edr = false;
-    {
-      std::lock_guard<std::mutex> lock(impl_->state_mutex);
-      pres = impl_->presenter;
-      refresh_edr = impl_->enable_hdr_edr && !impl_->has_explicit_headroom;
-    }
-    if (pres != nullptr && refresh_edr) {
-      pres->set_display_edr_headroom(query_screen_edr_headroom());
-    }
+    Impl::schedule_screen_state_refresh_on_main(impl_);
   }
 }
 
@@ -248,70 +341,78 @@ bool IosVideoSurface::is_backgrounded() const noexcept {
 void IosVideoSurface::replace_layer(void* ca_metal_layer, std::uint32_t width_px,
                                     std::uint32_t height_px) noexcept {
   @autoreleasepool {
-    std::lock_guard<std::mutex> slock(impl_->submit_mutex);
-    std::shared_ptr<apple::MetalLayerPresenter> old_presenter;
-    CAMetalLayer* new_layer = (__bridge CAMetalLayer*)ca_metal_layer;
-    std::uint32_t w = 1;
-    std::uint32_t h = 1;
-    bool enable_hdr_edr = true;
+    CAMetalLayer* old_layer = nil;
     {
-      std::lock_guard<std::mutex> lock(impl_->state_mutex);
-      old_presenter = std::move(impl_->presenter);
-      impl_->layer = nil;
-      impl_->cpu_upload_tex = nil;
-      if (width_px > 0U) {
-        impl_->width = width_px;
-      }
-      if (height_px > 0U) {
-        impl_->height = height_px;
-      }
-      w = std::max<std::uint32_t>(1U, impl_->width);
-      h = std::max<std::uint32_t>(1U, impl_->height);
-      enable_hdr_edr = impl_->enable_hdr_edr;
-    }
-    if (old_presenter != nullptr) {
-      old_presenter->detach();
-    }
-    if (new_layer != nil) {
-      // 在发布新 presenter 之前于 submit_mutex 保护下同步完成基础层配置，
-      // 杜绝异步主队列回调晚于首帧 HDR EDR present() / resize() 覆盖层状态。
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      new_layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-      new_layer.framebufferOnly = YES;
-      new_layer.drawableSize = CGSizeMake(static_cast<CGFloat>(w), static_cast<CGFloat>(h));
-      if (CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
-        new_layer.colorspace = srgb;
-        CGColorSpaceRelease(srgb);
-      }
-      [CATransaction commit];
-
-      apple::MetalLayerPresenterOptions opts{};
-      opts.enable_hdr_edr = enable_hdr_edr;
-      auto pres = std::make_shared<apple::MetalLayerPresenter>(ca_metal_layer, opts);
-      std::uint32_t latest_w = w;
-      std::uint32_t latest_h = h;
+      std::lock_guard<std::mutex> slock(impl_->submit_mutex);
+      std::shared_ptr<apple::MetalLayerPresenter> old_presenter;
+      CAMetalLayer* new_layer = (__bridge CAMetalLayer*)ca_metal_layer;
+      std::uint32_t w = 1;
+      std::uint32_t h = 1;
+      bool enable_hdr_edr = true;
+      std::uint64_t new_binding_gen = 0;
+      const void* bound_device = nullptr;
       {
         std::lock_guard<std::mutex> lock(impl_->state_mutex);
-        latest_w = std::max<std::uint32_t>(1U, impl_->width);
-        latest_h = std::max<std::uint32_t>(1U, impl_->height);
-        pres->set_drawable_size(latest_w, latest_h);
-        if (impl_->has_explicit_headroom) {
-          pres->set_display_edr_headroom(impl_->explicit_headroom);
-        }
-        if (impl_->output_color_lut != nullptr) {
-          pres->set_output_color_lut(impl_->output_color_lut);
-        }
+        old_presenter = std::move(impl_->presenter);
+        old_layer = impl_->layer;
         impl_->layer = new_layer;
-        impl_->presenter = std::move(pres);
+        ++impl_->layer_binding_gen;
+        new_binding_gen = impl_->layer_binding_gen;
+        impl_->cpu_upload_tex = nil;
+        if (width_px > 0U) {
+          impl_->width = width_px;
+        }
+        if (height_px > 0U) {
+          impl_->height = height_px;
+        }
+        w = std::max<std::uint32_t>(1U, impl_->width);
+        h = std::max<std::uint32_t>(1U, impl_->height);
+        enable_hdr_edr = impl_->enable_hdr_edr;
+        if (impl_->metal_ctx != nullptr && impl_->metal_ctx->valid()) {
+          bound_device = impl_->metal_ctx->native_device();
+        }
       }
-      if (latest_w != w || latest_h != h) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        new_layer.drawableSize =
-            CGSizeMake(static_cast<CGFloat>(latest_w), static_cast<CGFloat>(latest_h));
-        [CATransaction commit];
+      if (old_presenter != nullptr) {
+        old_presenter->detach();
       }
+      if (new_layer != nil) {
+        // 先于 presenter 将基础层配置投递至主线程（主线程调用则同步就地完成，后台线程则异步 FIFO 投递），
+        // 严格遵守 CAMetalLayer 主线程修改约束且不与主队列死锁。
+        Impl::schedule_layer_config_on_main(impl_, new_layer, new_binding_gen, /*full_init=*/true);
+
+        apple::MetalLayerPresenterOptions opts{};
+        opts.enable_hdr_edr = enable_hdr_edr;
+        auto pres = std::make_shared<apple::MetalLayerPresenter>(ca_metal_layer, opts);
+        if (bound_device != nullptr) {
+          pres->set_device(bound_device);
+        }
+        bool need_resize_sync = false;
+        {
+          std::lock_guard<std::mutex> lock(impl_->state_mutex);
+          const std::uint32_t latest_w = std::max<std::uint32_t>(1U, impl_->width);
+          const std::uint32_t latest_h = std::max<std::uint32_t>(1U, impl_->height);
+          pres->set_drawable_size(latest_w, latest_h);
+          if (impl_->has_explicit_headroom) {
+            pres->set_display_edr_headroom(impl_->explicit_headroom);
+          } else if (enable_hdr_edr) {
+            pres->set_display_edr_headroom(
+                impl_->cached_edr_headroom.load(std::memory_order_acquire));
+          }
+          if (impl_->output_color_lut != nullptr) {
+            pres->set_output_color_lut(impl_->output_color_lut);
+          }
+          impl_->presenter = std::move(pres);
+          need_resize_sync = (latest_w != w || latest_h != h);
+        }
+        if (need_resize_sync) {
+          Impl::schedule_layer_config_on_main(impl_, new_layer, new_binding_gen, /*full_init=*/false);
+        }
+      }
+    }
+    if (old_layer != nil && ![NSThread isMainThread]) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        (void)old_layer;
+      });
     }
   }
 }
@@ -347,7 +448,12 @@ float IosVideoSurface::display_edr_headroom() const noexcept {
       return impl_->explicit_headroom;
     }
   }
-  return query_screen_edr_headroom();
+  if ([NSThread isMainThread]) {
+    const float headroom = query_screen_edr_headroom();
+    impl_->cached_edr_headroom.store(headroom, std::memory_order_release);
+    return headroom;
+  }
+  return impl_->cached_edr_headroom.load(std::memory_order_acquire);
 }
 
 core::PresentRect IosVideoSurface::last_rect() const noexcept {
@@ -413,6 +519,7 @@ bool IosVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) 
     return false;
   }
   std::shared_ptr<hal::IRenderer> prev;
+  std::shared_ptr<apple::MetalLayerPresenter> pres;
   {
     std::lock_guard<std::mutex> lock(impl_->state_mutex);
     if (impl_->presenter == nullptr) {
@@ -422,6 +529,10 @@ bool IosVideoSurface::attach_renderer(std::shared_ptr<hal::IRenderer> renderer) 
     impl_->attached_renderer = std::move(renderer);
     impl_->metal_ctx = ctx;
     impl_->use_metal = true;
+    pres = impl_->presenter;
+  }
+  if (pres != nullptr) {
+    pres->set_device(ctx->native_device());
   }
   return true;
 }

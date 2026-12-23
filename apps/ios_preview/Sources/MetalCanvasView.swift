@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+import Metal
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -35,6 +36,7 @@ final class MetalHostingUIView: UIView {
         backgroundColor = .black
         isOpaque = true
         contentMode = .scaleToFill
+        metalLayer.device = MTLCreateSystemDefaultDevice()
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.framebufferOnly = true
     }

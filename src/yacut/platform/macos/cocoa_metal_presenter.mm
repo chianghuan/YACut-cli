@@ -24,6 +24,9 @@ bool DesktopWindow::hdr_edr_active() const noexcept {
 }
 
 float DesktopWindow::display_edr_headroom() const noexcept {
+  if (![NSThread isMainThread]) {
+    return impl_->cached_edr_headroom.load(std::memory_order_acquire);
+  }
   @autoreleasepool {
     NSWindow* win = nil;
     {
@@ -32,6 +35,7 @@ float DesktopWindow::display_edr_headroom() const noexcept {
     }
     NSScreen* screen = (win != nil && [win screen] != nil) ? [win screen] : [NSScreen mainScreen];
     if (screen == nil) {
+      impl_->cached_edr_headroom.store(1.0F, std::memory_order_release);
       return 1.0F;
     }
     CGFloat headroom = 1.0;
@@ -40,7 +44,9 @@ float DesktopWindow::display_edr_headroom() const noexcept {
       headroom =
           std::max(headroom, [screen maximumPotentialExtendedDynamicRangeColorComponentValue]);
     }
-    return static_cast<float>(std::max<CGFloat>(1.0, headroom));
+    const float result = static_cast<float>(std::max<CGFloat>(1.0, headroom));
+    impl_->cached_edr_headroom.store(result, std::memory_order_release);
+    return result;
   }
 }
 

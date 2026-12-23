@@ -10,6 +10,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -59,6 +60,7 @@ struct DesktopWindowImpl {
   CAMetalLayer* metal_layer = nil;
   std::shared_ptr<apple::MetalLayerPresenter> metal_presenter;
   std::shared_ptr<const core::BakedColorLut3D> metal_pending_odt_lut;
+  std::atomic<float> cached_edr_headroom{1.0F};
   bool metal_active = false;
   YACutWindowDelegate* window_delegate = nil;
   YACutAppDelegate* app_delegate = nil;

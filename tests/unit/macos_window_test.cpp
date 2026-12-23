@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <thread>
 
 #include "yacut/core/error.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
@@ -238,6 +239,52 @@ TEST(MacosDesktopWindow, MetalDirectSubtitleOverlayAndReservedBottomBarWork) {
   surface.show();
   surface.detach_renderer();
   EXPECT_FALSE(surface.supports_direct_subtitle_overlay());
+  surface.close();
+  EXPECT_EQ(surface.run_message_loop(), 0);
+}
+
+TEST(MacosDesktopWindow, MetalBackgroundThreadPresentAndEdrQueryRespectMainThread) {
+  auto renderer = std::make_shared<yacut::platform::apple::MetalRenderer>();
+  if (!renderer->valid()) {
+    return;
+  }
+
+  DesktopSurfaceConfig cfg{};
+  cfg.width = 160;
+  cfg.height = 90;
+  cfg.title = "YACut Metal BgThread Test";
+  cfg.prefer_metal = true;
+  cfg.enable_hdr_edr = true;
+  cfg.initially_visible = false;
+  DesktopVideoSurface surface(cfg);
+  ASSERT_TRUE(surface.create().ok());
+  ASSERT_TRUE(surface.attach_renderer(renderer));
+
+  BufferHandle handle =
+      renderer->context()
+          .texture_pool(TextureDescriptor{TextureKind::native_texture, PixelFormat::rgba16f, 64, 36})
+          .acquire();
+  ASSERT_TRUE(handle.valid());
+  auto* tex = handle.as<GpuTexture>();
+  ASSERT_TRUE(tex != nullptr);
+  tex->color = yacut::hal::ColorInfo{yacut::hal::ColorPrimaries::bt2020,
+                                     yacut::hal::TransferFunction::linear,
+                                     yacut::hal::MatrixCoefficients::identity,
+                                     yacut::hal::ColorRange::full, yacut::hal::BitDepth::bit10};
+  FrameRef hdr_frame(std::move(handle));
+
+  yacut::core::Status bg_status{};
+  float bg_headroom = 0.0F;
+  std::thread worker([&] {
+    bg_headroom = surface.display_edr_headroom();
+    bg_status = surface.present(VideoToken{}, hdr_frame);
+  });
+  worker.join();
+
+  EXPECT_TRUE(bg_headroom >= 1.0F);
+  EXPECT_TRUE(bg_status.ok());
+
+  surface.detach_renderer();
   surface.close();
   EXPECT_EQ(surface.run_message_loop(), 0);
 }

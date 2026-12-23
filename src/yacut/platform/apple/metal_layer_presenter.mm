@@ -4,9 +4,11 @@
 #include "yacut/platform/apple/metal_layer_presenter.hpp"
 
 #import <CoreGraphics/CGColorSpace.h>
+#import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CATransaction.h>
+#import <dispatch/dispatch.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -57,6 +59,15 @@ struct MetalLayerPresenter::Impl {
   bool hdr_edr_active = false;
   hal::ColorPrimaries layer_primaries = hal::ColorPrimaries::bt709;
 
+  // 主线程层配置镜像与代际号：渲染线程仅更新目标值并异步投递主队列，
+  // 所有 CAMetalLayer 属性修改与 CATransaction 严格收口在主线程执行。
+  id<MTLDevice> desired_device = nil;
+  id<MTLDevice> applied_device = nil;
+  bool applied_edr_active = false;
+  hal::ColorPrimaries applied_layer_primaries = hal::ColorPrimaries::bt709;
+  std::uint64_t layer_config_gen = 0;
+  bool layer_config_pending = false;
+
   id<MTLRenderPipelineState> pso_sdr = nil;
   id<MTLRenderPipelineState> pso_hdr = nil;
   id<MTLSamplerState> sampler = nil;
@@ -69,13 +80,146 @@ struct MetalLayerPresenter::Impl {
   std::uint64_t odt_lut_hash = 0;
   std::uint32_t odt_lut_edge = 0;
   std::shared_ptr<const core::BakedColorLut3D> pending_odt_lut;
+
+  static void apply_layer_config_main_thread(const std::shared_ptr<Impl>& impl) noexcept {
+    if (!impl) {
+      return;
+    }
+    @autoreleasepool {
+      for (;;) {
+        CAMetalLayer* target_layer = nil;
+        id<MTLDevice> target_device = nil;
+        bool edr_active = false;
+        hal::ColorPrimaries prim = hal::ColorPrimaries::bt709;
+        std::uint64_t observed_gen = 0;
+        {
+          std::lock_guard<std::mutex> lock(impl->mutex);
+          impl->layer_config_pending = false;
+          if (impl->layer == nil) {
+            return;
+          }
+          target_layer = impl->layer;
+          target_device = impl->desired_device;
+          edr_active = impl->hdr_edr_active && impl->edr_headroom > 1.01F;
+          if (!edr_active && impl->hdr_edr_active) {
+            impl->hdr_edr_active = false;
+            impl->layer_primaries = hal::ColorPrimaries::bt709;
+          }
+          prim = edr_active ? impl->layer_primaries : hal::ColorPrimaries::bt709;
+          observed_gen = impl->layer_config_gen;
+        }
+
+        if (target_device == nil) {
+          target_device = target_layer.device;
+          if (target_device == nil) {
+            target_device = MTLCreateSystemDefaultDevice();
+          }
+        }
+
+        CFStringRef cs_name = kCGColorSpaceSRGB;
+        if (edr_active) {
+          if (prim == hal::ColorPrimaries::bt2020) {
+            cs_name = kCGColorSpaceExtendedLinearITUR_2020;
+          } else if (prim == hal::ColorPrimaries::display_p3) {
+            cs_name = kCGColorSpaceExtendedLinearDisplayP3;
+          } else {
+            cs_name = kCGColorSpaceExtendedLinearSRGB;
+          }
+        }
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (target_device != nil && target_layer.device != target_device) {
+          target_layer.device = target_device;
+        }
+        const MTLPixelFormat target_pf =
+            edr_active ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+        if (target_layer.pixelFormat != target_pf) {
+          target_layer.pixelFormat = target_pf;
+        }
+        if (@available(macOS 10.11, iOS 16.0, *)) {
+          const BOOL want_edr_flag = edr_active ? YES : NO;
+          if (target_layer.wantsExtendedDynamicRangeContent != want_edr_flag) {
+            target_layer.wantsExtendedDynamicRangeContent = want_edr_flag;
+          }
+        }
+        if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(cs_name)) {
+          target_layer.colorspace = cs;
+          CGColorSpaceRelease(cs);
+        }
+        [CATransaction commit];
+
+        id<MTLDevice> actual_device = target_layer.device;
+        bool need_retry = false;
+        {
+          std::lock_guard<std::mutex> lock(impl->mutex);
+          if (impl->layer == target_layer) {
+            impl->applied_device = actual_device;
+            impl->applied_edr_active = edr_active;
+            impl->applied_layer_primaries = prim;
+            if (impl->layer_config_gen != observed_gen && !impl->layer_config_pending) {
+              need_retry = true;
+            }
+          }
+        }
+        if (!need_retry) {
+          return;
+        }
+      }
+    }
+  }
+
+  static void schedule_layer_config_on_main(const std::shared_ptr<Impl>& impl) noexcept {
+    if (!impl) {
+      return;
+    }
+    if ([NSThread isMainThread]) {
+      apply_layer_config_main_thread(impl);
+      return;
+    }
+    bool should_dispatch = false;
+    {
+      std::lock_guard<std::mutex> lock(impl->mutex);
+      if (impl->layer != nil && !impl->layer_config_pending) {
+        impl->layer_config_pending = true;
+        should_dispatch = true;
+      }
+    }
+    if (should_dispatch) {
+      std::weak_ptr<Impl> weak_impl = impl;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (auto locked = weak_impl.lock()) {
+          apply_layer_config_main_thread(locked);
+        }
+      });
+    }
+  }
 };
 
 MetalLayerPresenter::MetalLayerPresenter(void* ca_metal_layer,
                                          MetalLayerPresenterOptions options)
-    : impl_(std::make_unique<Impl>()) {
+    : impl_(std::make_shared<Impl>()) {
   impl_->layer = (__bridge CAMetalLayer*)ca_metal_layer;
   impl_->options = options;
+  if (impl_->layer != nil) {
+    if ([NSThread isMainThread]) {
+      @autoreleasepool {
+        if (impl_->layer.device == nil) {
+          id<MTLDevice> default_dev = MTLCreateSystemDefaultDevice();
+          if (default_dev != nil) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            impl_->layer.device = default_dev;
+            [CATransaction commit];
+          }
+        }
+        impl_->applied_device = impl_->layer.device;
+        impl_->desired_device = impl_->applied_device;
+      }
+    } else {
+      Impl::schedule_layer_config_on_main(impl_);
+    }
+  }
 }
 
 MetalLayerPresenter::~MetalLayerPresenter() { detach(); }
@@ -91,74 +235,62 @@ void MetalLayerPresenter::set_drawable_size(std::uint32_t width, std::uint32_t h
   impl_->height = std::max<std::uint32_t>(1U, height);
 }
 
+void MetalLayerPresenter::set_device(const void* mtl_device) noexcept {
+  if (mtl_device == nullptr) {
+    return;
+  }
+  id<MTLDevice> dev = (__bridge id<MTLDevice>)mtl_device;
+  bool need_apply = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->layer == nil) {
+      return;
+    }
+    if (impl_->desired_device != dev || impl_->applied_device != dev) {
+      impl_->desired_device = dev;
+      ++impl_->layer_config_gen;
+      need_apply = true;
+    }
+  }
+  if (need_apply) {
+    Impl::schedule_layer_config_on_main(impl_);
+  }
+}
+
 void MetalLayerPresenter::set_display_edr_headroom(float headroom) noexcept {
   const float clamped = std::max(1.0F, headroom);
-  CAMetalLayer* layer_to_downgrade = nil;
+  bool need_apply = false;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->edr_headroom = clamped;
     if (impl_->hdr_edr_active && clamped <= 1.01F && impl_->layer != nil) {
       impl_->hdr_edr_active = false;
       impl_->layer_primaries = hal::ColorPrimaries::bt709;
-      layer_to_downgrade = impl_->layer;
+      ++impl_->layer_config_gen;
+      need_apply = true;
     }
   }
-  if (layer_to_downgrade != nil) {
-    @autoreleasepool {
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      layer_to_downgrade.pixelFormat = MTLPixelFormatBGRA8Unorm;
-      if (@available(macOS 10.11, iOS 16.0, *)) {
-        layer_to_downgrade.wantsExtendedDynamicRangeContent = NO;
-      }
-      if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB)) {
-        layer_to_downgrade.colorspace = cs;
-        CGColorSpaceRelease(cs);
-      }
-      [CATransaction commit];
-    }
+  if (need_apply) {
+    Impl::schedule_layer_config_on_main(impl_);
   }
 }
 
 void MetalLayerPresenter::refresh_display_colorspace() noexcept {
-  CAMetalLayer* layer = nil;
-  bool edr_active = false;
-  hal::ColorPrimaries prim = hal::ColorPrimaries::bt709;
+  bool has_layer = false;
   {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    layer = impl_->layer;
-    edr_active = impl_->hdr_edr_active && impl_->edr_headroom > 1.01F;
-    if (!edr_active && impl_->hdr_edr_active) {
+    if (impl_->layer == nil) {
+      return;
+    }
+    has_layer = true;
+    if (impl_->hdr_edr_active && impl_->edr_headroom <= 1.01F) {
       impl_->hdr_edr_active = false;
       impl_->layer_primaries = hal::ColorPrimaries::bt709;
     }
-    prim = impl_->layer_primaries;
+    ++impl_->layer_config_gen;
   }
-  if (layer == nil) {
-    return;
-  }
-  @autoreleasepool {
-    CFStringRef cs_name = kCGColorSpaceSRGB;
-    if (edr_active) {
-      if (prim == hal::ColorPrimaries::bt2020) {
-        cs_name = kCGColorSpaceExtendedLinearITUR_2020;
-      } else if (prim == hal::ColorPrimaries::display_p3) {
-        cs_name = kCGColorSpaceExtendedLinearDisplayP3;
-      } else {
-        cs_name = kCGColorSpaceExtendedLinearSRGB;
-      }
-    }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    layer.pixelFormat = edr_active ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    if (@available(macOS 10.11, iOS 16.0, *)) {
-      layer.wantsExtendedDynamicRangeContent = edr_active ? YES : NO;
-    }
-    if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(cs_name)) {
-      layer.colorspace = cs;
-      CGColorSpaceRelease(cs);
-    }
-    [CATransaction commit];
+  if (has_layer) {
+    Impl::schedule_layer_config_on_main(impl_);
   }
 }
 
@@ -186,21 +318,36 @@ hal::ColorInfo MetalLayerPresenter::display_color_space() const noexcept {
 }
 
 void MetalLayerPresenter::detach() noexcept {
-  std::lock_guard<std::mutex> lock(impl_->mutex);
-  impl_->layer = nil;
-  impl_->pso_sdr = nil;
-  impl_->pso_hdr = nil;
-  impl_->sampler = nil;
-  impl_->dummy_odt_lut = nil;
-  impl_->dummy_sub_tex = nil;
-  impl_->dummy_black_tex = nil;
-  impl_->sub_upload_tex = nil;
-  impl_->sub_upload_gen = 0;
-  impl_->odt_lut_tex = nil;
-  impl_->odt_lut_hash = 0;
-  impl_->odt_lut_edge = 0;
-  impl_->pending_odt_lut.reset();
-  impl_->hdr_edr_active = false;
+  CAMetalLayer* detached_layer = nil;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    detached_layer = impl_->layer;
+    impl_->layer = nil;
+    impl_->desired_device = nil;
+    impl_->applied_device = nil;
+    impl_->applied_edr_active = false;
+    impl_->applied_layer_primaries = hal::ColorPrimaries::bt709;
+    ++impl_->layer_config_gen;
+    impl_->pso_sdr = nil;
+    impl_->pso_hdr = nil;
+    impl_->sampler = nil;
+    impl_->dummy_odt_lut = nil;
+    impl_->dummy_sub_tex = nil;
+    impl_->dummy_black_tex = nil;
+    impl_->sub_upload_tex = nil;
+    impl_->sub_upload_gen = 0;
+    impl_->odt_lut_tex = nil;
+    impl_->odt_lut_hash = 0;
+    impl_->odt_lut_edge = 0;
+    impl_->pending_odt_lut.reset();
+    impl_->hdr_edr_active = false;
+    impl_->layer_primaries = hal::ColorPrimaries::bt709;
+  }
+  if (detached_layer != nil && ![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      (void)detached_layer;
+    });
+  }
 }
 
 core::Status MetalLayerPresenter::present_texture(
@@ -231,6 +378,9 @@ core::Status MetalLayerPresenter::present_texture(
     bool prev_edr_active = false;
     bool sub_bound = false;
     hal::ColorPrimaries prev_layer_primaries = hal::ColorPrimaries::bt709;
+    id<MTLDevice> desired_device = nil;
+    id<MTLDevice> applied_device = nil;
+    hal::ColorPrimaries applied_layer_primaries = hal::ColorPrimaries::bt709;
 
     id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)mtl_command_queue;
     id<MTLDevice> device = [queue device];
@@ -250,6 +400,9 @@ core::Status MetalLayerPresenter::present_texture(
       enable_hdr_edr = impl_->options.enable_hdr_edr;
       prev_edr_active = impl_->hdr_edr_active;
       prev_layer_primaries = impl_->layer_primaries;
+      desired_device = impl_->desired_device;
+      applied_device = impl_->applied_device;
+      applied_layer_primaries = impl_->applied_layer_primaries;
 
       if (impl_->pso_sdr == nil) {
         NSError* err = nil;
@@ -436,10 +589,6 @@ core::Status MetalLayerPresenter::present_texture(
       return core::ErrorCode::render_failed;
     }
 
-    if (layer.device != device) {
-      layer.device = device;
-    }
-
     const bool has_video = (mtl_texture != nullptr);
     id<MTLTexture> src_tex =
         has_video ? (__bridge id<MTLTexture>)mtl_texture : dummy_black_tex;
@@ -453,37 +602,39 @@ core::Status MetalLayerPresenter::present_texture(
     const hal::ColorPrimaries desired_layer_prim =
         want_edr ? eff_src_prim : hal::ColorPrimaries::bt709;
 
-    if (want_edr != prev_edr_active || (want_edr && desired_layer_prim != prev_layer_primaries)) {
-      CFStringRef cs_name = kCGColorSpaceSRGB;
-      if (want_edr) {
-        if (desired_layer_prim == hal::ColorPrimaries::bt2020) {
-          cs_name = kCGColorSpaceExtendedLinearITUR_2020;
-        } else if (desired_layer_prim == hal::ColorPrimaries::display_p3) {
-          cs_name = kCGColorSpaceExtendedLinearDisplayP3;
-        } else {
-          cs_name = kCGColorSpaceExtendedLinearSRGB;
+    const bool need_device_sync = (desired_device != device || applied_device != device);
+    const bool need_color_sync =
+        (want_edr != prev_edr_active || (want_edr && desired_layer_prim != prev_layer_primaries));
+    if (need_device_sync || need_color_sync) {
+      {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (impl_->layer == nil) {
+          return core::ErrorCode::shutting_down;
         }
+        impl_->desired_device = device;
+        impl_->hdr_edr_active = want_edr;
+        impl_->layer_primaries = desired_layer_prim;
+        ++impl_->layer_config_gen;
       }
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      layer.pixelFormat = want_edr ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-      if (@available(macOS 10.11, iOS 16.0, *)) {
-        layer.wantsExtendedDynamicRangeContent = want_edr ? YES : NO;
+      Impl::schedule_layer_config_on_main(impl_);
+      {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        applied_device = impl_->applied_device;
+        applied_layer_primaries = impl_->applied_layer_primaries;
       }
-      if (CGColorSpaceRef cs = CGColorSpaceCreateWithName(cs_name)) {
-        layer.colorspace = cs;
-        CGColorSpaceRelease(cs);
-      }
-      [CATransaction commit];
-
-      std::lock_guard<std::mutex> lock(impl_->mutex);
-      impl_->hdr_edr_active = want_edr;
-      impl_->layer_primaries = desired_layer_prim;
     }
 
-    const CGSize drawable_size = layer.drawableSize;
-    if (drawable_size.width <= 0.0 || drawable_size.height <= 0.0) {
+    // CAMetalLayer.device 尚未在主线程绑定到目标 MTLDevice 时静默跳过该帧，
+    // 绝不在渲染线程直接修改 CAMetalLayer 属性或向未绑定设备的 layer 申请 drawable。
+    if (applied_device != device) {
       return {};
+    }
+
+    if ([NSThread isMainThread]) {
+      const CGSize drawable_size = layer.drawableSize;
+      if (drawable_size.width <= 0.0 || drawable_size.height <= 0.0) {
+        return {};
+      }
     }
 
     id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -529,7 +680,7 @@ core::Status MetalLayerPresenter::present_texture(
     frag_u.dst_mode = drawable_is_fp16 ? 2U : 0U;
 
     const hal::ColorPrimaries dst_prim =
-        drawable_is_fp16 ? desired_layer_prim : hal::ColorPrimaries::bt709;
+        drawable_is_fp16 ? applied_layer_primaries : hal::ColorPrimaries::bt709;
     if (has_video && active_odt_lut != nullptr && active_odt_lut->valid()) {
       frag_u.odt_shaper = (active_odt_lut->shaper == core::ColorShaperMode::acescct) ? 1U : 0U;
       for (std::size_t i = 0; i < 3U; ++i) {
