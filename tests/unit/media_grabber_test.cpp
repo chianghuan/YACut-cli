@@ -751,25 +751,28 @@ TEST(MediaGrabber, ToleranceShortCircuitsExpectVsActualPtsAndBatchCoalescing) {
   }
 
   // 4) 第 2 层（无关键帧落入窗口时的提前停解）：
-  //    选取远离任意关键帧的 GOP 中段，设 before=400ms, after=0，验证 actual_pts 落在 [target-400ms, target] 内
+  //    选取远离任意关键帧的 GOP 中段，设 before=350ms, after=0，验证 actual_pts 落在 [target-350ms, target] 内
   //    且显著早于 target（证明解码在进入容差窗口后即刻停解，没有一直解到 target）。
-  if (kfs[1] - kfs[0] >= std::chrono::milliseconds(1500)) {
+  const auto gop = kfs[1] - kfs[0];
+  ASSERT_TRUE(gop >= std::chrono::milliseconds(800));
+  {
     // 先用 keyframe_before 复位缓存，确保不走第 0 层缓存命中。
     MediaGrabOptions reset_opts;
     reset_opts.tolerance = GrabTolerance::keyframe_before();
     ASSERT_TRUE(grabber.grab(std::chrono::milliseconds(0), reset_opts).has_value());
 
-    const auto mid_gop = kfs[0] + std::chrono::milliseconds(1000);
+    const auto mid_gop =
+        kfs[0] + std::min<std::chrono::nanoseconds>(std::chrono::milliseconds(1000), gop * 3 / 4);
+    constexpr auto kBeforeTol = std::chrono::milliseconds(350);
     MediaGrabOptions early_opts;
-    early_opts.tolerance = GrabTolerance{std::chrono::milliseconds(400),
-                                         std::chrono::milliseconds(0)};
+    early_opts.tolerance = GrabTolerance{kBeforeTol, std::chrono::milliseconds(0)};
     auto early = grabber.grab(mid_gop, early_opts);
     ASSERT_TRUE(early.has_value());
     EXPECT_EQ(early.value().expect_pts, mid_gop);
-    EXPECT_TRUE(early.value().actual_pts >= mid_gop - std::chrono::milliseconds(400));
+    EXPECT_TRUE(early.value().actual_pts >= mid_gop - kBeforeTol);
     EXPECT_TRUE(early.value().actual_pts <= mid_gop);
-    // 提前停解应在进入 [mid_gop - 400ms, mid_gop] 后首帧即返回，早于 mid_gop 至少 200ms。
-    EXPECT_TRUE(early.value().actual_pts <= mid_gop - std::chrono::milliseconds(200));
+    // 提前停解应在进入 [mid_gop - 350ms, mid_gop] 后首帧即返回，早于 mid_gop 至少 150ms。
+    EXPECT_TRUE(early.value().actual_pts <= mid_gop - std::chrono::milliseconds(150));
   }
 
   // 5) 第 3 层（批量容差关键帧归并）：同一关键帧附近的多个不同时间戳在容差模式下自动合并为 1 次解码。

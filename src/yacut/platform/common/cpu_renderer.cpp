@@ -381,6 +381,20 @@ void build_axis_x_samples(std::int64_t x_begin, std::size_t span_w, float tx, fl
   }
 }
 
+inline std::uint32_t mul_div255(std::uint32_t a, std::uint32_t b) noexcept {
+  const std::uint32_t t = a * b + 128U;
+  return (t + (t >> 8U)) >> 8U;
+}
+
+inline std::uint32_t bilinear_channel_q16(std::uint32_t u00, std::uint32_t u10, std::uint32_t u01,
+                                          std::uint32_t u11, std::uint32_t shift,
+                                          std::uint32_t w00, std::uint32_t w10, std::uint32_t w01,
+                                          std::uint32_t w11) noexcept {
+  return (((u00 >> shift) & 0xFFU) * w00 + ((u10 >> shift) & 0xFFU) * w10 +
+          ((u01 >> shift) & 0xFFU) * w01 + ((u11 >> shift) & 0xFFU) * w11 + 32768U) >>
+         16U;
+}
+
 void blend_axis_aligned_row(std::uint8_t* dst_row, const std::uint8_t* row0,
                             const std::uint8_t* row1, std::uint32_t fy,
                             const std::vector<AxisSample>& x_samples, std::size_t valid_x_begin,
@@ -399,33 +413,29 @@ void blend_axis_aligned_row(std::uint8_t* dst_row, const std::uint8_t* row0,
     if (xs.f > 256U) {
       continue;
     }
+
+    const std::uint32_t u00 = row0_u32[xs.i0];
+    const std::uint32_t u10 = row0_u32[xs.i1];
+    const std::uint32_t u01 = row1_u32[xs.i0];
+    const std::uint32_t u11 = row1_u32[xs.i1];
+    if ((u00 | u10 | u01 | u11) == 0U ||
+        (layer.source_is_straight && ((u00 | u10 | u01 | u11) & 0xFF000000U) == 0U)) {
+      continue;
+    }
+
     const std::uint32_t fx = xs.f;
     const std::uint32_t ifx = 256U - fx;
     const std::uint32_t w00 = ifx * ify;
     const std::uint32_t w10 = fx * ify;
     const std::uint32_t w01 = ifx * fy;
     const std::uint32_t w11 = fx * fy;
-
-    const std::uint32_t u00 = row0_u32[xs.i0];
-    const std::uint32_t u10 = row0_u32[xs.i1];
-    const std::uint32_t u01 = row1_u32[xs.i0];
-    const std::uint32_t u11 = row1_u32[xs.i1];
     const std::size_t dst_x = static_cast<std::size_t>(x_begin + static_cast<std::int64_t>(i));
 
     // 全不透明快速路径（绝大多数视频帧）：仅 4 次 32-bit 读 + 1 次 32-bit 写。
     if (((u00 & u10 & u01 & u11) & 0xFF000000U) == 0xFF000000U) {
-      const std::uint32_t b =
-          (((u00 >> b_shift) & 0xFFU) * w00 + ((u10 >> b_shift) & 0xFFU) * w10 +
-           ((u01 >> b_shift) & 0xFFU) * w01 + ((u11 >> b_shift) & 0xFFU) * w11 + 32768U) >>
-          16U;
-      const std::uint32_t g =
-          (((u00 >> 8U) & 0xFFU) * w00 + ((u10 >> 8U) & 0xFFU) * w10 +
-           ((u01 >> 8U) & 0xFFU) * w01 + ((u11 >> 8U) & 0xFFU) * w11 + 32768U) >>
-          16U;
-      const std::uint32_t r =
-          (((u00 >> r_shift) & 0xFFU) * w00 + ((u10 >> r_shift) & 0xFFU) * w10 +
-           ((u01 >> r_shift) & 0xFFU) * w01 + ((u11 >> r_shift) & 0xFFU) * w11 + 32768U) >>
-          16U;
+      const std::uint32_t b = bilinear_channel_q16(u00, u10, u01, u11, b_shift, w00, w10, w01, w11);
+      const std::uint32_t g = bilinear_channel_q16(u00, u10, u01, u11, 8U, w00, w10, w01, w11);
+      const std::uint32_t r = bilinear_channel_q16(u00, u10, u01, u11, r_shift, w00, w10, w01, w11);
       if (fast_over) {
         dst_u32[dst_x] = 0xFF000000U | (r << 16U) | (g << 8U) | b;
       } else {
@@ -433,6 +443,32 @@ void blend_axis_aligned_row(std::uint8_t* dst_row, const std::uint8_t* row0,
                              static_cast<float>(g) * layer.opacity,
                              static_cast<float>(r) * layer.opacity, 255.0F * layer.opacity};
         blend_premult_pixel_bgra(dst_row + dst_x * 4U, sp, layer.blend);
+      }
+      continue;
+    }
+
+    // 预乘 Alpha + source_over 整数定点快速路径（覆盖工作空间贴图/文字缩放叠加）：
+    // 消除逐像素浮点采样与 std::lround，在保持精确双线性与预乘混合语义的同时大幅降低 CPU 开销。
+    if (!layer.source_is_straight && fast_over) {
+      const std::uint32_t sb =
+          bilinear_channel_q16(u00, u10, u01, u11, b_shift, w00, w10, w01, w11);
+      const std::uint32_t sg = bilinear_channel_q16(u00, u10, u01, u11, 8U, w00, w10, w01, w11);
+      const std::uint32_t sr =
+          bilinear_channel_q16(u00, u10, u01, u11, r_shift, w00, w10, w01, w11);
+      const std::uint32_t sa = bilinear_channel_q16(u00, u10, u01, u11, 24U, w00, w10, w01, w11);
+      if (sa == 255U) {
+        dst_u32[dst_x] = 0xFF000000U | (sr << 16U) | (sg << 8U) | sb;
+      } else if (sa > 0U || (sb | sg | sr) != 0U) {
+        const std::uint32_t d = dst_u32[dst_x];
+        const std::uint32_t inv_sa = 255U - sa;
+        const std::uint32_t ob = std::min<std::uint32_t>(255U, sb + mul_div255(d & 0xFFU, inv_sa));
+        const std::uint32_t og =
+            std::min<std::uint32_t>(255U, sg + mul_div255((d >> 8U) & 0xFFU, inv_sa));
+        const std::uint32_t or_ =
+            std::min<std::uint32_t>(255U, sr + mul_div255((d >> 16U) & 0xFFU, inv_sa));
+        const std::uint32_t oa =
+            std::min<std::uint32_t>(255U, sa + mul_div255((d >> 24U) & 0xFFU, inv_sa));
+        dst_u32[dst_x] = (oa << 24U) | (or_ << 16U) | (og << 8U) | ob;
       }
       continue;
     }

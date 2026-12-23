@@ -1198,26 +1198,40 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
                    const yacut::core::FrameRef&) override {
       if (token.scrub.active) {
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        if (token.scrub.accuracy == yacut::core::SeekAccuracy::keyframe) {
-          keyframe_steps_.fetch_add(1, std::memory_order_acq_rel);
-        } else {
-          exact_steps_.fetch_add(1, std::memory_order_acq_rel);
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          if (token.scrub.accuracy == yacut::core::SeekAccuracy::keyframe) {
+            ++keyframe_steps_;
+          } else {
+            ++exact_steps_;
+          }
         }
+        cv_.notify_all();
       }
       return {};
     }
     SurfaceInfo info() const override { return SurfaceInfo{640, 360}; }
 
-    std::size_t keyframe_steps() const noexcept {
-      return keyframe_steps_.load(std::memory_order_acquire);
+    bool wait_for_steps(std::size_t min_count, std::chrono::milliseconds timeout) const {
+      std::unique_lock<std::mutex> lock(mu_);
+      return cv_.wait_for(lock, timeout,
+                          [&] { return (exact_steps_ + keyframe_steps_) >= min_count; });
     }
-    std::size_t exact_steps() const noexcept {
-      return exact_steps_.load(std::memory_order_acquire);
+
+    std::size_t keyframe_steps() const {
+      std::lock_guard<std::mutex> lock(mu_);
+      return keyframe_steps_;
+    }
+    std::size_t exact_steps() const {
+      std::lock_guard<std::mutex> lock(mu_);
+      return exact_steps_;
     }
 
    private:
-    std::atomic<std::size_t> keyframe_steps_{0};
-    std::atomic<std::size_t> exact_steps_{0};
+    mutable std::mutex mu_;
+    mutable std::condition_variable cv_;
+    std::size_t keyframe_steps_ = 0;
+    std::size_t exact_steps_ = 0;
   };
 
   auto surface = std::make_shared<SlowScrubSurface>();
@@ -1235,6 +1249,11 @@ TEST(EditorPlayer, SlowScrubUnderHighDecodeLatencyDoesNotOscillateToKeyframe) {
   // 真实速度仅 1.5x，绝不应因 decode 耗时被吞掉而误判快甩切入 keyframe 模式反复跳回关键帧。
   for (int i = 1; i <= 15; ++i) {
     ASSERT_TRUE(player.scrub_to(std::chrono::milliseconds(i * 30)).ok());
+    if (i == 1) {
+      ASSERT_TRUE(surface->wait_for_steps(1, std::chrono::seconds(10)));
+    } else if (i == 15) {
+      ASSERT_TRUE(surface->wait_for_steps(2, std::chrono::seconds(10)));
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(450)).ok());
@@ -1267,6 +1286,9 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
 
   auto opener = std::make_shared<RealFileOpener>();
   EditorConfig cfg{draft_path.parent_path().string(), opener};
+  // 慢速/TSan CI 机器上纯软解 + CPU 合成单帧可能超过默认 2s 上限，放宽超时避免误判超时丢步。
+  cfg.drain_timeout = std::chrono::milliseconds(10000);
+  cfg.refresh_timeout = std::chrono::milliseconds(10000);
   auto created = YACutEditor::create(cfg);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
@@ -1277,12 +1299,20 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
     Status present(const yacut::core::VideoToken& token,
                    const yacut::core::FrameRef&) override {
       if (token.scrub.active) {
-        std::lock_guard<std::mutex> lock(mu_);
-        steps_.push_back({token.timeline_ts, token.scrub.accuracy});
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          steps_.push_back({token.timeline_ts, token.scrub.accuracy});
+        }
+        cv_.notify_all();
       }
       return {};
     }
     SurfaceInfo info() const override { return SurfaceInfo{1280, 720}; }
+
+    bool wait_for_steps(std::size_t min_count, std::chrono::milliseconds timeout) const {
+      std::unique_lock<std::mutex> lock(mu_);
+      return cv_.wait_for(lock, timeout, [&] { return steps_.size() >= min_count; });
+    }
 
     std::vector<std::pair<std::chrono::nanoseconds, yacut::core::SeekAccuracy>> steps() const {
       std::lock_guard<std::mutex> lock(mu_);
@@ -1291,6 +1321,7 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
 
    private:
     mutable std::mutex mu_;
+    mutable std::condition_variable cv_;
     std::vector<std::pair<std::chrono::nanoseconds, yacut::core::SeekAccuracy>> steps_;
   };
 
@@ -1299,9 +1330,15 @@ TEST(EditorPlayer, Draft12BackwardScrub4To6sIsMonotonic) {
   YACutPlayer& player = editor.player();
   ASSERT_TRUE(player.begin_scrub().ok());
 
-  // 从 6.0s 反向慢拖到 3.5s（覆盖 4~6s 区间）：首拍也不应闪跳到 4.167s 关键帧，全程严格单调递减。
+  // 从 6.0s 反向慢拖到 3.5s（覆盖 4~6s 区间，跨多个 1s GOP）：首拍也不应闪跳回前序关键帧，全程严格单调递减。
+  // 在关键检查点等待至少 1 步落屏，避免慢速/TSan CI 上纯墙钟循环在首帧或少于 5 步解码完之前就提前结束。
+  std::size_t checkpoint_min_steps = 0;
   for (int ms = 5950; ms >= 3500; ms -= 50) {
     ASSERT_TRUE(player.scrub_to(std::chrono::milliseconds(ms)).ok());
+    if ((5950 - ms) % 500 == 0 || ms == 3500) {
+      ++checkpoint_min_steps;
+      ASSERT_TRUE(surface->wait_for_steps(checkpoint_min_steps, std::chrono::seconds(15)));
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
   }
   ASSERT_TRUE(player.end_scrub(std::chrono::milliseconds(3500)).ok());
@@ -1340,6 +1377,9 @@ TEST(EditorPlayer, Draft13RenderPlanMultiSourceCutAndOverlapTransitionPresentCle
 
   auto opener = std::make_shared<RealFileOpener>();
   EditorConfig cfg{draft_path.parent_path().string(), opener};
+  // 慢速/TSan CI 机器上纯软解 + CPU 合成单帧可能超过默认 2s 上限，放宽超时避免偶发误判超时。
+  cfg.drain_timeout = std::chrono::milliseconds(10000);
+  cfg.refresh_timeout = std::chrono::milliseconds(10000);
   auto created = YACutEditor::create(cfg);
   ASSERT_TRUE(created.has_value());
   YACutEditor& editor = *created.value();
