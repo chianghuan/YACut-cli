@@ -1,7 +1,7 @@
 # YACut 色彩管理与色彩科学工程文档
 
 > **适用范围**：`yacut::core`、`yacut::hal`、`yacut::ffmpeg`、`yacut::editor`、`yacut::platform::{apple,macos,vulkan,windows}`  
-> **关联文档**：[workflow_and_export_presets.md](workflow_and_export_presets.md)、[specialty_devices_research.md](specialty_devices_research.md)、[known_issues_2026-12-17.md](known_issues_2026-12-17.md)
+> **关联文档**：[workflow_and_export_presets.md](workflow_and_export_presets.md)、[specialty_devices_research.md](specialty_devices_research.md)、[next_priorities.md](next_priorities.md)
 
 ---
 
@@ -344,16 +344,16 @@ CPU 与 GPU Shader 共享 3-bit 编码值（范围 `0..7`）：
 
 ### 7.1 近期优先演进项
 
-1. **Vulkan / Metal GPU Compute ODT LUT 与全桌面零拷贝硬编（`KI-01` / `KI-02` 已全部落地）**
+1. **Vulkan / Metal GPU Compute ODT LUT 与全桌面零拷贝硬编（已全部落地）**
    - **已落地**：Vulkan 回读已落地 `readback.comp`（U8 / NV12 / P010 三档）Compute Pass（1080p ACES 2.0 65³ ODT LUT 从 303.4 ms 降至 **0.995 ms / 1,004.8 fps**）；`IGpuContext::export_platform_buffer()`（Vulkan + Metal）均已支持直接透传 `output_color_lut`，`Exporter` `VideoCommitter` 已全面解除 `output_color_lut == nullptr` 限制，Windows（D3D11 NT Handle）、Linux（DMA-BUF）与 macOS（IOSurface `CVPixelBuffer`）在 ACES 2.0 / `.cube` 导出下均保持全链路零 CPU 拷贝硬编直通。
 
-2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（`KI-08` 已全部落地）**
+2. **素材级（Per-Asset）IDT `.cube` 3D LUT 与输入色彩覆盖（已全部落地）**
    - **已落地**：草稿 L3 层支持在 `assets[id].idt` 声明 `{ "lut", "output_transfer", "output_primaries" }`（严格语义化，草稿层不耦合厂商 preset 名称），以及在 `assets[id].color_override` 声明纯元数据 `{ "primaries", "transfer", "matrix", "range" }`（用于修正缺失或错误容器色彩标签）；加载期由 `core::bake_idt_cube_lut()` 一次性将 `.cube` 输出与对应 EOTF + Bradford 3×3 色域矩阵融合烘焙为单个 `BakedColorLut3D`，保证 IDT 输出恒为当前线性工作空间，并经 `OpContext` 缓存同时注入 **GPU 与 CPU 兜底路径 `ColorNormalizeOp`**（仓库不打包任何厂商 `.cube` 文件）。
 
 3. **实时预览 Presenter 接入 OCIO / Creative ODT 3D LUT（已全部落地）**
-   - **已落地**：`hal::VideoSurface` 新增 `display_color_space()` 与 `set_output_color_lut()`；`YACutEditor::attach_surface()` 自动调用 `color_backend->bake_output_lut(working_primaries, surface.display_color_space())`，直通 GPU Surface 下发至 `VulkanSwapchain`（`present.frag` `binding = 2`，`ACEScct` Shaper + 65³ `sampler3D`，级联于 Windows ICC `display_lut` `binding = 1` 之前且仅作用于视频帧、不污染 UI 叠层）与 `cocoa_metal_presenter.mm`（`mf_present_fs` `texture(1)`）；非直通 CPU Surface 由 `ReadbackPresenterAdapter` 在回读阶段应用 `output_color_lut` 防止双重套用，实现预览与导出的所见即所得（WYSIWYG）。Windows 物理 HDR 显示器点亮回归验收归入 Milestone 5（`KI-05`）。
+   - **已落地**：`hal::VideoSurface` 新增 `display_color_space()` 与 `set_output_color_lut()`；`YACutEditor::attach_surface()` 自动调用 `color_backend->bake_output_lut(working_primaries, surface.display_color_space())`，直通 GPU Surface 下发至 `VulkanSwapchain`（`present.frag` `binding = 2`，`ACEScct` Shaper + 65³ `sampler3D`，级联于 Windows ICC `display_lut` `binding = 1` 之前且仅作用于视频帧、不污染 UI 叠层）与 `cocoa_metal_presenter.mm`（`mf_present_fs` `texture(1)`）；非直通 CPU Surface 由 `ReadbackPresenterAdapter` 在回读阶段应用 `output_color_lut` 防止双重套用，实现预览与导出的所见即所得（WYSIWYG）。Windows 物理 HDR 显示器点亮回归验收归入 Milestone 5。
 
-4. **移动端工作空间线性契约统一与精简色彩后端（对应 `KI-09`，归入 Milestone 5）**
+4. **移动端工作空间线性契约统一与精简色彩后端（归入 Milestone 5）**
    - **现状**：iOS / Android 默认 SDR 工程（`WorkingPrecision::auto_detect` + `bt709_sdr`/`display_p3`）当前走非线性 `BGRA8` 工作纹理（桌面端为 `RGBA16F` 线性光），会导致同一 `.yafx` / `EffectOp` / `CompositorOp` 在桌面与移动端看到的传递函数不一致；且移动端不引入 OpenColorIO v2，走 `BuiltinColorBackend`（仅支持标准 EOTF + Bradford CAT + 外部 `.cube`）；
    - **方向（接入移动端 Milestone 5 时一并落地）**：
      - **全端线性工作空间硬契约**：将移动端默认 SDR 工作纹理从普通 `BGRA8` 切换为硬件 sRGB 格式（Vulkan `VK_FORMAT_B8G8R8A8_SRGB` / Metal `MTLPixelFormatBGRA8Unorm_sRGB`），保持 4 B/px 零额外显存/带宽开销，由 GPU 硬件采样/写回自动完成 sRGB↔Linear 转换，使所有 `EffectOp` / `.yafx` / `CompositorOp` 在着色器内恒为线性光（HDR / ACEScg 仍自动走 `RGBA16F`）；

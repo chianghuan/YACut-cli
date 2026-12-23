@@ -209,7 +209,8 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 - **macOS（`DesktopAudioOutput` / CoreAudio）**：已落地 [coreaudio_output.hpp](../src/yacut/platform/macos/coreaudio_output.hpp) / [coreaudio_output.cpp](../src/yacut/platform/macos/coreaudio_output.cpp)（3×15ms `AudioQueue`）与 AppKit/Metal 预览窗口；监听 `kAudioHardwarePropertyDefaultOutputDevice` 实时刷新硬件延迟（`Latency + SafetyOffset + BufferFrameSize`），休眠唤醒或声卡热插拔导致 `AudioQueueStart` 失败时原地重建队列重试 1 次。
 - **Windows（`DesktopAudioOutput` / WASAPI）**：已落地 [wasapi_audio_output.hpp](../src/yacut/platform/windows/wasapi_audio_output.hpp) / [wasapi_audio_output.cpp](../src/yacut/platform/windows/wasapi_audio_output.cpp)（40ms 共享模式事件驱动，COM 生命周期封闭于单音频线程）与 Win32/Vulkan 预览输出面；检测 `AUDCLNT_E_DEVICE_INVALIDATED` / `AUDCLNT_E_SERVICE_NOT_RUNNING` 后彻底释放旧 COM 接口并按 `{50, 150, 300}ms` 有界退避重试 3 次重枚举默认端点（期间响应 `stop`/`close` 立即中断），重试耗尽或连续 5 次错误后干净退出活跃态交由墙钟静音兜底。
 - **Linux（`LinuxAlsaAudioOutput` / ALSA）**：已落地 [alsa_audio_output.hpp](../src/yacut/platform/linux/alsa_audio_output.hpp) / [alsa_audio_output.cpp](../src/yacut/platform/linux/alsa_audio_output.cpp)（动态 `dlopen` `libasound.so.2`，支持 float32 自动回落 `S16_LE` 且预分配 `s16_buf_` 零音频线程堆分配）与平台后端注册（[linux_backends.hpp](../src/yacut/platform/linux/linux_backends.hpp) / [linux_backends.cpp](../src/yacut/platform/linux/linux_backends.cpp)）；写循环显式处理 `-EINTR`、`-EPIPE`（`snd_pcm_prepare`）、`-ESTRPIPE`（休眠恢复：最多 50 次 × 10ms 轮询 `snd_pcm_resume`，失败回落 `snd_pcm_prepare`）与 `-ENODEV` / `-EBADFD`（关闭句柄并按 `{50, 150, 300}ms` 有界退避重开 3 次，失败退出线程交由墙钟静音兜底）。
-- **Android / OHOS**：已建立目录与契约预留，将在相同 `IAudioOutput` / `IVideoDecoder` / `IRenderer` 契约下接入原生后端（`AAudio` / `AMediaCodec` 等）。
+- **Android（`AAudioOutput` / AAudio）**：已落地 [aaudio_audio_output.hpp](../src/yacut/platform/android/aaudio_audio_output.hpp) / [aaudio_audio_output.cpp](../src/yacut/platform/android/aaudio_audio_output.cpp)（API 26+ 低延迟共享模式 Float32 + I16 回退、软膝 `tanh` 限幅与 5ms 淡入，独立恢复线程处理 `AAUDIO_ERROR_DISCONNECTED` 断连重开与墙钟静音兜底）。
+- **OHOS**：已建立目录与契约预留，将在相同 `IAudioOutput` / `IVideoDecoder` / `IRenderer` 契约下接入原生后端（`OHAudio` / `AVCodec Kit` 等）。
 - **离线导出**：`AudioPipeline` 支持构造注入或热切换 `IAudioCommitter` 挂载 `OfflineAudioSink`（常规导出送 `AudioCommitter`，断点续导送 `PcmStagingCommitter` 写无损 f32 `audio.pcm` 后单次连续编码），音频编码器位于 [audio_encoder.hpp](../src/yacut/ffmpeg/audio_encoder.hpp)。
 
 ## 10. 相关文档
@@ -219,4 +220,4 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 - [离线导出架构](export.md)：共享前端、`ExportSink`、编码、`ffmpeg::Muxer` 与 Segment-Checkpoint 断点续导。
 - [协程与执行器](coroutine_executor.md)：`Task<T>`、`Executor` 与 `run_on` 治理模型。
 - [生命周期与指针安全审计](lifetime_and_pointer_audit.md)：所有权、并发锁序、通知观察者与停机排空不变量审计。
-- [已知问题与工程缺口审计](known_issues_2026-12-17.md)：历史 P1/P2 性能瓶颈、潜伏隐患与工程缺口清单。
+- [下一阶段工作重点](next_priorities.md)：近期高优演进计划（Agent 剪辑 Skill、内置运行期 Shader 编译、审片台热重载与遮罩层）。

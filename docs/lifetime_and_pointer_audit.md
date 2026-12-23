@@ -3,7 +3,7 @@
 > **审计日期**：2026-12-17  
 > **审计基线**：`master`（commit `0774a50`，全量 326 个源码文件，覆盖 `src/yacut/{core,pipeline,editor,ffmpeg,hal,platform,draft}/`）  
 > **审计方式**：基于 2026-12-17 当前源码**从零独立全量重审**，聚焦对象所有权、非拥有裸指针/裸引用、C++20 协程帧与捕获生命周期、异步回调排空、无锁并发内存序，以及 GPU（Metal / Vulkan）/ FFmpeg / 平台音频与外部显存资源生命周期。  
-> **关联文档**：性能瓶颈与能力缺口另见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)。
+> **关联文档**：下一阶段演进重点另见 [next_priorities.md](next_priorities.md)。
 
 ---
 

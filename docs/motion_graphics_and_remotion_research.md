@@ -1,6 +1,6 @@
 # 排版 / Effect / 动画画面引擎初步考察（对标 Remotion）
 
-> 状态：预研记录（尚未落码，2026-12-21）
+> 状态：预研记录（2026-12-23 同步状态：文本与字幕排版引擎 Phase 1A/1B 已合入 `master`，剩余遮罩算子与 2D 矢量 `Generator` 归入 [next_priorities.md](./next_priorities.md)）
 > 关联文档：[effect_package_design.md](./effect_package_design.md)、[subtitle_and_font_design.md](./subtitle_and_font_design.md)、[draft_v1_design.md](./draft_v1_design.md)、[render_plan_architecture.md](./render_plan_architecture.md)、[roadmap.md](./roadmap.md)
 
 ---
@@ -38,7 +38,7 @@
 | 2 | **基础 2D 变换（位移/缩放/旋转/裁剪/透明度/6 种混合模式/空间贝塞尔路径）** | **大部分支持** | `AnimTrack<T>`（`src/yacut/core/animation/anim_track.hpp`）已支持空间路径、贝塞尔曲线、Oklab/HSV 颜色插值、字符串打字机/编辑距离插值；但目前 Lua 只能控 Shader Uniform，不能直接改写图层 `Transform` 或动态派生子图层。 |
 | 3 | **预制 Lottie / 静态 SVG 贴纸与图形** | **已支持** | 仓库内置 `third_party/thorvg`（v1.0.0），`svg_image_decoder.cpp` / `lottie_decoder.cpp` 已支持静态 SVG 与 Lottie 动画解码。 |
 | 4 | **代码驱动矢量动画（SVG 描边进度 `stroke-dashoffset`、动态柱状图/折线图、仪表盘/进度条）** | **暂不支持** | ThorVG 目前仅接在资产解码层，未向 Lua 暴露程序化 2D 绘图接口；纯靠 Fragment Shader（SDF）手写图表开发与维护成本过高。 |
-| 5 | **动态排版、自适应卡片 UI、逐字/逐词卡拉 OK 字幕、代码高亮动效** | **暂不支持** | 文本排版与字体光栅化引擎（见 [subtitle_and_font_design.md](./subtitle_and_font_design.md)）及 `TrackKind::text` / `ClipKind::text` 尚未落码；缺少 `measure_text` 测量能力与自动布局。 |
+| 5 | **动态排版、自适应卡片 UI、逐字/逐词卡拉 OK 字幕、代码高亮动效** | **部分支持（文本/字幕已落地）** | Phase 1A/1B 文本排版与字体光栅化引擎（FreeType + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1，见 [subtitle_and_font_design.md](./subtitle_and_font_design.md)）及 `TextRenderOp`（富文本 `spans`、逐字 `animators`、局部 `.yafx` 与关键帧动画）已合入 `master`；剩余缺口为自适应复杂卡片布局（Flex/Stack）与向 Lua 暴露 `measure_text`。 |
 | 6 | **遮罩 / 轨道蒙版（文字镂空、矢量形状裁剪视频）** | **暂不支持** | `MaskApplyOp`（`src/yacut/editor/ops/effect_op.cpp`）当前仍为直通占位（`pass_through`）。 |
 | 7 | **组件化与循环编排（`for` 循环动态生成 50 个 `<Sequence>` / 条件分支）** | **建议放外层** | Draft v1 JSON 为静态声明式时间线；此类编排更适合放在引擎外层（TS / Python / Lua DSL 编译为 Draft JSON），而非塞进每帧渲染沙箱。 |
 

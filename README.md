@@ -2,7 +2,7 @@
 
 **YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
 
-> **核心文档**：[演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) · [已知问题](docs/known_issues_2026-12-17.md)
+> **核心文档**：[下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md)
 
 ---
 

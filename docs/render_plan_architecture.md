@@ -8,7 +8,7 @@
 - 拖动式 Scrub 优化与同 GOP 续解：[scrub.md](scrub.md)
 - 音频管线与音视频双管线协同：[audio_video_pipeline.md](audio_video_pipeline.md)
 - 工作色彩空间与 OpenColorIO / ACES 2.0：[color_management.md](color_management.md)
-- 当前实现边界与已知问题：[known_issues_2026-12-17.md](known_issues_2026-12-17.md)
+- 下一阶段演进与重点规划：[next_priorities.md](next_priorities.md)
 
 核心源码：
 - 声明式微图与执行器：[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp) / [render_plan.cpp](../src/yacut/core/runtime/render_plan.cpp)、[render_plan_executor.hpp](../src/yacut/core/runtime/render_plan_executor.hpp) / [render_plan_executor.cpp](../src/yacut/core/runtime/render_plan_executor.cpp)

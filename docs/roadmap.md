@@ -2,7 +2,7 @@
 
 > **愿景**：打造一套 **视频 + 音频 + 特效** 三位一体的 **Agent-Native 跨平台 NLE 引擎与 CLI 工具链**——不仅让 AI Agent 能看、能听、能编排剪辑和导出成片，还能基于用户素材自主创作、校验并生产可跨端复用的特效与转场资产。
 >
-> **基线日期**：2026-12-22（严格对照当前仓库真实源码与实测结果维护；当前未收口问题与缺口明细见 [known_issues_2026-12-17.md](known_issues_2026-12-17.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，文字与字幕架构见 [subtitle_and_font_design.md](subtitle_and_font_design.md)，跨平台生命周期恢复与断点续导见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，iOS 15+ 工程与 SDK 见 [proj/iOS/README.md](../proj/iOS/README.md)，Android 8.0+ 工程与 SDK 见 [proj/Android/README.md](../proj/Android/README.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
+> **基线日期**：2026-12-23（严格对照当前仓库真实源码与实测结果维护；下一阶段高优工作重点见 [next_priorities.md](next_priorities.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，文字与字幕架构见 [subtitle_and_font_design.md](subtitle_and_font_design.md)，跨平台生命周期恢复与断点续导见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，iOS 15+ 工程与 SDK 见 [proj/iOS/README.md](../proj/iOS/README.md)，Android 8.0+ 工程与 SDK 见 [proj/Android/README.md](../proj/Android/README.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
 
 ---
 
@@ -74,11 +74,11 @@ flowchart LR
 - [x] **统一三段式草稿、泛型关键帧系统、基础构图与包围盒拾取**（`DraftDocument` L3/L2/L1 自动降级 + `update_params` JSON Patch、`core::AnimTrack<T>` + `ValueInterpolator<T>`、`rotation`/`anchor`/`opacity`/`crop` CPU·Metal·Vulkan 全通、音频 L1 `EffectParamsVersion` 64-sample Sub-block 音量关键帧与 ~5ms Gain Ramping、`clip.has_audio` + 默认轨道下标 `layer`、线程安全 `query_clip_bounds`/`hit_test`/`query_layer_bounds`；详见 [draft_implementation_plan.md](draft_implementation_plan.md)）。
 
 **当前剩余收口项**：
-- [x] **Vulkan GPU Compute ODT 65³ 3D LUT 与 NV12/P010/BGRA8 回读下沉（`KI-01`）**：已落地 `readback.comp`（U8/NV12/P010 三档）Compute Pass（硬件 `sampler3D` + TPDF 抖动 + 紧凑打包回读），1080p ACES 2.0 ODT LUT 从 ~3.3 fps 提升至 **1,004.8 fps（0.995 ms）**，`RGBA16F→NV12` **2,462.4 fps（0.406 ms）**。
-- [x] **Windows / Linux GPU 纹理零拷贝直通硬编（`KI-02`）**：已补齐 `VulkanGpuContext::export_platform_buffer()`（Windows 共享 D3D11 NT Handle / Linux DMA-BUF fd，复用 `readback.comp` 零 PCIe 写入）与 `FFmpegHwVideoEncoder::accepts_platform_buffer()`（`AV_PIX_FMT_D3D11` / `AV_PIX_FMT_VAAPI` 零拷贝直通，不支持时自动降级）。
-- [x] **基于输出约束的反向分辨率推导（`KI-03`）**：`RenderPlan` 建图期按画布尺寸与片段全周期最大缩放 `EffectParams::max_abs_scale()` 静态分桶（`<=0.5×` 落半画布桶、`<=1.0×` 落 1× 画布桶、`>1.0×` 保持原尺寸桶，关键帧缩放零切桶跳变、零纹理池抖动），`ColorNormalizeOp` 执行严格等比降采样，画布几何与选框完全不变。
-- [x] **素材级 IDT `.cube` 3D LUT、纯元数据色彩覆盖与 CPU LUT 兜底（`KI-08`）**：草稿 L3 `assets[id].idt`（`.cube` + `output_transfer` / `output_primaries`）、`assets[id].color_override`（`primaries`/`transfer`/`matrix`/`range`）与 `core::bake_idt_cube_lut()` 线性烘焙已全端打通 GPU 与 CPU `ColorNormalizeOp`（支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` 与修正缺失/错误容器色彩标签；详见 [color_management.md](color_management.md)）。
-- [x] **基础构图能力收尾（`KI-07`）**：四边归一化裁剪（Crop）、旋转/锚点/透明度与水平/垂直镜像翻转（`flip_x`/`flip_y`）已全端落地（片段级 `FillMode` 与 `scale` 不正交，按设计不进入引擎 `LayerTransform`）。
+- [x] **Vulkan GPU Compute ODT 65³ 3D LUT 与 NV12/P010/BGRA8 回读下沉**：已落地 `readback.comp`（U8/NV12/P010 三档）Compute Pass（硬件 `sampler3D` + TPDF 抖动 + 紧凑打包回读），1080p ACES 2.0 ODT LUT 从 ~3.3 fps 提升至 **1,004.8 fps（0.995 ms）**，`RGBA16F→NV12` **2,462.4 fps（0.406 ms）**。
+- [x] **Windows / Linux GPU 纹理零拷贝直通硬编**：已补齐 `VulkanGpuContext::export_platform_buffer()`（Windows 共享 D3D11 NT Handle / Linux DMA-BUF fd，复用 `readback.comp` 零 PCIe 写入）与 `FFmpegHwVideoEncoder::accepts_platform_buffer()`（`AV_PIX_FMT_D3D11` / `AV_PIX_FMT_VAAPI` 零拷贝直通，不支持时自动降级）。
+- [x] **基于输出约束的反向分辨率推导**：`RenderPlan` 建图期按画布尺寸与片段全周期最大缩放 `EffectParams::max_abs_scale()` 静态分桶（`<=0.5×` 落半画布桶、`<=1.0×` 落 1× 画布桶、`>1.0×` 保持原尺寸桶，关键帧缩放零切桶跳变、零纹理池抖动），`ColorNormalizeOp` 执行严格等比降采样，画布几何与选框完全不变。
+- [x] **素材级 IDT `.cube` 3D LUT、纯元数据色彩覆盖与 CPU LUT 兜底**：草稿 L3 `assets[id].idt`（`.cube` + `output_transfer` / `output_primaries`）、`assets[id].color_override`（`primaries`/`transfer`/`matrix`/`range`）与 `core::bake_idt_cube_lut()` 线性烘焙已全端打通 GPU 与 CPU `ColorNormalizeOp`（支持混剪 DJI `D-Log M` / Insta360 `I-Log` / GoPro `GP-Log` 与修正缺失/错误容器色彩标签；详见 [color_management.md](color_management.md)）。
+- [x] **基础构图能力收尾**：四边归一化裁剪（Crop）、旋转/锚点/透明度与水平/垂直镜像翻转（`flip_x`/`flip_y`）已全端落地（片段级 `FillMode` 与 `scale` 不正交，按设计不进入引擎 `LayerTransform`）。
 
 ---
 
@@ -86,10 +86,10 @@ flowchart LR
 
 目标：在 Linux / macOS / Windows 无头环境下提供开箱即用的标准化 Preset 与结构化命令行工具，让 AI Agent 能够独立完成素材理解、粗剪编排、预检、视觉自检与平台合规交付。
 
-- [x] **Workflow + Export Preset + Preflight 跨层一致性校验（`KI-12`，详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
+- [x] **Workflow + Export Preset + Preflight 跨层一致性校验（详见 [workflow_and_export_presets.md](workflow_and_export_presets.md)）**：
   - 已落地 `src/yacut/editor/presets.{hpp,cpp}`：5 档 Editor Workflow Preset（`sdr_rec709` / `short_video_vertical` / `display_p3_wide` / `hdr_bt2020` / `aces_2_0_cinema`）与 17 档 Export Preset（YouTube/TikTok/B站 SDR·HDR、ProRes 母版/代理、透明动效、纯音频/ASR），以及 `ExportAudioOptions::target_lufs` 契约字段与 `libx265` 10-bit 软编放开；
   - 已落地 2 参数纯函数 `validate_preset_compatibility(EditorConfig, ExportConfig)`，在导出前拦截 SDR→HDR 伪直通与容器/Alpha/许可不兼容（`target_lufs` 现已由两遍响度归一化真实执行）。
-- [x] **统一 CLI 协议与草稿强校验器（Draft Validator，`KI-12`）**：
+- [x] **统一 CLI 协议与草稿强校验器（Draft Validator）**：
   - 统一 `--json` 结构化信封（`{"ok", "command", "data" | "error"}`、`export --json` JSON Lines 流式进度/结果事件、标准化退出码 `0/1/2/3`）；
   - 已落地版本化 JSON Schema 2020-12（[docs/schema/draft.v1.schema.json](schema/draft.v1.schema.json)）、人类与 AI Agent 编写指南（[docs/draft_v1_schema_guide.md](draft_v1_schema_guide.md)）及纯 C++20 字段级校验器 `src/yacut/draft/draft_validator.{hpp,cpp}`（JSON Pointer 路径定位、错误码、修复提示与可选素材/LUT 文件可达性检查）。
 - [x] **核心子命令集（`yacut-cli` MVP，`apps/yacut_cli/`）**：
@@ -114,7 +114,7 @@ flowchart LR
   - 打通声明式 `track.transitions[]`（`handle`/`ripple`/`overflow`）、单片段 `clip.effects[]` + `EffectOp`（与 `TransitionOp` 共用 `execute_yafx_package` 多 Pass 执行器）、`params.effects[id]` L1 关键帧与 `bypass` 热更、`YACutEditor::register_effect_package` 与单/多 Pass 执行（每 Shader 独立布局、`"rt_*"` 临时 RT 乒乓与早释放、`builtin:*` 条件短路），附 `burn_wipe.yafx` / `burn_wipe_lua.yafx` / `glow_burn_wipe.yafx` / `retro_prism.yafx` 及 Draft 17–20 跨 macOS Metal / Windows Vulkan 实测验收（含 UBSan 与整数/浮点溢出加固）。
 
 **当前剩余项**：
-- [ ] **遮罩、调节层与高级渲染节点（`KI-07`）**：
+- [ ] **遮罩、调节层与高级渲染节点**：
   - 复用 `.yafx` 与 `ICustomShaderRenderer` 替换 `MaskApplyOp` 透传占位，开放草稿 `adjustment` 调节层与跨轨遮罩（Track Matte）；
   - 混合模式（`source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light` + 片段级 L1 `blend_mode`）已在 Vulkan / Metal / CPU 全端落地；后续持续扩充滤镜/调色原语、`.yafx` 转场/滤镜资产库，并内置 **360° Equirectangular → 平面 Reframe 虚拟运镜节点**（直接按目标画布尺寸采样，避免 8K 全景显存爆炸，详见 [specialty_devices_research.md](specialty_devices_research.md)）。
 - [ ] **AI 特效生产 CLI（`yacut-effect`）**：
@@ -132,13 +132,13 @@ flowchart LR
 
 目标：补全专业剪辑与口播/短视频生产中最关键的音频 DSP、语音智能、文字字幕与关键帧动画能力。
 
-- [x] **变速不变调与 ITU-R BS.1770-4 响度归一化（`KI-10` 主体已收口）**：
+- [x] **变速不变调与 ITU-R BS.1770-4 响度归一化（主体已收口）**：
   - **变速不变调（Time-Stretch / Pitch Preservation）**：已落地零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（0.25×–4.0×、周期 Hann COLA 窗 + 立体声/多声道相位一致互相关、实时预览与离线导出一致）与片段级 `clip.preserve_pitch`（默认 `true`）；
   - **响度归一化（ITU-R BS.1770-4 LUFS Normalize + 4× True Peak Limiter）**：已落地 `LoudnessMeter`（K-加权、400ms/100ms 门控综合/瞬时/短期响度、4× 多相 FIR 过采样真峰值）、`TruePeakLimiter`（可选接入 `AudioMixer`）与 `YACutExporter` 两遍响度归一化（WAV 与复用封装导出全面支持 `-14 LUFS` / `-16 LUFS` / `-23 LUFS` 与 `-1.0 dBTP` 上限）。
-- [x] **文字与字幕轨（Phase 1A / 1B 已合入 `master`，`KI-07`，详见 [subtitle_and_font_design.md](subtitle_and_font_design.md)）**：
+- [x] **文字与字幕轨（Phase 1A / 1B 已合入 `master`，详见 [subtitle_and_font_design.md](subtitle_and_font_design.md)）**：
   - 已落地 FreeType 2 + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1 商用合规排版光栅化栈，支持 SRT / WebVTT / 基础 ASS / ASR 词级 JSON 解析序列化、声明式轨道文字与字幕轨两段式渲染（`TextRenderOp` `native_size` + Multi-Outlet 局部 `[start, end)` 与整段 `.yafx` 叠加 + 片段级关键帧动画 + Post-ODT 显示光叠加）、字体版权静态校验及 `burn_in` / `soft_mux` / `none` + 旁挂导出；Phase 2（GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包）按需演进。
-- [x] **通用关键帧与贝塞尔缓动动画系统（Keyframes & Easing，`KI-07`）**：核心泛型 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`，比例缓动 + Value Graph 相对手柄 + `Vec2·3` 空间路径）与视频/文字（位移/缩放/旋转/锚点/透明度/裁剪）、音频（`volume` Sub-block 爬坡）及特效/转场动态 `params.effects[id].args` 已全通；后续随 Milestone 3/4 扩展曲线变速（`speed_curve` L2 积分 LUT）与 360° Reframe 四元数 SLERP。
-- [ ] **其余专业音频 DSP 与独立音频 CLI（`yacut audio ...`，`KI-10` 剩余项）**：
+- [x] **通用关键帧与贝塞尔缓动动画系统（Keyframes & Easing）**：核心泛型 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`，比例缓动 + Value Graph 相对手柄 + `Vec2·3` 空间路径）与视频/文字（位移/缩放/旋转/锚点/透明度/裁剪）、音频（`volume` Sub-block 爬坡）及特效/转场动态 `params.effects[id].args` 已全通；后续随 Milestone 3/4 扩展曲线变速（`speed_curve` L2 积分 LUT）与 360° Reframe 四元数 SLERP。
+- [ ] **其余专业音频 DSP 与独立音频 CLI（`yacut audio ...`）**：
   - **背景音乐自动闪避（Audio Ducking）**与混音热路径 SIMD / `vDSP` 向量化加速（保持预览与离线导出确定性一致）；
   - 独立音频处理 CLI（裁剪、拼接、混音、变速不变调、响度标准化、降噪/人声分离插件钩子）。
 - [ ] **语音识别与语音合成（STT / ASR & TTS）**：
@@ -159,14 +159,14 @@ flowchart LR
 - [x] **跨平台生命周期与硬件资源恢复（Phase 1–4）及分段断点无损续导（详见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)）**：
   - 已完成 L1–L4 四级恢复闭环（iOS / Android / macOS / Windows / Linux 编解码、音频、Swapchain/Surface 与 GPU Device Lost 恢复，及 `YACutEditor::{suspend, resume_player, replace_surface, trim_memory}`）；
   - 已完成分段断点无损续导（`YACutExporter::{pause_and_checkpoint, start_from_checkpoint, discard_checkpoint}`、`ExportCheckpoint` JSON 序列化、规范化整份 `DraftDocument` 与外部资产元数据 SHA-256 指纹校验、无损 PCM 中间件单次 AAC 拼接及 2-Pass LUFS 缓存）。
-- [ ] **Android 进阶零拷贝优化 / 鸿蒙 NEXT 原生落地与移动端精简色彩后端（`KI-06`、`KI-09`，详见 [platform_acceleration.md](platform_acceleration.md)）**：
+- [ ] **Android 进阶零拷贝优化 / 鸿蒙 NEXT 原生落地与移动端精简色彩后端（详见 [platform_acceleration.md](platform_acceleration.md)）**：
   - **Android 进阶优化（未来里程碑）**：在已落地的 Android Phase 4 原生后端基础上，按需补齐 `AHardwareBuffer` 外部纹理零拷贝（`AImageReader` → `AHardwareBuffer` → Vulkan）与 NDK `AImageDecoder` 原生静态图解码；
   - **鸿蒙 NEXT（OHOS）**：落地 AVCodec Kit 硬编硬解 + `OH_NativeBuffer` 外部纹理、XComponent + Vulkan/GLES3 渲染、Image Kit 与 `OHAudio` 音频输出；
   - **移动端精简色彩后端与线性工作空间统一**：将移动端默认 SDR 工作纹理切至硬件 sRGB 格式（`VK_FORMAT_B8G8R8A8_SRGB` / `MTLPixelFormatBGRA8Unorm_sRGB`，维持 4 B/px 预算同时保证 `EffectOp`/`.yafx`/`CompositorOp` 着色器内恒为线性光，跨端画面一致），并在无 OpenColorIO 依赖的 `BuiltinColorBackend` 中按需内建主流相机 Log 数学曲线与精简版 RRT/ODT。
-- [ ] **跨平台实机回归与边界加固（`KI-05`、`KI-11`）**：
+- [ ] **跨平台实机回归与边界加固**：
   - 完成物理 Linux 硬件（GPU / VA-API / NVDEC / V4L2 / ALSA 含 DMA-BUF→VA-API 零拷贝硬编）实机验收与性能基准补跑（Ubuntu 24.04 无头单测/压测/Sanitizers/Fuzz 已通过），以及 Windows 物理 HDR 显示器点亮验收与基准补跑；
   - WAV 导出补齐 >4 GB RF64 支持或前置超限防护；持续扩充手机录屏剧烈 VFR、坏帧恢复与超长 Edit List 脏素材回归集。
-- [ ] **高阶 NLE 工程能力（`KI-13`）**：
+- [ ] **高阶 NLE 工程能力**：
   - **复合片段（Compound Clip）产品化**：`SequenceSpec` 生命周期已收口（`std::shared_ptr<const Timeline>` + `std::weak_ptr<const SequenceSpec>`）；剩余打通草稿入口与跨帧 `RenderPlan` 缓存；
   - **增量编辑命令 API 与 Undo/Redo 历史栈**（面向重度交互式 UI 宿主）；
   - **4K / 长 GOP 自动代理剪辑（Proxy Media）**与缓存管理（支持关联无人机/运动相机 `.LRF`/`.LRV` 机内代理）；
@@ -178,16 +178,17 @@ flowchart LR
 
 ## 4. 当前真实缺口与里程碑映射总览
 
-> 下表仅列出截至 2026-12-22 **尚未完成**的缺口，并与 [known_issues_2026-12-17.md](known_issues_2026-12-17.md) 保持对应。
+> 下表仅列出截至 2026-12-23 **尚未完成**的缺口；近期高优排期见 [next_priorities.md](next_priorities.md)。
 
-| 缺口类别 | 具体能力 | 关联问题 | 归属阶段 |
-| --- | --- | :---: | --- |
-| 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | `KI-07` | Milestone 3 |
-| 渲染与特效 | 特效生产 CLI（`yacut-effect`：基于 `.yafx` 规范的多目标编译校验 / 无头预览 / 一键打包） | `KI-07` | Milestone 3 |
-| 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | — | Milestone 3 |
-| 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音与独立音频 CLI（变速不变调与 LUFS 响度归一化已落地） | `KI-10` | Milestone 4 |
-| 专业音频与语音 | 语音识别（STT / 词级时间戳）与语音合成（TTS） | — | Milestone 4 |
-| 文本与字幕（Phase 2） | GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包（Phase 1A/1B 核心排版/烧录/软封包已落地） | `KI-07` | Milestone 4 |
-| 跨平台原生落地 | 鸿蒙 OHOS 原生音频/渲染/硬编硬解、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder` 与移动端精简内置 Log/ODT（iOS 15+、Android 8.0+ Phase 4 与生命周期 Phase 1–4 已落地） | `KI-06` · `KI-09` | Milestone 5 |
-| 跨平台验证与边界 | Linux 物理硬件（GPU/VA-API/NVDEC/V4L2/ALSA）与基准实机回归（无头单测/压测/Sanitizers/Fuzz 已通过）、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | `KI-05` · `KI-11` | Milestone 5 |
-| 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑（分段断点无损续导已落地） | `KI-13` | Milestone 5 |
+| 缺口类别 | 具体能力 | 归属阶段 |
+| --- | --- | --- |
+| Agent 工具链 | 官方 Agent-Native 剪辑配套 Skill 与端到端评测闭环 | [next_priorities.md](next_priorities.md) P0-1 |
+| 渲染与特效 | 内置运行期 Shader 编译器（`glslang` + `SPIRV-Cross`）、`inline_effect` 与特效生产 CLI（`yacut effect check/pack`） | [next_priorities.md](next_priorities.md) P0-2 / Milestone 3 |
+| 协同审片 | 桌面轻量审片台 `--watch` 热重载与画布点选拾取（[preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
+| 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | [next_priorities.md](next_priorities.md) P1-4 / Milestone 3 |
+| 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | Milestone 3 |
+| 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音、独立音频 CLI 与 STT/TTS | Milestone 4 |
+| 文本与字幕（Phase 2） | GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包（Phase 1A/1B 核心排版/烧录/软封包已落地） | Milestone 4 |
+| 跨平台原生落地 | 鸿蒙 OHOS 原生音频/渲染/硬编硬解、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder` 与移动端精简内置 Log/ODT（iOS 15+、Android 8.0+ Phase 4 与生命周期 Phase 1–4 已落地） | Milestone 5 |
+| 跨平台验证与边界 | Linux 物理硬件（GPU/VA-API/NVDEC/V4L2/ALSA）与基准实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | Milestone 5 |
+| 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑（分段断点无损续导已落地） | Milestone 5 |
