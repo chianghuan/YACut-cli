@@ -1,5 +1,9 @@
 name: CI
 
+# 触发策略（按需 CI）：
+#   pull_request  -> 全量矩阵（3-OS build + sanitizer/fuzz + MSVC SDK + clang-tidy 增量）
+#   push master   -> 仅 Linux 快检（build-and-test 的 Ubuntu 实例 + clang-tidy 增量），跨平台与 sanitizer 留给 PR
+#   workflow_dispatch -> 随时手动跑一次全量
 on:
   push:
     branches:
@@ -9,6 +13,7 @@ on:
     branches:
       - master
       - main
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,6 +22,8 @@ concurrency:
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.name }})
+    # 直接 push 到 master 时只跑标记 run_on_push 的实例（Linux 快检）；PR 与手动 dispatch 跑满全部实例。
+    if: github.event_name != 'push' || matrix.run_on_push
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -29,14 +36,17 @@ jobs:
             os: ubuntu-24.04
             shell: bash
             artifact_id: linux-x64
+            run_on_push: true
           - name: macOS 15 (Clang)
             os: macos-15
             shell: bash
             artifact_id: macos-arm64
+            run_on_push: false
           - name: Windows (MSYS2 UCRT64)
             os: windows-latest
             shell: msys2 {0}
             artifact_id: windows-x64
+            run_on_push: false
 
     steps:
       - name: Checkout repository
@@ -177,6 +187,8 @@ jobs:
 
   sanitizers-and-fuzz:
     name: Sanitizer & Fuzz Gate (${{ matrix.name }})
+    # 仅在 PR 与手动 dispatch 时执行，避免 master 直接提交重复消耗 sanitizer 机时。
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -242,6 +254,8 @@ jobs:
 
   windows-msvc-sdk:
     name: Windows MSVC (Shared SDK + YACUT_API Export Gate)
+    # 仅在 PR 与手动 dispatch 时执行；master 直接提交跨平台验证由 PR 阶段负责。
+    if: github.event_name != 'push'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
