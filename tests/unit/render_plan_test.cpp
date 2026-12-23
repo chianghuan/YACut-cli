@@ -1010,3 +1010,62 @@ TEST(RenderPlan, CompoundClipCycleDetectionDepthLimitAndLogicalCanvasInheritance
   EXPECT_EQ(inner_txt->logical_canvas_height, 1080U);
   EXPECT_NEAR(inner_txt->raster_scale, 2.0, 1e-6);
 }
+
+TEST(RenderPlan, TransitionCarriesPerInputLayerParamsAndOuterCompositorIsIdentity) {
+  auto tl = std::make_shared<Timeline>();
+  ASSERT_TRUE(tl->add_clip(make_clip(1, 0, 0, 0, 2000)).ok());
+  ASSERT_TRUE(tl->add_clip(make_clip(2, 0, 0, 1400, 3400)).ok());
+
+  auto spec = std::make_shared<SequenceSpec>();
+  spec->timeline = tl;
+  spec->canvas_width = 1080;
+  spec->canvas_height = 1920;
+
+  EffectParams params;
+  AnimatedLayerTransform lp_a =
+      AnimatedLayerTransform::from_static(LayerTransform{1.0, 1.0, 0.0, 0.0});
+  lp_a.opacity.constant = 0.9;
+  params.set(TrackId{0}, ClipId{1}, std::move(lp_a));
+
+  AnimatedLayerTransform lp_b =
+      AnimatedLayerTransform::from_static(LayerTransform{1.34, 1.34, -0.17, -0.17});
+  lp_b.crop_top.constant = 0.128;
+  lp_b.crop_bottom.constant = 0.128;
+  params.set(TrackId{0}, ClipId{2}, std::move(lp_b));
+
+  auto verify_plan = [&](const RenderPlan& plan) {
+    ASSERT_TRUE(validate_render_plan(plan));
+    const TransitionOp* trans = nullptr;
+    const CompositorOp* comp = nullptr;
+    for (const RenderNode& n : plan.nodes) {
+      if (const auto* t = std::get_if<TransitionOp>(&n.op)) trans = t;
+      if (const auto* c = std::get_if<CompositorOp>(&n.op)) comp = c;
+    }
+    ASSERT_TRUE(trans != nullptr);
+    ASSERT_TRUE(comp != nullptr);
+    ASSERT_EQ(trans->input_layers.size(), 2U);
+    EXPECT_EQ(trans->input_layers[0].clip, ClipId{1});
+    EXPECT_NEAR(trans->input_layers[0].transform.scale_x, 1.0, 1e-6);
+    EXPECT_NEAR(trans->input_layers[0].opacity, 0.9, 1e-6);
+    EXPECT_EQ(trans->input_layers[1].clip, ClipId{2});
+    EXPECT_NEAR(trans->input_layers[1].transform.scale_x, 1.34, 1e-6);
+    EXPECT_NEAR(trans->input_layers[1].transform.translate_x, -0.17, 1e-6);
+    EXPECT_NEAR(trans->input_layers[1].crop.top, 0.128, 1e-6);
+    EXPECT_NEAR(trans->input_layers[1].crop.bottom, 0.128, 1e-6);
+
+    ASSERT_EQ(comp->layers.size(), 1U);
+    EXPECT_TRUE(comp->layers[0].is_transition_output);
+    EXPECT_EQ(comp->layers[0].transform, LayerTransform{});
+    EXPECT_EQ(comp->layers[0].crop, LayerCrop{});
+    EXPECT_NEAR(comp->layers[0].opacity, 1.0, 1e-6);
+  };
+
+  // 1) 直接编译路径。
+  verify_plan(build_render_plan(*spec, ms(1700), &params));
+
+  // 2) CachedRenderPlanBuilder 缓存命中 + L1 热更新路径。
+  CachedRenderPlanBuilder cache;
+  verify_plan(cache.build(spec, ms(1600), &params));
+  verify_plan(cache.build(spec, ms(1800), &params));
+  EXPECT_EQ(cache.cache_hits(), 1U);
+}

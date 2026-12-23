@@ -19,35 +19,69 @@
 namespace yacut::editor {
 namespace {
 
+const core::CompositorLayerDesc* input_layer_at(const core::TransitionOp& op,
+                                                std::size_t idx) noexcept {
+  return idx < op.input_layers.size() ? &op.input_layers[idx] : nullptr;
+}
+
+bool is_identity_layer(const core::CompositorLayerDesc* desc) noexcept {
+  if (desc == nullptr) {
+    return true;
+  }
+  return desc->transform == core::LayerTransform{} && desc->crop == core::LayerCrop{} &&
+         desc->opacity >= 1.0 && desc->sizing_mode == core::LayerSizingMode::fit_canvas;
+}
+
+hal::RenderLayer make_transition_render_layer(const core::FrameRef& frame,
+                                              const hal::GpuTexture& tex,
+                                              const core::CompositorLayerDesc* desc,
+                                              float opacity_scale, std::uint32_t canvas_width,
+                                              std::uint32_t canvas_height) noexcept {
+  hal::RenderLayer layer{};
+  layer.texture = frame;
+  const core::LayerTransform xform = desc != nullptr ? desc->transform : core::LayerTransform{};
+  layer.transform =
+      fit_transform_matrix(xform, tex.width, tex.height, canvas_width, canvas_height);
+  const float base_opacity =
+      (desc != nullptr && !desc->crop.empty_area()) ? static_cast<float>(desc->opacity) : 0.0F;
+  layer.opacity =
+      std::clamp(opacity_scale * (desc != nullptr ? base_opacity : 1.0F), 0.0F, 1.0F);
+  if (desc != nullptr) {
+    layer.crop_rect = {
+        static_cast<float>(desc->crop.left),
+        static_cast<float>(desc->crop.top),
+        static_cast<float>(1.0 - desc->crop.right),
+        static_cast<float>(1.0 - desc->crop.bottom),
+    };
+  }
+  layer.blend = hal::BlendMode::source_over;
+  return layer;
+}
+
 // 交叠转场的双层叠化：A 满不透明铺底，B 按 progress 淡入，全程停留在 GPU 零回读路径。
 // 画布尺寸由 TransitionOp 携带（与 CompositorOp 同源），不用素材尺寸兜底。
-core::Task<core::NodeOutputs> dissolve(OpContext& ctx, std::span<const core::EvaluatedInput> inputs,
-                                       float progress, std::uint32_t canvas_width,
-                                       std::uint32_t canvas_height,
+core::Task<core::NodeOutputs> dissolve(OpContext& ctx, const core::TransitionOp& op,
+                                       std::span<const core::EvaluatedInput> inputs,
                                        const core::VideoToken& token) {
   const auto* tex_a = inputs[0].frame.as<hal::GpuTexture>();
   const auto* tex_b = inputs[1].frame.as<hal::GpuTexture>();
-  if (tex_a == nullptr || tex_b == nullptr || canvas_width == 0 || canvas_height == 0) {
+  if (tex_a == nullptr || tex_b == nullptr || op.canvas_width == 0 || op.canvas_height == 0) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
   std::array<hal::RenderLayer, 2> layers{};
-  layers[0].texture = inputs[0].frame;
-  layers[0].transform = fit_transform_matrix(core::LayerTransform{}, tex_a->width, tex_a->height,
-                                             canvas_width, canvas_height);
-  layers[0].opacity = 1.0F;
-  layers[0].blend = hal::BlendMode::source_over;
-  layers[1].texture = inputs[1].frame;
-  layers[1].transform = fit_transform_matrix(core::LayerTransform{}, tex_b->width, tex_b->height,
-                                             canvas_width, canvas_height);
-  layers[1].opacity = std::clamp(progress, 0.0F, 1.0F);
-  layers[1].blend = hal::BlendMode::source_over;
+  layers[0] = make_transition_render_layer(inputs[0].frame, *tex_a, input_layer_at(op, 0), 1.0F,
+                                           op.canvas_width, op.canvas_height);
+  layers[1] = make_transition_render_layer(inputs[1].frame, *tex_b, input_layer_at(op, 1),
+                                           std::clamp(op.progress, 0.0F, 1.0F), op.canvas_width,
+                                           op.canvas_height);
 
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(layers.data(), layers.size()),
-      .output = ctx.output_descriptor(canvas_width, canvas_height),
+      .output = ctx.output_descriptor(op.canvas_width, op.canvas_height),
       .output_color = ctx.working_color(),
       .pts = token.timeline_ts,
       .epoch = token.context.epoch,
+      .clear_transparent = true,
   };
   auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
   if (!rendered || !rendered.value().frame.valid()) {
@@ -61,18 +95,15 @@ bool is_transparent_eos(core::ExecStatus status) noexcept {
 }
 
 core::Task<core::Expected<core::FrameRef>> render_single_layer_to_canvas(
-    OpContext& ctx, const core::FrameRef& frame, float opacity, std::uint32_t canvas_width,
-    std::uint32_t canvas_height, const core::VideoToken& token) {
+    OpContext& ctx, const core::FrameRef& frame, const core::CompositorLayerDesc* desc,
+    float opacity, std::uint32_t canvas_width, std::uint32_t canvas_height,
+    const core::VideoToken& token) {
   const auto* tex = frame.as<hal::GpuTexture>();
   if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
     co_return core::ErrorCode::invalid_argument;
   }
-  hal::RenderLayer layer{};
-  layer.texture = frame;
-  layer.transform = fit_transform_matrix(core::LayerTransform{}, tex->width, tex->height,
-                                         canvas_width, canvas_height);
-  layer.opacity = std::clamp(opacity, 0.0F, 1.0F);
-  layer.blend = hal::BlendMode::source_over;
+  hal::RenderLayer layer =
+      make_transition_render_layer(frame, *tex, desc, opacity, canvas_width, canvas_height);
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(&layer, 1),
       .output = ctx.output_descriptor(canvas_width, canvas_height),
@@ -92,32 +123,32 @@ core::Task<core::Expected<core::FrameRef>> render_single_layer_to_canvas(
 }
 
 core::Task<core::NodeOutputs> render_single_dissolve(OpContext& ctx, const core::FrameRef& frame,
+                                                     const core::CompositorLayerDesc* desc,
                                                      float opacity, std::uint32_t canvas_width,
                                                      std::uint32_t canvas_height,
                                                      const core::VideoToken& token) {
-  auto rendered =
-      co_await render_single_layer_to_canvas(ctx, frame, opacity, canvas_width, canvas_height,
-                                             token);
+  auto rendered = co_await render_single_layer_to_canvas(ctx, frame, desc, opacity, canvas_width,
+                                                         canvas_height, token);
   if (!rendered) {
     co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
   }
   co_return core::NodeOutputs::single(std::move(rendered.value()));
 }
 
-// 多分辨率 A/B 归一化：若输入纹理尺寸与画布不一致，经 compositor_renderer 按 aspect_fit
-// 归一化到 (canvas_width, canvas_height)，确保自定义 Shader 中 v_uv ∈ [0, 1] 严格对齐画布且零畸变。
+// 多分辨率与图层几何归一化：按输入片段自身 transform/crop/opacity 渲染到 (canvas_width,
+// canvas_height)，确保自定义 Shader 中 v_uv ∈ [0, 1] 严格对齐最终画布且转场前后零拉伸、零跳变。
 core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
-    OpContext& ctx, const core::FrameRef& frame, std::uint32_t canvas_width,
-    std::uint32_t canvas_height, const core::VideoToken& token) {
+    OpContext& ctx, const core::FrameRef& frame, const core::CompositorLayerDesc* desc,
+    std::uint32_t canvas_width, std::uint32_t canvas_height, const core::VideoToken& token) {
   const auto* tex = frame.as<hal::GpuTexture>();
   if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
     co_return core::ErrorCode::invalid_argument;
   }
-  if (tex->width == canvas_width && tex->height == canvas_height) {
+  if (tex->width == canvas_width && tex->height == canvas_height && is_identity_layer(desc)) {
     co_return frame;
   }
-  co_return co_await render_single_layer_to_canvas(ctx, frame, 1.0F, canvas_width, canvas_height,
-                                                   token);
+  co_return co_await render_single_layer_to_canvas(ctx, frame, desc, 1.0F, canvas_width,
+                                                   canvas_height, token);
 }
 
 hal::SamplerFilter to_hal_filter(effect::SamplerFilter filter) noexcept {
@@ -294,8 +325,8 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
     co_return core::ErrorCode::invalid_argument;
   }
 
-  auto norm_a =
-      co_await normalize_to_canvas(ctx, inputs[0].frame, op.canvas_width, op.canvas_height, token);
+  auto norm_a = co_await normalize_to_canvas(ctx, inputs[0].frame, input_layer_at(op, 0),
+                                             op.canvas_width, op.canvas_height, token);
   if (!norm_a) {
     if (norm_a.error() == core::ErrorCode::cancelled || token.cancelled()) {
       co_return core::ErrorCode::cancelled;
@@ -307,8 +338,8 @@ core::Task<core::Expected<core::FrameRef>> render_custom_transition(
     co_return norm_a.error();
   }
 
-  auto norm_b =
-      co_await normalize_to_canvas(ctx, inputs[1].frame, op.canvas_width, op.canvas_height, token);
+  auto norm_b = co_await normalize_to_canvas(ctx, inputs[1].frame, input_layer_at(op, 1),
+                                             op.canvas_width, op.canvas_height, token);
   if (!norm_b) {
     if (norm_b.error() == core::ErrorCode::cancelled || token.cancelled()) {
       co_return core::ErrorCode::cancelled;
@@ -582,34 +613,49 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
   if (inputs.empty()) {
     co_return core::NodeOutputs::missing();
   }
+  auto pass_through_input = [&](std::size_t idx) -> core::Task<core::NodeOutputs> {
+    const core::EvaluatedInput& in = inputs[idx];
+    if (in.status != core::ExecStatus::ok) {
+      co_return core::NodeOutputs::status_only(in.status, in.error);
+    }
+    if (!in.frame.valid()) {
+      co_return core::NodeOutputs::missing();
+    }
+    const core::CompositorLayerDesc* desc = input_layer_at(op, idx);
+    if (op.canvas_width == 0U || op.canvas_height == 0U ||
+        (is_identity_layer(desc) && in.frame.as<hal::GpuTexture>() == nullptr)) {
+      co_return core::NodeOutputs::single(in.frame);
+    }
+    auto norm = co_await normalize_to_canvas(ctx, in.frame, desc, op.canvas_width, op.canvas_height,
+                                             token);
+    if (!norm) {
+      co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
+    }
+    co_return core::NodeOutputs::single(std::move(norm.value()));
+  };
+
   if (inputs.size() == 1) {
-    co_return inputs[0].status == core::ExecStatus::ok
-        ? core::NodeOutputs::single(inputs[0].frame)
-        : core::NodeOutputs::status_only(inputs[0].status, inputs[0].error);
+    co_return co_await pass_through_input(0);
   }
   if (op.bypass) {
-    const core::EvaluatedInput& chosen = (op.progress < 0.5F) ? inputs[0] : inputs[1];
-    const core::EvaluatedInput& alternate = (op.progress < 0.5F) ? inputs[1] : inputs[0];
-    if (chosen.status == core::ExecStatus::ok && chosen.frame.valid()) {
-      co_return core::NodeOutputs::single(chosen.frame);
+    const std::size_t chosen_idx = (op.progress < 0.5F) ? 0U : 1U;
+    const std::size_t alt_idx = (op.progress < 0.5F) ? 1U : 0U;
+    if (inputs[chosen_idx].status == core::ExecStatus::ok && inputs[chosen_idx].frame.valid()) {
+      co_return co_await pass_through_input(chosen_idx);
     }
-    if (is_transparent_eos(chosen.status) && alternate.status == core::ExecStatus::ok &&
-        alternate.frame.valid()) {
-      co_return core::NodeOutputs::single(alternate.frame);
+    if (is_transparent_eos(inputs[chosen_idx].status) &&
+        inputs[alt_idx].status == core::ExecStatus::ok && inputs[alt_idx].frame.valid()) {
+      co_return co_await pass_through_input(alt_idx);
     }
-    co_return chosen.status == core::ExecStatus::ok
+    co_return inputs[chosen_idx].status == core::ExecStatus::ok
         ? core::NodeOutputs::missing()
-        : core::NodeOutputs::status_only(chosen.status, chosen.error);
+        : core::NodeOutputs::status_only(inputs[chosen_idx].status, inputs[chosen_idx].error);
   }
   if (op.progress <= 0.0F) {
-    co_return inputs[0].status == core::ExecStatus::ok
-        ? core::NodeOutputs::single(inputs[0].frame)
-        : core::NodeOutputs::status_only(inputs[0].status, inputs[0].error);
+    co_return co_await pass_through_input(0);
   }
   if (op.progress >= 1.0F) {
-    co_return inputs[1].status == core::ExecStatus::ok
-        ? core::NodeOutputs::single(inputs[1].frame)
-        : core::NodeOutputs::status_only(inputs[1].status, inputs[1].error);
+    co_return co_await pass_through_input(1);
   }
   const bool a_ok = (inputs[0].status == core::ExecStatus::ok && inputs[0].frame.valid());
   const bool b_ok = (inputs[1].status == core::ExecStatus::ok && inputs[1].frame.valid());
@@ -619,12 +665,14 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
     co_return core::NodeOutputs::status_only(core::ExecStatus::end_of_stream);
   }
   if (a_ok && b_eos) {
-    co_return co_await render_single_dissolve(ctx, inputs[0].frame, 1.0F - op.progress,
-                                              op.canvas_width, op.canvas_height, token);
+    co_return co_await render_single_dissolve(ctx, inputs[0].frame, input_layer_at(op, 0),
+                                              1.0F - op.progress, op.canvas_width,
+                                              op.canvas_height, token);
   }
   if (a_eos && b_ok) {
-    co_return co_await render_single_dissolve(ctx, inputs[1].frame, op.progress,
-                                              op.canvas_width, op.canvas_height, token);
+    co_return co_await render_single_dissolve(ctx, inputs[1].frame, input_layer_at(op, 1),
+                                              op.progress, op.canvas_width, op.canvas_height,
+                                              token);
   }
   if (!a_ok || !b_ok) {
     co_return core::NodeOutputs::missing();
@@ -638,8 +686,7 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
       co_return core::NodeOutputs::cancelled();
     }
   }
-  co_return co_await dissolve(ctx, inputs, op.progress, op.canvas_width, op.canvas_height,
-                              token);
+  co_return co_await dissolve(ctx, op, inputs, token);
 }
 
 }  // namespace yacut::editor

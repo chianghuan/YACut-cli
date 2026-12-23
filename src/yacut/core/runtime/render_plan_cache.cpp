@@ -203,6 +203,9 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
         continue;
       }
       for (CompositorLayerDesc& layer : comp->layers) {
+        if (layer.is_transition_output) {
+          continue;
+        }
         const double local_ms =
             static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
         if (const std::optional<EvaluatedLayerParams> lp =
@@ -215,6 +218,18 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
         }
       }
     } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {
+      for (CompositorLayerDesc& layer : trans->input_layers) {
+        const double local_ms =
+            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
+        if (const std::optional<EvaluatedLayerParams> lp =
+                effect_params->eval_layer(layer.track, layer.clip, local_ms);
+            lp.has_value()) {
+          layer.transform = lp->transform;
+          layer.opacity = lp->opacity;
+          layer.crop = lp->crop;
+          layer.blend_mode = lp->blend_mode;
+        }
+      }
       if (trans->instance_id != 0) {
         if (std::optional<EvaluatedEffectParams> evaluated =
                 effect_params->eval_effect(trans->instance_id, static_cast<double>(trans->progress));

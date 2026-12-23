@@ -127,26 +127,6 @@ struct EffectOp {
   std::vector<NamedEvaluatedParam> evaluated_args;
 };
 
-struct TransitionOp {
-  std::string mode = "cross_dissolve";
-  float progress = 0.0F;
-  TrackId track_id = 0;
-  // 输出画布：与 CompositorOp 同源（SequenceSpec.canvas_*）。
-  // 不允许用素材尺寸兜底，否则转场期间分辨率与几何会随素材尺寸跳变。
-  std::uint32_t canvas_width = 0;
-  std::uint32_t canvas_height = 0;
-  // 动态特效包转场绑定与每帧求值结果（纯值快照，保持 RenderPlan 跨线程无锁）。
-  EffectId instance_id = 0;
-  AssetId package_asset_id = 0;
-  bool bypass = false;
-  double duration_sec = 0.0;
-  std::vector<NamedEvaluatedParam> evaluated_args;
-};
-
-struct MaskApplyOp {
-  bool invert = false;
-};
-
 struct CompositorLayerDesc {
   TrackId track = 0;
   ClipId clip = 0;
@@ -161,6 +141,31 @@ struct CompositorLayerDesc {
   double tex_scale = 1.0;
   // 紧凑内容区相对外扩纹理四边的归一化内缩 [0.0, 1.0)（全 0 表示无特效外扩留白）。
   LayerCrop content_rect{};
+  // true 表示该图层来自 TransitionOp 输出：输入片段各自的 transform/crop 已在转场内归一化到画布，
+  // 外层 CompositorOp 与 L1 缓存热更不得再次叠加任一参与片段的 transform/crop。
+  bool is_transition_output = false;
+};
+
+struct TransitionOp {
+  std::string mode = "cross_dissolve";
+  float progress = 0.0F;
+  TrackId track_id = 0;
+  // 输出画布：与 CompositorOp 同源（SequenceSpec.canvas_*）。
+  // 不允许用素材尺寸兜底，否则转场期间分辨率与几何会随素材尺寸跳变。
+  std::uint32_t canvas_width = 0;
+  std::uint32_t canvas_height = 0;
+  // 动态特效包转场绑定与每帧求值结果（纯值快照，保持 RenderPlan 跨线程无锁）。
+  EffectId instance_id = 0;
+  AssetId package_asset_id = 0;
+  bool bypass = false;
+  double duration_sec = 0.0;
+  std::vector<NamedEvaluatedParam> evaluated_args;
+  // 各输入片段进入转场前的图层几何/裁剪/透明度快照（由 RenderPlan 构建及 L1 缓存热更填充）。
+  std::vector<CompositorLayerDesc> input_layers;
+};
+
+struct MaskApplyOp {
+  bool invert = false;
 };
 
 struct CompositorOp {

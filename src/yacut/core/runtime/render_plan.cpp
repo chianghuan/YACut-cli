@@ -368,6 +368,7 @@ class PlanCompiler {
     Timestamp clip_timeline_start{0};
     LayerSizingMode sizing_mode = LayerSizingMode::fit_canvas;
     double tex_scale = 1.0;
+    bool is_transition_output = false;
   };
 
   struct TrackMemoKey {
@@ -454,16 +455,42 @@ class PlanCompiler {
     }
 
     // 多片段交叠转场（2 / 3 / 4 输入）：每个参与片段各自完成解码与 ColorNormalize + 滤镜，
+    // 并记录各自的图层几何/裁剪/透明度快照供 TransitionOp 在进入转场前分别归一化到画布空间；
     // 若轨道声明了额外的转场素材（如 Matte 灰度遮罩 / 前景闪白），一并作为额外输入接入。
     std::vector<PortRef> transition_inputs;
-    transition_inputs.reserve(query.clips.size() +
-                              (modifier != nullptr ? modifier->transition_extra_clips.size() : 0U));
+    std::vector<CompositorLayerDesc> transition_input_layers;
+    const std::size_t expected_inputs =
+        query.clips.size() + (modifier != nullptr ? modifier->transition_extra_clips.size() : 0U);
+    transition_inputs.reserve(expected_inputs);
+    transition_input_layers.reserve(expected_inputs);
+    auto make_input_layer_desc = [&](const Clip& c) -> CompositorLayerDesc {
+      CompositorLayerDesc desc;
+      desc.track = track;
+      desc.clip = c.id;
+      desc.layer = c.layer;
+      desc.clip_timeline_start = c.timeline_start;
+      if (effect_params_ != nullptr && &spec == &root_spec_) {
+        const double local_ms =
+            static_cast<double>((pts - c.timeline_start).count()) / 1'000'000.0;
+        if (const std::optional<EvaluatedLayerParams> lp =
+                effect_params_->eval_layer(track, c.id, local_ms);
+            lp.has_value()) {
+          desc.transform = lp->transform;
+          desc.opacity = lp->opacity;
+          desc.crop = lp->crop;
+          desc.blend_mode = lp->blend_mode;
+        }
+      }
+      return desc;
+    };
     for (std::size_t idx = 0; idx < query.clips.size(); ++idx) {
       const std::size_t src_idx = (swapped_pair && idx < 2U) ? (1U - idx) : idx;
-      const std::optional<PortRef> compiled_clip = compile_clip(
-          spec, *query.clips[src_idx].clip, pts, /*in_overlap=*/true, eff_logical_w, eff_logical_h);
+      const Clip& src_clip = *query.clips[src_idx].clip;
+      const std::optional<PortRef> compiled_clip =
+          compile_clip(spec, src_clip, pts, /*in_overlap=*/true, eff_logical_w, eff_logical_h);
       if (compiled_clip.has_value()) {
         transition_inputs.push_back(*compiled_clip);
+        transition_input_layers.push_back(make_input_layer_desc(src_clip));
       }
     }
     if (modifier != nullptr) {
@@ -473,6 +500,7 @@ class PlanCompiler {
               compile_clip(spec, extra, pts, /*in_overlap=*/true, eff_logical_w, eff_logical_h);
           if (compiled_extra.has_value()) {
             transition_inputs.push_back(*compiled_extra);
+            transition_input_layers.push_back(make_input_layer_desc(extra));
           }
         }
       }
@@ -522,9 +550,11 @@ class PlanCompiler {
         trans.evaluated_args = std::move(evaluated->args);
       }
     }
+    trans.input_layers = std::move(transition_input_layers);
     const NodeId trans_node = add_node(std::move(transition_inputs), std::move(trans), 1);
-    const TrackCompiled compiled{PortRef{trans_node, 0}, second->id, second->layer,
-                                 second->timeline_start};
+    TrackCompiled compiled{PortRef{trans_node, 0}, second->id, second->layer,
+                           second->timeline_start};
+    compiled.is_transition_output = true;
     track_memo_.emplace(memo_key, compiled);
     return compiled;
   }
@@ -640,7 +670,8 @@ class PlanCompiler {
       desc.clip_timeline_start = compiled->clip_timeline_start;
       desc.sizing_mode = compiled->sizing_mode;
       desc.tex_scale = compiled->tex_scale;
-      if (effect_params_ != nullptr && &spec == &root_spec_) {
+      desc.is_transition_output = compiled->is_transition_output;
+      if (!desc.is_transition_output && effect_params_ != nullptr && &spec == &root_spec_) {
         const double local_ms =
             static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
         if (const std::optional<EvaluatedLayerParams> lp =
