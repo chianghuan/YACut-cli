@@ -132,7 +132,7 @@ template <typename Fn>
 void copy_proc(Fn& dst, PFN_vkVoidFunction src) noexcept {
   if (src != nullptr) {
     static_assert(sizeof(dst) == sizeof(src));
-    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — Vulkan vkGet*ProcAddr typed fn ptr
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast,bugprone-multi-level-implicit-pointer-conversion) — Vulkan vkGet*ProcAddr typed fn ptr
     std::memcpy(static_cast<void*>(&dst), static_cast<const void*>(&src), sizeof(dst));
   }
 }
@@ -176,7 +176,7 @@ bool ensure_library_loaded_locked() noexcept {
     return false;
   }
   static_assert(sizeof(vkGetInstanceProcAddr) == sizeof(raw));
-  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — dynamic loader symbol to typed fn ptr
+  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast,bugprone-multi-level-implicit-pointer-conversion) — dynamic loader symbol to typed fn ptr
   std::memcpy(static_cast<void*>(&vkGetInstanceProcAddr), static_cast<const void*>(&raw),
               sizeof(vkGetInstanceProcAddr));
 #else
@@ -203,7 +203,7 @@ bool ensure_library_loaded_locked() noexcept {
     return false;
   }
   static_assert(sizeof(vkGetInstanceProcAddr) == sizeof(raw));
-  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — dynamic loader symbol to typed fn ptr
+  // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast,bugprone-multi-level-implicit-pointer-conversion) — dynamic loader symbol to typed fn ptr
   std::memcpy(static_cast<void*>(&vkGetInstanceProcAddr), static_cast<const void*>(&raw),
               sizeof(vkGetInstanceProcAddr));
 #endif
@@ -484,7 +484,7 @@ VulkanProcAddr get_instance_proc_addr(void* instance, const char* name) noexcept
   VulkanProcAddr out = nullptr;
   if (raw != nullptr) {
     static_assert(sizeof(out) == sizeof(raw));
-    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast) — opaque VulkanProcAddr export
+    // NOLINTNEXTLINE(bugprone-bitwise-pointer-cast,bugprone-multi-level-implicit-pointer-conversion) — opaque VulkanProcAddr export
     std::memcpy(static_cast<void*>(&out), static_cast<const void*>(&raw), sizeof(out));
   }
   return out;

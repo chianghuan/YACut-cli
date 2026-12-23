@@ -216,6 +216,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
       if (!rt_track.has_value()) {
         continue;
       }
+      const core::TrackId video_track_id = *rt_track;
       for (const draft::DraftClip& clip : track.clips) {
         if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
           continue;
@@ -228,7 +229,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
         const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
         TextClipRuntimeData data;
         data.clip_id = *rt_clip;
-        data.track_id = *rt_track;
+        data.track_id = video_track_id;
         data.draft_track_id = track.id;
         data.draft_clip_id = clip.id;
         data.timeline_start = std::chrono::milliseconds(clip.timeline_start_ms);
@@ -278,7 +279,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
           data.clip_id = *rt_clip;
         }
         if (rt_track.has_value()) {
-          data.track_id = *rt_track;
+          data.track_id = rt_track.value_or(data.track_id);
         }
         data.draft_track_id = track.id;
         data.draft_clip_id = clip.id;
