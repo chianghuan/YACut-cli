@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="yacut-g3-sq" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EF5932"/>
+      <stop offset="100%" stop-color="#BF222B"/>
+    </linearGradient>
+    <clipPath id="yacut-bounds">
+      <rect width="1024" height="1024"/>
+    </clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#yacut-g3-sq)"/>
+  <g clip-path="url(#yacut-bounds)" fill="#FFFFFF">
+    <g transform="translate(-8.00, 24.00)">
+      <rect x="-48.00" y="208.00" width="236.00" height="56.00" rx="8.00"/>
+      <rect x="232.00" y="208.00" width="184.00" height="56.00" rx="8.00"/>
+      <polygon points="460.00,208.00 695.30,208.00 685.50,264.00 460.00,264.00"/>
+      <polygon points="-48.00,300.00 679.20,300.00 596.60,772.00 -48.00,772.00"/>
+      <rect x="-48.00" y="808.00" width="236.00" height="56.00" rx="8.00"/>
+      <rect x="232.00" y="808.00" width="184.00" height="56.00" rx="8.00"/>
+      <polygon points="460.00,808.00 590.30,808.00 580.50,864.00 460.00,864.00"/>
+    </g>
+    <g transform="translate(16.00, -36.00)">
+      <polygon points="759.30,208.00 1072.00,208.00 1072.00,264.00 749.50,264.00"/>
+      <polygon points="743.20,300.00 1072.00,300.00 1072.00,772.00 660.60,772.00"/>
+      <polygon points="654.30,808.00 1072.00,808.00 1072.00,864.00 644.50,864.00"/>
+    </g>
+  </g>
+</svg>

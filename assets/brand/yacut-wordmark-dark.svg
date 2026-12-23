@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 72" width="340" height="72">
+  <defs>
+    <linearGradient id="wm-g3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EF5932"/>
+      <stop offset="100%" stop-color="#BF222B"/>
+    </linearGradient>
+    <clipPath id="wm-sq">
+      <rect x="4" y="4" width="64" height="64" rx="14.4"/>
+    </clipPath>
+  </defs>
+  <rect x="4" y="4" width="64" height="64" rx="14.4" fill="url(#wm-g3)"/>
+  <g clip-path="url(#wm-sq)">
+    <g transform="translate(4, 4) scale(0.125)" fill="#FFFFFF">
+    <g transform="translate(-4.00, 12.00)">
+      <rect x="-24.00" y="104.00" width="118.00" height="28.00" rx="4.00"/>
+      <rect x="116.00" y="104.00" width="92.00" height="28.00" rx="4.00"/>
+      <polygon points="230.00,104.00 347.65,104.00 342.75,132.00 230.00,132.00"/>
+      <polygon points="-24.00,150.00 339.60,150.00 298.30,386.00 -24.00,386.00"/>
+      <rect x="-24.00" y="404.00" width="118.00" height="28.00" rx="4.00"/>
+      <rect x="116.00" y="404.00" width="92.00" height="28.00" rx="4.00"/>
+      <polygon points="230.00,404.00 295.15,404.00 290.25,432.00 230.00,432.00"/>
+    </g>
+    <g transform="translate(8.00, -18.00)">
+      <polygon points="379.65,104.00 536.00,104.00 536.00,132.00 374.75,132.00"/>
+      <polygon points="371.60,150.00 536.00,150.00 536.00,386.00 330.30,386.00"/>
+      <polygon points="327.15,404.00 536.00,404.00 536.00,432.00 322.25,432.00"/>
+    </g>
+    </g>
+  </g>
+  <text x="86" y="51" font-family="'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="44" font-weight="800" letter-spacing="-1.2" fill="#F0F6FC">YACut</text>
+  <rect x="230" y="21" width="98" height="30" rx="8" fill="#1C2128" stroke="#30363D" stroke-width="1.2"/>
+  <text x="279" y="41" text-anchor="middle" font-family="'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace" font-size="13.5" font-weight="600" fill="#8B949E">SDK &amp; CLI</text>
+</svg>

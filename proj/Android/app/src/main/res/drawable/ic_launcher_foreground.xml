@@ -4,10 +4,36 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#29ADFF"
-        android:pathData="M34,30L78,54L34,78Z" />
+    <!-- Left main film clip (full-bleed to left edge, sliced at 75 deg on right) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M43,41L66,54L43,67Z" />
+        android:pathData="M-4.00,33.22H29.36V37.38H-4.00Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M32.62,33.22H46.28V37.38H32.62Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M49.55,33.22L67.01,33.22L66.28,37.38L49.55,37.38Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M-4.00,40.05L65.82,40.05L59.69,75.08L-4.00,75.08Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M-4.00,77.75H29.36V81.91H-4.00Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M32.62,77.75H46.28V81.91H32.62Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M49.55,77.75L59.22,77.75L58.49,81.91L49.55,81.91Z" />
+    <!-- Right severed film clip (offset up-right along cut, full-bleed to right edge) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M73.54,28.77L112.00,28.77L112.00,32.92L72.81,32.92Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M72.35,35.59L112.00,35.59L112.00,70.62L66.22,70.62Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65.75,73.30L112.00,73.30L112.00,77.45L65.02,77.45Z" />
 </vector>

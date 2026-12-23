@@ -18,6 +18,7 @@
 		A10000080000000000000008 /* MetricsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000080000000000000008 /* MetricsOverlayView.swift */; };
 		A10000090000000000000009 /* YACut.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000200000000000000020 /* YACut.framework */; };
 		A10000100000000000000010 /* YACut.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A20000200000000000000020 /* YACut.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A10000120000000000000012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000130000000000000013 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -45,6 +46,7 @@
 		A20000070000000000000007 /* ExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ExportSheet.swift; path = ../../../apps/ios_preview/Sources/ExportSheet.swift; sourceTree = "<group>"; };
 		A20000080000000000000008 /* MetricsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MetricsOverlayView.swift; path = ../../../apps/ios_preview/Sources/MetricsOverlayView.swift; sourceTree = "<group>"; };
 		A20000090000000000000009 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = ../../../apps/ios_preview/Info.plist; sourceTree = "<group>"; };
+		A20000130000000000000013 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = ../../../apps/ios_preview/Assets.xcassets; sourceTree = "<group>"; };
 		A20000110000000000000011 /* copy_sample_data.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; name = copy_sample_data.sh; path = ../scripts/copy_sample_data.sh; sourceTree = "<group>"; };
 		A20000200000000000000020 /* YACut.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; path = YACut.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000FF00000000000000FF /* YACutPreview.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YACutPreview.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -85,6 +87,7 @@
 				A20000070000000000000007 /* ExportSheet.swift */,
 				A20000080000000000000008 /* MetricsOverlayView.swift */,
 				A20000090000000000000009 /* Info.plist */,
+				A20000130000000000000013 /* Assets.xcassets */,
 			);
 			name = Sources;
 			sourceTree = "<group>";
@@ -174,6 +177,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000120000000000000012 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -265,6 +269,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = KDB8W74RCH;
@@ -292,6 +297,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = KDB8W74RCH;

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <mask id="yacut-mono-cutout">
+      <rect width="512" height="512" rx="115" fill="#FFFFFF"/>
+      <g fill="#000000">
+    <g transform="translate(-4.00, 12.00)">
+      <rect x="-24.00" y="104.00" width="118.00" height="28.00" rx="4.00"/>
+      <rect x="116.00" y="104.00" width="92.00" height="28.00" rx="4.00"/>
+      <polygon points="230.00,104.00 347.65,104.00 342.75,132.00 230.00,132.00"/>
+      <polygon points="-24.00,150.00 339.60,150.00 298.30,386.00 -24.00,386.00"/>
+      <rect x="-24.00" y="404.00" width="118.00" height="28.00" rx="4.00"/>
+      <rect x="116.00" y="404.00" width="92.00" height="28.00" rx="4.00"/>
+      <polygon points="230.00,404.00 295.15,404.00 290.25,432.00 230.00,432.00"/>
+    </g>
+    <g transform="translate(8.00, -18.00)">
+      <polygon points="379.65,104.00 536.00,104.00 536.00,132.00 374.75,132.00"/>
+      <polygon points="371.60,150.00 536.00,150.00 536.00,386.00 330.30,386.00"/>
+      <polygon points="327.15,404.00 536.00,404.00 536.00,432.00 322.25,432.00"/>
+    </g>
+      </g>
+    </mask>
+  </defs>
+  <rect width="512" height="512" rx="115" fill="#181A1F" mask="url(#yacut-mono-cutout)"/>
+</svg>

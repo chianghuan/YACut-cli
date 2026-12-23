@@ -1,4 +1,10 @@
-# YACut SDK & CLI
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/yacut-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/yacut-wordmark-light.svg">
+    <img alt="YACut SDK & CLI" src="./assets/brand/yacut-wordmark-light.svg" height="54">
+  </picture>
+</p>
 
 > 跨全端 C++20 音视频剪辑引擎 SDK 与面向 AI Agent 的无头剪辑工具链（Yet-Another Cut）
 

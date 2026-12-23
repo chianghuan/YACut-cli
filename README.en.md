@@ -1,4 +1,10 @@
-# YACut SDK & CLI
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/yacut-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/yacut-wordmark-light.svg">
+    <img alt="YACut SDK & CLI" src="./assets/brand/yacut-wordmark-light.svg" height="54">
+  </picture>
+</p>
 
 > Cross-platform C++20 video editing engine SDK & AI-Agent-native headless editing toolchain (Yet-Another Cut)
 

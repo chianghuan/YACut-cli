@@ -33,6 +33,11 @@ set(YACUT_IOS_PREVIEW_SOURCES
   Sources/DraftJsonSheet.swift
   Sources/ExportSheet.swift
   Sources/MetricsOverlayView.swift
+  Assets.xcassets
+)
+
+set_source_files_properties(Assets.xcassets PROPERTIES
+  MACOSX_PACKAGE_LOCATION Resources
 )
 
 add_executable(yacut_ios_preview MACOSX_BUNDLE ${YACUT_IOS_PREVIEW_SOURCES})
@@ -82,6 +87,7 @@ set_target_properties(yacut_ios_preview PROPERTIES
   XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC "YES"
   XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
   XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE "NO"
+  XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
 )
 
 if(YACUT_IOS_DEVELOPMENT_TEAM)
