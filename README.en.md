@@ -1,4 +1,6 @@
-# YACut SDK & CLI (WIP)
+# YACut SDK & CLI
+
+> Cross-platform C++20 video editing engine SDK & AI-Agent-native headless editing toolchain (Yet-Another Cut)
 
 [简体中文](./README.md) · **English**
 
@@ -9,9 +11,11 @@
 [![License](https://img.shields.io/badge/license-AGPLv3%20%2F%20Commercial-informational)](LICENSE)
 
 > [!NOTE]
-> **Active Pre-1.0 Development**: The core engine, 5-platform backends, and headless CLI build and run from source today, while SDK APIs and the Draft Schema may still evolve. Prebuilt binaries, Homebrew / Scoop distribution, and the official Agent Plugin are in progress.
+> **Active Pre-1.0 Development**: The core engine, all-platform backends, and headless CLI build and run from source today, while SDK APIs and the Draft Schema may still evolve. Prebuilt binaries, Homebrew / Scoop distribution, and the official Agent Plugin are in progress.
 
-### Who Is YACut (Yet-Another Cut) For?
+---
+
+## Who Is YACut (Yet-Another Cut) For?
 
 **Developers (YACut SDK) — Build traditional NLEs (like FCP / CapCut), AI-native editing clients, or add local editing capabilities to Agent apps**
 - **Full Cross-Platform**: One C++20 engine covering macOS / Windows / Linux / iOS 15+ / Android 8.0+, with unified rendering and playback APIs — no reinventing the wheel
@@ -29,35 +33,66 @@
 - **Pro-Grade Quality & Correctness**: Shares the same rendering engine as native NLE clients, ensuring accurate color management, A/V sync, loudness normalization, and compliant multi-platform delivery — replacing brittle `ffmpeg` command stitching
 - **Dynamic On-Demand Effects & Transitions**: Built on the declarative `.yafx` scriptable architecture so AI can tune or dynamically generate arbitrary effects and transitions on demand, breaking free from fixed template libraries
 
-> **Core Docs** *(deep-dive design docs are currently in Chinese)*: [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) · [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) · [Advanced Color Grading](docs/advanced_color_grading_design.md) · [Algorithm & Platform License Matrix](docs/platform_av_algorithm_matrix.md) · [Color Management](docs/color_management.md) · [Format & Compliance Matrix](docs/media_format_support_matrix.md) · [Review Deck Requirements](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md)
-
 ---
 
-## Deliverables Summary
+## Architecture & Deliverables
 
-### YACut SDK (Embeddable Editing Engine Library)
-- **Artifacts**: C++20 `YACut::yacut` · iOS `YACut.framework` / `YACut.xcframework` · Android `:yacut-sdk` AAR (16 KB page-aligned)
-- **Editing & Playback**: `YACutEditor` + lifetime-stable `player` / `exporter` / `grabber` control planes, canvas `hit_test` picking, and `YACutPerfMetric` (`render.*` / `audio.*`) telemetry
-- **Recovery & Resumable Export**: `suspend` / `resume_player` / `replace_surface` / `trim_memory` lifecycle self-healing; `pause_and_checkpoint` / `start_from_checkpoint` resumable export
-- **Embedded AI Channel**: Built-in in-process CLI interpreter (`yacut::cli` / iOS `YACutCLI` / Android `YACutCliSession`)
+```mermaid
+flowchart LR
+  subgraph Callers["Consumers"]
+    A1["Traditional / AI-Native NLE Apps"]
+    A2["Desktop AI Agents<br/>(YACut-plugin / Skill)"]
+    A3["Mobile Agent Apps"]
+  end
 
-### YACut CLI (`yacut` Headless Command-Line Tool)
-- **Artifacts**: Standalone cross-platform executable `yacut` / `yacut.exe` (macOS / Windows / Linux)
-- **Media Inspection**: `probe` for metadata, `inspect-video` for frames & contact sheets, `extract-audio` for ASR-ready audio, `audio analyze` for silence detection & loudness
-- **Validation & Diagnostics**: `validate --json` with field-level diagnostics and preset conflict preflight; `presets` / `doctor` environment checks
-- **Compliant Export**: `export --json` with 5 workflow presets + 17 platform export presets, 2-pass LUFS loudness normalization, subtitle burn-in/soft-mux, and alpha-channel video export
+  subgraph Deliverables["Deliverables"]
+    SDK["YACut SDK<br/>C++20 / iOS XCFramework / Android AAR"]
+    CLI["YACut CLI<br/>Standalone Headless yacut Binary"]
+    DECK["Review Deck (TODO)<br/>Standalone / Embeddable Reviewer"]
+  end
 
-### YACut Review Deck (Lightweight Reviewer · TODO)
-- **Role**: Lightweight live review tool/component paired with AI Agent editing workflows (`--watch` draft hot-reloading) — runs standalone on desktop or embeds directly into desktop/mobile apps (see [docs/preview_reviewer_requirements.md](docs/preview_reviewer_requirements.md))
-- **Planned Features**: Frame-accurate stepping and timecode inspection, canvas picking (`hit_test`), timestamped review annotations fed back to Agents for surgical edits, safe-area guides, and A/B comparison
+  subgraph Core["Unified YACut Engine Core"]
+    ENG["Declarative Draft · Multi-Track Compositor · HDR/ACES Color<br/>.yafx GPU Effects · Text & Subtitles · HW Codecs · Resumable Export"]
+  end
+
+  A1 --> SDK
+  A2 --> CLI
+  A2 -. "live --watch review" .-> DECK
+  A3 --> SDK
+  A3 -. "embedded review UI" .-> DECK
+  SDK --> ENG
+  CLI --> ENG
+  DECK --> SDK
+```
+
+| Deliverable | Artifacts & Platforms | Role & Core Capabilities | Status |
+| :--- | :--- | :--- | :---: |
+| **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR (16 KB aligned) | Embeddable cross-platform editing engine: real-time GPU preview, frame grabbing, resumable export, canvas picking, telemetry, and in-process AI CLI session | ✅ |
+| **YACut CLI** | Standalone headless binary `yacut` / `yacut.exe` (macOS / Windows / Linux) | Built for AI Agents & automation: media probing, contact sheets, audio analysis, field-level validation, and 5 workflow / 17 platform export presets | ✅ |
+| **YACut Review Deck** | Standalone desktop tool / embeddable desktop & mobile component | Lightweight live reviewer for AI editing loops: `--watch` hot reload, frame stepping, canvas picking, timestamped annotations for Agents, and A/B compare ([spec](docs/preview_reviewer_requirements.md)) | ⏳ TODO |
 
 ---
 
 ## Quickstart
 
-> Prerequisites: **C++20** compiler (Clang 16+ / GCC 13+ / MSVC 19.36+), **CMake >= 3.25**, **Ninja**, and **FFmpeg** dev libraries (optional **OpenColorIO v2** on desktop for ACES 2.0).
+### 1. Install Dependencies & Build from Source
 
-### 1. Build from Source (CLI + Desktop Preview)
+Requires a **C++20** compiler (Clang 16+ / GCC 13+ / MSVC 19.36+), **CMake >= 3.25**, **Ninja**, and **FFmpeg** dev libraries (optional **OpenColorIO v2** on desktop for ACES 2.0).
+
+<details>
+<summary>Dependency install commands (click to expand)</summary>
+
+```bash
+# macOS (Homebrew)
+brew install cmake ninja pkg-config ffmpeg opencolorio
+
+# Ubuntu / Debian
+sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+  libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
+  libopencolorio-dev libvulkan-dev glslang-tools libasound2-dev
+```
+
+</details>
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
@@ -67,15 +102,49 @@ cmake --build build
 ### 2. 30-Second CLI Workflow (Probe → Validate → Export)
 
 ```bash
-# Inspect media metadata
+# 1) Inspect media metadata (resolution, fps, rotation, HDR color, audio streams)
 ./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
 
-# Validate a declarative draft against an export preset
+# 2) Validate a declarative draft against an export preset
 ./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset web_compat_h264 --json
 
-# Export offline (streams JSONL progress)
+# 3) Export offline (streams JSONL progress)
 ./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset web_compat_h264 --json
 ```
+
+<details>
+<summary>Minimal declarative draft (<code>draft.json</code>) &amp; embedded SDK CLI example</summary>
+
+```json
+{
+  "version": 1,
+  "canvas": { "width": 1280, "height": 720 },
+  "assets": {
+    "v1": { "path": "BigBuckBunny-720p-av.mp4" }
+  },
+  "tracks": [
+    {
+      "id": "main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c1", "type": "video", "asset": "v1", "layer": 0,
+          "timeline": { "start": 0, "end": 5000 },
+          "source": { "in": 0 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+```cpp
+// Run the same CLI protocol in-process inside a mobile/desktop app (no subprocesses)
+yacut::cli::CliSession session({.working_dir = workspace, .sandbox_root = workspace, .default_json = true});
+auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat_h264");
+```
+
+</details>
 
 ### 3. Launch Live Preview (Desktop / iOS / Android)
 
@@ -147,7 +216,7 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 
 ### Common `yacut` CLI Commands
 
-All subcommands support `--json` structured output. Exit codes: `0` success / `1` runtime error / `2` invalid arguments or preset / `3` draft or preflight validation failure.
+All subcommands support `--json` structured output. Exit codes: `0` success / `1` runtime error / `2` invalid arguments or preset / `3` draft or preflight validation failure / `4` cancelled.
 
 ```bash
 # Environment diagnostics and preset listing
@@ -171,6 +240,19 @@ cmake --build build/bench --target yacut_benchmark
 ./build/bench/benchmarks/yacut_benchmark --json --profile=macos-arm64-m1max-metal > build/bench/current.json
 python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1max-metal.json build/bench/current.json
 ```
+
+---
+
+## Documentation
+
+*(Deep-dive design documents under `docs/` are currently written in Chinese.)*
+
+| Category | Documents |
+| :--- | :--- |
+| **Planning & Release** | [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
+| **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) |
+| **Draft, Effects & Plugins** | [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) |
+| **Color, Formats & Licensing** | [Color Management](docs/color_management.md) · [Advanced Color Grading](docs/advanced_color_grading_design.md) · [Format & Compliance Matrix](docs/media_format_support_matrix.md) · [Algorithm & Platform License Matrix](docs/platform_av_algorithm_matrix.md) |
 
 ---
 

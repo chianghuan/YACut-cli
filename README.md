@@ -1,4 +1,6 @@
-# YACut SDK & CLI (WIP)
+# YACut SDK & CLI
+
+> 跨全端 C++20 音视频剪辑引擎 SDK 与面向 AI Agent 的无头剪辑工具链（Yet-Another Cut）
 
 **简体中文** · [English](./README.en.md)
 
@@ -9,9 +11,11 @@
 [![License](https://img.shields.io/badge/license-AGPLv3%20%2F%20Commercial-informational)](LICENSE)
 
 > [!NOTE]
-> 当前处于 **Pre-1.0 活跃开发阶段**：核心引擎、五端后端与无头 CLI 已可从源码编译运行，但 SDK API 与草稿 Schema 仍可能演进；预编译二进制包、Homebrew / Scoop 分发与官方 Agent Plugin 正在准备中。
+> 当前处于 **Pre-1.0 活跃开发阶段**：核心引擎、全端后端与无头 CLI 已可从源码编译运行，但 SDK API 与草稿 Schema 仍可能演进；预编译二进制包、Homebrew / Scoop 分发与官方 Agent Plugin 正在准备中。
 
-### 谁需要 YACut（Yet-Another Cut）？
+---
+
+## 谁需要 YACut（Yet-Another Cut）？
 
 **开发者（YACut SDK）—— 构建传统剪辑软件（类 FCP / 剪映等）、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
 - **全端跨平台**：一套 C++20 引擎覆盖 macOS / Windows / Linux / iOS 15+ / Android 8.0+，统一渲染与播控接口，免去从零造轮子
@@ -29,35 +33,66 @@
 - **专业成片品质与正确性**：与专业客户端共用同一渲染引擎，原生保证色彩管理、音画同步、响度归一与多平台合规交付，告别脆弱的 `ffmpeg` 命令拼接
 - **动态按需特效与转场**：基于声明式 `.yafx` 脚本化架构，支持 AI 按需调整或动态生成任意特效与转场，突破固定模板库限制
 
-> **核心文档**：[下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md)
-
 ---
 
-## 产物摘要
+## 整体架构与产物一览
 
-### YACut SDK（嵌入式剪辑引擎库）
-- **交付产物**：C++20 `YACut::yacut` · iOS `YACut.framework` / `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐）
-- **编辑与播控**：`YACutEditor` + 终身稳定 `player` / `exporter` / `grabber` 控制面、`hit_test` 拾取与 `YACutPerfMetric`（`render.*` / `audio.*`）性能遥测
-- **稳定与续导**：`suspend` / `resume_player` / `replace_surface` / `trim_memory` 生命周期自愈、`pause_and_checkpoint` / `start_from_checkpoint` 断点续导
-- **嵌入式 AI 通道**：内置进程内 CLI 解释器（`yacut::cli` / iOS `YACutCLI` / Android `YACutCliSession`）
+```mermaid
+flowchart LR
+  subgraph Callers["接入方式"]
+    A1["传统 / AI Native 剪辑客户端"]
+    A2["桌面 AI Agent<br/>(YACut-plugin / Skill)"]
+    A3["移动端 Agent App"]
+  end
 
-### YACut CLI（`yacut` 无头命令行）
-- **交付产物**：跨平台独立可执行文件 `yacut` / `yacut.exe`（macOS / Windows / Linux）
-- **素材感知**：`probe` 读元数据、`inspect-video` 出 Contact Sheet 拼图、`extract-audio` 抽 ASR 音频、`audio analyze` 检静音气口与响度
-- **预检校验**：`validate --json` 字段级定位报错与 Preset 冲突预检、`presets` / `doctor` 环境自查
-- **合规导出**：`export --json` 支持 5 档工作流 + 17 档平台预设、两遍 LUFS 响度归一、字幕烧录/软封包与透明 Alpha 视频导出
+  subgraph Deliverables["交付产物"]
+    SDK["YACut SDK<br/>C++20 / iOS XCFramework / Android AAR"]
+    CLI["YACut CLI<br/>独立无头可执行程序 yacut"]
+    DECK["Review Deck (TODO)<br/>桌面独立 / App 嵌入审片台"]
+  end
 
-### YACut Review Deck（轻量审片台 · TODO）
-- **定位**：配合 AI Agent 剪辑工作流的轻量实时审片工具/组件（`--watch` 草稿热重载），既可桌面独立运行，也可直接植入桌面/移动端 App 复用（详见 [docs/preview_reviewer_requirements.md](docs/preview_reviewer_requirements.md)）
-- **规划能力**：逐帧步进与精确时间码检视、画布点选拾取（`hit_test`）、打点批注反馈给 Agent 精准修改、安全区与 A/B 对比
+  subgraph Core["YACut 统一引擎内核"]
+    ENG["声明式草稿 · 多轨合成 · 严肃色彩(HDR/ACES)<br/>.yafx GPU特效 · 文字字幕 · 硬件编解码 · 断点续导"]
+  end
+
+  A1 --> SDK
+  A2 --> CLI
+  A2 -. "热重载审片" .-> DECK
+  A3 --> SDK
+  A3 -. "内嵌审片组件" .-> DECK
+  SDK --> ENG
+  CLI --> ENG
+  DECK --> SDK
+```
+
+| 产物 | 交付形态与平台 | 定位与核心用途 | 状态 |
+| :--- | :--- | :--- | :---: |
+| **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐） | 嵌入式全端剪辑引擎库：实时预览、离屏抽帧、导出续导、画布拾取、性能遥测与进程内 AI CLI 会话 | ✅ |
+| **YACut CLI** | 独立无头命令行 `yacut` / `yacut.exe`（macOS / Windows / Linux） | 面向 AI Agent 与自动化流水线：素材探测、抽帧拼图、音频分析、字段级校验与 5 工作流 / 17 平台预设导出 | ✅ |
+| **YACut Review Deck** | 桌面独立工具 / 桌面与移动端可植入组件 | 配合 AI 剪辑的轻量审片台：`--watch` 热重载、逐帧步进、画布点选、打点批注反馈 Agent 与 A/B 对比（[需求文档](docs/preview_reviewer_requirements.md)） | ⏳ TODO |
 
 ---
 
 ## 快速开始（Quickstart）
 
-> 环境依赖：**C++20** 编译器（Clang 16+ / GCC 13+ / MSVC 19.36+）、**CMake >= 3.25**、**Ninja**、**FFmpeg** 开发库（桌面端可选 **OpenColorIO v2** 以开启 ACES 2.0）。
+### 1. 安装依赖并从源码构建
 
-### 1. 从源码构建（CLI + 桌面预览）
+需要 **C++20** 编译器（Clang 16+ / GCC 13+ / MSVC 19.36+）、**CMake >= 3.25**、**Ninja**、**FFmpeg** 开发库（桌面端可选 **OpenColorIO v2** 开启 ACES 2.0）。
+
+<details>
+<summary>各平台依赖安装命令（点击展开）</summary>
+
+```bash
+# macOS (Homebrew)
+brew install cmake ninja pkg-config ffmpeg opencolorio
+
+# Ubuntu / Debian
+sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+  libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
+  libopencolorio-dev libvulkan-dev glslang-tools libasound2-dev
+```
+
+</details>
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
@@ -67,15 +102,49 @@ cmake --build build
 ### 2. 30 秒跑通 CLI 闭环（探测 → 校验 → 导出）
 
 ```bash
-# 查看素材元数据
+# 1) 查看素材元数据（分辨率、帧率、旋转、HDR 色彩、音轨）
 ./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
 
-# 校验声明式草稿与导出预设兼容性
+# 2) 校验声明式草稿与导出预设兼容性
 ./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset web_compat_h264 --json
 
-# 离线导出成片（JSONL 流式输出进度）
+# 3) 离线导出成片（JSONL 流式输出进度）
 ./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset web_compat_h264 --json
 ```
+
+<details>
+<summary>最小声明式草稿（<code>draft.json</code>）与 SDK 内嵌调用示例</summary>
+
+```json
+{
+  "version": 1,
+  "canvas": { "width": 1280, "height": 720 },
+  "assets": {
+    "v1": { "path": "BigBuckBunny-720p-av.mp4" }
+  },
+  "tracks": [
+    {
+      "id": "main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c1", "type": "video", "asset": "v1", "layer": 0,
+          "timeline": { "start": 0, "end": 5000 },
+          "source": { "in": 0 }
+        }
+      ]
+    }
+  ]
+}
+```
+
+```cpp
+// 在移动端 / 桌面端 App 进程内直接执行同协议 CLI 会话（无需子进程）
+yacut::cli::CliSession session({.working_dir = workspace, .sandbox_root = workspace, .default_json = true});
+auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat_h264");
+```
+
+</details>
 
 ### 3. 启动实时预览（桌面 / iOS / Android）
 
@@ -147,7 +216,7 @@ cmake --build build
 
 ### `yacut` CLI 常用命令
 
-所有子命令支持 `--json` 结构化输出，退出码：`0` 成功 / `1` 运行时错误 / `2` 参数或预设错误 / `3` 草稿或预检校验失败。
+所有子命令支持 `--json` 结构化输出，退出码：`0` 成功 / `1` 运行时错误 / `2` 参数或预设错误 / `3` 草稿或预检校验失败 / `4` 已取消。
 
 ```bash
 # 环境自查与预设列表
@@ -171,6 +240,17 @@ cmake --build build/bench --target yacut_benchmark
 ./build/bench/benchmarks/yacut_benchmark --json --profile=macos-arm64-m1max-metal > build/bench/current.json
 python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1max-metal.json build/bench/current.json
 ```
+
+---
+
+## 文档索引
+
+| 分类 | 文档 |
+| :--- | :--- |
+| **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
+| **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
+| **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
+| **色彩、格式与合规** | [色彩管理](docs/color_management.md) · [高级调色](docs/advanced_color_grading_design.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) |
 
 ---
 
