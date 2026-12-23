@@ -175,6 +175,14 @@ if(YACUT_FFMPEG_FOUND)
     target_link_libraries(yacut_cli_sdk_tests PRIVATE YACut::yacut)
     target_compile_definitions(yacut_cli_sdk_tests PRIVATE
       YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    if(WIN32 AND YACUT_BUILD_SHARED)
+      add_custom_command(TARGET yacut_cli_sdk_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:yacut>"
+                "$<TARGET_FILE_DIR:yacut_cli_sdk_tests>"
+        COMMENT "Copying $<TARGET_FILE_NAME:yacut> alongside yacut_cli_sdk_tests.exe"
+        VERBATIM)
+    endif()
     yacut_set_project_options(yacut_cli_sdk_tests)
     add_test(NAME yacut_cli_sdk_tests COMMAND yacut_cli_sdk_tests)
     set_tests_properties(yacut_cli_sdk_tests PROPERTIES

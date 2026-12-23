@@ -113,8 +113,20 @@ struct CliSession::Impl {
 
     std::unique_ptr<ActiveRunGuard> run_guard;
     if (state) {
-      std::lock_guard<std::mutex> lock(state->mutex);
-      if (state->closed) {
+      bool is_closed = false;
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->closed) {
+          is_closed = true;
+        } else {
+          ++state->active_count;
+          const std::thread::id tid = std::this_thread::get_id();
+          state->active_threads.push_back(tid);
+          state->active_cancels.push_back(cancel_src);
+          run_guard = std::make_unique<ActiveRunGuard>(state, tid);
+        }
+      }
+      if (is_closed) {
         CliContext closed_ctx(result, options, working_dir, sandbox_root, default_json, cancel_src);
         const std::string_view cmd =
             args.empty() ? std::string_view("cli") : std::string_view(args[0]);
@@ -123,11 +135,6 @@ struct CliSession::Impl {
                                                  ExitCode::cancelled);
         return result;
       }
-      ++state->active_count;
-      const std::thread::id tid = std::this_thread::get_id();
-      state->active_threads.push_back(tid);
-      state->active_cancels.push_back(cancel_src);
-      run_guard = std::make_unique<ActiveRunGuard>(state, tid);
     }
 
     CliContext ctx(result, options, working_dir, sandbox_root, default_json, cancel_src);

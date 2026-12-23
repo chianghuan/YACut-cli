@@ -23,7 +23,10 @@ target_include_directories(yacut_cli_core PRIVATE "${CMAKE_BINARY_DIR}/generated
 target_include_directories(yacut_cli_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
 
 target_compile_features(yacut_cli_core PUBLIC cxx_std_20)
-target_link_libraries(yacut_cli_core PUBLIC yacut::editor)
+target_link_libraries(yacut_cli_core
+  PUBLIC yacut::editor
+  PRIVATE yacut::platform_default
+)
 
 if(TARGET yacut_update_build_info)
   add_dependencies(yacut_cli_core yacut_update_build_info)

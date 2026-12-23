@@ -40,3 +40,26 @@ elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
 elseif(UNIX)
   add_subdirectory(linux)
 endif()
+
+# 统一默认平台后端注册库：供 yacut_cli_core 与聚合库 YACut::yacut 单向依赖，
+# 避免静态库模式下（Linux GNU ld）libyacut.a <-> libyacut_cli_core.a 循环链接依赖。
+add_library(yacut_platform_default STATIC
+  default_backends.cpp
+)
+add_library(yacut::platform_default ALIAS yacut_platform_default)
+target_include_directories(yacut_platform_default PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>)
+target_link_libraries(yacut_platform_default PUBLIC yacut::core)
+if(WIN32 AND TARGET yacut::platform_windows)
+  target_link_libraries(yacut_platform_default PRIVATE yacut::platform_windows)
+  target_compile_definitions(yacut_platform_default PRIVATE YACUT_SDK_HAS_WINDOWS_BACKENDS=1)
+elseif(APPLE AND TARGET yacut::platform_apple)
+  target_link_libraries(yacut_platform_default PRIVATE yacut::platform_apple)
+  target_compile_definitions(yacut_platform_default PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
+elseif(ANDROID AND TARGET yacut::platform_android)
+  target_link_libraries(yacut_platform_default PRIVATE yacut::platform_android)
+  target_compile_definitions(yacut_platform_default PRIVATE YACUT_SDK_HAS_ANDROID_BACKENDS=1)
+elseif(UNIX AND TARGET yacut::platform_linux)
+  target_link_libraries(yacut_platform_default PRIVATE yacut::platform_linux)
+  target_compile_definitions(yacut_platform_default PRIVATE YACUT_SDK_HAS_LINUX_BACKENDS=1)
+endif()
+yacut_set_project_options(yacut_platform_default)

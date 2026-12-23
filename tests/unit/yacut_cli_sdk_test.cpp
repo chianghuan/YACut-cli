@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -18,6 +19,7 @@
 #include <nlohmann/json.hpp>
 
 #include "yacut/cli/cli.hpp"
+#include "yacut/config.hpp"
 
 namespace {
 
@@ -100,6 +102,22 @@ std::string quote_arg(std::string_view s) {
   }
   out.push_back('"');
   return out;
+}
+
+std::string cpu_export_preset_name() {
+#if YACUT_ALLOW_GPL_CODECS
+  return "web_compat_h264";
+#else
+  return "proxy_prores";
+#endif
+}
+
+std::string cpu_export_ext() {
+#if YACUT_ALLOW_GPL_CODECS
+  return ".mp4";
+#else
+  return ".mov";
+#endif
 }
 
 }  // namespace
@@ -269,7 +287,7 @@ TEST(YacutCliSdk, ConcurrentCommandsDoNotInterleaveOutput) {
 TEST(YacutCliSdk, ExportStreamingAndCancellation) {
   TempDirGuard tmp("cancel_export");
   const std::filesystem::path draft_path = tmp.dir / "long_draft.json";
-  const std::filesystem::path out_mp4 = tmp.dir / "cancelled.mp4";
+  const std::filesystem::path out_video = tmp.dir / ("cancelled" + cpu_export_ext());
   write_file_text(draft_path, make_draft_json("BigBuckBunny-720p.mp4", 8000));
 
   CliSessionConfig cfg{};
@@ -295,8 +313,8 @@ TEST(YacutCliSdk, ExportStreamingAndCancellation) {
   };
 
   const std::string cmd = "export " + quote_arg(draft_path.generic_string()) + " -o " +
-                          quote_arg(out_mp4.generic_string()) +
-                          " --preset web_compat_h264 --cpu --resource-root " +
+                          quote_arg(out_video.generic_string()) + " --preset " +
+                          cpu_export_preset_name() + " --cpu --resource-root " +
                           quote_arg(sample_media_root());
 
   // Fallback timer thread in case progress callback doesn't fire quickly on fast machines.
@@ -340,10 +358,11 @@ TEST(YacutCliSdk, DestroySessionConcurrentlyWithInFlightCommands) {
     cfg.default_json = true;
     auto session = std::make_shared<CliSession>(cfg);
 
-    const std::filesystem::path out_mp4 = tmp.dir / ("out_" + std::to_string(iter) + ".mp4");
+    const std::filesystem::path out_video =
+        tmp.dir / ("out_" + std::to_string(iter) + cpu_export_ext());
     const std::string export_cmd = "export " + quote_arg(draft_path.generic_string()) + " -o " +
-                                   quote_arg(out_mp4.generic_string()) +
-                                   " --preset web_compat_h264 --cpu --resource-root " +
+                                   quote_arg(out_video.generic_string()) + " --preset " +
+                                   cpu_export_preset_name() + " --cpu --resource-root " +
                                    quote_arg(sample_media_root());
     const std::string probe_cmd = "probe " + quote_arg(sample_mp4_path());
 

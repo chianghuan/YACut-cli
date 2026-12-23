@@ -169,6 +169,7 @@ if(TARGET yacut_editor)
   # 动态库模式下用 WHOLE_ARCHIVE 确保所有带 YACUT_API 的目标文件都被完整链接导出。
   set(_yacut_internal_libs
     yacut_cli_core
+    yacut_platform_default
     yacut_editor
     yacut_core
     yacut_text
@@ -182,19 +183,15 @@ if(TARGET yacut_editor)
   endif()
   if(WIN32 AND TARGET yacut_platform_windows)
     list(APPEND _yacut_internal_libs yacut_platform_windows)
-    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_WINDOWS_BACKENDS=1)
   elseif(APPLE AND TARGET yacut_platform_apple)
     list(APPEND _yacut_internal_libs yacut_platform_apple)
     if(IOS AND TARGET yacut_platform_ios)
       list(APPEND _yacut_internal_libs yacut_platform_ios)
     endif()
-    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
   elseif(ANDROID AND TARGET yacut_platform_android)
     list(APPEND _yacut_internal_libs yacut_platform_android)
-    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_ANDROID_BACKENDS=1)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)
-    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_LINUX_BACKENDS=1)
   endif()
 
   if(YACUT_BUILD_SHARED)
