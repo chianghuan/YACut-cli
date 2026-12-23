@@ -270,7 +270,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 
 | Category | Documents |
 | :--- | :--- |
-| **Planning & Release** | [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
+| **Planning & Release** | [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Workflow & Export Presets](docs/workflow_and_export_presets.md) · [Cover Export & Platform Specs](docs/cover_export_design.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
 | **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) |
 | **Draft, Effects & Plugins** | [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) |
 | **Color, Formats & Licensing** | [Color Management](docs/color_management.md) · [Advanced Color Grading](docs/advanced_color_grading_design.md) · [Format & Compliance Matrix](docs/media_format_support_matrix.md) · [Algorithm & Platform License Matrix](docs/platform_av_algorithm_matrix.md) |

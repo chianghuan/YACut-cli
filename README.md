@@ -268,7 +268,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 
 | 分类 | 文档 |
 | :--- | :--- |
-| **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
+| **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
 | **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
 | **色彩、格式与合规** | [色彩管理](docs/color_management.md) · [高级调色](docs/advanced_color_grading_design.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) |

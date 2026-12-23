@@ -2,7 +2,7 @@
 
 > **状态**：已落地（`src/yacut/editor/presets.{hpp,cpp}` 与 `tests/unit/presets_test.cpp`）  
 > **关联模块**：`yacut::editor`、`yacut::core`、`yacut::hal`、`yacut::draft`  
-> **关联文档**：[export.md](export.md)、[media_format_support_matrix.md](media_format_support_matrix.md)、[roadmap.md](roadmap.md)
+> **关联文档**：[export.md](export.md)、[cover_export_design.md](cover_export_design.md)、[media_format_support_matrix.md](media_format_support_matrix.md)、[roadmap.md](roadmap.md)
 
 ---
 
@@ -74,6 +74,7 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 3. **Editor 与 Export 跨层一致性校验（已落地）**：`validate_preset_compatibility()` 已在 `src/yacut/editor/presets.{hpp,cpp}` 实现，可在导出启动前检测 Editor（如 `bt709_sdr` / `bit8`）与 HDR10/HLG 导出配置错配、以及 `-DYACUT_ALLOW_GPL_CODECS=OFF` 无硬编选 HEVC 等场景并提前告警。
 4. **自动码率估算未区分 HDR 10-bit 与平台 VBV 约束**：`estimate_auto_video_bitrate`（`src/yacut/hal/video_encoder.hpp`）为线性 `width * height * fps * bpp`，平台级 Export Preset 宜直接给出经过验证的 VBR（`target_bitrate_bps` + `max_bitrate_bps`）或 CQ 参数。
 5. **草稿 JSON 尚无工程级 Workflow 元数据**：`draft_json_codec.cpp` 目前顶层仅解析 `version`、`canvas`、`assets`、`tracks`、`params`，仍不含 `fps` / `workflow_preset`；后续 CLI / Agent 场景如需草稿自包含工作流配置，可作为可选字段扩展。
+6. **平台封面交付规范与导出联动待落地**：当前 Export Preset 覆盖了视频、色彩、响度与音频规格，各平台封面（YouTube / B站 / 抖音·TikTok / 小红书 / 微信视频号 / Reels / 播客）的技术格式、安全区与外置/内嵌导出设计已沉淀于 [cover_export_design.md](cover_export_design.md)，后续随 `ExportCoverOptions` 接入。
 
 ---
 
