@@ -265,8 +265,9 @@ def main(argv: Sequence[str]) -> int:
         "--ignore",
         # cocoa_window / win32_window 是 pimpl 惯用法在两个平台的必然对称（类尾声明、
         # 私有 impl_ 与 friend 完全同构），抽出来只能靠宏或 CRTP，可读性反而下降。
+        # ohos/ 为鸿蒙平台独立后端实现，按平台目录隔离忽略重复检查。
         default="**/build/**,**/third_party/**,**/shaders/**,**/*_shaders.hpp,"
-        "**/cocoa_window.hpp,**/win32_window.hpp",
+        "**/cocoa_window.hpp,**/win32_window.hpp,**/ohos/**,**/OHOS/**",
         help="忽略的文件 glob（逗号分隔）",
     )
     parser.add_argument(
