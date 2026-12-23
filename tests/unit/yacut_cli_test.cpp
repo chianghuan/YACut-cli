@@ -15,6 +15,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "yacut/config.hpp"
+
 #if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -499,12 +501,18 @@ TEST(YacutCli, ExtractAudioJson) {
 TEST(YacutCli, ExportShortDraftWebCompatH264Jsonl) {
   TempDirGuard tmp("export");
   const std::filesystem::path draft_path = tmp.dir / "short_1s.json";
-  const std::filesystem::path out_mp4 = tmp.dir / "exported.mp4";
+#if YACUT_ALLOW_GPL_CODECS
+  const std::filesystem::path out_video = tmp.dir / "exported.mp4";
+  const std::string preset = "web_compat_h264";
+#else
+  const std::filesystem::path out_video = tmp.dir / "exported.mov";
+  const std::string preset = "proxy_prores";
+#endif
   write_file_text(draft_path, make_short_draft_json("BigBuckBunny-720p.mp4"));
 
   const ProcessResult res = run_cli_process(
-      {"export", draft_path.generic_string(), "-o", out_mp4.generic_string(), "--preset",
-       "web_compat_h264", "--resource-root", sample_media_root(), "--json"});
+      {"export", draft_path.generic_string(), "-o", out_video.generic_string(), "--preset",
+       preset, "--resource-root", sample_media_root(), "--json"});
   ASSERT_EQ(res.exit_code, 0);
 
   // Every non-empty stdout line must be a valid JSON object; final line is event == "result".
@@ -527,8 +535,8 @@ TEST(YacutCli, ExportShortDraftWebCompatH264Jsonl) {
   EXPECT_EQ(final_event.at("command").get<std::string>(), "export");
   EXPECT_TRUE(final_event.at("data").at("bytes_written").get<std::uint64_t>() > 0U);
   EXPECT_TRUE(final_event.at("data").at("committed_frames").get<std::uint64_t>() > 0U);
-  ASSERT_TRUE(std::filesystem::exists(out_mp4));
-  EXPECT_TRUE(std::filesystem::file_size(out_mp4) > 1024U);
+  ASSERT_TRUE(std::filesystem::exists(out_video));
+  EXPECT_TRUE(std::filesystem::file_size(out_video) > 1024U);
 }
 
 TEST(YacutCli, AudioAnalyzeJson) {

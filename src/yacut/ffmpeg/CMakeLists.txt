@@ -7,6 +7,11 @@
 find_package(FFMPEG QUIET)
 
 if(NOT FFMPEG_FOUND)
+  if(YACUT_REQUIRE_FFMPEG)
+    message(FATAL_ERROR
+      "YACUT_REQUIRE_FFMPEG=ON，但未找到 FFmpeg（需要 libavformat>=59 / libavcodec>=59 / libavutil>=57 / libswresample>=4）。"
+      "请通过 CMAKE_PREFIX_PATH / FFMPEG_ROOT / FFMPEG_DIR 或 pkg-config 提供 FFmpeg。")
+  endif()
   message(WARNING
     "FFmpeg 未找到（需要 libavformat>=59 / libavcodec>=59 / libavutil>=57 / libswresample>=4）："
     "跳过 yacut_ffmpeg，容器读写与软解码不可用。")

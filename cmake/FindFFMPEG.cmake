@@ -39,13 +39,112 @@ if(PkgConfig_FOUND)
 endif()
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(FFMPEG REQUIRED_VARS FFMPEG_PC_FOUND)
+
+if(FFMPEG_PC_FOUND)
+  find_package_handle_standard_args(FFMPEG REQUIRED_VARS FFMPEG_PC_FOUND)
+  if(FFMPEG_FOUND)
+    add_library(FFMPEG::FFMPEG INTERFACE IMPORTED)
+    target_link_libraries(FFMPEG::FFMPEG INTERFACE PkgConfig::FFMPEG_PC)
+    set(FFMPEG_INCLUDE_DIRS "${FFMPEG_PC_INCLUDE_DIRS}")
+    set(FFMPEG_LIBRARIES "${FFMPEG_PC_LINK_LIBRARIES}")
+    set(FFMPEG_VERSION "${FFMPEG_PC_libavformat_VERSION}")
+    mark_as_advanced(FFMPEG_INCLUDE_DIRS FFMPEG_LIBRARIES)
+  endif()
+  return()
+endif()
+
+# 3) 直接头文件 + 导入库回退（适配 Windows MSVC + vcpkg 等无 pkg-config / 无 FFmpegConfig.cmake 环境）。
+set(_ffmpeg_hints "")
+if(FFMPEG_ROOT)
+  list(APPEND _ffmpeg_hints "${FFMPEG_ROOT}")
+endif()
+if(DEFINED ENV{FFMPEG_ROOT} AND NOT "$ENV{FFMPEG_ROOT}" STREQUAL "")
+  list(APPEND _ffmpeg_hints "$ENV{FFMPEG_ROOT}")
+endif()
+
+find_path(FFMPEG_INCLUDE_DIR
+  NAMES libavformat/avformat.h
+  HINTS ${_ffmpeg_hints}
+  PATH_SUFFIXES include
+)
+find_library(FFMPEG_AVFORMAT_LIBRARY
+  NAMES avformat libavformat
+  HINTS ${_ffmpeg_hints}
+  PATH_SUFFIXES lib
+)
+find_library(FFMPEG_AVCODEC_LIBRARY
+  NAMES avcodec libavcodec
+  HINTS ${_ffmpeg_hints}
+  PATH_SUFFIXES lib
+)
+find_library(FFMPEG_AVUTIL_LIBRARY
+  NAMES avutil libavutil
+  HINTS ${_ffmpeg_hints}
+  PATH_SUFFIXES lib
+)
+find_library(FFMPEG_SWRESAMPLE_LIBRARY
+  NAMES swresample libswresample
+  HINTS ${_ffmpeg_hints}
+  PATH_SUFFIXES lib
+)
+
+set(_ffmpeg_version_ok FALSE)
+set(_ffmpeg_detected_version "")
+if(FFMPEG_INCLUDE_DIR)
+  set(_avformat_ver_header "")
+  if(EXISTS "${FFMPEG_INCLUDE_DIR}/libavformat/version_major.h")
+    set(_avformat_ver_header "${FFMPEG_INCLUDE_DIR}/libavformat/version_major.h")
+  elseif(EXISTS "${FFMPEG_INCLUDE_DIR}/libavformat/version.h")
+    set(_avformat_ver_header "${FFMPEG_INCLUDE_DIR}/libavformat/version.h")
+  endif()
+  if(_avformat_ver_header)
+    file(STRINGS "${_avformat_ver_header}" _avformat_major_line
+      REGEX "^#define[ \t]+LIBAVFORMAT_VERSION_MAJOR[ \t]+[0-9]+")
+    if(_avformat_major_line MATCHES "LIBAVFORMAT_VERSION_MAJOR[ \t]+([0-9]+)")
+      set(_avformat_major "${CMAKE_MATCH_1}")
+      set(_ffmpeg_detected_version "${_avformat_major}")
+      if(_avformat_major GREATER_EQUAL 59)
+        set(_ffmpeg_version_ok TRUE)
+      endif()
+    endif()
+  endif()
+endif()
+
+if(_ffmpeg_version_ok)
+  find_package_handle_standard_args(FFMPEG
+    REQUIRED_VARS
+      FFMPEG_INCLUDE_DIR
+      FFMPEG_AVFORMAT_LIBRARY
+      FFMPEG_AVCODEC_LIBRARY
+      FFMPEG_AVUTIL_LIBRARY
+      FFMPEG_SWRESAMPLE_LIBRARY
+    VERSION_VAR _ffmpeg_detected_version
+  )
+else()
+  set(FFMPEG_FOUND FALSE)
+endif()
 
 if(FFMPEG_FOUND)
+  set(FFMPEG_INCLUDE_DIRS "${FFMPEG_INCLUDE_DIR}")
+  set(FFMPEG_LIBRARIES
+    "${FFMPEG_AVFORMAT_LIBRARY}"
+    "${FFMPEG_AVCODEC_LIBRARY}"
+    "${FFMPEG_AVUTIL_LIBRARY}"
+    "${FFMPEG_SWRESAMPLE_LIBRARY}"
+  )
+  set(FFMPEG_VERSION "${_ffmpeg_detected_version}")
   add_library(FFMPEG::FFMPEG INTERFACE IMPORTED)
-  target_link_libraries(FFMPEG::FFMPEG INTERFACE PkgConfig::FFMPEG_PC)
-  set(FFMPEG_INCLUDE_DIRS "${FFMPEG_PC_INCLUDE_DIRS}")
-  set(FFMPEG_LIBRARIES "${FFMPEG_PC_LINK_LIBRARIES}")
-  set(FFMPEG_VERSION "${FFMPEG_PC_libavformat_VERSION}")
-  mark_as_advanced(FFMPEG_INCLUDE_DIRS FFMPEG_LIBRARIES)
+  set_target_properties(FFMPEG::FFMPEG PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${FFMPEG_INCLUDE_DIRS}"
+    INTERFACE_LINK_LIBRARIES "${FFMPEG_LIBRARIES}"
+  )
+  mark_as_advanced(
+    FFMPEG_INCLUDE_DIR
+    FFMPEG_AVFORMAT_LIBRARY
+    FFMPEG_AVCODEC_LIBRARY
+    FFMPEG_AVUTIL_LIBRARY
+    FFMPEG_SWRESAMPLE_LIBRARY
+    FFMPEG_INCLUDE_DIRS
+    FFMPEG_LIBRARIES
+  )
 endif()

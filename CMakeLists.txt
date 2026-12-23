@@ -30,6 +30,7 @@ option(YACUT_BUILD_IOS_PREVIEW "构建 iOS 预览 App（apps/ios_preview，需�
 option(YACUT_BUILD_CLI "构建独立命令行工具 yacut" ON)
 option(YACUT_BUILD_SHARED "将主库 YACut::yacut 构建为动态库（OFF 时构建静态库）" ON)
 option(YACUT_ALLOW_GPL_CODECS "允许 GPL 视频软编（libx264/libx265）；商业闭源发版必须设为 OFF" ON)
+option(YACUT_REQUIRE_FFMPEG "强制要求 FFmpeg 可用（缺失时配置直接失败，防止 CI/发版静默跳过 SDK 与 CLI）" OFF)
 option(YACUT_ENABLE_OCIO "桌面端启用 OpenColorIO v2（BSD-3，ACES 2.0 内置配置与外部 .ocio 加载；移动端自动关闭）" ON)
 option(YACUT_RELEASE_ASSERT_OCIO "发布构建强制要求 OpenColorIO 可用（缺包时配置直接失败，防止发布物静默缺失色彩管理能力）" OFF)
 
