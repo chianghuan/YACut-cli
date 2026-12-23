@@ -1,14 +1,15 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "cli_common.hpp"
+#include "cli_internal.hpp"
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <iomanip>
-#include <iostream>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,14 +22,14 @@
 namespace yacut::cli {
 namespace {
 
-ExitCode emit_export_result(bool json_mode, bool ok, const json& payload, ExitCode code) {
+ExitCode emit_export_result(CliContext& ctx, bool json_mode, bool ok, const json& payload,
+                            ExitCode code) {
   if (json_mode) {
     json line = payload;
     line["event"] = "result";
     line["ok"] = ok;
     line["command"] = "export";
-    std::cout << line.dump() << "\n";
-    std::cout.flush();
+    ctx.write_stdout(line.dump() + "\n");
   }
   return code;
 }
@@ -115,11 +116,11 @@ bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) noexcep
 
 // ---- Subcommand: validate --------------------------------------------------
 
-ExitCode cmd_validate(const std::vector<std::string>& args) {
-  const bool json_any = has_json_flag(args);
-  bool json_mode = false;
-  std::string draft_path;
-  std::string resource_root;
+ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args) {
+  const bool json_any = ctx.effective_json(args);
+  bool json_mode = ctx.default_json();
+  std::string raw_draft_path;
+  std::string raw_resource_root;
   std::string workflow_name;
   std::string preset_name;
 
@@ -128,37 +129,57 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
     if (arg == "--json") {
       json_mode = true;
     } else if (arg == "--help" || arg == "-h") {
-      std::cout << "Usage: yacut validate <draft.json> [--resource-root <dir>]\n"
-                   "  [--workflow <id>] [--preset <id>] [--json]\n";
+      ctx.write_stdout(
+          "Usage: yacut validate <draft.json> [--resource-root <dir>]\n"
+          "  [--workflow <id>] [--preset <id>] [--json]\n");
       return ExitCode::ok;
     } else if (arg == "--resource-root" && i + 1 < args.size()) {
-      resource_root = args[++i];
+      raw_resource_root = args[++i];
     } else if (arg == "--workflow" && i + 1 < args.size()) {
       workflow_name = args[++i];
     } else if (arg == "--preset" && i + 1 < args.size()) {
       preset_name = args[++i];
     } else if (!arg.empty() && arg[0] == '-') {
-      return emit_error(json_any, "validate", "invalid_argument",
-                        "unknown or incomplete option: " + arg, ExitCode::usage_error);
-    } else if (draft_path.empty()) {
-      draft_path = arg;
+      return ctx.emit_error(json_any, "validate", "invalid_argument",
+                            "unknown or incomplete option: " + arg, ExitCode::usage_error);
+    } else if (raw_draft_path.empty()) {
+      raw_draft_path = arg;
     } else {
-      return emit_error(json_any, "validate", "invalid_argument",
-                        "unexpected extra argument: " + arg, ExitCode::usage_error);
+      return ctx.emit_error(json_any, "validate", "invalid_argument",
+                            "unexpected extra argument: " + arg, ExitCode::usage_error);
     }
   }
 
-  if (draft_path.empty()) {
-    return emit_error(json_mode, "validate", "missing_argument",
-                      "missing required <draft.json> argument", ExitCode::usage_error);
+  if (raw_draft_path.empty()) {
+    return ctx.emit_error(json_mode, "validate", "missing_argument",
+                          "missing required <draft.json> argument", ExitCode::usage_error);
+  }
+
+  std::string path_err_code;
+  std::string path_err_msg;
+  const auto resolved_draft = ctx.resolve_path(raw_draft_path, path_err_code, path_err_msg);
+  if (!resolved_draft.has_value()) {
+    return ctx.emit_error(json_mode, "validate", path_err_code, path_err_msg,
+                          ExitCode::usage_error);
+  }
+  const std::string& draft_path = *resolved_draft;
+
+  std::string resource_root;
+  if (!raw_resource_root.empty()) {
+    const auto resolved_root = ctx.resolve_path(raw_resource_root, path_err_code, path_err_msg);
+    if (!resolved_root.has_value()) {
+      return ctx.emit_error(json_mode, "validate", path_err_code, path_err_msg,
+                            ExitCode::usage_error);
+    }
+    resource_root = *resolved_root;
   }
 
   editor::EditorConfig editor_cfg{};
   if (!workflow_name.empty()) {
     const auto wf = editor::parse_workflow_preset(workflow_name);
     if (!wf.has_value()) {
-      return emit_error(json_mode, "validate", "invalid_preset",
-                        "unknown workflow preset: " + workflow_name, ExitCode::usage_error);
+      return ctx.emit_error(json_mode, "validate", "invalid_preset",
+                            "unknown workflow preset: " + workflow_name, ExitCode::usage_error);
     }
     editor_cfg = editor::make_editor_config(*wf);
   }
@@ -167,16 +188,20 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
   if (!preset_name.empty()) {
     const auto ep = editor::parse_export_preset(preset_name);
     if (!ep.has_value()) {
-      return emit_error(json_mode, "validate", "invalid_preset",
-                        "unknown export preset: " + preset_name, ExitCode::usage_error);
+      return ctx.emit_error(json_mode, "validate", "invalid_preset",
+                            "unknown export preset: " + preset_name, ExitCode::usage_error);
     }
     export_cfg = editor::make_export_config(*ep);
+  }
+
+  if (ctx.is_cancelled()) {
+    return ctx.emit_cancelled(json_mode, "validate");
   }
 
   std::string read_err;
   const std::optional<std::string> draft_json = read_text_file(draft_path, read_err);
   if (!draft_json.has_value()) {
-    return emit_error(json_mode, "validate", "io_error", read_err, ExitCode::runtime_error);
+    return ctx.emit_error(json_mode, "validate", "io_error", read_err, ExitCode::runtime_error);
   }
 
   const std::string res_root = resolve_resource_root(draft_path, resource_root);
@@ -261,49 +286,53 @@ ExitCode cmd_validate(const std::vector<std::string>& args) {
 
   if (!valid) {
     if (json_mode) {
-      return emit_error(true, "validate", "validation_failed",
-                        "draft validation failed with " + std::to_string(errors.size()) +
-                            " error(s)",
-                        ExitCode::validation_error, data);
+      return ctx.emit_error(true, "validate", "validation_failed",
+                            "draft validation failed with " + std::to_string(errors.size()) +
+                                " error(s)",
+                            ExitCode::validation_error, data);
     }
-    std::cerr << "Validation failed (" << errors.size() << " error(s)):\n";
+    std::ostringstream err;
+    err << "Validation failed (" << errors.size() << " error(s)):\n";
     for (const auto& e : errors) {
       const std::string path = e.value("path", "");
-      std::cerr << "  [error] " << e.value("code", "");
+      err << "  [error] " << e.value("code", "");
       if (!path.empty()) {
-        std::cerr << " (" << path << ")";
+        err << " (" << path << ")";
       }
-      std::cerr << ": " << e.value("message", "") << "\n";
+      err << ": " << e.value("message", "") << "\n";
       const std::string hint = e.value("hint", "");
       if (!hint.empty()) {
-        std::cerr << "          hint: " << hint << "\n";
+        err << "          hint: " << hint << "\n";
       }
     }
+    ctx.write_stderr(err.str());
     return ExitCode::validation_error;
   }
 
   if (json_mode) {
-    emit_json_ok("validate", data);
+    ctx.emit_json_ok("validate", data);
   } else {
-    std::cout << "Draft valid (" << canvas_w << "x" << canvas_h << ")";
+    std::ostringstream out;
+    out << "Draft valid (" << canvas_w << "x" << canvas_h << ")";
     if (!warnings.empty()) {
-      std::cout << " with " << warnings.size() << " warning(s)";
+      out << " with " << warnings.size() << " warning(s)";
     }
-    std::cout << ".\n";
+    out << ".\n";
+    ctx.write_stdout(out.str());
   }
   return ExitCode::ok;
 }
 
 // ---- Subcommand: export ----------------------------------------------------
 
-ExitCode cmd_export(const std::vector<std::string>& args) {
-  const bool json_any = has_json_flag(args);
-  bool json_mode = false;
-  std::string draft_path;
-  std::string output_path;
+ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args) {
+  const bool json_any = ctx.effective_json(args);
+  bool json_mode = ctx.default_json();
+  std::string raw_draft_path;
+  std::string raw_output_path;
   std::string workflow_name;
   std::string preset_name;
-  std::string resource_root;
+  std::string raw_resource_root;
   std::optional<std::uint32_t> width;
   std::optional<std::uint32_t> height;
   std::optional<core::RationalFps> fps;
@@ -323,15 +352,16 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
     if (arg == "--json") {
       json_mode = true;
     } else if (arg == "--help" || arg == "-h") {
-      std::cout << "Usage: yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
-                   "  [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
-                   "  [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
-                   "  [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt]\n"
-                   "  [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>]\n"
-                   "  [--resource-root <dir>] [--json]\n";
+      ctx.write_stdout(
+          "Usage: yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
+          "  [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
+          "  [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
+          "  [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt]\n"
+          "  [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>]\n"
+          "  [--resource-root <dir>] [--json]\n");
       return ExitCode::ok;
     } else if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
-      output_path = args[++i];
+      raw_output_path = args[++i];
     } else if (arg == "--workflow" && i + 1 < args.size()) {
       workflow_name = args[++i];
     } else if (arg == "--preset" && i + 1 < args.size()) {
@@ -339,38 +369,38 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
     } else if (arg == "--width" && i + 1 < args.size()) {
       width = parse_integer<std::uint32_t>(args[++i]);
       if (!width.has_value() || *width == 0U) {
-        return emit_error(json_any, "export", "invalid_argument", "invalid --width value",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --width value",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--height" && i + 1 < args.size()) {
       height = parse_integer<std::uint32_t>(args[++i]);
       if (!height.has_value() || *height == 0U) {
-        return emit_error(json_any, "export", "invalid_argument", "invalid --height value",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --height value",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--fps" && i + 1 < args.size()) {
       fps = parse_fps(args[++i]);
       if (!fps.has_value()) {
-        return emit_error(json_any, "export", "invalid_argument",
-                          "invalid --fps value (expected N or N/D)", ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument",
+                              "invalid --fps value (expected N or N/D)", ExitCode::usage_error);
       }
     } else if (arg == "--bitrate" && i + 1 < args.size()) {
       bitrate = parse_integer<std::uint64_t>(args[++i]);
       if (!bitrate.has_value() || *bitrate == 0ULL) {
-        return emit_error(json_any, "export", "invalid_argument", "invalid --bitrate value",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --bitrate value",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--in" && i + 1 < args.size()) {
       in_ms = parse_integer<std::int64_t>(args[++i]);
       if (!in_ms.has_value() || *in_ms < 0) {
-        return emit_error(json_any, "export", "invalid_argument", "invalid --in value",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --in value",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--out" && i + 1 < args.size()) {
       out_ms = parse_integer<std::int64_t>(args[++i]);
       if (!out_ms.has_value() || *out_ms < 0) {
-        return emit_error(json_any, "export", "invalid_argument", "invalid --out value",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --out value",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--no-video") {
       no_video = true;
@@ -381,54 +411,80 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
     } else if (arg == "--subtitles" && i + 1 < args.size()) {
       subtitle_mode = parse_subtitle_mode(args[++i]);
       if (!subtitle_mode.has_value()) {
-        return emit_error(json_any, "export", "invalid_argument",
-                          "invalid --subtitles value (expected burn|soft|none)",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument",
+                              "invalid --subtitles value (expected burn|soft|none)",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--subtitle-codec" && i + 1 < args.size()) {
       subtitle_codec = parse_subtitle_codec(args[++i]);
       if (!subtitle_codec.has_value()) {
-        return emit_error(json_any, "export", "invalid_argument",
-                          "invalid --subtitle-codec value (expected auto|mov_text|srt|ass|vtt)",
-                          ExitCode::usage_error);
+        return ctx.emit_error(
+            json_any, "export", "invalid_argument",
+            "invalid --subtitle-codec value (expected auto|mov_text|srt|ass|vtt)",
+            ExitCode::usage_error);
       }
     } else if (arg == "--subtitle-sidecar" && i + 1 < args.size()) {
       subtitle_sidecar = parse_subtitle_sidecar(args[++i]);
       if (!subtitle_sidecar.has_value()) {
-        return emit_error(json_any, "export", "invalid_argument",
-                          "invalid --subtitle-sidecar value (expected none|srt|vtt|ass)",
-                          ExitCode::usage_error);
+        return ctx.emit_error(json_any, "export", "invalid_argument",
+                              "invalid --subtitle-sidecar value (expected none|srt|vtt|ass)",
+                              ExitCode::usage_error);
       }
     } else if (arg == "--subtitle-tracks" && i + 1 < args.size()) {
       subtitle_tracks = split_csv_ids(args[++i]);
     } else if (arg == "--resource-root" && i + 1 < args.size()) {
-      resource_root = args[++i];
+      raw_resource_root = args[++i];
     } else if (!arg.empty() && arg[0] == '-') {
-      return emit_error(json_any, "export", "invalid_argument",
-                        "unknown or incomplete option: " + arg, ExitCode::usage_error);
-    } else if (draft_path.empty()) {
-      draft_path = arg;
+      return ctx.emit_error(json_any, "export", "invalid_argument",
+                            "unknown or incomplete option: " + arg, ExitCode::usage_error);
+    } else if (raw_draft_path.empty()) {
+      raw_draft_path = arg;
     } else {
-      return emit_error(json_any, "export", "invalid_argument",
-                        "unexpected extra argument: " + arg, ExitCode::usage_error);
+      return ctx.emit_error(json_any, "export", "invalid_argument",
+                            "unexpected extra argument: " + arg, ExitCode::usage_error);
     }
   }
 
-  if (draft_path.empty() || output_path.empty()) {
-    return emit_error(json_mode, "export", "missing_argument",
-                      "export requires <draft.json> and -o <out>", ExitCode::usage_error);
+  if (raw_draft_path.empty() || raw_output_path.empty()) {
+    return ctx.emit_error(json_mode, "export", "missing_argument",
+                          "export requires <draft.json> and -o <out>", ExitCode::usage_error);
   }
   if (in_ms.has_value() && out_ms.has_value() && *out_ms > 0 && *out_ms <= *in_ms) {
-    return emit_error(json_mode, "export", "invalid_argument",
-                      "--out must be greater than --in", ExitCode::usage_error);
+    return ctx.emit_error(json_mode, "export", "invalid_argument",
+                          "--out must be greater than --in", ExitCode::usage_error);
+  }
+
+  std::string path_err_code;
+  std::string path_err_msg;
+  const auto resolved_draft = ctx.resolve_path(raw_draft_path, path_err_code, path_err_msg);
+  if (!resolved_draft.has_value()) {
+    return ctx.emit_error(json_mode, "export", path_err_code, path_err_msg,
+                          ExitCode::usage_error);
+  }
+  const auto resolved_output = ctx.resolve_path(raw_output_path, path_err_code, path_err_msg);
+  if (!resolved_output.has_value()) {
+    return ctx.emit_error(json_mode, "export", path_err_code, path_err_msg,
+                          ExitCode::usage_error);
+  }
+  const std::string& draft_path = *resolved_draft;
+  const std::string& output_path = *resolved_output;
+
+  std::string resource_root;
+  if (!raw_resource_root.empty()) {
+    const auto resolved_root = ctx.resolve_path(raw_resource_root, path_err_code, path_err_msg);
+    if (!resolved_root.has_value()) {
+      return ctx.emit_error(json_mode, "export", path_err_code, path_err_msg,
+                            ExitCode::usage_error);
+    }
+    resource_root = *resolved_root;
   }
 
   editor::EditorConfig editor_cfg{};
   if (!workflow_name.empty()) {
     const auto wf = editor::parse_workflow_preset(workflow_name);
     if (!wf.has_value()) {
-      return emit_error(json_mode, "export", "invalid_preset",
-                        "unknown workflow preset: " + workflow_name, ExitCode::usage_error);
+      return ctx.emit_error(json_mode, "export", "invalid_preset",
+                            "unknown workflow preset: " + workflow_name, ExitCode::usage_error);
     }
     editor_cfg = editor::make_editor_config(*wf);
   }
@@ -440,8 +496,8 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   if (!preset_name.empty()) {
     const auto ep = editor::parse_export_preset(preset_name);
     if (!ep.has_value()) {
-      return emit_error(json_mode, "export", "invalid_preset",
-                        "unknown export preset: " + preset_name, ExitCode::usage_error);
+      return ctx.emit_error(json_mode, "export", "invalid_preset",
+                            "unknown export preset: " + preset_name, ExitCode::usage_error);
     }
     export_cfg = editor::make_export_config(*ep, output_path);
   } else {
@@ -470,17 +526,28 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   if (subtitle_sidecar.has_value()) export_cfg.subtitle.sidecar_format = *subtitle_sidecar;
   if (subtitle_tracks.has_value()) export_cfg.subtitle.track_ids = *subtitle_tracks;
 
+  if (ctx.is_cancelled()) {
+    if (json_mode) {
+      return emit_export_result(
+          ctx, true, false,
+          {{"error", {{"code", "cancelled"}, {"message", "export cancelled"}}}},
+          ExitCode::cancelled);
+    }
+    ctx.write_stderr("Error [cancelled]: export cancelled\n");
+    return ExitCode::cancelled;
+  }
+
   std::string err_code;
   std::string err_msg;
   auto opened = open_draft_editor(draft_path, resource_root, editor_cfg, !cpu_only,
                                   err_code, err_msg);
   if (!opened.has_value()) {
     if (json_mode) {
-      return emit_export_result(true, false,
+      return emit_export_result(ctx, true, false,
                                 {{"error", {{"code", err_code}, {"message", err_msg}}}},
                                 ExitCode::runtime_error);
     }
-    std::cerr << "Error [" << err_code << "]: " << err_msg << "\n";
+    ctx.write_stderr("Error [" + err_code + "]: " + err_msg + "\n");
     return ExitCode::runtime_error;
   }
 
@@ -513,19 +580,21 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
     }
     if (json_mode) {
       return emit_export_result(
-          true, false,
+          ctx, true, false,
           {
               {"error", {{"code", "preflight_failed"}, {"message", first_err}}},
               {"data", {{"diagnostics", preflight_diag}, {"warnings", warnings_json}}},
           },
           ExitCode::validation_error);
     }
-    std::cerr << "Preflight failed:\n";
+    std::ostringstream err;
+    err << "Preflight failed:\n";
     for (const auto& d : preflight.diagnostics) {
       if (d.severity == editor::PreflightSeverity::error) {
-        std::cerr << "  [error] " << d.code << ": " << d.message << "\n";
+        err << "  [error] " << d.code << ": " << d.message << "\n";
       }
     }
+    ctx.write_stderr(err.str());
     return ExitCode::validation_error;
   }
 
@@ -535,19 +604,18 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
                             std::string(core::error_message(attach_st.error()));
     if (json_mode) {
       return emit_export_result(
-          true, false,
+          ctx, true, false,
           {{"error", {{"code", error_code_slug(attach_st.error())}, {"message", msg}}}},
           ExitCode::runtime_error);
     }
-    std::cerr << "Error [" << error_code_slug(attach_st.error()) << "]: " << msg << "\n";
+    ctx.write_stderr("Error [" + std::string(error_code_slug(attach_st.error())) + "]: " + msg +
+                     "\n");
     return ExitCode::runtime_error;
   }
 
-  std::mutex io_mutex;
   auto on_progress = [&](const editor::ExportSnapshot& snap) {
     const std::int64_t pts_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(snap.exported_pts).count();
-    std::lock_guard<std::mutex> lock(io_mutex);
     if (json_mode) {
       const json evt = {
           {"event", "progress"},
@@ -555,24 +623,78 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
           {"frames", snap.committed_frames},
           {"pts_ms", pts_ms},
       };
-      std::cout << evt.dump() << "\n";
-      std::cout.flush();
+      ctx.write_stdout(evt.dump() + "\n");
     } else {
-      std::cerr << "\rExporting: " << std::fixed << std::setprecision(1)
-                << (snap.progress * 100.0) << "% (" << snap.committed_frames << " frames, "
-                << pts_ms << " ms)" << std::flush;
+      std::ostringstream line;
+      line << "\rExporting: " << std::fixed << std::setprecision(1) << (snap.progress * 100.0)
+           << "% (" << snap.committed_frames << " frames, " << pts_ms << " ms)";
+      ctx.write_stderr(line.str());
     }
   };
 
-  core::Status st = ed.exporter().start(on_progress);
-  if (st.ok()) {
-    st = ed.exporter().wait();
+  core::Status st{};
+  editor::ExportSnapshot final_snap{};
+  {
+    // Keep all YACutEditor / YACutExporter calls strictly on this thread (thread-compatible
+    // contract). CliCancelSource::cancel() only wakes our condvar — never blocks UI/callback
+    // threads and never self-deadlocks if invoked from inside on_stdout / ProgressCallback.
+    std::mutex wait_mu;
+    std::condition_variable wait_cv;
+    bool cancel_notified = false;
+    {
+      ScopedCancelHook cancel_hook(ctx.cancel_source(), [&]() {
+        {
+          std::lock_guard<std::mutex> lock(wait_mu);
+          cancel_notified = true;
+        }
+        wait_cv.notify_all();
+      });
+      if (ctx.is_cancelled()) {
+        st = core::ErrorCode::cancelled;
+      } else {
+        st = ed.exporter().start(on_progress);
+        if (st.ok()) {
+          while (ed.exporter().running()) {
+            bool should_cancel = false;
+            {
+              std::unique_lock<std::mutex> lock(wait_mu);
+              wait_cv.wait_for(lock, std::chrono::milliseconds(10),
+                               [&]() { return cancel_notified || ctx.is_cancelled(); });
+              should_cancel = cancel_notified || ctx.is_cancelled();
+            }
+            if (should_cancel) {
+              st = ed.exporter().cancel();
+              break;
+            }
+          }
+          if (ed.exporter().running() || st.ok()) {
+            const core::Status wait_st = ed.exporter().wait();
+            if (st.ok()) {
+              st = wait_st;
+            }
+          }
+        }
+      }
+      final_snap = ed.exporter().snapshot();
+    }
   }
-  const editor::ExportSnapshot final_snap = ed.exporter().snapshot();
   static_cast<void>(ed.detach_target());
 
   if (!json_mode) {
-    std::cerr << "\n";
+    ctx.write_stderr("\n");
+  }
+
+  if (final_snap.state == editor::ExportState::cancelled ||
+      (!st.ok() && st.error() == core::ErrorCode::cancelled) ||
+      (ctx.is_cancelled() && final_snap.state != editor::ExportState::completed)) {
+    if (json_mode) {
+      return emit_export_result(
+          ctx, true, false,
+          {{"error", {{"code", "cancelled"}, {"message", "export cancelled"}}}},
+          ExitCode::cancelled);
+    }
+    ctx.write_stderr("Error [cancelled]: export cancelled\n");
+    return ExitCode::cancelled;
   }
 
   if (!st.ok() || final_snap.state != editor::ExportState::completed) {
@@ -581,11 +703,11 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
         std::string("export failed: ") + std::string(core::error_message(ec));
     if (json_mode) {
       return emit_export_result(
-          true, false,
+          ctx, true, false,
           {{"error", {{"code", error_code_slug(ec)}, {"message", msg}}}},
           ExitCode::runtime_error);
     }
-    std::cerr << "Error [" << error_code_slug(ec) << "]: " << msg << "\n";
+    ctx.write_stderr("Error [" + std::string(error_code_slug(ec)) + "]: " + msg + "\n");
     return ExitCode::runtime_error;
   }
 
@@ -604,13 +726,14 @@ ExitCode cmd_export(const std::vector<std::string>& args) {
   };
 
   if (json_mode) {
-    return emit_export_result(true, true, {{"data", data}}, ExitCode::ok);
+    return emit_export_result(ctx, true, true, {{"data", data}}, ExitCode::ok);
   }
 
-  std::cout << "Export completed: " << output_path << " (" << final_snap.bytes_written
-            << " bytes, " << final_snap.committed_frames << " frames, video="
-            << final_snap.active_video_backend << ", audio=" << final_snap.active_audio_backend
-            << ")\n";
+  std::ostringstream out;
+  out << "Export completed: " << output_path << " (" << final_snap.bytes_written << " bytes, "
+      << final_snap.committed_frames << " frames, video=" << final_snap.active_video_backend
+      << ", audio=" << final_snap.active_audio_backend << ")\n";
+  ctx.write_stdout(out.str());
   return ExitCode::ok;
 }
 

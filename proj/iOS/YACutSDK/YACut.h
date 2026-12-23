@@ -14,3 +14,4 @@ FOUNDATION_EXPORT const unsigned char YACutVersionString[];
 #import <YACut/YACutExporter.h>
 #import <YACut/YACutGrabber.h>
 #import <YACut/YACutEditor.h>
+#import <YACut/YACutCLI.h>

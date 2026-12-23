@@ -22,6 +22,9 @@ add_subdirectory(pipeline)
 add_subdirectory(platform)
 add_subdirectory(editor)
 
+include(Version)
+add_subdirectory(cli)
+
 # ---- 对外聚合主库 YACut::yacut（支持动态库 / 静态库一键切换，窗口 UI 壳不进库） ----
 if(TARGET yacut_editor)
   if(YACUT_BUILD_SHARED)
@@ -48,6 +51,7 @@ if(TARGET yacut_editor)
   set(_yacut_public_headers
     "${PROJECT_SOURCE_DIR}/src/yacut/export.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/sdk.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/cli/cli.hpp"
     "${CMAKE_BINARY_DIR}/generated/yacut/config.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/animation/anim_track.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/audio_layout.hpp"
@@ -164,6 +168,7 @@ if(TARGET yacut_editor)
   # 内部静态子库全部以 PRIVATE 方式聚合进 libyacut；
   # 动态库模式下用 WHOLE_ARCHIVE 确保所有带 YACUT_API 的目标文件都被完整链接导出。
   set(_yacut_internal_libs
+    yacut_cli_core
     yacut_editor
     yacut_core
     yacut_text
@@ -186,6 +191,7 @@ if(TARGET yacut_editor)
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_APPLE_BACKENDS=1)
   elseif(ANDROID AND TARGET yacut_platform_android)
     list(APPEND _yacut_internal_libs yacut_platform_android)
+    target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_ANDROID_BACKENDS=1)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)
     target_compile_definitions(yacut PRIVATE YACUT_SDK_HAS_LINUX_BACKENDS=1)

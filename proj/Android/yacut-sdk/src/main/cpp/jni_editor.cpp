@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "yacut/editor/presets.hpp"
+#include "yacut/sdk.hpp"
 
 using namespace yacut::android_jni;
 
@@ -167,8 +168,7 @@ JNIEXPORT jlong JNICALL Java_com_yacut_sdk_YACutNative_nativeEditorCreate(
 
   static std::once_flag s_backend_init_log_once;
   std::call_once(s_backend_init_log_once, []() {});
-  static_cast<void>(
-      yacut::platform::android::register_android_backends(state->editor->backends()));
+  static_cast<void>(yacut::register_default_backends(state->editor->backends()));
 
   if (enable_metrics == JNI_TRUE) {
     state->metrics_sink = std::make_shared<HudMetricsSink>();

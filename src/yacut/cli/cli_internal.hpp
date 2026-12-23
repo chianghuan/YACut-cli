@@ -6,8 +6,9 @@
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
-#include <iosfwd>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,7 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "cli_commands.hpp"
+#include "yacut/cli/cli.hpp"
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/draft/draft_validator.hpp"
@@ -28,6 +29,66 @@
 namespace yacut::cli {
 
 using nlohmann::json;
+
+// ---- Synchronized scoped cancel hook (prevents cancel-vs-dtor UAF) ---------
+
+class ScopedCancelHook {
+ public:
+  ScopedCancelHook(std::shared_ptr<CliCancelSource> source, std::function<void()> hook);
+  ~ScopedCancelHook();
+
+  ScopedCancelHook(const ScopedCancelHook&) = delete;
+  ScopedCancelHook& operator=(const ScopedCancelHook&) = delete;
+
+ private:
+  std::shared_ptr<CliCancelSource> source_;
+  std::uint64_t hook_id_ = 0;
+};
+
+// ---- Per-invocation isolated execution context -----------------------------
+
+class CliContext {
+ public:
+  CliContext(CliResult& result, const CliRunOptions& options, std::string effective_working_dir,
+             std::string effective_sandbox_root, bool effective_default_json,
+             std::shared_ptr<CliCancelSource> cancel_source);
+
+  void write_stdout(std::string_view text);
+  void write_stderr(std::string_view text);
+
+  bool is_cancelled() const noexcept;
+  const std::shared_ptr<CliCancelSource>& cancel_source() const noexcept {
+    return cancel_source_;
+  }
+
+  bool default_json() const noexcept { return default_json_; }
+  bool effective_json(const std::vector<std::string>& args) const;
+
+  const std::string& working_dir() const noexcept { return working_dir_; }
+  const std::string& sandbox_root() const noexcept { return sandbox_root_; }
+
+  // Resolve `raw_path` relative to `working_dir_` (without touching process cwd)
+  // and enforce `sandbox_root_` containment if configured.
+  std::optional<std::string> resolve_path(std::string_view raw_path, std::string& out_err_code,
+                                          std::string& out_err_msg) const;
+
+  void emit_json_ok(std::string_view command, const json& data);
+  ExitCode emit_error(bool json_mode, std::string_view command, std::string_view code,
+                      std::string_view message, ExitCode exit_code,
+                      const std::optional<json>& extra_data = std::nullopt);
+  ExitCode emit_cancelled(bool json_mode, std::string_view command);
+
+ private:
+  CliResult& result_;
+  std::function<void(std::string_view)> on_stdout_;
+  std::function<void(std::string_view)> on_stderr_;
+  bool capture_output_ = true;
+  std::string working_dir_;
+  std::string sandbox_root_;
+  bool default_json_ = false;
+  std::shared_ptr<CliCancelSource> cancel_source_;
+  mutable std::mutex io_mutex_;
+};
 
 // ---- Path & string utilities -----------------------------------------------
 
@@ -83,12 +144,6 @@ std::string_view severity_name(editor::PreflightSeverity s) noexcept;
 std::string_view validation_severity_name(draft::ValidationSeverity s) noexcept;
 std::string_view error_code_slug(core::ErrorCode code) noexcept;
 
-// ---- Unified JSON / text emission ------------------------------------------
-
-void emit_json_ok(std::string_view command, const json& data);
-ExitCode emit_error(bool json_mode, std::string_view command, std::string_view code,
-                    std::string_view message, ExitCode exit_code,
-                    const std::optional<json>& extra_data = std::nullopt);
 json serialize_diagnostics(const editor::PreflightReport& report);
 
 // ---- Platform backend registration & draft editor opener -------------------
@@ -105,17 +160,19 @@ std::optional<OpenedDraftEditor> open_draft_editor(
     editor::EditorConfig editor_cfg, bool register_hw, std::string& out_err_code,
     std::string& out_err_msg);
 
-// ---- Subcommand entrypoints ------------------------------------------------
+// ---- Top-level dispatch & subcommand entrypoints ---------------------------
 
-void print_usage(std::ostream& out);
-ExitCode cmd_version(const std::vector<std::string>& args);
-ExitCode cmd_doctor(const std::vector<std::string>& args);
-ExitCode cmd_presets(const std::vector<std::string>& args);
-ExitCode cmd_probe(const std::vector<std::string>& args);
-ExitCode cmd_inspect_video(const std::vector<std::string>& args);
-ExitCode cmd_extract_audio(const std::vector<std::string>& args);
-ExitCode cmd_validate(const std::vector<std::string>& args);
-ExitCode cmd_export(const std::vector<std::string>& args);
-ExitCode cmd_audio(const std::vector<std::string>& args);
+ExitCode dispatch_cli(CliContext& ctx, const std::vector<std::string>& args);
+
+void print_usage(CliContext& ctx);
+ExitCode cmd_version(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_doctor(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_presets(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_probe(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_extract_audio(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_audio(CliContext& ctx, const std::vector<std::string>& args);
 
 }  // namespace yacut::cli

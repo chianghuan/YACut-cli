@@ -248,6 +248,16 @@ struct JniCache {
 
   jclass cls_export_progress_bridge = nullptr;
   jmethodID mid_export_progress_on = nullptr;
+
+  jclass cls_cli_exit_code = nullptr;
+  jmethodID mid_cli_exit_code_from_code = nullptr;
+
+  jclass cls_cli_result = nullptr;
+  jmethodID mid_cli_result_init = nullptr;
+
+  jclass cls_cli_stream_bridge = nullptr;
+  jmethodID mid_cli_stream_stdout = nullptr;
+  jmethodID mid_cli_stream_stderr = nullptr;
 };
 
 const JniCache& jni_cache() noexcept;
@@ -325,6 +335,7 @@ struct EditorState {
 jlong register_editor_state(std::shared_ptr<EditorState> state);
 std::shared_ptr<EditorState> lookup_editor_state(jlong handle);
 std::shared_ptr<EditorState> unregister_editor_state(jlong handle);
+void clear_cli_registries() noexcept;
 
 // ---- Conversion & Exception Helpers ----
 

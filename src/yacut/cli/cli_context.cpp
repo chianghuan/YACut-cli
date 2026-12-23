@@ -1,22 +1,201 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
-#include "cli_common.hpp"
+#include "cli_internal.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <fstream>
-#include <iostream>
 #include <iterator>
+#include <mutex>
+#include <thread>
 #include <utility>
 
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/sdk.hpp"
 
 namespace yacut::cli {
+
+// ---- CliCancelSource::Impl & ScopedCancelHook ------------------------------
+
+struct CliCancelSource::Impl {
+  mutable std::mutex mutex;
+  std::condition_variable cv;
+  std::atomic<bool> cancelled{false};
+  std::uint64_t next_hook_id = 1;
+  std::uint64_t active_hook_id = 0;
+  std::function<void()> hook;
+  bool invoking = false;
+  std::thread::id invoking_thread{};
+};
+
+struct CliCancelHookAccess {
+  static std::uint64_t attach(const std::shared_ptr<CliCancelSource>& source,
+                              std::function<void()> hook) {
+    if (!source || !source->impl_ || !hook) {
+      return 0;
+    }
+    auto& impl = *source->impl_;
+    std::function<void()> immediate_hook;
+    std::uint64_t assigned_id = 0;
+    {
+      std::lock_guard<std::mutex> lock(impl.mutex);
+      if (impl.cancelled.load(std::memory_order_acquire)) {
+        immediate_hook = std::move(hook);
+      } else {
+        assigned_id = impl.next_hook_id++;
+        impl.active_hook_id = assigned_id;
+        impl.hook = std::move(hook);
+      }
+    }
+    if (immediate_hook) {
+      try {
+        immediate_hook();
+      } catch (...) {
+      }
+      return 0;
+    }
+    return assigned_id;
+  }
+
+  static void detach(const std::shared_ptr<CliCancelSource>& source, std::uint64_t hook_id) {
+    if (!source || !source->impl_ || hook_id == 0) {
+      return;
+    }
+    auto& impl = *source->impl_;
+    std::unique_lock<std::mutex> lock(impl.mutex);
+    if (impl.active_hook_id == hook_id) {
+      impl.hook = {};
+      impl.active_hook_id = 0;
+    }
+    // Wait for any in-flight cancel() callback on another thread to return
+    // before the caller destroys local objects referenced by the hook.
+    impl.cv.wait(lock, [&]() {
+      return !impl.invoking || impl.invoking_thread == std::this_thread::get_id();
+    });
+  }
+};
+
+CliCancelSource::CliCancelSource() : impl_(std::make_shared<Impl>()) {}
+CliCancelSource::~CliCancelSource() = default;
+
+void CliCancelSource::cancel() noexcept {
+  if (!impl_) {
+    return;
+  }
+  auto& impl = *impl_;
+  std::function<void()> to_invoke;
+  {
+    std::lock_guard<std::mutex> lock(impl.mutex);
+    impl.cancelled.store(true, std::memory_order_release);
+    if (impl.hook) {
+      to_invoke = std::move(impl.hook);
+      impl.hook = {};
+      impl.active_hook_id = 0;
+      impl.invoking = true;
+      impl.invoking_thread = std::this_thread::get_id();
+    }
+  }
+  if (to_invoke) {
+    try {
+      to_invoke();
+    } catch (...) {
+    }
+    {
+      std::lock_guard<std::mutex> lock(impl.mutex);
+      impl.invoking = false;
+      impl.invoking_thread = std::thread::id{};
+    }
+    impl.cv.notify_all();
+  }
+}
+
+bool CliCancelSource::is_cancelled() const noexcept {
+  return impl_ && impl_->cancelled.load(std::memory_order_acquire);
+}
+
+ScopedCancelHook::ScopedCancelHook(std::shared_ptr<CliCancelSource> source,
+                                   std::function<void()> hook)
+    : source_(std::move(source)) {
+  hook_id_ = CliCancelHookAccess::attach(source_, std::move(hook));
+}
+
+ScopedCancelHook::~ScopedCancelHook() { CliCancelHookAccess::detach(source_, hook_id_); }
+
+// ---- CliContext ------------------------------------------------------------
+
+CliContext::CliContext(CliResult& result, const CliRunOptions& options,
+                       std::string effective_working_dir, std::string effective_sandbox_root,
+                       bool effective_default_json,
+                       std::shared_ptr<CliCancelSource> cancel_source)
+    : result_(result),
+      on_stdout_(options.on_stdout),
+      on_stderr_(options.on_stderr),
+      capture_output_(options.capture_output),
+      working_dir_(std::move(effective_working_dir)),
+      sandbox_root_(std::move(effective_sandbox_root)),
+      default_json_(effective_default_json),
+      cancel_source_(std::move(cancel_source)) {}
+
+void CliContext::write_stdout(std::string_view text) {
+  if (text.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(io_mutex_);
+  if (capture_output_) {
+    result_.stdout_text.append(text.data(), text.size());
+  }
+  if (on_stdout_) {
+    on_stdout_(text);
+  }
+}
+
+void CliContext::write_stderr(std::string_view text) {
+  if (text.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(io_mutex_);
+  if (capture_output_) {
+    result_.stderr_text.append(text.data(), text.size());
+  }
+  if (on_stderr_) {
+    on_stderr_(text);
+  }
+}
+
+bool CliContext::is_cancelled() const noexcept {
+  return cancel_source_ && cancel_source_->is_cancelled();
+}
+
+bool CliContext::effective_json(const std::vector<std::string>& args) const {
+  return default_json_ || has_json_flag(args);
+}
+
 namespace {
+
+bool is_path_within_root(const std::filesystem::path& target,
+                         const std::filesystem::path& root) {
+  std::error_code ec;
+  std::filesystem::path norm_root = std::filesystem::weakly_canonical(root, ec);
+  if (ec) {
+    norm_root = root.lexically_normal();
+  }
+  ec.clear();
+  std::filesystem::path norm_target = std::filesystem::weakly_canonical(target, ec);
+  if (ec) {
+    norm_target = target.lexically_normal();
+  }
+  const std::filesystem::path rel = norm_target.lexically_relative(norm_root);
+  if (rel.empty()) {
+    return false;
+  }
+  const auto first = rel.begin();
+  return first != rel.end() && *first != "..";
+}
 
 class CliAssetOpener final : public draft::AssetOpener {
  public:
@@ -30,6 +209,79 @@ class CliAssetOpener final : public draft::AssetOpener {
 };
 
 }  // namespace
+
+std::optional<std::string> CliContext::resolve_path(std::string_view raw_path,
+                                                    std::string& out_err_code,
+                                                    std::string& out_err_msg) const {
+  if (raw_path.empty()) {
+    out_err_code = "invalid_argument";
+    out_err_msg = "empty path argument";
+    return std::nullopt;
+  }
+
+  std::filesystem::path p = path_from_utf8(raw_path);
+  if (p.is_relative() && !working_dir_.empty()) {
+    p = (path_from_utf8(working_dir_) / p).lexically_normal();
+  }
+
+  if (!sandbox_root_.empty()) {
+    std::filesystem::path candidate = p;
+    if (candidate.is_relative()) {
+      std::error_code ec;
+      const std::filesystem::path abs = std::filesystem::absolute(candidate, ec);
+      if (!ec) {
+        candidate = abs;
+      }
+    }
+    std::filesystem::path root = path_from_utf8(sandbox_root_);
+    if (root.is_relative() && !working_dir_.empty()) {
+      root = (path_from_utf8(working_dir_) / root).lexically_normal();
+    }
+    if (!is_path_within_root(candidate, root)) {
+      out_err_code = "path_outside_sandbox";
+      out_err_msg = "path escapes sandbox_root: " + std::string(raw_path);
+      return std::nullopt;
+    }
+    return utf8_from_path(candidate);
+  }
+
+  if (working_dir_.empty()) {
+    return std::string(raw_path);
+  }
+  return utf8_from_path(p);
+}
+
+void CliContext::emit_json_ok(std::string_view command, const json& data) {
+  const json envelope = {
+      {"ok", true},
+      {"command", command},
+      {"data", data},
+  };
+  write_stdout(envelope.dump() + "\n");
+}
+
+ExitCode CliContext::emit_error(bool json_mode, std::string_view command, std::string_view code,
+                                std::string_view message, ExitCode exit_code,
+                                const std::optional<json>& extra_data) {
+  if (json_mode) {
+    json envelope = {
+        {"ok", false},
+        {"command", command},
+        {"error", {{"code", code}, {"message", message}}},
+    };
+    if (extra_data.has_value()) {
+      envelope["data"] = *extra_data;
+    }
+    write_stdout(envelope.dump() + "\n");
+  } else {
+    write_stderr("Error [" + std::string(code) + "]: " + std::string(message) + "\n");
+  }
+  return exit_code;
+}
+
+ExitCode CliContext::emit_cancelled(bool json_mode, std::string_view command) {
+  return emit_error(json_mode, command, "cancelled", "command cancelled", ExitCode::cancelled);
+}
 
 // ---- Path & string utilities -----------------------------------------------
 
@@ -345,38 +597,6 @@ std::string_view error_code_slug(core::ErrorCode code) noexcept {
     case core::ErrorCode::container_eof: return "container_eof";
   }
   return "unknown_error";
-}
-
-// ---- Unified JSON / text emission ------------------------------------------
-
-void emit_json_ok(std::string_view command, const json& data) {
-  const json envelope = {
-      {"ok", true},
-      {"command", command},
-      {"data", data},
-  };
-  std::cout << envelope.dump() << "\n";
-  std::cout.flush();
-}
-
-ExitCode emit_error(bool json_mode, std::string_view command, std::string_view code,
-                    std::string_view message, ExitCode exit_code,
-                    const std::optional<json>& extra_data) {
-  if (json_mode) {
-    json envelope = {
-        {"ok", false},
-        {"command", command},
-        {"error", {{"code", code}, {"message", message}}},
-    };
-    if (extra_data.has_value()) {
-      envelope["data"] = *extra_data;
-    }
-    std::cout << envelope.dump() << "\n";
-    std::cout.flush();
-  } else {
-    std::cerr << "Error [" << code << "]: " << message << "\n";
-  }
-  return exit_code;
 }
 
 json serialize_diagnostics(const editor::PreflightReport& report) {

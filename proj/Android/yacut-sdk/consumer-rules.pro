@@ -18,3 +18,5 @@
 -keep class com.yacut.sdk.YACutExportSnapshot { <init>(...); }
 -keep class com.yacut.sdk.YACutExportCheckpoint { <init>(...); }
 -keep class com.yacut.sdk.YACutRuntimeEvent { <init>(...); }
+-keep enum com.yacut.sdk.YACutCliExitCode { *; }
+-keep class com.yacut.sdk.YACutCliResult { <init>(...); }

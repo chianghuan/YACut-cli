@@ -22,6 +22,11 @@ internal object YACutNative {
         fun onExportProgress(snapshot: YACutExportSnapshot)
     }
 
+    internal interface CliStreamBridge {
+        fun onStdout(chunk: String)
+        fun onStderr(chunk: String)
+    }
+
     internal class RawBgraFrame(
         val width: Int,
         val height: Int,
@@ -379,4 +384,45 @@ internal object YACutNative {
 
     @JvmStatic
     external fun nativeGrabberWaitBatch(handle: Long)
+
+    // ---- In-Process CLI Session ----
+
+    @JvmStatic
+    external fun nativeCliCommandReferenceMarkdown(): String
+
+    @JvmStatic
+    external fun nativeCliCreateCancelSource(): Long
+
+    @JvmStatic
+    external fun nativeCliCancelSource(handle: Long)
+
+    @JvmStatic
+    external fun nativeCliReleaseCancelSource(handle: Long)
+
+    @JvmStatic
+    external fun nativeCliSessionCreate(
+        workingDir: String,
+        sandboxRoot: String,
+        defaultJson: Boolean,
+    ): Long
+
+    @JvmStatic
+    external fun nativeCliSessionClose(handle: Long)
+
+    @JvmStatic
+    external fun nativeCliSessionCancelAll(handle: Long)
+
+    @JvmStatic
+    external fun nativeCliSessionIsClosed(handle: Long): Boolean
+
+    @JvmStatic
+    external fun nativeCliSessionActiveCount(handle: Long): Int
+
+    @JvmStatic
+    external fun nativeCliSessionRunCommand(
+        sessionHandle: Long,
+        commandLine: String,
+        cancelHandle: Long,
+        streamBridge: CliStreamBridge?,
+    ): YACutCliResult
 }

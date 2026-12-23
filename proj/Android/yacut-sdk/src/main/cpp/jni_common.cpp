@@ -502,7 +502,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
       !cache_class(env, "com/yacut/sdk/YACutNative$PlayerProgressBridge",
                    g_cache.cls_player_progress_bridge) ||
       !cache_class(env, "com/yacut/sdk/YACutNative$ExportProgressBridge",
-                   g_cache.cls_export_progress_bridge)) {
+                   g_cache.cls_export_progress_bridge) ||
+      !cache_class(env, "com/yacut/sdk/YACutCliExitCode", g_cache.cls_cli_exit_code) ||
+      !cache_class(env, "com/yacut/sdk/YACutCliResult", g_cache.cls_cli_result) ||
+      !cache_class(env, "com/yacut/sdk/YACutNative$CliStreamBridge",
+                   g_cache.cls_cli_stream_bridge)) {
     return JNI_ERR;
   }
 
@@ -589,6 +593,16 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
       g_cache.cls_export_progress_bridge, "onExportProgress",
       "(Lcom/yacut/sdk/YACutExportSnapshot;)V");
 
+  g_cache.mid_cli_exit_code_from_code = env->GetStaticMethodID(
+      g_cache.cls_cli_exit_code, "fromCode", "(I)Lcom/yacut/sdk/YACutCliExitCode;");
+  g_cache.mid_cli_result_init = env->GetMethodID(
+      g_cache.cls_cli_result, "<init>",
+      "(Lcom/yacut/sdk/YACutCliExitCode;Ljava/lang/String;Ljava/lang/String;)V");
+  g_cache.mid_cli_stream_stdout =
+      env->GetMethodID(g_cache.cls_cli_stream_bridge, "onStdout", "(Ljava/lang/String;)V");
+  g_cache.mid_cli_stream_stderr =
+      env->GetMethodID(g_cache.cls_cli_stream_bridge, "onStderr", "(Ljava/lang/String;)V");
+
   if (env->ExceptionCheck() || g_cache.mid_float_value_of == nullptr ||
       g_cache.mid_array_list_init == nullptr || g_cache.mid_array_list_add == nullptr ||
       g_cache.mid_error_code_from_code == nullptr || g_cache.mid_exception_init == nullptr ||
@@ -597,7 +611,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
       g_cache.mid_playback_snapshot_init == nullptr || g_cache.mid_export_snapshot_init == nullptr ||
       g_cache.mid_export_checkpoint_init == nullptr || g_cache.mid_raw_bgra_frame_init == nullptr ||
       g_cache.mid_runtime_event_on == nullptr || g_cache.mid_player_progress_on == nullptr ||
-      g_cache.mid_export_progress_on == nullptr) {
+      g_cache.mid_export_progress_on == nullptr || g_cache.mid_cli_exit_code_from_code == nullptr ||
+      g_cache.mid_cli_result_init == nullptr || g_cache.mid_cli_stream_stdout == nullptr ||
+      g_cache.mid_cli_stream_stderr == nullptr) {
     __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Failed to resolve one or more JNI method IDs");
     return JNI_ERR;
   }
@@ -607,6 +623,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
 
 JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* /*reserved*/) {
   using namespace yacut::android_jni;
+
+  clear_cli_registries();
 
   {
     std::lock_guard<std::mutex> lock(g_registry_mutex);
@@ -653,5 +671,8 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* /*reserved*/) {
   delete_global_if_set(env, g_cache.cls_runtime_event_bridge);
   delete_global_if_set(env, g_cache.cls_player_progress_bridge);
   delete_global_if_set(env, g_cache.cls_export_progress_bridge);
+  delete_global_if_set(env, g_cache.cls_cli_exit_code);
+  delete_global_if_set(env, g_cache.cls_cli_result);
+  delete_global_if_set(env, g_cache.cls_cli_stream_bridge);
   g_cache = JniCache{};
 }

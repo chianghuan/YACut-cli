@@ -95,8 +95,6 @@ add_subdirectory(third_party/sheenbidi)
 add_subdirectory(third_party/libunibreak)
 add_subdirectory(src/yacut)
 
-include(Version)
-
 if(YACUT_BUILD_DESKTOP_PREVIEW)
   if(WIN32)
     add_subdirectory(apps/windows_preview)

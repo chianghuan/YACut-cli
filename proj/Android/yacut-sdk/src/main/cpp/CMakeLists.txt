@@ -25,6 +25,7 @@ get_filename_component(YACUT_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../../
 add_subdirectory("${YACUT_ROOT_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/yacut_core")
 
 add_library(yacut_jni SHARED
+  jni_cli.cpp
   jni_common.cpp
   jni_editor.cpp
   jni_player.cpp

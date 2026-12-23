@@ -165,6 +165,22 @@ if(YACUT_FFMPEG_FOUND)
     add_dependencies(yacut_unit_tests yacut_cli)
   endif()
 
+  if(TARGET YACut::yacut)
+    add_executable(yacut_cli_sdk_tests
+      support/test_main.cpp
+      unit/yacut_cli_sdk_test.cpp
+    )
+    target_include_directories(yacut_cli_sdk_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(yacut_cli_sdk_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+    target_link_libraries(yacut_cli_sdk_tests PRIVATE YACut::yacut)
+    target_compile_definitions(yacut_cli_sdk_tests PRIVATE
+      YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    yacut_set_project_options(yacut_cli_sdk_tests)
+    add_test(NAME yacut_cli_sdk_tests COMMAND yacut_cli_sdk_tests)
+    set_tests_properties(yacut_cli_sdk_tests PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  endif()
+
   if(APPLE)
     target_sources(yacut_unit_tests PRIVATE
       unit/videotoolbox_decoder_test.cpp

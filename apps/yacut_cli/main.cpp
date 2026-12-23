@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Jiang Huan. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
+#include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #if defined(_WIN32)
@@ -11,7 +13,7 @@
 #include <windows.h>
 #endif
 
-#include "cli_commands.hpp"
+#include "yacut/cli/cli.hpp"
 
 namespace {
 
@@ -30,6 +32,21 @@ std::string wide_arg_to_utf8(const wchar_t* arg) {
 }
 #endif
 
+int run_desktop_cli(const std::vector<std::string>& args) {
+  yacut::cli::CliRunOptions opts{};
+  opts.capture_output = false;
+  opts.on_stdout = [](std::string_view chunk) {
+    std::cout.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    std::cout.flush();
+  };
+  opts.on_stderr = [](std::string_view chunk) {
+    std::cerr.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    std::cerr.flush();
+  };
+  const yacut::cli::CliResult result = yacut::cli::run_args(args, opts);
+  return static_cast<int>(result.exit_code);
+}
+
 }  // namespace
 
 #if defined(_WIN32)
@@ -41,7 +58,7 @@ int wmain(int argc, wchar_t** argv) {
   for (int i = 1; i < argc; ++i) {
     args.push_back(wide_arg_to_utf8(argv[i]));
   }
-  return static_cast<int>(yacut::cli::run_cli(args));
+  return run_desktop_cli(args);
 }
 #else
 int main(int argc, char** argv) {
@@ -50,6 +67,6 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     args.emplace_back(argv[i] != nullptr ? argv[i] : "");
   }
-  return static_cast<int>(yacut::cli::run_cli(args));
+  return run_desktop_cli(args);
 }
 #endif
