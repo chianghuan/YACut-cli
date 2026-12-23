@@ -68,7 +68,22 @@ flowchart LR
   A3 -. "embedded review UI" .-> DECK
   SDK --> ENG
   CLI --> ENG
-  DECK --> SDK
+  DECK -.-> SDK
+
+  classDef caller fill:#F6F7F9,stroke:#98A2B3,stroke-width:1.2px,color:#181A1F
+  classDef deliverable fill:#FFF3F0,stroke:#EF5932,stroke-width:1.8px,color:#14161B
+  classDef planned fill:#F6F7F9,stroke:#98A2B3,stroke-width:1.2px,stroke-dasharray:5 4,color:#475467
+  classDef core fill:#C83228,stroke:#BF222B,stroke-width:2px,color:#FFFFFF
+
+  class A1,A2,A3 caller
+  class SDK,CLI deliverable
+  class DECK planned
+  class ENG core
+
+  style Callers fill:transparent,stroke:#8B949E,stroke-width:1px
+  style Deliverables fill:transparent,stroke:#EF5932,stroke-width:1.2px,stroke-dasharray:4 3
+  style Core fill:transparent,stroke:#BF222B,stroke-width:1.4px
+  linkStyle 5,6 stroke:#EF5932,stroke-width:2px
 ```
 
 | Deliverable | Artifacts & Platforms | Role & Core Capabilities | Status |
