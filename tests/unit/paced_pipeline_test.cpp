@@ -481,3 +481,45 @@ TEST(PacedPipeline, SlotDrivenPipelineRefillsImmediatelyUponConsumption) {
     EXPECT_EQ(ids[i], i);
   }
 }
+
+TEST(PacedPipeline, PreviewSinkAbortConcurrentlyWithDrivePacedDoesNotRace) {
+  for (int iter = 0; iter < 40; ++iter) {
+    ThreadPoolExecutor pool(2, "paced-abort-race");
+    SerialExecutor present(pool);
+    TimerExecutor timer(present, "paced-abort-tmr");
+    SyncRecordingPresenter presenter;
+    ManualMediaClock clock;
+    EpochSource epochs;
+    const std::uint64_t epoch1 = epochs.current();
+    clock.set(std::chrono::milliseconds(0), true, epoch1);
+
+    SimpleFrameSource source(present);
+    PreviewSink sink("preview", present, presenter, PreviewSink::NowFn{}, &timer);
+
+    CompletionCounter counter;
+    for (TokenId id = 1; id <= 4; ++id) {
+      VideoToken t;
+      t.context.id = id;
+      t.context.epoch = epoch1;
+      t.context.cancel = epochs.view();
+      t.context.clock = &clock;
+      t.timeline_ts = std::chrono::milliseconds(id * 100);
+      yacut::core::dispatch_on(present, run_and_record(source, sink, t, counter));
+    }
+    ASSERT_TRUE(wait_until_true([&sink] { return sink.pending_count() == 4; }));
+
+    // 制造 drive_paced()（取消/切代分支）与主线程 abort() 并发争夺 pending 项的窗口。
+    TokenAdmission dummy_admission(4);
+    const std::uint64_t epoch2 = epochs.seek(dummy_admission);
+    clock.set(std::chrono::milliseconds(500), true, epoch2);
+    sink.notify_clock_changed();
+    sink.abort();
+
+    ASSERT_TRUE(counter.wait_for(4));
+    EXPECT_EQ(sink.pending_count(), std::size_t{0});
+    for (const auto& [id, status] : counter.finished) {
+      (void)id;
+      EXPECT_EQ(status, ExecStatus::cancelled);
+    }
+  }
+}

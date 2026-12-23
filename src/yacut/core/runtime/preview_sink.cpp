@@ -183,11 +183,22 @@ void PreviewSink::drive_paced() {
     const IMediaClock* clock = token.context.clock;
     const MediaClockSnapshot snap = clock->snapshot();
 
+    auto try_claim = [&](bool cancel_timer) -> bool {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      if (state_->aborted || state_->pending.erase(token.context.id) == 0) {
+        return false;
+      }
+      if (cancel_timer) {
+        ++state_->timer_generation;
+        state_->timer_handle.cancel();
+      }
+      return true;
+    };
+
     // 1. 代次失效、外部取消或主时钟已切到其他代次：立即弹出取消并释放槽位。
     if (token.cancelled() || snap.epoch != token.context.epoch) {
-      {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->pending.erase(token.context.id);
+      if (!try_claim(false)) {
+        return;
       }
       front->outcome = VideoResult::cancelled();
       front->done->complete();
@@ -209,9 +220,8 @@ void PreviewSink::drive_paced() {
       presented_epoch_ = token.context.epoch;
       has_presented_in_epoch_ = false;
     } else if (token.context.id <= last_presented_id_) {
-      {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->pending.erase(token.context.id);
+      if (!try_claim(false)) {
+        return;
       }
       ++skipped_;
       front->outcome = VideoResult::skipped();
@@ -222,9 +232,8 @@ void PreviewSink::drive_paced() {
     // 4. 严重迟到：直接跳过上屏，释放槽位让流水线快进追赶主时钟。
     if (token.context.late_drop_threshold.count() > 0 &&
         (snap.playhead - token.timeline_ts) > token.context.late_drop_threshold) {
-      {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->pending.erase(token.context.id);
+      if (!try_claim(false)) {
+        return;
       }
       ++skipped_;
       front->outcome = VideoResult::skipped();
@@ -278,11 +287,8 @@ void PreviewSink::drive_paced() {
     }
 
     // 6. 准点到达：弹出队头并同步上屏，然后唤醒对应协程释放槽位，继续评估下一帧。
-    {
-      std::lock_guard<std::mutex> lock(state_->mutex);
-      state_->pending.erase(token.context.id);
-      ++state_->timer_generation;
-      state_->timer_handle.cancel();
+    if (!try_claim(true)) {
+      return;
     }
 
     const std::chrono::steady_clock::time_point present_started = now_();
