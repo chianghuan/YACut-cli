@@ -789,14 +789,9 @@ class VideoToolboxVideoDecoder::Impl {
     self->handle_decoded_frame(*ctx, status, info_flags, image_buffer, presentation_time_stamp);
   }
 
-  void notify_waiter_outside_lock() noexcept {
-    std::shared_ptr<core::CallbackAwaiter> waiter;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      waiter = std::exchange(waiter_, nullptr);
-    }
-    if (waiter != nullptr) {
-      waiter->complete();
+  void erase_in_flight_locked(std::int64_t submitted_pts_ns) noexcept {
+    if (auto it = in_flight_pts_.find(submitted_pts_ns); it != in_flight_pts_.end()) {
+      in_flight_pts_.erase(it);
     }
   }
 
@@ -813,10 +808,8 @@ class VideoToolboxVideoDecoder::Impl {
           // 已 flush/重置的旧代次回调：直接丢弃。
           return;
         }
-        if (auto it = in_flight_pts_.find(submitted_pts_ns); it != in_flight_pts_.end()) {
-          in_flight_pts_.erase(it);
-        }
         if (status != noErr) {
+          erase_in_flight_locked(submitted_pts_ns);
           log_osstatus("VTDecompressionOutputCallback", status);
           if (is_vt_decoder_session_invalidated(status)) {
             session_invalidated_.store(true, std::memory_order_release);
@@ -829,6 +822,7 @@ class VideoToolboxVideoDecoder::Impl {
         } else if (ctx.discard || (info_flags & kVTDecodeInfo_FrameDropped) != 0 ||
                    image_buffer == nullptr) {
           // DISCARD 包已照常完成解码以维护 DPB 参考帧状态，此处仅丢弃输出帧并唤醒等待者。
+          erase_in_flight_locked(submitted_pts_ns);
           early_waiter = std::exchange(waiter_, nullptr);
           abort_early = true;
         }
@@ -845,7 +839,17 @@ class VideoToolboxVideoDecoder::Impl {
     const auto width = static_cast<std::uint32_t>(CVPixelBufferGetWidth(pixel_buffer));
     const auto height = static_cast<std::uint32_t>(CVPixelBufferGetHeight(pixel_buffer));
     if (width == 0 || height == 0) {
-      notify_waiter_outside_lock();
+      std::shared_ptr<core::CallbackAwaiter> waiter;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (ctx.generation == generation_) {
+          erase_in_flight_locked(submitted_pts_ns);
+        }
+        waiter = std::exchange(waiter_, nullptr);
+      }
+      if (waiter != nullptr) {
+        waiter->complete();
+      }
       return;
     }
     const OSType pix_fmt = CVPixelBufferGetPixelFormatType(pixel_buffer);
@@ -885,8 +889,11 @@ class VideoToolboxVideoDecoder::Impl {
         std::shared_ptr<core::CallbackAwaiter> err_waiter;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (ctx.generation == generation_ && async_error_ == noErr) {
-            async_error_ = kCVReturnAllocationFailed;
+          if (ctx.generation == generation_) {
+            erase_in_flight_locked(submitted_pts_ns);
+            if (async_error_ == noErr) {
+              async_error_ = kCVReturnAllocationFailed;
+            }
           }
           err_waiter = std::exchange(waiter_, nullptr);
         }
@@ -916,8 +923,11 @@ class VideoToolboxVideoDecoder::Impl {
         std::shared_ptr<core::CallbackAwaiter> err_waiter;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (ctx.generation == generation_ && async_error_ == noErr) {
-            async_error_ = kCVReturnAllocationFailed;
+          if (ctx.generation == generation_) {
+            erase_in_flight_locked(submitted_pts_ns);
+            if (async_error_ == noErr) {
+              async_error_ = kCVReturnAllocationFailed;
+            }
           }
           err_waiter = std::exchange(waiter_, nullptr);
         }
@@ -932,8 +942,11 @@ class VideoToolboxVideoDecoder::Impl {
         std::shared_ptr<core::CallbackAwaiter> err_waiter;
         {
           std::lock_guard<std::mutex> lock(mutex_);
-          if (ctx.generation == generation_ && async_error_ == noErr) {
-            async_error_ = kCVReturnError;
+          if (ctx.generation == generation_) {
+            erase_in_flight_locked(submitted_pts_ns);
+            if (async_error_ == noErr) {
+              async_error_ = kCVReturnError;
+            }
           }
           err_waiter = std::exchange(waiter_, nullptr);
         }
@@ -983,6 +996,9 @@ class VideoToolboxVideoDecoder::Impl {
       if (ctx.generation != generation_) {
         return;
       }
+      // 必须与 ready_frames_.emplace 在同一把锁内原子移出 in_flight_pts_，
+      // 防止像素拷贝窗口期内 retrieve() 误判「无更早在途帧」而提前吐出乱序的后续帧。
+      erase_in_flight_locked(submitted_pts_ns);
       ready_frames_.emplace(pts_ns, std::move(decoded));
       ready_waiter = std::exchange(waiter_, nullptr);
     }

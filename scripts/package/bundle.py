@@ -248,10 +248,15 @@ def _is_windows_system_dll(dll_name: str) -> bool:
     return any(lower.startswith(prefix) for prefix in WINDOWS_SYSTEM_PREFIXES)
 
 
+def _rel_posix(path: pathlib.Path, base: pathlib.Path) -> str:
+    """Compute a POSIX relative path robustly across Windows/MSYS2 Python 3.14 mixed separators."""
+    return os.path.relpath(os.path.realpath(str(path)), os.path.realpath(str(base))).replace("\\", "/")
+
+
 def _is_under_dir(path: pathlib.Path, parent: pathlib.Path) -> bool:
     try:
-        path.resolve().relative_to(parent.resolve())
-        return True
+        rel = os.path.relpath(os.path.realpath(str(path)), os.path.realpath(str(parent)))
+        return rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
     except ValueError:
         return False
 
@@ -848,11 +853,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("")
     print("=== YACut.CLI Bundle Summary ===")
     print(f"  Output dir : {output_dir}")
-    print(f"  Binary     : {exe_path.relative_to(output_dir).as_posix()} ({_format_bytes(exe_size)})")
+    print(f"  Binary     : {_rel_posix(exe_path, output_dir)} ({_format_bytes(exe_size)})")
     print(f"  Bundled    : {len(bundled_libs)} {lib_label}")
     if detached_symbols:
         print(f"  Symbols    : {detached_symbols[0].parent} ({len(detached_symbols)} file(s))")
-    print(f"  Notices    : {notices_out.relative_to(output_dir).as_posix()}")
+    print(f"  Notices    : {_rel_posix(notices_out, output_dir)}")
     print(f"  Total size : {_format_bytes(total_size)}")
     return 0
 

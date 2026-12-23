@@ -11,9 +11,16 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import os
 import pathlib
 import sys
 from typing import Iterable, List, Optional, Tuple
+
+
+def _rel_posix(path: pathlib.Path, base: pathlib.Path) -> str:
+    """Compute a POSIX relative path robustly across Windows/MSYS2 Python 3.14 mixed separators."""
+    rel = os.path.relpath(os.path.realpath(str(path)), os.path.realpath(str(base)))
+    return rel.replace("\\", "/")
 
 
 DEFAULT_REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -127,7 +134,7 @@ def _find_license_files(component_dir: pathlib.Path) -> List[pathlib.Path]:
                 continue
             if p.name.lower() in EXCLUDED_LICENSE_NAMES:
                 continue
-            key = p.relative_to(component_dir).as_posix().lower()
+            key = _rel_posix(p, component_dir).lower()
             if key not in seen:
                 seen.add(key)
                 found.append(p)
@@ -223,7 +230,7 @@ def generate_notices(repo_root: pathlib.Path, flavor: Optional[str] = None) -> s
                 if idx > 0:
                     lines.append("")
                 is_readme = lic_file.name.upper().startswith("README")
-                lines.append(f"Source: {lic_file.relative_to(repo_root).as_posix()}")
+                lines.append(f"Source: {_rel_posix(lic_file, repo_root)}")
                 lines.append("")
                 lines.append(_read_text_safe(lic_file, max_chars=2500 if is_readme else None))
         else:

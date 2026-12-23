@@ -59,23 +59,25 @@ def _sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
+def _rel_posix(path: pathlib.Path, base: pathlib.Path) -> str:
+    return os.path.relpath(os.path.realpath(str(path)), os.path.realpath(str(base))).replace("\\", "/")
+
+
 def _create_zip(dist_dir: pathlib.Path, archive_path: pathlib.Path, top_folder: str) -> None:
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for item in sorted(dist_dir.rglob("*")):
-            rel = item.relative_to(dist_dir)
-            arcname = f"{top_folder}/{rel.as_posix()}"
             if item.is_dir():
                 continue
+            arcname = f"{top_folder}/{_rel_posix(item, dist_dir)}"
             zf.write(item, arcname=arcname)
 
 
 def _create_targz(dist_dir: pathlib.Path, archive_path: pathlib.Path, top_folder: str) -> None:
     with tarfile.open(archive_path, "w:gz") as tf:
         for item in sorted(dist_dir.rglob("*")):
-            rel = item.relative_to(dist_dir)
-            arcname = f"{top_folder}/{rel.as_posix()}"
             if item.is_dir():
                 continue
+            arcname = f"{top_folder}/{_rel_posix(item, dist_dir)}"
             tf.add(item, arcname=arcname, recursive=False)
 
 

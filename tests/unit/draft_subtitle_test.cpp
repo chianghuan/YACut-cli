@@ -140,7 +140,7 @@ TEST(DraftSubtitle, RoundTripL3L2L1AndHotPatch) {
   const TextStyleOverride& ts = doc.params->clip_params("t_sub_zh", "sub1").text_style;
   ASSERT_TRUE(ts.font_size.has_value());
   EXPECT_EQ(ts.font_size->constant, 56.0);
-  EXPECT_EQ(ts.font_weight, std::optional<std::uint16_t>(700U));
+  EXPECT_EQ(ts.font_weight, std::optional<std::uint16_t>(std::uint16_t{700}));
   EXPECT_EQ(ts.italic, std::optional<bool>(true));
   EXPECT_EQ(ts.underline, std::optional<bool>(true));
   EXPECT_EQ(ts.align, std::optional<TextAlign>(TextAlign::left));
@@ -176,7 +176,7 @@ TEST(DraftSubtitle, RoundTripL3L2L1AndHotPatch) {
   EXPECT_EQ(pts.text, std::optional<std::string>("Updated"));
   EXPECT_FALSE(pts.italic.has_value());
   EXPECT_EQ(pts.color, std::optional<std::string>("#00FF00FF"));
-  EXPECT_EQ(pts.font_weight, std::optional<std::uint16_t>(700U));
+  EXPECT_EQ(pts.font_weight, std::optional<std::uint16_t>(std::uint16_t{700}));
 }
 
 TEST(DraftSubtitle, ThreeTierCascadeSpansWordsLocalEffectsAndCompat) {
