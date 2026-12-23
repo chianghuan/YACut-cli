@@ -1,8 +1,40 @@
-# YACut.CLI (WIP)
+# YACut SDK & CLI (WIP)
 
-**YACut.CLI** 是一套面向 AI Agent 的跨平台音视频剪辑引擎、C++20 SDK 与无头 CLI 工具链：让 AI Agent 通过读写 JSON 草稿与调用命令行，完成素材探测、音频分析、多轨剪辑、特效转场、文字字幕、预检校验与硬件加速导出。
+### 谁需要 YACut（Yet-Another Cut）？
+
+**开发者（YACut SDK）—— 构建传统剪辑软件（类 FCP / 剪映等）、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
+- **全端跨平台**：一套 C++20 引擎覆盖 macOS / Windows / Linux / iOS 15+ / Android 8.0+，统一渲染与播控接口，免去从零造轮子
+- **编解码正确性**：覆盖主流容器与硬/软编解码，严格处理旋转元数据、Edit List、VFR 音画同步与商用许可合规回落
+- **严肃颜色管理**：线性预乘工作空间，完整支持 10-bit HDR、BT.2390、ACES 2.0 / OCIO v2 与素材级 `.cube` IDT
+- **脚本化特效系统**：`.yafx` 多 Pass GPU Shader + Lua 5.4 纯函数沙箱，支持声明式转场、滤镜、富文本字幕与关键帧动画
+- **性能和生产级可靠**：零回读 GPU 预览、跟手 Scrub、60Hz 参数热更，以及锁屏 / 退后台 / Surface 重建自愈与后台导出断点续导
+- **端上 AI 会话通道**：内置进程内 CLI 解释器（`yacut::cli` / `YACutCLI` / `YACutCliSession`），移动端 App 无需子进程即可原生接入 AI 剪辑
+
+**AI Agent 与剪辑用户（YACut CLI）—— 桌面端以 Plugin 接入常用 Agent，移动端 Agent App 可直接集成到 App 内调用**
+- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)，开箱接入 Claude Code / Cursor / Antigravity / Codex / WorkBuddy / Trae / OpenClaw 等主流 Agent 生态
+- **自然语言交互**：配合常用 AI Agent 用对话完成看片、粗剪、花字字幕、调色转场与局部微调，声明式草稿可精准迭代、不推倒重来
+- **音视频理解工具链**：集成 `probe` / Contact Sheet 抽帧 / 音频抽离与静音响度分析，帮助主流多模态大模型高效理解视频内容，大幅节约 Token
+- **移动端本地剪辑**：通过 SDK 内嵌 CLI 会话直接在端上本地完成预览与导出，告别纯云端剪辑上传慢、弱网不可用与交互割裂的体验痛点
+- **专业成片品质与正确性**：与专业客户端共用同一渲染引擎，原生保证色彩管理、音画同步、响度归一与多平台合规交付，告别脆弱的 `ffmpeg` 命令拼接
+- **动态按需特效与转场**：基于声明式 `.yafx` 脚本化架构，支持 AI 按需调整或动态生成任意特效与转场，突破固定模板库限制
 
 > **核心文档**：[下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) · [高级调色](docs/advanced_color_grading_design.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) · [色彩管理](docs/color_management.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [审片台需求](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md)
+
+---
+
+## 产物摘要
+
+### YACut SDK（嵌入式剪辑引擎库）
+- **交付产物**：C++20 `YACut::yacut` · iOS `YACut.framework` / `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐）
+- **编辑与播控**：`YACutEditor` + 终身稳定 `player` / `exporter` / `grabber` 控制面、`hit_test` 拾取与 `YACutPerfMetric`（`render.*` / `audio.*`）性能遥测
+- **稳定与续导**：`suspend` / `resume_player` / `replace_surface` / `trim_memory` 生命周期自愈、`pause_and_checkpoint` / `start_from_checkpoint` 断点续导
+- **嵌入式 AI 通道**：内置进程内 CLI 解释器（`yacut::cli` / iOS `YACutCLI` / Android `YACutCliSession`）
+
+### YACut CLI（`yacut` 无头命令行）
+- **交付产物**：跨平台独立可执行文件 `yacut` / `yacut.exe`（macOS / Windows / Linux）
+- **素材感知**：`probe` 读元数据、`inspect-video` 出 Contact Sheet 拼图、`extract-audio` 抽 ASR 音频、`audio analyze` 检静音气口与响度
+- **预检校验**：`validate --json` 字段级定位报错与 Preset 冲突预检、`presets` / `doctor` 环境自查
+- **合规导出**：`export --json` 支持 5 档工作流 + 17 档平台预设、两遍 LUFS 响度归一、字幕烧录/软封包与透明 Alpha 视频导出
 
 ---
 
@@ -39,7 +71,7 @@
 - 单遍流式音频分析（LUFS / True Peak / 波形峰值 / 静音段检测）。
 
 ### 无头 CLI、SDK 与平台后端
-- 独立 `yacut` CLI：`presets`、`doctor`、`--version`、`probe`、`validate`、`inspect-video`（单帧 / 批量 / Contact Sheet / 关键帧）、`extract-audio`、`audio analyze`、`export`（统一 `--json` / JSONL 协议，5 档 Workflow + 17 档 Export Preset，含 `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks`）。
+- 独立 `yacut` CLI 与 SDK 内嵌 CLI 解释器（`src/yacut/cli/`、iOS `YACutCLI`、Android `YACutCliSession`）：支持 `presets`、`doctor`、`--version`、`probe`、`validate`、`inspect-video`（单帧 / 批量 / Contact Sheet / 关键帧）、`extract-audio`、`audio analyze`、`export`（统一 `--json` / JSONL 协议，5 档 Workflow + 17 档 Export Preset，含 `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks`）。
 - 桌面与 Linux 后端：macOS（Metal / VideoToolbox / AudioToolbox / CoreAudio）、Windows（Vulkan / D3D11VA / NVENC·QSV·AMF·MF / WASAPI）、Linux（Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire），支持外部显存零拷贝直通与无 GPU CPU 兜底。
 - **iOS 15+ 原生后端、模块化 SDK 与 Preview App**：复用 `platform/apple/` Metal / VideoToolbox / AudioToolbox / ImageIO 并补齐 `platform/ios/`（`CAMetalLayer` 上屏与 `IosAudioOutput`）；提供 [`proj/iOS/YACut.xcworkspace`](proj/iOS/README.md)、模块化 ObjC/Swift `YACut.framework`（支持 Swift `import YACut` 与 `YACut.xcframework` 双切片分发）及纯 Swift `YACutPreview` App（含生命周期恢复、退后台 `beginBackgroundTask` 断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能监控）。
 - **Android 8.0+ 原生后端、模块化 Kotlin/JNI SDK 与 Compose Preview App**：支持 API 26+（`minSdk=26`、`compileSdk=35`、`arm64-v8a` 16KB 页对齐），落地 `src/yacut/platform/android/`（`AndroidVideoSurface` `VK_KHR_android_surface` 零回读 Vulkan 上屏 + `ANativeWindow_lock` CPU 回退、`AAudioOutput` 低延迟音频与断连自愈、`MediaCodecVideoDecoder`/`MediaCodecVideoEncoder` 及纯 LGPL FFmpeg 自动回落）；提供 [`proj/Android/`](proj/Android/README.md)（`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose Preview App，含生命周期恢复、断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能 HUD），由 `scripts/android/build-ffmpeg-android.sh` 自动交叉编译纯 LGPL FFmpeg 7.1.1（`YACUT_ALLOW_GPL_CODECS=OFF`）。
