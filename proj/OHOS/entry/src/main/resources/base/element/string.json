@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "YACut HarmonyOS Preview Demo Module"
+    },
+    {
+      "name": "entry_ability_desc",
+      "value": "YACut Preview Demo Ability"
+    },
+    {
+      "name": "entry_ability_label",
+      "value": "YACut Preview"
+    }
+  ]
+}

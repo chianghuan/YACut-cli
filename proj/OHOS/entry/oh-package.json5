@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "YACut HarmonyOS NEXT Preview Demo HAP",
+  "main": "",
+  "author": "Jiang Huan",
+  "license": "AGPL-3.0-or-later OR LicenseRef-YACut-Commercial",
+  "dependencies": {
+    "@yacut/sdk": "file:../yacut-sdk"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@yacut/sdk",
+  "version": "1.0.0",
+  "description": "YACut HarmonyOS NEXT (API 12+) Native Video Editing Engine SDK & Embedded CLI HAR",
+  "main": "src/main/ets/Index.ets",
+  "author": "Jiang Huan",
+  "license": "AGPL-3.0-or-later OR LicenseRef-YACut-Commercial",
+  "dependencies": {
+    "libyacut_napi.so": "file:./src/main/cpp/types/libyacut_napi"
+  }
+}
