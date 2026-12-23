@@ -20,6 +20,7 @@ extern "C" {
 #include <libavutil/opt.h>
 }
 
+#include "yacut/config.hpp"
 #include "yacut/core/error.hpp"
 #include "yacut/draft/draft_asset.hpp"
 #include "yacut/editor/editor.hpp"
@@ -145,7 +146,16 @@ bool write_oriented_mp4(const std::filesystem::path& path, int coded_w, int code
     return false;
   }
 
-  const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_H264);
+  const AVCodec* codec = nullptr;
+#if YACUT_ALLOW_GPL_CODECS
+  codec = avcodec_find_encoder_by_name("libx264");
+#endif
+  if (codec == nullptr) {
+    codec = avcodec_find_encoder_by_name("libopenh264");
+  }
+  if (codec == nullptr) {
+    codec = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
+  }
   if (codec == nullptr) {
     avformat_free_context(fmt_ctx);
     return false;
@@ -166,6 +176,7 @@ bool write_oriented_mp4(const std::filesystem::path& path, int coded_w, int code
   enc->framerate = AVRational{30, 1};
   enc->gop_size = 15;
   enc->max_b_frames = 0;
+  enc->bit_rate = 400'000;
   enc->color_primaries = AVCOL_PRI_BT709;
   enc->color_trc = AVCOL_TRC_BT709;
   enc->colorspace = AVCOL_SPC_BT709;

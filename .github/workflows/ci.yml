@@ -258,12 +258,12 @@ jobs:
           path: |
             ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
             C:/Users/runneradmin/AppData/Local/vcpkg/archives
-          key: vcpkg-ffmpeg-x64-windows-${{ runner.os }}-v1
+          key: vcpkg-ffmpeg-x64-windows-${{ runner.os }}-v2
 
       - name: Install FFmpeg via vcpkg (x64-windows)
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "ffmpeg[avcodec,avdevice,avfilter,avformat,swresample,swscale,zlib,openh264,vpx,webp,dav1d,opus,mp3lame]:x64-windows"
 
       - name: Configure & build Shared SDK with MSVC
         shell: pwsh

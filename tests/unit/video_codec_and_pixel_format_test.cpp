@@ -429,7 +429,16 @@ bool encode_video_fixture(const std::filesystem::path& out_path, const char* con
 
 // 构造含 1 视频 + 2 音轨（eng/zho）+ 1 SRT 字幕轨的 MKV 测试夹具。
 bool create_multi_track_mkv(const std::filesystem::path& out_path) {
-  const AVCodec* venc = avcodec_find_encoder_by_name("libx264");
+  const AVCodec* venc = nullptr;
+#if YACUT_ALLOW_GPL_CODECS
+  venc = avcodec_find_encoder_by_name("libx264");
+#endif
+  if (venc == nullptr) {
+    venc = avcodec_find_encoder_by_name("libopenh264");
+  }
+  if (venc == nullptr) {
+    venc = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
+  }
   const AVCodec* aenc = avcodec_find_encoder(AV_CODEC_ID_AAC);
   if (venc == nullptr || aenc == nullptr) {
     return false;
@@ -732,7 +741,16 @@ TEST(ContainerDemuxProbe, MultiAudioTrackSelectionAndSubtitleDemuxWork) {
 TEST(ContainerDemuxProbe, ExtractsStreamLevelHdrMetadataAndDolbyVisionFlags) {
   TempDirGuard dir{make_temp_dir("hdr_sd")};
   const std::filesystem::path mkv = dir.path / "hdr_meta.mkv";
-  ASSERT_TRUE(encode_video_fixture(mkv, "matroska", "libx264", AV_PIX_FMT_YUV420P, 64, 64, 4,
+  const char* enc_name = nullptr;
+#if YACUT_ALLOW_GPL_CODECS
+  if (avcodec_find_encoder_by_name("libx264") != nullptr) {
+    enc_name = "libx264";
+  }
+#endif
+  if (enc_name == nullptr) {
+    enc_name = avcodec_find_encoder_by_name("libopenh264") != nullptr ? "libopenh264" : "mpeg4";
+  }
+  ASSERT_TRUE(encode_video_fixture(mkv, "matroska", enc_name, AV_PIX_FMT_YUV420P, 64, 64, 4,
                                    false, true));
 
   auto probed = probe_media(mkv.string());

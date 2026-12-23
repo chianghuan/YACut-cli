@@ -19,6 +19,7 @@ extern "C" {
 }
 
 #include "support/test_framework.hpp"
+#include "yacut/config.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
 #include "yacut/core/timeline/timeline.hpp"
 #include "yacut/editor/audio_pipeline.hpp"
@@ -143,7 +144,19 @@ bool synthesize_media_file(const std::string& out_path, const SynthMediaSpec& sp
   };
 
   if (spec.include_video) {
-    const AVCodec* vcodec = avcodec_find_encoder(AV_CODEC_ID_H264);
+    const AVCodec* vcodec = nullptr;
+#if YACUT_ALLOW_GPL_CODECS
+    vcodec = avcodec_find_encoder_by_name("libx264");
+#endif
+    if (vcodec == nullptr) {
+      // libopenh264 不支持 B 帧；需要 B 帧重排测试时回退到内置 LGPL mpeg2video 编码器。
+      if (spec.max_b_frames == 0) {
+        vcodec = avcodec_find_encoder_by_name("libopenh264");
+      }
+      if (vcodec == nullptr) {
+        vcodec = avcodec_find_encoder(AV_CODEC_ID_MPEG2VIDEO);
+      }
+    }
     if (vcodec == nullptr) {
       cleanup();
       return false;
