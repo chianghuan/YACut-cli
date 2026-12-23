@@ -572,7 +572,9 @@ TEST(SubtitleExport, AssPlayResPreservationWordsTrimmingSidecarDedupAndMuxerMeta
   const AVDictionaryEntry* lang1 = av_dict_get(st1->metadata, "language", nullptr, 0);
   ASSERT_TRUE(lang0 != nullptr);
   ASSERT_TRUE(lang1 != nullptr);
-  EXPECT_EQ(std::string_view(lang0->value), "nld");
+  // ISO 639-2/T ("nld") 与 ISO 639-2/B ("dut") 均为合法荷兰语代码（FFmpeg master 规范化为 dut）。
+  EXPECT_TRUE(std::string_view(lang0->value) == "nld" ||
+              std::string_view(lang0->value) == "dut");
   EXPECT_EQ(std::string_view(lang1->value), "ukr");
   EXPECT_TRUE((static_cast<unsigned>(st0->disposition) &
                static_cast<unsigned>(AV_DISPOSITION_DEFAULT)) != 0U);

@@ -438,7 +438,7 @@ TEST(PacedPipeline, SlotDrivenPipelineRefillsImmediatelyUponConsumption) {
             pump_ref->pump();
           }
           co_return;
-        }(source, sink, std::move(token), std::move(slot), pump_mutex, pump_ptr));
+        }(source, sink, token, std::move(slot), pump_mutex, pump_ptr));
   };
 
   TokenPump pump(admission, fps_clock, run_slot);
