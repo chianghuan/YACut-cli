@@ -1,5 +1,7 @@
 # YACut SDK & CLI (WIP)
 
+**简体中文** · [English](./README.en.md)
+
 ### 谁需要 YACut（Yet-Another Cut）？
 
 **开发者（YACut SDK）—— 构建传统剪辑软件（类 FCP / 剪映等）、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
@@ -35,6 +37,10 @@
 - **素材感知**：`probe` 读元数据、`inspect-video` 出 Contact Sheet 拼图、`extract-audio` 抽 ASR 音频、`audio analyze` 检静音气口与响度
 - **预检校验**：`validate --json` 字段级定位报错与 Preset 冲突预检、`presets` / `doctor` 环境自查
 - **合规导出**：`export --json` 支持 5 档工作流 + 17 档平台预设、两遍 LUFS 响度归一、字幕烧录/软封包与透明 Alpha 视频导出
+
+### YACut Review Deck（轻量审片台 · TODO）
+- **定位**：配合 AI Agent 剪辑工作流的轻量实时审片工具/组件（`--watch` 草稿热重载），既可桌面独立运行，也可直接植入桌面/移动端 App 复用（详见 [docs/preview_reviewer_requirements.md](docs/preview_reviewer_requirements.md)）
+- **规划能力**：逐帧步进与精确时间码检视、画布点选拾取（`hit_test`）、打点批注反馈给 Agent 精准修改、安全区与 A/B 对比
 
 ---
 
@@ -91,7 +97,7 @@
 ### AI 工具链与审片体验
 - AI 特效生产 CLI（`yacut-effect`：编译校验 / 无头预览 / 一键打包 `.yafx`）。
 - 语音识别（STT 词级时间戳）与语音合成（TTS）。
-- 轻量热重载审片台（`--watch` 热重载、逐帧步进、画布点选拾取、打点批注、安全区与 A/B 对比）。
+- 轻量热重载审片台 **Review Deck**（`--watch` 热重载、逐帧步进、画布点选拾取、打点批注、安全区与 A/B 对比）。
 
 ### 音频与容器增强
 - 背景音乐自动闪避（Audio Ducking）、混音热路径 SIMD / `vDSP` 加速与独立音频处理 CLI。
