@@ -12,3 +12,8 @@ Diagnostics:
   # "included header ... is not used directly"。
   UnusedIncludes: None
   MissingIncludes: None
+---
+If:
+  PathMatch: .*(platform/ohos|proj/OHOS)/.*
+Diagnostics:
+  Suppress: '*'

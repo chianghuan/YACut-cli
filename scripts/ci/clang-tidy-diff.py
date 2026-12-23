@@ -122,6 +122,10 @@ def main(argv: Sequence[str]) -> int:
     skipped: List[str] = []
 
     for rel in changed:
+        rel_norm = rel.replace("\\", "/").lower()
+        if "/ohos/" in f"/{rel_norm}":
+            skipped.append(f"{rel}（OHOS 平台文件，已忽略）")
+            continue
         path = (repo_root / rel).resolve()
         suffix = path.suffix.lower()
         if suffix in {".cpp", ".cc", ".cxx"}:

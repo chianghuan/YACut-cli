@@ -1,0 +1,4 @@
+# 鸿蒙平台独立后端，忽略主机端 clang-tidy 检查。
+InheritParentConfig: false
+Checks: "-*"
+WarningsAsErrors: ""
