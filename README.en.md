@@ -2,6 +2,15 @@
 
 [简体中文](./README.md) · **English**
 
+[![CI](https://github.com/chianghuan/YACut-cli/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/chianghuan/YACut-cli/actions/workflows/ci.yml)
+![Status](https://img.shields.io/badge/status-pre--1.0%20WIP-orange)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%2015%2B%20%7C%20Android%208%2B-blue)
+[![License](https://img.shields.io/badge/license-AGPLv3%20%2F%20Commercial-informational)](LICENSE)
+
+> [!NOTE]
+> **Active Pre-1.0 Development**: The core engine, 5-platform backends, and headless CLI build and run from source today, while SDK APIs and the Draft Schema may still evolve. Prebuilt binaries, Homebrew / Scoop distribution, and the official Agent Plugin are in progress.
+
 ### Who Is YACut (Yet-Another Cut) For?
 
 **Developers (YACut SDK) — Build traditional NLEs (like FCP / CapCut), AI-native editing clients, or add local editing capabilities to Agent apps**
@@ -44,159 +53,113 @@
 
 ---
 
-## Supported Features
+## Quickstart
 
-### Engine & Multi-Track Composition
-- C++20 coroutine async pipeline, `YACutEditor` (hot-reusable `player` / `exporter` / `grabber` facades with concurrent cloning), hardware master-clock A/V sync, continuous scrub optimization, and end-to-end cancellation.
-- Three-tier declarative draft model (Draft v1: L3 assets / L2 tracks / L1 hot parameter updates), JSON Schema 2020-12, and field-level validator.
-- Multi-track video, audio, image, animated image, text, and subtitle compositing: position, scale, rotation, anchor, opacity, flip, 4-edge crop, 6 blend modes, generic keyframes & easing curves, speed/reverse playback, thread-safe bounding boxes, and canvas picking (`hit_test`).
-- **Cross-Platform Lifecycle & Hardware Resource Recovery (L1–L4)**: Unified `YACutEditor::{suspend, resume_player, replace_surface, trim_memory}` and runtime event callbacks covering L1 silent recovery (hardware decoder / audio / swapchain), L2 live surface replacement, L3 light/deep suspension, and L4 full-stack GPU Device Lost rebuild (implemented on iOS, Android, macOS, Windows, and Linux; see [docs/lifecycle_and_recovery_design.md](docs/lifecycle_and_recovery_design.md)).
-- **Segment-Checkpoint Resumable Export**: `YACutExporter::{pause_and_checkpoint, start_from_checkpoint, discard_checkpoint}` with GOP-boundary segment sealing, persisted `ExportCheckpoint` JSON, SHA-256 fingerprinting over canonical serialized draft + external asset metadata, lossless PCM intermediate single-pass AAC concat, and 2-pass LUFS caching (zero overhead on uninterrupted exports).
+> Prerequisites: **C++20** compiler (Clang 16+ / GCC 13+ / MSVC 19.36+), **CMake >= 3.25**, **Ninja**, and **FFmpeg** dev libraries (optional **OpenColorIO v2** on desktop for ACES 2.0).
 
-### Formats, Codecs & Vector Motion
-- Containers & video codecs: MP4 / MOV / MKV / WebM / M4A / MP3 / WAV; H.264 / HEVC (8/10-bit) / AV1 / VP9 / VP8 / ProRes (including 4444 Alpha) / MJPEG, etc.; automatic container rotation (Display Matrix) and Edit List correction.
-- Still images & vector motion: PNG / JPEG / WebP (with Alpha) / HEIC / AVIF / GIF / APNG / Animated WebP, plus **SVG and Lottie** decoded via bundled MIT-licensed **ThorVG**.
-- Alpha-channel video export: ProRes 4444 / 4444 XQ, WebM / MKV VP9 Alpha, macOS HEVC Alpha.
-
-### Color Management & GPU Rendering
-- Consistent linear premultiplied-alpha working space across Metal, Vulkan, and CPU (default desktop `RGBA16F`), supporting `BT.709` / `Display P3` / `BT.2020 HDR` (PQ / HLG + BT.2390 tone mapping) and **ACES 2.0** (`aces_cg` + desktop OpenColorIO v2).
-- Per-asset IDT `.cube` 3D LUTs, color metadata overrides, headless image ICC v2/v4 parsing, 10-bit HDR monitor passthrough preview (Metal EDR / Vulkan HDR10·scRGB), and `mdcv`/`clli` export metadata.
-
-### Text & Subtitle Engine
-- Self-contained commercially compliant typography stack (FreeType + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1) with no heavy system-font coupling; supports CJK / RTL / BiDi mixed layouts, strokes, shadows, background boxes, rich-text `spans[]`, and per-character `animators[]`.
-- Two-stage rendering: track text renders via `TextRenderOp` (`native_size` + clip-level `x`/`y`/`scale`/`rotation`/`opacity` keyframe animations + Multi-Outlet span-level `.yafx` and whole-clip `.yafx` layering) into any working-space `layer`; subtitle tracks composite in post-ODT display light (203 nits) on Vulkan / Metal / CPU sinks and `YACutGrabber`.
-- SRT / WebVTT / ASS / word-level ASR JSON parsing & serialization, static font-license checks, `burn_in` (default) / `soft_mux` / `none` export, and sidecar `.srt` / `.vtt` / `.ass` output (example drafts `tests/data/drafts/23–28`, e.g., [`26-preview-text-yafx-and-subtitle-720p.json`](tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json)).
-
-### Effects & Transitions (`.yafx`)
-- Declarative track transitions (`track.transitions[]`, supporting `handle` / `ripple` / `overflow` modes and companion audio crossfades) and per-clip filters (`clip.effects[]`).
-- Cross-platform `.yafx` dynamic effect packages: offline SPIR-V / MSL compilation and load-time validation, Lua 5.4.7 pure-function script sandbox, multi-pass declarative GPU graph orchestration, L1 keyframe hot updates, and `bypass`.
-
-### Audio Processing
-- Mainstream audio codecs (AAC / MP3 / WAV / FLAC / Opus / ALAC / AC-3, etc.), multi-channel downmixing, and silent fallback on corrupt tracks.
-- Pitch-preserving WSOLA time-stretching (`preserve_pitch`), ITU-R BS.1770-4 two-pass loudness normalization (LUFS), 4× True Peak brickwall limiting, and C1 soft limiting.
-- Single-pass streaming audio analysis (LUFS / True Peak / waveform peaks / silence segment detection).
-
-### Headless CLI, SDK & Platform Backends
-- Standalone `yacut` CLI and SDK-embedded CLI interpreter (`src/yacut/cli/`, iOS `YACutCLI`, Android `YACutCliSession`): `presets`, `doctor`, `--version`, `probe`, `validate`, `inspect-video` (single frame / batch / Contact Sheet / keyframes), `extract-audio`, `audio analyze`, and `export` (unified `--json` / JSONL protocol, 5 workflow presets + 17 export presets, `--subtitles` / `--subtitle-codec` / `--subtitle-sidecar` / `--subtitle-tracks`).
-- Desktop & Linux backends: macOS (Metal / VideoToolbox / AudioToolbox / CoreAudio), Windows (Vulkan / D3D11VA / NVENC·QSV·AMF·MF / WASAPI), Linux (Vulkan / NVDEC·VA-API·V4L2 M2M / ALSA·PipeWire), with external-memory zero-copy paths and headless CPU fallback.
-- **iOS 15+ Native Backend, Modular SDK & Preview App**: Reuses `platform/apple/` (Metal / VideoToolbox / AudioToolbox / ImageIO) with `platform/ios/` (`CAMetalLayer` presentation and `IosAudioOutput`); ships [`proj/iOS/YACut.xcworkspace`](proj/iOS/README.md), modular ObjC/Swift `YACut.framework` (`import YACut` and dual-slice `YACut.xcframework`), and pure-Swift `YACutPreview` app (lifecycle recovery, `beginBackgroundTask` resumable export, and `render.*`/`audio.*` + `YACutPerfMetric` telemetry).
-- **Android 8.0+ Native Backend, Modular Kotlin/JNI SDK & Compose Preview App**: Supports API 26+ (`minSdk=26`, `compileSdk=35`, `arm64-v8a` 16 KB page alignment) via `src/yacut/platform/android/` (`AndroidVideoSurface` zero-readback `VK_KHR_android_surface` Vulkan presentation + `ANativeWindow_lock` CPU fallback, low-latency `AAudioOutput` with disconnect recovery, `MediaCodecVideoDecoder`/`MediaCodecVideoEncoder` with pure-LGPL FFmpeg fallback); ships [`proj/Android/`](proj/Android/README.md) (`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose Preview App with lifecycle recovery, resumable export, and `YACutPerfMetric` HUD), backed by `scripts/android/build-ffmpeg-android.sh` for automated pure-LGPL FFmpeg 7.1.1 cross-compilation (`YACUT_ALLOW_GPL_CODECS=OFF`).
-- Desktop preview apps (`macos_preview` / `windows_preview`), single-target C++20 SDK (`YACut::yacut`), 10 CMake Presets (including `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`), Sanitizers / Fuzz / `clang-tidy-diff` / `jscpd` quality gates, and benchmark suite.
-
----
-
-## In Development
-
-### Creative Capabilities & Visual Intelligence
-- Advanced text template packages (animated backdrops + Lua orchestration).
-- Track Matte, Adjustment Layers, speed curves (`speed_curve`), and Compound Clips.
-- 360° panoramic Reframe virtual camera and expanded `.yafx` transition/filter asset library.
-- Advanced color & histogram grading ([design](docs/advanced_color_grading_design.md)): levels/curves, reference-frame Shot Match, keyframed & 2-pass anti-flicker dynamic histogram grading, local contrast / dehaze (CLAHE).
-- Chroma Key (green/blue screen keying, despill, edge feathering, garbage matte), AI smart matting, and motion tracking (point / planar tracking).
-
-### AI Toolchain & Review Experience
-- AI effect authoring CLI (`yacut-effect`: compile check / headless preview / one-command `.yafx` packaging) & in-process runtime shader compilation.
-- Speech-to-Text (word-level STT timestamps) and Text-to-Speech (TTS).
-- Lightweight hot-reloading **Review Deck** (`--watch` hot reload, frame stepping, canvas picking, timecode annotations, safe areas, and A/B comparison).
-
-### Audio & Container Enhancements
-- Automatic music ducking (Audio Ducking), SIMD / `vDSP` hot-path mixing acceleration, and standalone audio processing CLI.
-- RF64 support for >4 GB WAV files.
-
-### Cross-Platform & Advanced Engineering
-- External A/V algorithm plugin pipeline ([design](docs/external_plugin_design.md)): inject third-party/custom video & audio processors via `BackendRegistry` into `RenderPlan` / `AudioPipeline` scheduling, cancellation, and latency compensation (enabling AI matting, denoising, stem separation, and mastering).
-- HarmonyOS NEXT native backend (rendering, audio, hardware codecs), advanced Android zero-copy (`AHardwareBuffer` external textures / `AImageDecoder`), and lightweight mobile camera Log / RRT·ODT without OCIO.
-- Linux physical GPU hardware regression, Windows physical HDR display verification, and extreme dirty-VFR hardening.
-- Incremental editing command API with Undo/Redo and Proxy Media workflow.
-
----
-
-## Build & Usage
-
-### Dependencies
-- **C++20** compiler (GCC 13+ / Clang 16+ / MSVC 19.36+)
-- **CMake >= 3.25**, **Ninja**
-- **FFmpeg** development libraries
-- **OpenColorIO v2** (optional, BSD-3; automatically enables ACES 2.0 on desktop when `YACUT_ENABLE_OCIO=ON`, strictly enforced by release presets)
-
-### Build & Test
+### 1. Build from Source (CLI + Desktop Preview)
 
 ```bash
-cmake -S . -B build/preview -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
-cmake --build build/preview
-ctest --test-dir build/preview --output-on-failure
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
+cmake --build build
 ```
 
-Supports `CMakePresets.json` (10 presets: `dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`) and single-target C++20 SDK consumption (`find_package(YACut CONFIG REQUIRED)` linking `YACut::yacut`); see [docs/delivery_and_release.md](docs/delivery_and_release.md).
-
-### Desktop Preview
+### 2. 30-Second CLI Workflow (Probe → Validate → Export)
 
 ```bash
-# macOS
-./build/preview/apps/macos_preview/yacut_macos_preview tests/data/drafts/17-preview-yafx-burn-wipe-720p.json
+# Inspect media metadata
+./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
 
-# Windows
-./build/preview/apps/windows_preview/yacut_windows_preview.exe tests/data/drafts/17-preview-yafx-burn-wipe-720p.json
+# Validate a declarative draft against an export preset
+./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset web_compat_h264 --json
+
+# Export offline (streams JSONL progress)
+./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset web_compat_h264 --json
 ```
 
-Shortcuts: `Space` play/pause, `S` stop & rewind, `R` seek to start, `E` background export MP4, `M` mute, `D` dump current `RenderPlan`, `Left/Right` seek ±1s.
-
-### iOS 15+ SDK & Preview App
+### 3. Launch Live Preview (Desktop / iOS / Android)
 
 ```bash
-# Open in Xcode (select YACutPreview scheme and press ⌘R)
-open proj/iOS/YACut.xcworkspace
+# macOS desktop preview (Windows: build/apps/windows_preview/yacut_windows_preview.exe)
+./build/apps/macos_preview/yacut_macos_preview tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json
 
-# Build and launch YACutPreview in the iOS Simulator via CLI
+# iOS 15+ Simulator preview app (or open proj/iOS/YACut.xcworkspace in Xcode)
 ./scripts/ios/build-ios-preview.sh --sim --run
 
-# Package dual-slice distributable YACut.xcframework (build/ios-xcframework/YACut.xcframework)
-./scripts/ios/build-ios-preview.sh --xcframework --release
+# Android 8.0+ preview app (or open proj/Android in Android Studio)
+./scripts/android/build-android-preview.sh --run
 ```
 
-See [proj/iOS/README.md](proj/iOS/README.md) for details.
+---
 
-### Android 8.0+ SDK & Preview App
+## Development Status
+
+Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](docs/roadmap.md) and [Next Priorities](docs/next_priorities.md) for details)
+
+### Platforms & Deliverables
+
+| Platform / Deliverable | Status | Current Coverage |
+| :--- | :---: | :--- |
+| **macOS** (SDK / CLI / Preview) | ✅ | Metal rendering, hardware codecs, 10-bit HDR preview, desktop preview app |
+| **Windows** (SDK / CLI / Preview) | ✅ | Vulkan rendering, hardware decode/encode, HDR preview, desktop preview app |
+| **Linux** (SDK / CLI) | ✅ | Vulkan rendering, hardware codecs & headless CPU fallback (physical GPU regression in progress) |
+| **iOS 15+** (SDK / Preview App) | ✅ | `YACut.framework` / `xcframework`, Swift/ObjC APIs, embedded AI CLI, lifecycle recovery & resumable export, preview app |
+| **Android 8.0+** (SDK / Preview App) | ✅ | Kotlin AAR (16 KB aligned), Vulkan + MediaCodec + AAudio with pure-LGPL fallback, embedded AI CLI, preview app |
+| **HarmonyOS NEXT** | ⏳ | Native rendering, audio, and hardware codec backends |
+| **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | 🚧 | MIT multi-platform scaffold live; core editing skill authoring and marketplace submissions in progress |
+| **Review Deck** | ⏳ | Standalone desktop tool or embeddable app component with `--watch` hot reload, picking, annotations, and A/B compare |
+| **Prebuilt Binaries / Homebrew & Scoop** | 🚧 | Cross-platform release packaging and package-manager distribution channels in progress |
+
+### Core Capabilities
+
+| Capability Area | Status | Coverage & Progress |
+| :--- | :---: | :--- |
+| **Multi-Track Editing & Declarative Drafts** | ✅ | Video/audio/image/GIF/text/subtitle compositing, keyframes & easing curves, speed/reverse, blend modes, canvas picking, JSON Schema validation |
+| **Formats, Codecs & Vector Motion** | ✅ | MP4/MOV/MKV/WebM, H.264/HEVC/AV1/VP9/ProRes, auto rotation & Edit List handling, SVG/Lottie vector motion, alpha-channel video export |
+| **Color Management & HDR** | ✅ | Linear premultiplied working space, BT.709 / Display P3 / BT.2020 HDR (PQ/HLG), ACES 2.0 / OCIO v2, per-asset `.cube` 3D LUTs |
+| **Text & Subtitles** | ✅ | Self-contained commercially compliant font stack, CJK/RTL/BiDi layout, rich-text spans & per-character animators, SRT/WebVTT/ASS burn-in & soft-mux |
+| **Scriptable Effects & Transitions (`.yafx`)** | ✅ | Declarative transitions & filters, cross-platform multi-pass GPU shaders + Lua 5.4 sandbox, real-time parameter hot updates |
+| **Audio Processing & Analysis** | ✅ | Pitch-preserving time-stretch, 2-pass LUFS normalization, True Peak limiting, streaming silence/loudness/waveform analysis (🚧 Auto Ducking & RF64 in progress) |
+| **On-Device Reliability & Resumable Export** | ✅ | End-to-end recovery across lock-screen, backgrounding, surface recreation & GPU resets; lossless segment-checkpoint resumable export with draft/asset fingerprinting |
+| **Headless CLI & On-Device AI Session** | ✅ | Probe, contact-sheet extraction, audio extraction/analysis, validation, 5 workflow + 17 platform presets with `--json`; in-process mobile session |
+| **Runtime On-Demand Shader Generation** | 🚧 | In-process compilation for AI-generated custom effects/transitions and effect authoring/packaging CLI |
+| **Advanced Grading & Visual Intelligence** | 🚧 | Track Matte, Adjustment Layers, speed curves, Compound Clips, curves/levels/Shot Match, Chroma Key, AI matting & motion tracking, STT/TTS |
+| **External Algorithm Plugins & Pro Workflows** | ⏳ | Custom/third-party video & audio processor plugins, incremental Undo/Redo editing API, Proxy Media |
+
+---
+
+## Additional Build & CLI Reference
+
+### Tests, Presets & SDK Integration
+- Run the test suite: `ctest --test-dir build --output-on-failure`
+- Includes 10 `CMakePresets.json` presets (`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`). C++20 consumers link via `find_package(YACut CONFIG REQUIRED)` and `YACut::yacut`; see [docs/delivery_and_release.md](docs/delivery_and_release.md).
+- Desktop preview shortcuts: `Space` play/pause, `S` stop & rewind, `R` seek to start, `E` background export MP4, `M` mute, `D` dump current render plan, `Left/Right` seek ±1s.
+
+### iOS & Android Distribution Builds
 
 ```bash
-# Open proj/Android directly in Android Studio (uses SDK CMake 3.31.6 and NDK 28.2.13676358)
+# iOS: package dual-slice YACut.xcframework (see proj/iOS/README.md)
+./scripts/ios/build-ios-preview.sh --xcframework --release
 
-# One-command build for :yacut-sdk AAR and :app Debug APK (auto cross-compiles pure-LGPL FFmpeg)
-./scripts/android/build-android-preview.sh
-
-# Build, install via adb, and launch on a connected device/emulator
-./scripts/android/build-android-preview.sh --run
-
-# Package distributable :yacut-sdk Release AAR only (arm64-v8a, 16 KB page-aligned)
+# Android: package distributable :yacut-sdk Release AAR (16 KB aligned; see proj/Android/README.md)
 ./scripts/android/build-android-preview.sh --sdk-only --release
-
-# Standalone verification of C++20 core Android cross-compilation (CMake Preset)
-./scripts/android/build-ffmpeg-android.sh --abi arm64-v8a
-cmake --preset android-arm64 && cmake --build --preset android-arm64
 ```
 
-See [proj/Android/README.md](proj/Android/README.md) for details.
-
-### `yacut` Headless CLI
+### Common `yacut` CLI Commands
 
 All subcommands support `--json` structured output. Exit codes: `0` success / `1` runtime error / `2` invalid arguments or preset / `3` draft or preflight validation failure.
 
 ```bash
-# Inspect presets and run environment diagnostics
-./build/host/apps/yacut_cli/yacut presets --json
-./build/host/apps/yacut_cli/yacut doctor --json
+# Environment diagnostics and preset listing
+./build/apps/yacut_cli/yacut doctor --json
+./build/apps/yacut_cli/yacut presets --json
 
-# Probe metadata and extract a contact sheet
-./build/host/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
-./build/host/apps/yacut_cli/yacut inspect-video tests/data/media-720p/BigBuckBunny-720p.mp4 -o sheet.jpg --contact-sheet 3x2 --json
+# Generate a contact sheet for multimodal LLM video inspection
+./build/apps/yacut_cli/yacut inspect-video tests/data/media-720p/BigBuckBunny-720p.mp4 -o sheet.jpg --contact-sheet 3x2 --json
 
-# Extract audio and analyze (LUFS / True Peak / silence segments / waveform)
-./build/host/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
-./build/host/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
-
-# Validate a draft and export offline (--json streams JSONL progress)
-./build/host/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset web_compat_h264 --json
-./build/host/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset web_compat_h264 --json
+# Extract 16 kHz audio (for ASR) and analyze silence/loudness
+./build/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
+./build/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
 ```
 
 ### Performance Benchmarks
@@ -221,3 +184,11 @@ Dual-licensed under **GNU AGPLv3 + Commercial License** (`AGPL-3.0-or-later OR L
 
 - **Open Source ([`LICENSE`](LICENSE))**: Licensed under **GNU AGPLv3**; development/open-source builds default to `YACUT_ALLOW_GPL_CODECS=ON`.
 - **Commercial License ([`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md))**: Required for closed-source desktop/mobile apps or closed-source SaaS deployments. Commercial closed-source distributions must set `-DYACUT_ALLOW_GPL_CODECS=OFF` and dynamically link pure-LGPL FFmpeg (prioritizing native hardware codecs, falling back to `SVT-AV1` / `libvpx` / `OpenH264`).
+
+---
+
+## Feedback & Contact
+
+- **Bug Reports & Feature Requests**: Open an issue on [GitHub Issues](https://github.com/chianghuan/YACut-cli/issues)
+- **Contributing**: The architecture is evolving rapidly during Pre-1.0; please open an issue to discuss before submitting large PRs
+- **Email**: [jianghuan419@gmail.com](mailto:jianghuan419@gmail.com)
