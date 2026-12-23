@@ -31,7 +31,7 @@ HandleT handle_from_u64(std::uint64_t raw) noexcept {
   }
 }
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__OHOS__)
 template <typename HandleT>
 std::uint64_t handle_to_u64(HandleT handle) noexcept {
   if constexpr (std::is_pointer_v<HandleT>) {
@@ -1789,6 +1789,31 @@ std::uint64_t create_android_surface(VulkanGpuContext& context, void* native_win
   info.window = static_cast<ANativeWindow*>(native_window);
   VkSurfaceKHR surface = VK_NULL_HANDLE;
   if (vkCreateAndroidSurfaceKHR(instance, &info, nullptr, &surface) != VK_SUCCESS ||
+      surface == VK_NULL_HANDLE) {
+    return 0U;
+  }
+  return handle_to_u64(surface);
+#else
+  (void)context;
+  (void)native_window;
+  return 0U;
+#endif
+}
+
+std::uint64_t create_ohos_surface(VulkanGpuContext& context, void* native_window) noexcept {
+#if defined(__OHOS__)
+  if (!context.valid() || !context.swapchain_supported() || native_window == nullptr) {
+    return 0U;
+  }
+  auto instance = static_cast<VkInstance>(context.native_instance());
+  if (instance == VK_NULL_HANDLE || vkCreateSurfaceOHOS == nullptr) {
+    return 0U;
+  }
+  VkSurfaceCreateInfoOHOS info{};
+  info.sType = VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS;
+  info.window = static_cast<OHNativeWindow*>(native_window);
+  VkSurfaceKHR surface = VK_NULL_HANDLE;
+  if (vkCreateSurfaceOHOS(instance, &info, nullptr, &surface) != VK_SUCCESS ||
       surface == VK_NULL_HANDLE) {
     return 0U;
   }

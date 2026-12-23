@@ -10,10 +10,31 @@
 #if defined(__ANDROID__) && !defined(VK_USE_PLATFORM_ANDROID_KHR)
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
+#if defined(__OHOS__) && !defined(VK_USE_PLATFORM_OHOS)
+#define VK_USE_PLATFORM_OHOS
+#endif
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+
+#if defined(__OHOS__) && !defined(VK_OHOS_surface)
+struct NativeWindow;
+using OHNativeWindow = struct NativeWindow;
+using VkSurfaceCreateFlagsOHOS = VkFlags;
+constexpr VkStructureType VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS =
+    static_cast<VkStructureType>(1000685000);
+struct VkSurfaceCreateInfoOHOS {
+  VkStructureType sType;
+  const void* pNext;
+  VkSurfaceCreateFlagsOHOS flags;
+  OHNativeWindow* window;
+};
+using PFN_vkCreateSurfaceOHOS = VkResult(VKAPI_PTR*)(VkInstance instance,
+                                                     const VkSurfaceCreateInfoOHOS* pCreateInfo,
+                                                     const VkAllocationCallbacks* pAllocator,
+                                                     VkSurfaceKHR* pSurface);
+#endif
 
 namespace yacut::platform::vulkan {
 
@@ -53,6 +74,9 @@ extern PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfaceP
 extern PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR;
 #if defined(__ANDROID__)
 extern PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR;
+#endif
+#if defined(__OHOS__)
+extern PFN_vkCreateSurfaceOHOS vkCreateSurfaceOHOS;
 #endif
 
 // 设备级核心函数（Vulkan 1.0）

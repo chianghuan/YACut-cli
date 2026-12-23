@@ -46,6 +46,9 @@ PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR = 
 #if defined(__ANDROID__)
 PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR = nullptr;
 #endif
+#if defined(__OHOS__)
+PFN_vkCreateSurfaceOHOS vkCreateSurfaceOHOS = nullptr;
+#endif
 
 PFN_vkDestroyDevice vkDestroyDevice = nullptr;
 PFN_vkDeviceWaitIdle vkDeviceWaitIdle = nullptr;
@@ -178,7 +181,7 @@ bool ensure_library_loaded_locked() noexcept {
               sizeof(vkGetInstanceProcAddr));
 #else
   if (g_vulkan_library == nullptr) {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__OHOS__)
     g_vulkan_library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     if (g_vulkan_library == nullptr) {
       g_vulkan_library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
@@ -252,6 +255,9 @@ bool load_vulkan_instance_functions(VkInstance instance) noexcept {
   YACUT_VK_LOAD_INST(vkGetPhysicalDeviceSurfaceSupportKHR);
 #if defined(__ANDROID__)
   YACUT_VK_LOAD_INST(vkCreateAndroidSurfaceKHR);
+#endif
+#if defined(__OHOS__)
+  YACUT_VK_LOAD_INST(vkCreateSurfaceOHOS);
 #endif
 
   // 设备级核心函数（通过实例级 loader trampoline 加载，多设备并发安全）

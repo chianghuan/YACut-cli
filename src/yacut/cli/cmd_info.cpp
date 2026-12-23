@@ -36,6 +36,8 @@ std::string_view platform_name() noexcept {
 #endif
 #elif defined(__ANDROID__)
   return "android";
+#elif defined(__OHOS__)
+  return "ohos";
 #elif defined(__linux__)
   return "linux";
 #else

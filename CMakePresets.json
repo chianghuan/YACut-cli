@@ -193,6 +193,48 @@
         "YACUT_ALLOW_GPL_CODECS": "OFF",
         "FFMPEG_DIR": "${sourceDir}/third_party/ffmpeg-android/arm64-v8a/lib/cmake/FFMPEG"
       }
+    },
+    {
+      "name": "ohos-arm64",
+      "displayName": "HarmonyOS arm64-v8a (API 12+, Shared SDK)",
+      "description": "Cross-compile shared YACut::yacut SDK for HarmonyOS NEXT arm64-v8a (OHOS NDK, pure LGPL FFmpeg + Vulkan)",
+      "inherits": "base",
+      "toolchainFile": "$env{OHOS_NATIVE_HOME}/build/cmake/ohos.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "OHOS",
+        "OHOS_ARCH": "arm64-v8a",
+        "OHOS_STL": "c++_shared",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "ON",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_OCIO": "OFF",
+        "YACUT_ENABLE_VULKAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "FFMPEG_DIR": "${sourceDir}/third_party/ffmpeg-ohos/arm64-v8a/lib/cmake/FFMPEG"
+      }
+    },
+    {
+      "name": "ohos-x86_64",
+      "displayName": "HarmonyOS x86_64 Emulator (API 12+, Shared SDK)",
+      "description": "Cross-compile shared YACut::yacut SDK for HarmonyOS NEXT x86_64 emulator (OHOS NDK, pure LGPL FFmpeg + Vulkan)",
+      "inherits": "base",
+      "toolchainFile": "$env{OHOS_NATIVE_HOME}/build/cmake/ohos.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_SYSTEM_NAME": "OHOS",
+        "OHOS_ARCH": "x86_64",
+        "OHOS_STL": "c++_shared",
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "YACUT_BUILD_SHARED": "ON",
+        "YACUT_BUILD_CLI": "OFF",
+        "YACUT_BUILD_TESTS": "OFF",
+        "YACUT_BUILD_FUZZERS": "OFF",
+        "YACUT_ENABLE_OCIO": "OFF",
+        "YACUT_ENABLE_VULKAN": "ON",
+        "YACUT_ALLOW_GPL_CODECS": "OFF",
+        "FFMPEG_DIR": "${sourceDir}/third_party/ffmpeg-ohos/x86_64/lib/cmake/FFMPEG"
+      }
     }
   ],
   "buildPresets": [
@@ -235,6 +277,14 @@
     {
       "name": "android-arm64",
       "configurePreset": "android-arm64"
+    },
+    {
+      "name": "ohos-arm64",
+      "configurePreset": "ohos-arm64"
+    },
+    {
+      "name": "ohos-x86_64",
+      "configurePreset": "ohos-x86_64"
     }
   ],
   "testPresets": [

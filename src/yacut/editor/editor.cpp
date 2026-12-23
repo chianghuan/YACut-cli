@@ -57,7 +57,7 @@ bool resolve_prefer_float16(WorkingPrecision precision, WorkingColorSpace color_
   if (color_space == WorkingColorSpace::bt2020_hdr || color_space == WorkingColorSpace::aces_cg) {
     return true;
   }
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__OHOS__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
   return false;
 #else
   return true;

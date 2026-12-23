@@ -26,7 +26,7 @@ enum class MemoryProfile : std::uint8_t {
 };
 
 constexpr MemoryProfile memory_profile() noexcept {
-#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+#if defined(__ANDROID__) || defined(__OHOS__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
   return MemoryProfile::mobile;
 #else
   return MemoryProfile::desktop;

@@ -152,6 +152,14 @@ if(TARGET yacut_editor)
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/mediacodec_video_decoder.hpp"
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/android/mediacodec_video_encoder.hpp"
     )
+  elseif((OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS") AND TARGET yacut::platform_ohos)
+    list(APPEND _yacut_public_headers
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/ohos/ohos_audio_output.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/ohos/ohos_backends.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/ohos/ohos_video_decoder.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/ohos/ohos_video_encoder.hpp"
+      "${PROJECT_SOURCE_DIR}/src/yacut/platform/ohos/ohos_video_surface.hpp"
+    )
   elseif(UNIX AND TARGET yacut::platform_linux)
     list(APPEND _yacut_public_headers
       "${PROJECT_SOURCE_DIR}/src/yacut/platform/linux/alsa_audio_output.hpp"
@@ -190,6 +198,8 @@ if(TARGET yacut_editor)
     endif()
   elseif(ANDROID AND TARGET yacut_platform_android)
     list(APPEND _yacut_internal_libs yacut_platform_android)
+  elseif((OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS") AND TARGET yacut_platform_ohos)
+    list(APPEND _yacut_internal_libs yacut_platform_ohos)
   elseif(UNIX AND TARGET yacut_platform_linux)
     list(APPEND _yacut_internal_libs yacut_platform_linux)
   endif()

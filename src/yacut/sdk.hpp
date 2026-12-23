@@ -5,7 +5,7 @@
 
 // YACut C++20 SDK 统一入口：
 // 屏蔽平台后端注册差异，外部消费者无需在应用层手写 #ifdef 调用
-// register_windows_backends / register_apple_backends / register_android_backends / register_linux_backends。
+// register_windows_backends / register_apple_backends / register_android_backends / register_ohos_backends / register_linux_backends。
 
 #include "yacut/core/backend/backend_registry.hpp"
 #include "yacut/core/error.hpp"

@@ -18,7 +18,7 @@
 #if defined(__APPLE__)
 #include <cstdlib>
 #include <xlocale.h>
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__OHOS__)
 #include <cstdlib>
 #include <locale.h>
 #endif
@@ -29,7 +29,7 @@ inline bool parse_finite_double(std::string_view sv, double& out) noexcept {
   if (sv.empty()) {
     return false;
   }
-#if defined(__APPLE__) || defined(__ANDROID__)
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__OHOS__)
   // 严格对齐 std::from_chars 语义：拒绝前导空白、前导 '+'、十六进制浮点（0x/0X）与超长输入。
   const unsigned char first = static_cast<unsigned char>(sv.front());
   if (std::isspace(first) != 0 || sv.front() == '+') {

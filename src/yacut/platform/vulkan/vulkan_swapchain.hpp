@@ -111,6 +111,11 @@ class YACUT_API VulkanSwapchain {
 // 保持本头文件零 <vulkan/vulkan.h> 与零 Android NDK 头文件依赖。
 YACUT_API std::uint64_t create_android_surface(VulkanGpuContext& context,
                                                void* native_window) noexcept;
+// OHOS 平台辅助：通过动态加载的 vkCreateSurfaceOHOS 从 OHNativeWindow* 创建 VkSurfaceKHR
+// （返回 uint64_t 编码句柄，失败或非 OHOS 平台返回 0）。
+// 保持本头文件零 <vulkan/vulkan.h> 与零 OHOS NDK 头文件依赖。
+YACUT_API std::uint64_t create_ohos_surface(VulkanGpuContext& context,
+                                            void* native_window) noexcept;
 YACUT_API void destroy_surface(VulkanGpuContext& context,
                                std::uint64_t vk_surface_handle) noexcept;
 

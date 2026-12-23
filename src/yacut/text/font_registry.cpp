@@ -38,6 +38,8 @@ std::vector<std::pair<std::string, std::string>> scan_os_font_dirs() {
 #elif defined(__APPLE__)
   dirs.emplace_back("/System/Library/Fonts");
   dirs.emplace_back("/Library/Fonts");
+#elif defined(__OHOS__)
+  dirs.emplace_back("/system/fonts");
 #else
   if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
     dirs.emplace_back(std::filesystem::path(home) / ".local/share/fonts");

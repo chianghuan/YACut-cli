@@ -279,6 +279,18 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       push_unique_inst_ext("VK_KHR_android_surface");
     }
   }
+#elif defined(__OHOS__)
+  // OHOS 启用 SwapChain 时自动按需协商 VK_KHR_surface 与 VK_OHOS_surface，
+  // 允许从 OHNativeWindow 创建零回读呈现表面。
+  if (opts.enable_swapchain) {
+    if (has_extension(avail_exts, "VK_KHR_surface")) {
+      push_unique_inst_ext("VK_KHR_surface");
+      has_surface_ext = true;
+    }
+    if (has_surface_ext && has_extension(avail_exts, "VK_OHOS_surface")) {
+      push_unique_inst_ext("VK_OHOS_surface");
+    }
+  }
 #endif
   // 启用 SwapChain 时自动按需开启 VK_EXT_swapchain_colorspace，以支持 HDR10 / scRGB 直通上屏。
   if (opts.enable_swapchain && has_surface_ext && !has_swapchain_colorspace &&
@@ -399,7 +411,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
           if (instance_api_version >= VK_API_VERSION_1_1) {
 #if defined(_WIN32)
             ext_win32_ok = has_extension(dexts, "VK_KHR_external_memory_win32");
-#elif defined(__linux__) && !defined(__ANDROID__)
+#elif defined(__linux__) && !defined(__ANDROID__) && !defined(__OHOS__)
             ext_dmabuf_ok = has_extension(dexts, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
                             has_extension(dexts, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
             ext_drm_mod_ok =
