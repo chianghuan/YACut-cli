@@ -4,6 +4,7 @@
 > - 核心实现：`src/yacut/editor/clip_decode_session.hpp`、`src/yacut/editor/clip_decode_session.cpp`
 > - 主要交互方：`src/yacut/editor/ops/clip_decode_op.cpp`、`src/yacut/editor/ops/op_context.cpp`、`src/yacut/editor/ops/color_normalize_op.cpp`、`src/yacut/pipeline/clip_session_manager.cpp`、`src/yacut/pipeline/packet_prefetch.cpp`、`src/yacut/pipeline/clip_decoder.cpp`、`src/yacut/pipeline/clip_demuxer.cpp`、`src/yacut/pipeline/frame_reorder.cpp`、`src/yacut/editor/render_node_evaluator.cpp`、`src/yacut/editor/media_grabber.cpp`、`src/yacut/editor/player_scrub.cpp`、`src/yacut/editor/editor.cpp`、`src/yacut/ffmpeg/media_stream_reader.cpp`、`src/yacut/ffmpeg/d3d11va_video_decoder.cpp`、`src/yacut/ffmpeg/linux_hw_video_decoder.cpp`、`src/yacut/core/executor/thread_pool_executor.cpp`、`src/yacut/hal/video_decoder.hpp`
 > - **基线版本**：`9da9edbfd`（2026-12-25）
+> - **配套重构设计**：[decode_session_refactor_design.md](decode_session_refactor_design.md)
 >
 > **文档结构**：
 > - 第一～二节：架构职责与跨模块交互边界（已对照源码修正现状描述）；
