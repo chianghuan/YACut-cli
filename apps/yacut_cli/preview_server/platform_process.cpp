@@ -18,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -325,6 +326,41 @@ bool spawn_detached_and_read_line(const fs::path& exe, const std::vector<std::st
     return false;
   }
   return true;
+}
+
+bool open_url_in_browser(const std::string& url) {
+  if (url.empty()) {
+    return false;
+  }
+#if defined(_WIN32)
+  const std::wstring wurl = utf8_to_wide(url);
+  const auto res = reinterpret_cast<std::intptr_t>(
+      ::ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  return res > 32;
+#else
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    return false;
+  }
+  if (pid == 0) {
+    ::setsid();
+    const int devnull = ::open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDIN_FILENO);
+      ::dup2(devnull, STDOUT_FILENO);
+      ::dup2(devnull, STDERR_FILENO);
+      ::close(devnull);
+    }
+#if defined(__APPLE__)
+    const char* cmd = "open";
+#else
+    const char* cmd = "xdg-open";
+#endif
+    ::execlp(cmd, cmd, url.c_str(), static_cast<char*>(nullptr));
+    ::_exit(127);
+  }
+  return true;
+#endif
 }
 
 }  // namespace yacut::preview_server

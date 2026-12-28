@@ -29,7 +29,8 @@ void print_usage() {
   std::cerr << "Usage: yacut preview <subcommand> [options]\n"
             << "Subcommands:\n"
             << "  open <draft.json|media> [--resource-root <dir>] [--static-html <path>]\n"
-            << "                          [--port <N>] [--idle-timeout-sec <N>] [--cpu] [--json]\n"
+            << "                          [--port <N>] [--idle-timeout-sec <N>] [--open-browser]\n"
+            << "                          [--cpu] [--json]\n"
             << "  notes [--json]          Fetch canvas review notes from running Review Deck\n"
             << "  clear-notes [--json]    Clear resolved review notes from running Review Deck\n"
             << "  status [--json]         Show current Review Deck server status\n"
@@ -81,6 +82,7 @@ struct OpenOptions {
   std::uint16_t port = 0;
   std::uint32_t hibernate_sec = 20;
   std::uint32_t idle_timeout_sec = 3600;
+  bool open_browser = false;
   bool prefer_gpu = true;
   bool show_help = false;
 };
@@ -93,6 +95,10 @@ bool parse_open_args(const std::vector<std::string>& args, OpenOptions& opts) {
       return true;
     }
     if (a == "--json") {
+      continue;
+    }
+    if (a == "--open-browser" || a == "--browser") {
+      opts.open_browser = true;
       continue;
     }
     if (a == "--cpu") {
@@ -200,6 +206,9 @@ int cmd_open(const std::vector<std::string>& args) {
         }
         print_open_result(*stored, /*reused=*/true, resolved_draft, resolved_root,
                           stored->static_html, state);
+        if (opts.open_browser) {
+          static_cast<void>(open_url_in_browser(build_preview_url(*stored)));
+        }
         return 0;
       }
     }
@@ -243,6 +252,9 @@ int cmd_open(const std::vector<std::string>& args) {
 
   write_stored_preview_session(launched, resolved_draft, resolved_root);
   const json state = wait_for_initial_state(launched);
+  if (opts.open_browser) {
+    static_cast<void>(open_url_in_browser(build_preview_url(launched)));
+  }
   print_open_result(launched, /*reused=*/false, resolved_draft, resolved_root, resolved_html,
                     state);
   return 0;

@@ -316,6 +316,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   static_cast<void>(player.seek(std::chrono::nanoseconds::zero()));
 
   broadcast_state();
+  broadcast_agent_status("updated");
   return true;
 }
 
@@ -436,6 +437,7 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
 
   if (cmd == "get_review_notes") {
     ws_.send_text(client_id, build_review_notes_json_impl());
+    notify_agent_reading_notes();
     return;
   }
 
@@ -722,6 +724,35 @@ void PreviewSession::broadcast_review_notes() {
   ws_.broadcast_text(build_review_notes_json_impl());
 }
 
+void PreviewSession::broadcast_agent_status(std::string_view status, std::size_t note_count) {
+  json j;
+  j["type"] = "agent_status";
+  j["status"] = status;
+  if (note_count > 0) {
+    j["note_count"] = note_count;
+  }
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    j["draft_path"] = draft_path_;
+  }
+  ws_.broadcast_text(j.dump());
+}
+
+void PreviewSession::notify_agent_reading_notes() {
+  std::string raw_notes;
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    raw_notes = review_notes_json_;
+  }
+  try {
+    const json parsed = json::parse(raw_notes);
+    if (parsed.is_array() && !parsed.empty()) {
+      broadcast_agent_status("editing", parsed.size());
+    }
+  } catch (...) {
+  }
+}
+
 HttpResponse PreviewSession::handle_http_api(std::string_view method, std::string_view path,
                                              std::string_view /*query*/, std::string_view body) {
   if (method == "GET" && path == "/api/state") {
@@ -729,7 +760,9 @@ HttpResponse PreviewSession::handle_http_api(std::string_view method, std::strin
   }
 
   if (method == "GET" && path == "/api/review-notes") {
-    return {200, "OK", "application/json", build_review_notes_json_impl()};
+    const std::string payload = build_review_notes_json_impl();
+    notify_agent_reading_notes();
+    return {200, "OK", "application/json", payload};
   }
 
   if (method == "POST" && path == "/api/clear-notes") {

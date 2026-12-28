@@ -72,6 +72,8 @@ class PreviewSession {
   std::string build_state_json_impl() const;
   std::string build_review_notes_json_impl() const;
   void broadcast_review_notes();
+  void broadcast_agent_status(std::string_view status, std::size_t note_count = 0);
+  void notify_agent_reading_notes();
   void ensure_resumed_locked();
 
   WsServer& ws_;

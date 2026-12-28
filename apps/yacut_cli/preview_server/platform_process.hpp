@@ -23,4 +23,7 @@ bool spawn_detached_and_read_line(const std::filesystem::path& exe,
                                   const std::vector<std::string>& args, int timeout_ms,
                                   std::string& line_out, std::string& err_out);
 
+// Opens an http(s) URL in the OS default browser (best-effort, non-blocking).
+bool open_url_in_browser(const std::string& url);
+
 }  // namespace yacut::preview_server
