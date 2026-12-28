@@ -107,3 +107,14 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 - **音频进阶**：Audio Ducking 自动闪避、混音热路径 SIMD/`vDSP` 向量化、WAV >4 GB RF64 支持、STT/TTS 外部插件桥接；
 - **移动端进阶与鸿蒙 NEXT**：Android `AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder`、移动端硬件 sRGB 线性工作纹理与无 OCIO 精简内置 Log/ODT、鸿蒙 NEXT 原生后端；
 - **高阶 NLE 工程与物理机回归**：复合片段草稿入口、增量编辑/Undo-Redo、代理媒体（Proxy Media）、物理 Linux GPU/VA-API/ALSA 与 Windows 物理 HDR 显示器实机回归。
+
+---
+
+## 待修引擎 Bug（Known Bugs）
+
+### [Bug] `suspend(SuspendLevel::light)` → `resume_player()` 后调用 `play()` 卡死
+- **发现时间**：2026-12-29（WorkBuddy `preview-server` 短连 `load` 断开 → 网页重连 `play` 路径复现）
+- **定位**：[`src/yacut/editor/player.cpp:361`](../src/yacut/editor/player.cpp#L361) 在 `YACutPlayer::Impl::shutdown(bool preserve_shared_pipeline)` 中，无论 `preserve_shared_pipeline` 为真还是假，都无条件执行了 `session_->graph->abort_in_flight(/*permanent=*/true)`；当 `suspend(light)` 经 `detach_target()` 走 `preserve_shared_pipeline=true` 保留共享管线后，再次 `resume_player()` 并调用 `play()` 时会卡死在管线/音频预卷阶段（不返回且阻塞调用线程）。
+- **复现步骤**：加载含音轨素材（如 `BigBuckBunny-720p-av.mp4`）→ `attach_surface`（带 `DesktopAudioOutput`）→ `suspend(SuspendLevel::light)` → `resume_player(...)` → `play()`。
+- **当前临时规避**：`apps/yacut_cli/preview_server/preview_session.cpp` 在 WS 断开归零时仅 `player.pause()`，不再触发 `suspend(light)` / `resume_player()`。
+- **根治方向**：`shutdown(preserve_shared_pipeline)` 中改为 `abort_in_flight(/*permanent=*/!preserve_shared_pipeline)`（并检查 `AudioPipeline` / `VideoPipeline` 在 `sync_epoch` 恢复时的 abort 复位），同时补充 `suspend(light) -> resume_player -> play`（含真实音轨）的回归单测。

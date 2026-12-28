@@ -3,17 +3,37 @@ if(NOT TARGET YACut::yacut)
   return()
 endif()
 
-add_executable(yacut_cli
+set(_yacut_cli_sources
   main.cpp
+  preview_server/ws_server.cpp
+  preview_server/web_video_surface.cpp
+  preview_server/preview_session.cpp
+  preview_server/preview_server.cpp
 )
+
+if(APPLE)
+  list(APPEND _yacut_cli_sources
+    ${PROJECT_SOURCE_DIR}/src/yacut/platform/macos/coreaudio_output.cpp
+  )
+endif()
+
+add_executable(yacut_cli ${_yacut_cli_sources})
 
 set_target_properties(yacut_cli PROPERTIES
   OUTPUT_NAME "yacut"
 )
 
+target_include_directories(yacut_cli PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${PROJECT_SOURCE_DIR}/apps
+  ${PROJECT_SOURCE_DIR}/src
+  ${PROJECT_SOURCE_DIR}/third_party
+)
+
 target_link_libraries(yacut_cli PRIVATE YACut::yacut)
 
 if(WIN32)
+  target_link_libraries(yacut_cli PRIVATE ws2_32)
   if(MINGW)
     target_link_options(yacut_cli PRIVATE -municode)
   endif()
@@ -25,6 +45,11 @@ if(WIN32)
       COMMENT "Copying $<TARGET_FILE_NAME:yacut> alongside yacut.exe"
       VERBATIM)
   endif()
+elseif(APPLE)
+  target_link_libraries(yacut_cli PRIVATE
+    "-framework AudioToolbox"
+    "-framework CoreAudio"
+  )
 endif()
 
 yacut_set_project_options(yacut_cli)
