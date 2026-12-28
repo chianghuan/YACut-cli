@@ -2,7 +2,7 @@
 
 > **基线日期**：2026-12-29（基于 `master` 最新基线，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器，以及 **YACut Review Deck + `yacut preview` 纯 CLI 审片闭环 + 三件套生态 `YACut-cli` / `YACut-plugin` / `YACut-craft`**）
 > **定位**：随着引擎底层、全端底座与三件套 Agent 审片闭环全面成型，下一阶段的核心目标聚焦于 **“打通外部用户一键安装分发（Prebuilt Releases） + 落地 AI 实时 Shader 创作（`inline_effect`） + Review Deck `hit_test` 精准拾取”**。
-> **关联文档**：[roadmap.md](roadmap.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
+> **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
 ---
 
@@ -12,8 +12,8 @@
 | :---: | :--- | :--- | :--- |
 | **P0-1** | **官方 Agent 三件套与审片闭环（✅ 核心落地 / 🟡 待预编译发版）** | `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App）+ `YACut-craft`（审美护栏/分镜节奏/4 套行业模板）+ `yacut preview` 两阶段休眠保活 & 三阶段实时状态条 | 本地闭环已全部跑通；**下一步关键前置是发布 `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）** 与端到端评测/提审 |
 | **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`（⏭️ 下一核心主线）** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
-| **P0-3** | **修复 `suspend(light) -> resume_player -> play` 卡死 Bug** | 修复 `src/yacut/editor/player.cpp:361` `abort_in_flight` 标志位并补真实音轨回归单测 | 改动小、收益高，消除桌面/移动端生命周期挂起恢复的潜在死锁隐患 |
-| **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + A/B 对比）** | 在已落地的 Web 审片台 + 零按钮手势标注基础上，接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选元素高亮与 `clip_id` 自动附着便签 | 让 AI 修改意见从「模糊坐标」升级为「精确对象级 `clip_id` / `track_id` / `bbox`」，大幅提升一次改对率 |
+| **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
+| **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + 时间轴缩略图 + A/B 对比）** | 接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选高亮与 `clip_id` 附着便签；新增独立 HTTP 时间轴缩略图（视口 LIFO 取消 + I-Frame CPU 软解 + 磁盘缓存），并规划多宫格照片墙/视频墙分级解码策略 | 让 AI 修改从模糊坐标升级为精确对象级修改，同时安全承载时间轴缩略图与多路画格并发 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |
 
 ---
@@ -79,7 +79,19 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 ---
 
-## P1-3：轻量审片台 `--watch` 热重载 + 画布点选拾取
+## P0-3：DecodeSession 审计修复与分层状态机重构（含 `player.cpp` 挂起恢复修复）
+
+### 背景与动机
+三轮深度代码审计（[decode_session_audit.md](decode_session_audit.md)）在 `src/yacut/editor/clip_decode_session.{hpp,cpp}`（1,162 行、38 个平铺成员）中定位出 `DS-01`–`DS-09`、`EB-01`–`EB-11` 与 `CB-01`–`CB-04` 等并发竞态、生命周期 UAF、元数据错位（如切软解后仍带 `platform_buffer`）、L1 预热未真实 `configure()` 与同线程池 `sync_wait` 死锁风险；同时 `src/yacut/editor/player.cpp:361` 存在 `suspend(light) -> resume_player -> play` 卡死 Bug。随着多路照片墙/视频墙与时间轴高并发需求临近，需先将解码会话底座收敛为清晰可控的状态机。
+
+### 核心交付（详见 [decode_session_refactor_design.md](decode_session_refactor_design.md)）
+1. **“1 主 + 2 子”正交分层状态机**：显式收口 `LifecycleState`（`Cold → OpeningL0 → ReadyL0_Video → ConfiguringL1 → ReadyL1_Video → Closing → Closed` / `Ready_Lottie`）、`DecoderTier`（硬解 / 重建自愈 / 软解）与 `EpochPlan`（缓存命中 / 顺序续解 / 物理 seek），消灭非法笛卡尔积状态并落实真实 L1 后台 `configure()`（根治 `CB-03`）。
+2. **按线程所有权的 5 桶内存归并 + 逐帧自描述元数据**：消除 `lifecycle_mutex_` 半覆盖造成的 UAF/Data Race（`DS-01`/`DS-02`/`EB-02`），`DynamicDecodedPacket` 直接从单帧 `hal::DecodedFrame` 透传动态格式与 `TextureKind`，根治软硬解切换类型混淆（`EB-01`/`CB-01`）。
+3. **纯函数优化策略层 + 同池零阻塞关闭**：解耦 `ScrubPlanner` / `probe_cache_` 副作用（`CB-02`），严禁同池 `sync_wait`；同步修复 `player.cpp:361` 的 `abort_in_flight(/*permanent=*/!preserve_shared_pipeline)` 并补齐 `suspend(light) -> resume_player -> play`（含真实音轨）与多会话高并发回归单测。
+
+---
+
+## P1-3：轻量审片台 `--watch` 热重载 + 画布点选拾取 + 时间轴缩略图
 
 ### 背景与动机
 需求已在 [preview_reviewer_requirements.md](preview_reviewer_requirements.md) 定稿，且底层 `YACutEditor::load()` L1/L2/L3 降级热更、`update_params()` 和线程安全 `hit_test()` / `query_clip_bounds()` 均已实现，仅差桌面预览宿主最后一公里接线。
