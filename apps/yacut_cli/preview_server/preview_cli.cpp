@@ -79,7 +79,8 @@ struct OpenOptions {
   std::string resource_root;
   std::string static_html;
   std::uint16_t port = 0;
-  std::uint32_t idle_timeout_sec = 180;
+  std::uint32_t hibernate_sec = 20;
+  std::uint32_t idle_timeout_sec = 3600;
   bool prefer_gpu = true;
   bool show_help = false;
 };
@@ -207,7 +208,8 @@ int cmd_open(const std::vector<std::string>& args) {
   // 2. Spawn a fresh detached preview-server.
   std::vector<std::string> child_args = {
       "preview-server",  "--draft", resolved_draft, "--resource-root",
-      resolved_root,     "--idle-timeout-sec",      std::to_string(opts.idle_timeout_sec),
+      resolved_root,     "--hibernate-sec",         std::to_string(opts.hibernate_sec),
+      "--idle-timeout-sec", std::to_string(opts.idle_timeout_sec),
   };
   if (opts.port != 0) {
     child_args.push_back("--port");

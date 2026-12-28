@@ -278,6 +278,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
     vol = volume_;
     mut = muted_;
   }
+  hibernated_ = false;
   last_pts_ns_.store(0, std::memory_order_relaxed);
   last_state_code_.store(2U, std::memory_order_relaxed);  // paused at 0
 
@@ -324,6 +325,21 @@ void PreviewSession::ensure_resumed_locked() {
 }
 
 void PreviewSession::on_client_connect(ClientId client_id) {
+  std::string wake_draft;
+  std::string wake_root;
+  {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    if (hibernated_) {
+      hibernated_ = false;
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      wake_draft = draft_path_;
+      wake_root = resource_root_;
+    }
+  }
+  if (!wake_draft.empty()) {
+    static_cast<void>(load_draft(wake_draft, wake_root));
+  }
+
   std::string state_json;
   std::string notes_json;
   std::vector<std::uint8_t> cached_frame;
@@ -332,7 +348,9 @@ void PreviewSession::on_client_connect(ClientId client_id) {
     ensure_resumed_locked();
     state_json = build_state_json_impl();
     notes_json = build_review_notes_json_impl();
-    cached_frame = surface_->last_packet();
+    if (surface_) {
+      cached_frame = surface_->last_packet();
+    }
   }
   ws_.send_text(client_id, state_json);
   ws_.send_text(client_id, notes_json);
@@ -602,6 +620,33 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
   }
 }
 
+void PreviewSession::hibernate() {
+  std::lock_guard<std::mutex> lock(engine_mutex_);
+  if (ws_.client_count() > 0 || !editor_) {
+    return;
+  }
+  if (scrubbing_) {
+    static_cast<void>(editor_->player().end_scrub());
+    scrubbing_ = false;
+    scrub_was_playing_ = false;
+  }
+  editor_->player().set_progress_callback({});
+  static_cast<void>(editor_->detach_surface());
+  editor_.reset();
+  if (surface_) {
+    surface_->clear_last_packet();
+    surface_->set_encoder(nullptr);
+  }
+  audio_output_.reset();
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    loaded_ = false;
+  }
+  last_state_code_.store(0U, std::memory_order_relaxed);
+  suspended_ = false;
+  hibernated_ = true;
+}
+
 void PreviewSession::shutdown() {
   std::lock_guard<std::mutex> lock(engine_mutex_);
   if (editor_) {
@@ -623,6 +668,7 @@ void PreviewSession::shutdown() {
     loaded_ = false;
   }
   suspended_ = false;
+  hibernated_ = false;
 }
 
 std::string PreviewSession::build_state_json() const { return build_state_json_impl(); }

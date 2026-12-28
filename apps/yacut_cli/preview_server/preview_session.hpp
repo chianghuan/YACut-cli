@@ -53,6 +53,10 @@ class PreviewSession {
   // Cleanly tear down editor, surface, and audio output.
   void shutdown();
 
+  // Release heavy engine/GPU/audio resources while keeping draft_path & review notes
+  // so the next WS client reconnect automatically reloads the draft.
+  void hibernate();
+
   // Returns current state JSON string.
   std::string build_state_json() const;
 
@@ -81,6 +85,7 @@ class PreviewSession {
   yacut::editor::PlayerConfig player_config_{};
 
   bool suspended_ = false;
+  bool hibernated_ = false;
   bool scrubbing_ = false;
   bool scrub_was_playing_ = false;
 

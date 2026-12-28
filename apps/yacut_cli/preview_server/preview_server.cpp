@@ -69,6 +69,7 @@ struct ServerOptions {
   std::string draft_path;
   std::string resource_root;
   bool parent_stdin_eof = false;
+  std::uint32_t hibernate_sec = 20;
   std::uint32_t idle_timeout_sec = 60;
   std::uint32_t fps = 30;
   std::uint32_t max_edge = 1280;
@@ -85,6 +86,7 @@ void print_usage() {
             << "  --draft <path>           Load draft.json or media file on startup\n"
             << "  --resource-root <dir>    Resource root directory for startup draft\n"
             << "  --parent-stdin-eof       Exit cleanly when stdin reaches EOF\n"
+            << "  --hibernate-sec <N>      Release GPU/audio after N idle seconds (default: 20, 0=off)\n"
             << "  --idle-timeout-sec <N>   Exit after N seconds with 0 WS clients (default: 60)\n"
             << "  --fps <N>                Default playback FPS (default: 30)\n"
             << "  --max-edge <N>           Cap preview resolution long edge (default: 1280)\n"
@@ -130,6 +132,14 @@ bool parse_args(const std::vector<std::string>& args, ServerOptions& out) {
     }
     if (arg == "--parent-stdin-eof") {
       out.parent_stdin_eof = true;
+      continue;
+    }
+    if (arg == "--hibernate-sec" && i + 1 < args.size()) {
+      try {
+        out.hibernate_sec = static_cast<std::uint32_t>(std::stoul(args[++i]));
+      } catch (...) {
+        return false;
+      }
       continue;
     }
     if (arg == "--idle-timeout-sec" && i + 1 < args.size()) {
@@ -211,6 +221,7 @@ int run(const std::vector<std::string>& args) {
   std::mutex idle_mutex;
   auto idle_since = std::chrono::steady_clock::now();
   bool is_idle = true;
+  bool hibernated = false;
 
   WsServer ws_server;
   SessionConfig session_cfg{};
@@ -226,6 +237,7 @@ int run(const std::vector<std::string>& args) {
     {
       std::lock_guard<std::mutex> lock(idle_mutex);
       is_idle = false;
+      hibernated = false;
     }
     session.on_client_connect(id);
   };
@@ -247,6 +259,9 @@ int run(const std::vector<std::string>& args) {
     {
       std::lock_guard<std::mutex> lock(idle_mutex);
       idle_since = std::chrono::steady_clock::now();
+      if (method == "POST" && path == "/api/load") {
+        hibernated = false;
+      }
     }
     return session.handle_http_api(method, path, query, body);
   };
@@ -305,15 +320,28 @@ int run(const std::vector<std::string>& args) {
            !g_signal_stop.load(std::memory_order_relaxed)) {
       stop_cv.wait_for(lock, std::chrono::milliseconds(200));
 
-      if (opts.idle_timeout_sec > 0) {
+      bool should_hibernate = false;
+      bool should_exit = false;
+      {
         std::lock_guard<std::mutex> ilock(idle_mutex);
         if (is_idle) {
           const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
               std::chrono::steady_clock::now() - idle_since);
-          if (elapsed.count() >= static_cast<std::int64_t>(opts.idle_timeout_sec)) {
-            break;
+          if (opts.idle_timeout_sec > 0 &&
+              elapsed.count() >= static_cast<std::int64_t>(opts.idle_timeout_sec)) {
+            should_exit = true;
+          } else if (opts.hibernate_sec > 0 && !hibernated &&
+                     elapsed.count() >= static_cast<std::int64_t>(opts.hibernate_sec)) {
+            hibernated = true;
+            should_hibernate = true;
           }
         }
+      }
+      if (should_exit) {
+        break;
+      }
+      if (should_hibernate) {
+        session.hibernate();
       }
     }
   }
