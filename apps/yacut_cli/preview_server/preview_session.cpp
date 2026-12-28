@@ -676,4 +676,61 @@ void PreviewSession::broadcast_review_notes() {
   ws_.broadcast_text(build_review_notes_json_impl());
 }
 
+HttpResponse PreviewSession::handle_http_api(std::string_view method, std::string_view path,
+                                             std::string_view /*query*/, std::string_view body) {
+  if (method == "GET" && path == "/api/state") {
+    return {200, "OK", "application/json", build_state_json_impl()};
+  }
+
+  if (method == "GET" && path == "/api/review-notes") {
+    return {200, "OK", "application/json", build_review_notes_json_impl()};
+  }
+
+  if (method == "POST" && path == "/api/clear-notes") {
+    {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      review_notes_json_ = "[]";
+    }
+    broadcast_review_notes();
+    return {200, "OK", "application/json", R"({"ok":true,"notes":[]})"};
+  }
+
+  if (method == "POST" && path == "/api/load") {
+    json req;
+    try {
+      req = json::parse(body);
+    } catch (const std::exception& e) {
+      json err;
+      err["ok"] = false;
+      err["error"] = std::string("Invalid JSON body: ") + e.what();
+      return {400, "Bad Request", "application/json", err.dump()};
+    }
+    if (!req.is_object()) {
+      return {400, "Bad Request", "application/json",
+              R"({"ok":false,"error":"JSON body must be an object"})"};
+    }
+    std::string draft_path;
+    if (req.contains("draft_path") && req["draft_path"].is_string()) {
+      draft_path = req["draft_path"].get<std::string>();
+    } else if (req.contains("path") && req["path"].is_string()) {
+      draft_path = req["path"].get<std::string>();
+    }
+    std::string res_root;
+    if (req.contains("resource_root") && req["resource_root"].is_string()) {
+      res_root = req["resource_root"].get<std::string>();
+    }
+    const bool ok = load_draft(draft_path, res_root);
+    return {ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", build_state_json_impl()};
+  }
+
+  if (method == "POST" && path == "/api/shutdown") {
+    if (on_shutdown_request_) {
+      on_shutdown_request_();
+    }
+    return {200, "OK", "application/json", R"({"ok":true})"};
+  }
+
+  return {404, "Not Found", "application/json", R"({"ok":false,"error":"Unknown API endpoint"})"};
+}
+
 }  // namespace yacut::preview_server

@@ -90,7 +90,7 @@ flowchart LR
 | :--- | :--- | :--- | :---: |
 | **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐） | 嵌入式全端剪辑引擎库：实时预览、离屏抽帧、导出续导、画布拾取、性能遥测与进程内 AI CLI 会话 | ✅ |
 | **YACut CLI** | 独立无头命令行 `yacut` / `yacut.exe`（macOS / Windows / Linux） | 面向 AI Agent 与自动化流水线：素材探测、抽帧拼图、音频分析、字段级校验与 5 工作流 / 17 平台预设导出 | ✅ |
-| **YACut Review Deck** | 内置 `yacut preview-server` + 跨平台 Web 审片壳（Antigravity / WorkBuddy / 豆包办公 / 独立浏览器） | 配合 AI 剪辑的轻量实时审片台：本地 GPU 合成 + 原生声卡主时钟、零按钮手势标注（点选/闭合划圈/画框）、`get_review_notes` 主动拉取与一键回传修改（[需求文档](docs/preview_reviewer_requirements.md)） | ✅ |
+| **YACut Review Deck** | 内置 `yacut preview`（`open` / `notes` / `clear-notes` / `status` / `stop`）+ `yacut preview-server` + 跨平台 Web 审片壳 | 配合 AI 剪辑的轻量实时审片台：本地 GPU 合成 + 原生声卡主时钟、零按钮手势标注（点选/闭合划圈/画框）；WorkBuddy / 豆包办公等通用 Agent 纯 CLI 零 MCP 驱动，Antigravity 原生右侧 `aux_pane` MCP App 驱动（[需求文档](docs/preview_reviewer_requirements.md)） | ✅ |
 
 ---
 

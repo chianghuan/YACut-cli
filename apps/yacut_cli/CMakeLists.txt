@@ -9,6 +9,7 @@ set(_yacut_cli_sources
   preview_server/web_video_surface.cpp
   preview_server/preview_session.cpp
   preview_server/preview_server.cpp
+  preview_server/preview_cli.cpp
 )
 
 if(APPLE)

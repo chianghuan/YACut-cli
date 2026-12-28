@@ -13,6 +13,7 @@
 #include <windows.h>
 #endif
 
+#include "preview_server/preview_cli.hpp"
 #include "preview_server/preview_server.hpp"
 #include "yacut/cli/cli.hpp"
 
@@ -37,6 +38,10 @@ int run_desktop_cli(const std::vector<std::string>& args) {
   if (!args.empty() && args[0] == "preview-server") {
     std::vector<std::string> sub_args(args.begin() + 1, args.end());
     return yacut::preview_server::run(sub_args);
+  }
+  if (!args.empty() && args[0] == "preview") {
+    std::vector<std::string> sub_args(args.begin() + 1, args.end());
+    return yacut::preview_server::run_preview_cli(sub_args);
   }
   yacut::cli::CliRunOptions opts{};
   opts.capture_output = false;

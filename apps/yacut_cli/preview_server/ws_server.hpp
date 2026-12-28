@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -18,10 +19,20 @@ namespace yacut::preview_server {
 
 using ClientId = std::uint64_t;
 
+struct HttpResponse {
+  int status_code = 200;
+  std::string reason = "OK";
+  std::string content_type = "application/json";
+  std::string body;
+};
+
 struct WsServerCallbacks {
   std::function<void(ClientId)> on_connect;
   std::function<void(ClientId)> on_disconnect;
   std::function<void(ClientId, const std::string&)> on_text;
+  std::function<HttpResponse(std::string_view method, std::string_view path,
+                             std::string_view query, std::string_view body)>
+      on_http;
 };
 
 // Minimal loopback-only (127.0.0.1) HTTP + RFC 6455 WebSocket server.

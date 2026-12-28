@@ -242,6 +242,14 @@ int run(const std::vector<std::string>& args) {
   ws_callbacks.on_text = [&](ClientId id, const std::string& msg) {
     session.on_text_message(id, msg);
   };
+  ws_callbacks.on_http = [&](std::string_view method, std::string_view path,
+                             std::string_view query, std::string_view body) -> HttpResponse {
+    {
+      std::lock_guard<std::mutex> lock(idle_mutex);
+      idle_since = std::chrono::steady_clock::now();
+    }
+    return session.handle_http_api(method, path, query, body);
+  };
 
   if (!ws_server.start(opts.port, opts.token, opts.static_html, std::move(ws_callbacks))) {
     std::cerr << "Failed to bind preview-server on 127.0.0.1:" << opts.port << "\n";

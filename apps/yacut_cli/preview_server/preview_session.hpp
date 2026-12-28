@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "preview_server/web_video_surface.hpp"
 #include "preview_server/ws_server.hpp"
@@ -43,6 +44,11 @@ class PreviewSession {
   void on_client_connect(ClientId client_id);
   void on_all_clients_disconnected();
   void on_text_message(ClientId client_id, const std::string& message);
+
+  // Local HTTP control API handler (/api/state, /api/load, /api/review-notes, /api/clear-notes,
+  // /api/shutdown).
+  HttpResponse handle_http_api(std::string_view method, std::string_view path,
+                               std::string_view query, std::string_view body);
 
   // Cleanly tear down editor, surface, and audio output.
   void shutdown();

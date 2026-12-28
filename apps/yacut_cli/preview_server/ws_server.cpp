@@ -634,14 +634,86 @@ void WsServer::handle_connection(std::intptr_t sock_fd) {
     query = target.substr(qpos + 1);
   }
 
-  if (method != "GET") {
-    send_http_response(sock, 405, "Method Not Allowed", "text/plain", "Only GET is supported\n");
+  if (method != "GET" && method != "POST") {
+    send_http_response(sock, 405, "Method Not Allowed", "text/plain",
+                       "Only GET and POST are supported\n");
     close_socket(sock);
     return;
   }
 
+  // Read optional request body for POST requests (capped at 4 MiB).
+  std::string body;
+  if (method == "POST") {
+    std::size_t content_length = 0;
+    if (const auto it = headers.find("content-length"); it != headers.end()) {
+      try {
+        content_length = static_cast<std::size_t>(std::stoull(it->second));
+      } catch (...) {
+        send_http_response(sock, 400, "Bad Request", "application/json",
+                           R"({"ok":false,"error":"Invalid Content-Length"})");
+        close_socket(sock);
+        return;
+      }
+    }
+    constexpr std::size_t kMaxBodyBytes = 4U * 1024U * 1024U;
+    if (content_length > kMaxBodyBytes) {
+      send_http_response(sock, 413, "Payload Too Large", "application/json",
+                         R"({"ok":false,"error":"Request body too large"})");
+      close_socket(sock);
+      return;
+    }
+    const std::size_t body_start = header_end + 4U;
+    if (raw.size() > body_start) {
+      body.assign(raw.data() + body_start,
+                  std::min(content_length, raw.size() - body_start));
+    }
+    if (body.size() < content_length) {
+      const std::size_t prev_size = body.size();
+      body.resize(content_length);
+      const RecvStatus st = recv_exact(
+          sock, reinterpret_cast<std::uint8_t*>(body.data() + prev_size),
+          content_length - prev_size, running_);
+      if (st != RecvStatus::ok) {
+        send_http_response(sock, 400, "Bad Request", "application/json",
+                           R"({"ok":false,"error":"Incomplete request body"})");
+        close_socket(sock);
+        return;
+      }
+    }
+  }
+
   if (path == "/health") {
     send_http_response(sock, 200, "OK", "application/json", R"({"ok":true})");
+    close_socket(sock);
+    return;
+  }
+
+  if (path.rfind("/api/", 0) == 0) {
+    std::string req_token = extract_query_param(query, "token");
+    if (req_token.empty()) {
+      if (const auto it = headers.find("x-yacut-token"); it != headers.end()) {
+        req_token = it->second;
+      }
+    }
+    if (!token_.empty() && !constant_time_equals(req_token, token_)) {
+      send_http_response(sock, 401, "Unauthorized", "application/json",
+                         R"({"ok":false,"error":"Invalid session token"})");
+      close_socket(sock);
+      return;
+    }
+    if (callbacks_.on_http) {
+      const HttpResponse resp = callbacks_.on_http(method, path, query, body);
+      send_http_response(sock, resp.status_code, resp.reason, resp.content_type, resp.body);
+    } else {
+      send_http_response(sock, 404, "Not Found", "application/json",
+                         R"({"ok":false,"error":"API handler not configured"})");
+    }
+    close_socket(sock);
+    return;
+  }
+
+  if (method != "GET") {
+    send_http_response(sock, 405, "Method Not Allowed", "text/plain", "Only GET is supported\n");
     close_socket(sock);
     return;
   }
