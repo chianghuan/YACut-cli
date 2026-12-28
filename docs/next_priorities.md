@@ -1,7 +1,7 @@
 # YACut.CLI 下一阶段工作重点（Next Priorities）
 
-> **基线日期**：2026-12-24（基于 `master` commit `e6ebc9c`，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效与转场逐输入层几何修复、生命周期恢复 Phase 1–4、分段断点无损续导与 SDK 内嵌 CLI 解释器）
-> **定位**：随着引擎底层与五端（macOS / Windows / Linux / iOS / Android）原生底座全面成型，下一阶段的核心目标从“补齐底层引擎能力”切换为 **“放大 Agent-Native 剪辑与特效创作闭环的产品杠杆”**。
+> **基线日期**：2026-12-29（基于 `master` 最新基线，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器，以及 **YACut Review Deck + `yacut preview` 纯 CLI 审片闭环 + 三件套生态 `YACut-cli` / `YACut-plugin` / `YACut-craft`**）
+> **定位**：随着引擎底层、全端底座与三件套 Agent 审片闭环全面成型，下一阶段的核心目标聚焦于 **“打通外部用户一键安装分发（Prebuilt Releases） + 落地 AI 实时 Shader 创作（`inline_effect`） + Review Deck `hit_test` 精准拾取”**。
 > **关联文档**：[roadmap.md](roadmap.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
 ---
@@ -10,9 +10,10 @@
 
 | 优先级 | 工作项 | 核心目标 | 杠杆与价值 |
 | :---: | :--- | :--- | :--- |
-| **P0-1** | **官方 Agent-Native 剪辑插件与审片闭环（✅ 核心与多宿主已落地）** | 7 步剪辑 Skill + 统一 **YACut Review Deck**（`yacut preview-server` + Web 审片壳 + MCP Bridge），支持点选/划圈/画框与 `get_review_notes` 闭环 | `chianghuan/YACut-plugin` 已打通 Antigravity / WorkBuddy / 豆包办公本地全闭环；剩余审核复现套件与各商店上架 |
-| **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
-| **P1-3** | **YACut Review Deck 进阶（🟡 MVP 已落地）** | 已落地 `yacut preview-server` + 单文件 Web 审片壳（零按钮手势点选/闭合划圈/画框 + `get_review_notes` 闭环）；剩余 `--watch` 热重载、`hit_test` 图层选框与 A/B 对比 | 桌面三端统一 Web 审片体验已跑通，增量补齐 R1/R2/R4 进阶审片视图 |
+| **P0-1** | **官方 Agent 三件套与审片闭环（✅ 核心落地 / 🟡 待预编译发版）** | `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App）+ `YACut-craft`（审美护栏/分镜节奏/4 套行业模板）+ `yacut preview` 两阶段休眠保活 & 三阶段实时状态条 | 本地闭环已全部跑通；**下一步关键前置是发布 `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）** 与端到端评测/提审 |
+| **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`（⏭️ 下一核心主线）** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
+| **P0-3** | **修复 `suspend(light) -> resume_player -> play` 卡死 Bug** | 修复 `src/yacut/editor/player.cpp:361` `abort_in_flight` 标志位并补真实音轨回归单测 | 改动小、收益高，消除桌面/移动端生命周期挂起恢复的潜在死锁隐患 |
+| **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + A/B 对比）** | 在已落地的 Web 审片台 + 零按钮手势标注基础上，接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选元素高亮与 `clip_id` 自动附着便签 | 让 AI 修改意见从「模糊坐标」升级为「精确对象级 `clip_id` / `track_id` / `bbox`」，大幅提升一次改对率 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |
 
 ---
@@ -44,7 +45,7 @@
      - **国内本地 Agent 生态（零改造直接复用）**：
        - **腾讯 WorkBuddy / CodeBuddy**（`open.workbuddy.cn`）：在同仓补充 `.codebuddy-plugin/plugin.json`（唯一命名空间 `name` + 递增语义化 `version`），本地以 `codebuddy --plugin-dir` 验证；上架需完成个人/企业实名认证并通过「安全扫描 + AI 审校 + 人工抽检」三道关卡（支持自主定价商业化，后续也可按需扩展 MCP Apps `ui://` 沙箱审片组件）；
        - **字节 Trae IDE（内置豆包模型）**：直接兼容标准 `SKILL.md`，支持项目级 `.trae/skills/` 与设置页 `.zip` / `SKILL.md` 一键导入及本地 MCP 接入；
-     - **纯云端对话生态（独立二期：需云端托管服务）**：**豆包 App / 网页端 & 扣子（Coze）商店**运行于云端沙箱，无法直接调用用户本机 `yacut` CLI；上架需完成个人/企业实名认证、部署稳定在线的云端无头 Linux `yacut` HTTPS API / 远端 MCP 服务（配 OpenAPI Schema、OAuth2/API Key 与精选案例）并通过内容安全与接口连通性实测。
+     - **纯云端对话生态（⛔ 明确不作为计划）**：豆包 App 云端版 / 网页端、扣子（Coze）商店、Dify 等运行于云端沙箱的平台已明确排除在规划之外；YACut 坚持纯本地优先（Local-First）CLI 架构，不建设云端无头渲染托管后端。
 
 ---
 
