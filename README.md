@@ -32,7 +32,7 @@
 - **端上 AI 会话通道**：内置进程内 CLI 解释器（`yacut::cli` / `YACutCLI` / `YACutCliSession`），移动端 App 无需子进程即可原生接入 AI 剪辑
 
 **AI Agent 与剪辑用户（YACut CLI）—— 桌面端以 Plugin 接入常用 Agent，移动端 Agent App 可直接集成到 App 内调用**
-- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)，开箱接入 Claude Code / Cursor / Antigravity / Codex / WorkBuddy / Trae / OpenClaw 等主流 Agent 生态
+- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 与剪辑审美/模板纯 Skill 仓 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)，开箱接入 Antigravity / WorkBuddy / 豆包办公 / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw 等主流本地 Agent 生态
 - **自然语言交互**：配合常用 AI Agent 用对话完成看片、粗剪、花字字幕、调色转场与局部微调，声明式草稿可精准迭代、不推倒重来
 - **音视频理解工具链**：集成 `probe` / Contact Sheet 抽帧 / 音频抽离与静音响度分析，帮助主流多模态大模型高效理解视频内容，大幅节约 Token
 - **移动端本地剪辑**：通过 SDK 内嵌 CLI 会话直接在端上本地完成预览与导出，告别纯云端剪辑上传慢、弱网不可用与交互割裂的体验痛点
@@ -54,7 +54,7 @@ flowchart LR
   subgraph Deliverables["交付产物"]
     SDK["YACut SDK<br/>C++20 / iOS XCFramework / Android AAR"]
     CLI["YACut CLI<br/>独立无头可执行程序 yacut"]
-    DECK["Review Deck (TODO)<br/>桌面独立 / App 嵌入审片台"]
+    DECK["YACut Review Deck<br/>内置 Web 审片台 & 标注反馈闭环"]
   end
 
   subgraph Core["YACut 统一引擎内核"]
