@@ -90,7 +90,7 @@ flowchart LR
 | :--- | :--- | :--- | :---: |
 | **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐） | 嵌入式全端剪辑引擎库：实时预览、离屏抽帧、导出续导、画布拾取、性能遥测与进程内 AI CLI 会话 | ✅ |
 | **YACut CLI** | 独立无头命令行 `yacut` / `yacut.exe`（macOS / Windows / Linux） | 面向 AI Agent 与自动化流水线：素材探测、抽帧拼图、音频分析、字段级校验与 5 工作流 / 17 平台预设导出 | ✅ |
-| **YACut Review Deck** | 桌面独立工具 / 桌面与移动端可植入组件 | 配合 AI 剪辑的轻量审片台：`--watch` 热重载、逐帧步进、画布点选、打点批注反馈 Agent 与 A/B 对比（[需求文档](docs/preview_reviewer_requirements.md)） | ⏳ TODO |
+| **YACut Review Deck** | 内置 `yacut preview-server` + 跨平台 Web 审片壳（Antigravity / WorkBuddy / 豆包办公 / 独立浏览器） | 配合 AI 剪辑的轻量实时审片台：本地 GPU 合成 + 原生声卡主时钟、零按钮手势标注（点选/闭合划圈/画框）、`get_review_notes` 主动拉取与一键回传修改（[需求文档](docs/preview_reviewer_requirements.md)） | ✅ |
 
 ---
 
@@ -196,8 +196,8 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 | **iOS 15+**（SDK / 预览 App） | ✅ | `YACut.framework` / `xcframework`、Swift/ObjC 接口、内嵌 AI CLI、后台自愈与断点续导、预览 App |
 | **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
 | **鸿蒙 NEXT** | 🚧 | `platform/ohos/`（OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`）与 `proj/OHOS/` HAR/N-API SDK 已合入（待真机/NDK 交叉编译验收） |
-| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | 🚧 | MIT 多平台插件仓核心 7 步剪辑 Skill、反 AI 塑料感审美护栏与 5 套实测 Recipe 已完成并通过盲测，审核套件与各商店上架进行中 |
-| **Review Deck（轻量审片台）** | ⏳ | 桌面独立运行或植入 App，`--watch` 热重载、画布点选、打点批注与 A/B 对比 |
+| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：7 步剪辑 Skill + 统一 **YACut Review Deck** MCP App / Bridge，已完成 Antigravity、腾讯 WorkBuddy 与豆包办公本地适配联调（各商店上架准备中） |
+| **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟）+ 单文件 Web 审片壳，支持点选/闭合划圈/画框标注与「马上修改」AI 闭环（🚧 `--watch` 文件监听与 A/B 对比待补齐） |
 | **预编译包 / Homebrew & Scoop** | 🚧 | 跨平台 Release 二进制打包与包管理器分发通道建设中 |
 
 ### 核心能力
@@ -250,6 +250,9 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 # 抽离 16kHz 音频（供 ASR）与静音/响度分析
 ./build/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
 ./build/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
+
+# 启动内置 Web 审片台后端（供 YACut-plugin MCP Bridge 或独立浏览器实时预览）
+./build/apps/yacut_cli/yacut preview-server --draft draft.json --static-html preview.html --idle-timeout-sec 60
 ```
 
 ### 性能基准测试

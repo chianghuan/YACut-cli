@@ -10,9 +10,9 @@
 
 | 优先级 | 工作项 | 核心目标 | 杠杆与价值 |
 | :---: | :--- | :--- | :--- |
-| **P0-1** | **官方 Agent-Native 剪辑配套 Skill（🟡 核心已完成）** | 沉淀 7 步剪辑工作流（含多模态感知 → Edit Script 内容编排 → 视觉门禁）、`editorial-craft.md` 审美护栏、高频 Recipe 与 Draft v1 速查，兼容主流 Agent | `chianghuan/YACut-plugin` 核心 Skill + 4 份 Reference 已落地并通过盲测；剩余审核复现套件与各商店上架 |
+| **P0-1** | **官方 Agent-Native 剪辑插件与审片闭环（✅ 核心与多宿主已落地）** | 7 步剪辑 Skill + 统一 **YACut Review Deck**（`yacut preview-server` + Web 审片壳 + MCP Bridge），支持点选/划圈/画框与 `get_review_notes` 闭环 | `chianghuan/YACut-plugin` 已打通 Antigravity / WorkBuddy / 豆包办公本地全闭环；剩余审核复现套件与各商店上架 |
 | **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
-| **P1-3** | **轻量审片台 `--watch` 热重载 + 画布拾取** | 监听草稿文件毫秒级热更（保播头），点画面即复制 `clip_id` + 时间码 + 坐标给 AI | 把“AI 剪 + 人看片”从反复导 MP4 升级为 `vite dev` 级实时协同体验 |
+| **P1-3** | **YACut Review Deck 进阶（🟡 MVP 已落地）** | 已落地 `yacut preview-server` + 单文件 Web 审片壳（零按钮手势点选/闭合划圈/画框 + `get_review_notes` 闭环）；剩余 `--watch` 热重载、`hit_test` 图层选框与 A/B 对比 | 桌面三端统一 Web 审片体验已跑通，增量补齐 R1/R2/R4 进阶审片视图 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |
 
 ---
