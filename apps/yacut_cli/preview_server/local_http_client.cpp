@@ -6,88 +6,21 @@
 #include <array>
 #include <sstream>
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
+#include "preview_server/socket_utils.hpp"
 
 namespace yacut::preview_server {
-
-namespace {
-
-#if defined(_WIN32)
-using NativeSocket = SOCKET;
-constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
-
-inline void close_socket(NativeSocket s) noexcept {
-  if (s != kInvalidSocket) {
-    ::closesocket(s);
-  }
-}
-
-struct WinsockInit {
-  bool ok = false;
-  WinsockInit() {
-    WSADATA data{};
-    ok = (::WSAStartup(MAKEWORD(2, 2), &data) == 0);
-  }
-  ~WinsockInit() {
-    if (ok) {
-      ::WSACleanup();
-    }
-  }
-};
-#else
-using NativeSocket = int;
-constexpr NativeSocket kInvalidSocket = -1;
-
-inline void close_socket(NativeSocket s) noexcept {
-  if (s != kInvalidSocket) {
-    ::close(s);
-  }
-}
-#endif
-
-}  // namespace
 
 HttpClientResult local_http_request(std::uint16_t port, std::string_view method,
                                     std::string_view target, std::string_view body,
                                     int timeout_ms) {
-#if defined(_WIN32)
-  static WinsockInit ws_init;
-  (void)ws_init;
-#endif
+  ensure_sockets_initialized();
   HttpClientResult res;
   NativeSocket s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s == kInvalidSocket) {
     return res;
   }
 
-#if defined(_WIN32)
-  const DWORD tv = static_cast<DWORD>(timeout_ms);
-  static_cast<void>(
-      ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv)));
-  static_cast<void>(
-      ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv)));
-#else
-  timeval tv{};
-  tv.tv_sec = timeout_ms / 1000;
-  tv.tv_usec = (timeout_ms % 1000) * 1000;
-  static_cast<void>(::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)));
-  static_cast<void>(::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)));
-#endif
+  static_cast<void>(set_socket_timeouts(s, timeout_ms, timeout_ms));
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -109,34 +42,20 @@ HttpClientResult local_http_request(std::uint16_t port, std::string_view method,
         << "Content-Length: " << body.size() << "\r\n";
   }
   req << "\r\n" << body;
-  const std::string req_str = req.str();
 
-  std::size_t sent = 0;
-  while (sent < req_str.size()) {
-#if defined(_WIN32)
-    const int n = ::send(s, req_str.data() + sent, static_cast<int>(req_str.size() - sent), 0);
-#else
-    const ssize_t n = ::send(s, req_str.data() + sent, req_str.size() - sent, 0);
-#endif
-    if (n <= 0) {
-      close_socket(s);
-      return res;
-    }
-    sent += static_cast<std::size_t>(n);
+  if (!send_all_str(s, req.str())) {
+    close_socket(s);
+    return res;
   }
 
   std::string raw;
   std::array<char, 4096> buf{};
   while (true) {
-#if defined(_WIN32)
-    const int n = ::recv(s, buf.data(), static_cast<int>(buf.size()), 0);
-#else
-    const ssize_t n = ::recv(s, buf.data(), buf.size(), 0);
-#endif
-    if (n <= 0) {
+    std::size_t got = 0;
+    if (recv_some(s, buf.data(), buf.size(), got) != RecvStatus::ok) {
       break;
     }
-    raw.append(buf.data(), static_cast<std::size_t>(n));
+    raw.append(buf.data(), got);
   }
   close_socket(s);
 

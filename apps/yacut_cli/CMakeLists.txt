@@ -5,9 +5,12 @@ endif()
 
 set(_yacut_cli_sources
   main.cpp
+  preview_server/socket_utils.cpp
+  preview_server/ws_protocol.cpp
   preview_server/ws_server.cpp
   preview_server/web_video_surface.cpp
   preview_server/preview_session.cpp
+  preview_server/preview_session_commands.cpp
   preview_server/preview_server.cpp
   preview_server/platform_process.cpp
   preview_server/local_http_client.cpp

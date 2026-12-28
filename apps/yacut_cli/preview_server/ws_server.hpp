@@ -84,7 +84,6 @@ class WsServer {
 
   mutable std::mutex clients_mutex_;
   std::unordered_map<ClientId, std::shared_ptr<ClientConn>> clients_;
-  std::vector<std::thread> finished_threads_;
 
   mutable std::mutex conn_threads_mutex_;
   std::vector<std::thread> worker_threads_;

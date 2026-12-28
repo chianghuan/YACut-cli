@@ -63,6 +63,7 @@ class PreviewSession {
  private:
   std::uint8_t current_state_code() const noexcept;
   static const char* state_code_to_string(std::uint8_t code) noexcept;
+  static std::uint8_t transport_to_code(yacut::core::TransportState st, bool scrubbing) noexcept;
   std::shared_ptr<yacut::hal::IAudioOutput> create_platform_audio_output(
       yacut::editor::YACutEditor& editor);
   std::unique_ptr<yacut::hal::IImageEncoder> create_image_encoder(
@@ -74,7 +75,7 @@ class PreviewSession {
   void broadcast_review_notes();
   void broadcast_agent_status(std::string_view status, std::size_t note_count = 0);
   void notify_agent_reading_notes();
-  void ensure_resumed_locked();
+  void detach_editor_locked();
 
   WsServer& ws_;
   SessionConfig config_;

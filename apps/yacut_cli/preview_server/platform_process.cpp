@@ -64,6 +64,20 @@ std::string wide_to_utf8(std::wstring_view ws) {
   return out;
 }
 
+std::wstring get_win_env(const wchar_t* name) {
+  const DWORD needed = ::GetEnvironmentVariableW(name, nullptr, 0);
+  if (needed == 0) {
+    return {};
+  }
+  std::wstring out(needed, L'\0');
+  const DWORD written = ::GetEnvironmentVariableW(name, out.data(), needed);
+  if (written == 0 || written >= needed) {
+    return {};
+  }
+  out.resize(written);
+  return out;
+}
+
 std::wstring quote_win_arg(std::wstring_view arg) {
   if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring_view::npos) {
     return std::wstring(arg);
@@ -97,10 +111,10 @@ std::wstring quote_win_arg(std::wstring_view arg) {
 
 fs::path get_home_dir() {
 #if defined(_WIN32)
-  if (const wchar_t* up = ::_wgetenv(L"USERPROFILE"); up != nullptr && up[0] != L'\0') {
+  if (const std::wstring up = get_win_env(L"USERPROFILE"); !up.empty()) {
     return fs::path(up);
   }
-  if (const wchar_t* home = ::_wgetenv(L"HOME"); home != nullptr && home[0] != L'\0') {
+  if (const std::wstring home = get_win_env(L"HOME"); !home.empty()) {
     return fs::path(home);
   }
 #else
@@ -137,7 +151,7 @@ fs::path get_self_exe_path() {
 std::string get_env_utf8(const char* name) {
 #if defined(_WIN32)
   const std::wstring wname = utf8_to_wide(name);
-  if (const wchar_t* val = ::_wgetenv(wname.c_str()); val != nullptr && val[0] != L'\0') {
+  if (const std::wstring val = get_win_env(wname.c_str()); !val.empty()) {
     return wide_to_utf8(val);
   }
 #else
