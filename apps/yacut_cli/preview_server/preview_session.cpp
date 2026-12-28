@@ -744,12 +744,9 @@ void PreviewSession::notify_agent_reading_notes() {
     std::lock_guard<std::mutex> mlock(metadata_mutex_);
     raw_notes = review_notes_json_;
   }
-  try {
-    const json parsed = json::parse(raw_notes);
-    if (parsed.is_array() && !parsed.empty()) {
-      broadcast_agent_status("editing", parsed.size());
-    }
-  } catch (...) {
+  const json parsed = json::parse(raw_notes, nullptr, /*allow_exceptions=*/false);
+  if (!parsed.is_discarded() && parsed.is_array() && !parsed.empty()) {
+    broadcast_agent_status("editing", parsed.size());
   }
 }
 

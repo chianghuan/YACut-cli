@@ -149,13 +149,13 @@ json wait_for_initial_state(const StoredPreviewSession& s) {
   while (std::chrono::steady_clock::now() < deadline) {
     const auto r = local_http_request(s.port, "GET", "/api/state?token=" + s.token, {}, 1500);
     if (r.connected && r.status_code == 200) {
-      try {
-        state = json::parse(r.body);
+      const json parsed = json::parse(r.body, nullptr, /*allow_exceptions=*/false);
+      if (!parsed.is_discarded() && parsed.is_object()) {
+        state = parsed;
         if (state.value("loaded", false) ||
             (state.contains("error") && state["error"].is_string())) {
           break;
         }
-      } catch (...) {
       }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
@@ -200,9 +200,9 @@ int cmd_open(const std::vector<std::string>& args) {
       if (resp.connected && resp.status_code == 200) {
         write_stored_preview_session(*stored, resolved_draft, resolved_root);
         json state;
-        try {
-          state = json::parse(resp.body);
-        } catch (...) {
+        if (const json parsed = json::parse(resp.body, nullptr, /*allow_exceptions=*/false);
+            !parsed.is_discarded()) {
+          state = parsed;
         }
         print_open_result(*stored, /*reused=*/true, resolved_draft, resolved_root,
                           stored->static_html, state);
@@ -321,9 +321,9 @@ int cmd_status() {
       {"preview_url", build_preview_url(*stored)},
   };
   if (r.connected && r.status_code == 200) {
-    try {
-      out["state"] = json::parse(r.body);
-    } catch (...) {
+    if (const json parsed = json::parse(r.body, nullptr, /*allow_exceptions=*/false);
+        !parsed.is_discarded()) {
+      out["state"] = parsed;
     }
   }
   std::cout << out.dump() << "\n";
