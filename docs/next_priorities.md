@@ -2,7 +2,7 @@
 
 > **基线日期**：2026-12-29（基于 `master` 最新基线，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器，以及 **YACut Review Deck + `yacut preview` 纯 CLI 审片闭环 + 三件套生态 `YACut-cli` / `YACut-plugin` / `YACut-craft`**）
 > **定位**：随着引擎底层、全端底座与三件套 Agent 审片闭环全面成型，下一阶段的核心目标聚焦于 **“打通外部用户一键安装分发（Prebuilt Releases） + 落地 AI 实时 Shader 创作（`inline_effect`） + Review Deck `hit_test` 精准拾取”**。
-> **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
+> **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[advanced_color_grading_design.md](advanced_color_grading_design.md)、[platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md)、[external_plugin_design.md](external_plugin_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
 ---
 
@@ -15,6 +15,8 @@
 | **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
 | **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + 时间轴缩略图 + A/B 对比）** | 接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选高亮与 `clip_id` 附着便签；新增独立 HTTP 时间轴缩略图（视口 LIFO 取消 + I-Frame CPU 软解 + 磁盘缓存），并规划多宫格照片墙/视频墙分级解码策略 | 让 AI 修改从模糊坐标升级为精确对象级修改，同时安全承载时间轴缩略图与多路画格并发 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |
+| **P1-5** | **高级色彩能力与色度抠像（Color Grading & Chroma Key）** | 落地 Log/Oklab 空间高阶直方图调色（色阶/曲线、镜头间 Shot Match、自动曝光/白平衡、CLAHE 去雾、防闪烁 2-Pass/LUT 策略）与绿/蓝幕 Chroma Key（含 Despill 与羽化，详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)） | 为 AI 自动成片补齐多机位统一影调、参考图一键仿色与专业绿幕合成能力 |
+| **P1-6** | **图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）** | 按 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md) 的商用许可红线，通过外部算法插件/平台原生框架接入人像与主体抠图（Alpha Matting）、目标跟踪/稳像配准、OCR 与语音降噪/STT/TTS | 严守核心引擎零 GPL/CC-BY-NC 污染，按需扩展高阶视觉/音频智能剪辑能力 |
 
 ---
 
@@ -110,6 +112,32 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 ### 核心交付
 - 落地 `MaskApplyOp`（Metal / Vulkan / CPU 一致实现 Alpha / Inverted Alpha / Luma 遮罩混合与羽化）；
 - 开放草稿层 `mask` / `matte_source_track` 与 `adjustment` 调节层入口，并纳入 `draft.v1.schema.json`、`draft_validator` 与单元/端到端单测。
+
+---
+
+## P1-5：高级色彩能力与色度抠像（Color Grading & Chroma Key）
+
+### 背景与动机
+当前引擎已具备线性 `RGBA16F` + `ACES 2.0 / OCIO v2` + `.cube` 3D LUT 基础色彩管线，但尚未补齐面向 AI 自动化调色与多机位混剪的高阶统计调色与色度抠像能力（详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)）。
+
+### 核心交付
+1. **感知/对数空间高阶直方图调色**（严禁在线性光下直接均匀分箱，统一经 Log2 / ACEScct / Oklab Shaper 映射）：
+   - **色阶与色调曲线（Levels & Tone Curves）**、**自动曝光与自动白平衡（分位数裁剪）**、**镜头间色彩匹配（Shot Match / Oklab 统计迁移与 3D LUT 拟合）**、**局部对比度增强（CLAHE / 去雾）**；
+   - **视频防闪烁策略**：默认支持片段级静态 LUT 拟合与关键帧插值（保证随机 Seek 确定性），并规划 2-Pass 切镜点平滑分析。
+2. **色度抠像（Chroma Key）**：
+   - 在 IDT 之后、Look LUT 之前执行绿幕/蓝幕色度键控（色度距离、容差/柔化、溢色抑制 Despill、边缘羽化与垃圾遮罩），输出线性预乘 Alpha 进入合成管线。
+
+---
+
+## P1-6：图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）
+
+### 背景与动机
+人像抠图、目标跟踪/稳像、OCR、语音降噪与 STT/TTS 等高阶算法涉及大模型权重与平台专有 NPU 框架，需要同时兼顾跨平台一致性、安装包体积与严格商用许可合规（详见 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md)）。
+
+### 核心交付
+1. **统一外部算法插件边界与许可合规门禁**：严守代码与模型权重“双许可”绿灯基线（零 GPL / CC-BY-NC 污染核心引擎）；
+2. **视觉/图形算法优先接入**：优先对接平台原生免费框架（Apple Vision / WinML-DirectML / Android ML Kit-LiteRT / OHOS Core Vision Kit）及可商用跨平台推理后端（ONNX Runtime / OpenCV），逐步落地主体/人像抠图、目标跟踪与稳像配准、画面 OCR 识别；
+3. **音频智能算法协同**：对接语音降噪/人声分离、词级时间戳 STT（驱动自动字幕与文稿粗剪）与 TTS 配音插件钩子。
 
 ---
 
