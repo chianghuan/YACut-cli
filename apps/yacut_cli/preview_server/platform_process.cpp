@@ -1,0 +1,330 @@
+// Copyright (c) 2026 Jiang Huan. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
+
+#include "preview_server/platform_process.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#endif
+
+namespace yacut::preview_server {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+#if defined(_WIN32)
+std::wstring utf8_to_wide(std::string_view s) {
+  if (s.empty()) {
+    return {};
+  }
+  const int needed =
+      ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (needed <= 0) {
+    return {};
+  }
+  std::wstring out(static_cast<std::size_t>(needed), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+  return out;
+}
+
+std::string wide_to_utf8(std::wstring_view ws) {
+  if (ws.empty()) {
+    return {};
+  }
+  const int needed = ::WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()),
+                                           nullptr, 0, nullptr, nullptr);
+  if (needed <= 0) {
+    return {};
+  }
+  std::string out(static_cast<std::size_t>(needed), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, ws.data(), static_cast<int>(ws.size()), out.data(), needed,
+                        nullptr, nullptr);
+  return out;
+}
+
+std::wstring quote_win_arg(std::wstring_view arg) {
+  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring_view::npos) {
+    return std::wstring(arg);
+  }
+  std::wstring out;
+  out.push_back(L'"');
+  for (auto it = arg.begin();; ++it) {
+    std::size_t backslashes = 0;
+    while (it != arg.end() && *it == L'\\') {
+      ++it;
+      ++backslashes;
+    }
+    if (it == arg.end()) {
+      out.append(backslashes * 2U, L'\\');
+      break;
+    }
+    if (*it == L'"') {
+      out.append(backslashes * 2U + 1U, L'\\');
+      out.push_back(L'"');
+    } else {
+      out.append(backslashes, L'\\');
+      out.push_back(*it);
+    }
+  }
+  out.push_back(L'"');
+  return out;
+}
+#endif
+
+}  // namespace
+
+fs::path get_home_dir() {
+#if defined(_WIN32)
+  if (const wchar_t* up = ::_wgetenv(L"USERPROFILE"); up != nullptr && up[0] != L'\0') {
+    return fs::path(up);
+  }
+  if (const wchar_t* home = ::_wgetenv(L"HOME"); home != nullptr && home[0] != L'\0') {
+    return fs::path(home);
+  }
+#else
+  if (const char* home = std::getenv("HOME"); home != nullptr && home[0] != '\0') {
+    return fs::path(home);
+  }
+#endif
+  return fs::temp_directory_path();
+}
+
+fs::path get_self_exe_path() {
+#if defined(_WIN32)
+  std::wstring buf(32768, L'\0');
+  const DWORD len = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+  if (len == 0 || len >= buf.size()) {
+    return {};
+  }
+  buf.resize(len);
+  return fs::path(buf);
+#elif defined(__APPLE__)
+  std::uint32_t size = 0;
+  ::_NSGetExecutablePath(nullptr, &size);
+  std::string buf(size, '\0');
+  if (::_NSGetExecutablePath(buf.data(), &size) == 0) {
+    return fs::weakly_canonical(fs::path(buf.c_str()));
+  }
+  return {};
+#else
+  std::error_code ec;
+  return fs::read_symlink("/proc/self/exe", ec);
+#endif
+}
+
+std::string get_env_utf8(const char* name) {
+#if defined(_WIN32)
+  const std::wstring wname = utf8_to_wide(name);
+  if (const wchar_t* val = ::_wgetenv(wname.c_str()); val != nullptr && val[0] != L'\0') {
+    return wide_to_utf8(val);
+  }
+#else
+  if (const char* val = std::getenv(name); val != nullptr && val[0] != '\0') {
+    return std::string(val);
+  }
+#endif
+  return {};
+}
+
+fs::path path_from_utf8(std::string_view utf8) {
+#if defined(_WIN32)
+  return fs::path(utf8_to_wide(utf8));
+#else
+  return fs::path(std::string(utf8));
+#endif
+}
+
+std::string path_to_utf8(const fs::path& path) {
+#if defined(_WIN32)
+  return wide_to_utf8(path.wstring());
+#else
+  return path.string();
+#endif
+}
+
+bool spawn_detached_and_read_line(const fs::path& exe, const std::vector<std::string>& args,
+                                  int timeout_ms, std::string& line_out, std::string& err_out) {
+  line_out.clear();
+  if (exe.empty()) {
+    err_out = "Empty executable path";
+    return false;
+  }
+
+#if defined(_WIN32)
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE h_read = nullptr;
+  HANDLE h_write = nullptr;
+  if (!::CreatePipe(&h_read, &h_write, &sa, 0)) {
+    err_out = "CreatePipe failed";
+    return false;
+  }
+  ::SetHandleInformation(h_read, HANDLE_FLAG_INHERIT, 0);
+
+  HANDLE h_nul = ::CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+
+  std::wstring cmdline = quote_win_arg(exe.wstring());
+  for (const std::string& a : args) {
+    cmdline.push_back(L' ');
+    cmdline += quote_win_arg(utf8_to_wide(a));
+  }
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : nullptr;
+  si.hStdOutput = h_write;
+  si.hStdError = (h_nul != INVALID_HANDLE_VALUE) ? h_nul : nullptr;
+
+  PROCESS_INFORMATION pi{};
+  const DWORD flags = CREATE_NO_WINDOW | DETACHED_PROCESS;
+  const BOOL ok = ::CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE, flags,
+                                   nullptr, nullptr, &si, &pi);
+
+  ::CloseHandle(h_write);
+  if (h_nul != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(h_nul);
+  }
+  if (!ok) {
+    ::CloseHandle(h_read);
+    err_out = "CreateProcessW failed (error " + std::to_string(::GetLastError()) + ")";
+    return false;
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  std::string buf;
+  while (std::chrono::steady_clock::now() < deadline) {
+    DWORD avail = 0;
+    if (!::PeekNamedPipe(h_read, nullptr, 0, nullptr, &avail, nullptr)) {
+      break;
+    }
+    if (avail > 0) {
+      std::array<char, 512> chunk{};
+      DWORD got = 0;
+      const DWORD to_read = std::min<DWORD>(avail, static_cast<DWORD>(chunk.size()));
+      if (!::ReadFile(h_read, chunk.data(), to_read, &got, nullptr) || got == 0) {
+        break;
+      }
+      buf.append(chunk.data(), got);
+      const std::size_t nl = buf.find('\n');
+      if (nl != std::string::npos) {
+        line_out = buf.substr(0, nl);
+        if (!line_out.empty() && line_out.back() == '\r') {
+          line_out.pop_back();
+        }
+        break;
+      }
+    } else {
+      DWORD exit_code = 0;
+      if (::GetExitCodeProcess(pi.hProcess, &exit_code) && exit_code != STILL_ACTIVE) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+  }
+
+  ::CloseHandle(h_read);
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+#else
+  int pipefd[2]{-1, -1};
+  if (::pipe(pipefd) != 0) {
+    err_out = "pipe() failed";
+    return false;
+  }
+
+  const pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    err_out = "fork() failed";
+    return false;
+  }
+  if (pid == 0) {
+    ::setsid();
+    ::close(pipefd[0]);
+    const int devnull = ::open("/dev/null", O_RDWR);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDIN_FILENO);
+      ::dup2(devnull, STDERR_FILENO);
+      ::close(devnull);
+    }
+    ::dup2(pipefd[1], STDOUT_FILENO);
+    ::close(pipefd[1]);
+
+    std::vector<std::string> argv_storage;
+    argv_storage.reserve(args.size() + 1U);
+    argv_storage.push_back(exe.string());
+    for (const std::string& a : args) {
+      argv_storage.push_back(a);
+    }
+    std::vector<char*> argv_ptrs;
+    argv_ptrs.reserve(argv_storage.size() + 1U);
+    for (std::string& a : argv_storage) {
+      argv_ptrs.push_back(a.data());
+    }
+    argv_ptrs.push_back(nullptr);
+    ::execv(exe.c_str(), argv_ptrs.data());
+    ::_exit(127);
+  }
+
+  ::close(pipefd[1]);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  std::string buf;
+  while (std::chrono::steady_clock::now() < deadline) {
+    pollfd pfd{};
+    pfd.fd = pipefd[0];
+    pfd.events = POLLIN;
+    const int pr = ::poll(&pfd, 1, 100);
+    if (pr > 0) {
+      std::array<char, 512> chunk{};
+      const ssize_t got = ::read(pipefd[0], chunk.data(), chunk.size());
+      if (got <= 0) {
+        break;
+      }
+      buf.append(chunk.data(), static_cast<std::size_t>(got));
+      const std::size_t nl = buf.find('\n');
+      if (nl != std::string::npos) {
+        line_out = buf.substr(0, nl);
+        break;
+      }
+    } else if (pr < 0) {
+      break;
+    }
+  }
+  ::close(pipefd[0]);
+#endif
+
+  if (line_out.empty()) {
+    err_out = "Timed out waiting for child handshake line";
+    return false;
+  }
+  return true;
+}
+
+}  // namespace yacut::preview_server
