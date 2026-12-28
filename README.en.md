@@ -32,7 +32,7 @@
 - **On-Device AI Session Channel**: Built-in in-process CLI interpreter (`yacut::cli` / `YACutCLI` / `YACutCliSession`), allowing mobile apps to integrate native AI editing without spawning subprocesses
 
 **AI Agents & Creators (YACut CLI) — Plug into desktop AI Agents via Plugins, or embed directly into mobile Agent apps**
-- **Agent Plugin & Skill**: Companion MIT-licensed [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) for out-of-the-box integration with Claude Code / Cursor / Antigravity / Codex / WorkBuddy / Trae / OpenClaw and other major Agent ecosystems
+- **Agent Plugin & Skill**: Companion MIT-licensed [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) and pure-Skill editorial craft/templates repo [`YACut-craft`](https://github.com/chianghuan/YACut-craft) for out-of-the-box integration with Antigravity / WorkBuddy / Doubao Office / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw and other local Agent ecosystems
 - **Natural-Language Editing**: Pair with your everyday AI Agent to review footage, rough-cut, style fancy titles and subtitles, grade, add transitions, and make surgical adjustments — declarative drafts iterate cleanly without starting over
 - **Media-Understanding Toolchain**: Built-in `probe`, contact-sheet frame extraction, audio extraction, and loudness/silence analysis help mainstream multimodal LLMs understand video efficiently while significantly reducing token usage
 - **On-Device Mobile Editing**: Run preview and export directly on-device via the SDK's embedded CLI session — avoiding slow cloud uploads, poor offline usability, and fragmented cloud-only editing experiences
@@ -54,7 +54,7 @@ flowchart LR
   subgraph Deliverables["Deliverables"]
     SDK["YACut SDK<br/>C++20 / iOS XCFramework / Android AAR"]
     CLI["YACut CLI<br/>Standalone Headless yacut Binary"]
-    DECK["Review Deck (TODO)<br/>Standalone / Embeddable Reviewer"]
+    DECK["YACut Review Deck<br/>Built-in Web Reviewer & Annotation Loop"]
   end
 
   subgraph Core["Unified YACut Engine Core"]
