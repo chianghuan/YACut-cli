@@ -81,6 +81,10 @@ std::string read_text_file(const std::filesystem::path& path) {
 
 std::unique_ptr<YACutEditor> make_editor(const std::filesystem::path& resource_root,
                                          bool prefer_gpu = true) {
+  if (const char* force_cpu = std::getenv("YACUT_TEST_FORCE_CPU");
+      force_cpu != nullptr && force_cpu[0] != '\0' && force_cpu[0] != '0') {
+    prefer_gpu = false;
+  }
   EditorConfig cfg;
   cfg.resource_root = resource_root.string();
   cfg.asset_opener = std::make_shared<FsAssetOpener>();
@@ -90,11 +94,15 @@ std::unique_ptr<YACutEditor> make_editor(const std::filesystem::path& resource_r
   if (!created) {
     return nullptr;
   }
+  if (prefer_gpu) {
 #if defined(__APPLE__)
-  static_cast<void>(yacut::platform::apple::register_apple_backends(created.value()->backends()));
+    static_cast<void>(
+        yacut::platform::apple::register_apple_backends(created.value()->backends()));
 #elif defined(_WIN32)
-  static_cast<void>(yacut::platform::windows::register_windows_backends(created.value()->backends()));
+    static_cast<void>(
+        yacut::platform::windows::register_windows_backends(created.value()->backends()));
 #endif
+  }
   return std::move(created.value());
 }
 
@@ -354,10 +362,35 @@ TEST(TransitionYafxE2E, L1UpdateParamsZeroRebuildAndBypassHardCut) {
   ASSERT_TRUE(active_p25.has_value());
   ASSERT_TRUE(active_p75.has_value());
 
-  // bypass 状态下 2700ms 与 3300ms 分属两段完全不同的素材，且与开启转场时的混合帧存在显著差异。
+  // bypass 状态下 2700ms 与 3300ms 分属两段完全不同的素材；
+  // 启用 GPU 自定义着色器后端时 active_* 为烧边混合帧（与硬切显著不同），
+  // 纯 CPU 后端无自定义着色器时按契约同样执行硬切兜底（绝不静默叠化，像素与 bypass 一致）。
   EXPECT_TRUE(mean_abs_rgb_diff(bypass_p25.value(), bypass_p75.value()) > 10.0);
-  EXPECT_TRUE(mean_abs_rgb_diff(bypass_p25.value(), active_p25.value()) > 2.0);
-  EXPECT_TRUE(mean_abs_rgb_diff(bypass_p75.value(), active_p75.value()) > 2.0);
+  if (editor->using_gpu_renderer()) {
+    EXPECT_TRUE(mean_abs_rgb_diff(bypass_p25.value(), active_p25.value()) > 2.0);
+    EXPECT_TRUE(mean_abs_rgb_diff(bypass_p75.value(), active_p75.value()) > 2.0);
+
+    // 在带 GPU 的开发机上同步验证纯 CPU 后端路径，防止硬切兜底契约仅在无 GPU Linux CI 上暴露。
+    auto cpu_editor = make_editor(drafts_dir(), /*prefer_gpu=*/false);
+    ASSERT_TRUE(cpu_editor != nullptr);
+    ASSERT_TRUE(cpu_editor->load(json).ok());
+    ASSERT_TRUE(cpu_editor->attach_grabber().ok());
+    EXPECT_FALSE(cpu_editor->using_gpu_renderer());
+    auto cpu_active_p25 = cpu_editor->grabber().grab(2700ms, grab_opts);
+    auto cpu_active_p75 = cpu_editor->grabber().grab(3300ms, grab_opts);
+    ASSERT_TRUE(cpu_active_p25.has_value());
+    ASSERT_TRUE(cpu_active_p75.has_value());
+    ASSERT_TRUE(cpu_editor->update_params(R"({"effects":{"tr_burn":{"bypass":true}}})").ok());
+    auto cpu_bypass_p25 = cpu_editor->grabber().grab(2700ms, grab_opts);
+    auto cpu_bypass_p75 = cpu_editor->grabber().grab(3300ms, grab_opts);
+    ASSERT_TRUE(cpu_bypass_p25.has_value());
+    ASSERT_TRUE(cpu_bypass_p75.has_value());
+    EXPECT_TRUE(mean_abs_rgb_diff(cpu_bypass_p25.value(), cpu_active_p25.value()) < 1.0);
+    EXPECT_TRUE(mean_abs_rgb_diff(cpu_bypass_p75.value(), cpu_active_p75.value()) < 1.0);
+  } else {
+    EXPECT_TRUE(mean_abs_rgb_diff(bypass_p25.value(), active_p25.value()) < 1.0);
+    EXPECT_TRUE(mean_abs_rgb_diff(bypass_p75.value(), active_p75.value()) < 1.0);
+  }
 }
 
 TEST(TransitionYafxE2E, L2TopologyEditRebuildsAndUpdatesRippleDuration) {
