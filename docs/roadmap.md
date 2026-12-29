@@ -17,9 +17,9 @@
 
 ---
 
-## 2. 现有能力盘点（2026-12-22 Real Baseline）
+## 2. 现有能力盘点（2026-12-29 Real Baseline）
 
-截至 2026-12-22，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux / iOS 15+ / Android 8.0+ 硬件加速管线、统一三段式草稿与泛型关键帧、`.yafx` 动态特效/转场资源包全链路（Phase 1–5）、文字与字幕引擎（Phase 1A/1B）、跨平台生命周期与硬件资源恢复（Phase 1–4）、分段断点无损续导（含规范化整份草稿指纹校验）及基准回归体系均已落地并合入 `master`（详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md)、[effect_package_design.md](effect_package_design.md)、[subtitle_and_font_design.md](subtitle_and_font_design.md)、[lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
+截至 2026-12-29，引擎底层骨架、色彩科学底座、桌面与嵌入式 Linux / iOS 15+ / Android 8.0+ 硬件加速管线、统一三段式草稿与泛型关键帧、`.yafx` 动态特效/转场资源包全链路（Phase 1–5）、文字与字幕引擎（Phase 1A/1B）、跨平台生命周期与硬件资源恢复（Phase 1–4）、分段断点无损续导（含规范化整份草稿指纹校验）、内置 Review Deck 审片台与三仓 Agent 生态及基准回归体系均已落地并合入 `master`（详见 [engine_smoke_stress_report.md](engine_smoke_stress_report.md)、[effect_package_design.md](effect_package_design.md)、[subtitle_and_font_design.md](subtitle_and_font_design.md)、[lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md) 与 [media_format_support_matrix.md](media_format_support_matrix.md)）：
 
 - **核心运行时与多轨架构**：
   - C++20 无栈协程（`Task` / `when_all`）、分层执行器（通用线程池、轨道独立 Strand、独立音频线程池 `audio_pool`、预热线程池 `prewarm_pool`、`TimerExecutor`）、`TokenAdmission` 背压、`EpochSource` / `CancelView` 代次全链路毫秒级取消与超时后台安全回收。
@@ -45,7 +45,7 @@
   - **iOS 15+ 原生平台、模块化 SDK 与 Preview App（详见 [proj/iOS/README.md](../proj/iOS/README.md)）**：已落地 `src/yacut/platform/ios/`（`IosVideoSurface` / `IosAudioOutput` + 复用 `platform/apple/` Metal/VideoToolbox/AudioToolbox/ImageIO）、`proj/iOS/YACut.xcworkspace`、模块化 ObjC/Swift `YACut.framework`（支持 `import YACut` 与 `build_xcframework.sh` 双切片打包）及纯 Swift `YACutPreview` App（含生命周期挂起恢复、退后台 `beginBackgroundTask` 断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能监控）。
   - **Android 8.0+ 原生平台、Kotlin/JNI SDK 与 Compose Preview App（Phase 4 已完成，详见 [proj/Android/README.md](../proj/Android/README.md)）**：已落地 `src/yacut/platform/android/`（`AndroidVideoSurface` `VK_KHR_android_surface` 零回读 Vulkan + `ANativeWindow_lock` CPU 回退、`AAudioOutput` 低延迟音频与断连自愈、`MediaCodecVideoDecoder`/`MediaCodecVideoEncoder` 及纯 LGPL FFmpeg 自动回落）、`proj/Android/`（`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose Preview App，`minSdk=26`、`compileSdk=35`、`arm64-v8a` 16KB 页对齐，含 `render.*`/`audio.*` + `YACutPerfMetric` 性能 HUD、Surface 同步解绑与断点续导）及 `scripts/android/build-ffmpeg-android.sh`（纯 LGPL FFmpeg 7.1.1 交叉编译）。
   - **C++20 SDK、多编译器质量门禁与 Sanitizer/Fuzz 体系**：已落地单目标 `YACut::yacut` SDK（统一 `YACUT_API` 导出宏 + `FILE_SET HEADERS` 传递头文件闭环 + `find_package(YACut CONFIG REQUIRED)` 安装包）、MSVC `/W4 /WX` 零告警编译、`clang-tidy-diff.py` 增量静态检查、`jscpd-check.py` 重复度双门禁、10 档 CMake 预设（含 `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`）+ 6 个 Fuzz 目标 + `tests/lsan.supp` / `tests/tsan.supp` 抑制基线，以及发版预设 `YACUT_RELEASE_ASSERT_OCIO=ON` 强制校验。
-  - **YACut Review Deck 与三件套 Agent 生态（已落地）**：内置 `yacut preview-server`（零三方网络依赖回环 HTTP + RFC 6455 WS、GPU 离屏编码 `YCFR` 帧流、原生声卡主时钟、20s 休眠释 GPU/60m 链接保活重连自动唤醒、`agent_status` 实时事件广播）与 `yacut preview open / notes / clear-notes / status / stop`（支持 `--open-browser`）；配套 MIT 许可 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（单文件 Web 审片壳、零按钮点选/闭合划圈/画框手势、三阶段状态条、14 平台纯 CLI 零 MCP Skill + Antigravity 原生 `aux_pane` MCP App）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（独立审美护栏、分镜节奏与 4 套行业模板库，通过 `external-skills.json` 自动合包分发）。
+  - **YACut Review Deck 与三件套 Agent 生态（已落地）**：内置 `yacut preview-server`（零三方网络依赖回环 HTTP + RFC 6455 WS、GPU 离屏编码 `YCFR` 帧流、原生声卡主时钟、20s 休眠释 GPU/60m 链接保活重连自动唤醒、`agent_status` 实时事件广播）与 `yacut preview open / notes / clear-notes / status / stop`（支持 `--open-browser`）；配套 MIT 许可 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（单文件 Web 审片壳、零按钮点选/闭合划圈/画框手势、三阶段状态条、14 平台纯 CLI 零 MCP Skill + Antigravity 原生 `aux_pane` MCP App）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（剪辑审美护栏、快慢分流导演 SOP 与 5 套行业模板上游源仓，内置合入 `YACut-plugin` `references/craft/` 一体化分发）。
   - **鸿蒙（OHOS）与 Android 进阶零拷贝**：核心层零平台依赖，`platform/ohos` 目前为目录与构建占位；Android Phase 4 基础原生后端已落地，后续按需推进 `AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder`。
 - **长期性能基准与内存回归体系**：
   - [`benchmarks/`](../benchmarks/README.md) 维护模块化 `yacut_benchmark` 套件（微基准 / GPU 1080p 色转·回读·65³ LUT / Lottie / Headless 播放 TTFF·Seek·掉帧卡顿遥测 / Scrub / 抽帧 / 导出 + VSS·RSS·PSS·GPU Alloc 内存水位）与自动化回归对比工具，各平台基线与历史快照见 [`benchmarks/reports/INDEX.md`](../benchmarks/reports/INDEX.md)。
@@ -137,7 +137,7 @@ flowchart LR
   - **变速不变调（Time-Stretch / Pitch Preservation）**：已落地零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（0.25×–4.0×、周期 Hann COLA 窗 + 立体声/多声道相位一致互相关、实时预览与离线导出一致）与片段级 `clip.preserve_pitch`（默认 `true`）；
   - **响度归一化（ITU-R BS.1770-4 LUFS Normalize + 4× True Peak Limiter）**：已落地 `LoudnessMeter`（K-加权、400ms/100ms 门控综合/瞬时/短期响度、4× 多相 FIR 过采样真峰值）、`TruePeakLimiter`（可选接入 `AudioMixer`）与 `YACutExporter` 两遍响度归一化（WAV 与复用封装导出全面支持 `-14 LUFS` / `-16 LUFS` / `-23 LUFS` 与 `-1.0 dBTP` 上限）。
 - [x] **文字与字幕轨（Phase 1A / 1B 已合入 `master`，详见 [subtitle_and_font_design.md](subtitle_and_font_design.md)）**：
-  - 已落地 FreeType 2 + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1 商用合规排版光栅化栈，支持 SRT / WebVTT / 基础 ASS / ASR 词级 JSON 解析序列化、声明式轨道文字与字幕轨两段式渲染（`TextRenderOp` `native_size` + Multi-Outlet 局部 `[start, end)` 与整段 `.yafx` 叠加 + 片段级关键帧动画 + Post-ODT 显示光叠加）、字体版权静态校验及 `burn_in` / `soft_mux` / `none` + 旁挂导出；Phase 2（GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包）按需演进。
+  - 已落地 FreeType 2 + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1 商用合规排版光栅化栈，支持 SRT / WebVTT / 基础 ASS / ASR 词级 JSON 解析序列化、声明式轨道文字与字幕轨两段式渲染（`TextRenderOp` `native_size` + Multi-Outlet 局部 `[start, end)` 与整段 `.yafx` 叠加 + 片段级关键帧动画 + Post-ODT 显示光叠加）、随包 SIL OFL 默认中英字体与系统回落、字体版权静态校验及 `burn_in` / `soft_mux` / `none` + 旁挂导出；Phase 2（**外挂 `subtitle` 轨按 Cue / 词区间或关键词规则挂载局部 `spans[]` 样式与局部 `[start, end)` `.yafx` 特效覆盖**、GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包）按需演进。
 - [x] **通用关键帧与贝塞尔缓动动画系统（Keyframes & Easing）**：核心泛型 `core::AnimTrack<T>`（`double`/`int64`/`BigNumber`/`bool`/`Vec2·3·4`/`ColorRGBA`/`string`，比例缓动 + Value Graph 相对手柄 + `Vec2·3` 空间路径）与视频/文字（位移/缩放/旋转/锚点/透明度/裁剪）、音频（`volume` Sub-block 爬坡）及特效/转场动态 `params.effects[id].args` 已全通；后续随 Milestone 3/4 扩展曲线变速（`speed_curve` L2 积分 LUT）与 360° Reframe 四元数 SLERP。
 - [ ] **其余专业音频 DSP 与独立音频 CLI（`yacut audio ...`）**：
   - **背景音乐自动闪避（Audio Ducking）**与混音热路径 SIMD / `vDSP` 向量化加速（保持预览与离线导出确定性一致）；
@@ -179,17 +179,17 @@ flowchart LR
 
 ## 4. 当前真实缺口与里程碑映射总览
 
-> 下表仅列出截至 2026-12-23 **尚未完成**的缺口；近期高优排期见 [next_priorities.md](next_priorities.md)。
+> 下表仅列出截至 2026-12-29 **尚未完成**的缺口；近期高优排期见 [next_priorities.md](next_priorities.md)。
 
 | 缺口类别 | 具体能力 | 归属阶段 |
 | --- | --- | --- |
-| Agent 工具链 | 官方 Agent-Native 剪辑配套 Skill 与端到端评测闭环 | [next_priorities.md](next_priorities.md) P0-1 |
+| Agent 分发与评测 | `YACut-cli` 跨平台预编译发行包（GitHub Releases / Homebrew / Scoop）、审核复现套件与端到端评测（三仓 Skill 与 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 |
 | 渲染与特效 | 内置运行期 Shader 编译器（`glslang` + `SPIRV-Cross`）、`inline_effect` 与特效生产 CLI（`yacut effect check/pack`） | [next_priorities.md](next_priorities.md) P0-2 / Milestone 3 |
-| 协同审片 | 桌面轻量审片台 `--watch` 热重载与画布点选拾取（[preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
+| 协同审片进阶 | Review Deck `hit_test` 对象拾取、带笔迹快照回传、时间轴缩略图、桌面 `--watch` 与 A/B 对比（[preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
 | 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | [next_priorities.md](next_priorities.md) P1-4 / Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | Milestone 3 |
 | 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音、独立音频 CLI 与 STT/TTS | Milestone 4 |
-| 文本与字幕（Phase 2） | GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包（Phase 1A/1B 核心排版/烧录/软封包已落地） | Milestone 4 |
+| 文本与字幕（Phase 2） | **外挂 `subtitle` 轨局部字词样式（`spans[]`）与局部 `[start, end)` `.yafx` 特效覆盖**、GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包（Phase 1A/1B 核心排版/全局样式/烧录/软封包已落地） | Milestone 4 |
 | 跨平台原生落地 | 鸿蒙 OHOS 真机/NDK 验收与 `OH_NativeBuffer` 零拷贝、Android `AHardwareBuffer` 外部纹理零拷贝 / `AImageDecoder` 与移动端精简内置 Log/ODT（iOS 15+、Android 8.0+ Phase 4、OHOS 代码底座与生命周期 Phase 1–4 已落地） | Milestone 5 |
 | 跨平台验证与边界 | Linux 物理硬件（GPU/VA-API/NVDEC/V4L2/ALSA）与基准实机回归、Windows 物理 HDR 显示器验收、WAV >4 GB RF64、极端脏素材回归 | Milestone 5 |
 | 高阶 NLE 工程 | 复合片段产品化（草稿入口与跨帧缓存）、增量编辑/Undo-Redo、代理剪辑（分段断点无损续导已落地） | Milestone 5 |

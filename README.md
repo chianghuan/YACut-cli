@@ -32,7 +32,7 @@
 - **端上 AI 会话通道**：内置进程内 CLI 解释器（`yacut::cli` / `YACutCLI` / `YACutCliSession`），移动端 App 无需子进程即可原生接入 AI 剪辑
 
 **AI Agent 与剪辑用户（YACut CLI）—— 桌面端以 Plugin 接入常用 Agent，移动端 Agent App 可直接集成到 App 内调用**
-- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 与剪辑审美/模板纯 Skill 仓 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)，开箱接入 Antigravity / WorkBuddy / 豆包办公 / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw 等主流本地 Agent 生态
+- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（内置合并 [`YACut-craft`](https://github.com/chianghuan/YACut-craft) 审美护栏、六步导演 SOP、5 套行业模板与长片规模化手册），开箱接入 Antigravity / WorkBuddy / 豆包办公 / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw 等 14 个主流本地 Agent 生态
 - **自然语言交互**：配合常用 AI Agent 用对话完成看片、粗剪、花字字幕、调色转场与局部微调，声明式草稿可精准迭代、不推倒重来
 - **音视频理解工具链**：集成 `probe` / Contact Sheet 抽帧 / 音频抽离与静音响度分析，帮助主流多模态大模型高效理解视频内容，大幅节约 Token
 - **移动端本地剪辑**：通过 SDK 内嵌 CLI 会话直接在端上本地完成预览与导出，告别纯云端剪辑上传慢、弱网不可用与交互割裂的体验痛点
@@ -196,7 +196,7 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 | **iOS 15+**（SDK / 预览 App） | ✅ | `YACut.framework` / `xcframework`、Swift/ObjC 接口、内嵌 AI CLI、后台自愈与断点续导、预览 App |
 | **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
 | **鸿蒙 NEXT** | 🚧 | `platform/ohos/`（OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`）与 `proj/OHOS/` HAR/N-API SDK 已合入（待真机/NDK 交叉编译验收） |
-| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：7 步剪辑 Skill + 统一 **YACut Review Deck** MCP App / Bridge，已完成 Antigravity、腾讯 WorkBuddy 与豆包办公本地适配联调（各商店上架准备中） |
+| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：8 步统一剪辑 Skill（内置 `YACut-craft` 审美护栏/5 套行业模板 + 长片分窗与脚本组装手册）+ **YACut Review Deck** 审片闭环，覆盖 14 个纯 CLI 零 MCP 客户端与 Antigravity 右侧 `aux_pane` MCP App（各商店上架准备中） |
 | **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟）+ 单文件 Web 审片壳，支持点选/闭合划圈/画框标注与「马上修改」AI 闭环（🚧 `--watch` 文件监听与 A/B 对比待补齐） |
 | **预编译包 / Homebrew & Scoop** | 🚧 | 跨平台 Release 二进制打包与包管理器分发通道建设中 |
 

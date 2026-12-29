@@ -275,6 +275,7 @@ burn_wipe.yafx (ZIP 归档，开发期允许裸目录)
   - `working_color`（光斑、纸张纹理、叠加图）：按源色彩空间（默认 sRGB）转换到当前工作空间（`rgba16f` 线性光或 `bgra8`）后缓存。
 - **内置系统 Uniform（`system: true`）**：由引擎自动注入 `u_progress`（`[0, 1]`）、`u_duration_sec`、`u_resolution`、`u_aspect` 等，脚本与草稿无需重复声明。
 - **多 Pass 扩展（Phase 5 已落地）**：`manifest.json` 支持多命名 `shaders{}`（每个命名 Shader 可独立声明 `textures[]` 与 `uniform_buffer`，省略时自动回退顶层声明），配合 `source: "prev_pass"` / `"builtin"` 与 Lua 5.4 `return { passes = { ... } }`（支持 `scale ∈ [0.0625, 1.0]`、`"rt_*"` 临时 RT 乒乓与 `"builtin:black|white|transparent"` 条件短路），同时 100% 向下兼容单 Pass 写法。
+- **可选外扩画布边距（`bounds_padding`）**：滤镜包（尤其是作用在 `native_size` 紧凑文字包围盒上的外发光/火焰特效，如 `text_neon_fire.yafx`）可在 `package.json` 顶层声明 `bounds_padding`（`[0, 2048]` 范围内的统一数值如 `28`，或 `{"top", "right", "bottom", "left"}` 四边对象），`tools/pack_yafx.py` 自动校验并归一化为 `manifest.json` 中的 `{"top", "right", "bottom", "left"}` 逻辑像素边距，防止光晕在紧凑字形边界处被硬裁切。
 
 ### 4.3 GLSL ↔ SPIRV-Cross ↔ Metal 跨端硬契约（防偏差必守）
 

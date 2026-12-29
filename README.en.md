@@ -32,7 +32,7 @@
 - **On-Device AI Session Channel**: Built-in in-process CLI interpreter (`yacut::cli` / `YACutCLI` / `YACutCliSession`), allowing mobile apps to integrate native AI editing without spawning subprocesses
 
 **AI Agents & Creators (YACut CLI) — Plug into desktop AI Agents via Plugins, or embed directly into mobile Agent apps**
-- **Agent Plugin & Skill**: Companion MIT-licensed [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) and pure-Skill editorial craft/templates repo [`YACut-craft`](https://github.com/chianghuan/YACut-craft) for out-of-the-box integration with Antigravity / WorkBuddy / Doubao Office / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw and other local Agent ecosystems
+- **Agent Plugin & Skill**: Companion MIT-licensed [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) (bundling [`YACut-craft`](https://github.com/chianghuan/YACut-craft) editorial guardrails, 6-step Director SOP, 5 industry templates, and long-form scaling playbook) for out-of-the-box integration with Antigravity / WorkBuddy / Doubao Office / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw across 14 local Agent ecosystems
 - **Natural-Language Editing**: Pair with your everyday AI Agent to review footage, rough-cut, style fancy titles and subtitles, grade, add transitions, and make surgical adjustments — declarative drafts iterate cleanly without starting over
 - **Media-Understanding Toolchain**: Built-in `probe`, contact-sheet frame extraction, audio extraction, and loudness/silence analysis help mainstream multimodal LLMs understand video efficiently while significantly reducing token usage
 - **On-Device Mobile Editing**: Run preview and export directly on-device via the SDK's embedded CLI session — avoiding slow cloud uploads, poor offline usability, and fragmented cloud-only editing experiences
@@ -63,7 +63,7 @@ flowchart LR
 
   A1 --> SDK
   A2 --> CLI
-  A2 -. "live --watch review" .-> DECK
+  A2 -. "live hot-reload review" .-> DECK
   A3 --> SDK
   A3 -. "embedded review UI" .-> DECK
   SDK --> ENG
@@ -90,7 +90,7 @@ flowchart LR
 | :--- | :--- | :--- | :---: |
 | **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR (16 KB aligned) | Embeddable cross-platform editing engine: real-time GPU preview, frame grabbing, resumable export, canvas picking, telemetry, and in-process AI CLI session | ✅ |
 | **YACut CLI** | Standalone headless binary `yacut` / `yacut.exe` (macOS / Windows / Linux) | Built for AI Agents & automation: media probing, contact sheets, audio analysis, field-level validation, and 5 workflow / 17 platform export presets | ✅ |
-| **YACut Review Deck** | Standalone desktop tool / embeddable desktop & mobile component | Lightweight live reviewer for AI editing loops: `--watch` hot reload, frame stepping, canvas picking, timestamped annotations for Agents, and A/B compare ([spec](docs/preview_reviewer_requirements.md)) | ⏳ TODO |
+| **YACut Review Deck** | Built-in `yacut preview` (`open` / `notes` / `clear-notes` / `status` / `stop`) + `yacut preview-server` + single-file Web UI | Live local reviewer for AI editing loops: GPU compositing + native audio master clock, zero-button gesture annotations (pin / closed lasso / rect); zero-MCP pure-CLI for WorkBuddy / Doubao Office / general agents, native right `aux_pane` MCP App for Antigravity ([spec](docs/preview_reviewer_requirements.md)) | ✅ |
 
 ---
 
@@ -196,8 +196,8 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 | **iOS 15+** (SDK / Preview App) | ✅ | `YACut.framework` / `xcframework`, Swift/ObjC APIs, embedded AI CLI, lifecycle recovery & resumable export, preview app |
 | **Android 8.0+** (SDK / Preview App) | ✅ | Kotlin AAR (16 KB aligned), Vulkan + MediaCodec + AAudio with pure-LGPL fallback, embedded AI CLI, preview app |
 | **HarmonyOS NEXT** | 🚧 | `platform/ohos/` (OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`) and `proj/OHOS/` HAR/N-API SDK landed (pending OHOS NDK/device verification) |
-| **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | 🚧 | MIT multi-platform core 7-step editing skill, editorial craft guardrails, and 5 validated recipes landed & blind-tested; reviewer kit and marketplace submissions in progress |
-| **Review Deck** | ⏳ | Standalone desktop tool or embeddable app component with `--watch` hot reload, picking, annotations, and A/B compare |
+| **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | ✅ | MIT multi-platform plugin repo: unified 8-step `yacut-editor` skill (bundling `YACut-craft` + 5 industry templates + long-form scaling playbook) + **YACut Review Deck** loop across 14 pure-CLI zero-MCP clients & Antigravity `aux_pane` MCP App (marketplace submissions in progress) |
+| **Review Deck** | ✅ | `yacut preview-server` (zero-dependency local HTTP/WS JPEG frame stream + native audio master clock) + single-file Web UI with pin/closed-lasso/rect annotations and "Apply Now" AI loop (🚧 `--watch` file watcher & A/B compare planned) |
 | **Prebuilt Binaries / Homebrew & Scoop** | 🚧 | Cross-platform release packaging and package-manager distribution channels in progress |
 
 ### Core Capabilities
@@ -250,6 +250,9 @@ All subcommands support `--json` structured output. Exit codes: `0` success / `1
 # Extract 16 kHz audio (for ASR) and analyze silence/loudness
 ./build/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
 ./build/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
+
+# Launch the built-in Web Review Deck daemon (for YACut-plugin MCP Bridge or pure-CLI browser review)
+./build/apps/yacut_cli/yacut preview-server --draft draft.json --static-html preview.html --idle-timeout-sec 60
 ```
 
 ### Performance Benchmarks

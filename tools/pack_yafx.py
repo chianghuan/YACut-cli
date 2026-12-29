@@ -702,6 +702,35 @@ def compile_shader(
 # ---- Package Normalization & Packing -----------------------------------------
 
 
+def normalize_bounds_padding(raw_bp: Any) -> dict[str, float] | None:
+    if raw_bp is None:
+        return None
+    max_pad = 2048.0
+    if not isinstance(raw_bp, bool) and isinstance(raw_bp, (int, float)):
+        val = float(raw_bp)
+        if not (0.0 <= val <= max_pad):
+            raise PackError(f"bounds_padding must be in [0.0, {max_pad}], got {raw_bp!r}")
+        return {"top": val, "right": val, "bottom": val, "left": val}
+    if isinstance(raw_bp, dict):
+        allowed = {"top", "right", "bottom", "left"}
+        unknown = set(raw_bp.keys()) - allowed
+        if unknown:
+            raise PackError(f"Unknown keys in bounds_padding: {sorted(unknown)}")
+        out: dict[str, float] = {}
+        for side in ("top", "right", "bottom", "left"):
+            raw_v = raw_bp.get(side, 0.0)
+            if raw_v is None:
+                raw_v = 0.0
+            if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                raise PackError(f"bounds_padding.{side} must be a number, got {raw_v!r}")
+            val = float(raw_v)
+            if not (0.0 <= val <= max_pad):
+                raise PackError(f"bounds_padding.{side} must be in [0.0, {max_pad}], got {raw_v!r}")
+            out[side] = val
+        return out
+    raise PackError("bounds_padding must be a number or {top, right, bottom, left} object")
+
+
 def normalize_params(raw_params: Any) -> list[dict[str, Any]]:
     if raw_params is None:
         return []
@@ -895,6 +924,7 @@ def pack_package(
     params = normalize_params(pkg_cfg.get("params", []))
     param_names = {p["name"] for p in params}
     textures = normalize_textures(pkg_cfg.get("textures", []), src_dir)
+    bounds_padding = normalize_bounds_padding(pkg_cfg.get("bounds_padding"))
 
     # Optional Lua script block (Phase 4)
     script_manifest: dict[str, Any] | None = None
@@ -937,6 +967,8 @@ def pack_package(
             "version": pkg_version,
             "kind": pkg_kind,
         }
+        if bounds_padding is not None:
+            manifest["bounds_padding"] = bounds_padding
 
         has_multi_shaders = "shaders" in pkg_cfg and pkg_cfg["shaders"] is not None
         shaders_manifest: dict[str, Any] = {}

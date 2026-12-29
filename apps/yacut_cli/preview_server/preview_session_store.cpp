@@ -103,8 +103,15 @@ std::string resolve_preview_html_path(const std::string& explicit_html) {
                        "workbuddy-plugins-local" / "yacut-editor" / "mcp" / "preview.html");
   candidates.push_back(home / ".gemini" / "config" / "plugins" / "yacut-editor" / "mcp" /
                        "preview.html");
+  candidates.push_back(home / ".agents" / "skills" / "yacut-editor" / "assets" / "preview.html");
   candidates.push_back(home / ".claude" / "skills" / "yacut-editor" / "assets" / "preview.html");
   candidates.push_back(home / ".cursor" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".codex" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".copilot" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".windsurf" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".trae" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".cline" / "skills" / "yacut-editor" / "assets" / "preview.html");
+  candidates.push_back(home / ".roo" / "skills" / "yacut-editor" / "assets" / "preview.html");
 
   for (const fs::path& cand : candidates) {
     if (fs::is_regular_file(cand, ec)) {

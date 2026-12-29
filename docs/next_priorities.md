@@ -183,6 +183,7 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 以下能力已有清晰边界，在完成上述 P0/P1 主线后按产品诉求择机推进：
 - **剪辑风格反向萃取沉淀（Style Extraction Meta-Skill，受小红书 `FireRed-OpenStoryline` `create_profile_style_skill` 启发）**：当用户在 Review Deck 经多轮批注把一条成片调校满意后，支持 Agent 从当前草稿拓扑、参数分布与修改历史中反向提炼出用户的节奏偏好、叙事结构、字幕/花字克制度与混音习惯，一键生成并沉淀为本地可复用的专属风格模板 `SKILL.md`；
+- **外挂 `subtitle` 轨局部字词样式与局部 `.yafx` 特效支持**：在保留外挂 `.srt` / `.vtt` / `.asr.json` 字幕轨轻量挂载（`params.tracks.<id>.text_style` 全局样式）的同时，支持按句（Cue ID / 时间区间）或关键词规则在外挂字幕轨上声明局部 `spans[]` 高亮及局部 `[start, end)` `.yafx` GPU 特效覆盖，无需将整条字幕轨展开为数百个视频轨 `type: "text"` 片段；
 - **程序化 2D 矢量与 `spring()` 动效**：`EffectKind::generator` + Lua 2D `DrawList` → ThorVG 光栅化 + 闭式弹簧曲线（详见 [motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)）；
 - **音频进阶与无听觉 Agent 混音诊断 CLI**：
   - 底层能力：Audio Ducking 自动闪避（含 `< 0.8 s` 短气口迟滞防抽吸）、混音热路径 SIMD/`vDSP` 向量化、WAV >4 GB RF64 支持、STT/TTS 外部插件桥接；

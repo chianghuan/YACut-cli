@@ -695,4 +695,5 @@ CPU 光栅化器内部完成 4-Pass 预乘合成后，在输出端单次解预�
   - `MSVC RelWithDebInfo` 导出 `23-text-anim`（逐字动画 + 阴影描边）：`4625 ms → 3865 ms`（`-760 ms`）。
 - **后续演进待办**：
   1. `TextRenderOp` 补齐阶段 5 GPU `TextureRef` 缓存（按 `rkey` 复用显存纹理，消除静态轨道文字每帧 `cpu_buffer` 上传）；
-  2. 硬件编码器探测结果按进程缓存，降低短导出冷启动探测开销。
+  2. 硬件编码器探测结果按进程缓存，降低短导出冷启动探测开销；
+  3. **外挂 `subtitle` 轨局部样式与特效覆盖（Phase 2 需求记录）**：当前外挂字幕轨（`.srt` / `.vtt` / `.asr.json`）支持 `params.tracks.<sub_id>.text_style` 全局样式与逐字动效；后续支持在外挂字幕轨上按 Cue ID、时间窗或关键词规则声明局部 `spans[]` 样式与局部 `[start, end)` `.yafx` GPU 特效，免去为局部花字把整片外挂字幕拆分为视频轨独立 `ClipKind::text` 片段。
