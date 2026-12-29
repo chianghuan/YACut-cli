@@ -333,6 +333,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.max_b_frames = 0;
       cfg.video.color = bt709_sdr_limited_10bit();
       cfg.subtitle.mode = SubtitleExportMode::none;
+      cfg.subtitle.sidecar_format = SubtitleSidecarFormat::srt;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.bitrate_bps = 0U;
       break;
@@ -346,6 +347,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.video.preserve_alpha = true;
       cfg.video.color = bt709_sdr_limited_10bit();
       cfg.subtitle.mode = SubtitleExportMode::none;
+      cfg.subtitle.sidecar_format = SubtitleSidecarFormat::srt;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.bitrate_bps = 0U;
       break;
@@ -392,6 +394,7 @@ ExportConfig make_export_config(ExportPreset preset, std::string output_path) {
       cfg.container.fast_start = false;
       cfg.video.enabled = false;
       cfg.subtitle.mode = SubtitleExportMode::none;
+      cfg.subtitle.sidecar_format = SubtitleSidecarFormat::srt;
       cfg.audio.codec = AudioExportCodec::pcm_f32le;
       cfg.audio.sample_rate = 48000U;
       cfg.audio.channel_count = 2U;

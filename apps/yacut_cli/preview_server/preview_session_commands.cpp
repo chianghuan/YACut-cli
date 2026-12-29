@@ -185,6 +185,9 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
     if (j.contains("subtitle_mode") && j["subtitle_mode"].is_string()) {
       req.subtitle_mode = j["subtitle_mode"].get<std::string>();
     }
+    if (j.contains("subtitle_sidecar") && j["subtitle_sidecar"].is_string()) {
+      req.subtitle_sidecar = j["subtitle_sidecar"].get<std::string>();
+    }
 
     std::unique_ptr<yacut::editor::YACutEditor> cloned;
     std::string draft_path_copy;

@@ -117,6 +117,16 @@ void apply_request_overrides(const ExportRequest& req, yacut::editor::ExportConf
   } else if (req.subtitle_mode == "none") {
     cfg.subtitle.mode = yacut::editor::SubtitleExportMode::none;
   }
+
+  if (req.subtitle_sidecar == "none") {
+    cfg.subtitle.sidecar_format = yacut::editor::SubtitleSidecarFormat::none;
+  } else if (req.subtitle_sidecar == "srt") {
+    cfg.subtitle.sidecar_format = yacut::editor::SubtitleSidecarFormat::srt;
+  } else if (req.subtitle_sidecar == "vtt") {
+    cfg.subtitle.sidecar_format = yacut::editor::SubtitleSidecarFormat::vtt;
+  } else if (req.subtitle_sidecar == "ass") {
+    cfg.subtitle.sidecar_format = yacut::editor::SubtitleSidecarFormat::ass;
+  }
 }
 
 const char* export_state_str(yacut::editor::ExportState st) noexcept {

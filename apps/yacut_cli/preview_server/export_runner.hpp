@@ -23,8 +23,9 @@ struct ExportRequest {
   std::uint32_t fps = 0;      // 0 = preset/draft default
   std::string codec;          // "", "h264", "hevc", "av1", "vp9", "prores"
   std::string quality;        // "", "low", "standard", "high", "ultra"
-  std::string format;         // "", "mp4", "mov", "mkv", "webm", "m4a", "wav"
-  std::string subtitle_mode;  // "", "burn_in", "soft_mux", "none"
+  std::string format;            // "", "mp4", "mov", "mkv", "webm", "m4a", "wav"
+  std::string subtitle_mode;     // "", "burn_in", "soft_mux", "none"
+  std::string subtitle_sidecar;  // "", "none", "srt", "vtt", "ass"
 };
 
 // Runs offline export asynchronously on a cloned YACutEditor so live preview playback
