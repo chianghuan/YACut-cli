@@ -35,7 +35,7 @@ bool is_identity_layer(const core::CompositorLayerDesc* desc) noexcept {
 hal::RenderLayer make_transition_render_layer(const core::FrameRef& frame,
                                               const hal::GpuTexture& tex,
                                               const core::CompositorLayerDesc* desc,
-                                              float opacity_scale, std::uint32_t canvas_width,
+                                              std::uint32_t canvas_width,
                                               std::uint32_t canvas_height) noexcept {
   hal::RenderLayer layer{};
   layer.texture = frame;
@@ -44,8 +44,7 @@ hal::RenderLayer make_transition_render_layer(const core::FrameRef& frame,
       fit_transform_matrix(xform, tex.width, tex.height, canvas_width, canvas_height);
   const float base_opacity =
       (desc != nullptr && !desc->crop.empty_area()) ? static_cast<float>(desc->opacity) : 0.0F;
-  layer.opacity =
-      std::clamp(opacity_scale * (desc != nullptr ? base_opacity : 1.0F), 0.0F, 1.0F);
+  layer.opacity = std::clamp(desc != nullptr ? base_opacity : 1.0F, 0.0F, 1.0F);
   if (desc != nullptr) {
     layer.crop_rect = {
         static_cast<float>(desc->crop.left),
@@ -58,52 +57,24 @@ hal::RenderLayer make_transition_render_layer(const core::FrameRef& frame,
   return layer;
 }
 
-// 交叠转场的双层叠化：A 满不透明铺底，B 按 progress 淡入，全程停留在 GPU 零回读路径。
-// 画布尺寸由 TransitionOp 携带（与 CompositorOp 同源），不用素材尺寸兜底。
-core::Task<core::NodeOutputs> dissolve(OpContext& ctx, const core::TransitionOp& op,
-                                       std::span<const core::EvaluatedInput> inputs,
-                                       const core::VideoToken& token) {
-  const auto* tex_a = inputs[0].frame.as<hal::GpuTexture>();
-  const auto* tex_b = inputs[1].frame.as<hal::GpuTexture>();
-  if (tex_a == nullptr || tex_b == nullptr || op.canvas_width == 0 || op.canvas_height == 0) {
-    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
-  }
-  std::array<hal::RenderLayer, 2> layers{};
-  layers[0] = make_transition_render_layer(inputs[0].frame, *tex_a, input_layer_at(op, 0), 1.0F,
-                                           op.canvas_width, op.canvas_height);
-  layers[1] = make_transition_render_layer(inputs[1].frame, *tex_b, input_layer_at(op, 1),
-                                           std::clamp(op.progress, 0.0F, 1.0F), op.canvas_width,
-                                           op.canvas_height);
-
-  const hal::RenderRequest req{
-      .layers = std::span<const hal::RenderLayer>(layers.data(), layers.size()),
-      .output = ctx.output_descriptor(op.canvas_width, op.canvas_height),
-      .output_color = ctx.working_color(),
-      .pts = token.timeline_ts,
-      .epoch = token.context.epoch,
-      .clear_transparent = true,
-  };
-  auto rendered = co_await ctx.renderer.compositor_renderer()->render(req, token);
-  if (!rendered || !rendered.value().frame.valid()) {
-    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
-  }
-  co_return core::NodeOutputs::single(std::move(rendered.value().frame));
-}
-
 bool is_transparent_eos(core::ExecStatus status) noexcept {
   return status == core::ExecStatus::end_of_stream || status == core::ExecStatus::no_material;
 }
 
-core::Task<core::Expected<core::FrameRef>> render_single_layer_to_canvas(
+// 多分辨率与图层几何归一化：按输入片段自身 transform/crop/opacity 渲染到 (canvas_width,
+// canvas_height)，确保 .yafx 着色器中 v_uv ∈ [0, 1] 严格对齐最终画布且转场前后零拉伸、零跳变。
+core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
     OpContext& ctx, const core::FrameRef& frame, const core::CompositorLayerDesc* desc,
-    float opacity, std::uint32_t canvas_width, std::uint32_t canvas_height,
-    const core::VideoToken& token) {
+    std::uint32_t canvas_width, std::uint32_t canvas_height, const core::VideoToken& token) {
   const auto* tex = frame.as<hal::GpuTexture>();
   if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
     co_return core::ErrorCode::invalid_argument;
   }
+  if (tex->width == canvas_width && tex->height == canvas_height && is_identity_layer(desc)) {
+    co_return frame;
+  }
   hal::RenderLayer layer =
-      make_transition_render_layer(frame, *tex, desc, opacity, canvas_width, canvas_height);
+      make_transition_render_layer(frame, *tex, desc, canvas_width, canvas_height);
   const hal::RenderRequest req{
       .layers = std::span<const hal::RenderLayer>(&layer, 1),
       .output = ctx.output_descriptor(canvas_width, canvas_height),
@@ -122,33 +93,17 @@ core::Task<core::Expected<core::FrameRef>> render_single_layer_to_canvas(
   co_return std::move(rendered.value().frame);
 }
 
-core::Task<core::NodeOutputs> render_single_dissolve(OpContext& ctx, const core::FrameRef& frame,
-                                                     const core::CompositorLayerDesc* desc,
-                                                     float opacity, std::uint32_t canvas_width,
-                                                     std::uint32_t canvas_height,
-                                                     const core::VideoToken& token) {
-  auto rendered = co_await render_single_layer_to_canvas(ctx, frame, desc, opacity, canvas_width,
-                                                         canvas_height, token);
-  if (!rendered) {
-    co_return core::NodeOutputs::failed(core::ExecError::execution_failed);
-  }
-  co_return core::NodeOutputs::single(std::move(rendered.value()));
-}
-
-// 多分辨率与图层几何归一化：按输入片段自身 transform/crop/opacity 渲染到 (canvas_width,
-// canvas_height)，确保自定义 Shader 中 v_uv ∈ [0, 1] 严格对齐最终画布且转场前后零拉伸、零跳变。
-core::Task<core::Expected<core::FrameRef>> normalize_to_canvas(
-    OpContext& ctx, const core::FrameRef& frame, const core::CompositorLayerDesc* desc,
+core::Task<core::Expected<core::FrameRef>> prepare_transition_input(
+    OpContext& ctx, const core::EvaluatedInput& input, const core::CompositorLayerDesc* desc,
     std::uint32_t canvas_width, std::uint32_t canvas_height, const core::VideoToken& token) {
-  const auto* tex = frame.as<hal::GpuTexture>();
-  if (tex == nullptr || canvas_width == 0 || canvas_height == 0) {
-    co_return core::ErrorCode::invalid_argument;
+  if (input.status == core::ExecStatus::ok && input.frame.valid()) {
+    co_return co_await normalize_to_canvas(ctx, input.frame, desc, canvas_width, canvas_height,
+                                           token);
   }
-  if (tex->width == canvas_width && tex->height == canvas_height && is_identity_layer(desc)) {
-    co_return frame;
+  if (is_transparent_eos(input.status)) {
+    co_return ctx.effect_gpu_cache().get_builtin_texture(hal::BuiltinTextureKind::transparent);
   }
-  co_return co_await render_single_layer_to_canvas(ctx, frame, desc, 1.0F, canvas_width,
-                                                   canvas_height, token);
+  co_return core::ErrorCode::invalid_argument;
 }
 
 hal::SamplerFilter to_hal_filter(effect::SamplerFilter filter) noexcept {
@@ -314,56 +269,6 @@ bool rt_read_before_overwrite(const std::vector<effect::PassDispatch>& passes,
     }
   }
   return false;
-}
-
-// 执行 .yafx 自定义转场（支持 Phase 3 单 Pass 与 Phase 5 声明式 Multi-Pass）。
-// 仅在 token 被取消时返回 ErrorCode::cancelled；其它错误由调用方优雅降级为 cross_dissolve。
-core::Task<core::Expected<core::FrameRef>> render_custom_transition(
-    OpContext& ctx, const core::TransitionOp& op, std::span<const core::EvaluatedInput> inputs,
-    const core::VideoToken& token) {
-  if (op.canvas_width == 0 || op.canvas_height == 0) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-
-  auto norm_a = co_await normalize_to_canvas(ctx, inputs[0].frame, input_layer_at(op, 0),
-                                             op.canvas_width, op.canvas_height, token);
-  if (!norm_a) {
-    if (norm_a.error() == core::ErrorCode::cancelled || token.cancelled()) {
-      co_return core::ErrorCode::cancelled;
-    }
-    std::fprintf(stderr,
-                 "[transition] warning: failed to normalize input_a for asset=%llu; "
-                 "falling back to cross_dissolve\n",
-                 static_cast<unsigned long long>(op.package_asset_id));
-    co_return norm_a.error();
-  }
-
-  auto norm_b = co_await normalize_to_canvas(ctx, inputs[1].frame, input_layer_at(op, 1),
-                                             op.canvas_width, op.canvas_height, token);
-  if (!norm_b) {
-    if (norm_b.error() == core::ErrorCode::cancelled || token.cancelled()) {
-      co_return core::ErrorCode::cancelled;
-    }
-    std::fprintf(stderr,
-                 "[transition] warning: failed to normalize input_b for asset=%llu; "
-                 "falling back to cross_dissolve\n",
-                 static_cast<unsigned long long>(op.package_asset_id));
-    co_return norm_b.error();
-  }
-
-  const YafxExecRequest exec_req{
-      .package_asset_id = op.package_asset_id,
-      .output_width = op.canvas_width,
-      .output_height = op.canvas_height,
-      .progress = op.progress,
-      .duration_sec = op.duration_sec,
-      .evaluated_args = op.evaluated_args,
-      .input_a = std::move(norm_a.value()),
-      .input_b = std::move(norm_b.value()),
-      .log_tag = "transition",
-      .fallback_desc = "cross_dissolve",
-  };
-  co_return co_await execute_yafx_package(ctx, exec_req, token);
 }
 
 }  // namespace
@@ -606,7 +511,8 @@ core::Task<core::Expected<core::FrameRef>> execute_yafx_package(
   co_return std::move(last_output);
 }
 
-// TransitionOp：2/3/4 输入交叠转场，支持 bypass 硬切、.yafx 自定义 GPU 着色器与内置叠化降级。
+// TransitionOp：绑定有效外部/已注册 .yafx 转场包时经 execute_yafx_package() 走 GPU 着色器管线；
+// bypass、未绑定有效特效包、加载/执行失败或无自定义着色器后端（纯 CPU/Mock）时一律直接执行硬切兜底。
 core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::TransitionOp& op,
                                               std::span<const core::EvaluatedInput> inputs,
                                               const core::VideoToken& token) {
@@ -634,10 +540,7 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
     co_return core::NodeOutputs::single(std::move(norm.value()));
   };
 
-  if (inputs.size() == 1) {
-    co_return co_await pass_through_input(0);
-  }
-  if (op.bypass) {
+  auto hard_cut_input = [&]() -> core::Task<core::NodeOutputs> {
     const std::size_t chosen_idx = (op.progress < 0.5F) ? 0U : 1U;
     const std::size_t alt_idx = (op.progress < 0.5F) ? 1U : 0U;
     if (inputs[chosen_idx].status == core::ExecStatus::ok && inputs[chosen_idx].frame.valid()) {
@@ -650,6 +553,13 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
     co_return inputs[chosen_idx].status == core::ExecStatus::ok
         ? core::NodeOutputs::missing()
         : core::NodeOutputs::status_only(inputs[chosen_idx].status, inputs[chosen_idx].error);
+  };
+
+  if (inputs.size() == 1) {
+    co_return co_await pass_through_input(0);
+  }
+  if (op.bypass) {
+    co_return co_await hard_cut_input();
   }
   if (op.progress <= 0.0F) {
     co_return co_await pass_through_input(0);
@@ -664,29 +574,52 @@ core::Task<core::NodeOutputs> eval_transition(OpContext& ctx, const core::Transi
   if (a_eos && b_eos) {
     co_return core::NodeOutputs::status_only(core::ExecStatus::end_of_stream);
   }
-  if (a_ok && b_eos) {
-    co_return co_await render_single_dissolve(ctx, inputs[0].frame, input_layer_at(op, 0),
-                                              1.0F - op.progress, op.canvas_width,
-                                              op.canvas_height, token);
-  }
-  if (a_eos && b_ok) {
-    co_return co_await render_single_dissolve(ctx, inputs[1].frame, input_layer_at(op, 1),
-                                              op.progress, op.canvas_width, op.canvas_height,
-                                              token);
-  }
-  if (!a_ok || !b_ok) {
+  if ((!a_ok && !a_eos) || (!b_ok && !b_eos)) {
     co_return core::NodeOutputs::missing();
   }
-  if (op.package_asset_id != 0) {
-    auto custom_result = co_await render_custom_transition(ctx, op, inputs, token);
-    if (custom_result) {
-      co_return core::NodeOutputs::single(std::move(custom_result.value()));
-    }
-    if (custom_result.error() == core::ErrorCode::cancelled || token.cancelled()) {
+  if (op.package_asset_id == 0 || ctx.renderer.custom_shader_renderer() == nullptr ||
+      op.canvas_width == 0U || op.canvas_height == 0U) {
+    co_return co_await hard_cut_input();
+  }
+
+  auto norm_a = co_await prepare_transition_input(ctx, inputs[0], input_layer_at(op, 0),
+                                                  op.canvas_width, op.canvas_height, token);
+  if (!norm_a) {
+    if (norm_a.error() == core::ErrorCode::cancelled || token.cancelled()) {
       co_return core::NodeOutputs::cancelled();
     }
+    co_return co_await hard_cut_input();
   }
-  co_return co_await dissolve(ctx, op, inputs, token);
+
+  auto norm_b = co_await prepare_transition_input(ctx, inputs[1], input_layer_at(op, 1),
+                                                  op.canvas_width, op.canvas_height, token);
+  if (!norm_b) {
+    if (norm_b.error() == core::ErrorCode::cancelled || token.cancelled()) {
+      co_return core::NodeOutputs::cancelled();
+    }
+    co_return co_await hard_cut_input();
+  }
+
+  const YafxExecRequest req{
+      .package_asset_id = op.package_asset_id,
+      .output_width = op.canvas_width,
+      .output_height = op.canvas_height,
+      .progress = op.progress,
+      .duration_sec = op.duration_sec,
+      .evaluated_args = op.evaluated_args,
+      .input_a = std::move(norm_a.value()),
+      .input_b = std::move(norm_b.value()),
+      .log_tag = "transition",
+      .fallback_desc = "hard-cut",
+  };
+  auto result = co_await execute_yafx_package(ctx, req, token);
+  if (result) {
+    co_return core::NodeOutputs::single(std::move(result.value()));
+  }
+  if (result.error() == core::ErrorCode::cancelled || token.cancelled()) {
+    co_return core::NodeOutputs::cancelled();
+  }
+  co_return co_await hard_cut_input();
 }
 
 }  // namespace yacut::editor

@@ -181,12 +181,12 @@ flowchart LR
   ]
   ```
   - `from_clip` / `to_clip`：同视频轨逻辑相邻片段的 `id`（`from.timeline.end == to.timeline.start`）；
-  - `asset`：引用 L3 `assets{}` 中的 `.yafx` 资源包键，或引用经 `YACutEditor::register_effect_package()` 注册的逻辑 `package_id`；省略或 `"cross_dissolve"` 表示内置叠化转场；
+  - `asset`：引用 L3 `assets{}` 中的外部 `.yafx` 资源包键（如 `cross_dissolve.yafx` 或按需动态生成的 `.yafx`），或引用经 `YACutEditor::register_effect_package()` 注册的逻辑 `package_id`；省略或包不可用时直接执行硬切（`hard_cut`）兜底；
   - `duration`：合成后的总交叠时长（毫秒，`> 0`）；
   - `alignment` $\in [0.0, 1.0]$（默认 `0.5`，仅 `handle` 模式生效）：剪辑点落在转场区间内的比例（$\text{pre} = \text{round}(\text{duration} \times \text{alignment})$，$\text{post} = \text{duration} - \text{pre}$）；
   - `layout`：`"handle"`（默认，借用余量向剪辑点前后展开，不改变总时长）或 `"ripple"`（后继片段整体左移 `duration`，缩短总时长）；
   - `overflow`：`"freeze_edge"`（默认）/ `"transparent"` / `"loop"`。
-- **向下兼容与缺省兜底**：同轨两片段未写 `transitions[]` 但已物理交叠时，仍保持隐式 `"cross_dissolve"`；伴随音频自动按展开窗口同步并施加不低于 `duration` 的交叉淡化底线。
+- **向下兼容与缺省兜底**：同轨两片段未写 `transitions[]` 但已物理交叠、或转场未绑定有效外部 `.yafx` 包时，视频侧直接执行硬切（`"hard_cut"`，`progress < 0.5 ? A : B`）兜底；伴随音频自动按展开窗口同步并施加不低于 `duration` 的交叉淡化底线。
 - **单 Pass 与 Multi-Pass `.yafx` 统一支持**：同一声明格式无缝覆盖无脚本单 Pass（如 `burn_wipe.yafx` / Draft 17）、Lua 5.4 脚本单 Pass（如 `burn_wipe_lua.yafx` / Draft 18）以及 Phase 5 多 Pass 声明式编排资源包（如 `glow_burn_wipe.yafx` / Draft 19，支持 `shaders{}` 多着色器、`"rt_*"` 临时 RT 乒乓与 `builtin:*` 条件短路）；转场参数（如 `intensity`、`edge_color`、`glow`、`blur_passes` 等）统一放在 `params.effects[tr_id]`（`bypass` + `args`，时间域为归一化进度 `t ∈ [0.0, 1.0]`），支持播放态 L1 零 rebuild 热更。
 
 ---

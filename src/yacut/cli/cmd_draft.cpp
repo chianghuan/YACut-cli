@@ -123,15 +123,18 @@ ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args) {
   std::string raw_resource_root;
   std::string workflow_name;
   std::string preset_name;
+  bool strict_portable = false;
 
   for (std::size_t i = 1; i < args.size(); ++i) {
     const std::string& arg = args[i];
     if (arg == "--json") {
       json_mode = true;
+    } else if (arg == "--strict-portable") {
+      strict_portable = true;
     } else if (arg == "--help" || arg == "-h") {
       ctx.write_stdout(
           "Usage: yacut validate <draft.json> [--resource-root <dir>]\n"
-          "  [--workflow <id>] [--preset <id>] [--json]\n");
+          "  [--workflow <id>] [--preset <id>] [--strict-portable] [--json]\n");
       return ExitCode::ok;
     } else if (arg == "--resource-root" && i + 1 < args.size()) {
       raw_resource_root = args[++i];
@@ -211,9 +214,14 @@ ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args) {
   json warnings = json::array();
   json diagnostics = json::array();
 
+  const bool check_burn_in_subs =
+      export_cfg.video.enabled &&
+      (export_cfg.subtitle.mode == editor::SubtitleExportMode::burn_in);
+
   draft::ValidationOptions val_opts{};
   val_opts.resource_root = res_root;
   val_opts.check_asset_files = true;
+  val_opts.require_bundled_fonts = strict_portable;
   const draft::ValidationReport val_report = draft::validate_draft_json(*draft_json, val_opts);
 
   for (const auto& issue : val_report.issues) {
@@ -243,6 +251,9 @@ ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args) {
       canvas_w = doc.media->canvas.width;
       canvas_h = doc.media->canvas.height;
     }
+
+    validate_bundled_font_glyphs(*draft_json, doc, res_root, check_burn_in_subs, strict_portable,
+                                 editor_cfg, issues, errors, warnings);
 
     editor::PreflightEnvironment env = editor::default_preflight_environment();
     env.canvas_width = canvas_w;

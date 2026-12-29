@@ -141,7 +141,7 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `from_clip` | `string` | **是** | — | 同轨已存在 `clip.id` | 切出片段 ID |
 | `to_clip` | `string` | **是** | — | 同轨已存在 `clip.id`，且 `!= from_clip` | 切入片段 ID（需逻辑相邻：`from.end == to.start`） |
 | `duration` | `integer` | **是** | — | `>= 1`（ms） | 转场交叠时长（ms） |
-| `asset` | `string \| null` | 否 | `"cross_dissolve"` | `assets{}` 键、逻辑 `package_id` 或 `"cross_dissolve"` | 转场资源包或内置叠化 |
+| `asset` | `string \| null` | 否 | `null` | `assets{}` 键（外部 `.yafx`）或已注册逻辑 `package_id` | 外部 `.yafx` 转场资源包（省略或包无效时执行硬切兜底） |
 | `alignment` | `number \| null` | 否 | `0.5` | `[0.0, 1.0]` | 剪辑点在转场窗口内的比例（仅 `handle` 模式生效） |
 | `layout` | `string \| null` | 否 | `"handle"` | `"handle"`, `"ripple"` | 展开策略：`handle` 借余量不改总长，`ripple` 后续左移 |
 | `overflow` | `string \| null` | 否 | `"freeze_edge"` | `"freeze_edge"`, `"transparent"`, `"loop"` | `handle` 超出源素材边界时的解码越界策略 |

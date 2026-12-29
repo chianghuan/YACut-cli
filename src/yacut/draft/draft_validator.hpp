@@ -42,6 +42,7 @@ struct YACUT_API ValidationReport {
 struct ValidationOptions {
   std::string resource_root;
   bool check_asset_files = false;
+  bool require_bundled_fonts = false;
 };
 
 YACUT_API ValidationReport validate_draft_json(std::string_view json_text,

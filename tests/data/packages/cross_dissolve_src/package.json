@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.transition.cross_dissolve",
+  "version": "1.0.0",
+  "kind": "transition",
+  "entry_shader": {
+    "glsl": "shaders/main.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "curve",
+      "type": "f64",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "animatable": true
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_tex_a",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    },
+    {
+      "binding": 2,
+      "name": "u_tex_b",
+      "source": "input_b",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ]
+}

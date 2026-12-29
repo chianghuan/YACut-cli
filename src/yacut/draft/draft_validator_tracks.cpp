@@ -36,6 +36,10 @@ ClipTimelineRange validate_clip_timeline(const json& clip_obj, const std::string
     return range;
   }
 
+  static constexpr std::array<std::string_view, 2> kTimelineFields = {"start", "end"};
+  validate_known_fields(*tl_f, tl_ptr, kTimelineFields, ctx,
+                        "Allowed timeline fields are 'start' and 'end' (integer ms).");
+
   const json* s_f = find_field(*tl_f, "start");
   const auto parsed_s = (s_f != nullptr) ? as_i64(*s_f) : std::nullopt;
   if (!parsed_s.has_value() || *parsed_s < 0) {
@@ -76,6 +80,9 @@ double validate_clip_media_playback(const json& clip_obj, const std::string& cli
                   "Video/audio clip must provide a 'source' object with 'in'.",
                   "Add \"source\": {\"in\": 0}.");
   } else {
+    static constexpr std::array<std::string_view, 2> kSourceFields = {"in", "out"};
+    validate_known_fields(*src_f, src_ptr, kSourceFields, ctx,
+                          "Allowed source fields: 'in' (integer ms; omit 'out').");
     const json* in_f = find_field(*src_f, "in");
     const auto in_val = (in_f != nullptr) ? as_i64(*in_f) : std::nullopt;
     if (!in_val.has_value() || *in_val < 0) {
@@ -151,6 +158,19 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, Tr
                     "Provide {\"id\": \"fx1\", \"asset\": \"pkg_id\"}.");
       continue;
     }
+    static constexpr std::array<std::string_view, 5> kClipEffectFields = {
+        "id", "asset", "start", "end", "kind",
+    };
+    validate_known_fields(
+        fx_obj, item_ptr, kClipEffectFields, ctx,
+        "Allowed clip effect fields: id, asset, start, end, kind.",
+        [](std::string_view key) -> std::string {
+          if (key == "args" || key == "params" || key == "bypass") {
+            return "Bind effect parameters under L1 '/params/effects/<effect_id>/args' rather "
+                   "than L2 clip.effects[].";
+          }
+          return {};
+        });
     const json* fid = find_field(fx_obj, "id");
     const json* fasset = find_field(fx_obj, "asset");
     if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
@@ -197,6 +217,42 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
     }
   }
 
+  static constexpr std::array<std::string_view, 16> kClipFields = {
+      "id", "type", "asset", "layer", "timeline", "source", "speed", "reversed", "preserve_pitch",
+      "has_audio", "effects", "text", "font_asset", "font_asset_id", "font_family", "words",
+  };
+  validate_known_fields(
+      clip_obj, clip_ptr, kClipFields, ctx,
+      "Allowed L2 clip fields: id, type, asset, layer, timeline, source, speed, reversed, "
+      "preserve_pitch, has_audio, effects, text, font_asset, font_family, words.",
+      [&clip_id](std::string_view key) -> std::string {
+        static constexpr std::array<std::string_view, 21> kL1ClipParams = {
+            "x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "flip_x",
+            "flip_y", "opacity", "crop_left", "crop_top", "crop_right", "crop_bottom",
+            "blend_mode", "volume", "mute", "fade_in", "fade_out", "text_style",
+        };
+        if (std::any_of(kL1ClipParams.begin(), kL1ClipParams.end(),
+                        [&](std::string_view p) { return p == key; })) {
+          const std::string target_id = clip_id.empty() ? std::string("<clip_id>") : clip_id;
+          std::string h = "'" + std::string(key) +
+                          "' is an L1 parameter, not an L2 clip field; move it to '/params/clips/" +
+                          target_id + "/" + std::string(key) + "'";
+          if (key == "volume" || key == "mute") {
+            h.append(" (or set '\"has_audio\": false' on a video clip to mute embedded audio).");
+          } else {
+            h.push_back('.');
+          }
+          return h;
+        }
+        if (key == "start" || key == "end") {
+          return "Wrap clip timestamps inside '\"timeline\": {\"start\": ..., \"end\": ...}'.";
+        }
+        if (key == "in" || key == "out") {
+          return "Wrap media source offset inside '\"source\": {\"in\": ...}'.";
+        }
+        return {};
+      });
+
   const json* type_f = find_field(clip_obj, "type");
   std::optional<ClipKind> clip_kind;
   if (type_f != nullptr && type_f->is_string()) {
@@ -239,6 +295,17 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       }
     }
     validate_text_clip_fields(clip_obj, clip_ptr, ctx);
+    const json* tf = find_field(clip_obj, "text");
+    const json* wf = find_field(clip_obj, "words");
+    ValidatorContext::TextClipFontCheck font_chk;
+    font_chk.path = clip_ptr;
+    font_chk.track_id = track_id;
+    font_chk.clip_id = clip_id;
+    font_chk.is_video_track = (track_kind == TrackKind::video);
+    font_chk.has_text_content =
+        (tf != nullptr && tf->is_string() && !tf->get<std::string>().empty()) ||
+        (wf != nullptr && wf->is_array() && !wf->empty());
+    ctx.text_clip_checks.push_back(std::move(font_chk));
   } else if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
     ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
                   "Clip must reference a non-empty string 'asset' ID.",
@@ -305,6 +372,20 @@ void validate_single_transition(
                   "Provide {id, from_clip, to_clip, duration}.");
     return;
   }
+  static constexpr std::array<std::string_view, 8> kTransitionFields = {
+      "id", "from_clip", "to_clip", "duration", "asset", "alignment", "layout", "overflow",
+  };
+  validate_known_fields(
+      tr, tr_ptr, kTransitionFields, ctx,
+      "Allowed transition fields: id, from_clip, to_clip, duration, asset, alignment, layout, "
+      "overflow.",
+      [](std::string_view key) -> std::string {
+        if (key == "args" || key == "params" || key == "bypass") {
+          return "Bind transition parameters under L1 '/params/effects/<transition_id>/args' "
+                 "rather than L2 transitions[].";
+        }
+        return {};
+      });
 
   const json* tid = find_field(tr, "id");
   if (tid == nullptr || !tid->is_string() || tid->get<std::string>().empty()) {
@@ -452,6 +533,22 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     }
   }
 
+  static constexpr std::array<std::string_view, 12> kTrackFields = {
+      "id", "kind", "language", "asset", "default", "forced", "sdh", "offset_ms", "source_in_ms",
+      "clips", "transitions", "modifiers",
+  };
+  validate_known_fields(
+      track_obj, track_ptr, kTrackFields, ctx,
+      "Allowed track fields: id, kind, clips, transitions (plus subtitle track fields).",
+      [&track_id](std::string_view key) -> std::string {
+        if (key == "volume" || key == "mute" || key == "text_style" || key == "subtitle_position") {
+          const std::string target_id = track_id.empty() ? std::string("<track_id>") : track_id;
+          return "'" + std::string(key) + "' is an L1 track parameter; move it to '/params/tracks/" +
+                 target_id + "/" + std::string(key) + "'.";
+        }
+        return {};
+      });
+
   const json* kind_field = find_field(track_obj, "kind");
   std::optional<TrackKind> track_kind;
   if (kind_field != nullptr && kind_field->is_string()) {
@@ -496,6 +593,28 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
 
   validate_track_transitions(track_obj, track_ptr, *track_kind, track_clips, seen_transition_ids,
                              ctx);
+
+  if (*track_kind == TrackKind::subtitle) {
+    ValidatorContext::SubtitleTrackFontCheck sub_chk;
+    sub_chk.path = track_ptr;
+    if (const json* af = find_field(track_obj, "asset");
+        af != nullptr && af->is_string() && !af->get<std::string>().empty()) {
+      sub_chk.has_external_asset = true;
+    }
+    if (const json* clips = find_field(track_obj, "clips"); clips != nullptr && clips->is_array()) {
+      for (const json& c : *clips) {
+        if (!c.is_object()) continue;
+        const json* tf = find_field(c, "text");
+        const json* wf = find_field(c, "words");
+        if ((tf != nullptr && tf->is_string() && !tf->get<std::string>().empty()) ||
+            (wf != nullptr && wf->is_array() && !wf->empty())) {
+          sub_chk.has_inline_text = true;
+          break;
+        }
+      }
+    }
+    ctx.subtitle_track_checks.push_back(std::move(sub_chk));
+  }
 
   if (!track_id.empty()) {
     ctx.clips_by_track.emplace(track_id, std::move(track_clips));

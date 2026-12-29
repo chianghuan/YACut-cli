@@ -145,6 +145,10 @@ std::string_view validation_severity_name(draft::ValidationSeverity s) noexcept;
 std::string_view error_code_slug(core::ErrorCode code) noexcept;
 
 json serialize_diagnostics(const editor::PreflightReport& report);
+void validate_bundled_font_glyphs(std::string_view raw_draft_json, const draft::DraftDocument& doc,
+                                  const std::string& resource_root, bool check_burn_in_subtitles,
+                                  bool strict_portable, const editor::EditorConfig& editor_cfg,
+                                  json& issues, json& errors, json& warnings);
 
 // ---- Platform backend registration & draft editor opener -------------------
 

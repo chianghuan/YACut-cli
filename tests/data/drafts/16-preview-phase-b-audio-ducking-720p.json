@@ -97,8 +97,8 @@
     },
     "clips": {
       "v-pip-sintel-reverse-c1": {
-        "x": 0.54,
-        "y": 0.06,
+        "x": 0.215,
+        "y": -0.265,
         "scale": {
           "keyframes": [
             { "t": 0,    "v": 0.15, "easing": "bezier", "ease": [0.22, 1.35, 0.36, 1.0] },
@@ -118,8 +118,8 @@
         "opacity": 0.92
       },
       "v-pip-bbb-cut-c1": {
-        "x": 0.56,
-        "y": 0.52,
+        "x": 0.25,
+        "y": 0.21,
         "scale": 0.38,
         "rotation": {
           "keyframes": [

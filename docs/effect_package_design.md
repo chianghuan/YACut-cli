@@ -119,7 +119,7 @@ flowchart LR
       - `from_clip` 与 `to_clip` 必须在同一视频轨且逻辑相邻（`from.timeline_end_ms == to.timeline_start_ms`）；
       - 在 `ripple` 模式下，`duration` 不得超过 `min(dur(A), dur(B))`（否则相邻转场会吞噬整个片段），超出时 clamp 并报 warning；
       - 同一片段左右两端若各挂一个转场，两个展开后的交叠窗口不得互相重叠（防止单轨出现 3 路片段同时交叠），否则按比例/先后裁剪并报 warning。
-  - **向下兼容**：若草稿未写 `transitions[]` 但同轨两片段已物理交叠，仍保持现有隐式默认 `cross_dissolve`。
+  - **缺省兜底**：引擎内不含硬编码内置转场；若草稿未写 `transitions[]` 但同轨两片段物理交叠，或转场未绑定有效外部 `.yafx` 包，视频侧直接执行 `hard_cut` 硬切兜底（`cross_dissolve` 亦统一作为外部 `cross_dissolve.yafx` 包提供）。
 - **运行时 `Timeline`（面向渲染/音频管线）保持「物理交叠」**：
   - `compile_draft()` 将声明式转场确定性展开为 `Timeline` 中的物理交叠 `Clip` 与 `TransitionSpec`；
   - **伴随音频同步规则**：视频轨 `handle` / `ripple` 展开后，伴随音频（`clip.has_audio == true`）**必须使用同一份展开后的 `Clip` 时间窗**，并在交叠区间自动为 A 施加 `fade_out = max(clip_a.fade_out, duration)`、为 B 施加 `fade_in = max(clip_b.fade_in, duration)`，保证音画严格对齐、零爆音；
@@ -181,7 +181,7 @@ flowchart LR
    - 扫描 SPIR-V 的 `OpCapability` / `OpExtension`：仅允许基础 `Shader`（及基础采样）能力，**禁止** `Float64`、`Int64`、`Geometry`、`Tessellation`、`Bindless / RuntimeDescriptorArray`、`Subgroup*` 等非全端通用扩展；
    - 校验资源配额：单 Pass UBO ≤ 16 KB、纹理绑定数 ≤ 8（留足移动端 `maxPerStageDescriptorSampledImages` 最低保底 16 的安全余量）。
 3. **端侧加载期运行时校验（防非法第三方包）**：
-   - `EffectPackageRegistry` 加载外部 `.yafx` 时，用纯 C++ 解析 `.spv` 头部（Magic `0x07230203`、Version ≤ `0x00010300`）并扫一遍 `OpCapability` (opcode 17) / `OpExtension` (opcode 10) 白名单；不合规则返回 `unsupported_format` 并优雅降级为内置 `cross_dissolve`，防止劣质包触发移动端驱动崩溃。
+   - `EffectPackageRegistry` 加载外部 `.yafx` 时，用纯 C++ 解析 `.spv` 头部（Magic `0x07230203`、Version ≤ `0x00010300`）并扫一遍 `OpCapability` (opcode 17) / `OpExtension` (opcode 10) 白名单；不合规则返回 `unsupported_format` 并直接回退硬切（`hard_cut`）兜底，防止劣质包触发移动端驱动崩溃。
 4. **CI 自动化验证**：
    - CI 启用 `VK_LAYER_KHRONOS_validation` 配合软光栅 Vulkan 驱动（Lavapipe / SwiftShader）执行测试，自动拦截越界版本特性与描述符绑定错误。
 
@@ -459,7 +459,7 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 1. **`DraftIdRegistry::intern_effect(std::string_view id) -> core::EffectId`**（[draft_loader.hpp](../src/yacut/draft/draft_loader.hpp)）：为每个转场/特效实例分配单调稳定整数 ID。
 2. **`EffectParams`**（[effect_params.hpp](../src/yacut/core/runtime/effect_params.hpp)）：新增 `effects` 表（`EffectId → AnimatedEffectParams { bool bypass; std::vector<NamedAnimParam>; }`），随 `EffectParamsVersion` 原子快照发布。
 3. **`TrackModifierSpec` 多转场表升级**（[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp)）：
-   - 将现有单轨道单 `transition_mode` 升级为 `std::vector<TransitionBindingSpec> transitions`（每条绑定 `{ ClipId from_clip; ClipId to_clip; EffectId instance_id; AssetId package_asset_id; std::string mode; }`），`build_render_plan()` 按交叠的两片段 `(clip_a.id, clip_b.id)` 精确匹配，支持同一视频轨存在多个不同转场；未命中时回退默认 `cross_dissolve`。
+   - 将现有单轨道单 `transition_mode` 升级为 `std::vector<TransitionBindingSpec> transitions`（每条绑定 `{ ClipId from_clip; ClipId to_clip; EffectId instance_id; AssetId package_asset_id; std::string mode; }`），`build_render_plan()` 按交叠的两片段 `(clip_a.id, clip_b.id)` 精确匹配，支持同一视频轨存在多个不同转场；未命中或无有效包时回退默认 `hard_cut` 硬切。
 4. **`TransitionOp`**（[render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp)）：扩展携带 `EffectId instance_id`、`AssetId package_asset_id`、`bool bypass`、`double duration_sec`、`std::vector<NamedEvaluatedParam> evaluated_args`（每帧 `build_render_plan()` / `CachedRenderPlanBuilder` 求值后的静态定值，保持 `RenderPlan` 纯值无锁）。
 
 ### 6.2 资源包与缓存层（新增 `src/yacut/effect/`）
@@ -545,7 +545,7 @@ class ICustomShaderRenderer {
 
 - **多分辨率 A/B 适配**：`eval_transition()` 在进入 Custom Shader 前检查 A、B 纹理尺寸；若与 `canvas_width × canvas_height` 不一致，先用 `compositor_renderer()` 做一次等比 `fit_transform` 归一化到画布尺寸，确保 Shader 中 `uv ∈ [0, 1]` 严格对齐画布，零几何畸变。
 - **色彩空间边界**：输入 A/B 均已经过 `ColorNormalizeOp` 处于统一工作空间（GPU 默认 `rgba16f` 线性光 + Premultiplied Alpha，或 `bgra8` SDR）；Shader 输出同样保持工作空间契约。
-- **CPU / Mock 降级**：当 `custom_shader_renderer() == nullptr` 时，`eval_transition()` 优雅降级为内置 `cross_dissolve` 并记录 warning。
+- **CPU / Mock / 无包兜底**：当 `package_asset_id == 0`、`custom_shader_renderer() == nullptr` 或包加载/执行失败时，`eval_transition()` 直接执行硬切（`hard_cut`，`progress < 0.5 ? A : B`）兜底。
 
 ---
 
@@ -586,13 +586,13 @@ class ICustomShaderRenderer {
 
 - **Step 3.1（✅ L2 `DraftTransition` 解析与编译展开）**：
   - 在 [draft_model.hpp](../src/yacut/draft/draft_model.hpp) 新增 `TransitionLayout`、`DraftTransition`（`id`, `from_clip`, `to_clip`, `asset_id`, `duration_ms`, `alignment`, `layout: handle|ripple`, `overflow: freeze_edge|transparent|loop`）与 `DraftTrack::transitions` + `normalize_transitions()`；
-  - 在 `compile_draft()` 实现严谨的 `duration + alignment` 展开逻辑（推导 `pre`/`post`、按有符号速率外推源时刻、相邻边界与比例三路交叠裁剪、`overflow_policy` 透传、伴随音频同窗同步与交叉淡化底线），同时支持 L3 路径型资源包与逻辑 `package_id` 注册绑定，并向下兼容无 `transitions[]` 的隐式 `cross_dissolve`。
+  - 在 `compile_draft()` 实现严谨的 `duration + alignment` 展开逻辑（推导 `pre`/`post`、按有符号速率外推源时刻、相邻边界与比例三路交叠裁剪、`overflow_policy` 透传、伴随音频同窗同步与交叉淡化底线），同时支持 L3 路径型外部 `.yafx` 资源包与逻辑 `package_id` 注册绑定（未绑定有效包时回退 `hard_cut` 硬切兜底）。
 - **Step 3.2（✅ L1 `params.effects[id]` 与 `DraftIdRegistry::intern_effect`）**：
   - 补全 `DraftIdRegistry::intern_effect()` / `find_effect()`；
   - 在 `DraftParams`（`DraftEffectParams`）与 [effect_params.hpp](../src/yacut/core/runtime/effect_params.hpp)（`NamedAnimParam` / `AnimatedEffectParams` / `NamedEvaluatedParam` / `EvaluatedEffectParams` / `set_effect` / `find_effect` / `eval_effect`）新增 `effects` 表，支持 `bypass` 与全部 9 种 `AnimValueType`（显式 `"type"` 标签与裸字面量推断、关键帧曲线与 RFC 7396 Patch），走 `EffectParamsVersion` 原子快照零 rebuild 热更并保活伴随音频交叉淡化底线。
 - **Step 3.3（✅ `RenderPlan`、`TransitionOp` 与 `YACutEditor` 全链路闭环）**：
   - 在 [render_plan.hpp](../src/yacut/core/runtime/render_plan.hpp) 扩展 `ClipDecodeOp::overflow_policy`、`TransitionBindingSpec`、`TrackModifierSpec::transitions`、`TransitionOp`（`instance_id`、`package_asset_id`、`bypass`、`duration_sec`、`evaluated_args`）并升级 `CachedRenderPlanBuilder` 原地刷新；
-  - 在 [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) 与 [render_node_evaluator.cpp](../src/yacut/editor/render_node_evaluator.cpp) 落地共享确定性 `overflow_policy` 采样夹紧/循环；在 [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) 落地 `bypass` 硬切、A/B 多分辨率画布 `fit_transform` 归一化、`IEffectParamEvaluator` UBO 打包与多 Pass `"rt_*"` 循环提交 `custom_shader_renderer()`（CPU/Mock 或失败时优雅降级为 `cross_dissolve`）；
+  - 在 [clip_decode_op.cpp](../src/yacut/editor/ops/clip_decode_op.cpp) 与 [render_node_evaluator.cpp](../src/yacut/editor/render_node_evaluator.cpp) 落地共享确定性 `overflow_policy` 采样夹紧/循环；在 [transition_op.cpp](../src/yacut/editor/ops/transition_op.cpp) 落地 `bypass` 硬切、A/B 多分辨率画布 `fit_transform` 归一化、`IEffectParamEvaluator` UBO 打包与多 Pass `"rt_*"` 循环提交 `custom_shader_renderer()`（CPU/Mock、无有效包或失败时直接执行 `hard_cut` 硬切兜底）；
   - 在 `YACutEditor` 接通 `register_effect_package()` / `unregister_effect_package()`、共享 `EffectPackageRegistry`（跨 Player / Exporter / Grabber 与 `clone()`）及 preview 样板草稿 `tests/data/drafts/17-preview-yafx-burn-wipe-720p.json`。
 - **验收状态**：
   - `build/preview` 全量 `ctest`（`yacut_unit_tests` 含 `RenderPlan` / `EffectParams` / `DraftTransition` / `TransitionYafxE2E` + `yacut_engine_smoke_tests`）及 `build/asan` / `build/tsan`（零项目代码竞态）全通；

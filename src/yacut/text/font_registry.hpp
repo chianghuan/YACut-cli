@@ -42,6 +42,13 @@ enum class FontFallbackRole : std::uint8_t {
   emoji,
 };
 
+enum class FontSourceKind : std::uint8_t {
+  none = 0,
+  draft_asset = 1,      // 草稿显式声明的字体资产
+  builtin_default = 2,  // YACut 随包内置的 SIL OFL-1.1 默认英/中兜底字体
+  system_fallback = 3,  // 操作系统本地系统字体回落
+};
+
 struct FontVarAxisInfo {
   std::uint32_t tag = 0;  // OpenType 4-byte tag (e.g. 'wght')
   float min_value = 0.0F;
@@ -54,10 +61,12 @@ struct FontFaceMetadata {
   std::uint32_t face_index = 0;
   std::uint32_t num_faces_in_collection = 1;
   std::string family_name;
+  std::string postscript_name;
   std::uint16_t weight = 400;
   bool italic = false;
   bool is_variable = false;
   bool has_color_table = false;
+  bool has_scalable_glyphs = true;
   std::uint16_t units_per_em = 1000;
   std::vector<FontVarAxisInfo> var_axes;
 };
@@ -98,6 +107,7 @@ struct FontResolveRequest {
 struct FontResolveResult {
   FontFaceHandle face;
   bool missing_glyph = false;
+  FontSourceKind source = FontSourceKind::none;
 };
 
 // 不可变字体注册表快照（线程安全，支持并发按需 Single-Flight 加载）。
@@ -110,6 +120,7 @@ class YACUT_API FontRegistrySnapshot {
 
   bool valid() const noexcept { return state_ != nullptr; }
   FontDiscoveryMode discovery_mode() const noexcept;
+  std::size_t bundled_default_font_count() const noexcept;
 
   // 后台预加载全部已登记字体（受 CancelView 取消治理）。
   core::Status preload_all(core::CancelView cancel = {},
@@ -161,6 +172,15 @@ class YACUT_API FontRegistry {
   core::Status register_font_bytes(std::string font_id, FontBuffer bytes,
                                    std::uint32_t face_index = 0,
                                    FontFallbackRole fallback_role = FontFallbackRole::none);
+
+  // 清空所有草稿级字体资产（保留 discovery_mode 与已登记的随包内置默认字体）。
+  void clear_draft_fonts();
+
+  // 自动发现并以零磁盘 IO 方式登记随包内置 SIL OFL-1.1 默认英/中兜底字体
+  // （Inter-Variable.ttf -> latin，NotoSansSC-Regular.otf -> cjk）。
+  // 返回已登记的内置默认字体数量（不影响 registered_font_ids() 草稿资产列表）。
+  std::size_t register_bundled_default_fonts(std::string_view explicit_dir = {});
+  std::size_t bundled_default_font_count() const;
 
   // 产出不可变快照（内部共享 Single-Flight 加载态，控制面后续修改不影响已有快照）。
   FontRegistrySnapshot clone_snapshot() const;

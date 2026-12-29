@@ -47,6 +47,7 @@ void validate_version(const json& root, ValidatorContext& ctx) {
     return;
   }
   if (*parsed > 1) {
+    ctx.enforce_known_fields = false;
     ctx.add_warning("/version", "UNKNOWN_VERSION",
                     "Draft version " + std::to_string(*parsed) +
                         " is newer than Draft v1; unknown fields may be ignored.",
@@ -66,6 +67,20 @@ void validate_canvas(const json& root, ValidatorContext& ctx) {
                   "Use an object with width/height or preset/aspect.");
     return;
   }
+
+  static constexpr std::array<std::string_view, 4> kCanvasFields = {
+      "width", "height", "preset", "aspect",
+  };
+  validate_known_fields(
+      *canvas, "/canvas", kCanvasFields, ctx,
+      "Allowed canvas fields are width, height, preset, and aspect.",
+      [](std::string_view key) -> std::string {
+        if (key == "fps" || key == "frame_rate" || key == "framerate") {
+          return "Draft v1 canvas does not store FPS; pass '--fps <N>' (or '--workflow' / "
+                 "'--preset') to 'yacut export'.";
+        }
+        return {};
+      });
 
   const json* width_field = find_field(*canvas, "width");
   const json* height_field = find_field(*canvas, "height");
@@ -205,6 +220,14 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
       continue;
     }
 
+    static constexpr std::array<std::string_view, 8> kAssetFields = {
+        "path", "idt", "color_override", "kind", "font_family", "face_index", "license_ack",
+        "language",
+    };
+    validate_known_fields(val, entry_ptr, kAssetFields, ctx,
+                          "Allowed asset fields: path, kind, idt, color_override, font_family, "
+                          "face_index, license_ack, language.");
+
     const json* path_field = find_field(val, "path");
     if (path_field == nullptr || !path_field->is_string()) {
       ctx.add_error(join_ptr(entry_ptr, "path"), "INVALID_ASSET_PATH",
@@ -224,6 +247,11 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
         ctx.add_error(idt_ptr, "INVALID_IDT", "asset.idt must be an object.",
                       "Provide {\"lut\": \"luts/input.cube\", \"output_transfer\": \"bt709\"}.");
       } else {
+        static constexpr std::array<std::string_view, 3> kIdtFields = {
+            "lut", "output_transfer", "output_primaries",
+        };
+        validate_known_fields(*idt_obj, idt_ptr, kIdtFields, ctx,
+                              "Allowed asset.idt fields: lut, output_transfer, output_primaries.");
         const json* lut_field = find_field(*idt_obj, "lut");
         if (lut_field == nullptr || !lut_field->is_string() || lut_field->get<std::string>().empty()) {
           ctx.add_error(join_ptr(idt_ptr, "lut"), "INVALID_IDT_LUT",
@@ -259,6 +287,12 @@ void validate_assets(const json& root, ValidatorContext& ctx) {
         ctx.add_error(co_ptr, "INVALID_COLOR_OVERRIDE", "asset.color_override must be an object.",
                       "Provide primaries, transfer, matrix, and/or range fields.");
       } else {
+        static constexpr std::array<std::string_view, 4> kColorOverrideFields = {
+            "primaries", "transfer", "matrix", "range",
+        };
+        validate_known_fields(
+            *co_obj, co_ptr, kColorOverrideFields, ctx,
+            "Allowed asset.color_override fields: primaries, transfer, matrix, range.");
         if (const json* pr = find_field(*co_obj, "primaries"); pr != nullptr && !pr->is_null()) {
           if (!pr->is_string() || !is_valid_primaries(pr->get<std::string>())) {
             ctx.add_error(join_ptr(co_ptr, "primaries"), "INVALID_IDT_PRIMARIES",
@@ -510,10 +544,17 @@ ValidationReport validate_draft_json(std::string_view json_text,
   }
 
   validate_version(root, ctx);
+  static constexpr std::array<std::string_view, 6> kRootFields = {
+      "$schema", "version", "canvas", "assets", "tracks", "params",
+  };
+  validator_detail::validate_known_fields(
+      root, "/", kRootFields, ctx,
+      "Top-level Draft v1 fields are version, canvas, assets, tracks, and params.");
   validate_canvas(root, ctx);
   validate_assets(root, ctx);
   validator_detail::validate_tracks(root, ctx);
   validator_detail::validate_params(root, ctx);
+  validator_detail::validate_font_requirements(ctx);
 
   // 串联 parse_draft()，确保任何解析器告警都被结构化透出且不产生重复噪声。
   const auto parsed = parse_draft(json_text);

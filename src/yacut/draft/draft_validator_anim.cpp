@@ -177,6 +177,9 @@ std::optional<core::AnimTrack<double>> validate_anim_double(
     return core::AnimTrack<double>(val);
   }
   if (field.is_object()) {
+    static constexpr std::array<std::string_view, 1> kAnimDoubleObjFields = {"keyframes"};
+    validate_known_fields(field, ptr, kAnimDoubleObjFields, ctx,
+                          "Animated numeric track object only accepts 'keyframes'.");
     const json* kfs = find_field(field, "keyframes");
     if (kfs == nullptr || !kfs->is_array()) {
       ctx.add_error(ptr, "INVALID_KEYFRAMES",
@@ -199,6 +202,12 @@ std::optional<core::AnimTrack<double>> validate_anim_double(
         all_valid = false;
         continue;
       }
+      static constexpr std::array<std::string_view, 8> kAnimDoubleKfFields = {
+          "t", "v", "easing", "interp", "ease", "in_handle", "out_handle", "mode",
+      };
+      validate_known_fields(
+          item, item_ptr, kAnimDoubleKfFields, ctx,
+          "Allowed keyframe fields: t, v, easing (or interp), ease, in_handle, out_handle, mode.");
       const json* t_field = find_field(item, "t");
       const json* v_field = find_field(item, "v");
       if (t_field == nullptr || !t_field->is_number()) {
@@ -286,6 +295,12 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
     return;
   }
 
+  static constexpr std::array<std::string_view, 3> kAnimValueObjFields = {
+      "type", "value", "keyframes",
+  };
+  validate_known_fields(field, ptr, kAnimValueObjFields, ctx,
+                        "Allowed effect arg object fields: type, value, keyframes.");
+
   std::optional<core::AnimValueType> value_type;
   if (const json* type_field = find_field(field, "type"); type_field != nullptr) {
     if (!type_field->is_string()) {
@@ -345,6 +360,13 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
                       "Provide {\"t\": <number>, \"v\": <value>}.");
         continue;
       }
+      static constexpr std::array<std::string_view, 10> kAnimValueKfFields = {
+          "t", "v", "easing", "interp", "ease", "in_handle", "out_handle", "in_spatial",
+          "out_spatial", "mode",
+      };
+      validate_known_fields(item, item_ptr, kAnimValueKfFields, ctx,
+                            "Allowed effect keyframe fields: t, v, easing, ease, in_handle, "
+                            "out_handle, in_spatial, out_spatial, mode.");
       const json* t_field = find_field(item, "t");
       const json* v_field = find_field(item, "v");
       if (t_field == nullptr || !t_field->is_number()) {

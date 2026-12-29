@@ -161,6 +161,18 @@ if(EXISTS "${PROJECT_SOURCE_DIR}/docs/schema")
   )
 endif()
 
+if(EXISTS "${PROJECT_SOURCE_DIR}/assets/fonts")
+  install(DIRECTORY "${PROJECT_SOURCE_DIR}/assets/fonts"
+    DESTINATION share/yacut
+  )
+  file(GLOB _yacut_font_lics "${PROJECT_SOURCE_DIR}/assets/fonts/LICENSE*")
+  if(_yacut_font_lics)
+    install(FILES ${_yacut_font_lics}
+      DESTINATION share/yacut/licenses/third_party/fonts
+    )
+  endif()
+endif()
+
 # Normalize OS and ARCH labels for CPack package file naming.
 if(WIN32)
   set(_yacut_pkg_os "windows")

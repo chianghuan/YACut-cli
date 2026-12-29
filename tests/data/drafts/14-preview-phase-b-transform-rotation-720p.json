@@ -90,15 +90,15 @@
       "v-pip-sintel-reverse-c1": {
         "x": {
           "keyframes": [
-            { "t": 0,    "v": 0.05, "easing": "ease_in_out" },
-            { "t": 3000, "v": 0.56, "easing": "ease_in_out" },
-            { "t": 6000, "v": 0.10 }
+            { "t": 0,    "v": -0.275, "easing": "ease_in_out" },
+            { "t": 3000, "v": 0.235, "easing": "ease_in_out" },
+            { "t": 6000, "v": -0.225 }
           ]
         },
         "y": {
           "keyframes": [
-            { "t": 0,    "v": 0.06, "easing": "handles", "out_handle": [1800, 0.35] },
-            { "t": 6000, "v": 0.06, "in_handle": [-1800, 0.35] }
+            { "t": 0,    "v": -0.265, "easing": "handles", "out_handle": [1800, 0.35] },
+            { "t": 6000, "v": -0.265, "in_handle": [-1800, 0.35] }
           ]
         },
         "scale": {
@@ -118,8 +118,8 @@
         "anchor_y": 0.5
       },
       "v-pip-bbb-cut-c1": {
-        "x": 0.58,
-        "y": 0.54,
+        "x": 0.42,
+        "y": 0.38,
         "scale": 0.36,
         "rotation": -12.0,
         "anchor_x": 0.25,

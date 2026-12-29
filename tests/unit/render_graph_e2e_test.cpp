@@ -473,16 +473,32 @@ TEST(RenderGraphE2E, FitTransformMatrixComputesAspectFitAndComposesUserTransform
     EXPECT_NEAR(m[12], 0.0F, 1e-5F);
     EXPECT_NEAR(m[13], (720.0F - 800.0F * (1280.0F / 1920.0F)) * 0.5F, 1e-4F);
   }
-  // 5) 1080p 画中画叠加用户变换：与 720p 素材产生相同的画布占比与位置。
+  // 5) 1080p 画中画叠加用户变换（默认中心锚点 0.5, 0.5）：与 720p 素材产生相同的画布占比与中心位置。
   {
     LayerTransform pip;
     pip.scale_x = 0.35;
     pip.scale_y = 0.35;
-    pip.translate_x = 0.62 * 1280.0;
-    pip.translate_y = 0.05 * 720.0;
-    const auto m = yacut::editor::fit_transform_matrix(pip, 1920, 1080, 1280, 720);
-    EXPECT_NEAR(m[0], static_cast<float>((1280.0 / 1920.0) * 0.35), 1e-5F);
-    EXPECT_NEAR(m[5], static_cast<float>((720.0 / 1080.0) * 0.35), 1e-5F);
+    pip.translate_x = 0.295 * 1280.0;
+    pip.translate_y = -0.275 * 720.0;
+    const auto m1080 = yacut::editor::fit_transform_matrix(pip, 1920, 1080, 1280, 720);
+    const auto m720 = yacut::editor::fit_transform_matrix(pip, 1280, 720, 1280, 720);
+    EXPECT_NEAR(m1080[0], static_cast<float>((1280.0 / 1920.0) * 0.35), 1e-5F);
+    EXPECT_NEAR(m1080[5], static_cast<float>((720.0 / 1080.0) * 0.35), 1e-5F);
+    EXPECT_NEAR(m1080[12], static_cast<float>(0.62 * 1280.0), 1e-3F);
+    EXPECT_NEAR(m1080[13], static_cast<float>(0.05 * 720.0), 1e-3F);
+    EXPECT_NEAR(m1080[12], m720[12], 1e-3F);
+    EXPECT_NEAR(m1080[13], m720[13], 1e-3F);
+  }
+  // 6) 显式左上锚点 (0.0, 0.0)：以 fit 矩形左上角缩放。
+  {
+    LayerTransform tl;
+    tl.scale_x = 0.35;
+    tl.scale_y = 0.35;
+    tl.anchor_x = 0.0;
+    tl.anchor_y = 0.0;
+    tl.translate_x = 0.62 * 1280.0;
+    tl.translate_y = 0.05 * 720.0;
+    const auto m = yacut::editor::fit_transform_matrix(tl, 1920, 1080, 1280, 720);
     EXPECT_NEAR(m[12], static_cast<float>(0.62 * 1280.0), 1e-4F);
     EXPECT_NEAR(m[13], static_cast<float>(0.05 * 720.0), 1e-4F);
   }

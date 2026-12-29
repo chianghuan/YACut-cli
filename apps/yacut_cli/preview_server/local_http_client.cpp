@@ -24,8 +24,8 @@ HttpClientResult local_http_request(std::uint16_t port, std::string_view method,
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
-  addr.sin_port = ::htons(port);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = htons(port);
 
   if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     close_socket(s);

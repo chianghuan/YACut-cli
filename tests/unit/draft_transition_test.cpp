@@ -642,13 +642,13 @@ TEST(DraftTransition, AssetBindingsPathBackedLogicalPackageIdAndFallback) {
   EXPECT_EQ(res.logical_effect_packages.at(bindings[1].package_asset_id),
             std::string("com.yacut.transition.burn_wipe"));
 
-  // 3. L3 声明但打开失败的包 -> 降级 cross_dissolve 并产生 warning
-  EXPECT_EQ(bindings[2].mode, std::string("cross_dissolve"));
+  // 3. L3 声明但打开失败的包 -> 降级 hard_cut 并产生 warning
+  EXPECT_EQ(bindings[2].mode, std::string("hard_cut"));
   EXPECT_EQ(bindings[2].package_asset_id, AssetId{0});
   EXPECT_FALSE(res.warnings.empty());
 
-  // 4. 空 asset -> 内置 cross_dissolve，但仍分配稳定 EffectId（支持 bypass）
-  EXPECT_EQ(bindings[3].mode, std::string("cross_dissolve"));
+  // 4. 空 asset -> 无包硬切兜底（hard_cut），但仍分配稳定 EffectId（支持后续绑定/参数控制）
+  EXPECT_EQ(bindings[3].mode, std::string("hard_cut"));
   EXPECT_EQ(bindings[3].package_asset_id, AssetId{0});
   EXPECT_TRUE(bindings[3].instance_id != EffectId{0});
 

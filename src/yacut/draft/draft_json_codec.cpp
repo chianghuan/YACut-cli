@@ -631,7 +631,7 @@ void parse_transitions(const json& track_obj, const std::string& track_id, Track
       if (asset_field->is_string()) {
         asset_id = asset_field->get<std::string>();
       } else {
-        warnings.push_back(label + ": asset must be a string; using built-in cross_dissolve");
+        warnings.push_back(label + ": asset must be a string; falling back to hard_cut");
       }
     }
 

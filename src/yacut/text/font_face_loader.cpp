@@ -13,15 +13,12 @@
 #include <hb.h>
 #include <hb-ot.h>
 
+#include "yacut/core/platform/atomic_file.hpp"
+
 namespace yacut::text {
 namespace {
 
 std::atomic<std::uint64_t> g_next_face_cache_id{1};
-
-std::filesystem::path utf8_to_path(std::string_view utf8) {
-  const std::u8string u8(utf8.begin(), utf8.end());
-  return std::filesystem::path(u8);
-}
 
 std::uint16_t read_be16(const std::uint8_t* p) noexcept {
   return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8U) |
@@ -32,25 +29,30 @@ void destroy_shared_buffer_cb(void* user_data) {
   delete static_cast<std::shared_ptr<const FontBuffer>*>(user_data);
 }
 
+std::string fetch_hb_name(hb_face_t* face, hb_ot_name_id_t name_id) {
+  unsigned int len = 0;
+  len = hb_ot_name_get_utf8(face, name_id, HB_LANGUAGE_INVALID, &len, nullptr);
+  if (len == 0) {
+    return {};
+  }
+  std::string buf(len + 1U, '\0');
+  unsigned int cap = static_cast<unsigned int>(buf.size());
+  const unsigned int actual =
+      hb_ot_name_get_utf8(face, name_id, HB_LANGUAGE_INVALID, &cap, buf.data());
+  buf.resize(actual);
+  return buf;
+}
+
 std::string read_hb_family_name(hb_face_t* face) {
-  auto fetch = [&](hb_ot_name_id_t name_id) -> std::string {
-    unsigned int len = 0;
-    len = hb_ot_name_get_utf8(face, name_id, HB_LANGUAGE_INVALID, &len, nullptr);
-    if (len == 0) {
-      return {};
-    }
-    std::string buf(len + 1U, '\0');
-    unsigned int cap = static_cast<unsigned int>(buf.size());
-    const unsigned int actual =
-        hb_ot_name_get_utf8(face, name_id, HB_LANGUAGE_INVALID, &cap, buf.data());
-    buf.resize(actual);
-    return buf;
-  };
-  std::string name = fetch(HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY);
+  std::string name = fetch_hb_name(face, HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY);
   if (name.empty()) {
-    name = fetch(HB_OT_NAME_ID_FONT_FAMILY);
+    name = fetch_hb_name(face, HB_OT_NAME_ID_FONT_FAMILY);
   }
   return name;
+}
+
+std::string read_hb_postscript_name(hb_face_t* face) {
+  return fetch_hb_name(face, HB_OT_NAME_ID_POSTSCRIPT_NAME);
 }
 
 void extract_os2_metrics(hb_face_t* face, std::uint16_t& weight, bool& italic) {
@@ -78,6 +80,26 @@ bool face_has_color_tables(hb_face_t* face) {
     hb_blob_destroy(colr);
   }
   return has_colr;
+}
+
+bool face_has_scalable_outlines(hb_face_t* face) {
+  static constexpr hb_tag_t kScalableTables[] = {
+      HB_TAG('g', 'l', 'y', 'f'),
+      HB_TAG('C', 'F', 'F', ' '),
+      HB_TAG('C', 'F', 'F', '2'),
+      HB_TAG('C', 'O', 'L', 'R'),
+  };
+  for (const hb_tag_t tag : kScalableTables) {
+    hb_blob_t* tbl = hb_face_reference_table(face, tag);
+    const bool present = (tbl != nullptr && hb_blob_get_length(tbl) > 0U);
+    if (tbl != nullptr) {
+      hb_blob_destroy(tbl);
+    }
+    if (present) {
+      return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -176,7 +198,7 @@ core::Expected<FontBuffer> read_font_file_disk(std::string_view path_utf8) {
   if (has_woff2_extension(path_utf8)) {
     return core::ErrorCode::unsupported_format;
   }
-  const std::filesystem::path fs_path = utf8_to_path(path_utf8);
+  const std::filesystem::path fs_path = core::utf8_to_path(path_utf8);
   std::error_code ec;
   if (!std::filesystem::is_regular_file(fs_path, ec) || ec) {
     return core::ErrorCode::container_open_failed;
@@ -247,9 +269,11 @@ core::Expected<std::vector<FontFaceHandle>> build_faces_from_buffer(
     impl->meta.face_index = idx;
     impl->meta.num_faces_in_collection = num_faces;
     impl->meta.family_name = read_hb_family_name(face);
+    impl->meta.postscript_name = read_hb_postscript_name(face);
     impl->meta.units_per_em = static_cast<std::uint16_t>(std::min(upem, 65535U));
     extract_os2_metrics(face, impl->meta.weight, impl->meta.italic);
     impl->meta.has_color_table = face_has_color_tables(face);
+    impl->meta.has_scalable_glyphs = face_has_scalable_outlines(face);
     impl->meta.is_variable = hb_ot_var_has_data(face) != 0;
 
     if (impl->meta.is_variable) {

@@ -875,15 +875,15 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         result.effect_ids.emplace(tr.id, effect_id);
 
         AssetId package_asset_id = 0;
-        std::string mode = "cross_dissolve";
-        if (!tr.asset_id.empty() && tr.asset_id != "cross_dissolve") {
+        std::string mode = "hard_cut";
+        if (!tr.asset_id.empty()) {
           if (const auto opened_it = result.assets.find(tr.asset_id);
               opened_it != result.assets.end()) {
             package_asset_id = opened_it->second;
             mode = "yafx";
           } else if (seen_asset_ids.count(tr.asset_id) > 0U) {
             result.warnings.push_back("transition '" + tr.id + "': effect package asset '" +
-                                      tr.asset_id + "' is unavailable; falling back to cross_dissolve");
+                                      tr.asset_id + "' is unavailable; falling back to hard_cut");
           } else {
             // 未在 L3 assets{} 声明：按逻辑注册 package_id 绑定，交由宿主经 EffectPackageRegistry 解析。
             package_asset_id = registry.intern_asset(tr.asset_id);

@@ -234,6 +234,11 @@ def _install_or_copy_binary(
     if schema_src.is_dir() and not schema_dst.exists():
         shutil.copytree(schema_src, schema_dst)
 
+    fonts_src = REPO_ROOT / "assets" / "fonts"
+    fonts_dst = output_dir / "share" / "yacut" / "fonts"
+    if fonts_src.is_dir() and not fonts_dst.exists():
+        shutil.copytree(fonts_src, fonts_dst)
+
     return target_exe
 
 

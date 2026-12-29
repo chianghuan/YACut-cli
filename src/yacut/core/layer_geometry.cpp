@@ -20,6 +20,32 @@ inline Vec2 apply_col_major_affine(const std::array<float, 16>& m, double x, dou
   };
 }
 
+inline std::array<float, 16> build_pivoted_affine_2d(double ax, double ay, double sx, double sy,
+                                                     double ox, double oy, double rotation_deg,
+                                                     std::uint32_t eff_w,
+                                                     std::uint32_t eff_h) noexcept {
+  if (std::fabs(rotation_deg) <= 1e-9 || eff_w == 0U || eff_h == 0U) {
+    return {static_cast<float>(sx), 0.0F, 0.0F, 0.0F,
+            0.0F, static_cast<float>(sy), 0.0F, 0.0F,
+            0.0F, 0.0F, 1.0F, 0.0F,
+            static_cast<float>(ax + ox), static_cast<float>(ay + oy), 0.0F, 1.0F};
+  }
+
+  const double rad = rotation_deg * kDegToRad;
+  const double cs = std::cos(rad);
+  const double sn = std::sin(rad);
+  const double m00 = cs * sx;
+  const double m10 = sn * sx;
+  const double m01 = -sn * sy;
+  const double m11 = cs * sy;
+  const double m03 = ax + cs * ox - sn * oy;
+  const double m13 = ay + sn * ox + cs * oy;
+  return {static_cast<float>(m00), static_cast<float>(m10), 0.0F, 0.0F,
+          static_cast<float>(m01), static_cast<float>(m11), 0.0F, 0.0F,
+          0.0F, 0.0F, 1.0F, 0.0F,
+          static_cast<float>(m03), static_cast<float>(m13), 0.0F, 1.0F};
+}
+
 }  // namespace
 
 std::array<float, 16> transform_matrix(const LayerTransform& transform) noexcept {
@@ -84,86 +110,34 @@ std::array<float, 16> fit_transform_matrix(const LayerTransform& transform,
     const double usy = signed_sy / safe_tex_scale;
     const double ox = -signed_sx * ax_prime * quad_w;
     const double oy = -signed_sy * ay_prime * quad_h;
-
-    if (std::fabs(transform.rotation_deg) <= 1e-9 || eff_w == 0U || eff_h == 0U) {
-      return {static_cast<float>(usx), 0.0F, 0.0F, 0.0F,
-              0.0F, static_cast<float>(usy), 0.0F, 0.0F,
-              0.0F, 0.0F, 1.0F, 0.0F,
-              static_cast<float>(ax + ox), static_cast<float>(ay + oy), 0.0F, 1.0F};
-    }
-
-    const double rad = transform.rotation_deg * kDegToRad;
-    const double cs = std::cos(rad);
-    const double sn = std::sin(rad);
-    const double m00 = cs * usx;
-    const double m10 = sn * usx;
-    const double m01 = -sn * usy;
-    const double m11 = cs * usy;
-    const double m03 = ax + cs * ox - sn * oy;
-    const double m13 = ay + sn * ox + cs * oy;
-    return {static_cast<float>(m00), static_cast<float>(m10), 0.0F, 0.0F,
-            static_cast<float>(m01), static_cast<float>(m11), 0.0F, 0.0F,
-            0.0F, 0.0F, 1.0F, 0.0F,
-            static_cast<float>(m03), static_cast<float>(m13), 0.0F, 1.0F};
+    return build_pivoted_affine_2d(ax, ay, usx, usy, ox, oy, transform.rotation_deg, eff_w, eff_h);
   }
 
-  double sx = transform.scale_x;
-  double sy = transform.scale_y;
-  double tx = transform.translate_x;
-  double ty = transform.translate_y;
-
+  double fit = 1.0;
+  double fit_x = 0.0;
+  double fit_y = 0.0;
   if (src_width > 0U && src_height > 0U && canvas_width > 0U && canvas_height > 0U &&
       (src_width != canvas_width || src_height != canvas_height)) {
     const double rx = static_cast<double>(canvas_width) / static_cast<double>(src_width);
     const double ry = static_cast<double>(canvas_height) / static_cast<double>(src_height);
-    const double fit = std::min(rx, ry);
-    const double fit_x =
-        (static_cast<double>(canvas_width) - static_cast<double>(src_width) * fit) * 0.5;
-    const double fit_y =
-        (static_cast<double>(canvas_height) - static_cast<double>(src_height) * fit) * 0.5;
-    sx = fit * transform.scale_x;
-    sy = fit * transform.scale_y;
-    tx = fit_x * transform.scale_x + transform.translate_x;
-    ty = fit_y * transform.scale_y + transform.translate_y;
+    fit = std::min(rx, ry);
+    fit_x = (static_cast<double>(canvas_width) - static_cast<double>(src_width) * fit) * 0.5;
+    fit_y = (static_cast<double>(canvas_height) - static_cast<double>(src_height) * fit) * 0.5;
   }
 
-  // 先围绕画布空间锚点 A = (ax, ay) 执行水平/垂直原位镜像（与正向 scale/rotation 正交），
-  // 再围绕同一锚点执行顺时针旋转：M = T(A) * R(theta) * S(flip) * T(-A) * Base。
-  const double ax = sx * (transform.anchor_x * static_cast<double>(eff_w)) + tx;
-  const double ay = sy * (transform.anchor_y * static_cast<double>(eff_h)) + ty;
-  if (transform.flip_x && eff_w > 0U) {
-    sx = -sx;
-    tx = 2.0 * ax - tx;
-  }
-  if (transform.flip_y && eff_h > 0U) {
-    sy = -sy;
-    ty = 2.0 * ay - ty;
-  }
-
-  if (std::fabs(transform.rotation_deg) <= 1e-9 || eff_w == 0U || eff_h == 0U) {
-    return {static_cast<float>(sx), 0.0F, 0.0F, 0.0F,
-            0.0F, static_cast<float>(sy), 0.0F, 0.0F,
-            0.0F, 0.0F, 1.0F, 0.0F,
-            static_cast<float>(tx), static_cast<float>(ty), 0.0F, 1.0F};
-  }
-
-  const double rad = transform.rotation_deg * kDegToRad;
-  const double cs = std::cos(rad);
-  const double sn = std::sin(rad);
-
-  const double m00 = cs * sx;
-  const double m10 = sn * sx;
-  const double m01 = -sn * sy;
-  const double m11 = cs * sy;
-  const double dx = tx - ax;
-  const double dy = ty - ay;
-  const double m03 = ax + cs * dx - sn * dy;
-  const double m13 = ay + sn * dx + cs * dy;
-
-  return {static_cast<float>(m00), static_cast<float>(m10), 0.0F, 0.0F,
-          static_cast<float>(m01), static_cast<float>(m11), 0.0F, 0.0F,
-          0.0F, 0.0F, 1.0F, 0.0F,
-          static_cast<float>(m03), static_cast<float>(m13), 0.0F, 1.0F};
+  // 统一围绕画布空间锚点 A = (ax, ay) 执行缩放、原位镜像与顺时针旋转（与 native_size 同构）：
+  // M = T(A) * R(theta) * S(flip_x?-fit*sx:fit*sx, flip_y?-fit*sy:fit*sy) * T(-anchor_x*eff_w, -anchor_y*eff_h)。
+  const double base_w = static_cast<double>(eff_w) * fit;
+  const double base_h = static_cast<double>(eff_h) * fit;
+  const double ax = fit_x + transform.anchor_x * base_w + transform.translate_x;
+  const double ay = fit_y + transform.anchor_y * base_h + transform.translate_y;
+  const double signed_sx = transform.flip_x ? -transform.scale_x : transform.scale_x;
+  const double signed_sy = transform.flip_y ? -transform.scale_y : transform.scale_y;
+  const double sx = fit * signed_sx;
+  const double sy = fit * signed_sy;
+  const double ox = -sx * (transform.anchor_x * static_cast<double>(eff_w));
+  const double oy = -sy * (transform.anchor_y * static_cast<double>(eff_h));
+  return build_pivoted_affine_2d(ax, ay, sx, sy, ox, oy, transform.rotation_deg, eff_w, eff_h);
 }
 
 std::array<float, 16> native_size_transform_matrix(

@@ -452,8 +452,8 @@
             { "type": "string" },
             { "type": "null" }
           ],
-          "default": "cross_dissolve",
-          "description": "L3 assets{} key, registered logical package_id, or 'cross_dissolve' (built-in)."
+          "default": null,
+          "description": "L3 assets{} key referencing an external .yafx transition package (e.g. cross_dissolve.yafx) or a registered logical package_id. Omitting or failing to load falls back directly to a hard cut."
         },
         "alignment": {
           "oneOf": [

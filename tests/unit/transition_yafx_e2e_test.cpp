@@ -69,6 +69,11 @@ std::filesystem::path burn_wipe_yafx_path() {
          "burn_wipe.yafx";
 }
 
+std::filesystem::path cross_dissolve_yafx_path() {
+  return std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data" / "packages" /
+         "cross_dissolve.yafx";
+}
+
 std::string read_text_file(const std::filesystem::path& path) {
   std::ifstream in(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -270,12 +275,15 @@ TEST(TransitionYafxE2E, LogicalPackageRegistrationAndCloneSharing) {
   ASSERT_TRUE(mid_cloned.has_value());
   EXPECT_TRUE(mean_abs_rgb_diff(mid_registered.value(), mid_cloned.value()) < 1.0);
 
-  // 注销逻辑包后应优雅降级为 cross_dissolve，不报错不崩溃。
+  // 注销逻辑包后无有效包，应直接执行硬切兜底（progress < 0.5 输出 A，>= 0.5 输出 B），不报错不崩溃。
   editor->unregister_effect_package("com.yacut.transition.burn_wipe");
   auto mid_fallback = editor->grabber().grab(2000ms, grab_opts);
-  ASSERT_TRUE(mid_fallback.has_value());
+  auto pre_fallback = editor->grabber().grab(1750ms, grab_opts);
+  ASSERT_TRUE(mid_fallback.has_value() && pre_fallback.has_value());
+  EXPECT_TRUE(analyze_frame(mid_fallback.value()).warm_orange_pixels < 50U);
+  EXPECT_TRUE(mean_abs_rgb_diff(pre_fallback.value(), mid_fallback.value()) > 10.0);
   if (editor->using_gpu_renderer()) {
-    // 烧边 Shader 退回叠化后像素应明显不同（橙色辉光消失）。
+    // 烧边 Shader 退回硬切后像素应与注册态明显不同（橙色辉光消失）。
     EXPECT_TRUE(mean_abs_rgb_diff(mid_registered.value(), mid_fallback.value()) > 3.0);
   }
 }
@@ -567,7 +575,7 @@ TEST(TransitionYafxE2E, CorruptYafxFailsOnceAtLoadAndDoesNotRetryDiskPerFrame) {
   EXPECT_TRUE(saw_failed_load_warning);
 
   // 用合法 burn_wipe.yafx 覆盖磁盘上的 broken.yafx：若渲染期仍会每帧重试磁盘，则会突然出现橙色烧边；
-  // 正确行为是 load() 期一次性降级为 cross_dissolve，后续各帧绝不再重读磁盘。
+  // 正确行为是 load() 期一次性降级为 hard_cut，后续各帧绝不再重读磁盘。
   std::filesystem::copy_file(burn_wipe_yafx_path(), broken_path,
                              std::filesystem::copy_options::overwrite_existing, ec);
   ASSERT_FALSE(ec);
@@ -580,7 +588,7 @@ TEST(TransitionYafxE2E, CorruptYafxFailsOnceAtLoadAndDoesNotRetryDiskPerFrame) {
   ASSERT_TRUE(mid_2.has_value());
   EXPECT_TRUE(analyze_frame(mid_1.value()).mean_luma > 5.0);
   EXPECT_TRUE(mean_abs_rgb_diff(mid_1.value(), mid_2.value()) < 1.0);
-  // 与纯 cross_dissolve 语义一致：不应出现 burn_wipe 的大量橙色烧边像素。
+  // 与硬切兜底语义一致：不应出现 burn_wipe 的橙色烧边像素。
   EXPECT_TRUE(analyze_frame(mid_1.value()).warm_orange_pixels < 50U);
 }
 
@@ -913,4 +921,130 @@ TEST(ClipEffectYafxE2E, Draft20RetroPrismRendersAndHotUpdatesBypass) {
   EXPECT_TRUE(dump.find("BigBuckBunny-720p-av.mp4") != std::string::npos);
   EXPECT_TRUE(dump.find("com.yacut.filter.retro_prism") != std::string::npos);
   EXPECT_TRUE(dump.find("retro_prism.yafx") != std::string::npos);
+}
+
+TEST(TransitionYafxE2E, ExternalCrossDissolveYafxAndMissingPackageHardCutFallback) {
+  const std::string draft_json = R"({
+    "version": 1,
+    "canvas": { "width": 640, "height": 360 },
+    "assets": {
+      "bbb": { "path": "../media-720p/BigBuckBunny-720p-av.mp4" },
+      "sintel": { "path": "../media-720p/Sintel-720p.mp4" },
+      "fx_dissolve_file": { "path": "../packages/cross_dissolve.yafx" }
+    },
+    "tracks": [
+      {
+        "id": "v-main",
+        "kind": "video",
+        "clips": [
+          { "id": "c1", "type": "video", "asset": "bbb", "timeline": { "start": 0, "end": 2000 }, "source": { "in": 2000 } },
+          { "id": "c2", "type": "video", "asset": "sintel", "has_audio": false, "timeline": { "start": 2000, "end": 4000 }, "source": { "in": 2000 } },
+          { "id": "c3", "type": "video", "asset": "bbb", "has_audio": false, "timeline": { "start": 4000, "end": 6000 }, "source": { "in": 2000 } },
+          { "id": "c4", "type": "video", "asset": "sintel", "has_audio": false, "timeline": { "start": 6000, "end": 8000 }, "source": { "in": 2000 } }
+        ],
+        "transitions": [
+          {
+            "id": "tr_file",
+            "from_clip": "c1",
+            "to_clip": "c2",
+            "asset": "fx_dissolve_file",
+            "duration": 1000,
+            "alignment": 0.5,
+            "layout": "handle",
+            "overflow": "freeze_edge"
+          },
+          {
+            "id": "tr_logical",
+            "from_clip": "c2",
+            "to_clip": "c3",
+            "asset": "com.yacut.transition.cross_dissolve",
+            "duration": 1000,
+            "alignment": 0.5,
+            "layout": "handle",
+            "overflow": "freeze_edge"
+          },
+          {
+            "id": "tr_no_asset",
+            "from_clip": "c3",
+            "to_clip": "c4",
+            "duration": 1000,
+            "alignment": 0.5,
+            "layout": "handle",
+            "overflow": "freeze_edge"
+          }
+        ]
+      }
+    ]
+  })";
+
+  auto editor = make_editor(drafts_dir(), /*prefer_gpu=*/true);
+  ASSERT_TRUE(editor != nullptr);
+  ASSERT_TRUE(editor->load(draft_json).ok());
+
+  // 引擎无内置硬编码 .yafx：未注册逻辑 ID "com.yacut.transition.cross_dissolve" 必须产生未注册告警。
+  bool saw_unregistered_warn = false;
+  for (const std::string& w : editor->warnings()) {
+    if (w.find("com.yacut.transition.cross_dissolve") != std::string::npos &&
+        w.find("not registered") != std::string::npos) {
+      saw_unregistered_warn = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(saw_unregistered_warn);
+  ASSERT_TRUE(editor->attach_grabber().ok());
+
+  const GrabOptions grab_opts{.width = 320, .height = 180};
+  const std::uint64_t rebuilds_after_load = editor->rebuild_count();
+
+  // 1) 外部文件包 cross_dissolve.yafx ([1500, 2500))：p=0.25 (1750ms) 混合帧既不同于 A 也不同于 B，且支持 curve 热更。
+  auto f_start = editor->grabber().grab(1500ms, grab_opts);
+  auto f_p25_linear = editor->grabber().grab(1750ms, grab_opts);
+  auto f_end = editor->grabber().grab(2500ms, grab_opts);
+  ASSERT_TRUE(f_start.has_value() && f_p25_linear.has_value() && f_end.has_value());
+  if (editor->using_gpu_renderer()) {
+    EXPECT_TRUE(mean_abs_rgb_diff(f_p25_linear.value(), f_start.value()) > 2.0);
+    EXPECT_TRUE(mean_abs_rgb_diff(f_p25_linear.value(), f_end.value()) > 2.0);
+
+    ASSERT_TRUE(editor->update_params(R"({
+      "effects": { "tr_file": { "args": { "curve": { "type": "f64", "value": 1.0 } } } }
+    })").ok());
+    EXPECT_EQ(editor->rebuild_count(), rebuilds_after_load);
+    auto f_p25_smooth = editor->grabber().grab(1750ms, grab_opts);
+    ASSERT_TRUE(f_p25_smooth.has_value());
+    EXPECT_TRUE(mean_abs_rgb_diff(f_p25_linear.value(), f_p25_smooth.value()) > 0.5);
+  }
+
+  // 2) 未注册逻辑包 tr_logical ([3500, 4500)) 与空 asset tr_no_asset ([5500, 6500))：
+  //    无有效包时直接硬切兜底，在 p=0.25 处与显式 bypass=true 硬切帧像素完全一致（绝不静默叠化）。
+  auto unreg_p25 = editor->grabber().grab(3750ms, grab_opts);
+  auto no_asset_p25 = editor->grabber().grab(5750ms, grab_opts);
+  auto no_asset_p75 = editor->grabber().grab(6250ms, grab_opts);
+  ASSERT_TRUE(unreg_p25.has_value() && no_asset_p25.has_value() && no_asset_p75.has_value());
+  EXPECT_TRUE(mean_abs_rgb_diff(no_asset_p25.value(), no_asset_p75.value()) > 10.0);
+
+  ASSERT_TRUE(editor->update_params(R"({
+    "effects": {
+      "tr_logical": { "bypass": true },
+      "tr_no_asset": { "bypass": true }
+    }
+  })").ok());
+  auto bypass_logical_p25 = editor->grabber().grab(3750ms, grab_opts);
+  auto bypass_no_asset_p25 = editor->grabber().grab(5750ms, grab_opts);
+  ASSERT_TRUE(bypass_logical_p25.has_value() && bypass_no_asset_p25.has_value());
+  EXPECT_TRUE(mean_abs_rgb_diff(unreg_p25.value(), bypass_logical_p25.value()) < 1.0);
+  EXPECT_TRUE(mean_abs_rgb_diff(no_asset_p25.value(), bypass_no_asset_p25.value()) < 1.0);
+
+  // 3) 运行期热注册外部 cross_dissolve.yafx 后，tr_logical 立即恢复光学叠化混合。
+  ASSERT_TRUE(editor->update_params(R"({
+    "effects": { "tr_logical": { "bypass": false } }
+  })").ok());
+  ASSERT_TRUE(editor
+                  ->register_effect_package("com.yacut.transition.cross_dissolve",
+                                            cross_dissolve_yafx_path())
+                  .ok());
+  auto reg_p25 = editor->grabber().grab(3750ms, grab_opts);
+  ASSERT_TRUE(reg_p25.has_value());
+  if (editor->using_gpu_renderer()) {
+    EXPECT_TRUE(mean_abs_rgb_diff(reg_p25.value(), unreg_p25.value()) > 2.0);
+  }
 }

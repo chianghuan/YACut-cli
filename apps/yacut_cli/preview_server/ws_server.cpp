@@ -47,8 +47,8 @@ bool WsServer::start(std::uint16_t port, std::string token, std::string static_h
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);  // 127.0.0.1 only
-  addr.sin_port = ::htons(port);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  // 127.0.0.1 only
+  addr.sin_port = htons(port);
 
   if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
     close_socket(s);
@@ -71,7 +71,7 @@ bool WsServer::start(std::uint16_t port, std::string token, std::string static_h
     return false;
   }
 
-  bound_port_.store(::ntohs(bound.sin_port), std::memory_order_relaxed);
+  bound_port_.store(ntohs(bound.sin_port), std::memory_order_relaxed);
   listen_fd_.store(to_fd(s), std::memory_order_relaxed);
   running_.store(true, std::memory_order_release);
   accept_thread_ = std::thread(&WsServer::accept_loop, this);

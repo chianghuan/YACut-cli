@@ -13,6 +13,7 @@ add_library(yacut_cli_core STATIC
   cmd_draft.cpp
   cmd_info.cpp
   cmd_media.cpp
+  cmd_validate_fonts.cpp
 )
 
 add_library(yacut::cli_core ALIAS yacut_cli_core)

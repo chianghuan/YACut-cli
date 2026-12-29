@@ -15,6 +15,7 @@
 #endif
 
 #include "yacut/editor/presets.hpp"
+#include "yacut/text/font_registry.hpp"
 #include "yacut_build_info.hpp"
 
 namespace yacut::cli {
@@ -111,7 +112,7 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `inspect-video <file|draft.json> -o <out_path_or_dir> [--at <ms> | --range <start:end:step> | --keyframes | --contact-sheet <cols>x<rows>] [--format png|jpg|webp] [--resource-root <dir>] [--json]` — Capture frame(s) or contact sheets for visual inspection.
 - `extract-audio <file|draft.json> -o <out.wav|out.m4a> [--preset <id>] [--sample-rate <N>] [--channels <N>] [--resource-root <dir>] [--json]` — Extract audio track (defaults to 16kHz mono WAV for ASR, or M4A AAC).
 - `audio analyze <file> [--silence-db N] [--min-silence-ms N] [--peak-ms N] [--json]` — Measure EBU R128 loudness (LUFS/dBTP), waveform peaks, and silence segments.
-- `validate <draft.json> [--resource-root <dir>] [--workflow <id>] [--preset <id>] [--json]` — Validate Draft v1 JSON schema, asset existence, and preset preflight compatibility.
+- `validate <draft.json> [--resource-root <dir>] [--workflow <id>] [--preset <id>] [--strict-portable] [--json]` — Validate Draft v1 JSON schema, asset existence, glyph coverage, and preset preflight compatibility.
 - `export <draft.json> -o <out> [--workflow <id>] [--preset <id>] [--width N] [--height N] [--fps N/D] [--bitrate N] [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu] [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt] [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>] [--resource-root <dir>] [--json]` — Render and export a Draft v1 project.
 
 ## Exit Codes
@@ -142,7 +143,7 @@ void print_usage(CliContext& ctx) {
       << "      [--preset <id>] [--sample-rate <N>] [--channels <N>]\n"
       << "      [--resource-root <dir>] [--json]\n"
       << "  yacut validate <draft.json> [--resource-root <dir>]\n"
-      << "      [--workflow <id>] [--preset <id>] [--json]\n"
+      << "      [--workflow <id>] [--preset <id>] [--strict-portable] [--json]\n"
       << "  yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
       << "      [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
       << "      [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
@@ -210,6 +211,8 @@ ExitCode cmd_doctor(CliContext& ctx, const std::vector<std::string>& args) {
       collect_backends(registry, core::BackendKind::renderer);
   const std::vector<std::string> audio_devices =
       collect_backends(registry, core::BackendKind::audio_device);
+  text::FontRegistry probe_font_reg(text::FontDiscoveryMode::system_fallback);
+  const std::size_t bundled_fonts_count = probe_font_reg.register_bundled_default_fonts();
 
   if (json_mode) {
     ctx.emit_json_ok("doctor",
@@ -223,6 +226,8 @@ ExitCode cmd_doctor(CliContext& ctx, const std::vector<std::string>& args) {
                               {"gpl_codecs", kAllowGplCodecs},
                               {"cpu_renderer", true},
                               {"ffmpeg_software_codecs", true},
+                              {"bundled_default_fonts", bundled_fonts_count},
+                              {"system_font_fallback", true},
                           }},
                          {"backends",
                           {

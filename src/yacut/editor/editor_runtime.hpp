@@ -115,7 +115,7 @@ struct EditorRuntime {
       std::make_shared<effect::EffectPackageRegistry>();
   // 字体资产线程安全注册表（控制面零磁盘 IO 登记路径，prewarm 后台预加载，渲染期 Single-Flight 按需兜底）。
   std::shared_ptr<text::FontRegistry> font_registry =
-      std::make_shared<text::FontRegistry>(text::FontDiscoveryMode::bundled_only);
+      std::make_shared<text::FontRegistry>(text::FontDiscoveryMode::system_fallback);
   // 文本/字幕 L1 运行时快照原子发布通道（供 TextRenderOp / SubtitleOverlayRenderer / BoundsIndex 消费）。
   TextRuntimeSnapshotVersion text_snapshot;
 

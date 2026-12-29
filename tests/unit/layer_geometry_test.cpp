@@ -110,27 +110,29 @@ TEST(LayerGeometry, EditorQueryClipBoundsHitTestAndAllLayersWithKeyframes) {
   ASSERT_EQ(layers_500.size(), std::size_t{1});
   EXPECT_EQ(layers_500[0].clip_id, std::string("bg"));
 
-  // t = 1000ms（pip local_t=0ms）：pip 在 [0, 500] x [0, 250]
+  // t = 1000ms（pip local_t=0ms，默认中心锚点 0.5, 0.5）：pip 居中在 [250, 750] x [125, 375]
   const auto pip_1000 =
       editor.query_clip_bounds("v_pip", "pip", Timestamp{std::chrono::milliseconds(1000)});
   ASSERT_TRUE(pip_1000.has_value());
-  EXPECT_NEAR(pip_1000->bounds.min_x, 0.0, 1e-6);
-  EXPECT_NEAR(pip_1000->bounds.max_x, 500.0, 1e-6);
-  EXPECT_NEAR(pip_1000->bounds.min_y, 0.0, 1e-6);
-  EXPECT_NEAR(pip_1000->bounds.max_y, 250.0, 1e-6);
+  EXPECT_NEAR(pip_1000->bounds.min_x, 250.0, 1e-6);
+  EXPECT_NEAR(pip_1000->bounds.max_x, 750.0, 1e-6);
+  EXPECT_NEAR(pip_1000->bounds.min_y, 125.0, 1e-6);
+  EXPECT_NEAR(pip_1000->bounds.max_y, 375.0, 1e-6);
 
-  // t = 2000ms（pip local_t=1000ms）：x=0.25 -> 平移 250px -> pip 在 [250, 750] x [0, 250]
+  // t = 2000ms（pip local_t=1000ms）：x=0.25 -> 平移 +250px -> pip 在 [500, 1000] x [125, 375]
   const auto pip_2000 = editor.query_clip_bounds("pip", Timestamp{std::chrono::milliseconds(2000)});
   ASSERT_TRUE(pip_2000.has_value());
-  EXPECT_NEAR(pip_2000->bounds.min_x, 250.0, 1e-6);
-  EXPECT_NEAR(pip_2000->bounds.max_x, 750.0, 1e-6);
+  EXPECT_NEAR(pip_2000->bounds.min_x, 500.0, 1e-6);
+  EXPECT_NEAR(pip_2000->bounds.max_x, 1000.0, 1e-6);
+  EXPECT_NEAR(pip_2000->bounds.min_y, 125.0, 1e-6);
+  EXPECT_NEAR(pip_2000->bounds.max_y, 375.0, 1e-6);
 
-  // 点击拾取：t=2000ms 时 (0.5, 0.2) 命中顶层 pip，(0.1, 0.2) 穿透命中底层 bg
-  const auto hit_pip = editor.hit_test(Timestamp{std::chrono::milliseconds(2000)}, 0.5, 0.2);
+  // 点击拾取：t=2000ms 时 (0.75, 0.5) 命中顶层 pip，(0.2, 0.5) 穿透命中底层 bg
+  const auto hit_pip = editor.hit_test(Timestamp{std::chrono::milliseconds(2000)}, 0.75, 0.5);
   ASSERT_TRUE(hit_pip.has_value());
   EXPECT_EQ(hit_pip->clip_id, std::string("pip"));
 
-  const auto hit_bg = editor.hit_test(Timestamp{std::chrono::milliseconds(2000)}, 0.1, 0.2);
+  const auto hit_bg = editor.hit_test(Timestamp{std::chrono::milliseconds(2000)}, 0.2, 0.5);
   ASSERT_TRUE(hit_bg.has_value());
   EXPECT_EQ(hit_bg->clip_id, std::string("bg"));
 
@@ -392,4 +394,37 @@ TEST(LayerGeometry, NativeSizeContentRectInsetAnchorCompensationAndHitTest) {
   // 点击文字中心命中，点击左侧透明特效外扩留白区 (380, 300) 不命中。
   EXPECT_TRUE(yacut::core::point_in_obb(tight, Vec2{500.0, 300.0}));
   EXPECT_FALSE(yacut::core::point_in_obb(tight, Vec2{380.0, 300.0}));
+}
+
+TEST(LayerGeometry, CenterPunchInPreservesCenterAcrossMatchedAndMismatchedAspects) {
+  // 1) 同比例 1.12x 推镜（1920x1080 -> 1920x1080，默认 anchor=(0.5, 0.5)，x=0, y=0）：中心严格不动。
+  LayerTransform punch{};
+  punch.scale_x = 1.12;
+  punch.scale_y = 1.12;
+  const LayerBounds b_same = yacut::core::compute_layer_bounds(1920, 1080, 1920, 1080, punch);
+  EXPECT_NEAR((b_same.min_x + b_same.max_x) * 0.5, 960.0, 1e-4);
+  EXPECT_NEAR((b_same.min_y + b_same.max_y) * 0.5, 540.0, 1e-4);
+  EXPECT_NEAR(b_same.min_x, -1920.0 * 0.06, 1e-3);
+  EXPECT_NEAR(b_same.max_x, 1920.0 * 1.06, 1e-3);
+
+  // 2) 异构画幅 3-Zone 竖屏推镜（1920x1080 横屏放进 1080x1920 竖屏，scale=1.15，x=0, y=0）：
+  //    中心仍严格锁定在竖屏画布正中心 (540, 960)，不再因 fit_y * scale_y 向下漂移。
+  LayerTransform v_punch{};
+  v_punch.scale_x = 1.15;
+  v_punch.scale_y = 1.15;
+  const LayerBounds b_vert = yacut::core::compute_layer_bounds(1920, 1080, 1080, 1920, v_punch);
+  EXPECT_NEAR((b_vert.min_x + b_vert.max_x) * 0.5, 540.0, 1e-4);
+  EXPECT_NEAR((b_vert.min_y + b_vert.max_y) * 0.5, 960.0, 1e-4);
+
+  // 3) 眼神线锚点推镜（anchor_y = 0.35）：源画面 y = 0.35 * 1080 处在推镜前后像素坐标恒定。
+  LayerTransform eye_zoom{};
+  eye_zoom.scale_x = 1.18;
+  eye_zoom.scale_y = 1.18;
+  eye_zoom.anchor_x = 0.5;
+  eye_zoom.anchor_y = 0.35;
+  const auto m_eye = yacut::core::fit_transform_matrix(eye_zoom, 1920, 1080, 1920, 1080);
+  const double mapped_eye_x = static_cast<double>(m_eye[0]) * (0.5 * 1920.0) + m_eye[12];
+  const double mapped_eye_y = static_cast<double>(m_eye[5]) * (0.35 * 1080.0) + m_eye[13];
+  EXPECT_NEAR(mapped_eye_x, 0.5 * 1920.0, 1e-3);
+  EXPECT_NEAR(mapped_eye_y, 0.35 * 1080.0, 1e-3);
 }

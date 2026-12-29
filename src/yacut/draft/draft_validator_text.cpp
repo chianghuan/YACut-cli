@@ -71,6 +71,13 @@ void validate_spans_array(const json& field, const std::string& ptr, ValidatorCo
       ctx.add_error(item_ptr, "INVALID_TEXT_SPAN", "Span entry must be an object.", "Provide {start, end, ...}.");
       continue;
     }
+    static constexpr std::array<std::string_view, 17> kSpanFields = {
+        "start", "end", "font_asset", "font_asset_id", "font_family", "font_weight", "italic",
+        "underline", "strikethrough", "font_size", "font_size_scale", "color", "stroke_color",
+        "stroke_width", "background_color", "baseline_offset", "effects",
+    };
+    validate_known_fields(sp, item_ptr, kSpanFields, ctx,
+                          "Unknown field in text_style.spans[] entry.");
     const json* sf = find_field(sp, "start");
     const json* ef = find_field(sp, "end");
     const std::int64_t s_val = (sf != nullptr) ? as_i64(*sf).value_or(-1) : -1;
@@ -146,6 +153,13 @@ void validate_animators_array(const json& field, const std::string& ptr, Validat
       ctx.add_error(item_ptr, "INVALID_ANIMATOR", "Animator entry must be an object.", "Provide an animator object.");
       continue;
     }
+    static constexpr std::array<std::string_view, 23> kAnimatorFields = {
+        "preset", "unit", "order_space", "scope", "phase", "order", "duration_ms", "delay_ms",
+        "start_ms", "end_ms", "period_ms", "overlap", "easing", "ease", "seed", "offset_x",
+        "offset_y", "scale_x", "scale_y", "rotation_deg", "opacity", "tracking_offset", "color",
+    };
+    validate_known_fields(item, item_ptr, kAnimatorFields, ctx,
+                          "Unknown field in text_style.animators[] entry.");
     auto check_enum = [&](const char* key, const auto& list) {
       if (const json* f = find_field(item, key);
           f != nullptr && !f->is_null() && (!f->is_string() || !in_enum_list(f->get<std::string>(), list))) {
@@ -256,6 +270,12 @@ void validate_text_clip_fields(const json& clip_obj, const std::string& clip_ptr
       ctx.add_error(item_ptr, "INVALID_SUBTITLE_WORD", "Word entry must be an object.", "Provide {text, start_ms, end_ms}.");
       continue;
     }
+    static constexpr std::array<std::string_view, 7> kWordFields = {
+        "text", "start_ms", "end_ms", "start", "end", "confidence", "speaker_id",
+    };
+    validate_known_fields(
+        item, item_ptr, kWordFields, ctx,
+        "Allowed words[] fields: text, start_ms, end_ms, start, end, confidence, speaker_id.");
     const json* tf = find_field(item, "text");
     if (tf == nullptr || !tf->is_string()) {
       ctx.add_error(join_ptr(item_ptr, "text"), "INVALID_SUBTITLE_WORD", "Word 'text' must be a string.", "Provide UTF-8 word text.");
@@ -300,6 +320,27 @@ void validate_text_style_params(const json& field, const std::string& ptr, bool 
                   "Provide a text style object.");
     return;
   }
+  static constexpr std::array<std::string_view, 36> kTextStyleFieldsWithSpans = {
+      "text", "font_asset", "font_asset_id", "font_family", "font_size", "font_weight", "italic",
+      "underline", "strikethrough", "line_height", "letter_spacing", "align", "wrap_mode",
+      "max_lines", "overflow", "min_font_size", "direction", "writing_mode", "box_width",
+      "box_height", "color", "stroke_color", "stroke_width", "shadow_color", "shadow_offset_x",
+      "shadow_offset_y", "shadow_blur", "background_color", "background_radius",
+      "background_padding", "background_padding_x", "background_padding_y", "background_mode",
+      "reference_white_nits", "animators", "spans",
+  };
+  const std::span<const std::string_view> allowed_ts(
+      kTextStyleFieldsWithSpans.data(),
+      allow_spans ? kTextStyleFieldsWithSpans.size() : (kTextStyleFieldsWithSpans.size() - 1U));
+  validate_known_fields(
+      field, ptr, allowed_ts, ctx, "Unknown field in text_style.",
+      [allow_spans](std::string_view key) -> std::string {
+        if (!allow_spans && key == "spans") {
+          return "Track-level text_style does not support 'spans'; place 'spans' inside "
+                 "'/params/clips/<clip_id>/text_style/spans'.";
+        }
+        return {};
+      });
   validate_text_and_font_fields(field, ptr, ctx);
   if (const json* fs = find_field(field, "font_size"); fs != nullptr) {
     const auto parsed = validate_anim_double(*fs, join_ptr(ptr, "font_size"), 48.0, true, ctx);
@@ -382,6 +423,12 @@ void validate_subtitle_position(const json& field, const std::string& ptr, Valid
                   "Provide a subtitle_position object.");
     return;
   }
+  static constexpr std::array<std::string_view, 5> kSubtitlePosFields = {
+      "anchor_preset", "margin_x", "margin_y", "offset_x", "offset_y",
+  };
+  validate_known_fields(
+      field, ptr, kSubtitlePosFields, ctx,
+      "Allowed subtitle_position fields: anchor_preset, margin_x, margin_y, offset_x, offset_y.");
   constexpr std::array<std::string_view, 9> kPresets = {
       "bottom_center", "bottom_left", "bottom_right",
       "top_center", "top_left", "top_right",
@@ -443,9 +490,11 @@ void validate_clip_local_effects(const json& fx_arr, const std::string& fx_ptr, 
       }
     }
     if (const json* af = find_field(fx_obj, "asset"); af != nullptr && af->is_string()) {
-      if (af->get<std::string>() == "cross_dissolve") {
+      const std::string& asset_ref = af->get<std::string>();
+      if (asset_ref == "cross_dissolve" || asset_ref == "com.yacut.transition.cross_dissolve") {
         ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_SPAN_EFFECT_KIND",
-                      "Transition 'cross_dissolve' cannot be used as a local span effect (filter only).",
+                      "Transition '" + asset_ref +
+                          "' cannot be used as a local span effect (filter only).",
                       "Use a filter .yafx effect package.");
       }
     }

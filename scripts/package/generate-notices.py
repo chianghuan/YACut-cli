@@ -256,6 +256,42 @@ def generate_notices(repo_root: pathlib.Path, flavor: Optional[str] = None) -> s
         lines.append(notice_body)
         lines.append("")
 
+    # 4. Bundled default SIL OFL-1.1 fallback fonts (assets/fonts/)
+    fonts_dir = repo_root / "assets" / "fonts"
+    if fonts_dir.is_dir():
+        font_lics = sorted(fonts_dir.glob("LICENSE*"), key=lambda p: p.name.lower())
+        if font_lics:
+            lines.append(sep)
+            lines.append("4. BUNDLED DEFAULT FALLBACK FONTS (assets/fonts/ -> share/yacut/fonts/)")
+            lines.append(sep)
+            lines.append("")
+            font_meta = [
+                (
+                    "Inter Variable (Inter-Variable.ttf)",
+                    "SIL Open Font License 1.1 (OFL-1.1)",
+                    "https://github.com/rsms/inter",
+                    fonts_dir / "LICENSE-Inter-OFL.txt",
+                ),
+                (
+                    "Noto Sans SC Regular (NotoSansSC-Regular.otf)",
+                    "SIL Open Font License 1.1 (OFL-1.1)",
+                    "https://github.com/notofonts/noto-cjk",
+                    fonts_dir / "LICENSE-NotoSansSC-OFL.txt",
+                ),
+            ]
+            for display_name, spdx, homepage, lic_path in font_meta:
+                if not lic_path.is_file():
+                    continue
+                lines.append(subsep)
+                lines.append(f"Component: {display_name}")
+                lines.append(f"License:   {spdx}")
+                lines.append(f"Homepage:  {homepage}")
+                lines.append(subsep)
+                lines.append(f"Source: {_rel_posix(lic_path, repo_root)}")
+                lines.append("")
+                lines.append(_read_text_safe(lic_path))
+                lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 

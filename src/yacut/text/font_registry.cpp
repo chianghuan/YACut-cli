@@ -7,21 +7,30 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
-#include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include "yacut/core/font_family_utils.hpp"
+#include "yacut/core/platform/atomic_file.hpp"
+
 namespace yacut::text {
 namespace {
+
+constexpr std::string_view kBuiltinLatinId = "__builtin_latin__";
+constexpr std::string_view kBuiltinCjkId = "__builtin_cjk__";
+constexpr std::size_t kMaxNegativeCodepointCache = 4096U;
+constexpr std::size_t kMaxDirFallbackProbesPerQuery = 128U;
 
 struct RegisteredFontEntry {
   std::string font_id;
   std::string file_path;
   std::uint32_t default_face_index = 0;
   FontFallbackRole fallback_role = FontFallbackRole::none;
+  FontSourceKind source = FontSourceKind::draft_asset;
   std::shared_ptr<const FontBuffer> preloaded_bytes;
 };
 
@@ -31,41 +40,9 @@ struct LoadedCollection {
   std::vector<FontFaceHandle> faces;
 };
 
-std::vector<std::pair<std::string, std::string>> scan_os_font_dirs() {
-  std::vector<std::filesystem::path> dirs;
-#if defined(_WIN32)
-  dirs.emplace_back("C:/Windows/Fonts");
-#elif defined(__APPLE__)
-  dirs.emplace_back("/System/Library/Fonts");
-  dirs.emplace_back("/Library/Fonts");
-#elif defined(__OHOS__)
-  dirs.emplace_back("/system/fonts");
-#else
-  if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-    dirs.emplace_back(std::filesystem::path(home) / ".local/share/fonts");
-  }
-  dirs.emplace_back("/usr/local/share/fonts");
-  dirs.emplace_back("/usr/share/fonts");
-#endif
-  std::vector<std::pair<std::string, std::string>> out;
-  std::error_code ec;
-  for (const auto& dir : dirs) {
-    if (!std::filesystem::is_directory(dir, ec) || ec) continue;
-    for (auto it = std::filesystem::recursive_directory_iterator(
-             dir, std::filesystem::directory_options::skip_permission_denied, ec);
-         !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-      if (!it->is_regular_file(ec) || ec) continue;
-      if (!detail::is_supported_font_extension(detail::ascii_lower(it->path().extension().string()))) {
-        continue;
-      }
-      const auto u8 = it->path().u8string();
-      std::string path_str(reinterpret_cast<const char*>(u8.data()), u8.size());
-      std::string id = "__sys__:" + detail::ascii_lower(it->path().filename().string());
-      out.emplace_back(std::move(id), std::move(path_str));
-      if (out.size() >= 64U) break;
-    }
-  }
-  return out;
+int score_face_style(const FontFaceHandle& face, std::uint16_t req_weight, bool req_italic) noexcept {
+  return std::abs(static_cast<int>(face.metadata().weight) - static_cast<int>(req_weight)) +
+         (face.metadata().italic == req_italic ? 0 : 200);
 }
 
 }  // namespace
@@ -77,13 +54,28 @@ struct FontRegistrySnapshot::State {
   std::vector<std::string> latin_fallbacks;
   std::vector<std::string> cjk_fallbacks;
   std::vector<std::string> emoji_fallbacks;
+  std::vector<std::string> builtin_latin_ids;
+  std::vector<std::string> builtin_cjk_ids;
+  std::vector<std::string> all_builtin_ids;
 
   mutable std::mutex mu;
   mutable std::condition_variable cv;
   mutable std::unordered_map<std::string, LoadedCollection> cache;
   mutable std::unordered_set<std::string> in_flight;
-  mutable bool system_scanned = false;
-  mutable std::vector<std::string> system_font_ids;
+  mutable std::unordered_map<std::string, std::optional<FontFaceHandle>> system_family_cache;
+  mutable std::vector<FontFaceHandle> system_resolved_faces;
+  mutable std::unordered_set<char32_t> system_negative_cps;
+
+  std::string ensure_system_path_entry(const std::string& file_path) const {
+    std::string sys_id = "__sys__:";
+    sys_id.append(file_path);
+    std::lock_guard<std::mutex> lock(mu);
+    if (entries.find(sys_id) == entries.end()) {
+      entries.emplace(sys_id, RegisteredFontEntry{sys_id, file_path, 0U, FontFallbackRole::none,
+                                                  FontSourceKind::system_fallback, nullptr});
+    }
+    return sys_id;
+  }
 
   core::Expected<std::vector<FontFaceHandle>> load_collection(const std::string& font_id) const {
     RegisteredFontEntry entry_copy;
@@ -111,14 +103,20 @@ struct FontRegistrySnapshot::State {
     core::ErrorCode err = core::ErrorCode::none;
     if (!buffer) {
       auto disk = detail::read_font_file_disk(entry_copy.file_path);
-      if (!disk) err = disk.error();
-      else buffer = std::make_shared<const FontBuffer>(std::move(disk.value()));
+      if (!disk) {
+        err = disk.error();
+      } else {
+        buffer = std::make_shared<const FontBuffer>(std::move(disk.value()));
+      }
     }
     std::vector<FontFaceHandle> faces;
     if (err == core::ErrorCode::none) {
       auto built = detail::build_faces_from_buffer(font_id, buffer);
-      if (!built) err = built.error();
-      else faces = std::move(built.value());
+      if (!built) {
+        err = built.error();
+      } else {
+        faces = std::move(built.value());
+      }
     }
 
     {
@@ -131,23 +129,137 @@ struct FontRegistrySnapshot::State {
     return faces;
   }
 
-  void ensure_system_fonts_discovered() const {
-    if (discovery_mode != FontDiscoveryMode::system_fallback) return;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      if (system_scanned) return;
-    }
-    auto discovered = scan_os_font_dirs();
-    std::lock_guard<std::mutex> lock(mu);
-    if (system_scanned) return;
-    system_scanned = true;
-    for (auto& [id, path] : discovered) {
-      if (entries.find(id) == entries.end()) {
-        entries.emplace(id, RegisteredFontEntry{id, std::move(path), 0U,
-                                                FontFallbackRole::none, nullptr});
-        system_font_ids.push_back(id);
+  std::optional<FontFaceHandle> pick_face_from_system_match(const detail::SystemFontMatch& match,
+                                                            char32_t primary_cp,
+                                                            std::uint16_t req_weight,
+                                                            bool req_italic) const {
+    if (match.file_path.empty()) return std::nullopt;
+    const std::string sys_id = ensure_system_path_entry(match.file_path);
+    auto col = load_collection(sys_id);
+    if (!col) return std::nullopt;
+    const auto& faces = col.value();
+
+    auto usable = [&](const FontFaceHandle& f) -> bool {
+      return f && f.metadata().has_scalable_glyphs &&
+             (primary_cp == 0U || f.has_glyph(primary_cp));
+    };
+
+    if (!match.postscript_name.empty()) {
+      const std::string target_ps = detail::ascii_lower(match.postscript_name);
+      for (const auto& f : faces) {
+        if (detail::ascii_lower(f.metadata().postscript_name) == target_ps && usable(f)) {
+          return f;
+        }
       }
     }
+    if (match.face_index < faces.size() && usable(faces[match.face_index])) {
+      return faces[match.face_index];
+    }
+    FontFaceHandle best;
+    int best_score = 1000000;
+    const std::string target_fam = detail::ascii_lower(match.family_name);
+    for (const auto& f : faces) {
+      if (!usable(f)) continue;
+      int score = score_face_style(f, req_weight, req_italic);
+      if (!target_fam.empty() && detail::ascii_lower(f.metadata().family_name) != target_fam) {
+        score += 500;
+      }
+      if (score < best_score) {
+        best_score = score;
+        best = f;
+      }
+    }
+    return best ? std::optional<FontFaceHandle>(std::move(best)) : std::nullopt;
+  }
+
+  std::optional<FontFaceHandle> resolve_system_family(std::string_view family, char32_t primary_cp,
+                                                      std::uint16_t req_weight,
+                                                      bool req_italic) const {
+    if (discovery_mode != FontDiscoveryMode::system_fallback ||
+        core::is_generic_css_font_family(family)) {
+      return std::nullopt;
+    }
+    std::ostringstream key_oss;
+    key_oss << detail::ascii_lower(family) << '|' << req_weight << '|' << (req_italic ? '1' : '0');
+    const std::string cache_key = key_oss.str();
+
+    std::optional<FontFaceHandle> cached_face;
+    bool hit = false;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (const auto it = system_family_cache.find(cache_key); it != system_family_cache.end()) {
+        hit = true;
+        cached_face = it->second;
+      }
+    }
+    if (!hit) {
+      if (const auto match = detail::locate_system_font_for_family(family, req_weight, req_italic)) {
+        cached_face = pick_face_from_system_match(*match, /*primary_cp=*/0U, req_weight, req_italic);
+      }
+      std::lock_guard<std::mutex> lock(mu);
+      system_family_cache.emplace(cache_key, cached_face);
+    }
+    if (cached_face && cached_face->has_glyph(primary_cp)) {
+      return cached_face;
+    }
+    return std::nullopt;
+  }
+
+  std::optional<FontFaceHandle> resolve_system_cluster(std::u32string_view cluster,
+                                                       char32_t primary_cp,
+                                                       std::uint16_t req_weight,
+                                                       bool req_italic) const {
+    if (discovery_mode != FontDiscoveryMode::system_fallback) return std::nullopt;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      for (const auto& face : system_resolved_faces) {
+        if (face && face.metadata().has_scalable_glyphs && face.has_glyph(primary_cp)) {
+          return face;
+        }
+      }
+      if (system_negative_cps.find(primary_cp) != system_negative_cps.end()) {
+        return std::nullopt;
+      }
+    }
+
+    auto remember_resolved = [&](const FontFaceHandle& face) {
+      std::lock_guard<std::mutex> lock(mu);
+      const std::uint64_t cid = face.cache_key_id();
+      const bool exists = std::any_of(system_resolved_faces.begin(), system_resolved_faces.end(),
+                                      [cid](const FontFaceHandle& f) { return f.cache_key_id() == cid; });
+      if (!exists) {
+        system_resolved_faces.push_back(face);
+      }
+    };
+
+    if (const auto match = detail::locate_system_font_for_cluster(cluster, req_weight, req_italic)) {
+      if (auto face = pick_face_from_system_match(*match, primary_cp, req_weight, req_italic)) {
+        remember_resolved(*face);
+        return face;
+      }
+    }
+
+    // Native OS locator either unavailable or returned a non-scalable bitmap font:
+    // probe script-prioritized OS font paths without the legacy 64-file truncation.
+    const std::vector<std::string> candidates = detail::scan_os_font_paths_ordered(primary_cp);
+    std::size_t probed = 0;
+    for (const std::string& path : candidates) {
+      if (probed >= kMaxDirFallbackProbesPerQuery) break;
+      ++probed;
+      detail::SystemFontMatch dir_match{path, 0U, {}, {}};
+      if (auto face = pick_face_from_system_match(dir_match, primary_cp, req_weight, req_italic)) {
+        remember_resolved(*face);
+        return face;
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (system_negative_cps.size() < kMaxNegativeCodepointCache) {
+        system_negative_cps.insert(primary_cp);
+      }
+    }
+    return std::nullopt;
   }
 };
 
@@ -156,6 +268,10 @@ FontRegistrySnapshot::FontRegistrySnapshot(std::shared_ptr<State> state) noexcep
 
 FontDiscoveryMode FontRegistrySnapshot::discovery_mode() const noexcept {
   return state_ ? state_->discovery_mode : FontDiscoveryMode::bundled_only;
+}
+
+std::size_t FontRegistrySnapshot::bundled_default_font_count() const noexcept {
+  return state_ ? state_->all_builtin_ids.size() : 0U;
 }
 
 core::Status FontRegistrySnapshot::preload_all(core::CancelView cancel,
@@ -210,81 +326,198 @@ FontResolveResult FontRegistrySnapshot::resolve_grapheme(std::u32string_view gra
   }
   if (!prefer_text && detail::is_emoji_like_codepoint(primary_cp)) prefer_emoji = true;
 
-  auto try_id = [&](std::string_view id, bool req_color) -> std::optional<FontFaceHandle> {
+  auto try_id = [&](std::string_view id, bool req_color,
+                    FontSourceKind* out_src) -> std::optional<FontFaceHandle> {
     if (id.empty()) return std::nullopt;
     std::uint32_t def_idx = 0;
+    FontSourceKind entry_src = FontSourceKind::draft_asset;
     {
       std::lock_guard<std::mutex> lock(state_->mu);
       const auto it = state_->entries.find(std::string(id));
       if (it == state_->entries.end()) return std::nullopt;
       def_idx = it->second.default_face_index;
+      entry_src = it->second.source;
     }
-    auto res = load_or_get(id, def_idx);
-    if (res && res.value() && (!req_color || res.value().metadata().has_color_table) &&
-        res.value().has_glyph(primary_cp)) {
-      return res.value();
+    auto col = state_->load_collection(std::string(id));
+    if (!col || col.value().empty()) return std::nullopt;
+    const auto& faces = col.value();
+
+    auto matches = [&](const FontFaceHandle& f) -> bool {
+      return f && f.metadata().has_scalable_glyphs &&
+             (!req_color || f.metadata().has_color_table) && f.has_glyph(primary_cp);
+    };
+
+    const FontFaceHandle& primary_face = def_idx < faces.size() ? faces[def_idx] : faces.front();
+    if (matches(primary_face)) {
+      if (out_src != nullptr) *out_src = entry_src;
+      return primary_face;
+    }
+    for (const auto& sibling : faces) {
+      if (matches(sibling)) {
+        if (out_src != nullptr) *out_src = entry_src;
+        return sibling;
+      }
     }
     return std::nullopt;
   };
-  auto try_list = [&](const std::vector<std::string>& ids) -> std::optional<FontFaceHandle> {
+
+  auto try_list = [&](const std::vector<std::string>& ids,
+                      FontSourceKind* out_src) -> std::optional<FontFaceHandle> {
     for (const auto& id : ids) {
-      if (auto f = try_id(id, false)) return f;
+      if (auto f = try_id(id, false, out_src)) return f;
     }
     return std::nullopt;
   };
 
-  if (auto f = try_id(req.span_font_asset_id, prefer_emoji)) { out.face = std::move(*f); return out; }
-  if (auto f = try_id(req.clip_font_asset_id, prefer_emoji)) { out.face = std::move(*f); return out; }
-  if (prefer_emoji) {
-    if (auto f = try_list(state_->emoji_fallbacks)) { out.face = std::move(*f); return out; }
-  }
-
-  if (!req.font_family.empty()) {
-    const std::string target = detail::ascii_lower(req.font_family);
+  auto match_family_in = [&](const std::vector<std::string>& ids, std::string_view target_lower,
+                             FontSourceKind expected_src) -> std::optional<FontFaceHandle> {
     FontFaceHandle best;
     int best_score = 1000000;
-    for (const auto& id : state_->ordered_ids) {
+    for (const auto& id : ids) {
       auto col = state_->load_collection(id);
       if (!col) continue;
       for (const auto& face : col.value()) {
-        if (detail::ascii_lower(face.metadata().family_name) != target || !face.has_glyph(primary_cp)) {
+        if (!face.metadata().has_scalable_glyphs ||
+            detail::ascii_lower(face.metadata().family_name) != target_lower ||
+            !face.has_glyph(primary_cp)) {
           continue;
         }
-        const int score = std::abs(static_cast<int>(face.metadata().weight) -
-                                   static_cast<int>(req.font_weight)) +
-                          (face.metadata().italic == req.italic ? 0 : 200);
-        if (score < best_score) { best_score = score; best = face; }
+        const int score = score_face_style(face, req.font_weight, req.italic);
+        if (score < best_score) {
+          best_score = score;
+          best = face;
+        }
       }
     }
-    if (best) { out.face = std::move(best); return out; }
-  }
+    (void)expected_src;
+    return best ? std::optional<FontFaceHandle>(std::move(best)) : std::nullopt;
+  };
 
-  if (detail::is_cjk_codepoint(primary_cp)) {
-    if (auto f = try_list(state_->cjk_fallbacks)) { out.face = std::move(*f); return out; }
-  }
-  if (auto f = try_list(state_->latin_fallbacks)) { out.face = std::move(*f); return out; }
-  if (auto f = try_list(state_->cjk_fallbacks)) { out.face = std::move(*f); return out; }
-  if (auto f = try_list(state_->emoji_fallbacks)) { out.face = std::move(*f); return out; }
-  if (auto f = try_list(state_->ordered_ids)) { out.face = std::move(*f); return out; }
+  FontSourceKind resolved_src = FontSourceKind::none;
 
-  if (state_->discovery_mode == FontDiscoveryMode::system_fallback) {
-    state_->ensure_system_fonts_discovered();
-    std::vector<std::string> sys_ids;
-    {
-      std::lock_guard<std::mutex> lock(state_->mu);
-      sys_ids = state_->system_font_ids;
+  // 1 & 2. Explicit span / clip draft font_asset
+  if (auto f = try_id(req.span_font_asset_id, prefer_emoji, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+  if (auto f = try_id(req.clip_font_asset_id, prefer_emoji, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+  if (prefer_emoji) {
+    if (auto f = try_list(state_->emoji_fallbacks, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = resolved_src;
+      return out;
     }
-    if (auto f = try_list(sys_ids)) { out.face = std::move(*f); return out; }
+  }
+
+  // 3. Explicit font_family (draft assets -> bundled OFL defaults -> OS system family)
+  if (!req.font_family.empty() && !core::is_generic_css_font_family(req.font_family)) {
+    const std::string target = detail::ascii_lower(req.font_family);
+    if (auto f = match_family_in(state_->ordered_ids, target, FontSourceKind::draft_asset)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::draft_asset;
+      return out;
+    }
+    if (auto f = match_family_in(state_->all_builtin_ids, target, FontSourceKind::builtin_default)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::builtin_default;
+      return out;
+    }
+    if (auto f = state_->resolve_system_family(req.font_family, primary_cp, req.font_weight,
+                                               req.italic)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::system_fallback;
+      return out;
+    }
+  }
+
+  // 4. Draft registered fallback roles & remaining draft assets
+  const bool is_cjk = detail::is_cjk_codepoint(primary_cp);
+  if (is_cjk) {
+    if (auto f = try_list(state_->cjk_fallbacks, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = resolved_src;
+      return out;
+    }
+  }
+  if (auto f = try_list(state_->latin_fallbacks, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+  if (auto f = try_list(state_->cjk_fallbacks, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+  if (auto f = try_list(state_->emoji_fallbacks, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+  if (auto f = try_list(state_->ordered_ids, &resolved_src)) {
+    out.face = std::move(*f);
+    out.source = resolved_src;
+    return out;
+  }
+
+  // 5. Bundled SIL OFL-1.1 default EN + ZH fallback fonts (always ahead of OS fallback!)
+  if (is_cjk) {
+    if (auto f = try_list(state_->builtin_cjk_ids, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::builtin_default;
+      return out;
+    }
+    if (auto f = try_list(state_->builtin_latin_ids, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::builtin_default;
+      return out;
+    }
+  } else {
+    if (auto f = try_list(state_->builtin_latin_ids, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::builtin_default;
+      return out;
+    }
+    if (auto f = try_list(state_->builtin_cjk_ids, &resolved_src)) {
+      out.face = std::move(*f);
+      out.source = FontSourceKind::builtin_default;
+      return out;
+    }
+  }
+
+  // 6. OS native any-language system font fallback
+  if (auto f = state_->resolve_system_cluster(grapheme_cluster, primary_cp, req.font_weight,
+                                              req.italic)) {
+    out.face = std::move(*f);
+    out.source = FontSourceKind::system_fallback;
+    return out;
   }
 
   out.missing_glyph = true;
+  out.source = FontSourceKind::none;
   for (std::string_view fallback_id : {req.span_font_asset_id, req.clip_font_asset_id}) {
     if (!fallback_id.empty()) {
-      if (auto f = load_or_get(fallback_id)) { out.face = std::move(f.value()); return out; }
+      if (auto f = load_or_get(fallback_id)) {
+        out.face = std::move(f.value());
+        return out;
+      }
     }
   }
   if (!state_->ordered_ids.empty()) {
-    if (auto f = load_or_get(state_->ordered_ids.front())) out.face = std::move(f.value());
+    if (auto f = load_or_get(state_->ordered_ids.front())) {
+      out.face = std::move(f.value());
+      return out;
+    }
+  }
+  if (!state_->all_builtin_ids.empty()) {
+    if (auto f = load_or_get(state_->all_builtin_ids.front())) {
+      out.face = std::move(f.value());
+    }
   }
   return out;
 }
@@ -298,6 +531,7 @@ struct FontRegistry::Impl {
   FontDiscoveryMode mode = FontDiscoveryMode::bundled_only;
   std::unordered_map<std::string, RegisteredFontEntry> entries;
   std::vector<std::string> ordered_ids;
+  std::vector<std::string> builtin_ids;
 };
 
 FontRegistry::FontRegistry(FontDiscoveryMode mode) : impl_(std::make_unique<Impl>()) {
@@ -323,7 +557,8 @@ core::Status FontRegistry::register_font_path(std::string font_id, std::string f
   if (detail::has_woff2_extension(file_path)) return core::ErrorCode::unsupported_format;
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (impl_->entries.find(font_id) == impl_->entries.end()) impl_->ordered_ids.push_back(font_id);
-  RegisteredFontEntry entry{font_id, std::move(file_path), face_index, fallback_role, nullptr};
+  RegisteredFontEntry entry{font_id, std::move(file_path), face_index, fallback_role,
+                            FontSourceKind::draft_asset, nullptr};
   impl_->entries.insert_or_assign(std::move(font_id), std::move(entry));
   return core::ErrorCode::none;
 }
@@ -338,9 +573,56 @@ core::Status FontRegistry::register_font_bytes(std::string font_id, FontBuffer b
   auto shared = std::make_shared<const FontBuffer>(std::move(bytes));
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (impl_->entries.find(font_id) == impl_->entries.end()) impl_->ordered_ids.push_back(font_id);
-  RegisteredFontEntry entry{font_id, {}, face_index, fallback_role, std::move(shared)};
+  RegisteredFontEntry entry{font_id, {}, face_index, fallback_role, FontSourceKind::draft_asset,
+                            std::move(shared)};
   impl_->entries.insert_or_assign(std::move(font_id), std::move(entry));
   return core::ErrorCode::none;
+}
+
+void FontRegistry::clear_draft_fonts() {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  impl_->ordered_ids.clear();
+  for (auto it = impl_->entries.begin(); it != impl_->entries.end();) {
+    if (it->second.source == FontSourceKind::draft_asset) {
+      it = impl_->entries.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+std::size_t FontRegistry::register_bundled_default_fonts(std::string_view explicit_dir) {
+  const std::filesystem::path dir = detail::discover_bundled_fonts_dir(explicit_dir);
+  if (dir.empty()) {
+    return bundled_default_font_count();
+  }
+  std::error_code ec;
+  const std::filesystem::path latin_file = dir / "Inter-Variable.ttf";
+  const std::filesystem::path cjk_file = dir / "NotoSansSC-Regular.otf";
+  const bool has_latin = std::filesystem::is_regular_file(latin_file, ec) && !ec;
+  ec.clear();
+  const bool has_cjk = std::filesystem::is_regular_file(cjk_file, ec) && !ec;
+
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  auto add_builtin = [&](std::string_view id_sv, const std::filesystem::path& p,
+                         FontFallbackRole role) {
+    const std::string id(id_sv);
+    if (std::find(impl_->builtin_ids.begin(), impl_->builtin_ids.end(), id) ==
+        impl_->builtin_ids.end()) {
+      impl_->builtin_ids.push_back(id);
+    }
+    impl_->entries.insert_or_assign(
+        id, RegisteredFontEntry{id, core::path_to_utf8(p), 0U, role,
+                                FontSourceKind::builtin_default, nullptr});
+  };
+  if (has_latin) add_builtin(kBuiltinLatinId, latin_file, FontFallbackRole::latin);
+  if (has_cjk) add_builtin(kBuiltinCjkId, cjk_file, FontFallbackRole::cjk);
+  return impl_->builtin_ids.size();
+}
+
+std::size_t FontRegistry::bundled_default_font_count() const {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return impl_->builtin_ids.size();
 }
 
 FontRegistrySnapshot FontRegistry::clone_snapshot() const {
@@ -354,6 +636,16 @@ FontRegistrySnapshot FontRegistry::clone_snapshot() const {
     if (role == FontFallbackRole::latin) state->latin_fallbacks.push_back(id);
     else if (role == FontFallbackRole::cjk) state->cjk_fallbacks.push_back(id);
     else if (role == FontFallbackRole::emoji) state->emoji_fallbacks.push_back(id);
+  }
+  for (const auto& id : impl_->builtin_ids) {
+    const auto it = state->entries.find(id);
+    if (it == state->entries.end()) continue;
+    state->all_builtin_ids.push_back(id);
+    if (it->second.fallback_role == FontFallbackRole::latin) {
+      state->builtin_latin_ids.push_back(id);
+    } else if (it->second.fallback_role == FontFallbackRole::cjk) {
+      state->builtin_cjk_ids.push_back(id);
+    }
   }
   return FontRegistrySnapshot(std::move(state));
 }

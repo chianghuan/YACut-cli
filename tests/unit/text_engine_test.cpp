@@ -384,3 +384,89 @@ TEST(TextEngineRasterizer, FourPassStraightAlphaAndByteWeightedLru) {
   }
   EXPECT_EQ(ok_count.load(), 4);
 }
+
+TEST(TextEngineFontRegistry, BundledDefaultFontsAndMultiLanguageSystemFallback) {
+  yacut::text::FontRegistry reg(yacut::text::FontDiscoveryMode::system_fallback);
+  const std::size_t bundled_count = reg.register_bundled_default_fonts();
+  ASSERT_EQ(bundled_count, 2U);
+  // Bundled default fonts must not pollute draft registered_font_ids().
+  EXPECT_TRUE(reg.clone_snapshot().registered_font_ids().empty());
+
+  const auto snap = reg.clone_snapshot();
+  EXPECT_EQ(snap.bundled_default_font_count(), 2U);
+
+  yacut::text::FontResolveRequest empty_req{};
+
+  // 1. Zero-config Latin hits bundled Inter (OFL-1.1), never proprietary OS fonts.
+  const auto res_en = snap.resolve_grapheme(U"A", empty_req);
+  ASSERT_FALSE(res_en.missing_glyph);
+  ASSERT_TRUE(static_cast<bool>(res_en.face));
+  EXPECT_EQ(res_en.source, yacut::text::FontSourceKind::builtin_default);
+  EXPECT_TRUE(res_en.face.metadata().is_variable);
+
+  // 2. Zero-config Chinese hits bundled Noto Sans SC (OFL-1.1), never proprietary OS fonts.
+  const auto res_zh = snap.resolve_grapheme(U"\u4F60", empty_req);  // '你'
+  ASSERT_FALSE(res_zh.missing_glyph);
+  ASSERT_TRUE(static_cast<bool>(res_zh.face));
+  EXPECT_EQ(res_zh.source, yacut::text::FontSourceKind::builtin_default);
+
+  // 3. Explicit Latin-only draft font falls back per-grapheme to bundled Noto Sans SC for Chinese.
+  const std::string latin_ttf = find_test_ttf_font();
+  if (!latin_ttf.empty()) {
+    ASSERT_TRUE(reg.register_font_path("draft_latin", latin_ttf).ok());
+    const auto mixed_snap = reg.clone_snapshot();
+    yacut::text::FontResolveRequest latin_req{};
+    latin_req.clip_font_asset_id = "draft_latin";
+    const auto r_lat = mixed_snap.resolve_grapheme(U"Y", latin_req);
+    EXPECT_FALSE(r_lat.missing_glyph);
+    EXPECT_EQ(r_lat.source, yacut::text::FontSourceKind::draft_asset);
+
+    const auto r_cjk = mixed_snap.resolve_grapheme(U"\u597D", latin_req);  // '好'
+    EXPECT_FALSE(r_cjk.missing_glyph);
+    EXPECT_EQ(r_cjk.source, yacut::text::FontSourceKind::builtin_default);
+
+    // Clearing draft fonts on hot-reload drops draft_latin while preserving bundled OFL defaults.
+    reg.clear_draft_fonts();
+    const auto cleared_snap = reg.clone_snapshot();
+    EXPECT_TRUE(cleared_snap.registered_font_ids().empty());
+    EXPECT_EQ(cleared_snap.bundled_default_font_count(), 2U);
+    const auto r_after_clear = cleared_snap.resolve_grapheme(U"Y", latin_req);
+    EXPECT_FALSE(r_after_clear.missing_glyph);
+    EXPECT_EQ(r_after_clear.source, yacut::text::FontSourceKind::builtin_default);
+  }
+
+  // 4. Non-Latin/non-CJK world scripts resolve via OS system_fallback when present on host OS.
+  // Arabic 'م' (U+0645), Thai 'ส' (U+0E2A), Korean Hangul '안' (U+C548).
+  for (const char32_t world_cp : {U'\u0645', U'\u0E2A', U'\uC548'}) {
+    const auto r_sys = snap.resolve_grapheme(std::u32string_view(&world_cp, 1U), empty_req);
+    if (!r_sys.missing_glyph) {
+      ASSERT_TRUE(static_cast<bool>(r_sys.face));
+      EXPECT_TRUE(r_sys.face.metadata().has_scalable_glyphs);
+      EXPECT_TRUE(r_sys.source == yacut::text::FontSourceKind::system_fallback ||
+                  r_sys.source == yacut::text::FontSourceKind::builtin_default);
+    }
+  }
+
+  // 5. Supplementary Private Use Area-B U+10FFFD must NOT match Apple LastResort tofu font.
+  const auto r_unassigned = snap.resolve_grapheme(U"\U0010FFFD", empty_req);
+  EXPECT_TRUE(r_unassigned.missing_glyph);
+
+  // 6. Zero-config mixed EN + ZH actually layouts and rasterizes visible non-zero alpha pixels.
+  yacut::text::TextLayoutStyle style{};
+  style.font_size = 36.0F;
+  const auto lay = yacut::text::layout_text("Hello \xE4\xBD\xA0\xE5\xA5\xBD", style, {}, snap);
+  EXPECT_FALSE(lay.missing_glyph);
+  yacut::text::GlyphBitmapCache gcache(2ULL * 1024ULL * 1024ULL);
+  yacut::text::TextRasterOptions ropts{};
+  ropts.pixel_format = yacut::text::TextPixelFormat::straight_rgba8;
+  const auto img = yacut::text::rasterize_text(lay, style, ropts, nullptr, &gcache);
+  EXPECT_TRUE(img.width > 0 && img.height > 0);
+  bool any_alpha = false;
+  for (std::size_t i = 3; i < img.pixels.size(); i += 4) {
+    if (img.pixels[i] > 0U) {
+      any_alpha = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(any_alpha);
+}

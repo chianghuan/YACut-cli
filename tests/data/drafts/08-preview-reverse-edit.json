@@ -91,13 +91,13 @@
   "params": {
     "clips": {
       "v-pip-sintel-reverse-c1": {
-        "x": 0.58,
-        "y": 0.04,
+        "x": 0.28,
+        "y": -0.26,
         "scale": 0.4
       },
       "v-pip-bbb-cut-c1": {
-        "x": 0.58,
-        "y": 0.56,
+        "x": 0.28,
+        "y": 0.26,
         "scale": 0.4
       }
     }

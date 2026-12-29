@@ -464,6 +464,100 @@ TEST(YacutCli, ValidateValidAndBrokenDraft) {
   ASSERT_EQ(bad_res.exit_code, 3);
   const json bad_json = json::parse(bad_res.stdout_text);
   EXPECT_FALSE(bad_json.at("ok").get<bool>());
+
+  // 1) Zero-font-asset mixed EN + ZH draft succeeds out-of-the-box via bundled SIL OFL defaults,
+  //    and fails under --strict-portable with MISSING_FONT_ASSET.
+  const std::filesystem::path zero_font_cjk_draft = tmp.dir / "zero_font_cjk.json";
+  write_file_text(zero_font_cjk_draft, R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {},
+    "tracks": [
+      {
+        "id": "v_txt",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "t_default",
+            "type": "text",
+            "text": "你好 YACut 默认中英兜底",
+            "timeline": {"start": 0, "end": 1500}
+          }
+        ]
+      }
+    ]
+  })json");
+  const ProcessResult zero_ok_res =
+      run_cli_process({"validate", zero_font_cjk_draft.generic_string(), "--json"});
+  ASSERT_EQ(zero_ok_res.exit_code, 0);
+  const json zero_ok_json = json::parse(zero_ok_res.stdout_text);
+  EXPECT_TRUE(zero_ok_json.at("ok").get<bool>());
+  EXPECT_TRUE(zero_ok_json.at("data").at("valid").get<bool>());
+
+  const ProcessResult zero_strict_res = run_cli_process(
+      {"validate", zero_font_cjk_draft.generic_string(), "--strict-portable", "--json"});
+  ASSERT_EQ(zero_strict_res.exit_code, 3);
+  const json zero_strict_json = json::parse(zero_strict_res.stdout_text);
+  EXPECT_FALSE(zero_strict_json.at("ok").get<bool>());
+
+  // 2) P0 guardrails: misplaced fields + strict-portable CJK tofu check + unrenderable PUA glyph check.
+  const std::filesystem::path cjk_tofu_draft = tmp.dir / "cjk_tofu_and_misplaced.json";
+  const std::filesystem::path data_root =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data";
+  write_file_text(cjk_tofu_draft, R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720, "fps": 30},
+    "assets": {
+      "font_latin": {"kind": "font", "path": "fonts/DejaVuSans.ttf"}
+    },
+    "tracks": [
+      {
+        "id": "v_txt",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "t1",
+            "type": "text",
+            "text": "你好 YACut",
+            "font_asset": "font_latin",
+            "volume": 0.0,
+            "timeline": {"start": 0, "end": 1500}
+          }
+        ]
+      }
+    ]
+  })json");
+  const ProcessResult tofu_res = run_cli_process(
+      {"validate", cjk_tofu_draft.generic_string(), "--resource-root", data_root.generic_string(),
+       "--strict-portable", "--json"});
+  ASSERT_EQ(tofu_res.exit_code, 3);
+  const json tofu_json = json::parse(tofu_res.stdout_text);
+  EXPECT_FALSE(tofu_json.at("ok").get<bool>());
+  bool saw_fps_err = false;
+  bool saw_vol_err = false;
+  bool saw_glyph_err = false;
+  for (const auto& err : tofu_json.at("data").at("errors")) {
+    const std::string code = err.value("code", "");
+    const std::string path = err.value("path", "");
+    if (code == "UNKNOWN_FIELD" && path == "/canvas/fps") saw_fps_err = true;
+    if (code == "UNKNOWN_FIELD" && path == "/tracks/0/clips/0/volume") saw_vol_err = true;
+    if (code == "FONT_MISSING_GLYPHS" && path == "/tracks/0/clips/0/text") saw_glyph_err = true;
+  }
+  EXPECT_TRUE(saw_fps_err);
+  EXPECT_TRUE(saw_vol_err);
+  EXPECT_TRUE(saw_glyph_err);
+
+  // Even in default mode, an unrenderable Supplementary PUA-B glyph (U+10FFFD) fails FONT_MISSING_GLYPHS.
+  const std::filesystem::path pua_draft = tmp.dir / "unrenderable_pua.json";
+  write_file_text(
+      pua_draft,
+      "{\"version\":1,\"canvas\":{\"width\":1280,\"height\":720},\"assets\":{},\"tracks\":["
+      "{\"id\":\"v1\",\"kind\":\"video\",\"clips\":[{\"id\":\"t1\",\"type\":\"text\","
+      "\"text\":\"bad \xF4\x8F\xBF\xBD\",\"timeline\":{\"start\":0,\"end\":1000}}]}]}");
+  const ProcessResult pua_res = run_cli_process({"validate", pua_draft.generic_string(), "--json"});
+  ASSERT_EQ(pua_res.exit_code, 3);
+  const json pua_json = json::parse(pua_res.stdout_text);
+  EXPECT_FALSE(pua_json.at("ok").get<bool>());
 }
 
 TEST(YacutCli, InspectVideoAt500msJson) {

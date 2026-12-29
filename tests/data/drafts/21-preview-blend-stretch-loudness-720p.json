@@ -106,28 +106,20 @@
   "params": {
     "clips": {
       "v-blend-normal": {
-        "x": 0.15,
-        "y": 0.15,
         "scale": 0.70,
         "opacity": 0.85
       },
       "v-blend-screen": {
-        "x": 0.15,
-        "y": 0.15,
         "scale": 0.70,
         "opacity": 0.95,
         "blend_mode": "screen"
       },
       "v-blend-overlay": {
-        "x": 0.15,
-        "y": 0.15,
         "scale": 0.70,
         "opacity": 0.95,
         "blend_mode": "overlay"
       },
       "v-blend-softlight": {
-        "x": 0.15,
-        "y": 0.15,
         "scale": 0.70,
         "opacity": 0.95,
         "blend_mode": "soft_light"

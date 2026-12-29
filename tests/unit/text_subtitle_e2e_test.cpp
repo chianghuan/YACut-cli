@@ -215,7 +215,7 @@ TEST(TextSubtitleE2E, Stage1TextLayeredBetweenImageClipsAndBounds) {
       R"json({"id":"v_fg","kind":"video","clips":[{"id":"c_fg","type":"image","asset":"fg","layer":2,"timeline":{"start":0,"end":1000}}]})json"
       R"json(],"params":{"clips":{)json"
       R"json("c_txt":{"text_style":{"font_size":64,"color":"#FF0000FF"}},)json"
-      R"json("c_fg":{"scale_x":0.5,"scale_y":1.0,"x":0.5,"y":0.0})json"
+      R"json("c_fg":{"scale_x":0.5,"scale_y":1.0,"x":0.25,"y":0.0})json"
       R"json(}}})json";
 
   auto ed_ptr = create_loaded_editor(dir, draft_json);

@@ -102,6 +102,12 @@ void validate_track_params_section(const json& params, ValidatorContext& ctx) {
                     "Provide {\"volume\": 1.0, \"mute\": false}.");
       continue;
     }
+    static constexpr std::array<std::string_view, 4> kTrackParamFields = {
+        "volume", "mute", "text_style", "subtitle_position",
+    };
+    validate_known_fields(
+        it.value(), entry_ptr, kTrackParamFields, ctx,
+        "Allowed params.tracks.<id> fields: volume, mute, text_style, subtitle_position.");
     if (const json* vol = find_field(it.value(), "volume"); vol != nullptr) {
       validate_anim_double(*vol, join_ptr(entry_ptr, "volume"), 1.0,
                            /*require_non_negative=*/true, ctx);
@@ -120,8 +126,8 @@ void validate_track_params_section(const json& params, ValidatorContext& ctx) {
   }
 }
 
-void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
-                                 ValidatorContext& ctx) {
+void validate_single_clip_params(const json& cp, const std::string& clip_key,
+                                 const std::string& entry_ptr, ValidatorContext& ctx) {
   if (cp.is_null()) {
     return;
   }
@@ -131,6 +137,17 @@ void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
                   "Provide clip parameter fields inside an object.");
     return;
   }
+
+  static constexpr std::array<std::string_view, 21> kClipParamFields = {
+      "x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "flip_x",
+      "flip_y", "opacity", "crop_left", "crop_top", "crop_right", "crop_bottom", "blend_mode",
+      "volume", "mute", "fade_in", "fade_out", "text_style",
+  };
+  validate_known_fields(
+      cp, entry_ptr, kClipParamFields, ctx,
+      "Allowed params.clips.<id> fields: x, y, scale, scale_x, scale_y, rotation, anchor_x, "
+      "anchor_y, flip_x, flip_y, opacity, crop_*, blend_mode, volume, mute, fade_in, fade_out, "
+      "text_style.");
 
   for (const char* key :
        {"x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "opacity"}) {
@@ -201,6 +218,12 @@ void validate_single_clip_params(const json& cp, const std::string& entry_ptr,
 
   if (const json* ts = find_field(cp, "text_style"); ts != nullptr) {
     validate_text_style_params(*ts, join_ptr(entry_ptr, "text_style"), /*allow_spans=*/true, ctx);
+    if (ts->is_object()) {
+      if (const json* tf = find_field(*ts, "text");
+          tf != nullptr && tf->is_string() && !tf->get<std::string>().empty()) {
+        ctx.clip_params_with_text.insert(clip_key);
+      }
+    }
   }
 }
 
@@ -215,7 +238,7 @@ void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
     return;
   }
   for (auto it = p_clips->begin(); it != p_clips->end(); ++it) {
-    validate_single_clip_params(it.value(), join_ptr("/params/clips", it.key()), ctx);
+    validate_single_clip_params(it.value(), it.key(), join_ptr("/params/clips", it.key()), ctx);
   }
 }
 
@@ -230,6 +253,11 @@ void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
                   "Provide {\"bypass\": false, \"args\": {...}}.");
     return;
   }
+  static constexpr std::array<std::string_view, 2> kEffectParamFields = {"bypass", "args"};
+  validate_known_fields(
+      ep, entry_ptr, kEffectParamFields, ctx,
+      "Allowed params.effects.<id> fields are 'bypass' and 'args' (place named effect uniforms "
+      "inside \"args\": { ... }).");
 
   if (const json* bp = find_field(ep, "bypass");
       bp != nullptr && !bp->is_null() && !bp->is_boolean()) {
@@ -288,6 +316,10 @@ void validate_params(const json& root, ValidatorContext& ctx) {
                   "Provide {\"tracks\": {...}, \"clips\": {...}, \"effects\": {...}}.");
     return;
   }
+
+  static constexpr std::array<std::string_view, 3> kParamsFields = {"tracks", "clips", "effects"};
+  validate_known_fields(*params, "/params", kParamsFields, ctx,
+                        "Allowed params sections are 'tracks', 'clips', and 'effects'.");
 
   validate_track_params_section(*params, ctx);
   validate_clip_params_section(*params, ctx);

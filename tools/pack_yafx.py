@@ -212,7 +212,12 @@ def has_apple_metal_sdk(sdk: str) -> bool:
         )
         if res.returncode != 0:
             return False
-    return True
+    probe = subprocess.run(
+        ["xcrun", "-sdk", sdk, "metal", "--version"],
+        capture_output=True,
+        text=True,
+    )
+    return probe.returncode == 0
 
 
 # ---- Gate C: SPIR-V Binary Inspector -----------------------------------------

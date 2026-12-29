@@ -326,6 +326,7 @@ text::FontRegistrySnapshot register_and_prewarm_fonts(
   if (!runtime.font_registry) {
     return {};
   }
+  runtime.font_registry->clear_draft_fonts();
   bool any_registered = false;
   for (const auto& [font_id, entry] : font_assets) {
     if (entry.path.empty()) {
@@ -389,6 +390,13 @@ YACutEditor::YACutEditor(EditorConfig config)
   runtime_->working_hdr_passthrough =
       (config_.working_color_space == WorkingColorSpace::bt2020_hdr ||
        config_.working_color_space == WorkingColorSpace::aces_cg);
+  if (runtime_->font_registry) {
+    runtime_->font_registry->set_discovery_mode(config_.font_discovery_mode);
+    if (config_.enable_bundled_default_fonts) {
+      static_cast<void>(
+          runtime_->font_registry->register_bundled_default_fonts(config_.bundled_fonts_dir));
+    }
+  }
   player_->set_runtime_event_callback(
       [hub = runtime_events_](const RuntimeEvent& event) { hub->dispatch(event); });
 }
@@ -439,7 +447,14 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->runtime_->effect_packages =
       runtime_->effect_packages ? runtime_->effect_packages->clone_snapshot()
                                 : std::make_shared<effect::EffectPackageRegistry>();
-  copy->runtime_->font_registry = runtime_->font_registry;
+  if (copy->runtime_->font_registry) {
+    for (const auto& [font_id, entry] : content_.font_assets) {
+      if (!entry.path.empty()) {
+        static_cast<void>(
+            copy->runtime_->font_registry->register_font_path(font_id, entry.path, entry.face_index));
+      }
+    }
+  }
   if (auto tsnap = runtime_->text_snapshot.acquire()) {
     copy->runtime_->text_snapshot.publish(std::move(tsnap));
   }
@@ -725,7 +740,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       for (core::TransitionBindingSpec& tr : modifier.transitions) {
         if (failed_package_ids.count(tr.package_asset_id) > 0U) {
           tr.package_asset_id = 0;
-          tr.mode = "cross_dissolve";
+          tr.mode = "hard_cut";
         }
       }
     }

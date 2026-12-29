@@ -19,13 +19,17 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -165,7 +169,25 @@ struct ValidatorContext {
   std::unordered_map<std::string, AssetKind> asset_kinds;
   std::unordered_map<std::string, bool> asset_license_ack;
   std::unordered_map<std::string, std::string> asset_paths;
+  bool enforce_known_fields = true;
+  std::size_t bundled_font_count = 0;
   std::size_t default_subtitle_track_count = 0;
+
+  struct TextClipFontCheck {
+    std::string path;
+    std::string track_id;
+    std::string clip_id;
+    bool is_video_track = false;
+    bool has_text_content = false;
+  };
+  struct SubtitleTrackFontCheck {
+    std::string path;
+    bool has_external_asset = false;
+    bool has_inline_text = false;
+  };
+  std::vector<TextClipFontCheck> text_clip_checks;
+  std::vector<SubtitleTrackFontCheck> subtitle_track_checks;
+  std::unordered_set<std::string> clip_params_with_text;
 
   struct ClipMeta {
     std::string track_id;
@@ -238,6 +260,37 @@ void validate_text_style_params(const json& field, const std::string& ptr, bool 
                                 ValidatorContext& ctx);
 
 void validate_subtitle_position(const json& field, const std::string& ptr, ValidatorContext& ctx);
+
+inline void validate_known_fields(
+    const json& obj, const std::string& base_ptr, std::span<const std::string_view> allowed,
+    ValidatorContext& ctx, std::string_view default_hint = {},
+    const std::function<std::string(std::string_view)>& custom_hint = {}) {
+  if (!ctx.enforce_known_fields || !obj.is_object()) {
+    return;
+  }
+  for (auto it = obj.begin(); it != obj.end(); ++it) {
+    const std::string& key = it.key();
+    const bool known = std::any_of(allowed.begin(), allowed.end(),
+                                   [&](std::string_view k) { return k == key; });
+    if (known) {
+      continue;
+    }
+    std::string hint;
+    if (custom_hint) {
+      hint = custom_hint(key);
+    }
+    if (hint.empty()) {
+      hint = std::string(default_hint);
+    }
+    const std::string field_ptr =
+        (base_ptr.empty() || base_ptr == "/") ? join_ptr("", key) : join_ptr(base_ptr, key);
+    ctx.add_error(field_ptr, "UNKNOWN_FIELD",
+                  "Unknown or misplaced field '" + key + "' is not valid at this location in Draft v1.",
+                  std::move(hint));
+  }
+}
+
+void validate_font_requirements(ValidatorContext& ctx);
 
 void validate_clip_local_effects(const json& fx_arr, const std::string& fx_ptr, bool is_text_clip,
                                  ValidatorContext& ctx);

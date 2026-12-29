@@ -200,7 +200,7 @@ struct DraftTransition {
   std::string from_clip;
   std::string to_clip;
   // 对应 L3 assets{} 的素材 ID 或通过 EffectPackageRegistry 注册的逻辑 package_id；
-  // 为空或 "cross_dissolve" 表示内置叠化转场。
+  // 引用 L3 assets{} 中的外部 .yafx 包 ID 或已注册逻辑 package_id；为空或无有效包时执行硬切兜底。
   std::string asset_id;
   std::int64_t duration_ms = 0;
   // 原始剪辑点在转场窗口内的比例 ∈ [0.0, 1.0]（仅 handle 模式生效：0.5 居中，1.0 前置，0.0 后置）。

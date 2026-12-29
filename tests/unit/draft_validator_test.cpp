@@ -585,3 +585,109 @@ TEST(DraftValidator, HardenedSubtitleUtf8Woff2FontLicenseAndSpanEffects) {
   EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_redistribution_restricted", "/assets/f_ali"));
   EXPECT_TRUE(has_issue(lic, ValidationSeverity::warning, "font_redistribution_restricted", "/tracks/0/clips/3/font_family"));
 }
+
+TEST(DraftValidator, RejectsUnknownAndMisplacedFieldsWithActionableHints) {
+  constexpr std::string_view kMisplaced = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720, "fps": 60},
+    "assets": {"a1": "media/a.mp4"},
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "volume": 0.8,
+        "clips": [
+          {
+            "id": "c1",
+            "type": "video",
+            "asset": "a1",
+            "volume": 0.0,
+            "scale": 1.12,
+            "timeline": {"start": 0, "end": 2000},
+            "source": {"in": 0}
+          }
+        ]
+      }
+    ]
+  })json";
+
+  const ValidationReport rep = validate_draft_json(kMisplaced);
+  EXPECT_FALSE(rep.ok());
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "UNKNOWN_FIELD", "/canvas/fps"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "UNKNOWN_FIELD", "/tracks/0/volume"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "UNKNOWN_FIELD", "/tracks/0/clips/0/volume"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "UNKNOWN_FIELD", "/tracks/0/clips/0/scale"));
+
+  for (const ValidationIssue& i : rep.issues) {
+    if (i.path == "/canvas/fps") {
+      EXPECT_TRUE(i.hint.find("--fps") != std::string::npos);
+    } else if (i.path == "/tracks/0/clips/0/volume") {
+      EXPECT_TRUE(i.hint.find("/params/clips/c1/volume") != std::string::npos);
+    }
+  }
+
+  // Future schema version (> 1) keeps forward compatibility without UNKNOWN_FIELD errors.
+  constexpr std::string_view kFutureWithExtra = R"json({
+    "version": 2,
+    "future_top": true,
+    "canvas": {"width": 1280, "height": 720, "fps": 60},
+    "assets": {},
+    "tracks": []
+  })json";
+  const ValidationReport fut = validate_draft_json(kFutureWithExtra);
+  EXPECT_TRUE(fut.ok());
+  EXPECT_TRUE(has_issue(fut, ValidationSeverity::warning, "UNKNOWN_VERSION", "/version"));
+}
+
+TEST(DraftValidator, RejectsTextAndSubtitlesMissingBundledFontAsset) {
+  constexpr std::string_view kNoFontText = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {"s1": {"path": "subs/en.srt", "kind": "subtitle"}},
+    "tracks": [
+      {
+        "id": "v_txt",
+        "kind": "video",
+        "clips": [
+          {"id": "t1", "type": "text", "text": "Hello", "timeline": {"start": 0, "end": 1000}}
+        ]
+      },
+      {
+        "id": "sub_ext",
+        "kind": "subtitle",
+        "asset": "s1"
+      }
+    ]
+  })json";
+
+  // Default mode uses YACut's bundled OFL EN+ZH defaults + OS system fallback -> valid without kind:"font".
+  const ValidationReport default_rep = validate_draft_json(kNoFontText);
+  EXPECT_TRUE(default_rep.ok());
+
+  // Strict portable mode (require_bundled_fonts=true / --strict-portable) requires explicit kind:"font".
+  ValidationOptions strict_opts;
+  strict_opts.require_bundled_fonts = true;
+  const ValidationReport rep = validate_draft_json(kNoFontText, strict_opts);
+  EXPECT_FALSE(rep.ok());
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "MISSING_FONT_ASSET", "/tracks/0/clips/0"));
+  EXPECT_TRUE(has_issue(rep, ValidationSeverity::error, "MISSING_FONT_ASSET", "/tracks/1"));
+
+  // With require_bundled_fonts=true (--strict-portable), even setting font_family without a
+  // bundled kind:"font" asset is rejected as MISSING_FONT_ASSET.
+  constexpr std::string_view kFamilyOnlySub = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {},
+    "tracks": [{
+      "id": "sub1",
+      "kind": "subtitle",
+      "clips": [{"id": "c1", "type": "text", "text": "Hi", "font_family": "PingFang SC",
+                 "timeline": {"start": 0, "end": 1000}}]
+    }]
+  })json";
+  ValidationOptions burn_opts;
+  burn_opts.require_bundled_fonts = true;
+  const ValidationReport burn_rep = validate_draft_json(kFamilyOnlySub, burn_opts);
+  EXPECT_FALSE(burn_rep.ok());
+  EXPECT_TRUE(has_issue(burn_rep, ValidationSeverity::error, "MISSING_FONT_ASSET", "/tracks/0"));
+}

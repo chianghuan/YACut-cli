@@ -3,12 +3,13 @@
 
 #include "yacut/draft/draft_validator_internal.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstddef>
 #include <string>
 #include <string_view>
+
+#include "yacut/core/font_family_utils.hpp"
 
 namespace yacut::draft::validator_detail {
 namespace {
@@ -25,11 +26,6 @@ constexpr std::string_view kLatinSans = "Inter (OFL-1.1) or Roboto (Apache-2.0)"
 constexpr std::string_view kMono = "JetBrains Mono (OFL-1.1) or Sarasa Gothic (OFL-1.1)";
 constexpr std::string_view kEmoji = "Noto Color Emoji (OFL-1.1)";
 constexpr std::string_view kSerifLatin = "Noto Serif (OFL-1.1) or Noto Serif CJK (OFL-1.1)";
-
-// §5.3 Generic CSS/platform aliases that must NOT trigger font_not_bundled.
-constexpr std::array<std::string_view, 6> kGenericFontAliases = {
-    "sans-serif", "serif", "monospace", "system-ui", "emoji", "sans",
-};
 
 // §4 Table C + §5.3: High-risk proprietary / OS fonts (normalized lowercase names).
 constexpr std::array<FontRule, 42> kTableCExact = {{
@@ -101,17 +97,6 @@ std::string ascii_lower(std::string_view s) {
     out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   }
   return out;
-}
-
-bool is_generic_font_alias(std::string_view raw) {
-  const std::string low = ascii_lower(raw);
-  std::size_t b = 0;
-  std::size_t e = low.size();
-  while (b < e && std::isspace(static_cast<unsigned char>(low[b])) != 0) ++b;
-  while (e > b && std::isspace(static_cast<unsigned char>(low[e - 1])) != 0) --e;
-  const std::string_view trimmed(low.data() + b, e - b);
-  return std::any_of(kGenericFontAliases.begin(), kGenericFontAliases.end(),
-                     [&](std::string_view a) { return trimmed == a; });
 }
 
 std::string normalize_font_family(std::string_view raw) {
@@ -247,7 +232,7 @@ bool validate_strict_utf8(std::string_view s) noexcept {
 void emit_font_license_warnings(const std::string& label_name, const std::string& path_str,
                                 bool has_font_asset, bool license_ack, const std::string& ptr,
                                 ValidatorContext& ctx) {
-  if (!label_name.empty() && is_generic_font_alias(label_name)) return;
+  if (!label_name.empty() && core::is_generic_css_font_family(label_name)) return;
 
   std::string_view table_c_sugg = match_table_c(label_name);
   if (table_c_sugg.empty() && !path_str.empty()) {
@@ -403,6 +388,7 @@ void validate_asset_text_fields(const json& val, const std::string& asset_id,
   }
 
   if (kind == AssetKind::font) {
+    ++ctx.bundled_font_count;
     const std::string low_path = ascii_lower(path_str);
     if (low_path.ends_with(".woff2")) {
       ctx.add_error(join_ptr(entry_ptr, "path"), "UNSUPPORTED_FONT_FORMAT",
@@ -411,6 +397,44 @@ void validate_asset_text_fields(const json& val, const std::string& asset_id,
     }
     emit_font_license_warnings(font_family, path_str, /*has_font_asset=*/true, license_ack,
                                entry_ptr, ctx);
+  }
+}
+
+void validate_font_requirements(ValidatorContext& ctx) {
+  if (!ctx.options.require_bundled_fonts || ctx.bundled_font_count > 0U) {
+    return;
+  }
+
+  constexpr const char* kFontHint =
+      "Declare at least one .ttf/.otf/.ttc font file in top-level \"assets\" with "
+      "\"kind\": \"font\" (use a CJK-capable font such as Noto Sans CJK SC for Chinese text) "
+      "and reference it via \"font_asset\", or omit --strict-portable to use YACut's bundled "
+      "OFL default fonts (Inter + Noto Sans SC) and OS system fallback.";
+
+  for (const auto& req : ctx.text_clip_checks) {
+    const bool has_param_text =
+        (!req.clip_id.empty() && ctx.clip_params_with_text.count(req.clip_id) > 0U) ||
+        (!req.track_id.empty() && !req.clip_id.empty() &&
+         ctx.clip_params_with_text.count(req.track_id + "/" + req.clip_id) > 0U);
+    if (!req.has_text_content && !has_param_text) {
+      continue;
+    }
+    if (req.is_video_track) {
+      ctx.add_error(req.path, "MISSING_FONT_ASSET",
+                    "Strict portable validation requires an explicit bundled font asset "
+                    "(kind: \"font\") in top-level \"assets\" for text clips.",
+                    kFontHint);
+    }
+  }
+
+  for (const auto& sub : ctx.subtitle_track_checks) {
+    if (!sub.has_external_asset && !sub.has_inline_text) {
+      continue;
+    }
+    ctx.add_error(sub.path, "MISSING_FONT_ASSET",
+                  "Strict portable validation requires an explicit bundled font asset "
+                  "(kind: \"font\") in top-level \"assets\" for burned-in subtitle tracks.",
+                  kFontHint);
   }
 }
 

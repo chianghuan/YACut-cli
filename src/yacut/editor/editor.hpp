@@ -41,6 +41,7 @@
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/player.hpp"
 #include "yacut/export.hpp"
+#include "yacut/text/font_registry.hpp"
 
 namespace yacut::hal {
 class IAudioOutput;
@@ -132,6 +133,13 @@ struct EditorConfig {
   WorkingColorSpace working_color_space = WorkingColorSpace::bt709_sdr;
   // 显式输入/输出色彩管理配置（桌面端 OpenColorIO v2 + ACES 2.0 / 外部 .ocio / .cube LUT）。
   core::ColorManagementConfig color_management{};
+  // 字体发现与系统回落策略：默认启用 system_fallback（草稿字体 -> 随包 SIL OFL-1.1 默认英/中字体 -> OS 系统全语种字体兜底）；
+  // 设为 bundled_only 时物理切断 OS 系统字体访问（适用于云端/商业严控或跨机像素级确定性回归测试）。
+  text::FontDiscoveryMode font_discovery_mode = text::FontDiscoveryMode::system_fallback;
+  // 是否自动登记随包内置的 SIL OFL-1.1 默认英/中兜底字体（Inter-Variable.ttf + NotoSansSC-Regular.otf）。
+  bool enable_bundled_default_fonts = true;
+  // 可选：显式指定随包内置默认字体目录（为空时自动按 YACUT_FONTS_DIR 环境变量或 ../share/yacut/fonts 发现）。
+  std::string bundled_fonts_dir{};
 };
 
 class YACUT_API YACutEditor {

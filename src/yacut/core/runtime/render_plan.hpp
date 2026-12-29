@@ -147,7 +147,7 @@ struct CompositorLayerDesc {
 };
 
 struct TransitionOp {
-  std::string mode = "cross_dissolve";
+  std::string mode = "hard_cut";
   float progress = 0.0F;
   TrackId track_id = 0;
   // 输出画布：与 CompositorOp 同源（SequenceSpec.canvas_*）。
@@ -222,7 +222,7 @@ struct TransitionBindingSpec {
   ClipId to_clip = 0;
   EffectId instance_id = 0;
   AssetId package_asset_id = 0;
-  std::string mode = "cross_dissolve";
+  std::string mode = "hard_cut";
 
   bool operator==(const TransitionBindingSpec&) const noexcept = default;
 };
@@ -237,9 +237,9 @@ struct TrackModifierSpec {
   PortIndex matte_source_port = 0;
   bool matte_invert = false;
 
-  // 交叠转场扩展：默认 cross_dissolve；支持按 (from_clip, to_clip) 绑定多条不同转场，
+  // 交叠转场扩展：无绑定包时默认 hard_cut 硬切兜底；支持按 (from_clip, to_clip) 绑定多条不同 .yafx 转场，
   // 未命中时回退 transition_mode；可选第 3/4 输入转场素材（如 Luma Wipe Matte / Overlay）。
-  std::string transition_mode = "cross_dissolve";
+  std::string transition_mode = "hard_cut";
   std::vector<TransitionBindingSpec> transitions;
   std::vector<Clip> transition_extra_clips;
 };

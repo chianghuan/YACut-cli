@@ -530,12 +530,12 @@ class PlanCompiler {
       } else if (!modifier->transition_mode.empty()) {
         trans.mode = modifier->transition_mode;
       } else {
-        trans.mode = "cross_dissolve";
+        trans.mode = "hard_cut";
       }
     } else {
       trans.mode = (modifier != nullptr && !modifier->transition_mode.empty())
                        ? modifier->transition_mode
-                       : std::string("cross_dissolve");
+                       : std::string("hard_cut");
     }
     trans.progress = progress;
     trans.track_id = track;

@@ -6,6 +6,7 @@ add_library(yacut_text STATIC
   subtitle_asr_json.cpp
   utf_utils.cpp
   font_face_loader.cpp
+  system_font_locator.cpp
   font_registry.cpp
   text_shaper.cpp
   text_layout.cpp
@@ -33,5 +34,22 @@ target_link_libraries(yacut_text
     yacut_libunibreak
     yacut_thorvg
 )
+
+if(WIN32)
+  target_sources(yacut_text PRIVATE platform/system_font_windows.cpp)
+  target_link_libraries(yacut_text PRIVATE dwrite)
+elseif(APPLE)
+  target_sources(yacut_text PRIVATE platform/system_font_apple.cpp)
+  target_link_libraries(yacut_text PRIVATE
+    "-framework CoreText"
+    "-framework CoreFoundation"
+  )
+elseif(ANDROID OR OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+  target_sources(yacut_text PRIVATE platform/system_font_mobile.cpp)
+  target_link_libraries(yacut_text PRIVATE ${CMAKE_DL_LIBS})
+elseif(UNIX)
+  target_sources(yacut_text PRIVATE platform/system_font_linux.cpp)
+  target_link_libraries(yacut_text PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 yacut_set_project_options(yacut_text)
