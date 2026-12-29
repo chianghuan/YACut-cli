@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "yacut/editor/editor.hpp"
 
@@ -69,6 +70,7 @@ class ExportRunner {
   std::int64_t elapsed_ms_ = 0;
   std::chrono::steady_clock::time_point started_at_{};
   std::string output_path_;
+  std::vector<std::string> sidecar_paths_;
   std::string preset_;
   std::string error_;
 };

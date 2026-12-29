@@ -3,6 +3,8 @@
 
 #include "preview_server/export_runner.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <utility>
@@ -129,6 +131,64 @@ void apply_request_overrides(const ExportRequest& req, yacut::editor::ExportConf
   }
 }
 
+std::vector<std::string> collect_sidecar_paths(const std::string& output_path,
+                                               yacut::editor::SubtitleSidecarFormat fmt) {
+  std::vector<std::string> out;
+  std::string ext;
+  switch (fmt) {
+    case yacut::editor::SubtitleSidecarFormat::srt:
+      ext = ".srt";
+      break;
+    case yacut::editor::SubtitleSidecarFormat::vtt:
+      ext = ".vtt";
+      break;
+    case yacut::editor::SubtitleSidecarFormat::ass:
+      ext = ".ass";
+      break;
+    case yacut::editor::SubtitleSidecarFormat::none:
+    default:
+      return out;
+  }
+
+  const fs::path target = path_from_utf8(output_path);
+  const fs::path dir = target.has_parent_path() ? target.parent_path() : fs::current_path();
+  const std::string stem = path_to_utf8(target.stem());
+  if (stem.empty()) {
+    return out;
+  }
+
+  auto to_lower = [](std::string s) {
+    for (char& ch : s) {
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+  };
+  const std::string stem_low = to_lower(stem);
+  const std::string exact_low = stem_low + ext;
+  const std::string prefix_low = stem_low + ".";
+
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(dir, ec)) {
+    if (ec) {
+      break;
+    }
+    if (!entry.is_regular_file(ec)) {
+      continue;
+    }
+    const std::string name_low = to_lower(path_to_utf8(entry.path().filename()));
+    const bool exact_match = (name_low == exact_low);
+    const bool multi_match =
+        name_low.size() > prefix_low.size() + ext.size() &&
+        name_low.compare(0, prefix_low.size(), prefix_low) == 0 &&
+        name_low.compare(name_low.size() - ext.size(), ext.size(), ext) == 0;
+    if (exact_match || multi_match) {
+      out.push_back(path_to_utf8(entry.path()));
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
 const char* export_state_str(yacut::editor::ExportState st) noexcept {
   switch (st) {
     case yacut::editor::ExportState::running:
@@ -195,6 +255,7 @@ std::string ExportRunner::status_json() const {
   j["bytes_written"] = bytes_written_;
   j["elapsed_ms"] = elapsed_ms_;
   j["output_path"] = output_path_;
+  j["sidecar_paths"] = sidecar_paths_;
   j["preset"] = preset_;
   if (error_.empty()) {
     j["error"] = nullptr;
@@ -277,6 +338,7 @@ void ExportRunner::emit_status_locked() {
   j["bytes_written"] = bytes_written_;
   j["elapsed_ms"] = elapsed_ms_;
   j["output_path"] = output_path_;
+  j["sidecar_paths"] = sidecar_paths_;
   j["preset"] = preset_;
   if (error_.empty()) {
     j["error"] = nullptr;
@@ -326,6 +388,7 @@ bool ExportRunner::start(std::unique_ptr<yacut::editor::YACutEditor> cloned_edit
     elapsed_ms_ = 0;
     started_at_ = std::chrono::steady_clock::now();
     output_path_ = cfg.output_path;
+    sidecar_paths_.clear();
     preset_ = preset_name;
     error_.clear();
     running_.store(true, std::memory_order_relaxed);
@@ -385,6 +448,10 @@ bool ExportRunner::start(std::unique_ptr<yacut::editor::YACutEditor> cloned_edit
     static_cast<void>(exporter.wait());
     const auto final_snap = exporter.snapshot();
     static_cast<void>(shared_editor->detach_target());
+    std::vector<std::string> sidecars;
+    if (final_snap.state == yacut::editor::ExportState::completed) {
+      sidecars = collect_sidecar_paths(cfg.output_path, cfg.subtitle.sidecar_format);
+    }
 
     const auto finished_at = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(mutex_);
@@ -395,6 +462,7 @@ bool ExportRunner::start(std::unique_ptr<yacut::editor::YACutEditor> cloned_edit
     bytes_written_ = final_snap.bytes_written;
     elapsed_ms_ =
         std::chrono::duration_cast<std::chrono::milliseconds>(finished_at - started_at_).count();
+    sidecar_paths_ = std::move(sidecars);
     if (final_snap.state == yacut::editor::ExportState::failed && error_.empty()) {
       error_ = std::string(yacut::core::error_message(final_snap.error.error())) + " (code " +
                std::to_string(static_cast<int>(final_snap.error.error())) + ")";
