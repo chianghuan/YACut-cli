@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <vector>
 
@@ -39,6 +40,12 @@ const Clip* find_clip_by_id(const Timeline& tl, ClipId id) {
     }
   }
   return nullptr;
+}
+
+ClipId lookup_clip_id(const DraftIdRegistry& reg, std::string_view track_id,
+                      std::string_view clip_id) {
+  const auto found = reg.find_clip(DraftIdRegistry::make_clip_key({}, track_id, clip_id));
+  return found.has_value() ? *found : ClipId{0};
 }
 
 }  // namespace
@@ -310,8 +317,8 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
     ASSERT_TRUE(compiled.has_value());
     const LoadResult& res = compiled.value();
     EXPECT_TRUE(res.warnings.empty());
-    const ClipId c1_id = *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1"));
-    const ClipId c2_id = *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2"));
+    const ClipId c1_id = lookup_clip_id(reg, "v1", "c1");
+    const ClipId c2_id = lookup_clip_id(reg, "v1", "c2");
     const Clip* c1 = find_clip_by_id(res.timeline, c1_id);
     const Clip* c2 = find_clip_by_id(res.timeline, c2_id);
     ASSERT_TRUE(c1 != nullptr && c2 != nullptr);
@@ -364,8 +371,8 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
     auto [compiled, reg] = run_alignment(0.0, 1.0, false, 1.0, false, EdgeOverflowPolicy::loop);
     ASSERT_TRUE(compiled.has_value());
     const LoadResult& res = compiled.value();
-    const Clip* c1 = find_clip_by_id(res.timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")));
-    const Clip* c2 = find_clip_by_id(res.timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
+    const Clip* c1 = find_clip_by_id(res.timeline, lookup_clip_id(reg, "v1", "c1"));
+    const Clip* c2 = find_clip_by_id(res.timeline, lookup_clip_id(reg, "v1", "c2"));
     ASSERT_TRUE(c1 != nullptr && c2 != nullptr);
     EXPECT_EQ(clip_end(*c1).count(), ms(4200).count());
     EXPECT_EQ(c2->timeline_start.count(), ms(3000).count());
@@ -378,8 +385,8 @@ TEST(DraftTransition, HandleExpansionAlignmentSpeedReversedAndRenderPlan) {
     auto [compiled, reg] = run_alignment(1.0, 1.0, false, 1.0, false, EdgeOverflowPolicy::freeze_edge);
     ASSERT_TRUE(compiled.has_value());
     const LoadResult& res = compiled.value();
-    const Clip* c1 = find_clip_by_id(res.timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")));
-    const Clip* c2 = find_clip_by_id(res.timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
+    const Clip* c1 = find_clip_by_id(res.timeline, lookup_clip_id(reg, "v1", "c1"));
+    const Clip* c2 = find_clip_by_id(res.timeline, lookup_clip_id(reg, "v1", "c2"));
     ASSERT_TRUE(c1 != nullptr && c2 != nullptr);
     EXPECT_EQ(clip_end(*c1).count(), ms(3000).count());
     EXPECT_EQ(c2->timeline_start.count(), ms(1800).count());
@@ -424,8 +431,8 @@ TEST(DraftTransition, HandlePreventsThreeWayOverlapWithWarning) {
   }
 
   // 对称比例裁剪：c1 延展至 2500ms，c3 前伸至 2500ms，在 2500ms 处无缝切换。
-  const Clip* c1 = find_clip_by_id(loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")));
-  const Clip* c3 = find_clip_by_id(loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c3")));
+  const Clip* c1 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c1"));
+  const Clip* c3 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c3"));
   ASSERT_TRUE(c1 != nullptr && c3 != nullptr);
   EXPECT_EQ(clip_end(*c1).count(), ms(2500).count());
   EXPECT_EQ(c3->timeline_start.count(), ms(2500).count());
@@ -457,9 +464,9 @@ TEST(DraftTransition, RippleExpansionShiftsSubsequentClipsAndClampsExcessDuratio
   ASSERT_TRUE(loaded.has_value());
   EXPECT_TRUE(loaded.value().warnings.empty());
 
-  const Clip* c1 = find_clip_by_id(loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")));
-  const Clip* c2 = find_clip_by_id(loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
-  const Clip* c3 = find_clip_by_id(loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c3")));
+  const Clip* c1 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c1"));
+  const Clip* c2 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c2"));
+  const Clip* c3 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c3"));
   ASSERT_TRUE(c1 != nullptr && c2 != nullptr && c3 != nullptr);
 
   // 总时长由 9000ms 缩为 7800ms；c2 与 c3 整体左移 1200ms，源区间原封不动。
@@ -496,7 +503,7 @@ TEST(DraftTransition, RippleExpansionShiftsSubsequentClipsAndClampsExcessDuratio
   const auto clamped = load_draft(excess_json, paths, opener, &reg2);
   ASSERT_TRUE(clamped.has_value());
   EXPECT_FALSE(clamped.value().warnings.empty());
-  const Clip* b2 = find_clip_by_id(clamped.value().timeline, *reg2.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
+  const Clip* b2 = find_clip_by_id(clamped.value().timeline, lookup_clip_id(reg2, "v1", "c2"));
   ASSERT_TRUE(b2 != nullptr);
   EXPECT_EQ(b2->timeline_start.count(), ms(0).count());
   EXPECT_EQ(clamped.value().timeline.duration().count(), ms(2000).count());
@@ -539,9 +546,9 @@ TEST(DraftTransition, CompanionAudioSyncAndCrossfadeFloorPreservedOnL1Update) {
   EXPECT_TRUE(loaded.value().warnings.empty());
 
   const TrackId t_id = loaded.value().track_ids.at("v1");
-  const ClipId c1_id = *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1"));
-  const ClipId c2_id = *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2"));
-  const ClipId c3_id = *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c3"));
+  const ClipId c1_id = lookup_clip_id(reg, "v1", "c1");
+  const ClipId c2_id = lookup_clip_id(reg, "v1", "c2");
+  const ClipId c3_id = lookup_clip_id(reg, "v1", "c3");
   const Clip* c1 = find_clip_by_id(loaded.value().timeline, c1_id);
   const Clip* c2 = find_clip_by_id(loaded.value().timeline, c2_id);
   const Clip* c3 = find_clip_by_id(loaded.value().timeline, c3_id);
@@ -707,8 +714,7 @@ TEST(DraftTransition, BigNumberUnsignedAboveInt64MaxAndOverflowPolicyPreference)
   EXPECT_FALSE(bn.negative);
   EXPECT_EQ(bn.to_string(), std::string("18446744073709551615"));
 
-  const Clip* c2 = find_clip_by_id(
-      loaded.value().timeline, *reg.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c2")));
+  const Clip* c2 = find_clip_by_id(loaded.value().timeline, lookup_clip_id(reg, "v1", "c2"));
   ASSERT_TRUE(c2 != nullptr);
   EXPECT_EQ(c2->overflow_policy, EdgeOverflowPolicy::freeze_edge);
 }

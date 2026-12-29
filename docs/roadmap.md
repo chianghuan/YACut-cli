@@ -2,7 +2,7 @@
 
 > **愿景**：打造一套 **视频 + 音频 + 特效** 三位一体的 **Agent-Native 跨平台 NLE 引擎与 CLI 工具链**——不仅让 AI Agent 能看、能听、能编排剪辑和导出成片，还能基于用户素材自主创作、校验并生产可跨端复用的特效与转场资产。
 >
-> **基线日期**：2026-12-29（严格对照当前仓库真实源码与实测结果维护；下一阶段高优工作重点见 [next_priorities.md](next_priorities.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，文字与字幕架构见 [subtitle_and_font_design.md](subtitle_and_font_design.md)，跨平台生命周期恢复与断点续导见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，iOS 15+ 工程与 SDK 见 [proj/iOS/README.md](../proj/iOS/README.md)，Android 8.0+ 工程与 SDK 见 [proj/Android/README.md](../proj/Android/README.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
+> **基线日期**：2026-12-30（严格对照当前仓库真实源码与实测结果维护；下一阶段高优工作重点见 [next_priorities.md](next_priorities.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，文字与字幕架构见 [subtitle_and_font_design.md](subtitle_and_font_design.md)，跨平台生命周期恢复与断点续导见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，iOS 15+ 工程与 SDK 见 [proj/iOS/README.md](../proj/iOS/README.md)，Android 8.0+ 工程与 SDK 见 [proj/Android/README.md](../proj/Android/README.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
 
 ---
 
@@ -45,7 +45,7 @@
   - **iOS 15+ 原生平台、模块化 SDK 与 Preview App（详见 [proj/iOS/README.md](../proj/iOS/README.md)）**：已落地 `src/yacut/platform/ios/`（`IosVideoSurface` / `IosAudioOutput` + 复用 `platform/apple/` Metal/VideoToolbox/AudioToolbox/ImageIO）、`proj/iOS/YACut.xcworkspace`、模块化 ObjC/Swift `YACut.framework`（支持 `import YACut` 与 `build_xcframework.sh` 双切片打包）及纯 Swift `YACutPreview` App（含生命周期挂起恢复、退后台 `beginBackgroundTask` 断点续导与 `render.*`/`audio.*` + `YACutPerfMetric` 性能监控）。
   - **Android 8.0+ 原生平台、Kotlin/JNI SDK 与 Compose Preview App（Phase 4 已完成，详见 [proj/Android/README.md](../proj/Android/README.md)）**：已落地 `src/yacut/platform/android/`（`AndroidVideoSurface` `VK_KHR_android_surface` 零回读 Vulkan + `ANativeWindow_lock` CPU 回退、`AAudioOutput` 低延迟音频与断连自愈、`MediaCodecVideoDecoder`/`MediaCodecVideoEncoder` 及纯 LGPL FFmpeg 自动回落）、`proj/Android/`（`:yacut-sdk` Kotlin/JNI AAR + `:app` Jetpack Compose Preview App，`minSdk=26`、`compileSdk=35`、`arm64-v8a` 16KB 页对齐，含 `render.*`/`audio.*` + `YACutPerfMetric` 性能 HUD、Surface 同步解绑与断点续导）及 `scripts/android/build-ffmpeg-android.sh`（纯 LGPL FFmpeg 7.1.1 交叉编译）。
   - **C++20 SDK、多编译器质量门禁与 Sanitizer/Fuzz 体系**：已落地单目标 `YACut::yacut` SDK（统一 `YACUT_API` 导出宏 + `FILE_SET HEADERS` 传递头文件闭环 + `find_package(YACut CONFIG REQUIRED)` 安装包）、MSVC `/W4 /WX` 零告警编译、`clang-tidy-diff.py` 增量静态检查、`jscpd-check.py` 重复度双门禁、10 档 CMake 预设（含 `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`）+ 6 个 Fuzz 目标 + `tests/lsan.supp` / `tests/tsan.supp` 抑制基线，以及发版预设 `YACUT_RELEASE_ASSERT_OCIO=ON` 强制校验。
-  - **YACut Review Deck 与三件套 Agent 生态（已落地）**：内置 `yacut preview-server`（零三方网络依赖回环 HTTP + RFC 6455 WS、GPU 离屏编码 `YCFR` 帧流、原生声卡主时钟、20s 休眠释 GPU/60m 链接保活重连自动唤醒、`agent_status` 实时事件广播）与 `yacut preview open / notes / clear-notes / status / stop`（支持 `--open-browser`）；配套 MIT 许可 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（单文件 Web 审片壳、零按钮点选/闭合划圈/画框手势、三阶段状态条、14 平台纯 CLI 零 MCP Skill + Antigravity 原生 `aux_pane` MCP App）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（剪辑审美护栏、快慢分流导演 SOP 与 5 套行业模板上游源仓，内置合入 `YACut-plugin` `references/craft/` 一体化分发）。
+  - **YACut Review Deck 与三件套 Agent 生态（已落地）**：内置 `yacut preview-server`（零三方网络依赖回环 HTTP + RFC 6455 WS、GPU 离屏编码 `YCFR` 帧流、原生声卡主时钟、`ThumbnailService` + `MediaGrabber` L1 内存 LRU / L2 磁盘缩略图缓存、后台离线导出与 `ExportRunner`、实时预览分辨率/帧率切换、20s 休眠释 GPU/60m 链接保活重连自动唤醒、`agent_status` 实时事件广播）与 `yacut preview open / notes / clear-notes / status / stop`（支持 `--open-browser`）；配套 MIT 许可 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（单文件 Web 审片壳：多轨缩略图时间轴含可调高度/10ms 缩放/点击片段·特效·转场批注、零按钮画布点选/闭合划圈/画框手势、15 语种 i18n 含区域平台预设与 RTL、离线导出弹窗含 ProRes 默认 SRT 旁挂与字幕旁挂选项、音量控制、画布工具预留槽位、三阶段状态条、14 平台纯 CLI 零 MCP Skill + Antigravity 原生 `aux_pane` MCP App）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（剪辑审美护栏、快慢分流导演 SOP 与 5 套行业模板上游源仓，内置合入 `YACut-plugin` `references/craft/` 一体化分发）。
   - **鸿蒙（OHOS）与 Android 进阶零拷贝**：核心层零平台依赖，`platform/ohos` 目前为目录与构建占位；Android Phase 4 基础原生后端已落地，后续按需推进 `AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder`。
 - **长期性能基准与内存回归体系**：
   - [`benchmarks/`](../benchmarks/README.md) 维护模块化 `yacut_benchmark` 套件（微基准 / GPU 1080p 色转·回读·65³ LUT / Lottie / Headless 播放 TTFF·Seek·掉帧卡顿遥测 / Scrub / 抽帧 / 导出 + VSS·RSS·PSS·GPU Alloc 内存水位）与自动化回归对比工具，各平台基线与历史快照见 [`benchmarks/reports/INDEX.md`](../benchmarks/reports/INDEX.md)。
@@ -179,13 +179,13 @@ flowchart LR
 
 ## 4. 当前真实缺口与里程碑映射总览
 
-> 下表仅列出截至 2026-12-29 **尚未完成**的缺口；近期高优排期见 [next_priorities.md](next_priorities.md)。
+> 下表仅列出截至 2026-12-30 **尚未完成**的缺口；近期高优排期见 [next_priorities.md](next_priorities.md)。
 
 | 缺口类别 | 具体能力 | 归属阶段 |
 | --- | --- | --- |
 | Agent 分发与评测 | `YACut-cli` 跨平台预编译发行包（GitHub Releases / Homebrew / Scoop）、审核复现套件与端到端评测（三仓 Skill 与 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 |
 | 渲染与特效 | 内置运行期 Shader 编译器（`glslang` + `SPIRV-Cross`）、`inline_effect` 与特效生产 CLI（`yacut effect check/pack`） | [next_priorities.md](next_priorities.md) P0-2 / Milestone 3 |
-| 协同审片进阶 | Review Deck `hit_test` 对象拾取、带笔迹快照回传、时间轴缩略图、桌面 `--watch` 与 A/B 对比（[preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
+| 协同审片进阶 | Review Deck `hit_test` 画布对象拾取、带笔迹快照回传、桌面 `--watch`、A/B 对比、安全区叠层与画布工具（比例/背景/封面）实装（多轨缩略图时间轴、实时预览画质/帧率切换、离线导出弹窗与 15 语种 i18n 已落地，详见 [preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
 | 渲染与特效 | 遮罩与调节层（替换 `MaskApplyOp` 透传、接入调节层/跨轨遮罩）与 360° Reframe | [next_priorities.md](next_priorities.md) P1-4 / Milestone 3 |
 | 视觉智能 | 色度抠像（Chroma Key）、AI 智能抠图（Alpha Matting）与运动跟踪 | Milestone 3 |
 | 专业音频与语音 | Audio Ducking、SIMD/`vDSP` 混音、独立音频 CLI 与 STT/TTS | Milestone 4 |

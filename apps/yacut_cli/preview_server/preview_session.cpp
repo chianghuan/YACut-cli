@@ -53,8 +53,10 @@ PreviewDims compute_preview_dims(std::uint32_t canvas_w, std::uint32_t canvas_h,
   auto align_even = [](std::uint32_t v) noexcept -> std::uint32_t {
     return std::max<std::uint32_t>(2U, v & ~1U);
   };
-  out.width = align_even(static_cast<std::uint32_t>(std::lround(canvas_w * out.scale)));
-  out.height = align_even(static_cast<std::uint32_t>(std::lround(canvas_h * out.scale)));
+  out.width = align_even(
+      static_cast<std::uint32_t>(std::lround(static_cast<float>(canvas_w) * out.scale)));
+  out.height = align_even(
+      static_cast<std::uint32_t>(std::lround(static_cast<float>(canvas_h) * out.scale)));
   return out;
 }
 

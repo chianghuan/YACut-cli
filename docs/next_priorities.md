@@ -1,6 +1,6 @@
 # YACut.CLI 下一阶段工作重点（Next Priorities）
 
-> **基线日期**：2026-12-29（基于 `master` 最新基线，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器，以及 **YACut Review Deck + `yacut preview` 纯 CLI 审片闭环 + 三件套生态 `YACut-cli` / `YACut-plugin` / `YACut-craft`**）
+> **基线日期**：2026-12-30（基于 `master` 最新基线，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器，以及 **YACut Review Deck（多轨缩略图时间轴 / 15 语种 i18n / 实时预览画质切换 / 后台离线导出弹窗）+ `yacut preview` 纯 CLI 审片闭环 + 三件套生态 `YACut-cli` / `YACut-plugin` / `YACut-craft`**）
 > **定位**：随着引擎底层、全端底座与三件套 Agent 审片闭环全面成型，下一阶段的核心目标聚焦于 **“打通外部用户一键安装分发（Prebuilt Releases） + 落地 AI 实时 Shader 创作（`inline_effect`） + Review Deck `hit_test` 精准拾取”**。
 > **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[advanced_color_grading_design.md](advanced_color_grading_design.md)、[platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md)、[external_plugin_design.md](external_plugin_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
@@ -13,7 +13,7 @@
 | **P0-1** | **官方 Agent 三件套与审片闭环（✅ 核心落地 / 🟡 待预编译发版）** | `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App）+ `YACut-craft`（剪前六步导演 SOP/审美护栏/5 套弹性模板/分层配对强警告）+ 引擎侧防翻车加固（中心锚点缩放、随包 SIL OFL 中英默认兜底字体 `Inter` + `Noto Sans SC` 与全语种 OS 原生系统字体回落、`FONT_MISSING_GLYPHS` 真缺字拦截、`UNKNOWN_FIELD` 错位字段强校验） | 本地闭环与校验护栏已全部跑通；**下一步关键前置是发布 `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）** 与端到端评测/提审 |
 | **P0-2** | **内置运行期 Shader 编译器 + `inline_effect`（⏭️ 下一核心主线）** | 静态内嵌 `glslang` + `SPIRV-Cross`，支持 AI 实时生成 GLSL 字符串直接编译绑定到 `EffectOp`，零外部工具 | 补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
 | **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
-| **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + 视觉批注快照 + 时间轴缩略图）** | 接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选高亮与 `clip_id` 附着便签；画框/套索批注自动落盘“带笔迹当帧 PNG 快照（`annotated_image_path`）”回传 VLM；新增独立 HTTP 时间轴缩略图（视口 LIFO 取消 + I-Frame CPU 软解 + 磁盘缓存）并规划多宫格分级解码策略 | 让 AI 修改兼具对象级 `clip_id` 精度与零误差多模态看图理解，同时安全承载时间轴缩略图与多路画格并发 |
+| **P1-3** | **YACut Review Deck 进阶（`hit_test` 拾取 + 视觉批注快照 + `--watch` / A·B 对比）** | 在已落地的多轨缩略图时间轴（`MediaGrabber` + L1/L2 缓存、10ms 缩放、点击批注）、实时预览分辨率/帧率切换、后台离线导出弹窗与 15 语种 i18n 基础上，接通引擎 `hit_test` / `query_clip_bounds` 实现画布点选高亮与 `clip_id` 附着便签；画框/套索批注自动落盘“带笔迹当帧 PNG 快照（`annotated_image_path`）”回传 VLM；补齐 `--watch` 热重载、A/B 对比、安全区叠层与画布工具预留项（比例/背景/封面）实装 | 让 AI 修改兼具对象级 `clip_id` 精度与零误差多模态看图理解，补齐审片最后一公里 |
 | **P1-4** | **`MaskApplyOp` 遮罩与调节层** | 替换 `eval_mask_apply` 透传占位，落地 GPU Alpha/Luma 遮罩、跨轨蒙版与调节层 | 补齐短视频与动态图形（文字镂空、圆角卡片裁视频、局部调色）最后一块高频视觉短板 |
 | **P1-5** | **高级色彩能力与色度抠像（Color Grading & Chroma Key）** | 落地 Log/Oklab 空间高阶直方图调色（色阶/曲线、镜头间 Shot Match、自动曝光/白平衡、CLAHE 去雾、防闪烁 2-Pass/LUT 策略）与绿/蓝幕 Chroma Key（含 Despill 与羽化，详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)） | 为 AI 自动成片补齐多机位统一影调、参考图一键仿色与专业绿幕合成能力 |
 | **P1-6** | **图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）** | 按 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md) 的商用许可红线，通过外部算法插件/平台原生框架接入人像与主体抠图（Alpha Matting）、目标跟踪/稳像配准、OCR 与语音降噪/STT/TTS | 严守核心引擎零 GPL/CC-BY-NC 污染，按需扩展高阶视觉/音频智能剪辑能力 |
@@ -95,16 +95,16 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 ---
 
-## P1-3：YACut Review Deck 进阶（`--watch` 热重载 + `hit_test` 拾取 + 视觉批注快照 + 时间轴缩略图）
+## P1-3：YACut Review Deck 进阶（`--watch` 热重载 + `hit_test` 拾取 + 视觉批注快照 + A/B 对比）
 
 ### 背景与动机
-需求已在 [preview_reviewer_requirements.md](preview_reviewer_requirements.md) 定稿，且底层 `YACutEditor::load()` L1/L2/L3 降级热更、`update_params()` 和线程安全 `hit_test()` / `query_clip_bounds()` 均已实现，仅差 Web Review Deck / MCP App 与桌面预览宿主最后一公里增强。
+需求已在 [preview_reviewer_requirements.md](preview_reviewer_requirements.md) 定稿；Review Deck Web 审片台已落地多轨缩略图时间轴（`ThumbnailService` + `MediaGrabber` L1 内存 LRU / L2 磁盘缓存、可调高度、10ms 刻度缩放、点击片段/特效/转场批注）、画布点选/框选/套索标注、15 语种 i18n（含区域平台预设与 RTL）、实时预览分辨率/帧率切换、离线导出弹窗（含 ProRes 默认 SRT 旁挂与字幕旁挂选项）及音量控制；底层 `YACutEditor::load()` L1/L2/L3 降级热更、`update_params()` 和线程安全 `hit_test()` / `query_clip_bounds()` 也均已实现，剩余高阶审片交互最后一公里增强。
 
 ### 核心交付
 - **`--watch <draft.json>` 毫秒级热重载**（`apps/preview_common/` + `apps/macos_preview/` + `apps/windows_preview/`）：文件变更防抖监听、L1 参数变更零停播热刷、L2/L3 变更保持当前播放头自动重刷首帧、校验失败时在 HUD 保留旧画面并展示结构化错误；
 - **逐帧步进与画布 `hit_test` 对象拾取**：点击或框选画布触发 `hit_test()` / `query_clip_bounds()` 高亮目标图层外框，自动将批注绑定至精确 `clip_id + track_id + 时间码 + 归一化包围盒`（桌面端同步支持一键复制结构化剪贴板片段）；
 - **视觉批注光栅化快照回传（受 `fframes` Review UI 启发）**：当用户在 Review Deck 画框、手绘闭合套索或打点提交修改意见时，除结构化 JSON 坐标与命中 `clip_id` 外，自动将“当前视频帧 + 用户标注笔迹”光栅化合成为本地临时 PNG，并在 `yacut preview notes --json` / MCP `get_review_notes` 中附带 `annotated_image_path`，供多模态 Agent 直接读图实现零歧义空间理解；
-- **独立 HTTP 时间轴缩略图与 A/B 对比**：基于视口 LIFO 取消队列 + I-Frame CPU 软解 + 本地磁盘缓存提供流畅时间轴缩略图条，并支持修改前后同帧 A/B 快速比对。
+- **A/B 对比、安全区叠层与画布工具实装**：支持修改前后同帧 A/B 快速比对、平台安全区参考线叠层，并将 Review Deck 底部已预留的画布工具槽位（画幅比例 / 背景 / 封面）接入真实后端能力。
 
 ---
 

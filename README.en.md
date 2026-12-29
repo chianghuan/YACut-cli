@@ -76,8 +76,7 @@ flowchart LR
   classDef core fill:#C83228,stroke:#BF222B,stroke-width:2px,color:#FFFFFF
 
   class A1,A2,A3 caller
-  class SDK,CLI deliverable
-  class DECK planned
+  class SDK,CLI,DECK deliverable
   class ENG core
 
   style Callers fill:transparent,stroke:#8B949E,stroke-width:1px
@@ -90,7 +89,7 @@ flowchart LR
 | :--- | :--- | :--- | :---: |
 | **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR (16 KB aligned) | Embeddable cross-platform editing engine: real-time GPU preview, frame grabbing, resumable export, canvas picking, telemetry, and in-process AI CLI session | ✅ |
 | **YACut CLI** | Standalone headless binary `yacut` / `yacut.exe` (macOS / Windows / Linux) | Built for AI Agents & automation: media probing, contact sheets, audio analysis, field-level validation, and 5 workflow / 17 platform export presets | ✅ |
-| **YACut Review Deck** | Built-in `yacut preview` (`open` / `notes` / `clear-notes` / `status` / `stop`) + `yacut preview-server` + single-file Web UI | Live local reviewer for AI editing loops: GPU compositing + native audio master clock, zero-button gesture annotations (pin / closed lasso / rect); zero-MCP pure-CLI for WorkBuddy / Doubao Office / general agents, native right `aux_pane` MCP App for Antigravity ([spec](docs/preview_reviewer_requirements.md)) | ✅ |
+| **YACut Review Deck** | Built-in `yacut preview` (`open` / `notes` / `clear-notes` / `status` / `stop`) + `yacut preview-server` + single-file Web UI | Live local reviewer for AI editing loops: GPU compositing + native audio master clock, multi-track thumbnail timeline (`MediaGrabber` + L1/L2 cache, resizable height, 10 ms zoom, click-to-note on clips/effects/transitions), canvas pin/rect/lasso annotations, 15-locale i18n (regional platform presets + RTL), live preview resolution/FPS switcher, offline Export Popover (with ProRes default SRT sidecar & subtitle sidecar options), and volume control; zero-MCP pure-CLI for WorkBuddy / Doubao Office / general agents, native right `aux_pane` MCP App for Antigravity ([spec](docs/preview_reviewer_requirements.md)) | ✅ |
 
 ---
 
@@ -197,7 +196,7 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 | **Android 8.0+** (SDK / Preview App) | ✅ | Kotlin AAR (16 KB aligned), Vulkan + MediaCodec + AAudio with pure-LGPL fallback, embedded AI CLI, preview app |
 | **HarmonyOS NEXT** | 🚧 | `platform/ohos/` (OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`) and `proj/OHOS/` HAR/N-API SDK landed (pending OHOS NDK/device verification) |
 | **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | ✅ | MIT multi-platform plugin repo: unified 8-step `yacut-editor` skill (bundling `YACut-craft` + 5 industry templates + long-form scaling playbook) + **YACut Review Deck** loop across 14 pure-CLI zero-MCP clients & Antigravity `aux_pane` MCP App (marketplace submissions in progress) |
-| **Review Deck** | ✅ | `yacut preview-server` (zero-dependency local HTTP/WS JPEG frame stream + native audio master clock) + single-file Web UI with pin/closed-lasso/rect annotations and "Apply Now" AI loop (🚧 `--watch` file watcher & A/B compare planned) |
+| **Review Deck** | ✅ | `yacut preview-server` (zero-dependency local HTTP/WS JPEG frame stream + native audio master clock + `MediaGrabber` L1/L2 thumbnail cache + background offline export) + single-file Web UI: multi-track thumbnail timeline (resizable height, 10 ms zoom, click-to-note on clips/effects/transitions), canvas pin/closed-lasso/rect annotations, 15-locale i18n (regional platform presets + RTL), live preview resolution/FPS switcher, offline Export Popover (presets + subtitle sidecar option), volume control, reserved canvas tool slots (aspect ratio/background/cover), and "Apply Now" AI loop (🚧 `--watch` file watcher, `hit_test` object picking & A/B compare planned) |
 | **Prebuilt Binaries / Homebrew & Scoop** | 🚧 | Cross-platform release packaging and package-manager distribution channels in progress |
 
 ### Core Capabilities

@@ -155,7 +155,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | **H.264** | 优先 `libx264`（GPL）→ 回退 `libopenh264`（BSD-2） | 屏蔽 `libx264`，**仅探测 `libopenh264`（BSD-2，无 B 帧）** | `YUV420P`（8-bit） |
 | **HEVC** | `libx265`（GPL，8-bit） | **显式返回 `unsupported_format`**，严禁回落 GPL `libx265` | `YUV420P`（8-bit；10-bit HEVC 须走硬编） |
-| **AV1** | `libsvtav1`（SVT-AV1，BSD-3 + 免专利）→ `libaom-av1`（BSD-2） | 同左（商业闭源无 GPU 主力软编） | `YUV420P`（8-bit）/ `YUV420P10LE`（10-bit） |
+| **AV1** | `libsvtav1`（SVT-AV1，BSD-3 + 免专利）→ `libaom-av1`（BSD-2） | 同左（商业闭源无 GPU 主力软编） | `YUV420P`（8-bit）/ `YUV420P10LE`（10-bit）；SVT-AV1 v4+ 在 VBR/CBR 模式下拒绝 `rc_max_rate`/`rc_min_rate`/`rc_buffer_size`，软编器自动跳过这些 VBV 参数以兼容 VBR/CBR |
 | **VP9** | `libvpx-vp9`（BSD-3 + 免专利） | 同左 | 8/10-bit `YUV420P`/`YUV420P10LE`；**带 Alpha 时启用双路同步 `libvpx-vp9`**（见 6.3 节） |
 | **ProRes** | `prores_ks`（回退 `prores_aw`，LGPL v2.1+） | 同左 | 422 族输出 `YUV422P10LE`；4444/4444 XQ 强制 `prores_ks` 输出 `YUVA444P10LE`（`alpha_bits=16`） |
 
@@ -173,7 +173,7 @@ flowchart LR
 2. **GPU 回读路径（软编、Alpha、异尺寸或直通回落场景）**：
    - **同尺寸且 `!preserve_alpha`**：优先调用 `IGpuContext::readback()` 将 GPU 纹理回读为 `NV12`（8-bit）或 `P010`（10-bit / HDR / ProRes），装入复用的 `yuv_pool` 后直接送 `FFmpegHwVideoEncoder` / `FFmpegSoftVideoEncoder` / `VideoToolboxVideoEncoder` / `MediaCodecVideoEncoder`（Android 当前即通过 Vulkan `readback.comp` 回读 `NV12` 送入 `MediaCodecVideoEncoder`）。当携带可选 `BakedColorLut3D` ODT 时，**Metal**（`texture3d`）与 **Vulkan**（`readback.comp` GPU 3D LUT 着色器）均已在 GPU 侧完成 3D LUT ODT 回读。
    - **同尺寸且 `preserve_alpha`（或 YUV 回读不支持）**：回读为 `BGRA8`（`preserve_alpha == true` 时做 Straight Alpha 反预乘并带出 Alpha 通道）。
-   - **异尺寸（导出分辨率 != `canvas`）**：GPU 纹理先回读为 `BGRA8`（应用 `output_color_lut` 与 `preserve_alpha`），再经 CPU `resample_bgra_frame` 按 `core::FillMode` 重采样后送编码器。
+   - **异尺寸（导出分辨率 != `canvas`）**：GPU 纹理先回读为 `BGRA8`（应用 `output_color_lut` 与 `preserve_alpha`），再经 CPU `resample_bgra_frame`（[`bgra_utils.cpp`](../src/yacut/editor/bgra_utils.cpp)，内置 1:1 `memcpy` 快路径与逐帧预计算 `O(dst_w)` 水平坐标/定点权重 LUT 双线性插值）按 `core::FillMode` 重采样后送编码器。
 
 ### 5.4 音频编码后端与纯音频 WAV 直写
 
@@ -280,8 +280,8 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | **自动档位** | `preset_auto` + `quality_preset`（`bitrate > 0` 时自动切 `vbr`） | 支持 CRF 的编码器映射等效 CRF（如 H.264 `28/23/19/15`、AV1 `45/36/30/24`、VP9 `40/32/26/18`）；OpenH264 走自动码率估算 | NVENC `rc=vbr`+`cq`；QSV `global_quality`；AMF `cqp`；MF `rate_control=quality`；VA-API `CQP`；V4L2 走 `bit_rate` | `kVTCompressionPropertyKey_Quality`（`0.35 / 0.55 / 0.72 / 0.88`），不支持时回落 `AverageBitRate` | `bitrate-mode = VBR (1)` + `estimate_auto_video_bitrate()` |
 | **恒定画质** | `constant_quality`（`quality` $\in [0, 1]$） | 线性映射 CRF（H.264/HEVC/AV1/VP9） | 映射 `qp`（14..42）至各厂商 CQ/CQP/Quality | `kVTCompressionPropertyKey_Quality`（回落 `AverageBitRate`） | `bitrate-mode = CQ (0)` |
-| **可变码率** | `vbr`（`bitrate` + `max_bitrate`，默认 1.5×） | `bit_rate` + `rc_max_rate` + `rc_buffer_size` | NVENC `rc=vbr`、QSV `bit_rate`/`rc_max_rate`、AMF `vbr_peak`、MF `u_vbr`、VA-API `VBR` | `AverageBitRate` + `DataRateLimits`（1s 窗口峰值） | `bitrate-mode = VBR (1)` + `bitrate` |
-| **恒定码率** | `cbr`（`bitrate`） | `bit_rate = rc_min_rate = rc_max_rate` + VBV | NVENC/AMF/MF/VA-API 各自 `cbr` 模式 + 峰值约束 | `AverageBitRate` + 等值 `DataRateLimits` | `bitrate-mode = CBR (2)` + `bitrate` |
+| **可变码率** | `vbr`（`bitrate` + `max_bitrate`，默认 1.5×） | `bit_rate` + `rc_max_rate` + `rc_buffer_size`（`libsvtav1` 仅设 `bit_rate`，兼容 SVT-AV1 v4+） | NVENC `rc=vbr`、QSV `bit_rate`/`rc_max_rate`、AMF `vbr_peak`、MF `u_vbr`、VA-API `VBR` | `AverageBitRate` + `DataRateLimits`（1s 窗口峰值） | `bitrate-mode = VBR (1)` + `bitrate` |
+| **恒定码率** | `cbr`（`bitrate`） | `bit_rate = rc_min_rate = rc_max_rate` + VBV（`libsvtav1` 仅设 `bit_rate`） | NVENC/AMF/MF/VA-API 各自 `cbr` 模式 + 峰值约束 | `AverageBitRate` + 等值 `DataRateLimits` | `bitrate-mode = CBR (2)` + `bitrate` |
 | **速度预设** | `speed_preset`（`fast / balanced / quality`） | x264/x265 `veryfast/medium/slow`；SVT-AV1 `10/8/6`；VP9 `cpu-used 6/4/2` | NVENC `p1/p4/p6`；QSV `veryfast/medium/slow`；AMF `speed/balanced/quality` | `RealTime = false`（离线高质量模式） | 沿用设备默认硬编配置 |
 | **GOP / 全 I 帧** | `keyframe_interval`（`0` = All-Intra）、`max_b_frames`、`closed_gop` | `gop_size`、`max_b_frames`、`+cgop`（ProRes 全 I 帧；OpenH264 & VP9 Alpha 禁 B 帧） | 同左（V4L2 M2M 强制禁 B 帧） | `MaxKeyFrameInterval` + `AllowOpenGOP=false`（H.264 走 IPPP，HEVC 按配置允许重排） | `i-frame-interval`（秒，`0` 为全 I 帧） |
 | **色彩与 HDR** | `input_color` + `hdr_metadata` | 写入 VUI + `Muxer` `colr`/`mdcv`/`clli` | 同左（10-bit 走 `P010LE`） | 写入 `VTCompression` ColorPrimaries/Transfer/YCbCrMatrix + `Muxer` `mdcv`/`clli` | 写入 `color-standard` / `color-transfer` / `color-range`（8-bit）+ `Muxer` `colr` |
@@ -385,6 +385,9 @@ struct ExportSubtitleOptions {
   SubtitleSidecarFormat sidecar_format = SubtitleSidecarFormat::none;
   std::vector<std::string> track_ids;
 };
+// 注：ProRes 影视母版预设（master_prores_422_hq / master_prores_4444_alpha）与
+// audio_master_wav 默认设置 subtitle.mode = none + sidecar_format = srt，
+// 以输出无烧录干净母版并自动旁挂 .srt 字幕文件。
 
 struct ExportConfig {
   std::string output_path;

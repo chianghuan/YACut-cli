@@ -111,12 +111,12 @@ YACut 底层已具备完整的色彩工作空间（BT.709 / Display P3 / BT.2020
 | **平台 SDR** | `web_modern_av1` | MP4 (`fast_start`) | AV1 8-bit, `preset_auto` high（免专利软硬编） | BT.709 SDR Limited 8-bit | AAC-LC 48kHz 192kbps |
 | **平台 HDR** | `youtube_4k_hdr10` | MP4 (`fast_start`) | HEVC Main10, 4K, 10-bit, VBR 50–75 Mbps | BT.2020 + PQ + BT.2020 NCL Limited + 默认 1000-nit `mdcv`/`clli` | AAC-LC 48kHz 384kbps |
 | **平台 HDR** | `mobile_hdr_hlg` | MP4 (`fast_start`) | HEVC Main10, 10-bit, VBR 高画质 | BT.2020 + HLG + BT.2020 NCL Limited | AAC-LC 48kHz 192kbps |
-| **影视母版/审片** | `master_prores_422_hq` | MOV | ProRes 422 HQ, 10-bit 4:2:2, All-Intra | BT.709 SDR Limited 10-bit（`bt709_sdr_limited_10bit()`） | PCM `f32le` 48kHz |
-| **影视母版/审片** | `master_prores_4444_alpha` | MOV | ProRes 4444, 10-bit 4:4:4, `preserve_alpha=true` | Straight Alpha | PCM `f32le` 48kHz |
+| **影视母版/审片** | `master_prores_422_hq` | MOV | ProRes 422 HQ, 10-bit 4:2:2, All-Intra；字幕默认 `mode=none` + `sidecar=srt` | BT.709 SDR Limited 10-bit（`bt709_sdr_limited_10bit()`） | PCM `f32le` 48kHz |
+| **影视母版/审片** | `master_prores_4444_alpha` | MOV | ProRes 4444, 10-bit 4:4:4, `preserve_alpha=true`；字幕默认 `mode=none` + `sidecar=srt` | Straight Alpha | PCM `f32le` 48kHz |
 | **影视母版/审片** | `proxy_prores` | MOV | ProRes Proxy, 10-bit, All-Intra | BT.709 Limited | PCM `s16le` 48kHz |
 | **透明动效** | `alpha_webm_vp9` | WebM | VP9 Alpha, `preserve_alpha=true` | Straight Alpha + BT.709 | Opus 48kHz 128kbps |
 | **透明动效** | `alpha_apple_hevc` | MOV | HEVC Alpha (`'muxa'`, 仅 macOS VideoToolbox) | Straight Alpha + BT.709 | AAC-LC 48kHz 192kbps |
-| **纯音频 / Agent** | `audio_master_wav` / `audio_podcast_m4a` / `audio_asr_16k_wav` | WAV / M4A | `video.enabled = false` | — | PCM `f32le` 48kHz / AAC 48kHz 192k / PCM `s16le` 16kHz Mono |
+| **纯音频 / Agent** | `audio_master_wav` / `audio_podcast_m4a` / `audio_asr_16k_wav` | WAV / M4A | `video.enabled = false`（`audio_master_wav` 字幕默认 `mode=none` + `sidecar=srt`） | — | PCM `f32le` 48kHz / AAC 48kHz 192k / PCM `s16le` 16kHz Mono |
 
 ### 4.4 Layer 3：跨层一致性 Preflight 校验
 
