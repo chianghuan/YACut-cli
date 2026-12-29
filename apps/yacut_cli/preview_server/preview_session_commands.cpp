@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <charconv>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -120,6 +122,50 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
     if (exporter_) {
       exporter_->cancel();
     }
+    return;
+  }
+
+  if (cmd == "get_draft_json") {
+    std::string path;
+    {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      path = draft_path_;
+    }
+    json resp;
+    resp["type"] = "draft_json";
+    resp["draft_path"] = path;
+    resp["content"] = "";
+    resp["error"] = nullptr;
+
+    if (path.empty()) {
+      resp["error"] = "No draft loaded";
+    } else {
+      const auto fs_path = path_from_utf8(path);
+      std::error_code ec;
+      const auto fsize = std::filesystem::file_size(fs_path, ec);
+      constexpr std::uintmax_t kMaxDraftBytes = 8U * 1024U * 1024U;
+      if (ec) {
+        resp["error"] = "Unable to access draft file";
+      } else if (fsize > kMaxDraftBytes) {
+        resp["error"] = "File is too large to display as JSON";
+      } else {
+        std::ifstream ifs(fs_path, std::ios::binary);
+        if (!ifs) {
+          resp["error"] = "Failed to open draft file";
+        } else {
+          std::ostringstream oss;
+          oss << ifs.rdbuf();
+          const std::string raw = oss.str();
+          const json parsed = json::parse(raw, nullptr, /*allow_exceptions=*/false);
+          if (parsed.is_discarded()) {
+            resp["error"] = "Current file is not a valid JSON draft";
+          } else {
+            resp["content"] = parsed.dump(2);
+          }
+        }
+      }
+    }
+    ws_.send_text(client_id, resp.dump());
     return;
   }
 
