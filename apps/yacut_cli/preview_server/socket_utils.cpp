@@ -81,10 +81,10 @@ bool set_socket_timeouts(NativeSocket s, int recv_ms, int send_ms) noexcept {
 #else
   timeval r{};
   r.tv_sec = recv_ms / 1000;
-  r.tv_usec = (recv_ms % 1000) * 1000;
+  r.tv_usec = static_cast<decltype(r.tv_usec)>(recv_ms % 1000) * 1000;
   timeval w{};
   w.tv_sec = send_ms / 1000;
-  w.tv_usec = (send_ms % 1000) * 1000;
+  w.tv_usec = static_cast<decltype(w.tv_usec)>(send_ms % 1000) * 1000;
   const bool ok_r = ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &r, sizeof(r)) == 0;
   const bool ok_w = ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &w, sizeof(w)) == 0;
   return ok_r && ok_w;
