@@ -401,20 +401,25 @@ class FFmpegSoftVideoEncoder::Impl {
     } else if (mode == hal::VideoRateControlMode::vbr) {
       const std::uint64_t target =
           config.bitrate > 0 ? config.bitrate : hal::estimate_auto_video_bitrate(config);
-      const std::uint64_t max_br =
-          config.max_bitrate > 0 ? std::max(config.max_bitrate, target) : (target * 3 / 2);
       context_->bit_rate = static_cast<std::int64_t>(target);
-      context_->rc_max_rate = static_cast<std::int64_t>(max_br);
-      context_->rc_buffer_size = static_cast<int>(
-          std::min<std::uint64_t>(max_br * 2, static_cast<std::uint64_t>(INT32_MAX)));
+      // SVT-AV1 v4+ rejects rc_max_rate in VBR mode ("Max Bitrate only supported with CRF mode").
+      if (!is_svtav1) {
+        const std::uint64_t max_br =
+            config.max_bitrate > 0 ? std::max(config.max_bitrate, target) : (target * 3 / 2);
+        context_->rc_max_rate = static_cast<std::int64_t>(max_br);
+        context_->rc_buffer_size = static_cast<int>(
+            std::min<std::uint64_t>(max_br * 2, static_cast<std::uint64_t>(INT32_MAX)));
+      }
     } else if (mode == hal::VideoRateControlMode::cbr) {
       const std::uint64_t target =
           config.bitrate > 0 ? config.bitrate : hal::estimate_auto_video_bitrate(config);
       context_->bit_rate = static_cast<std::int64_t>(target);
-      context_->rc_min_rate = static_cast<std::int64_t>(target);
-      context_->rc_max_rate = static_cast<std::int64_t>(target);
-      context_->rc_buffer_size = static_cast<int>(
-          std::min<std::uint64_t>(target, static_cast<std::uint64_t>(INT32_MAX)));
+      if (!is_svtav1) {
+        context_->rc_min_rate = static_cast<std::int64_t>(target);
+        context_->rc_max_rate = static_cast<std::int64_t>(target);
+        context_->rc_buffer_size = static_cast<int>(
+            std::min<std::uint64_t>(target, static_cast<std::uint64_t>(INT32_MAX)));
+      }
     }
 
     if (avcodec_open2(context_, codec, nullptr) < 0) {

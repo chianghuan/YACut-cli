@@ -18,6 +18,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #else
 #include <fcntl.h>
@@ -374,6 +375,67 @@ bool open_url_in_browser(const std::string& url) {
     ::_exit(127);
   }
   return true;
+#endif
+}
+
+std::optional<std::string> show_save_file_dialog(const std::string& default_path,
+                                                 const std::string& default_ext) {
+#if defined(_WIN32)
+  const std::string ext = default_ext.empty() ? "mp4" : default_ext;
+  std::wstring wext = utf8_to_wide(ext);
+  std::wstring filter;
+  filter.append(wext).append(L" (*.").append(wext).append(L")");
+  filter.push_back(L'\0');
+  filter.append(L"*.").append(wext);
+  filter.push_back(L'\0');
+  filter.append(L"All Files (*.*)");
+  filter.push_back(L'\0');
+  filter.append(L"*.*");
+  filter.push_back(L'\0');
+  filter.push_back(L'\0');
+
+  std::array<wchar_t, 4096> file_buf{};
+  std::wstring initial_dir;
+  if (!default_path.empty()) {
+    const fs::path p = path_from_utf8(default_path);
+    if (p.has_parent_path()) {
+      initial_dir = p.parent_path().wstring();
+    }
+    const std::wstring fname = p.filename().wstring();
+    const std::size_t n = std::min(fname.size(), file_buf.size() - 1U);
+    std::copy_n(fname.data(), n, file_buf.data());
+    file_buf[n] = L'\0';
+  }
+
+  // Create a hidden topmost owner window so the Save File dialog always appears above the
+  // foreground host app (e.g. Antigravity / browser) even when invoked from a background daemon.
+  HWND owner = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0,
+                                 0, 0, nullptr, nullptr, nullptr, nullptr);
+  if (owner != nullptr) {
+    ::SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.lpstrFile = file_buf.data();
+  ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
+  ofn.lpstrInitialDir = initial_dir.empty() ? nullptr : initial_dir.c_str();
+  ofn.lpstrDefExt = wext.c_str();
+  ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+  const BOOL ok = ::GetSaveFileNameW(&ofn);
+  if (owner != nullptr) {
+    ::DestroyWindow(owner);
+  }
+  if (ok != 0) {
+    return wide_to_utf8(file_buf.data());
+  }
+  return std::nullopt;
+#else
+  (void)default_path;
+  (void)default_ext;
+  return std::nullopt;
 #endif
 }
 

@@ -4,6 +4,7 @@
 #include "preview_server/preview_session.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -31,11 +32,44 @@ std::filesystem::path path_from_utf8(const std::string& utf8) {
   return std::filesystem::path(u8);
 }
 
+struct PreviewDims {
+  float scale = 1.0F;
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+};
+
+PreviewDims compute_preview_dims(std::uint32_t canvas_w, std::uint32_t canvas_h,
+                                 std::uint32_t max_edge) noexcept {
+  PreviewDims out{};
+  if (canvas_w == 0 || canvas_h == 0) {
+    return out;
+  }
+  const std::uint32_t max_dim = std::max(canvas_w, canvas_h);
+  float scale = 1.0F;
+  if (max_edge > 0 && max_dim > max_edge) {
+    scale = static_cast<float>(max_edge) / static_cast<float>(max_dim);
+  }
+  out.scale = std::clamp(scale, 0.1F, 1.0F);
+  auto align_even = [](std::uint32_t v) noexcept -> std::uint32_t {
+    return std::max<std::uint32_t>(2U, v & ~1U);
+  };
+  out.width = align_even(static_cast<std::uint32_t>(std::lround(canvas_w * out.scale)));
+  out.height = align_even(static_cast<std::uint32_t>(std::lround(canvas_h * out.scale)));
+  return out;
+}
+
 }  // namespace
 
 PreviewSession::PreviewSession(WsServer& ws, SessionConfig config,
                                std::function<void()> on_shutdown_request)
-    : ws_(ws), config_(config), on_shutdown_request_(std::move(on_shutdown_request)) {
+    : ws_(ws),
+      config_(config),
+      on_shutdown_request_(std::move(on_shutdown_request)),
+      thumbnails_(std::make_unique<ThumbnailService>()),
+      exporter_(std::make_unique<ExportRunner>(
+          [this](const std::string& payload) { ws_.broadcast_text(payload); })),
+      preview_max_edge_(config.max_edge),
+      preview_fps_(config.fps) {
   surface_ = std::make_shared<WebStreamVideoSurface>(
       nullptr, config_.jpeg_quality,
       [this](const std::uint8_t* data, std::size_t size) { ws_.broadcast_binary(data, size); },
@@ -229,13 +263,10 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   const double fps = (rfps.den > 0) ? (static_cast<double>(rfps.num) / static_cast<double>(rfps.den))
                                     : static_cast<double>(config_.fps);
 
-  const std::uint32_t max_dim = std::max(w, h);
-  float scale = 1.0F;
-  if (config_.max_edge > 0 && max_dim > config_.max_edge) {
-    scale = static_cast<float>(config_.max_edge) / static_cast<float>(max_dim);
-  }
+  const PreviewDims pdims = compute_preview_dims(w, h, config_.max_edge);
   player_config_ = yacut::editor::PlayerConfig{};
-  player_config_.preview_scale = std::clamp(scale, 0.1F, 1.0F);
+  player_config_.preview_scale = pdims.scale;
+  player_config_.fps = yacut::core::RationalFps{config_.fps, 1U};
   player_config_.allow_silent_audio_fallback = true;
 
   surface_->set_viewport_size(w, h);
@@ -264,6 +295,10 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
     fps_ = fps;
     canvas_width_ = w;
     canvas_height_ = h;
+    preview_max_edge_ = config_.max_edge;
+    preview_width_ = pdims.width;
+    preview_height_ = pdims.height;
+    preview_fps_ = config_.fps;
     last_error_.reset();
     vol = volume_;
     mut = muted_;
@@ -275,8 +310,25 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   auto& player = editor_->player();
   static_cast<void>(player.set_volume(vol));
   static_cast<void>(player.set_mute(mut));
+  install_progress_callback_locked();
 
-  player.set_progress_callback([this](const yacut::core::TransportSnapshot& snap) {
+  // Synchronously present the first frame at t=0.
+  static_cast<void>(player.seek(std::chrono::nanoseconds::zero()));
+
+  if (thumbnails_) {
+    thumbnails_->configure_from_document(editor_->document(), resolved_root, dur / 1'000'000, fps);
+  }
+  broadcast_state();
+  broadcast_timeline();
+  broadcast_agent_status("updated");
+  return true;
+}
+
+void PreviewSession::install_progress_callback_locked() {
+  if (!editor_) {
+    return;
+  }
+  editor_->player().set_progress_callback([this](const yacut::core::TransportSnapshot& snap) {
     const std::uint8_t prev = last_state_code_.load(std::memory_order_relaxed);
     const bool is_scrub = (prev == 3U);
     const std::uint8_t code = transport_to_code(snap.state, is_scrub);
@@ -301,13 +353,93 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
       ws_.broadcast_text(build_state_json_impl());
     }
   });
+}
 
-  // Synchronously present the first frame at t=0.
-  static_cast<void>(player.seek(std::chrono::nanoseconds::zero()));
+void PreviewSession::apply_preview_settings(std::optional<std::uint32_t> max_edge,
+                                            std::optional<std::uint32_t> fps) {
+  std::lock_guard<std::mutex> lock(engine_mutex_);
 
+  if (max_edge.has_value()) {
+    const std::uint32_t val = *max_edge;
+    config_.max_edge = (val == 0U) ? 0U : std::clamp<std::uint32_t>(val, 320U, 4096U);
+  }
+  if (fps.has_value() && *fps > 0U) {
+    config_.fps = std::clamp<std::uint32_t>(*fps, 12U, 120U);
+  }
+
+  std::uint32_t w = 0;
+  std::uint32_t h = 0;
+  bool is_loaded = false;
+  float vol = 1.0F;
+  bool mut = false;
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    is_loaded = loaded_;
+    w = canvas_width_;
+    h = canvas_height_;
+    vol = volume_;
+    mut = muted_;
+  }
+
+  const PreviewDims pdims = compute_preview_dims(w, h, config_.max_edge);
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    preview_max_edge_ = config_.max_edge;
+    preview_width_ = pdims.width;
+    preview_height_ = pdims.height;
+    preview_fps_ = config_.fps;
+  }
+
+  if (!editor_ || !is_loaded || suspended_) {
+    broadcast_state();
+    return;
+  }
+
+  auto& player_before = editor_->player();
+  if (scrubbing_) {
+    static_cast<void>(player_before.end_scrub());
+    scrubbing_ = false;
+    scrub_was_playing_ = false;
+  }
+  const auto snap = player_before.snapshot();
+  const bool was_playing = (snap.state == yacut::core::TransportState::playing);
+  const auto resume_pts = snap.playhead;
+  if (was_playing) {
+    static_cast<void>(player_before.pause());
+  }
+  player_before.set_progress_callback({});
+  static_cast<void>(editor_->detach_surface());
+  audio_output_.reset();
+  audio_output_ = create_platform_audio_output(*editor_);
+
+  player_config_.preview_scale = pdims.scale;
+  player_config_.fps = yacut::core::RationalFps{config_.fps, 1U};
+  yacut::core::Status attach_st = editor_->attach_surface(surface_, audio_output_, player_config_);
+  if (!attach_st.ok() && attach_st.error() == yacut::core::ErrorCode::audio_failed) {
+    audio_output_.reset();
+    attach_st = editor_->attach_surface(surface_, nullptr, player_config_);
+  }
+  if (!attach_st.ok()) {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    last_error_ = "Failed to apply preview settings (error code " +
+                  std::to_string(static_cast<int>(attach_st.error())) + ")";
+    broadcast_state();
+    return;
+  }
+
+  auto& player = editor_->player();
+  static_cast<void>(player.set_volume(vol));
+  static_cast<void>(player.set_mute(mut));
+  install_progress_callback_locked();
+  static_cast<void>(player.seek(resume_pts));
+  last_pts_ns_.store(resume_pts.count(), std::memory_order_relaxed);
+  if (was_playing) {
+    static_cast<void>(player.play());
+    last_state_code_.store(1U, std::memory_order_relaxed);
+  } else {
+    last_state_code_.store(2U, std::memory_order_relaxed);
+  }
   broadcast_state();
-  broadcast_agent_status("updated");
-  return true;
 }
 
 void PreviewSession::on_client_connect(ClientId client_id) {
@@ -328,17 +460,28 @@ void PreviewSession::on_client_connect(ClientId client_id) {
 
   std::string state_json;
   std::string notes_json;
+  std::string timeline_json;
   std::vector<std::uint8_t> cached_frame;
   {
     std::lock_guard<std::mutex> lock(engine_mutex_);
     state_json = build_state_json_impl();
     notes_json = build_review_notes_json_impl();
+    if (thumbnails_) {
+      timeline_json = thumbnails_->timeline_json();
+    }
     if (surface_) {
       cached_frame = surface_->last_packet();
     }
   }
   ws_.send_text(client_id, state_json);
   ws_.send_text(client_id, notes_json);
+  if (!timeline_json.empty()) {
+    ws_.send_text(client_id, timeline_json);
+  }
+  if (exporter_) {
+    ws_.send_text(client_id, exporter_->status_json());
+    ws_.send_text(client_id, ExportRunner::capabilities_json());
+  }
   if (!cached_frame.empty()) {
     ws_.send_binary(client_id, cached_frame.data(), cached_frame.size());
   }
@@ -390,6 +533,9 @@ void PreviewSession::hibernate() {
     surface_->clear_last_packet();
     surface_->set_encoder(nullptr);
   }
+  if (thumbnails_) {
+    thumbnails_->release_grabbers();
+  }
   audio_output_.reset();
   {
     std::lock_guard<std::mutex> mlock(metadata_mutex_);
@@ -401,10 +547,16 @@ void PreviewSession::hibernate() {
 }
 
 void PreviewSession::shutdown() {
+  if (exporter_) {
+    exporter_->shutdown();
+  }
   std::lock_guard<std::mutex> lock(engine_mutex_);
   detach_editor_locked();
   if (surface_) {
     surface_->stop();
+  }
+  if (thumbnails_) {
+    thumbnails_->release_grabbers();
   }
   audio_output_.reset();
   {
@@ -429,6 +581,10 @@ std::string PreviewSession::build_state_json_impl() const {
     j["fps"] = fps_;
     j["width"] = canvas_width_;
     j["height"] = canvas_height_;
+    j["preview_max_edge"] = preview_max_edge_;
+    j["preview_width"] = preview_width_;
+    j["preview_height"] = preview_height_;
+    j["preview_fps"] = preview_fps_;
     j["volume"] = volume_;
     j["muted"] = muted_;
     if (last_error_.has_value()) {

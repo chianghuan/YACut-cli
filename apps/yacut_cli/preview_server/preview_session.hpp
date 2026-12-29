@@ -13,6 +13,8 @@
 #include <string>
 #include <string_view>
 
+#include "preview_server/export_runner.hpp"
+#include "preview_server/thumbnail_service.hpp"
 #include "preview_server/web_video_surface.hpp"
 #include "preview_server/ws_server.hpp"
 #include "yacut/editor/editor.hpp"
@@ -73,9 +75,13 @@ class PreviewSession {
   std::string build_state_json_impl() const;
   std::string build_review_notes_json_impl() const;
   void broadcast_review_notes();
+  void broadcast_timeline();
   void broadcast_agent_status(std::string_view status, std::size_t note_count = 0);
   void notify_agent_reading_notes();
   void detach_editor_locked();
+  void install_progress_callback_locked();
+  void apply_preview_settings(std::optional<std::uint32_t> max_edge,
+                              std::optional<std::uint32_t> fps);
 
   WsServer& ws_;
   SessionConfig config_;
@@ -85,6 +91,8 @@ class PreviewSession {
   std::unique_ptr<yacut::editor::YACutEditor> editor_;
   std::shared_ptr<WebStreamVideoSurface> surface_;
   std::shared_ptr<yacut::hal::IAudioOutput> audio_output_;
+  std::unique_ptr<ThumbnailService> thumbnails_;
+  std::unique_ptr<ExportRunner> exporter_;
   yacut::editor::PlayerConfig player_config_{};
 
   bool suspended_ = false;
@@ -102,6 +110,10 @@ class PreviewSession {
   double fps_ = 30.0;
   std::uint32_t canvas_width_ = 0;
   std::uint32_t canvas_height_ = 0;
+  std::uint32_t preview_max_edge_ = 1280;
+  std::uint32_t preview_width_ = 0;
+  std::uint32_t preview_height_ = 0;
+  std::uint32_t preview_fps_ = 30;
   float volume_ = 1.0F;
   bool muted_ = false;
   std::optional<std::string> last_error_;

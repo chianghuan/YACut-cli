@@ -247,10 +247,12 @@ bool parse_http_request_head(std::string_view header_block, ParsedHttpRequest& o
 void send_http_response(NativeSocket s, int status_code, std::string_view reason,
                         std::string_view content_type, std::string_view body) {
   std::ostringstream oss;
+  const bool is_image = (content_type.rfind("image/", 0) == 0);
   oss << "HTTP/1.1 " << status_code << " " << reason << "\r\n"
       << "Content-Type: " << content_type << "\r\n"
       << "Content-Length: " << body.size() << "\r\n"
-      << "Cache-Control: no-store\r\n"
+      << "Access-Control-Allow-Origin: *\r\n"
+      << "Cache-Control: " << (is_image ? "public, max-age=86400, immutable" : "no-store") << "\r\n"
       << "Connection: close\r\n\r\n";
   const std::string header = oss.str();
   if (send_all_str(s, header) && !body.empty()) {

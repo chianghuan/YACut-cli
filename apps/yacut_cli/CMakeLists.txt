@@ -9,6 +9,8 @@ set(_yacut_cli_sources
   preview_server/ws_protocol.cpp
   preview_server/ws_server.cpp
   preview_server/web_video_surface.cpp
+  preview_server/thumbnail_service.cpp
+  preview_server/export_runner.cpp
   preview_server/preview_session.cpp
   preview_server/preview_session_commands.cpp
   preview_server/preview_server.cpp

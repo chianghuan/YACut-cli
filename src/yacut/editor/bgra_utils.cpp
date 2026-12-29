@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <utility>
+#include <vector>
 
 #include "yacut/ffmpeg/soft_image_encoder.hpp"
 
@@ -41,6 +43,19 @@ void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint
     return;
   }
 
+  // Fast path: 1:1 copy without scaling.
+  if (m.src.width == m.dst.width && m.src.height == m.dst.height) {
+    const std::size_t row_bytes = static_cast<std::size_t>(m.dst.width) * 4U;
+    for (std::uint32_t dy = 0; dy < m.dst.height; ++dy) {
+      const std::uint8_t* srow =
+          src + (static_cast<std::size_t>(m.src.y + dy) * src_w + m.src.x) * 4U;
+      std::uint8_t* drow =
+          dst + (static_cast<std::size_t>(m.dst.y + dy) * dst_w + m.dst.x) * 4U;
+      std::memcpy(drow, srow, row_bytes);
+    }
+    return;
+  }
+
   const float scale_x = static_cast<float>(m.src.width) / static_cast<float>(m.dst.width);
   const float scale_y = static_cast<float>(m.src.height) / static_cast<float>(m.dst.height);
   const float src_x0 = static_cast<float>(m.src.x);
@@ -48,40 +63,55 @@ void resample_bgra_frame(const std::uint8_t* src, std::uint32_t src_w, std::uint
   const float max_x = static_cast<float>(src_w - 1U);
   const float max_y = static_cast<float>(src_h - 1U);
 
+  // Precompute horizontal source offsets & fixed-point weights once per frame (O(dst_w) instead of O(dst_w * dst_h)).
+  struct XSample {
+    std::uint32_t off0;
+    std::uint32_t off1;
+    std::uint16_t wx0;
+    std::uint16_t wx1;
+  };
+  std::vector<XSample> x_lut(m.dst.width);
+  for (std::uint32_t dx = 0; dx < m.dst.width; ++dx) {
+    const float sx = std::clamp(src_x0 + (static_cast<float>(dx) + 0.5F) * scale_x - 0.5F,
+                                0.0F, max_x);
+    const auto x0 = static_cast<std::uint32_t>(sx);
+    const std::uint32_t x1 = (x0 + 1U < src_w) ? (x0 + 1U) : (src_w - 1U);
+    const auto wx1 = static_cast<std::uint16_t>(std::lround((sx - static_cast<float>(x0)) * 256.0F));
+    x_lut[dx] = XSample{x0 * 4U, x1 * 4U, static_cast<std::uint16_t>(256U - wx1), wx1};
+  }
+
+  const XSample* const lut_ptr = x_lut.data();
+  const std::uint32_t w = m.dst.width;
   for (std::uint32_t dy = 0; dy < m.dst.height; ++dy) {
     const float sy = std::clamp(src_y0 + (static_cast<float>(dy) + 0.5F) * scale_y - 0.5F,
                                 0.0F, max_y);
     const auto y0 = static_cast<std::uint32_t>(sy);
-    const std::uint32_t y1 = std::min(y0 + 1U, src_h - 1U);
-    const float fy = sy - static_cast<float>(y0);
-    const auto wy1 = static_cast<std::uint32_t>(std::lround(fy * 256.0F));
+    const std::uint32_t y1 = (y0 + 1U < src_h) ? (y0 + 1U) : (src_h - 1U);
+    const auto wy1 = static_cast<std::uint32_t>(std::lround((sy - static_cast<float>(y0)) * 256.0F));
     const std::uint32_t wy0 = 256U - wy1;
 
-    const std::uint8_t* row0 = src + static_cast<std::size_t>(y0) * src_w * 4U;
-    const std::uint8_t* row1 = src + static_cast<std::size_t>(y1) * src_w * 4U;
-    std::uint8_t* dst_row =
-        dst + (static_cast<std::size_t>(m.dst.y + dy) * dst_w + m.dst.x) * 4U;
+    const std::uint8_t* const row0 = src + static_cast<std::size_t>(y0) * src_w * 4U;
+    const std::uint8_t* const row1 = src + static_cast<std::size_t>(y1) * src_w * 4U;
+    std::uint8_t* out = dst + (static_cast<std::size_t>(m.dst.y + dy) * dst_w + m.dst.x) * 4U;
 
-    for (std::uint32_t dx = 0; dx < m.dst.width; ++dx) {
-      const float sx = std::clamp(src_x0 + (static_cast<float>(dx) + 0.5F) * scale_x - 0.5F,
-                                  0.0F, max_x);
-      const auto x0 = static_cast<std::uint32_t>(sx);
-      const std::uint32_t x1 = std::min(x0 + 1U, src_w - 1U);
-      const float fx = sx - static_cast<float>(x0);
-      const auto wx1 = static_cast<std::uint32_t>(std::lround(fx * 256.0F));
-      const std::uint32_t wx0 = 256U - wx1;
+    for (std::uint32_t dx = 0; dx < w; ++dx) {
+      const XSample& xs = lut_ptr[dx];
+      const std::uint8_t* const p00 = row0 + xs.off0;
+      const std::uint8_t* const p01 = row0 + xs.off1;
+      const std::uint8_t* const p10 = row1 + xs.off0;
+      const std::uint8_t* const p11 = row1 + xs.off1;
+      const std::uint32_t wx0 = xs.wx0;
+      const std::uint32_t wx1 = xs.wx1;
 
-      const std::uint8_t* p00 = row0 + static_cast<std::size_t>(x0) * 4U;
-      const std::uint8_t* p01 = row0 + static_cast<std::size_t>(x1) * 4U;
-      const std::uint8_t* p10 = row1 + static_cast<std::size_t>(x0) * 4U;
-      const std::uint8_t* p11 = row1 + static_cast<std::size_t>(x1) * 4U;
-      std::uint8_t* out = dst_row + static_cast<std::size_t>(dx) * 4U;
-
-      for (int c = 0; c < 4; ++c) {
-        const std::uint32_t top = p00[c] * wx0 + p01[c] * wx1;
-        const std::uint32_t bot = p10[c] * wx0 + p11[c] * wx1;
-        out[c] = static_cast<std::uint8_t>((top * wy0 + bot * wy1 + 32768U) >> 16);
-      }
+      out[0] = static_cast<std::uint8_t>(
+          (((p00[0] * wx0 + p01[0] * wx1) * wy0 + (p10[0] * wx0 + p11[0] * wx1) * wy1) + 32768U) >> 16);
+      out[1] = static_cast<std::uint8_t>(
+          (((p00[1] * wx0 + p01[1] * wx1) * wy0 + (p10[1] * wx0 + p11[1] * wx1) * wy1) + 32768U) >> 16);
+      out[2] = static_cast<std::uint8_t>(
+          (((p00[2] * wx0 + p01[2] * wx1) * wy0 + (p10[2] * wx0 + p11[2] * wx1) * wy1) + 32768U) >> 16);
+      out[3] = static_cast<std::uint8_t>(
+          (((p00[3] * wx0 + p01[3] * wx1) * wy0 + (p10[3] * wx0 + p11[3] * wx1) * wy1) + 32768U) >> 16);
+      out += 4;
     }
   }
 }

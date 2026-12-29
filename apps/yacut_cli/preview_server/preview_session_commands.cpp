@@ -4,9 +4,15 @@
 #include "preview_server/preview_session.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <filesystem>
+#include <thread>
 #include <utility>
 
 #include <nlohmann/json.hpp>
+
+#include "preview_server/platform_process.hpp"
+#include "preview_server/ws_protocol.hpp"
 
 namespace yacut::preview_server {
 
@@ -90,6 +96,127 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
       review_notes_json_ = "[]";
     }
     broadcast_review_notes();
+    return;
+  }
+
+  if (cmd == "set_preview_settings") {
+    std::optional<std::uint32_t> max_edge;
+    std::optional<std::uint32_t> fps;
+    if (j.contains("max_edge") && j["max_edge"].is_number_integer()) {
+      const auto v = j["max_edge"].get<std::int64_t>();
+      max_edge = static_cast<std::uint32_t>(std::max<std::int64_t>(0, v));
+    }
+    if (j.contains("fps") && j["fps"].is_number_integer()) {
+      const auto v = j["fps"].get<std::int64_t>();
+      if (v > 0) {
+        fps = static_cast<std::uint32_t>(v);
+      }
+    }
+    apply_preview_settings(max_edge, fps);
+    return;
+  }
+
+  if (cmd == "cancel_export") {
+    if (exporter_) {
+      exporter_->cancel();
+    }
+    return;
+  }
+
+  if (cmd == "browse_save_path") {
+    std::string def_path;
+    std::string def_ext = "mp4";
+    if (j.contains("default_path") && j["default_path"].is_string()) {
+      def_path = j["default_path"].get<std::string>();
+    }
+    if (j.contains("format") && j["format"].is_string() && !j["format"].get<std::string>().empty()) {
+      def_ext = j["format"].get<std::string>();
+    }
+    if (def_path.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      if (!draft_path_.empty()) {
+        const auto p = path_from_utf8(draft_path_);
+        const auto dir = p.has_parent_path() ? p.parent_path() : std::filesystem::current_path();
+        const std::string stem = path_to_utf8(p.stem());
+        def_path = path_to_utf8(
+            dir / path_from_utf8((stem.empty() ? "export" : stem + "_export") + "." + def_ext));
+      }
+    }
+    std::thread([this, client_id, def_path = std::move(def_path), def_ext = std::move(def_ext)]() {
+      const auto chosen = show_save_file_dialog(def_path, def_ext);
+      json resp;
+      resp["type"] = "browse_save_path_result";
+      resp["cancelled"] = !chosen.has_value();
+      resp["path"] = chosen.value_or("");
+      ws_.send_text(client_id, resp.dump());
+    }).detach();
+    return;
+  }
+
+  if (cmd == "start_export") {
+    if (!exporter_) {
+      return;
+    }
+    ExportRequest req{};
+    if (j.contains("preset") && j["preset"].is_string()) {
+      req.preset = j["preset"].get<std::string>();
+    }
+    if (j.contains("output_path") && j["output_path"].is_string()) {
+      req.output_path = j["output_path"].get<std::string>();
+    }
+    if (j.contains("resolution") && j["resolution"].is_string()) {
+      req.resolution = j["resolution"].get<std::string>();
+    }
+    if (j.contains("fps") && j["fps"].is_number_integer()) {
+      const auto v = j["fps"].get<std::int64_t>();
+      if (v > 0) {
+        req.fps = static_cast<std::uint32_t>(v);
+      }
+    }
+    if (j.contains("codec") && j["codec"].is_string()) {
+      req.codec = j["codec"].get<std::string>();
+    }
+    if (j.contains("quality") && j["quality"].is_string()) {
+      req.quality = j["quality"].get<std::string>();
+    }
+    if (j.contains("format") && j["format"].is_string()) {
+      req.format = j["format"].get<std::string>();
+    }
+    if (j.contains("subtitle_mode") && j["subtitle_mode"].is_string()) {
+      req.subtitle_mode = j["subtitle_mode"].get<std::string>();
+    }
+
+    std::unique_ptr<yacut::editor::YACutEditor> cloned;
+    std::string draft_path_copy;
+    std::string err;
+    {
+      std::lock_guard<std::mutex> lock(engine_mutex_);
+      bool is_loaded = false;
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        is_loaded = loaded_;
+        draft_path_copy = draft_path_;
+      }
+      if (!editor_ || !is_loaded) {
+        err = "No draft loaded";
+      } else {
+        auto cloned_res = editor_->clone();
+        if (!cloned_res) {
+          err = "Failed to clone editor for export";
+        } else {
+          cloned = std::move(cloned_res.value());
+        }
+      }
+    }
+
+    if (!err.empty() || !exporter_->start(std::move(cloned), draft_path_copy, req, err)) {
+      json err_j;
+      err_j["type"] = "export_status";
+      err_j["state"] = "failed";
+      err_j["progress"] = 0.0;
+      err_j["error"] = err.empty() ? "Export failed to start" : err;
+      ws_.send_text(client_id, err_j.dump());
+    }
     return;
   }
 
@@ -272,6 +399,12 @@ void PreviewSession::broadcast_review_notes() {
   ws_.broadcast_text(build_review_notes_json_impl());
 }
 
+void PreviewSession::broadcast_timeline() {
+  if (thumbnails_) {
+    ws_.broadcast_text(thumbnails_->timeline_json());
+  }
+}
+
 void PreviewSession::broadcast_agent_status(std::string_view status, std::size_t note_count) {
   json j;
   j["type"] = "agent_status";
@@ -299,9 +432,41 @@ void PreviewSession::notify_agent_reading_notes() {
 }
 
 HttpResponse PreviewSession::handle_http_api(std::string_view method, std::string_view path,
-                                             std::string_view /*query*/, std::string_view body) {
+                                             std::string_view query, std::string_view body) {
   if (method == "GET" && path == "/api/state") {
     return {200, "OK", "application/json", build_state_json_impl()};
+  }
+
+  if (method == "GET" && path == "/api/timeline") {
+    return {200, "OK", "application/json",
+            thumbnails_ ? thumbnails_->timeline_json()
+                        : R"({"type":"timeline","duration_ms":0,"fps":30.0,"tracks":[]})"};
+  }
+
+  if (method == "GET" && path == "/api/thumb") {
+    const auto parse_i64 = [](const std::string& s, std::int64_t fallback) noexcept -> std::int64_t {
+      std::int64_t val = fallback;
+      if (!s.empty()) {
+        std::from_chars(s.data(), s.data() + s.size(), val);
+      }
+      return val;
+    };
+    const std::string asset = extract_query_param(query, "asset");
+    const std::int64_t t_ms = parse_i64(extract_query_param(query, "t_ms"), 0);
+    const std::int64_t h_raw = parse_i64(extract_query_param(query, "h"), 90);
+    const std::uint32_t height = static_cast<std::uint32_t>(std::clamp<std::int64_t>(h_raw, 48, 180));
+    const std::int64_t tol_ms = parse_i64(extract_query_param(query, "tol_ms"), -1);
+    if (!thumbnails_) {
+      return {503, "Service Unavailable", "application/json",
+              R"({"ok":false,"error":"ThumbnailService unavailable"})"};
+    }
+    const auto jpeg = thumbnails_->get_thumbnail_jpeg(asset, t_ms, height, tol_ms);
+    if (!jpeg.has_value() || jpeg->empty()) {
+      return {404, "Not Found", "application/json",
+              R"({"ok":false,"error":"Thumbnail not available"})"};
+    }
+    std::string bin(reinterpret_cast<const char*>(jpeg->data()), jpeg->size());
+    return {200, "OK", "image/jpeg", std::move(bin)};
   }
 
   if (method == "GET" && path == "/api/review-notes") {
@@ -341,6 +506,35 @@ HttpResponse PreviewSession::handle_http_api(std::string_view method, std::strin
     }
     const bool ok = load_draft(draft_path, res_root);
     return {ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", build_state_json_impl()};
+  }
+
+  if (method == "POST" && path == "/api/browse-save-path") {
+    const json req = json::parse(body, nullptr, /*allow_exceptions=*/false);
+    std::string def_path;
+    std::string def_ext = "mp4";
+    if (!req.is_discarded() && req.is_object()) {
+      if (req.contains("default_path") && req["default_path"].is_string()) {
+        def_path = req["default_path"].get<std::string>();
+      }
+      if (req.contains("format") && req["format"].is_string() && !req["format"].get<std::string>().empty()) {
+        def_ext = req["format"].get<std::string>();
+      }
+    }
+    if (def_path.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      if (!draft_path_.empty()) {
+        const auto p = path_from_utf8(draft_path_);
+        const auto dir = p.has_parent_path() ? p.parent_path() : std::filesystem::current_path();
+        const std::string stem = path_to_utf8(p.stem());
+        def_path = path_to_utf8(dir / path_from_utf8((stem.empty() ? "export" : stem + "_export") + "." + def_ext));
+      }
+    }
+    const auto chosen = show_save_file_dialog(def_path, def_ext);
+    json resp;
+    resp["ok"] = true;
+    resp["cancelled"] = !chosen.has_value();
+    resp["path"] = chosen.value_or("");
+    return {200, "OK", "application/json", resp.dump()};
   }
 
   if (method == "POST" && path == "/api/shutdown") {

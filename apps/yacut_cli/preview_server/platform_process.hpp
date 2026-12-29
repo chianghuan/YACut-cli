@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,5 +26,9 @@ bool spawn_detached_and_read_line(const std::filesystem::path& exe,
 
 // Opens an http(s) URL in the OS default browser (best-effort, non-blocking).
 bool open_url_in_browser(const std::string& url);
+
+// Opens a native OS Save File dialog and returns the selected UTF-8 path, or std::nullopt if cancelled/unsupported.
+std::optional<std::string> show_save_file_dialog(const std::string& default_path,
+                                                 const std::string& default_ext);
 
 }  // namespace yacut::preview_server
