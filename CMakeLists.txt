@@ -87,7 +87,7 @@ if(ANDROID)
   endif()
 endif()
 
-add_subdirectory(third_party/thorvg)
+add_subdirectory(third_party/skia)
 add_subdirectory(third_party/miniz)
 add_subdirectory(third_party/lua54)
 add_subdirectory(third_party/freetype)

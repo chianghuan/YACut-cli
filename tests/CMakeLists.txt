@@ -273,6 +273,27 @@ target_link_libraries(text_engine_test PRIVATE yacut::text)
 yacut_set_project_options(text_engine_test)
 add_test(NAME text_engine_test COMMAND text_engine_test)
 
+add_executable(skia_vector_renderer_test
+  support/test_main.cpp
+  unit/skia_vector_renderer_test.cpp
+)
+target_include_directories(skia_vector_renderer_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(skia_vector_renderer_test PRIVATE
+  yacut_test_support
+  yacut::vector
+  yacut::text
+  yacut::pipeline
+)
+if(APPLE AND TARGET yacut::platform_apple)
+  target_link_libraries(skia_vector_renderer_test PRIVATE yacut::platform_apple)
+endif()
+if(TARGET yacut::platform_vulkan)
+  target_link_libraries(skia_vector_renderer_test PRIVATE yacut::platform_vulkan)
+  target_compile_definitions(skia_vector_renderer_test PRIVATE YACUT_TEST_HAS_VULKAN_RENDERER=1)
+endif()
+yacut_set_project_options(skia_vector_renderer_test)
+add_test(NAME skia_vector_renderer_test COMMAND skia_vector_renderer_test)
+
 if(YACUT_BUILD_FUZZERS)
   add_subdirectory(fuzz)
 endif()

@@ -33,6 +33,11 @@
 #include "compose_vert_spv.hpp"
 
 namespace yacut::platform::vulkan {
+
+std::unique_ptr<hal::IVectorRenderer> create_vulkan_vector_renderer(VulkanGpuContext& context);
+void trim_vulkan_vector_renderer(hal::IVectorRenderer* renderer) noexcept;
+void reset_vulkan_vector_renderer(hal::IVectorRenderer* renderer) noexcept;
+
 namespace {
 
 VkDescriptorSetLayout create_sampler_set_layout(VkDevice device, std::uint32_t count) {
@@ -635,7 +640,9 @@ void VulkanRenderer::Impl::release_slot(CommandSlot* slot) noexcept {
 }
 
 VulkanRenderer::VulkanRenderer(VulkanContextOptions options)
-    : context_(std::move(options)), impl_(std::make_unique<Impl>(context_)) {}
+    : context_(std::move(options)),
+      impl_(std::make_unique<Impl>(context_)),
+      vector_renderer_(create_vulkan_vector_renderer(context_)) {}
 
 VulkanRenderer::~VulkanRenderer() { reset_pools(); }
 
@@ -663,9 +670,13 @@ hal::ICustomShaderRenderer* VulkanRenderer::custom_shader_renderer() noexcept {
   return (impl_ != nullptr) ? impl_->custom_shader.get() : nullptr;
 }
 
-void VulkanRenderer::reset_pools() noexcept { context_.clear_pools(); }
+void VulkanRenderer::reset_pools() noexcept {
+  reset_vulkan_vector_renderer(vector_renderer_.get());
+  context_.clear_pools();
+}
 
 void VulkanRenderer::trim_caches() noexcept {
+  trim_vulkan_vector_renderer(vector_renderer_.get());
   try {
     if (impl_ != nullptr && impl_->ctx_impl != nullptr &&
         impl_->ctx_impl->device != VK_NULL_HANDLE) {
@@ -683,6 +694,10 @@ void VulkanRenderer::trim_caches() noexcept {
     return;
   }
   context_.trim_caches();
+}
+
+hal::IVectorRenderer* VulkanRenderer::vector_renderer() noexcept {
+  return (valid() && vector_renderer_ != nullptr) ? vector_renderer_.get() : nullptr;
 }
 
 }  // namespace yacut::platform::vulkan

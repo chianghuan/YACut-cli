@@ -1,0 +1,27 @@
+{
+  "version": "m132-yacut1",
+  "branch": "chrome/m132",
+  "commit": "9ab7c2064b2b1ab22f856a7f0a8c3b3ae4cb89c7",
+  "repo": "https://skia.googlesource.com/skia.git",
+  "mirror_repo": "https://github.com/google/skia.git",
+  "gn_revision": "b2afae122eeb6ce09c52d63f67dc53fc517dbdc8",
+  "externals": {
+    "third_party/externals/expat": {
+      "url": "https://chromium.googlesource.com/external/github.com/libexpat/libexpat.git",
+      "commit": "624da0f593bb8d7e146b9f42b06d8e6c80d032a3",
+      "required_for": ["all"]
+    },
+    "third_party/externals/vulkanmemoryallocator": {
+      "url": "https://chromium.googlesource.com/external/github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git",
+      "commit": "a6bfc237255a6bac1513f7c1ebde6d8aed6b5191",
+      "required_for": ["vulkan"]
+    },
+    "third_party/externals/zlib": {
+      "url": "https://chromium.googlesource.com/chromium/src/third_party/zlib.git",
+      "commit": "646b7f569718921d7d4b5b8e22572ff6c76f2596",
+      "required_for": ["windows"]
+    }
+  },
+  "release_url_template": "https://github.com/YACut/yacut-skia-prebuilt/releases/download/{version}/yacut-skia-{version}-{triplet}.tar.gz",
+  "prebuilt_sha256": {}
+}

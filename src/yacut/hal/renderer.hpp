@@ -498,6 +498,30 @@ class ICompositorRenderer {
   virtual std::chrono::nanoseconds latency() const noexcept = 0;
 };
 
+// 一次 2D 矢量画布 GPU 直绘请求（零拷贝共享 GPU 上下文 WrapBackendTexture 直画池化纹理）。
+struct VectorRenderRequest {
+  // 不透明矢量绘制场景或回调载荷（由 yacut::vector 构造，内部在 SkCanvas 上执行绘制）。
+  std::shared_ptr<const void> scene;
+  float source_width = 0.0F;
+  float source_height = 0.0F;
+  TextureDescriptor output;
+  ColorInfo output_color;
+  bool clear_transparent = true;
+  std::chrono::nanoseconds pts{0};
+  std::uint64_t epoch = 0;
+};
+
+class IVectorRenderer {
+ public:
+  IVectorRenderer() = default;
+  IVectorRenderer(const IVectorRenderer&) = delete;
+  IVectorRenderer& operator=(const IVectorRenderer&) = delete;
+  virtual ~IVectorRenderer() = default;
+
+  virtual core::Task<core::Expected<RenderResult>> render(const VectorRenderRequest& request,
+                                                          const core::VideoToken& token) = 0;
+};
+
 // 渲染器 HAL 入口：只负责按功能取用后端能力，本身不承载任何具体渲染语义。
 // - context()：各能力共用的 GPU 上下文（纹理池、导入、执行器亲和）；
 // - compositor_renderer()：多轨合成能力，所有渲染后端都必须提供；
@@ -527,6 +551,9 @@ class IRenderer {
 
   // 轻量内存裁剪：清理空闲瞬态纹理池与外部纹理缓存（不破坏在途帧引用与已加载着色器管线）。
   virtual void trim_caches() noexcept {}
+
+  // 2D 矢量与画布 GPU 直绘能力（Skia Ganesh 零拷贝共享上下文）；CPU / Mock 渲染器返回 nullptr。
+  virtual IVectorRenderer* vector_renderer() noexcept { return nullptr; }
 };
 
 // 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，

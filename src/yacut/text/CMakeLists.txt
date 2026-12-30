@@ -32,7 +32,7 @@ target_link_libraries(yacut_text
     yacut_harfbuzz
     yacut_sheenbidi
     yacut_libunibreak
-    yacut_thorvg
+    yacut_vector
 )
 
 if(WIN32)

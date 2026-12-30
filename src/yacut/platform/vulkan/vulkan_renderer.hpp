@@ -58,11 +58,13 @@ class VulkanRenderer final : public hal::IRenderer,
   void trim_caches() noexcept override;
 
   VulkanGpuContext& vulkan_context() noexcept { return context_; }
+  hal::IVectorRenderer* vector_renderer() noexcept override;
 
  private:
   struct Impl;
   VulkanGpuContext context_;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<hal::IVectorRenderer> vector_renderer_;
 };
 
 }  // namespace yacut::platform::vulkan

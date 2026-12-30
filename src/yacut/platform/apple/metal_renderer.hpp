@@ -58,11 +58,13 @@ class MetalRenderer final : public hal::IRenderer,
   void trim_caches() noexcept override;
 
   MetalGpuContext& metal_context() noexcept { return context_; }
+  hal::IVectorRenderer* vector_renderer() noexcept override;
 
  private:
   struct Impl;
   MetalGpuContext context_;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<hal::IVectorRenderer> vector_renderer_;
 };
 
 }  // namespace yacut::platform::apple

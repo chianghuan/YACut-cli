@@ -3,7 +3,7 @@
 
 #pragma once
 
-// 跨平台 Lottie 矢量动画解码器（基于 MIT ThorVG v1.0.0 静态源码内置，全端零系统依赖）：
+// 跨平台 Lottie 矢量动画解码器（基于裁剪版 Google Skia Skottie 引擎）：
 // - probe_lottie_file()：微秒级扩展名/JSON 头过滤后校验有效 Lottie 动画，返回尺寸/帧率/时长；
 // - LottieAnimationDecoder：按时间戳 source_ts 矢量光栅化任意帧为带直通 Alpha 的 BGRA8 帧，
 //   无缝接入 RealClipDecodeSession，支持时间轴播放、随机 Seek、倍速、倒放、转场与透明导出；
@@ -21,8 +21,8 @@
 
 namespace yacut::pipeline {
 
-inline constexpr std::string_view kLottieImageDecoderName = "thorvg_lottie_image_decoder";
-inline constexpr std::string_view kLottieClipBackendName = "thorvg_lottie_decoder";
+inline constexpr std::string_view kLottieImageDecoderName = "skia_lottie_image_decoder";
+inline constexpr std::string_view kLottieClipBackendName = "skia_lottie_decoder";
 
 struct LottieProbeInfo {
   std::uint32_t width = 0;

@@ -3,7 +3,7 @@
 
 Scans repository LICENSE files and third_party/ license files, and appends
 standard attribution notices for dynamically linked system/packaged libraries
-(FFmpeg, OpenColorIO) and vendored libraries (ThorVG, Lua 5.4, miniz,
+(FFmpeg, OpenColorIO) and vendored libraries (Google Skia, Lua 5.4, miniz,
 nlohmann/json, FreeType 2, HarfBuzz, SheenBidi, libunibreak).
 """
 
@@ -56,10 +56,10 @@ KNOWN_EXTERNAL_NOTICES: List[Tuple[str, str, str, str]] = [
 ]
 
 VENDORED_METADATA = {
-    "thorvg": (
-        "ThorVG",
-        "MIT",
-        "https://www.thorvg.org/",
+    "skia": (
+        "Google Skia (trimmed 2D vector engine + libexpat)",
+        "BSD-3-Clause AND MIT",
+        "https://skia.org/",
         "",
     ),
     "lua54": (

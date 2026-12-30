@@ -10,29 +10,20 @@
 #include <list>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <ft2build.h>
-#include FT_COLOR_H
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
 #include FT_STROKER_H
 
-#include <thorvg.h>
+#include "yacut/vector/colr_glyph.hpp"
 
 namespace yacut::text {
 namespace {
 
 constexpr std::size_t kThreadLocalFaceCacheCap = 32U;
-
-void ensure_thorvg_ready() noexcept {
-  struct Guard {
-    Guard() { static_cast<void>(tvg::Initializer::init(0)); }
-    ~Guard() { static_cast<void>(tvg::Initializer::term()); }
-  };
-  static const Guard kGuard;
-  (void)kGuard;
-}
 
 class ThreadLocalFreeTypeContext {
  public:
@@ -113,90 +104,45 @@ void apply_var_axes_ft(FT_Face face, const std::vector<VarAxisCoord>& axes) {
   FT_Done_MM_Var(tl_ft().library(), mm_var);
 }
 
-std::shared_ptr<GlyphBitmap> rasterize_colr_thorvg(FT_Face face, std::uint32_t glyph_id,
-                                                   int px_size) {
-  FT_Palette_Data pal_data{};
-  FT_Color* palette = nullptr;
-  if (FT_Palette_Data_Get(face, &pal_data) != 0 || FT_Palette_Select(face, 0, &palette) != 0 ||
-      palette == nullptr) {
+std::shared_ptr<GlyphBitmap> rasterize_colr_skia(const ShapedGlyph& g, std::uint16_t px_size,
+                                                 std::uint8_t subpixel_bin_x) {
+  const auto buf = g.face.buffer();
+  if (!buf || buf->empty()) {
     return nullptr;
   }
 
-  FT_LayerIterator iter{};
-  iter.p = nullptr;
-  FT_UInt layer_gid = 0, layer_cidx = 0;
-  const bool has_v0 = FT_Get_Color_Glyph_Layer(face, glyph_id, &layer_gid, &layer_cidx, &iter) != 0;
-  FT_OpaquePaint opaque_paint{nullptr, 0};
-  const bool has_v1 =
-      !has_v0 && FT_Get_Color_Glyph_Paint(face, glyph_id, FT_COLOR_INCLUDE_ROOT_TRANSFORM,
-                                          &opaque_paint) != 0;
-  if (!has_v0 && !has_v1) return nullptr;
-
-  ensure_thorvg_ready();
-  const int dim = std::clamp(px_size + 4, 8, 512);
-  std::vector<std::uint32_t> canvas_buf(static_cast<std::size_t>(dim * dim), 0U);
-  auto* canvas = tvg::SwCanvas::gen();
-  if (canvas == nullptr) return nullptr;
-  canvas->target(canvas_buf.data(), static_cast<std::uint32_t>(dim),
-                 static_cast<std::uint32_t>(dim), static_cast<std::uint32_t>(dim),
-                 tvg::ColorSpace::ABGR8888);
-
-  const float origin_x = 2.0F;
-  const float origin_y = static_cast<float>(dim) * 0.82F;
-  auto append_outline = [&](FT_UInt gid, RgbaColor c) {
-    if (FT_Load_Glyph(face, gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
-        face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
-      return;
-    }
-    auto* shape = tvg::Shape::gen();
-    const FT_Outline& ol = face->glyph->outline;
-    int first = 0;
-    for (int ci = 0; ci < ol.n_contours; ++ci) {
-      const int last = ol.contours[ci];
-      if (last < first) continue;
-      shape->moveTo(origin_x + static_cast<float>(ol.points[first].x) / 64.0F,
-                    origin_y - static_cast<float>(ol.points[first].y) / 64.0F);
-      for (int i = first + 1; i <= last; ++i) {
-        shape->lineTo(origin_x + static_cast<float>(ol.points[i].x) / 64.0F,
-                      origin_y - static_cast<float>(ol.points[i].y) / 64.0F);
-      }
-      shape->close();
-      first = last + 1;
-    }
-    shape->fill(c.r, c.g, c.b, c.a);
-    canvas->add(shape);
-  };
-
-  if (has_v0) {
-    iter.p = nullptr;
-    while (FT_Get_Color_Glyph_Layer(face, glyph_id, &layer_gid, &layer_cidx, &iter) != 0) {
-      RgbaColor c{255, 255, 255, 255};
-      if (layer_cidx != 0xFFFFU && layer_cidx < pal_data.num_palette_entries) {
-        const FT_Color& fc = palette[layer_cidx];
-        c = RgbaColor{fc.red, fc.green, fc.blue, fc.alpha};
-      }
-      append_outline(layer_gid, c);
-    }
-  } else {
-    FT_COLR_Paint paint{};
-    if (FT_Get_Paint(face, opaque_paint, &paint) != 0 && paint.format == FT_COLR_PAINTFORMAT_GLYPH) {
-      append_outline(paint.u.glyph.glyphID, RgbaColor{255, 255, 255, 255});
-    }
+  std::vector<vector::ColrVarAxis> colr_axes;
+  colr_axes.reserve(g.var_axes.size());
+  for (const VarAxisCoord& ax : g.var_axes) {
+    colr_axes.push_back(vector::ColrVarAxis{ax.tag, ax.value});
   }
 
-  canvas->update();
-  canvas->draw(true);
-  canvas->sync();
-  delete canvas;
+  vector::ColrGlyphRequest req;
+  req.face_cache_id = g.face.cache_key_id();
+  req.font_bytes = std::span<const std::uint8_t>(buf->data(), buf->size());
+  req.face_index = g.face.metadata().face_index;
+  req.glyph_id = g.glyph_id;
+  req.px_size = px_size;
+  req.palette_index = 0;
+  req.fg_r = g.color.r;
+  req.fg_g = g.color.g;
+  req.fg_b = g.color.b;
+  req.fg_a = g.color.a;
+  req.subpixel_offset_x = static_cast<float>(subpixel_bin_x) * 0.25F;
+  req.var_axes = colr_axes;
+
+  auto rasterized = vector::rasterize_colr_glyph(req);
+  if (!rasterized) {
+    return nullptr;
+  }
 
   auto bmp = std::make_shared<GlyphBitmap>();
-  bmp->width = dim;
-  bmp->height = dim;
-  bmp->bearing_x = -2;
-  bmp->bearing_y = static_cast<std::int32_t>(std::lround(origin_y));
+  bmp->width = rasterized->width;
+  bmp->height = rasterized->height;
+  bmp->bearing_x = rasterized->bearing_x;
+  bmp->bearing_y = rasterized->bearing_y;
   bmp->is_color_rgba = true;
-  bmp->pixels.resize(static_cast<std::size_t>(dim * dim * 4));
-  std::memcpy(bmp->pixels.data(), canvas_buf.data(), bmp->pixels.size());
+  bmp->pixels = std::move(rasterized->premul_rgba8);
   return bmp;
 }
 
@@ -209,15 +155,15 @@ std::shared_ptr<const GlyphBitmap> rasterize_single_glyph(const ShapedGlyph& g,
                                                           std::uint16_t stroke_q4,
                                                           std::uint8_t subpixel_bin_x,
                                                           bool add_border_1px) {
+  if (g.face.metadata().has_color_table) {
+    if (stroke_q4 > 0) return nullptr;
+    if (auto colr = rasterize_colr_skia(g, px_size, subpixel_bin_x)) return colr;
+  }
+
   FT_Face face = tl_ft().get_face(g.face);
   if (face == nullptr) return nullptr;
   FT_Set_Pixel_Sizes(face, 0, px_size);
   apply_var_axes_ft(face, g.var_axes);
-
-  if (g.face.metadata().has_color_table) {
-    if (stroke_q4 > 0) return nullptr;
-    if (auto colr = rasterize_colr_thorvg(face, g.glyph_id, px_size)) return colr;
-  }
 
   if (FT_Load_Glyph(face, g.glyph_id, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
       face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {

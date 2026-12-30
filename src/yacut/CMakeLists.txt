@@ -17,6 +17,7 @@ add_subdirectory(core)
 add_subdirectory(text)
 add_subdirectory(effect)
 add_subdirectory(hal)
+add_subdirectory(vector)
 add_subdirectory(ffmpeg)
 add_subdirectory(pipeline)
 add_subdirectory(platform)
@@ -180,6 +181,7 @@ if(TARGET yacut_editor)
     yacut_platform_default
     yacut_editor
     yacut_core
+    yacut_vector
     yacut_text
     yacut_pipeline
     yacut_effect
@@ -230,7 +232,7 @@ if(TARGET yacut_editor)
     set(YACUT_STATIC_EXPORT_TARGETS
       ${_yacut_internal_libs}
       yacut_hal
-      yacut_thorvg
+      yacut_skia
       yacut_miniz
       yacut_lua54
       yacut_freetype

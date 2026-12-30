@@ -15,6 +15,7 @@ add_library(yacut_platform_apple STATIC
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm
   apple_backends.cpp
+  metal_vector_renderer.mm
 )
 
 add_library(yacut::platform_apple ALIAS yacut_platform_apple)
@@ -32,6 +33,7 @@ set_source_files_properties(
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm
+  metal_vector_renderer.mm
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
 )
 
@@ -53,4 +55,5 @@ target_link_libraries(yacut_platform_apple
 if(NOT IOS)
   target_link_libraries(yacut_platform_apple PRIVATE "-framework CoreAudio")
 endif()
+target_link_libraries(yacut_platform_apple PRIVATE yacut_vector yacut_skia)
 yacut_set_project_options(yacut_platform_apple)

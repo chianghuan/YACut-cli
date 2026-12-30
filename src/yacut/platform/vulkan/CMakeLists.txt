@@ -79,6 +79,7 @@ add_library(yacut_platform_vulkan STATIC
   vulkan_compositor_renderer.cpp
   vulkan_custom_shader_renderer.cpp
   vulkan_swapchain.cpp
+  vulkan_vector_renderer.cpp
   ${GENERATED_SHADER_HEADERS}
 )
 
@@ -92,6 +93,6 @@ target_include_directories(yacut_platform_vulkan SYSTEM PRIVATE ${_YACUT_VULKAN_
 target_compile_definitions(yacut_platform_vulkan PRIVATE VK_NO_PROTOTYPES)
 target_link_libraries(yacut_platform_vulkan
   PUBLIC  yacut::core yacut::hal
-  PRIVATE ${CMAKE_DL_LIBS}
+  PRIVATE ${CMAKE_DL_LIBS} yacut_vector yacut_skia
 )
 yacut_set_project_options(yacut_platform_vulkan)

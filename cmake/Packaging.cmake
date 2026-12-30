@@ -100,7 +100,7 @@ if(_yacut_license_files)
 endif()
 
 set(_yacut_third_party_license_components
-  thorvg
+  skia
   miniz
   lua54
   nlohmann

@@ -35,6 +35,8 @@ proj/Android/**/.cxx/
 proj/Android/local.properties
 proj/Android/**/build/
 third_party/ffmpeg-android/
+third_party/skia/src/
+third_party/skia/prebuilt/
 
 # Python 缓存
 __pycache__/

@@ -20,6 +20,11 @@
 #include "yacut/platform/apple/metal_color_convert_shaders.hpp"
 
 namespace yacut::platform::apple {
+
+std::unique_ptr<hal::IVectorRenderer> create_metal_vector_renderer(MetalGpuContext& context);
+void trim_metal_vector_renderer(hal::IVectorRenderer* renderer) noexcept;
+void reset_metal_vector_renderer(hal::IVectorRenderer* renderer) noexcept;
+
 namespace {
 
 id<MTLRenderPipelineState> build_pso(id<MTLDevice> device, id<MTLLibrary> lib, NSString* vs_name,
@@ -233,7 +238,9 @@ id<MTLTexture> MetalRenderer::Impl::ensure_color_lut_texture(
   }
 }
 
-MetalRenderer::MetalRenderer() : impl_(std::make_unique<Impl>(context_)) {}
+MetalRenderer::MetalRenderer()
+    : impl_(std::make_unique<Impl>(context_)),
+      vector_renderer_(create_metal_vector_renderer(context_)) {}
 
 MetalRenderer::~MetalRenderer() { reset_pools(); }
 
@@ -261,9 +268,13 @@ hal::ICustomShaderRenderer* MetalRenderer::custom_shader_renderer() noexcept {
   return (valid() && impl_ != nullptr) ? impl_->custom_shader.get() : nullptr;
 }
 
-void MetalRenderer::reset_pools() noexcept { context_.clear_pools(); }
+void MetalRenderer::reset_pools() noexcept {
+  reset_metal_vector_renderer(vector_renderer_.get());
+  context_.clear_pools();
+}
 
 void MetalRenderer::trim_caches() noexcept {
+  trim_metal_vector_renderer(vector_renderer_.get());
   context_.trim_caches();
   if (impl_ != nullptr) {
     std::lock_guard<std::mutex> lock(impl_->lut_mutex);
@@ -271,6 +282,10 @@ void MetalRenderer::trim_caches() noexcept {
       impl_->lut3d_cache.clear();
     }
   }
+}
+
+hal::IVectorRenderer* MetalRenderer::vector_renderer() noexcept {
+  return (valid() && vector_renderer_ != nullptr) ? vector_renderer_.get() : nullptr;
 }
 
 }  // namespace yacut::platform::apple
