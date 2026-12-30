@@ -43,6 +43,7 @@
 
 namespace {
 
+#if defined(__APPLE__)
 float f16_to_f32(std::uint16_t h) noexcept {
   const std::uint32_t hu = static_cast<std::uint32_t>(h);
   const std::uint32_t sign = (hu & 0x8000U) << 16U;
@@ -71,6 +72,7 @@ float f16_to_f32(std::uint16_t h) noexcept {
   std::memcpy(&out, &bits, sizeof(out));
   return out;
 }
+#endif
 
 struct ByteWriter {
   std::vector<std::uint8_t> data;
