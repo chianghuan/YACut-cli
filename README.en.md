@@ -194,10 +194,10 @@ Legend: `✅ Available` · `🚧 In Progress` · `⏳ Planned` (see [Roadmap](do
 | **Linux** (SDK / CLI) | ✅ | Vulkan rendering, hardware codecs & headless CPU fallback (physical GPU regression in progress) |
 | **iOS 15+** (SDK / Preview App) | ✅ | `YACut.framework` / `xcframework`, Swift/ObjC APIs, embedded AI CLI, lifecycle recovery & resumable export, preview app |
 | **Android 8.0+** (SDK / Preview App) | ✅ | Kotlin AAR (16 KB aligned), Vulkan + MediaCodec + AAudio with pure-LGPL fallback, embedded AI CLI, preview app |
-| **HarmonyOS NEXT** | 🚧 | `platform/ohos/` (OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`) and `proj/OHOS/` HAR/N-API SDK landed (pending OHOS NDK/device verification) |
+| **HarmonyOS NEXT** | ⏸️ Pending | Initial code landed (`platform/ohos/`, `proj/OHOS/`); currently Pending and not actively prioritized or guaranteed |
 | **Agent Plugin ([`YACut-plugin`](https://github.com/chianghuan/YACut-plugin))** | ✅ | MIT multi-platform plugin repo: unified 8-step `yacut-editor` skill (bundling `YACut-craft` + 5 industry templates + long-form scaling playbook) + **YACut Review Deck** loop across 14 pure-CLI zero-MCP clients & Antigravity `aux_pane` MCP App (marketplace submissions in progress) |
 | **Review Deck** | ✅ | `yacut preview-server` (zero-dependency local HTTP/WS JPEG frame stream + native audio master clock + `MediaGrabber` L1/L2 thumbnail cache + `GET /api/waveform` real audio peak envelope + WS `get_clip_bounds` OBB query + track `guide`/`matte` metadata + background offline export) + single-file Web UI: multi-track thumbnail & waveform timeline (hover OBB overlay, matte/guide badges & source cross-highlight, resizable height, 10 ms zoom, click-to-note on clips/effects/transitions), canvas pin/closed-lasso/rect annotations, 15-locale i18n (regional platform presets + RTL), live preview resolution/FPS switcher, offline Export Popover (top-level 120 fps option + subtitle sidecar), volume control, reserved canvas tool slots (aspect ratio/background/cover), and "Apply Now" AI loop (🚧 `--watch` file watcher, canvas `hit_test` object picking & A/B compare planned) |
-| **Prebuilt Binaries / Homebrew & Scoop** | 🚧 | Cross-platform release packaging and package-manager distribution channels in progress |
+| **Beta Prebuilt Binaries / Homebrew & Scoop** | 🔥 Top Priority | Cross-platform Beta release packaging and package-manager distribution channels in progress (#1 most urgent goal) |
 
 ### Core Capabilities
 

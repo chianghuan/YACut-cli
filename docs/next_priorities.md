@@ -1,7 +1,7 @@
 # YACut.CLI 下一阶段工作重点（Next Priorities）
 
-> **基线日期**：2026-12-31（基于 `master` 最新基线 `41f8010`，已完成六端原生代码底座含鸿蒙 OHOS、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、**`MaskApplyOp` 跨轨蒙版/引导轨/调节层 + Lua/Skia `graphic` 程序化矢量生成器与多输出端口管线**、**`inspect-video` 视觉叠层/安全区/洋葱皮/场景切分 + `audio analyze` BPM/鼓点/Drop 检测与草稿级波形诊断**、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器（含 `cmd_info.cpp` 顶层 `yacut --help` 全量对齐）、**YACut Review Deck（多轨缩略图时间轴 / WS `get_clip_bounds` 悬停 OBB 选框 / 轨道 `guide`·`matte` 元数据 / `GET /api/waveform` 真实音频波形 / 15 语种 i18n / 实时预览画质切换 / 后台离线导出弹窗含 120fps）+ `yacut preview` 纯 CLI 审片闭环**，以及三件套生态 `YACut-cli` / `YACut-plugin`（`scripts/check-skills.mjs` 0 错 0 警，总 Skill 体积从 `194.9 KiB` 压缩至 `138.63 KiB`） / `YACut-craft`）
-> **定位**：随着引擎底层、全端底座、内置运行期 Shader 编译器（`glslang + SPIRV-Cross` + `yacut effect check/pack`）与三件套 Agent 审片闭环全面成型，下一阶段的核心目标聚焦于 **“打通外部用户一键安装分发（Prebuilt Releases） + 根治 `DecodeSession` 并发/生命周期缺陷（P0-3） + Review Deck 画布 `hit_test` 精准拾取与高阶视觉/色彩能力”**。
+> **基线日期**：2026-12-31（基于 `master` 最新基线 `41f8010`，已完成桌面/iOS/Android 五端主力原生底座（鸿蒙 OHOS 已有初期代码，现置为 **Pending** 暂不排期）、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、**`MaskApplyOp` 跨轨蒙版/引导轨/调节层 + Lua/Skia `graphic` 程序化矢量生成器与多输出端口管线**、**`inspect-video` 视觉叠层/安全区/洋葱皮/场景切分 + `audio analyze` BPM/鼓点/Drop 检测与草稿级波形诊断**、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器（含 `cmd_info.cpp` 顶层 `yacut --help` 全量对齐）、**YACut Review Deck（多轨缩略图时间轴 / WS `get_clip_bounds` 悬停 OBB 选框 / 轨道 `guide`·`matte` 元数据 / `GET /api/waveform` 真实音频波形 / 15 语种 i18n / 实时预览画质切换 / 后台离线导出弹窗含 120fps）+ `yacut preview` 纯 CLI 审片闭环**，以及三件套生态 `YACut-cli` / `YACut-plugin`（`scripts/check-skills.mjs` 0 错 0 警，总 Skill 体积从 `194.9 KiB` 压缩至 `138.63 KiB`） / `YACut-craft`）
+> **当前最高优目标（#1 Most Urgent）**：🔥 **发布跨平台预编译 Beta 版本（GitHub Releases / Homebrew / Scoop）并打通外部用户端到端可用性闭环**；随后聚焦 `DecodeSession` 并发/生命周期缺陷修复（P0-3）、增量编辑 Undo/Redo（P1-10）、Review Deck 画布 `hit_test` 精准拾取（P1-3）与多模态上下文瘦身（P1-9）。
 > **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[advanced_color_grading_design.md](advanced_color_grading_design.md)、[platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md)、[external_plugin_design.md](external_plugin_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
 
 ---
@@ -10,7 +10,7 @@
 
 | 优先级 | 工作项 | 核心目标 | 杠杆与价值 |
 | :---: | :--- | :--- | :--- |
-| **P0-1** | **官方 Agent 三件套与审片闭环（✅ 核心与一致性对齐落地 / 🟡 待预编译发版）** | `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App，已落地 `check-skills.mjs` 质检门禁 `0 error / 0 warning` 与 `194.9 → 138.63 KiB` 瘦身）+ `YACut-craft`（剪前六步导演 SOP/审美护栏/6 套弹性模板/分层配对强警告）+ 引擎侧防翻车加固（顶层 `yacut --help` 全量对齐 `41f8010`、中心锚点缩放、随包 SIL OFL 中英默认兜底字体 `Inter` + `Noto Sans SC` 与全语种 OS 原生系统字体回落、`FONT_MISSING_GLYPHS` 真缺字拦截、`UNKNOWN_FIELD` 错位字段强校验） | 本地闭环、CLI/Skill 契约一致性与校验护栏已全部跑通；**下一步关键前置是发布 `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）** 与端到端评测/提审 |
+| **P0-1** | **🔥 Beta 版本发布与官方 Agent 三件套闭环（当前最高优目标 / 核心 ✅ / 待 Beta 发版 ⏳）** | **首要交付 `YACut-cli` 跨平台预编译 Beta 发行包（GitHub Releases / Homebrew / Scoop）与外部开箱即用闭环**；配套 `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App，`check-skills.mjs` 0 错 0 警，`194.9 → 138.63 KiB`）+ `YACut-craft`（6 套模板/审美护栏）+ 引擎防翻车加固（顶层 `--help` 对齐 `41f8010`、中心锚点缩放、OFL 默认字体、`FONT_MISSING_GLYPHS`/`UNKNOWN_FIELD` 强校验） | 本地闭环、CLI/Skill 契约一致性与校验护栏已全部跑通；**当前最紧迫目标是发布 Beta 预编译包**，让外部用户零编译门槛即可安装使用并启动端到端评测/提审 |
 | **P0-2** | **内置运行期 Shader 编译器 + 明文 `.yafx` / `effect check/pack`（✅ 已落地）** | 已静态内嵌 `glslang` + `SPIRV-Cross`（`src/yacut/effect/shader_compiler.{hpp,cpp}`），支持 Full GLSL 450 与 AI Body-Only 双模式自动反射/转译 MSL 2.3、`EffectPackage::compile_inline(...)`、`.yafx` 明文裸目录/ZIP 直读与 `yacut effect check` / `yacut effect pack`（`src/yacut/cli/cmd_effect.cpp`），零外部工具 | 已补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
 | **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
 | **P1-3** | **YACut Review Deck 进阶（画布 `hit_test` 拾取 + 视觉批注快照 + `--watch` / A·B 对比）** | 已落地 WS `get_clip_bounds` 时间轴悬停 OBB 选框、轨道 `guide`/`matte` 标识与蒙版溯源高亮、`GET /api/waveform` 真实音频波形与一级 120fps 导出；剩余：接通引擎 `hit_test` 实现画布点选高亮与 `clip_id` 附着便签；画框/套索批注落盘“带笔迹当帧 PNG 快照（`annotated_image_path`）”回传 VLM；补齐 `--watch` 热重载、A/B 对比、安全区叠层与画布工具预留项（比例/背景/封面）实装 | 让 AI 修改兼具对象级 `clip_id` 精度与零误差多模态看图理解，补齐审片最后一公里 |
@@ -20,28 +20,20 @@
 | **P1-7** | **`inspect-video` 视觉与动效诊断增强（✅ 已落地）** | 已落地 `--show-bounds` / `--safe-area` / `--crop` 图层锚点叠层、`--onion` 洋葱皮轨迹图、`--detect-scenes` 与 `--contact-sheet auto --by-scene` / 多点 `--at` 拼图 | 已补齐 Agent 无头自检的多图层空间定位、关键帧缓动核验与低 Token 场景/关键点拼图能力 |
 | **P1-8** | **Agent CLI 实测摩擦消解（🟡 BPM/鼓点与波形诊断已落地；待补 `export --lufs` 与随包 `.yafx` 强校验）** | `audio analyze` 鼓点/BPM/Drop 检测与草稿 `audio at` / `--waveform` 诊断图已合入；剩余：`export` 新增 `--lufs <target\|none>` 覆盖参数并对齐 README 示例、扩充随预编译包分发的外部通用 `.yafx` 包并将未注册特效包收紧为 `validate` 报错 | 消除 Preset 响度漏归一及 `P0-2` 落地前外部预置转场包不足/隐性回退硬切的实测摩擦 |
 | **P1-9** | **Agent 多模态上下文瘦身（素材接触表与审片上下文治理）** | 优化 `inspect-video --contact-sheet` 默认单格分辨率 / JPEG 压缩率与 VLM Token 占用；支持精简文本/JSON 场景摘要与“单次看图 + 时间码文字笔记复用”（迭代改稿仅复检受影响时间戳）；规范化重型素材分诊（接触表 + 原始 ASR）的子 Agent 上下文隔离 | 避免长视频/多素材审片时高分辨率图片与冗长转写撑爆主 Agent 上下文窗口，显著降低多轮剪辑 Token 成本 |
+| **P1-10** | **增量编辑命令与撤销/重做栈（Undo / Redo）** | 落地结构化草稿增量编辑命令 API 与可回溯 Undo/Redo 历史栈（覆盖 L1 参数微调与 L2 轨道/片段变更，兼容 AI 迭代回滚与交互式宿主编辑） | 提升多轮迭代与交互式编辑的安全感与效率，支持一键回退至任意历史版本 |
 
 ---
 
-## P0-1：官方 Agent-Native 剪辑配套 Skill
+## P0-1：官方 Agent-Native 剪辑配套 Skill（🟡 核心与质检门禁 ✅ / 待预编译发版与提审 ⏳）
 
 ### 背景与动机
-引擎已具备完整的无头感知（`probe` / `inspect-video` / `extract-audio` / `audio analyze`）、草稿字段级强校验（`validate --json`）、多轨富文本/关键帧/特效/字幕渲染、Preset 交付与 SDK 内嵌 CLI 会话能力，但尚未提供面向大模型的官方 Skill。裸用模型写 Draft JSON 容易出现跳过素材探测、混淆 L2 `clip.effects[]` 与 L1 `text_style.spans[]`、混用时间坐标系、忽略转场 `handle` 余量、缺少视觉自检等典型失误。
+引擎已具备完整的无头感知（`probe` / `inspect-video` / `extract-audio` / `audio analyze` / `audio at`）、草稿字段级强校验（`validate --json`）、多轨富文本/关键帧/特效/字幕渲染、Preset 交付与 SDK 内嵌 CLI 会话能力；官方三件套 Skill 与审片闭环已落地，当前聚焦发版分发与端到端评测。
 
 ### 核心交付
-1. **标准 Skill 目录与入口**（如 `skills/yacut-editor/SKILL.md` + `references/`，遵循跨 Agent 通用的 Markdown Skill 规范，适配 Antigravity / Claude Code / Cursor / Codex 等）：
-   - **6 步标准剪辑闭环**：
-     1. 环境与预设发现（`yacut doctor --json`、`yacut presets --json`）；
-     2. 素材多模态感知（`probe` 旋转/帧率/HDR + `audio analyze` 静音/响度/峰值 + `inspect-video --contact-sheet` 看画面）；
-     3. 声明式编排与增量热改（构造 `draft.json` 或局部 L1 Patch）；
-     4. 离线强校验与自修（`yacut validate --json` 按 JSON Pointer 精准修错）；
-     5. 视觉与听觉验收（`inspect-video --contact-sheet` 检查关键帧/花字/字幕/转场构图与裁切）；
-     6. 合规交付导出（`yacut export --json`，按目标平台选 Preset 与 `-14/-16 LUFS` 响度归一）。
-   - **高频剪辑 Recipe 库**：口播去气口粗剪、节奏/音乐踩点混剪、富文本花字 + 局部 `.yafx` 动效 + SRT/卡拉 OK 字幕、多机位 Log IDT 调色、9:16 竖屏短视频成片。
-   - **Draft v1 速查与常见踩坑避雷清单**：相对 POSIX 路径规则、时间坐标对照（时间线 ms / 片段局部 ms / 特效参数归一化 `[0, 1]`）、L1/L2/L3 边界、转场 `handle`/`ripple` 规则、已内置 `.yafx` 特效清单。
-2. **Agent 端到端评测基线**：
+1. **✅ 标准 Skill 目录与入口（已落地）**：已建成 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（`skills/yacut-editor/SKILL.md` + 25 个模块化 `references/`，含 `scripts/check-skills.mjs` 0 错 0 警质检门禁与 `194.9 → 138.63 KiB` 瘦身）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（8 步统一剪辑闭环、6 套行业模板 + Template-Free、量化反 AI 味审美护栏与 Veto Gates），并完成与 `YACut-cli` 顶层 `--help` / Draft v1 / 特效契约的全量对齐。
+2. **⏳ Agent 端到端评测基线（待完成）**：
    - 使用仓库现有测试素材设计 2–3 个真实剪辑任务，实测“仅提供自然语言需求 + Skill”的首次 `validate` 通过率与画面/音画达标率，反哺打磨 Skill 表达精度。
-3. **多平台 Agent 插件生态分发与准入合规策略**：
+3. **🟡 多平台 Agent 插件生态分发与准入合规策略（MIT 插件仓与各平台 Manifest ✅ / 待预编译发版与商店提审 ⏳）**：
    - **许可证严格隔离（硬门槛）**：YACut 引擎本体保持 `AGPL-3.0-or-later OR Commercial` 双许可不变，通过 GitHub Releases 预编译包与 Homebrew/Scoop 分发；对外上架各 Agent 商店时单独维护 **MIT / Apache-2.0 宽松许可的插件壳仓库**（仅含 `SKILL.md`、`references/`、模板与各平台 manifest，不含引擎源码或二进制），满足 Cursor Marketplace（禁用 GPL/AGPL/LGPL）与企业级准入要求，并在 README 中明示引擎双许可边界；
    - **安全审查红线与打包规范**：插件内不夹带未签名二进制，不做 `curl | sh` 安装钩子，严格声明仅访问用户指定素材与输出目录；ZIP 打包必须剔除 macOS `__MACOSX` / `.DS_Store` 元数据；优先采用 **纯 Skill + 调用本地 `yacut` CLI**（无需本地 stdio MCP 白名单审批，覆盖终端型 Agent 最轻量），并准备可复现测试素材与 Prompt 供人工审核；
    - **一仓多 Manifest 分发矩阵**（以 `agentskills.io` 标准 `skills/yacut-editor/SKILL.md` 为共享内核）：
@@ -54,33 +46,17 @@
 
 ---
 
-## P0-2：内置运行期 Shader 编译器 + `inline_effect`（零外部工具）
+## P0-2：✅ 内置运行期 Shader 编译器 + 明文 `.yafx` / `effect check/pack`（已落地）
 
-### 背景与动机
-当前 `.yafx` 依赖外部 `tools/pack_yafx.py` 与宿主机 `glslangValidator` / `spirv-cross` 离线打包，AI Agent 在纯 CLI 或移动端 SDK 内嵌 CLI 会话中无法“发现本地特效库缺某个效果 → 实时写一段 Shader 直接跑出画面”。
-
-### 核心架构（100% 复用既有 `EffectPackage` 与 `EffectOp`）
-
-```text
-AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 UBO 头）
-  ──▶ 内置静态链接 glslang（Apache-2.0/BSD，零外部依赖）──▶ SPIR-V 1.3
-        ├──▶ 现有 spirv_validator 白名单 + 最大指令/循环护栏（防 GPU TDR）
-        └──▶ 内置静态链接 SPIRV-Cross（Apache-2.0）──▶ Metal MSL（走现有 newLibraryWithSource）
-  ──▶ 生成标准不可变 EffectPackage（按源码 + 参数 SHA-256 去重缓存）
-  ──▶ 无缝接入现有 EffectOp / TransitionOp / Text 局部特效 / 离线导出与断点续导
-```
-
-### 核心交付
-1. **内置编译模块**（`src/yacut/effect/shader_compiler.{hpp,cpp}`）：
-   - 静态链接 `glslang` 与 `SPIRV-Cross`，全平台（macOS / Windows / Linux / iOS / Android）零外部二进制依赖；
-   - 支持 **Body-only 简写模板**（AI 仅声明参数列表并编写 `vec4 effect_main(vec2 uv)`，引擎自动生成严格 `std140` 对齐的 UBO、内置 `u_time`/`u_progress`/`u_resolution`/`u_input` 与绑定槽位，消除对齐与槽位错配）；同时兼容完整 GLSL 450；
-   - **行号映射的结构化诊断**：编译报错时将行号映射回 AI 源码行，通过 `validate --json` / SDK 返回，支持 Agent 1 轮自动修错；
-   - **安全护栏**：复用 `spirv_validator.cpp` 白名单，补充最大指令数/禁用危险扩展约束，防止 AI 生成死循环触发 GPU TDR / 看门狗重置。
-2. **三端一致接入入口**：
-   - **草稿内联**：Draft `assets` 新增 `"kind": "inline_effect"`（携带 `code`、`params` 与可选多 Pass），单份 JSON 直接运行、预览、导出，无需落盘中间 `.yafx`；
-   - **SDK 热注册 API**：`YACutEditor::register_inline_effect(id, InlineEffectSpec)`，支持会话内实时改代码热重载；
-   - **CLI 特效子命令**：`yacut effect check`（快速编译校验 + JSON 报错）与 `yacut effect pack`（零外部工具将满意的内联特效固化打包为标准 `.yafx` 沉淀进本地特效库）。
-3. **联动更新 P0-1 Skill**：将“本地无特效 → 编写 `inline_effect` → 视觉验收 → `effect pack` 入库”写入 Skill，形成完整创作飞轮。
+### 已完成交付
+1. **✅ 内置编译模块**（`src/yacut/effect/shader_compiler.{hpp,cpp}`，`third_party/glslang` + `third_party/spirv_cross`）：
+   - 静态链接精简版 `glslang` 与 `SPIRV-Cross`，全平台零外部二进制依赖；
+   - 支持 **Full GLSL 450** 与 **AI Body-Only** 双模式（自动生成 `std140` UBO、内置 uniform/sampler 槽位与 `SPIRV-Cross` 自动反射/MSL 2.3 转译）；
+   - 行号回映结构化诊断与 `spirv_validator` 白名单/词数上限安全护栏。
+2. **✅ 接入入口与 CLI**（`src/yacut/effect/effect_package.{hpp,cpp}`、`src/yacut/cli/cmd_effect.cpp`）：
+   - 支持纯内存构造 `EffectPackage::compile_inline(...)` 与 `.yafx` 明文裸目录（`package.json` / `manifest.json` + `.frag`/`.lua`）直读，配合 `FsStamp -> reload_from_path() -> SHA-256` 自动热重载；
+   - 落地 `yacut effect check <path> --json` 与 `yacut effect pack <src_dir> -o <out.yafx> [--mode precompiled|source] --json`。
+3. **✅ 联动更新 P0-1 Skill**：`YACut-plugin` 已拆分独立 `references/glsl-shaders.md` 与 `references/lua-vector.md`，以纯路径明文 `package.json` 裸目录 + `yacut effect check` 作为 Agent 标准特效创作闭环。
 
 ---
 
@@ -96,12 +72,15 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 ---
 
-## P1-3：YACut Review Deck 进阶（`--watch` 热重载 + `hit_test` 拾取 + 视觉批注快照 + A/B 对比）
+## P1-3：YACut Review Deck 进阶（🟡 时间轴悬停 OBB / 蒙版徽标 / 音频波形 ✅；待补画布 `hit_test` / 视觉批注快照 / `--watch` / A·B 对比 ⏳）
 
-### 背景与动机
-需求已在 [preview_reviewer_requirements.md](preview_reviewer_requirements.md) 定稿；Review Deck Web 审片台已落地多轨缩略图时间轴（`ThumbnailService` + `MediaGrabber` L1 内存 LRU / L2 磁盘缓存、可调高度、10ms 刻度缩放、点击片段/特效/转场批注）、画布点选/框选/套索标注、15 语种 i18n（含区域平台预设与 RTL）、实时预览分辨率/帧率切换、离线导出弹窗（含 ProRes 默认 SRT 旁挂与字幕旁挂选项）及音量控制；底层 `YACutEditor::load()` L1/L2/L3 降级热更、`update_params()` 和线程安全 `hit_test()` / `query_clip_bounds()` 也均已实现，剩余高阶审片交互最后一公里增强。
+### 已完成 ✅
+- **多轨缩略图与真实音频波形时间轴**：`ThumbnailService` + `MediaGrabber` L1/L2 缓存、`GET /api/waveform` 音频峰值包络缓存与前端 Retina 波形渲染、可调高度、10ms 刻度缩放、统一 2D 滚动与播放头边缘自动跟随、点击片段/特效/转场批注；
+- **WS `get_clip_bounds` 时间轴悬停 OBB 选框**（`preview_session_commands.cpp`）：悬停时间轴片段实时在舞台叠加旋转 OBB 选框、角标与锚点；
+- **轨道 `guide` / `matte` 徽标与蒙版溯源高亮**（`thumbnail_service.cpp`）：时间轴展示 `GUIDE` 徽标、`◐` 蒙版气泡、右侧单行悬浮详情与源轨道/源特效跨轨高亮；
+- **15 语种 i18n、实时预览画质/帧率切换与一级 120fps 离线导出弹窗**（含 ProRes 默认 SRT 旁挂与字幕旁挂选项）。
 
-### 核心交付
+### 剩余待做 ⏳
 - **`--watch <draft.json>` 毫秒级热重载**（`apps/preview_common/` + `apps/macos_preview/` + `apps/windows_preview/`）：文件变更防抖监听、L1 参数变更零停播热刷、L2/L3 变更保持当前播放头自动重刷首帧、校验失败时在 HUD 保留旧画面并展示结构化错误；
 - **逐帧步进与画布 `hit_test` 对象拾取**：点击或框选画布触发 `hit_test()` / `query_clip_bounds()` 高亮目标图层外框，自动将批注绑定至精确 `clip_id + track_id + 时间码 + 归一化包围盒`（桌面端同步支持一键复制结构化剪贴板片段）；
 - **视觉批注光栅化快照回传（受 `fframes` Review UI 启发）**：当用户在 Review Deck 画框、手绘闭合套索或打点提交修改意见时，除结构化 JSON 坐标与命中 `clip_id` 外，自动将“当前视频帧 + 用户标注笔迹”光栅化合成为本地临时 PNG，并在 `yacut preview notes --json` / MCP `get_review_notes` 中附带 `annotated_image_path`，供多模态 Agent 直接读图实现零歧义空间理解；
@@ -109,14 +88,11 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 ---
 
-## P1-4：`MaskApplyOp` 遮罩与调节层
+## P1-4：✅ `MaskApplyOp` 遮罩、调节层与程序化矢量生成器（已落地）
 
-### 背景与动机
-[src/yacut/editor/ops/effect_op.cpp](../src/yacut/editor/ops/effect_op.cpp) 中的 `eval_mask_apply()` 当前仍为直通占位；补齐后即可打通“大字镂空透出视频”、“圆角/几何形状裁剪视频”、“跨轨 Track Matte 蒙版”与“调节层全局/局部调色”，也是 [motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md) 中向程序化动效演进的必经一环。
-
-### 核心交付
-- 落地 `MaskApplyOp`（Metal / Vulkan / CPU 一致实现 Alpha / Inverted Alpha / Luma 遮罩混合与羽化）；
-- 开放草稿层 `mask` / `matte_source_track` 与 `adjustment` 调节层入口，并纳入 `draft.v1.schema.json`、`draft_validator` 与单元/端到端单测。
+### 已完成交付
+- **✅ `MaskApplyOp` 跨轨蒙版、引导轨与调节层**：Metal / Vulkan / CPU 一致实现 `alpha` / `inv_alpha` / `luma` / `inv_luma` 遮罩混合、隐藏 `guide: true` 蒙版源轨、`adjustment: true` 调节层与跨轨/多输出端口 `tracks[].matte`（含循环依赖检测 `MATTE_DEPENDENCY_CYCLE`）；
+- **✅ Lua 5.4 / Skia 2D 矢量 `graphic` 生成器与 `CanvasPass` 多输出端口管线**：支持 `type: "graphic"`、`vector_style` SVG trim-path/样式覆盖、`json` 结构化参数与 `outputs[]`/`exports{}` 多端口输出（含 Draft #30 含 `a_bgm` 音轨端到端示例与全套单测）。
 
 ---
 
@@ -141,56 +117,62 @@ AI 生成 GLSL 450 字符串（支持极简 body-only 模板自动拼接 std140 
 
 ### 核心交付
 1. **统一外部算法插件边界与许可合规门禁**：严守代码与模型权重“双许可”绿灯基线（零 GPL / CC-BY-NC 污染核心引擎）；
-2. **视觉/图形算法优先接入**：优先对接平台原生免费框架（Apple Vision / WinML-DirectML / Android ML Kit-LiteRT / OHOS Core Vision Kit）及可商用跨平台推理后端（ONNX Runtime / OpenCV），逐步落地主体/人像抠图、目标跟踪与稳像配准、画面 OCR 识别；
+2. **视觉/图形算法优先接入**：优先对接平台原生免费框架（Apple Vision / WinML-DirectML / Android ML Kit-LiteRT）及可商用跨平台推理后端（ONNX Runtime / OpenCV），逐步落地主体/人像抠图、目标跟踪与稳像配准、画面 OCR 识别；
 3. **音频智能算法协同**：对接语音降噪/人声分离、词级时间戳 STT（驱动自动字幕与文稿粗剪）与 TTS 配音插件钩子。
 
 ---
 
-## P1-7：`inspect-video` 视觉与动效诊断增强（Visual Overlay & Onion-Skin）
+## P1-7：✅ `inspect-video` 视觉与动效诊断增强（已落地）
 
-### 背景与动机
-多模态大模型（VLM）在无头看片验收时擅长定性发现排版异常（如字幕重叠、花字遮脸、标题越界），但在同屏存在多个图层时容易将画面元素与草稿 `clip_id` 错配，且静态单帧抽检天然难以感知“关键帧运动曲线是否顺滑”。参考 `fframes`（`frame --ids` / `onion`）的分级自检漏斗，宏观巡检（`--contact-sheet`）保持画面干净以利整体审美判断，而在 **Agent 微观下钻与动效核验环节** 按需提供图层锚点框与洋葱皮运动轨迹。引擎底层已具备纯 CPU 线程安全的 `YACutEditor::query_layer_bounds(pts)`（含文字真实字形紧凑 `content_rect` 旋转 OBB），可低成本在 CLI 抽帧出口统一扩展。
-
-### 核心交付
-1. **CLI 按需视觉叠层与局部放大**（`src/yacut/cli/cmd_media.cpp`）：
-   - `yacut inspect-video <draft.json>` 新增 `--show-bounds`（绘制当前时刻各可见 Clip 的彩色 OBB 外框与 `clip_id` 角标）、可选 `--safe-area <preset>`（叠加抖音 9:16 / B站 16:9 / 小红书 3:4 等平台避让安全区虚线框）与 `--crop <x,y,w,h>` 局部裁切放大；
-   - 默认不开启，确保常规 `--contact-sheet` 审美巡检画面零遮挡；与 P1-3 Review Deck 人类交互端（走 Web 前端 SVG/Canvas 按需叠层、不污染视频流像素）共享同一套 `query_layer_bounds(pts)` 几何真值。
-2. **图像锚点 + JSON 数值双通道输出**：
-   - 开启 `--show-bounds` 且启用 `--json` 时，同步在返回 JSON 中附带该帧所有可见图层的 `clip_id`、`track_id`、`layer` 与归一化包围盒顶点/中心坐标，实现“图上看空间遮挡关系 + JSON 里读精确坐标”，支撑 Agent 一轮算准修订偏移量并同步写入 `YACut-plugin` Skill 验收规范。
-3. **洋葱皮运动轨迹合成图（`--onion <start_ms:end_ms:count>`）**：
-   - 将指定时间窗口内的 `N` 帧按递增不透明度（或残影轨迹）叠合至单张快照，供多模态 Agent 一眼核验关键帧缓动速率（是否机械匀速、过冲或停滞）、位移方向与多元素错峰（stagger）间距，弥补静态单帧无法看清运动物理手感的盲区。
-4. **指定时刻/区间拼图（解除 `--contact-sheet` 与 `--at` / `--range` 互斥）**：
-   - 支持 `--contact-sheet <CxR>` 搭配 `--at <t1,t2,...>`（多时间点列表）或 `--range <start:end:step>`，把转场前/中/后连续采样或 Step 6 全部事件自检点一次性拼成单张网格图，节省多模态 VLM 逐张读图的上下文开销。
+### 已完成交付（`src/yacut/cli/cmd_inspect_video.cpp`、`inspect_visual_helpers.cpp`）
+1. **✅ 按需视觉叠层与局部放大**：已落地 `--show-bounds`（OBB 外框 + `clip_id` 角标）、`--safe-area [auto|vertical-9x16|reels-ads|title-safe|T,R,B,L]` 与 `--crop <x,y,w,h>`；
+2. **✅ 图像锚点 + JSON 数值双通道输出**：`--show-bounds --json` 同步输出 `bounds[]` 与 `safe_area` 结构化坐标；
+3. **✅ 洋葱皮运动轨迹合成图**：已落地 `--onion <start_ms:end_ms:count>`；
+4. **✅ 场景切分与指定时刻/区间拼图**：已落地 `--detect-scenes`（`scenes[]` / `static_ranges[]` / `black_frames[]`）、`--contact-sheet auto --by-scene`（`--max-cells`），并解除 `--contact-sheet` 与 `--at <t1,t2,...>` / `--range` 的互斥。
 
 ---
 
-## P1-8：Agent CLI 实测摩擦消解（鼓点/BPM 检测 + `export --lufs` + 随包外部 `.yafx` 扩充与强校验）
-
-### 背景与动机
-真实 Agent 端到端实测表明：除了已立即修复的引擎防翻车护栏（`video/image` 中心锚点缩放、随包 SIL OFL 中英默认兜底字体与全语种系统字体回落、未知/错位字段强校验，以及移除引擎二进制内硬编码转场、统一外部 `.yafx` + 无包硬切兜底）外，当前 CLI 在音乐卡点、响度覆盖与随发行包预置的外部 `.yafx` 特效库丰富度上仍存在三处影响成片上限的工具摩擦。
+## P1-8：Agent CLI 实测摩擦消解（🟡 鼓点/BPM 检测 ✅；待补 `export --lufs` 与随包 `.yafx` 强校验 ⏳）
 
 ### 核心交付
-1. **`yacut audio analyze` 音乐节拍与能量突变检测（`src/yacut/editor/media_audio_analyze.cpp`）**：
-   - 在现有 LUFS、True Peak、100ms RMS 波形与静音段基础上，引入纯 C++ 零外部依赖的 **Spectral Flux Onset + 自相关 BPM / Beat Grid 与 Drop 能量跃迁检测**，在 `audio analyze --json` 中新增 `estimated_bpm`、`beat_timestamps_ms[]` 与 `energy_drops_ms[]`，支撑 9:16 竖屏混剪与品牌片精确到毫秒级对齐真实鼓点。
-2. **`yacut export --lufs <target|none>` 显式响度覆盖与文档示例对齐（`src/yacut/cli/cmd_draft.cpp`）**：
+1. **✅ `yacut audio analyze --beats` 音乐节拍与能量突变检测（已落地）**（`src/yacut/core/dsp/beat_detector.cpp`、`media_audio_analyze.cpp`）：已实现纯 C++ Spectral Flux Onset + BPM / Beat Grid 与 Drop 检测，输出 `beats_analyzed`、`estimated_bpm`、`bpm_confidence`、`beat_timestamps_ms[]` 与 `energy_drops_ms[]`。
+2. **⏳ `yacut export --lufs <target|none>` 显式响度覆盖与文档示例对齐（待完成）**（`src/yacut/cli/cmd_draft.cpp`）：
    - 为 `yacut export` 增加 `--lufs <number|none>` 选项（如 `--lufs -14`、`--lufs -16`、`--lufs none`）以按需覆盖 Preset 默认响度策略；同步将仓库 `README.md` / `README.en.md` 快速上手示例从不做响度归一的 `web_compat_h264` 切换为含 `-14 LUFS` 归一的标准交付预设（如 `youtube_1080p_sdr`）。
-3. **官方随包外部 `.yafx` 库扩充与未注册特效包强校验（衔接 `P0-2`）**：
-   - 引擎本体保持零内置硬编码 `.yafx`（无有效包时直接硬切兜底）；在 `P0-2` 内置运行期 `glslang + SPIRV-Cross`（`inline_effect` / `yacut effect pack`）完成前，将通用高质量外部 `.yafx` 转场与滤镜（如 `cross_dissolve.yafx`、`burn_wipe.yafx`、`glow_burn_wipe.yafx`、`retro_prism.yafx`、`text_neon_fire.yafx` 及方向擦除/闪白等基础包）随预编译发行包 `share/yacut/effects/` 一并分发；
-   - 收紧 `draft_validator` 与 `draft_compiler`：当草稿 `transitions[].asset` 或 `clips[].effects[].asset` 引用了既不在 `assets{}` 中声明、也未在外部/运行时 `EffectPackageRegistry` 注册的包 ID 时，在 `yacut validate` 阶段直接报 `UNKNOWN_EFFECT_ASSET` error，消除“运行期静默回退硬切仅留一行 warning”的隐性降级。
+3. **⏳ 官方随包外部 `.yafx` 库扩充与未注册特效包强校验（待完成）**：
+   - 将通用高质量外部 `.yafx` 转场与滤镜随预编译发行包 `share/yacut/effects/` 一并分发；
+   - 收紧 `draft_validator` 与 `draft_compiler`：当草稿 `transitions[].asset` 或 `clips[].effects[].asset` 引用了未声明/未注册的包 ID 时，在 `yacut validate` 阶段直接报 `UNKNOWN_EFFECT_ASSET` error，消除“运行期静默回退硬切仅留一行 warning”的隐性降级。
 
 ---
 
-## P2 后续备选池（按需排期）
+## P1-9：Agent 多模态上下文瘦身（素材接触表与审片上下文治理）
+
+### 核心交付
+1. **接触表 VLM Token 预算优化**：优化 `inspect-video --contact-sheet` 默认单格分辨率、JPEG 压缩质量与输出体积，减少多素材/长视频审片时的视觉 Token 占用；
+2. **单次看图 + 文本时间码笔记复用**：提供精简文本/JSON 场景摘要，迭代改稿时仅复检受影响的时间戳，避免重复读同一张接触表；
+3. **重型素材分诊子 Agent 隔离**：规范化重型素材分诊（接触表 + 原始 ASR 转写）的子 Agent 上下文隔离，保持主 Agent 剪辑上下文精简。
+
+---
+
+## P1-10：增量编辑命令与撤销/重做栈（Undo / Redo）
+
+### 核心交付
+1. **结构化增量编辑命令 API**：提供面向 L1 参数微调与 L2 轨道/片段变更的确定性增量命令接口，避免整份草稿盲目覆盖；
+2. **可回溯 Undo / Redo 历史栈**：支持按操作粒度一键撤销/重做与历史快照恢复，同时服务交互式宿主（Review Deck / 移动端 App）与 AI Agent 多轮安全回滚。
+
+---
+
+## P2 后续备选池（按需排期 / 远期低优）
 
 以下能力已有清晰边界，在完成上述 P0/P1 主线后按产品诉求择机推进：
 - **剪辑风格反向萃取沉淀（Style Extraction Meta-Skill，受小红书 `FireRed-OpenStoryline` `create_profile_style_skill` 启发）**：当用户在 Review Deck 经多轮批注把一条成片调校满意后，支持 Agent 从当前草稿拓扑、参数分布与修改历史中反向提炼出用户的节奏偏好、叙事结构、字幕/花字克制度与混音习惯，一键生成并沉淀为本地可复用的专属风格模板 `SKILL.md`；
 - **外挂 `subtitle` 轨局部字词样式与局部 `.yafx` 特效支持**：在保留外挂 `.srt` / `.vtt` / `.asr.json` 字幕轨轻量挂载（`params.tracks.<id>.text_style` 全局样式）的同时，支持按句（Cue ID / 时间区间）或关键词规则在外挂字幕轨上声明局部 `spans[]` 高亮及局部 `[start, end)` `.yafx` GPU 特效覆盖，无需将整条字幕轨展开为数百个视频轨 `type: "text"` 片段；
-- **程序化 2D 矢量与 `spring()` 动效**：`EffectKind::generator` + Lua 2D `DrawList` → ThorVG 光栅化 + 闭式弹簧曲线（详见 [motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)）；
+- **✅ 程序化 2D 矢量与 `spring()` 动效（已落地）**：`EffectKind::generator` / `type: "graphic"` + Lua 5.4 4-module DSL（含 `anim.spring`）+ Skia 矢量后端与 `CanvasPass` 多输出端口已合入 `master`；
 - **音频进阶与无听觉 Agent 混音诊断 CLI**：
-  - 底层能力：Audio Ducking 自动闪避（含 `< 0.8 s` 短气口迟滞防抽吸）、混音热路径 SIMD/`vDSP` 向量化、WAV >4 GB RF64 支持、STT/TTS 外部插件桥接；
-  - 面向无听觉 Agent 的混音自检（受 `fframes` `audio at` / `analyze-audio` 启发）：新增 `yacut audio at <ms[,ms...]> --json`（输出指定时刻所有活跃音轨、源文件偏移、包络增益及 Ducking 后的实际合成电平快照），以及 `yacut audio analyze <draft.json> --waveform <out.png> --json`（生成叠合双声道波形、短时 LUFS 曲线、视频切点竖线与 SFX 落点刻度的可视化混音诊断图，并在 JSON 中输出 LRA 响度动态范围 `4–10 LU` 达标检查、跨场次人声响度一致性 `<= 2 LU` 偏差告警与非预期静音空洞 `silent_ranges` 报告）；
-- **移动端进阶与鸿蒙 NEXT**：Android `AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder`、移动端硬件 sRGB 线性工作纹理与无 OCIO 精简内置 Log/ODT、鸿蒙 NEXT 原生后端；
-- **高阶 NLE 工程与物理机回归**：复合片段草稿入口、增量编辑/Undo-Redo、代理媒体（Proxy Media）、物理 Linux GPU/VA-API/ALSA 与 Windows 物理 HDR 显示器实机回归。
+  - **✅ 面向无听觉 Agent 的混音自检（已落地）**（`src/yacut/cli/cmd_audio.cpp`、`draft_audio_analyze.cpp`、`audio_waveform_render.cpp`）：已落地 `yacut audio at <draft.json> --at <ms[,ms...]> --json`（输出活跃音轨、源偏移、有效增益、`track_rms_db`/`mix_rms_db`/`clipping_risk`/`silent_gap`）与 `yacut audio analyze <draft.json> --waveform <out.png> --json`（叠合波形、短时 LUFS、切点竖线与 `unexpected_silent_ranges`）；
+  - **⏳ 底层能力（待完成）**：Audio Ducking 自动闪避（含 `< 0.8 s` 短气口迟滞防抽吸）、混音热路径 SIMD/`vDSP` 向量化、WAV >4 GB RF64 支持、STT/TTS 外部插件桥接；
+- **移动端进阶**：Android `AHardwareBuffer` 外部纹理零拷贝与 `AImageDecoder`、移动端硬件 sRGB 线性工作纹理与无 OCIO 精简内置 Log/ODT；
+- **高阶 NLE 工程与物理机回归**：复合片段草稿入口、代理媒体（Proxy Media）、物理 Linux GPU/VA-API/ALSA 实机回归；
+- **全景/球面素材支持（远期低优）**：360° Equirectangular → 平面 Reframe 虚拟运镜节点与球面元数据 `sv3d`/`st3d` 透传。
 
 ---
 
