@@ -4,13 +4,20 @@
   "version": "1.0.0",
   "kind": "generator",
   "view_box": { "width": 320, "height": 180 },
-  "bounds_padding": { "top": 20, "right": 20, "bottom": 20, "left": 20 },
+  "bounds_padding": { "top": 28, "right": 28, "bottom": 28, "left": 28 },
   "entry_shader": "bloom",
   "shaders": {
+    "blur_h": {
+      "glsl": "shaders/blur_h.frag",
+      "textures": [
+        { "binding": 1, "name": "u_src", "source": "prev_pass" }
+      ]
+    },
     "bloom": {
       "glsl": "shaders/bloom.frag",
       "textures": [
-        { "binding": 1, "name": "u_vec", "source": "prev_pass" }
+        { "binding": 1, "name": "u_vec", "source": "prev_pass" },
+        { "binding": 2, "name": "u_blur", "source": "prev_pass" }
       ]
     }
   },
@@ -20,6 +27,6 @@
     "function": "eval"
   },
   "params": [
-    { "name": "bloom_gain", "type": "f64", "default": 0.45 }
+    { "name": "bloom_gain", "type": "f64", "default": 1.35 }
   ]
 }

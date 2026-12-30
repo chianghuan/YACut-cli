@@ -12,24 +12,24 @@ function eval(sys, p)
     uniform shader u_noise;
     half4 main(float2 xy) {
       half4 n = u_noise.eval(xy);
-      vec3 rgb = u_hdr_emit.rgb + vec3(n.rgb) * 0.35;
+      vec3 rgb = u_hdr_emit.rgb + vec3(n.rgb) * 0.45;
       return half4(half3(rgb), 1.0);
     }
   ]]
 
   local hdr_brush = canvas.shader(sksl, {
-    u_hdr_emit = { 3.0, 1.5, 0.4, 1.0 }
+    u_hdr_emit = { 3.2, 1.75, 0.55, 1.0 }
   }, {
     u_noise = turb
   })
 
-  local scene = canvas.render(360, 220, function(c)
-    c:with_transform({ x = 20, y = 20 }, function()
+  local scene = canvas.render(376, 236, function(c)
+    c:with_transform({ x = 28, y = 28 }, function()
       local curve = canvas.path("M 24 140 C 90 40, 210 40, 286 90")
       c:draw_path(curve, {
         stroke = "#FFFFFF",
         shader = hdr_brush,
-        stroke_width = 14,
+        stroke_width = 12,
         stroke_linecap = "round",
         trim = { 0.0, draw_p }
       })
@@ -50,9 +50,14 @@ function eval(sys, p)
     passes = {
       { canvas = scene, output = "rt_vec" },
       {
+        shader = "blur_h",
+        inputs = { u_src = "rt_vec" },
+        output = "rt_blur_h"
+      },
+      {
         shader = "bloom",
-        inputs = { u_vec = "rt_vec" },
-        uniforms = { u_bloom_gain = p.bloom_gain or 0.45 },
+        inputs = { u_vec = "rt_vec", u_blur = "rt_blur_h" },
+        uniforms = { u_bloom_gain = p.bloom_gain or 1.35 },
         output = "final"
       }
     }

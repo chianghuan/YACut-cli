@@ -94,8 +94,8 @@
         }
       },
       "v_chart/c_chart": {
-        "x": -360,
-        "y": 190,
+        "x": -0.28,
+        "y": 0.25,
         "args": {
           "title": "Q1-Q4 Vector GPU Metrics",
           "items": {
@@ -110,10 +110,10 @@
         }
       },
       "v_arrow/c_arrow": {
-        "x": 320,
-        "y": -160,
+        "x": 0.26,
+        "y": -0.22,
         "args": {
-          "bloom_gain": 0.55
+          "bloom_gain": 1.4
         }
       }
     },

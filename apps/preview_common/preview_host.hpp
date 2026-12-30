@@ -327,17 +327,28 @@ class ConsoleMetricsSink final : public core::MetricsSink {
   std::optional<std::chrono::steady_clock::time_point> next_flush_;
 };
 
-// 桌面宿主：只校验文件可打开；容器探测与解码由编辑器内部完成。
+// 桌面宿主：只校验文件或裸特效目录可打开；容器探测与解码由编辑器内部完成。
 class DesktopAssetOpener final : public draft::AssetOpener {
  public:
   core::Status open(std::string_view, std::string_view path) override {
     const std::string text(path);
     const std::u8string encoded(text.begin(), text.end());
+    const std::filesystem::path fs_path(encoded);
     std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::path(encoded), error) || error) {
-      return core::ErrorCode::container_open_failed;
+    if (std::filesystem::is_regular_file(fs_path, error) && !error) {
+      return {};
     }
-    return {};
+    error.clear();
+    if (std::filesystem::is_directory(fs_path, error) && !error) {
+      std::error_code mec;
+      const bool has_manifest =
+          (std::filesystem::is_regular_file(fs_path / "manifest.json", mec) && !mec) ||
+          (std::filesystem::is_regular_file(fs_path / "package.json", mec) && !mec);
+      if (has_manifest) {
+        return {};
+      }
+    }
+    return core::ErrorCode::container_open_failed;
   }
 };
 
