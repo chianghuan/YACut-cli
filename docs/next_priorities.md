@@ -1,8 +1,28 @@
 # YACut.CLI 下一阶段工作重点（Next Priorities）
 
 > **基线日期**：2026-12-31（基于 `master` 最新基线 `41f8010`，已完成桌面/iOS/Android 五端主力原生底座（鸿蒙 OHOS 已有初期代码，现置为 **Pending** 暂不排期）、色彩科学、文字字幕 Phase 1A/1B、`.yafx` 多 Pass GPU 特效、**`MaskApplyOp` 跨轨蒙版/引导轨/调节层 + Lua/Skia `graphic` 程序化矢量生成器与多输出端口管线**、**`inspect-video` 视觉叠层/安全区/洋葱皮/场景切分 + `audio analyze` BPM/鼓点/Drop 检测与草稿级波形诊断**、生命周期恢复 Phase 1–4、断点无损续导、SDK 内嵌 CLI 解释器（含 `cmd_info.cpp` 顶层 `yacut --help` 全量对齐）、**YACut Review Deck（多轨缩略图时间轴 / WS `get_clip_bounds` 悬停 OBB 选框 / 轨道 `guide`·`matte` 元数据 / `GET /api/waveform` 真实音频波形 / 15 语种 i18n / 实时预览画质切换 / 后台离线导出弹窗含 120fps）+ `yacut preview` 纯 CLI 审片闭环**，以及三件套生态 `YACut-cli` / `YACut-plugin`（`scripts/check-skills.mjs` 0 错 0 警，总 Skill 体积从 `194.9 KiB` 压缩至 `138.63 KiB`） / `YACut-craft`）
-> **当前最高优目标（#1 Most Urgent）**：🔥 **发布跨平台预编译 Beta 版本（GitHub Releases / Homebrew / Scoop）并打通外部用户端到端可用性闭环**；随后聚焦 `DecodeSession` 并发/生命周期缺陷修复（P0-3）、增量编辑 Undo/Redo（P1-10）、Review Deck 画布 `hit_test` 精准拾取（P1-3）与多模态上下文瘦身（P1-9）。
+> **里程碑目标（Milestone Goal）**：🔥 **发布 YACut Beta 版本**——完成下表全部剩余 **P0 + P1** 工作项即达成 Beta 发布门槛（Beta 发布是整体里程碑目标，而非单一工作项）。
 > **关联文档**：[roadmap.md](roadmap.md)、[decode_session_audit.md](decode_session_audit.md)、[decode_session_refactor_design.md](decode_session_refactor_design.md)、[advanced_color_grading_design.md](advanced_color_grading_design.md)、[platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md)、[external_plugin_design.md](external_plugin_design.md)、[draft_v1_schema_guide.md](draft_v1_schema_guide.md)、[effect_package_design.md](effect_package_design.md)、[preview_reviewer_requirements.md](preview_reviewer_requirements.md)、[motion_graphics_and_remotion_research.md](motion_graphics_and_remotion_research.md)
+
+---
+
+## 剩余 P0–P1 汇总执行表（由清晰容易 → 难排序）
+
+> 仅列出达成 **Beta 发布目标** 仍待完成的 P0 / P1 实质工作项；已完成项见下方「优先级总览」中的 `✅` 标记。
+
+| 序号 | 优先级 | 难度 / 清晰度 | 工作项 | 核心内容 / 落点 |
+| :---: | :---: | :--- | :--- | :--- |
+| 1 | **P0** | ★☆☆☆☆ 极清晰（单点 Bug） | `player.cpp:361` 挂起恢复死锁修复 | `YACutPlayer::Impl::shutdown` 改为 `abort_in_flight(!preserve_shared_pipeline)`，补齐 `suspend(light)->resume->play`（含音轨）回归单测（P0-3） |
+| 2 | **P1** | ★☆☆☆☆ 极清晰（单点校验） | `draft_validator` 未注册特效包强校验 | 未在 `assets{}` / `EffectPackageRegistry` 声明注册的 `transitions[].asset` / `clips[].effects[].asset` 在 `validate` 报 `UNKNOWN_EFFECT_ASSET` error（P1-8） |
+| 3 | **P1** | ★☆☆☆☆ 极清晰（单点 CLI） | `yacut export --lufs <target\|none>` | `src/yacut/cli/cmd_draft.cpp` 增加显式响度覆盖选项，并同步 README 示例为含 `-14 LUFS` 的标准预设（P1-8） |
+| 4 | **P1** | ★★☆☆☆ 清晰（前后端小闭环） | Review Deck 画布 `hit_test` 拾取与视觉批注快照 | 接通已有 `editor_->hit_test()` 绑定 `clip_id` 便签；画框/套索批注自动落盘带笔迹 PNG（`annotated_image_path`）供 VLM 读图（P1-3） |
+| 5 | **P1** | ★★☆☆☆ 清晰（桌面/Web 交互） | Review Deck `--watch` 热重载、A/B 对比、安全区与画布工具 | 文件变更防抖热更（保留播放头 + 容错 HUD）、修改前后 A/B 对比、平台安全区叠层、接通画幅比例/背景/封面预留槽位（P1-3） |
+| 6 | **P1** | ★★☆☆☆ 清晰（资产制作） | 随包外部 `.yafx` 通用特效库扩充 | 扩充随预编译包 `share/yacut/effects/` 分发的通用转场/滤镜包（方向擦除、闪白等基础包）并统一通过 `effect check` 校验（P1-8） |
+| 7 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
+| 8 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
+| 9 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
+| 10 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 高阶色彩科学调色与绿/蓝幕 Chroma Key | Log/Oklab 色阶与曲线、Auto Exposure/WB、跨镜头 Shot Match、CLAHE 防闪烁策略与绿/蓝幕 Chroma Key（含 Despill/羽化）（P1-5） |
+| 11 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
 
 ---
 
@@ -10,7 +30,7 @@
 
 | 优先级 | 工作项 | 核心目标 | 杠杆与价值 |
 | :---: | :--- | :--- | :--- |
-| **P0-1** | **🔥 Beta 版本发布与官方 Agent 三件套闭环（当前最高优目标 / 核心 ✅ / 待 Beta 发版 ⏳）** | **首要交付 `YACut-cli` 跨平台预编译 Beta 发行包（GitHub Releases / Homebrew / Scoop）与外部开箱即用闭环**；配套 `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App，`check-skills.mjs` 0 错 0 警，`194.9 → 138.63 KiB`）+ `YACut-craft`（6 套模板/审美护栏）+ 引擎防翻车加固（顶层 `--help` 对齐 `41f8010`、中心锚点缩放、OFL 默认字体、`FONT_MISSING_GLYPHS`/`UNKNOWN_FIELD` 强校验） | 本地闭环、CLI/Skill 契约一致性与校验护栏已全部跑通；**当前最紧迫目标是发布 Beta 预编译包**，让外部用户零编译门槛即可安装使用并启动端到端评测/提审 |
+| **P0-1** | **跨平台预编译分发与官方 Agent 三件套提审（✅ 核心与质检落地 / ⏳ 待预编译发版与提审）** | 交付 `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）、`examples/` 复现套件、Agent 端到端评测与各商店上架；配套 `YACut-plugin`（14 平台纯 CLI 零 MCP Skill + AGY MCP App，`check-skills.mjs` 0 错 0 警，`194.9 → 138.63 KiB`）+ `YACut-craft`（6 套模板/审美护栏）+ 引擎防翻车加固（顶层 `--help` 对齐 `41f8010`、中心锚点缩放、OFL 默认字体、`FONT_MISSING_GLYPHS`/`UNKNOWN_FIELD` 强校验） | 本地闭环、CLI/Skill 契约一致性与校验护栏已全部跑通；打通外部用户零编译安装门槛与端到端评测/提审 |
 | **P0-2** | **内置运行期 Shader 编译器 + 明文 `.yafx` / `effect check/pack`（✅ 已落地）** | 已静态内嵌 `glslang` + `SPIRV-Cross`（`src/yacut/effect/shader_compiler.{hpp,cpp}`），支持 Full GLSL 450 与 AI Body-Only 双模式自动反射/转译 MSL 2.3、`EffectPackage::compile_inline(...)`、`.yafx` 明文裸目录/ZIP 直读与 `yacut effect check` / `yacut effect pack`（`src/yacut/cli/cmd_effect.cpp`），零外部工具 | 已补齐“本地无现成特效 → AI 现场编写并运行 → 验收固化为 `.yafx`”的终极闭环 |
 | **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
 | **P1-3** | **YACut Review Deck 进阶（画布 `hit_test` 拾取 + 视觉批注快照 + `--watch` / A·B 对比）** | 已落地 WS `get_clip_bounds` 时间轴悬停 OBB 选框、轨道 `guide`/`matte` 标识与蒙版溯源高亮、`GET /api/waveform` 真实音频波形与一级 120fps 导出；剩余：接通引擎 `hit_test` 实现画布点选高亮与 `clip_id` 附着便签；画框/套索批注落盘“带笔迹当帧 PNG 快照（`annotated_image_path`）”回传 VLM；补齐 `--watch` 热重载、A/B 对比、安全区叠层与画布工具预留项（比例/背景/封面）实装 | 让 AI 修改兼具对象级 `clip_id` 精度与零误差多模态看图理解，补齐审片最后一公里 |
@@ -19,7 +39,7 @@
 | **P1-6** | **图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）** | 按 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md) 的商用许可红线，通过外部算法插件/平台原生框架接入人像与主体抠图（Alpha Matting）、目标跟踪/稳像配准、OCR 与语音降噪/STT/TTS | 严守核心引擎零 GPL/CC-BY-NC 污染，按需扩展高阶视觉/音频智能剪辑能力 |
 | **P1-7** | **`inspect-video` 视觉与动效诊断增强（✅ 已落地）** | 已落地 `--show-bounds` / `--safe-area` / `--crop` 图层锚点叠层、`--onion` 洋葱皮轨迹图、`--detect-scenes` 与 `--contact-sheet auto --by-scene` / 多点 `--at` 拼图 | 已补齐 Agent 无头自检的多图层空间定位、关键帧缓动核验与低 Token 场景/关键点拼图能力 |
 | **P1-8** | **Agent CLI 实测摩擦消解（🟡 BPM/鼓点与波形诊断已落地；待补 `export --lufs` 与随包 `.yafx` 强校验）** | `audio analyze` 鼓点/BPM/Drop 检测与草稿 `audio at` / `--waveform` 诊断图已合入；剩余：`export` 新增 `--lufs <target\|none>` 覆盖参数并对齐 README 示例、扩充随预编译包分发的外部通用 `.yafx` 包并将未注册特效包收紧为 `validate` 报错 | 消除 Preset 响度漏归一及 `P0-2` 落地前外部预置转场包不足/隐性回退硬切的实测摩擦 |
-| **P1-9** | **Agent 多模态上下文瘦身（素材接触表与审片上下文治理）** | 优化 `inspect-video --contact-sheet` 默认单格分辨率 / JPEG 压缩率与 VLM Token 占用；支持精简文本/JSON 场景摘要与“单次看图 + 时间码文字笔记复用”（迭代改稿仅复检受影响时间戳）；规范化重型素材分诊（接触表 + 原始 ASR）的子 Agent 上下文隔离 | 避免长视频/多素材审片时高分辨率图片与冗长转写撑爆主 Agent 上下文窗口，显著降低多轮剪辑 Token 成本 |
+| **P1-9** | **✅ Agent 上下文瘦身（初步，已落地）** | 已完成 `YACut-plugin` Skill 体系结构性拆分与高密度压缩（`194.9 → 138.63 KiB`，`SKILL.md 10.50 KiB`）、`scripts/check-skills.mjs` 自动化质检（`0 error / 0 warning`）、步骤级按需条件加载与 4 级 `video-inspect` 感知漏斗（更深度的接触表 VLM 瓦片压缩与 Subagent 隔离归入 [roadmap.md](roadmap.md) 支柱 ⑩ 持续演进） | 显著降低主 Agent 剪辑上下文占用与多轮漂移风险，为持续演进打下自动化质检基线 |
 | **P1-10** | **增量编辑命令与撤销/重做栈（Undo / Redo）** | 落地结构化草稿增量编辑命令 API 与可回溯 Undo/Redo 历史栈（覆盖 L1 参数微调与 L2 轨道/片段变更，兼容 AI 迭代回滚与交互式宿主编辑） | 提升多轮迭代与交互式编辑的安全感与效率，支持一键回退至任意历史版本 |
 
 ---
@@ -144,12 +164,13 @@
 
 ---
 
-## P1-9：Agent 多模态上下文瘦身（素材接触表与审片上下文治理）
+## P1-9：✅ Agent 上下文瘦身（初步，已落地）
 
-### 核心交付
-1. **接触表 VLM Token 预算优化**：优化 `inspect-video --contact-sheet` 默认单格分辨率、JPEG 压缩质量与输出体积，减少多素材/长视频审片时的视觉 Token 占用；
-2. **单次看图 + 文本时间码笔记复用**：提供精简文本/JSON 场景摘要，迭代改稿时仅复检受影响的时间戳，避免重复读同一张接触表；
-3. **重型素材分诊子 Agent 隔离**：规范化重型素材分诊（接触表 + 原始 ASR 转写）的子 Agent 上下文隔离，保持主 Agent 剪辑上下文精简。
+### 已完成交付（2026-12-31）
+1. **✅ Skill 体积大幅瘦身与结构拆分**：`YACut-plugin` + `YACut-craft` 总 Skill 体积由 `194.9 KiB` 压缩至 **`138.63 KiB`**（`SKILL.md` `13.83 → 10.50 KiB`），拆分独立 `glsl-shaders.md` / `lua-vector.md` / `presets.md` 并实现步骤级条件按需加载；
+2. **✅ 自动化质检与 4 级感知漏斗**：落地 `scripts/check-skills.mjs`（`0 error / 0 warning`，25/25 引用可达、9/9 `references/craft/` 字节级同步）与 Text/ASR/Scene-First 4 级 `video-inspect` 漏斗。
+
+> 后续更深度的多模态接触表 VLM 瓦片压缩预算、单次读图笔记复用与重型素材 Subagent 隔离，已归入 [roadmap.md](roadmap.md) 第 5 节支柱 ⑩（**Agent 上下文演进和防劣**）持续演进。
 
 ---
 

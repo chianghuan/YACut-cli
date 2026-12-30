@@ -4,7 +4,7 @@
 >
 > **基线日期**：2026-12-31（严格对照当前仓库真实源码 `41f8010` 与实测结果维护；下一阶段高优工作重点见 [next_priorities.md](next_priorities.md)，`.yafx` 特效包 Phase 1–5 验收进展见 [effect_package_design.md](effect_package_design.md)，文字与字幕架构见 [subtitle_and_font_design.md](subtitle_and_font_design.md)，跨平台生命周期恢复与断点续导见 [lifecycle_and_recovery_design.md](lifecycle_and_recovery_design.md)，iOS 15+ 工程与 SDK 见 [proj/iOS/README.md](../proj/iOS/README.md)，Android 8.0+ 工程与 SDK 见 [proj/Android/README.md](../proj/Android/README.md)，全平台格式与合规矩阵见 [media_format_support_matrix.md](media_format_support_matrix.md)）
 >
-> **🔥 当前最紧迫目标（#1 Top Priority）**：发布 **跨平台预编译 Beta 版本**（GitHub Releases / Homebrew / Scoop）并打通外部用户端到端可用性闭环（详见 [next_priorities.md](next_priorities.md) P0-1）。
+> **🔥 当前里程碑目标（Milestone Goal）**：发布 **YACut Beta 版本**——完成 [next_priorities.md](next_priorities.md) 中全部剩余 **P0 + P1** 工作项即达成 Beta 发布门槛（Beta 发布为整体里程碑目标，而非单一工作项）。
 
 ---
 
@@ -167,17 +167,16 @@ flowchart LR
 
 ## 4. 近期核心缺口与优先级映射
 
-> 下表聚焦截至 2026-12-31 的近期可执行缺口（按 **Beta 发布最高优 → P0 → P1** 排序）；持续演进的长期主线见 [第 5 节](#5-长期目标项long-term-pillars)，详细排期见 [next_priorities.md](next_priorities.md)。
+> 下表聚焦达成 **Beta 发布目标** 的近期可执行缺口（完整由易到难执行表见 [next_priorities.md](next_priorities.md)）；持续演进的长期主线见 [第 5 节](#5-长期目标项long-term-pillars)。
 
 | 缺口类别 | 具体能力 | 归属阶段 / 支柱 |
 | --- | --- | --- |
-| **🔥 Beta 版本发布（#1 最高优）** | **`YACut-cli` 跨平台预编译 Beta 发行包（GitHub Releases / Homebrew / Scoop）**、外部开箱可用性闭环、审核复现套件与端到端评测（三仓 Skill、CLI `--help` 对齐 `41f8010`、`check-skills.mjs` 0 错 0 警与 `194.9 → 138.63 KiB` 瘦身及 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 |
-| 解码并发重构 | `DecodeSession` 审计缺陷修复与分层状态机重构 + `player.cpp` `suspend(light)->resume->play` 死锁修复 | P0-3 / 支柱 ② |
+| 跨平台预编译分发与提审 | `YACut-cli` 跨平台预编译包（GitHub Releases / Homebrew / Scoop）、`examples/` 复现套件、Agent 端到端评测与市场提审（三仓 Skill、CLI `--help` 对齐 `41f8010`、`check-skills.mjs` 0 错 0 警与 `194.9 → 138.63 KiB` 初步上下文瘦身及 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 / 支柱 ⑩ |
+| 解码并发重构 | `DecodeSession` 审计缺陷修复与分层状态机重构 + `player.cpp:361` `suspend(light)->resume->play` 死锁修复 | P0-3 / 支柱 ② |
 | 协同审片进阶 | Review Deck 画布点击 `hit_test` 对象拾取、带笔迹快照回传（`annotated_image_path`）、桌面 `--watch`、A/B 对比、安全区叠层与画布工具（比例/背景/封面）实装（多轨缩略图/音频波形时间轴、`get_clip_bounds` 悬停 OBB 选框、轨道 `guide`/`matte` 徽标、120fps 离线导出与 15 语种 i18n 已落地） | P1-3 / 支柱 ⑨ |
 | 高阶色彩与抠像 | Log/Oklab 色阶与曲线、Auto Exposure/WB、Shot Match、CLAHE 与 Chroma Key + Despill | P1-5 / 支柱 ③ |
 | 外部算法插件 | 商用干净的外部算法插件边界（Alpha Matting、运动跟踪/防抖、OCR、降噪、STT/TTS） | P1-6 / 支柱 ⑤ |
 | CLI 实测摩擦消解 | `yacut export --lufs <target\|none>` 覆盖、随包外部 `.yafx` 扩充、`UNKNOWN_EFFECT_ASSET` 强校验与 `effect preview` 封装 | P1-8 / 支柱 ④⑥ |
-| Agent 上下文瘦身 | **素材接触表与审片多模态上下文治理**：优化 `inspect-video --contact-sheet` 默认单格分辨率 / JPEG 体积与 VLM Token 预算、精简文本/JSON 场景摘要与单次看图时间码笔记复用、重型素材分诊子 Agent 隔离 | P1-9 / 支柱 ⑩ |
 | 增量编辑与 Undo/Redo | 结构化草稿增量编辑命令 API 与可回溯 Undo/Redo 历史栈（已提优至 P1） | P1-10 / 支柱 ⑦ |
 | 文本与字幕（Phase 2） | **外挂 `subtitle` 轨局部字词样式（`spans[]`）与局部 `[start, end)` `.yafx` 特效覆盖**、GPU Glyph Atlas、可选 `libass` 旁路（Phase 1A/1B 核心排版/烧录/软封包已落地） | Milestone 4 / 支柱 ①⑥ |
 
@@ -185,7 +184,7 @@ flowchart LR
 
 ## 5. 长期目标项（Long-Term Pillars）
 
-围绕 **Beta 发布** 这一当前最紧迫目标之后，引擎与工具链的长期演进统一收口为以下 **10 大支柱**（鸿蒙 OHOS 保持 **Pending** 不纳入活跃支柱；360° 全景 / 球面元数据 `sv3d`/`st3d` 归为远期低优项）：
+围绕 **Beta 发布** 这一当前最紧迫目标之后，引擎与工具链的长期演进统一收口为以下 **10 大支柱**（360° 全景 / 球面元数据 `sv3d`/`st3d` 归为远期低优项）：
 
 1. **音视频正确性**
    - 帧精确剪辑、变速（含曲线变速 `speed_curve`）、倒放、音画硬件主时钟同步；

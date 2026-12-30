@@ -194,7 +194,6 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 | **Linux**（SDK / CLI） | ✅ | Vulkan 渲染、主流硬件编解码与无 GPU CPU 兜底（物理 GPU 深度回归进行中） |
 | **iOS 15+**（SDK / 预览 App） | ✅ | `YACut.framework` / `xcframework`、Swift/ObjC 接口、内嵌 AI CLI、后台自愈与断点续导、预览 App |
 | **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
-| **鸿蒙 NEXT** | ⏸️ Pending | 已有初期代码底座（`platform/ohos/`、`proj/OHOS/`），当前置为 Pending，暂不活跃排期与承诺可用性 |
 | **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：8 步统一剪辑 Skill（内置 `YACut-craft` 审美护栏/5 套行业模板 + 长片分窗与脚本组装手册）+ **YACut Review Deck** 审片闭环，覆盖 14 个纯 CLI 零 MCP 客户端与 Antigravity 右侧 `aux_pane` MCP App（各商店上架准备中） |
 | **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟 + `MediaGrabber` L1/L2 缩略图缓存 + `GET /api/waveform` 真实音频波形 + WS `get_clip_bounds` OBB 选框查询 + 轨道 `guide`/`matte` 元数据 + 后台离线导出）+ 单文件 Web 审片壳：多轨缩略图与波形时间轴（悬停 OBB 选框、蒙版/引导轨徽标与溯源高亮、可调高度、10ms 缩放、片段/特效/转场点击批注）、画布点选/闭合划圈/画框标注、15 语种 i18n（区域平台预设 + RTL）、实时预览分辨率/帧率切换、离线导出弹窗（一级 120fps 选项 + 字幕旁挂）、音量控制、画布工具预留槽位（比例/背景/封面）与「马上修改」AI 闭环（🚧 `--watch` 文件监听、画布 `hit_test` 对象拾取与 A/B 对比待补齐） |
 | **Beta 预编译包 / Homebrew & Scoop** | 🔥 最高优 | 跨平台 Beta Release 二进制打包与包管理器分发通道建设中（当前最高优目标） |
@@ -221,7 +220,7 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 
 ### 测试、预设与 SDK 集成
 - 运行全套测试：`ctest --test-dir build --output-on-failure`
-- 内置 12 档 `CMakePresets.json`（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64` / `ohos-arm64` / `ohos-x86_64`），C++20 接入方可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
+- 内置 `CMakePresets.json` 预设（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`），C++20 接入方可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
 - 桌面预览快捷键：`Space` 播放/暂停、`S` 停止回开头、`R` 回开头、`E` 后台导出 MP4、`M` 静音、`D` 打印当前渲染计划、`Left/Right` 后退/前进 1s。
 
 ### iOS & Android 分发构建
@@ -271,7 +270,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 | 分类 | 文档 |
 | :--- | :--- |
 | **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
-| **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) · [鸿蒙 OHOS 工程与 SDK](proj/OHOS/README.md) |
+| **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
 | **色彩、格式与合规** | [色彩管理](docs/color_management.md) · [高级调色](docs/advanced_color_grading_design.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) |
 
