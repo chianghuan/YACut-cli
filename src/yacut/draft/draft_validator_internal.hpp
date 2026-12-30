@@ -175,13 +175,24 @@ inline bool is_valid_hex_color_rgba(std::string_view s) noexcept {
   return true;
 }
 
-inline bool file_exists_utf8(const std::string& utf8_path) {
-  std::error_code ec;
+inline std::filesystem::path utf8_to_fs_path(const std::string& utf8_path) {
   std::u8string u8s(utf8_path.size(), u8'\0');
   for (std::size_t i = 0; i < utf8_path.size(); ++i) {
     u8s[i] = static_cast<char8_t>(static_cast<unsigned char>(utf8_path[i]));
   }
-  return std::filesystem::exists(std::filesystem::path(u8s), ec) && !ec;
+  return std::filesystem::path(u8s);
+}
+
+inline bool is_path_within_root(const std::filesystem::path& canonical_root,
+                                const std::filesystem::path& canonical_target) {
+  auto root_it = canonical_root.begin();
+  auto target_it = canonical_target.begin();
+  for (; root_it != canonical_root.end(); ++root_it, ++target_it) {
+    if (target_it == canonical_target.end() || *target_it != *root_it) {
+      return false;
+    }
+  }
+  return true;
 }
 
 struct ValidatorContext {
@@ -212,16 +223,6 @@ struct ValidatorContext {
   std::vector<SubtitleTrackFontCheck> subtitle_track_checks;
   std::unordered_set<std::string> clip_params_with_text;
 
-  struct InlineParamMeta {
-    core::AnimValueType type = core::AnimValueType::f64;
-    bool is_json = false;
-    bool animatable = true;
-  };
-  struct InlineEffectMeta {
-    DraftInlineEffectKind effect_kind = DraftInlineEffectKind::generator;
-    std::vector<std::string> outputs{"final"};
-    std::unordered_map<std::string, InlineParamMeta> params;
-  };
   struct EffectInstanceMeta {
     std::string owner_track_id;
     std::string asset_id;
@@ -240,7 +241,6 @@ struct ValidatorContext {
     std::int64_t start_ms = 0;
     std::int64_t end_ms = 0;
   };
-  std::unordered_map<std::string, InlineEffectMeta> inline_effects;
   std::unordered_map<std::string, EffectInstanceMeta> effect_instances;
   std::unordered_map<std::string, TrackKind> tracks_by_id;
   std::unordered_map<std::string, std::unordered_map<std::string, ClipMeta>> clips_by_track;
@@ -279,12 +279,7 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
 
 void validate_anim_color(const json& field, const std::string& ptr, ValidatorContext& ctx);
 
-bool validate_scalar_for_declared_type(const json& val, core::AnimValueType type,
-                                       const std::string& ptr, ValidatorContext& ctx);
-
-void validate_arg_value_or_json(const json& field, const std::string& ptr,
-                                const ValidatorContext::InlineParamMeta* schema,
-                                ValidatorContext& ctx);
+void validate_arg_value_or_json(const json& field, const std::string& ptr, ValidatorContext& ctx);
 
 void validate_tracks(const json& root, ValidatorContext& ctx);
 

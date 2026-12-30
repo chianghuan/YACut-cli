@@ -397,6 +397,19 @@ void main() {
   - 严格白名单裁剪标准库：仅开放基础库安全子集（`assert`、`error`、`ipairs`、`next`、`pairs`、`pcall`、`select`、`tonumber`、`tostring`、`type`、`xpcall`）及只读代理包装的纯函数子集 `math`（禁用 `random` / `randomseed`，避免跨包状态与 ASLR/时钟泄漏）、`string`（仅保留线性/有界函数 `byte` / `char` / `format` / `len` / `lower` / `reverse` / `sub` / `upper`，彻底禁用 `find` / `match` / `gsub` / `gmatch` 灾难回溯与 `rep` / `dump` / `pack` / `unpack`）、`table`（仅保留 `concat` / `insert` / `pack` / `remove` / `sort` / `unpack`，禁用 `move` 大跨度 C 循环 DoS）；同时在编译期排除 `liolib.c`/`loslib.c`/`loadlib.c`/`ldblib.c`/`lcorolib.c`/`linit.c`，从二进制层面隔离 `io`、`os`、`package`、`debug`、`dofile`、`loadfile`、`load`、`require`、`collectgarbage`、`raw*`、`*metatable`、`_G`，并锁死全局 string 元表防篡改；
   - `lua_sethook(L, hook, LUA_MASKCOUNT, 10000)` 防止死循环（触发后重武装为步长 1 防止 `pcall`/`xpcall` 吞错逃逸）；
   - 自定义 `lua_Alloc` 限制单 VM 内存上限（默认 2 MiB），并在 OOM 后自动全量 GC 与高水位 VM 重置；包内脚本源码大小硬限 1 MiB。
+- **纯路径制与裸目录自动热重载（`FsStamp -> reload_from_path() -> SHA-256`）**：
+  - Draft v1 L3 `assets{}` 严守 **100% 纯路径制**（不在草稿 JSON 中内联 GLSL / Lua / SVG 源码）：`assets.<id>.path` 既可指向打包好的 `.yafx` 归档，也可直接指向 `resource_root` 下的**开发期裸目录**（包含 `manifest.json` 或 `package.json` 及独立的 `.lua` / `.frag` / `.svg` 文件，无转义污染且享受完整 IDE 语法高亮）；
+  - 编辑器宿主对路径型特效包追踪文件系统时间戳指纹 `FsStamp`：当磁盘文件变动时自动触发 `EffectPackageRegistry::reload_from_path()` 重编并比对规范化内容 **SHA-256**，仅哈希真正改变的组件会刷新 PSO 与快照，其余未变组件与解码会话 100% 复用。
+- **Lua 5.4 标准宿主扩展表与内置程序化画笔（Dual-Mode Vector / Shader DSL）**：
+  - 除基础安全沙箱标准库（`math` / `string` / `table` 只读子集）外，Lua 5.4 沙箱面向 `generator` / `filter` / `transition` 注入四大只读宿主表：
+    1. **`svg.*`**：`svg.render(xml)`、`svg.escape(str)`、`svg.cache(key, xml)`（声明式 SVG 树 + CSS `<style>` 预展开）；
+    2. **`canvas.*`（含内置程序化画笔）**：`canvas.render(fn)`（`draw_rect` / `draw_rrect` / `draw_circle` / `draw_line` / `draw_path` / `draw_text` / `draw_svg` / `with_transform` / `with_clip`）、`canvas.path(d)` + `path:pos_tan(p)`、`canvas.cache(key, w, h, fn)`，以及一等公民内置程序化画笔：
+       - **`canvas.shader(sksl_code, uniforms, children)`**：基于 `SkRuntimeEffect`（SkSL）按源码 SHA-256 缓存编译 + 自动反射打包 Uniform + 支持嵌套子画笔，纹路自动跟随局部变换与笔触叠压；
+       - **`canvas.noise({ kind = "fractal" | "turbulence", freq_x, freq_y, octaves, seed, tile_size })`**：基于 `SkPerlinNoiseShader` 一行生成粉笔颗粒、云雾、水墨纸纹；
+       - **`canvas.linear_gradient` / `radial_gradient` / `sweep_gradient`**：支持 `> 1.0` 线性浮点 HDR 颜色节点；
+    3. **`anim.*`**：`anim.timeline`、`anim.interpolate`、`anim.spring`、`anim.stagger`、`anim.ease_*` / `anim.bezier`、`anim.noise2d` / `anim.hash`（100% 纯函数确定性）；
+    4. **`text.*`**：`text.measure` / `text.break_lines`（复用 HarfBuzz + `libunibreak` + `SheenBidi` 与 `SkTextBlob` 零偏差绘制）。
+  - 声明式 Multi-Pass 同时支持 **`PassKind::vector_canvas`（0 纹理输入 Skia 画布）** 与 **`PassKind::custom_shader`（GLSL 全屏着色器）** 共享池化 `RGBA16F` `"rt_*"` 纹理混排，并通过 `manifest.outputs[]` + Lua `exports = { final = "input_a", mask = "rt_mask" }` 支持 1..N 多输出端口零拷贝扇出（配合 `PlanCompiler::compiled_effects_` 帧内 `EffectId -> NodeId` 记忆化，单帧严格求值 1 次）。
 - **并发与实例隔离模型（多线程多实例）**：
   - **字节码全局只读共享**：预编译的 Lua bytecode 存于不可变 `EffectPackage` 中，跨 Player / Exporter / Grabber 与多特效实例零拷贝共享。
   - **`lua_State` 按执行上下文隔离（严禁跨线程共享）**：每个 `OpContext` 独立持有轻量 `LuaScriptRunner` / `lua_State` 池（空沙箱仅 ~30–60 KB）。Player / Exporter / Grabber 物理隔离、100% 无锁并发；单 `OpContext` 在 `gpu_or_render_exec()` 串行执行下仅懒创建 1 个 `lua_State`（不随 Clip 数量膨胀）。
@@ -471,7 +484,7 @@ Lua **完全可以安全驱动 Multi-Pass 特效**，核心原则是**「声明�
 - **`EffectPackage`**（不可变值对象）：持有解析后的 `Manifest`、预编译 Shader 字节流、包内素材原始字节或路径、预编译 Lua bytecode、内容 `sha256`。
 - **`EffectPackageRegistry`**：支持从 ZIP（`.yafx`）或裸目录加载、Schema 校验、按 `asset_id` / `package_id` / `sha256` 缓存共享。
 - **`YACutEditor` 动态加载公开 API（已定稿）**：
-  1. **L3 `assets{}` 路径自动加载**：草稿中 `assets["fx_burn"] = { "path": "packages/burn_wipe.yafx" }`（支持相对 `resource_root` 与绝对路径），在 `load()` 时按 `.yafx` 后缀自动经 `EffectPackageRegistry` 加载；
+  1. **L3 `assets{}` 路径自动加载与热重载**：草稿中 `assets["fx_burn"] = "packages/burn_wipe.yafx"` 或裸目录 `assets["bar_chart"] = "effects/bar_chart"`（含 `manifest.json` / `package.json`），在 `load()` 时自动经 `EffectPackageRegistry` 加载，并通过 **`FsStamp -> reload_from_path() -> SHA-256`** 自动检测磁盘变更增量热更；
   2. **按逻辑 ID 动态注册解耦本地路径**：`Status YACutEditor::register_effect_package(std::string package_id, std::filesystem::path local_path)`（及对应 `unregister_effect_package(package_id)`），允许 App 下载资源包落盘后直接注册，草稿只需引用逻辑 `package_id`（如 `"com.yacut.transition.burn_wipe"`）而无需绑定本机文件路径。
 - **`EffectGpuCache`**（挂在 `OpContext` / `IGpuContext` 侧）：
   - 缓存已加载的 `ShaderProgramHandle`（按 `(package_sha256, shader_name, output_format)`）；

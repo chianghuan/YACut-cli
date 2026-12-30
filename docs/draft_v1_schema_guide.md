@@ -85,12 +85,12 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 
 ### 3.3 素材表（`assets.<asset_id>`）
 
-值可以是**相对 POSIX 路径字符串简写**，也可以是**对象**：
+Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内联 `inline_effect` 或内联 `svg` XML）。值可以是**相对 POSIX 路径字符串简写**，也可以是**对象**：
 
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `path` | `string` | **是**（对象形态） | — | 非空相对 POSIX 路径（禁止 `/` 开头、`\`、`盘符:`） | 相对 `resource_root` 的媒体、字体（`.ttf`/`.otf`/`.ttc`）、字幕（`.srt`/`.vtt`/`.ass`/`.json`）或 `.yafx` 路径，允许 `../` |
-| `kind` | `string \| null` | 否 | `"media"` | `"media"`, `"font"`, `"subtitle"` | 素材类别；字体与外置字幕需显式声明 |
+| `path` | `string` | **是**（对象形态） | — | 非空相对 POSIX 路径（禁止 `/` 开头、`\`、`盘符:`） | 相对 `resource_root` 的路径。`kind == "media"` 时同时支持常规媒体文件（允许 `../`）、`.svg`/`.lot` 矢量文件、`.yafx` 归档包以及**开发期裸目录特效包**（必须位于 `resource_root` 内且含 `manifest.json` 或 `package.json`，禁止 `..` / 符号链接逃逸，支持 `FsStamp -> reload_from_path() -> SHA-256` 自动热重载）；`font` / `subtitle` 必须指向常规文件 |
+| `kind` | `string \| null` | 否 | `"media"` | `"media"`, `"font"`, `"subtitle"` | 素材类别；`media` 涵盖音视频/图片/矢量/`.yafx`/裸目录特效包；字体与外置字幕需显式声明 |
 | `font_family` | `string \| null` | 否 | `null` | — | 可选逻辑字体族名（`kind == "font"`） |
 | `face_index` | `integer \| null` | 否 | `0` | `[0, 4294967295]` | `.ttc`/`.otc` 字体集合内的子字面索引（`kind == "font"`） |
 | `license_ack` | `boolean \| null` | 否 | `false` | `true` / `false` | 显式确认已持有效商业字体授权（`kind == "font"`，用于抑制 `font_license_warning`） |
@@ -115,15 +115,17 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `kind` | `string` | **是** | — | `"video"`, `"audio"`, `"subtitle"` | 轨道类型；`subtitle` 轨走 Post-ODT 叠加与软/旁挂导出，支持可选 `language` / `default` / `forced` / `sdh` / 外置 `asset` / `offset_ms` / `source_in_ms` |
 | `clips` | `array<Clip>` | 否 | `[]` | — | 片段列表（解析后按 `(start, end, id)` 规范排序） |
 | `transitions` | `array<Transition>` | 否 | `[]` | 仅 `video` 轨有效 | 声明式转场列表 |
-| `modifiers` | `array<object>` | 否 | `[]` | 预留扩展 | 轨道级修饰器扩展位 |
+| `matte` | `object \| null` | 否 | `null` | 仅 `video` 轨有效：`{ "track": string }` 或 `{ "from_effect": string }` + 可选 `"port": int \| string`、`"mode": "alpha" \| "inv_alpha" \| "luma" \| "inv_luma"` | 跨轨遮罩源；支持直接引用另一条视频轨或某多出口特效实例（`from_effect`）的命名/索引端口（如 `"port": "mask"`），内置联合 3 色 DFS 环路检测（`MATTE_DEPENDENCY_CYCLE`） |
+| `guide` / `adjustment` | `boolean` | 否 | `false` | 仅 `video` 轨有效，互斥 | `guide: true` 隐身遮罩辅助轨；`adjustment: true` 调节层轨道 |
+| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `adjustment: true` 轨道有效 | 整轨调节层滤镜链 |
 
 #### Clip
 
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，同轨唯一（推荐全草稿唯一） | 片段 ID |
-| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"text"` 片段支持 `text`、`font_asset`、`font_family`、`words[]`，无需 `asset` 与 `source` |
-| `asset` | `string` | `video`/`audio`/`image` **必填** | `text` 省略 | 必须存在于顶层 `assets{}` | 引用的素材 ID |
+| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"` / `"generator"` / `"adjustment"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"generator"` 为 0 输入统一生成源（支持 `.svg`/`.lot`/`.yafx`/裸目录特效包，同时 100% 向后兼容 `"image"` `.svg` 与 `"video"` `.json`）；`"text"` 片段支持 `text`、`font_asset`、`font_family`、`words[]`，无需 `asset` 与 `source` |
+| `asset` | `string` | `video`/`audio`/`image`/`generator` **必填** | `text`/`adjustment` 省略 | `assets{}` 键（`generator` 亦支持逻辑 `package_id`） | 引用的素材 ID |
 | `layer` | `integer` | 否 | video 轨为轨道下标；audio 轨为 `0` | `[0, 4294967295]` | 合成 z-order 层级 |
 | `timeline` | `object` | **是** | — | `{ "start": int >= 0, "end": int > start }` | 时间线区间 `[start, end)`（ms） |
 | `source` | `object` | `video`/`audio` **必填** | `image`/`text` 省略 | `{ "in": int >= 0 }`（兼容忽略旧 `out`） | 源素材起点（ms） |
@@ -174,7 +176,10 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `crop_left`, `crop_right` | `AnimDouble` | `0.0` | video 轨 | `[0.0, 1.0)` 且 `crop_left + crop_right < 1.0` | 左/右裁剪比例 |
 | `crop_top`, `crop_bottom` | `AnimDouble` | `0.0` | video 轨 | `[0.0, 1.0)` 且 `crop_top + crop_bottom < 1.0` | 上/下裁剪比例 |
 | `blend_mode` | `string \| null` | `"source_over"` | video 轨 | `"normal"`, `"source_over"`, `"add"`, `"multiply"`, `"screen"`, `"overlay"`, `"soft_light"` | 混合模式（`"normal"` 等价于 `"source_over"`） |
-| `volume` | `AnimDouble` | `1.0` | 非 `image` | `>= 0.0` | 片段音量增益 |
+| `sizing_mode` | `string \| null` | 智能默认（`null`） | video 轨 | `"native_size"`, `"fit_canvas"` | 显式指定图层适配模式；省略或 `null` 时对 `.svg`/`.lot`/带 `manifest.view_box` 的生成器默认 `native_size`，其余默认 `fit_canvas` |
+| `vector_style` | `object \| null` | `null` | `generator` / 矢量贴纸 | `trim_start` / `trim_end` / `trim_offset`（`AnimDouble`）+ `global` / `overrides["#id"]`（`fill`/`stroke`/`stroke_width`/`opacity`/`visible`） | 声明式 SVG 描边生长与按 `#id` 动态改色关键帧（仅允许在 L1 声明） |
+| `args` | `object<string, AnimValue \| json>` | `{}` | `generator` 片段 | 命名参数表，支持标准 `AnimValue` 以及不可插值的结构化 `{"type": "json", "value": ...}`（无损往返） | 生成器业务参数（如 Lua 5.4 图表数据数组、标题文案、配色等） |
+| `volume` | `AnimDouble` | `1.0` | 非 `image` / `generator` | `>= 0.0` | 片段音量增益 |
 | `mute` | `boolean \| null` | `false` | 非 `image` | — | 片段静音开关 |
 | `fade_in` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡入时长（对应 C++ `fade_in_ms`） |
 | `fade_out` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡出时长（对应 C++ `fade_out_ms`） |
@@ -416,8 +421,11 @@ YACut 草稿按运行时代价物理切分为三层，供引擎自动判级（`d
 | `DUPLICATE_CLIP_ID` | error | `/tracks/0/clips/1/id` | 同轨道内片段 ID 重复 | 为轨道内每个片段分配唯一 `id`（推荐全草稿唯一） |
 | `INVALID_CLIP_TYPE` | error | `/tracks/0/clips/0/type` | 片段 `type` 与轨道 `kind` 不匹配 | `video` 轨允许 `video`/`image`/`text`；`audio` 轨仅允许 `audio`；`subtitle` 轨仅允许 `text` |
 | `DANGLING_ASSET_REF` | error | `/tracks/0/clips/0/asset` | 片段引用了未在 `assets{}` 声明的素材 ID | 在顶层 `assets` 中补充对应键值或修正 `clip.asset` |
-| `INVALID_ASSET_PATH` | error | `/assets/a1/path` | 使用了绝对路径、Windows 反斜杠或盘符 | 改为相对 POSIX 路径（如 `"media/a.mp4"`） |
-| `ASSET_FILE_NOT_FOUND` | error | `/assets/a1/path` | 开启 `check_asset_files` 时文件不存在 | 检查 `resource_root` 与相对路径拼写 |
+| `INVALID_ASSET_PATH` | error | `/assets/a1/path` | 使用了绝对路径、Windows 反斜杠、盘符、`..` 穿越或符号链接逃逸出 `resource_root` | 改为 `resource_root` 内的相对 POSIX 路径（如 `"media/a.mp4"` 或 `"effects/bar_chart"`） |
+| `INVALID_EFFECT_DIRECTORY` | error | `/assets/fx1` | `path` 指向目录，但目录内缺少 `manifest.json` 或 `package.json` | 补全特效包清单文件或改为指向常规媒体/`.yafx` 文件 |
+| `ASSET_FILE_NOT_FOUND` | error | `/assets/a1/path` | 开启 `check_asset_files` 时文件或目录不存在 | 检查 `resource_root` 与相对路径拼写 |
+| `MATTE_DEPENDENCY_CYCLE` | error | `/tracks/0/matte/from_effect` | 跨轨 `matte.track` / `matte.from_effect` 形成自环或有向环路 | 打破视频轨道间的环形遮罩依赖 |
+| `NON_ANIMATABLE_JSON_PARAM` | error | `/params/clips/c1/args/series/keyframes` | 在 `"type": "json"` 结构化参数中使用了 `keyframes` | 改用静态 `"value"`（或直接传递 JSON 对象/结构化数组） |
 | `INVALID_TIMELINE_START` / `INVALID_TIMELINE_END` | error | `/tracks/0/clips/0/timeline/end` | `start < 0` 或 `end <= start` | 确保 `start >= 0` 且 `end > start`（整数 ms） |
 | `INVALID_SOURCE_IN` | error | `/tracks/0/clips/0/source/in` | `video`/`audio` 片段缺少 `source.in` 或 `< 0` | 补充非负整数 `"source": {"in": 0}` |
 | `INVALID_SPEED` | error | `/tracks/0/clips/0/speed` | `speed` 非数字、非有限或 `<= 0` | 设置正数倍速（如 `0.5`、`1.0`、`2.0`） |

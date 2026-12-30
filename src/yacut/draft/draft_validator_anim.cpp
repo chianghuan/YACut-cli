@@ -421,11 +421,6 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
   validate_anim_scalar_for_type(*val, *value_type, join_ptr(ptr, "value"), ctx);
 }
 
-bool validate_scalar_for_declared_type(const json& val, core::AnimValueType type,
-                                       const std::string& ptr, ValidatorContext& ctx) {
-  return validate_anim_scalar_for_type(val, type, ptr, ctx);
-}
-
 void validate_anim_color(const json& field, const std::string& ptr, ValidatorContext& ctx) {
   if (field.is_null()) {
     return;
@@ -535,38 +530,9 @@ bool is_unwrapped_json_arg_literal(const json& field) {
   return false;
 }
 
-bool is_scalar_compatible_with_schema_type(const json& scalar_val, core::AnimValueType expected) {
-  switch (expected) {
-    case core::AnimValueType::f64:
-      return scalar_val.is_number() && std::isfinite(scalar_val.get<double>());
-    case core::AnimValueType::i64:
-      return as_i64(scalar_val).has_value();
-    case core::AnimValueType::big_number:
-      return scalar_val.is_number() ||
-             (scalar_val.is_string() &&
-              core::BigNumber::from_string(scalar_val.get<std::string>()).has_value());
-    case core::AnimValueType::boolean:
-      return scalar_val.is_boolean();
-    case core::AnimValueType::vec2:
-      return infer_literal_type(scalar_val) == core::AnimValueType::vec2;
-    case core::AnimValueType::vec3:
-      return infer_literal_type(scalar_val) == core::AnimValueType::vec3;
-    case core::AnimValueType::vec4:
-      return infer_literal_type(scalar_val) == core::AnimValueType::vec4;
-    case core::AnimValueType::color_rgba:
-      return infer_literal_type(scalar_val) == core::AnimValueType::vec4 ||
-             (scalar_val.is_string() && is_valid_hex_color_rgba(scalar_val.get<std::string>()));
-    case core::AnimValueType::string:
-      return scalar_val.is_string();
-  }
-  return false;
-}
-
 }  // namespace
 
-void validate_arg_value_or_json(const json& field, const std::string& ptr,
-                                const ValidatorContext::InlineParamMeta* schema,
-                                ValidatorContext& ctx) {
+void validate_arg_value_or_json(const json& field, const std::string& ptr, ValidatorContext& ctx) {
   if (field.is_null()) {
     return;
   }
@@ -592,94 +558,17 @@ void validate_arg_value_or_json(const json& field, const std::string& ptr,
                       "Add '\"value\": <json>'.");
         return;
       }
-      if (schema != nullptr && !schema->is_json) {
-        ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
-                      "Argument has type 'json', but inline_effect parameter expects '" +
-                          std::string(core::anim_value_type_name(schema->type)) + "'.",
-                      "Provide a value matching the declared inline_effect parameter type.");
-      }
       return;
     }
   }
 
   // 2) Unwrapped plain JSON object {...} or structured JSON array [{...}, ...]
   if (is_unwrapped_json_arg_literal(field)) {
-    if (schema != nullptr && !schema->is_json) {
-      ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
-                    "Structured JSON object/array passed to non-json inline_effect parameter of type '" +
-                        std::string(core::anim_value_type_name(schema->type)) + "'.",
-                    "Provide a scalar/vector/keyframe value matching '" +
-                        std::string(core::anim_value_type_name(schema->type)) + "'.");
-    }
     return;
   }
 
   // 3) Standard AnimValue (scalar literal or {type?, value/keyframes})
-  const std::size_t errors_before = ctx.report.issues.size();
   validate_anim_value(field, ptr, ctx);
-  if (ctx.report.issues.size() > errors_before || schema == nullptr) {
-    return;
-  }
-
-  if (schema->is_json) {
-    ctx.add_error(
-        ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
-        "Inline effect parameter is declared as type 'json', but received a non-json AnimValue.",
-        "Wrap the value in '{\"type\": \"json\", \"value\": ...}' or pass a JSON object/structured array.");
-    return;
-  }
-
-  if (field.is_object()) {
-    const json* tf = find_field(field, "type");
-    const json* kfs = find_field(field, "keyframes");
-    const json* vf = find_field(field, "value");
-    if (!schema->animatable && kfs != nullptr && kfs->is_array() && kfs->size() >= 2U) {
-      ctx.add_error(join_ptr(ptr, "keyframes"), "NON_ANIMATABLE_PARAM",
-                    "Parameter is declared with 'animatable': false and cannot use keyframes.",
-                    "Pass a static value instead of 'keyframes'.");
-      return;
-    }
-    if (tf != nullptr && tf->is_string()) {
-      const auto explicit_t = core::parse_anim_value_type(tf->get<std::string>());
-      if (explicit_t.has_value() && *explicit_t != schema->type) {
-        ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
-                      "Argument explicitly declares type '" + tf->get<std::string>() +
-                          "', which does not match inline_effect parameter type '" +
-                          std::string(core::anim_value_type_name(schema->type)) + "'.",
-                      "Use type '" + std::string(core::anim_value_type_name(schema->type)) + "'.");
-      }
-      return;
-    }
-    if (vf != nullptr && !is_scalar_compatible_with_schema_type(*vf, schema->type)) {
-      ctx.add_error(join_ptr(ptr, "value"), "MISMATCHED_EFFECT_PARAM_TYPE",
-                    "Argument value does not match inline_effect parameter type '" +
-                        std::string(core::anim_value_type_name(schema->type)) + "'.",
-                    "Provide a value compatible with '" +
-                        std::string(core::anim_value_type_name(schema->type)) + "'.");
-    } else if (kfs != nullptr && kfs->is_array()) {
-      for (std::size_t i = 0; i < kfs->size(); ++i) {
-        if (const json* kv = find_field((*kfs)[i], "v");
-            kv != nullptr && !is_scalar_compatible_with_schema_type(*kv, schema->type)) {
-          ctx.add_error(join_ptr(join_index(join_ptr(ptr, "keyframes"), i), "v"),
-                        "MISMATCHED_EFFECT_PARAM_TYPE",
-                        "Keyframe value does not match inline_effect parameter type '" +
-                            std::string(core::anim_value_type_name(schema->type)) + "'.",
-                        "Provide keyframe values compatible with '" +
-                            std::string(core::anim_value_type_name(schema->type)) + "'.");
-          break;
-        }
-      }
-    }
-    return;
-  }
-
-  if (!is_scalar_compatible_with_schema_type(field, schema->type)) {
-    ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
-                  "Argument literal does not match inline_effect parameter type '" +
-                      std::string(core::anim_value_type_name(schema->type)) + "'.",
-                  "Provide a value compatible with '" +
-                      std::string(core::anim_value_type_name(schema->type)) + "'.");
-  }
 }
 
 }  // namespace yacut::draft::validator_detail

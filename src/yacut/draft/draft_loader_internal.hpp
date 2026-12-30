@@ -109,11 +109,6 @@ std::optional<core::AnimTrack<core::ColorRGBA>> parse_anim_color(
 
 nlohmann::json serialize_anim_color(const core::AnimTrack<core::ColorRGBA>& track);
 
-std::optional<core::EvaluatedValue> parse_evaluated_default_json(const nlohmann::json& val,
-                                                                 core::AnimValueType type);
-
-nlohmann::json serialize_evaluated_default_json(const core::EvaluatedValue& val);
-
 void apply_args_with_json_support(const nlohmann::json& args_obj, const std::string& label,
                                   std::map<std::string, core::AnimValue>& args,
                                   std::set<std::string>& json_arg_keys,

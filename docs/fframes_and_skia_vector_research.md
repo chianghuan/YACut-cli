@@ -64,7 +64,7 @@ YACut 当前在 [`third_party/thorvg/`](../third_party/thorvg/CMakeLists.txt) �
 2. **动态矢量 CPU 光栅化与 8-bit 色彩瓶颈**：
    - 动态矢量每帧在 CPU 上做覆盖率光栅化再走总线/统一内存上传纹理，多贴纸同屏或 4K 分辨率下挤占 CPU 软解预算；且 `tvg::SwCanvas` 固定输出 8-bit sRGB，无法直接利用 YACut 桌面/高端移动端的 **`RGBA16F` 线性浮点 HDR 工作空间**（无法绘制 `> 1.0` 超白 HDR 霓虹描边与广色域渐变）。
 3. **缺少动态 SVG 属性控制与程序化 2D 矢量绘图入口**：
-   - 草稿层不支持内联 SVG（`inline_svg`），也不支持通过 `AnimTrack` 关键帧驱动描边生长（`trim_path` / `stroke-dashoffset`）或按节点 `#id` 动态改色/变形；
+   - 草稿层不支持通过 `AnimTrack` 关键帧驱动外部 `.svg` 描边生长（`trim_path` / `stroke-dashoffset`）或按节点 `#id` 动态改色/变形；
    - `.yafx` 虽已预留 `EffectKind::generator`（[`effect_manifest.hpp`](../src/yacut/effect/effect_manifest.hpp)）与 Lua 5.4 纯函数沙箱，但 Lua 目前仅能输出 Fragment Shader `PassDispatch`，尚不能发起 GPU 2D 矢量画布绘制。
 
 ---
@@ -134,12 +134,12 @@ YACut 当前在 [`third_party/thorvg/`](../third_party/thorvg/CMakeLists.txt) �
    - `GeneratorOp` 作为 **0 输入叶子源节点**（与 `TextRenderOp`、`ImageLoadOp`、`ClipDecodeOp` 同族），独立承担三大源节点职责：
      1. **视口自适应物理分辨率计算（`raster_scale`）**：根据固有 `view_box` × 本帧 Clip `transform.scale` 动态决定 GPU `SkSurface` / 生成器像素尺寸，保证贴纸推镜放大 10 倍依然刀锋锐利；
      2. **紧凑非空包围盒汇报（`content_rect`）**：对齐 `TextRenderOp`，将紧凑外框写回 `OpContext`，支撑 `CompositorOp` `native_size` 中心锚点补偿、Review Deck 画布 `hit_test` 拾取与 `inspect-video --show-bounds`；
-     3. **统一承接裸 `.svg` / `inline_svg` / `.lot` 与 `.yafx` `generator`**：裸 SVG/Lottie 无需强套 `.yafx` 外壳即可直调 `hal::IVectorRenderer`（配合静态哈希 GPU 纹理缓存），产出纹理后下游仍可串联 `0..N` 个 `EffectOp`（`clip.effects[]`）或直接放入 `guide: true` 轨道充当 `MaskApplyOp` 的程序化动态蒙版源。
+     3. **统一承接外部 `.svg` / `.lot` 与 `.yafx` / 裸目录 `generator`**：外部 SVG/Lottie 无需强套 `.yafx` 外壳即可直调 `hal::IVectorRenderer`（配合静态哈希 GPU 纹理缓存），产出纹理后下游仍可串联 `0..N` 个 `EffectOp`（`clip.effects[]`）或直接放入 `guide: true` 轨道充当 `MaskApplyOp` 的程序化动态蒙版源。
 
 ```text
 【第 1 层：RenderPlan 算子图（按拓扑输入路数与几何职责正交划分）】
   ┌─ 0 输入源节点 ──▶ GeneratorOp   (承接 Clip.type == "generator"，与 TextRenderOp 同级)
-  │                     ├─ 绑裸 .svg / inline_svg / .lot ──▶ 直调 HAL IVectorRenderer (+ 哈希纹理缓存)
+  │                     ├─ 绑外部 .svg / .lot ─────────────▶ 直调 HAL IVectorRenderer (+ 哈希纹理缓存)
   │                     └─ 绑 EffectKind::generator ───────▶ 调 execute_yafx_package(0 in, GLSL / Vector / 混合)
   │                        (产出纹理后，下游可继续串 0..N 个 EffectOp → MaskApplyOp / CompositorOp)
   ├─ 1 输入修饰节点 ─▶ EffectOp      (EffectKind::filter)     ─▶ 调 execute_yafx_package(1 in)
@@ -301,15 +301,15 @@ end
 
 ---
 
-## 8. 草稿交付形态与 L3 / L2 / L1 严格物理归属规范
+## 8. 草稿交付形态（纯路径制）与 L3 / L2 / L1 严格物理归属规范
 
-### 8.1 三档渐进交付与“内联创作 → `.yafx` 固化”双态闭环（统一轨道 `"type": "generator"`）
+### 8.1 三档渐进交付与“裸目录热更创作 → `.yafx` 固化”闭环（统一轨道 `"type": "generator"`）
 
-与 [next_priorities.md](./next_priorities.md) `P0-2 inline_effect` 完全对齐，所有 0 输入生成源在轨道上统一使用 **`"type": "generator"`** Clip，按场景复杂度提供三档无缝体验：
+Draft v1 坚持 **100% 纯路径制（Pure Path-Based）**（不在草稿 JSON 中塞入内联 GLSL / Lua / SVG XML，保持草稿紧凑可读、零转义污染、天然友好 Git diff 与编辑器语法高亮），所有 0 输入生成源在轨道上统一使用 **`"type": "generator"`** Clip，按场景复杂度提供三档无缝体验：
 
-1. **档位 1（零脚本声明式矢量贴纸）**：L3 `assets` 声明外部 `.svg` / `.lot` 路径或直接内联 `"svg": "<svg ...>"` 字符串（免落盘零碎文件）；轨道挂 `"type": "generator"` Clip（带固有 `viewBox` 时默认 `LayerSizingMode::native_size` 居中贴纸语义并随 `scale` 自适应超采样），L1 `vector_style` 直接用关键帧驱动 `trim_start/end` 描边生长与 `#id` 改色。
-2. **档位 2（AI 现场代码创作，单份 `draft.json` 自包含）**：L3 `assets` 声明内联生成器（`"kind": "inline_effect"`, `"effect_kind": "generator"`, 携带可选 `view_box`、`params`、`lua` 及可选 `shaders` / `svgs`——既可写纯 GLSL 背景生成器，也可写 `svg.*`/`canvas.*` + 内置程序化特效画笔动效）；轨道挂 `"type": "generator"` Clip，全部业务参数放 L1 供 Review Deck 毫秒热调。
-3. **档位 3（一键固化沉淀组件库）**：验收满意后通过 `yacut effect pack` 一键打包为标准单文件 `.yafx` 组件包，跨草稿直接按 `asset` 引用并传入不同 L1 参数复用。
+1. **档位 1（零脚本声明式矢量贴纸）**：L3 `assets` 直接以相对路径引用外部 `.svg` / `.lot` 文件（`kind` 默认 `"media"`）；轨道挂 `"type": "generator"` Clip（带固有 `viewBox` / 宽高时默认 `LayerSizingMode::native_size` 居中贴纸语义并随 `scale` 自适应超采样），L1 `vector_style` 直接用关键帧驱动 `trim_start/end` 描边生长与 `#id` 改色。
+2. **档位 2（开发期 / AI 现场代码创作：裸目录特效包 + 自动 `FsStamp` 热重载）**：L3 `assets` 直接指向 `resource_root` 下的**裸目录**（如 `"chart_gen": "effects/bar_chart"`，目录内含 `manifest.json` 或 `package.json` + 独立的 `.lua` / `.frag` / `.svg` 文件，支持标准 Lua 5.4 宿主表及内置程序化画笔 `canvas.shader` SkSL + `canvas.noise` Perlin + HDR 渐变）；轨道挂 `"type": "generator"` Clip，全部业务参数放 L1 供 Review Deck 毫秒热调。宿主通过 **`FsStamp -> reload_from_path() -> SHA-256`** 自动检测磁盘目录文件变动并按内容哈希增量重载，未改动组件 100% 复用已编译 PSO 与解码会话。
+3. **档位 3（一键固化沉淀组件库）**：验收满意后通过 `yacut effect pack` 一键将裸目录打包为标准单文件 `.yafx` 归档包，跨草稿直接按 `path` 或逻辑 `package_id` 引用并传入不同 L1 参数复用。
 
 ### 8.2 L3 / L2 / L1 严格物理归属表（100% 单一事实源，零双入口退化）
 
@@ -317,7 +317,7 @@ end
 
 | 层级与触发代价 | 归属字段范围 | 运行期引擎动作与不变量 |
 | :--- | :--- | :--- |
-| **L3 重资源层**<br>(`canvas` + `assets{}`)<br>`~10–100 ms` | 1. 外部路径 `assets.<id>.path`（`.svg` / `.lot` / `.yafx`）；<br>2. 内联源码：`"svg"` XML、`"lua"` 脚本、`"shaders"` GLSL；<br>3. 组件契约：`params[]` 参数 Schema、`outputs[]` 多输出端口列表、固有设计画框 `view_box: [w, h]`、发光外扩 `bounds_padding`。 | 触发文件读取、SVG `<style>` 预展开与 DOM 构建、`luaL_loadbuffer` 字节码编译、`glslang + SPIRV-Cross` PSO 编译。<br>**增量保底**：按**单个 Asset 内容 SHA-256** 缓存不可变快照；修改某 1 个内联生成器代码时，其余未变组件的 PSO/DOM 与视频轨热解码会话 100% 原地复用。 |
+| **L3 重资源层**<br>(`canvas` + `assets{}`)<br>`~10–100 ms` | 纯相对 POSIX 路径 `assets.<id>.path`（默认 `kind: "media"`），统一支持：<br>1. 外部媒体与矢量文件（`.mp4` / `.png` / `.svg` / `.lot`）；<br>2. `.yafx` 归档包与开发期**裸目录特效包**（含 `manifest.json` / `package.json`，内含 `params[]`、`outputs[]`、`view_box`、`bounds_padding` 及独立 `.lua` / `.frag` / `.svg` 源码）。 | 触发文件读取、SVG `<style>` 预展开与 DOM 构建、`luaL_loadbuffer` 字节码编译、`glslang + SPIRV-Cross` PSO 编译。<br>**增量热重载保底**：基于 **`FsStamp -> reload_from_path() -> SHA-256`** 按单个资产内容哈希缓存不可变快照；修改某 1 个裸目录特效包的 `.lua`/`.frag` 代码时，其余未变组件的 PSO/DOM 与视频轨热解码会话 100% 原地复用。 |
 | **L2 拓扑骨架层**<br>(`tracks[]`)<br>`~0.1–1 ms` | **严格仅限纯时空拓扑与算子连线**：<br>1. `tracks[].clips[]`：`id`、`type: "generator"`、`asset`、`timeline.{start, end}`、`layer`、`source.in`、`speed`、`reversed`、`overflow`；<br>2. 后置特效链 `clip.effects[]`（增删、改序、绑定 `asset`）；<br>3. 跨轨遮罩与多端口连线引用 `{ "from_effect": "<id>", "port": "mask" }`。 | 重跑 `compile_draft()` 更新 `Timeline` 与 `SequenceSpec` 并失效 `CachedRenderPlanBuilder`；**零文件 I/O、零 Lua/Shader 重编译**，100% 复用 L3 已编译资产缓存。 |
 | **L1 热更参数层**<br>(`params`)<br>`< 0.05 ms`（60Hz 播放态零停播） | **100% 独占所有视觉样式、关键帧与业务输入**：<br>1. 片段空间与合成（`params.clips.<track>.<clip>`）：`transform`、`opacity`、`crop_*`、`blend_mode`、画布适配模式 `sizing_mode`（带 `view_box` 默认 `native_size`，无 `view_box` 默认 `fit_canvas`）；<br>2. 裸 SVG 声明式动效样式 `params.clips.<track>.<clip>.vector_style`：`trim_start`、`trim_end`、`trim_offset` 及全局 / `#node_id` 的 `fill`、`stroke`、`stroke_width`、`opacity` 关键帧；<br>3. 生成器业务参数 `params.clips.<track>.<clip>.args`（文案 `string`、配色 `color_rgba`、标量/向量关键帧，以及面向动态图表的不可插值只读结构化数据 `"json"` 映射为 Lua 只读代理表）；<br>4. 后置滤镜/转场参数 `params.effects.<effect_id>.{bypass, args}`。 | 仅原子发布 `runtime_->params` 与轻量 `generator_snapshot`，零管线重建：<br>- **L1 放大动态超采样**：L1 拉大 `transform.scale` 仅使下一帧 `GeneratorOp` 按新物理尺寸向 `IGpuContext::texture_pool()` 借纹理重绘，不升 L2/L3；<br>- **L1 包内动态 Pass 分支切换**：L1 调参（如 `glow: 0 -> 0.8`）使 Lua 返回从 1 个 `CanvasPass` 变为 4 个混合 Pass，封装在单算子求值内部完成，保持 100% 纯 L1。 |
 
@@ -329,10 +329,10 @@ end
    - 建立 `yacut-skia-prebuilt` 六端最小 `args.gn` 构建流水线；
    - 在 `hal::IRenderer` 落地 `hal::IVectorRenderer`（`MetalGpuContext` / `VulkanGpuContext` 零拷贝 `WrapBackendTexture` 直画 `RGBA16F` + CPU Raster 兜底 + SVG `<style>` 预展开器）；
    - 平滑替换现有 3 处 ThorVG 调用点（`svg_image_decoder.cpp`、`lottie_decoder.cpp`、`glyph_raster_cache.cpp` 完整 `COLRv1`），移除 `third_party/thorvg` 并完成全端单测与体积/性能基准对账。
-2. **Milestone 2：`ClipKind::generator` + `GeneratorOp` 轨道生成源、声明式 SVG 动效与草稿 `inline_effect` 接线**
-   - 开放轨道 `"type": "generator"` 片段与 `GeneratorOp`（统一承接 `.yafx`/`inline_effect` 的 `EffectKind::generator`、内联/外部 `.svg` 与 Lottie `.lot`/`.json`；带 `view_box` 默认 `native_size` + 紧凑 `content_rect` 支撑 `hit_test` / `--show-bounds` + 视口自适应 `raster_scale` 放大不糊 + 静态哈希 GPU 纹理缓存）；
+2. **Milestone 2：`ClipKind::generator` + `GeneratorOp` 轨道生成源、声明式 SVG 动效与纯路径裸目录特效包接线**
+   - 开放轨道 `"type": "generator"` 片段与 `GeneratorOp`（统一承接 `.yafx` / 裸目录 `EffectKind::generator`、外部 `.svg` 与 Lottie `.lot`/`.json`；带 `view_box` 默认 `native_size` + 紧凑 `content_rect` 支撑 `hit_test` / `--show-bounds` + 视口自适应 `raster_scale` 放大不糊 + 静态哈希 GPU 纹理缓存）；
    - 开放 L1 `vector_style`（`trim_start/end/offset` 描边生长与 `#id` 样式关键帧覆写）及生成器业务参数 `params.clips.<id>.args`（含只读 `"json"` 结构化入参）；
-   - 将已落地的 `EffectPackage::compile_inline()` 接入草稿 L3 `"kind": "inline_effect"`（一次打通 `generator` / `filter` / `transition` 三类内联特效）。
+   - Draft v1 保持 100% 纯路径制，`draft_validator` 与编辑器原生支持 `.yafx` 归档包与开发期裸目录（含 `manifest.json` / `package.json`），并通过 `FsStamp -> reload_from_path() -> SHA-256` 自动热重载。
 3. **Milestone 3：Lua 5.4 `svg.*` / `canvas.*`（含内置程序化特效画笔）/ `anim.*` / `text.*` 双模 DSL 与 `.yafx` `CanvasPass` 融合**
    - 在 `yacut::vector` 与 Lua 沙箱落地四大原生模块：`svg.render/escape/cache`（对齐 `fframes` `svgr!`）、`canvas.render/path/cache` + **一等公民内置程序化画笔 `canvas.shader`（`SkRuntimeEffect` SkSL 自动反射缓存）/ `canvas.noise`（`SkPerlinNoiseShader`）/ `canvas.*_gradient`**、`anim.timeline/interpolate/spring/stagger/noise2d`（对齐 `fframes` & `Remotion`）与 `text.measure/break_lines` + `SkTextBlob` 零误差绘制；
    - 在 `execute_yafx_package()` 打通 0 上游纹理输入的 `PassKind::vector_canvas` 与 `PassKind::custom_shader` 池化 `"rt_*"` `RGBA16F` 显存接力，并将完整 Lua DSL 与程序化画笔速查同步沉淀至 `yacut-editor` Skill。

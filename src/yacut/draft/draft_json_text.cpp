@@ -17,12 +17,10 @@ namespace {
 
 using nlohmann::json;
 
-constexpr std::array<std::pair<std::string_view, AssetKind>, 5> kAssetKinds = {{
+constexpr std::array<std::pair<std::string_view, AssetKind>, 3> kAssetKinds = {{
     {"media", AssetKind::media},
     {"font", AssetKind::font},
     {"subtitle", AssetKind::subtitle},
-    {"vector", AssetKind::vector},
-    {"inline_effect", AssetKind::inline_effect},
 }};
 
 constexpr std::array<std::pair<std::string_view, TextAlign>, 3> kTextAligns = {{

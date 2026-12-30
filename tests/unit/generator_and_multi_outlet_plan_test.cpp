@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -104,52 +106,10 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
       "bg_vid": "media/bg.mp4",
       "legacy_svg": "vectors/legacy_icon.svg",
       "legacy_lottie": "anims/legacy_intro.json",
-      "ext_vec": {"kind": "vector", "path": "vectors/badge.svg"},
-      "inline_badge": {
-        "svg": "<svg viewBox=\"0 0 320 120\"><rect id=\"badge\" width=\"320\" height=\"120\" fill=\"#0F172A\"/></svg>"
-      },
-      "chart_gen": {
-        "kind": "inline_effect",
-        "effect_kind": "generator",
-        "view_box": [640, 360],
-        "bounds_padding": [12, 16, 12, 16],
-        "outputs": ["final", "mask"],
-        "params": [
-          {"name": "title", "type": "string", "default": "Quarterly Revenue"},
-          {"name": "accent", "type": "rgba", "default": "#38BDF8"},
-          {"name": "gain", "type": "f64", "default": 1.0, "min": 0.0, "max": 4.0},
-          {"name": "series", "type": "json", "default": [{"label": "Q1", "val": 45}, {"label": "Q2", "val": 92}]},
-          {"name": "config", "type": "json", "default": {"grid": true, "unit": "$M"}}
-        ],
-        "shaders": {
-          "bloom": {
-            "glsl": "vec4 effect_main(vec2 uv) { return texture(u_input_a, uv); }",
-            "entry_point": "frag_main",
-            "textures": [{"binding": 1, "name": "u_input_a", "source": "prev_pass", "filter": "linear"}],
-            "uniform_map": {"u_gain": "gain", "u_unused": null}
-          }
-        },
-        "entry_shader": "bloom",
-        "lua": "function eval(sys, p) return svg.render('<svg viewBox=\"0 0 640 360\"/>') end",
-        "lua_function": "eval",
-        "svgs": {
-          "logo.svg": "<svg viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"28\"/></svg>"
-        }
-      },
-      "matte_keyer": {
-        "kind": "inline_effect",
-        "effect_kind": "filter",
-        "outputs": ["final", "mask"],
-        "params": [
-          {"name": "threshold", "type": "f64", "default": 0.5}
-        ],
-        "glsl": "vec4 effect_main(vec2 uv) { return texture(u_input_a, uv); }"
-      },
-      "wipe_tr": {
-        "kind": "inline_effect",
-        "effect_kind": "transition",
-        "glsl": "vec4 effect_main(vec2 uv) { return mix(texture(u_input_a, uv), texture(u_input_b, uv), u_progress); }"
-      }
+      "badge_svg": "vectors/badge.svg",
+      "chart_gen": "effects/bar_chart",
+      "matte_keyer": "effects/chroma_keyer.yafx",
+      "wipe_tr": "transitions/wipe.yafx"
     },
     "tracks": [
       {
@@ -184,7 +144,7 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
           {
             "id": "c_svg_gen",
             "type": "generator",
-            "asset": "inline_badge",
+            "asset": "badge_svg",
             "timeline": {"start": 0, "end": 3000}
           },
           {
@@ -273,12 +233,18 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
   EXPECT_TRUE(parsed1.value().warnings.empty());
   const DraftDocument& doc1 = parsed1.value().document;
 
-  // Verify deduced AssetKind::vector & normalized '#badge' selector & json_arg_keys.
-  ASSERT_TRUE(doc1.media->assets.count("inline_badge") == 1U);
-  EXPECT_EQ(doc1.media->assets.at("inline_badge").kind, AssetKind::vector);
+  // Verify pure path-based AssetKind::media, normalized '#badge' selector, sizing_mode optional, & json_arg_keys.
+  ASSERT_TRUE(doc1.media->assets.count("badge_svg") == 1U);
+  EXPECT_EQ(doc1.media->assets.at("badge_svg").kind, AssetKind::media);
+  EXPECT_EQ(doc1.media->assets.at("chart_gen").path, "effects/bar_chart");
   const DraftClipParams& svg_cp = doc1.params->clip_params("v_sticker", "c_svg_gen");
+  ASSERT_TRUE(svg_cp.sizing_mode.has_value());
+  if (svg_cp.sizing_mode.has_value()) {
+    EXPECT_EQ(*svg_cp.sizing_mode, LayerSizingMode::native_size);
+  }
   EXPECT_TRUE(svg_cp.vector_style.overrides.count("#badge") == 1U);
   const DraftClipParams& chart_cp = doc1.params->clip_params("v_chart", "c_chart");
+  EXPECT_FALSE(chart_cp.sizing_mode.has_value());
   EXPECT_TRUE(chart_cp.json_arg_keys.count("series") == 1U);
   EXPECT_TRUE(chart_cp.json_arg_keys.count("config") == 1U);
   EXPECT_TRUE(chart_cp.json_arg_keys.count("title") == 0U);
@@ -335,90 +301,45 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
   doc_l2.topology = next_topo;
   EXPECT_EQ(diff_draft_level(doc1, doc_l2), DraftChangeLevel::l2_topology);
 
-  // L3 change: modifying inline_effect Lua script.
+  // L3 change: updating bare effect directory path.
   DraftDocument doc_l3 = doc1;
   auto next_media = std::make_shared<DraftMediaSpec>(*doc1.media);
-  auto& l3_ifx = next_media->assets.at("chart_gen").inline_effect;
-  ASSERT_TRUE(l3_ifx.has_value());
-  if (l3_ifx.has_value()) {
-    l3_ifx->lua =
-        "function eval(sys, p) return svg.render('<svg viewBox=\"0 0 640 360\"><rect width=\"10\" height=\"10\"/></svg>') end";
-  }
+  next_media->assets.at("chart_gen").path = "effects/bar_chart_v2";
   doc_l3.media = next_media;
   EXPECT_EQ(diff_draft_level(doc1, doc_l3), DraftChangeLevel::l3_media);
 }
 
-TEST(GeneratorAndMultiOutletPlan, SniffSvgViewBoxSmartSizingModeAndL1RasterScaleHotRefresh) {
-  // 1) Pure C++ sniff_svg_view_box coverage.
-  const auto vb1 = sniff_svg_view_box(
-      "<?xml version=\"1.0\"?><!-- comment --><svg xmlns=\"http://www.w3.org/2000/svg\" "
-      "viewBox=\"0 0 420 180\"><path d=\"M0 0\"/></svg>");
-  ASSERT_TRUE(vb1.has_value());
-  EXPECT_EQ(vb1->width, 420U);
-  EXPECT_EQ(vb1->height, 180U);
-
-  const auto vb2 = sniff_svg_view_box("<svg viewbox='-10,-20, 256.4, 128.6'/>");
-  ASSERT_TRUE(vb2.has_value());
-  EXPECT_EQ(vb2->width, 256U);
-  EXPECT_EQ(vb2->height, 129U);
-
-  const auto vb3 = sniff_svg_view_box("<svg width=\"300px\" height=\"150\"></svg>");
-  ASSERT_TRUE(vb3.has_value());
-  EXPECT_EQ(vb3->width, 300U);
-  EXPECT_EQ(vb3->height, 150U);
-
-  EXPECT_FALSE(sniff_svg_view_box("<svg width=\"100%\" height=\"100%\"></svg>").has_value());
-  EXPECT_FALSE(sniff_svg_view_box("<svg><rect width=\"50\" height=\"50\"/></svg>").has_value());
-
-  // 2) Zero disk I/O compile_draft + smart default sizing_mode.
+TEST(GeneratorAndMultiOutletPlan, SmartSizingModeAndL1RasterScaleHotRefresh) {
   constexpr std::string_view kGenDraft = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
-      "svg_with_vb": {
-        "svg": "<svg viewBox=\"0 0 400 200\"><circle cx=\"200\" cy=\"100\" r=\"80\"/></svg>"
-      },
-      "svg_no_vb": {
-        "svg": "<svg><rect width=\"100\" height=\"100\"/></svg>"
-      },
-      "ext_lot": {
-        "kind": "vector",
-        "path": "anims/sticker.lot"
-      },
-      "gen_sticker": {
-        "kind": "inline_effect",
-        "effect_kind": "generator",
-        "view_box": [500, 250],
-        "lua": "function eval(sys, p) return '<svg viewBox=\"0 0 500 250\"/>' end"
-      },
-      "gen_fullscreen": {
-        "kind": "inline_effect",
-        "effect_kind": "generator",
-        "glsl": "vec4 effect_main(vec2 uv) { return vec4(uv, 0.5, 1.0); }"
-      }
+      "ext_svg": "vectors/badge.svg",
+      "ext_lot": "anims/sticker.lot",
+      "gen_dir": "effects/procedural_bg",
+      "gen_yafx": "effects/fullscreen_shader.yafx"
     },
     "tracks": [
       {
         "id": "v_bg",
         "kind": "video",
         "clips": [
-          {"id": "c_full", "type": "generator", "asset": "gen_fullscreen", "timeline": {"start": 0, "end": 4000}}
+          {"id": "c_full", "type": "generator", "asset": "gen_yafx", "timeline": {"start": 0, "end": 4000}}
         ]
       },
       {
         "id": "v_fg",
         "kind": "video",
         "clips": [
-          {"id": "c_svg", "type": "generator", "asset": "svg_with_vb", "timeline": {"start": 0, "end": 4000}}
+          {"id": "c_svg", "type": "generator", "asset": "ext_svg", "timeline": {"start": 0, "end": 4000}}
         ]
       },
       {
         "id": "v_aux",
         "kind": "video",
         "clips": [
-          {"id": "c_novb", "type": "generator", "asset": "svg_no_vb", "timeline": {"start": 0, "end": 2000}},
-          {"id": "c_lot", "type": "generator", "asset": "ext_lot", "timeline": {"start": 2000, "end": 3000}},
-          {"id": "c_ifx_vb", "type": "generator", "asset": "gen_sticker", "timeline": {"start": 3000, "end": 4000}}
+          {"id": "c_dir", "type": "generator", "asset": "gen_dir", "timeline": {"start": 0, "end": 2000}},
+          {"id": "c_lot", "type": "generator", "asset": "ext_lot", "timeline": {"start": 2000, "end": 4000}}
         ]
       }
     ],
@@ -435,39 +356,34 @@ TEST(GeneratorAndMultiOutletPlan, SniffSvgViewBoxSmartSizingModeAndL1RasterScale
   const auto parsed = parse_draft(kGenDraft);
   ASSERT_TRUE(parsed.has_value());
 
-  // RecordingAssetOpener rejects any media open(), proving zero AssetOpener I/O for inline & vector assets.
-  RecordingAssetOpener strict_opener(/*allow_media=*/false);
+  RecordingAssetOpener opener(/*allow_media=*/true);
   PathResolver paths("/virtual/root");
   DraftIdRegistry registry;
-  const auto compiled = compile_draft(parsed.value().document, paths, strict_opener, &registry);
+  const auto compiled = compile_draft(parsed.value().document, paths, opener, &registry);
   ASSERT_TRUE(compiled.has_value());
-  EXPECT_EQ(strict_opener.open_count(), std::size_t{0});
+  EXPECT_EQ(opener.open_count(), std::size_t{4});
   EXPECT_TRUE(compiled.value().warnings.empty());
 
   const LoadResult& res = compiled.value();
-  EXPECT_TRUE(res.asset_bindings.at(res.assets.at("gen_sticker")).is_inline_effect);
-  EXPECT_TRUE(res.asset_bindings.at(res.assets.at("svg_with_vb")).is_inline_vector);
+  EXPECT_EQ(res.asset_bindings.at(res.assets.at("gen_dir")).resolved_path,
+            "/virtual/root/effects/procedural_bg");
 
   const auto cid_full =
       registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_bg", "c_full")).value_or(0);
   const auto cid_svg =
       registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_fg", "c_svg")).value_or(0);
-  const auto cid_novb =
-      registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_aux", "c_novb")).value_or(0);
+  const auto cid_dir =
+      registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_aux", "c_dir")).value_or(0);
   const auto cid_lot =
       registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_aux", "c_lot")).value_or(0);
-  const auto cid_ifx_vb =
-      registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_aux", "c_ifx_vb")).value_or(0);
 
   EXPECT_EQ(res.generator_clips.at(cid_full).default_sizing_mode, LayerSizingMode::fit_canvas);
   EXPECT_EQ(res.generator_clips.at(cid_svg).default_sizing_mode, LayerSizingMode::native_size);
-  EXPECT_EQ(res.generator_clips.at(cid_novb).default_sizing_mode, LayerSizingMode::fit_canvas);
+  EXPECT_EQ(res.generator_clips.at(cid_dir).default_sizing_mode, LayerSizingMode::fit_canvas);
   EXPECT_EQ(res.generator_clips.at(cid_lot).default_sizing_mode, LayerSizingMode::native_size);
-  EXPECT_EQ(res.generator_clips.at(cid_ifx_vb).default_sizing_mode, LayerSizingMode::native_size);
 
-  // 3) CachedRenderPlanBuilder L1 hot-refresh of scale_x (1.0 -> 3.5), vector_style, and raster_scale.
+  // CachedRenderPlanBuilder L1 hot-refresh of scale_x (1.0 -> 3.5), vector_style, and raster_scale.
   SequenceSpec spec = to_sequence_spec(res);
-  // Test with canvas_scale = 1.0 (1280x720 physical == 1280x720 logical).
   auto spec_snap = std::make_shared<const SequenceSpec>(spec);
 
   CachedRenderPlanBuilder cache_builder;
@@ -556,7 +472,7 @@ TEST(GeneratorAndMultiOutletPlan, SingleEvaluationMultiOutletEffectMemoizationAc
           "asset": "vid_a",
           "timeline": {"start": 0, "end": 3000},
           "source": {"in": 0},
-          "effects": [{"id": "fx_matte", "asset": "keyer_inline"}]
+          "effects": [{"id": "fx_matte", "asset": "keyer_pkg"}]
         }
       ]
     })json";
@@ -564,7 +480,7 @@ TEST(GeneratorAndMultiOutletPlan, SingleEvaluationMultiOutletEffectMemoizationAc
     const std::string v2_track = R"json({
       "id": "v2",
       "kind": "video",
-      "matte": {"from_effect": "fx_matte", "port": "mask", "mode": "alpha"},
+      "matte": {"from_effect": "fx_matte", "port": 1, "mode": "alpha"},
       "clips": [
         {
           "id": "c2",
@@ -582,12 +498,7 @@ TEST(GeneratorAndMultiOutletPlan, SingleEvaluationMultiOutletEffectMemoizationAc
       "assets": {
         "vid_a": "media/a.mp4",
         "vid_b": "media/b.mp4",
-        "keyer_inline": {
-          "kind": "inline_effect",
-          "effect_kind": "filter",
-          "outputs": ["final", "mask"],
-          "glsl": "vec4 effect_main(vec2 uv) { return texture(u_input_a, uv); }"
-        }
+        "keyer_pkg": "effects/chroma_keyer.yafx"
       },
       "tracks": [)json") +
            (v2_before_v1 ? (v2_track + "," + v1_track) : (v1_track + "," + v2_track)) + "]}";
@@ -616,7 +527,16 @@ TEST(GeneratorAndMultiOutletPlan, SingleEvaluationMultiOutletEffectMemoizationAc
     ASSERT_TRUE(loaded.has_value());
 
     const EffectId fx_matte_id = loaded.value().effect_ids.at("fx_matte");
-    const SequenceSpec spec = to_sequence_spec(loaded.value());
+    const ClipId c1_id =
+        registry.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")).value_or(0);
+    const ClipId c2_id =
+        registry.find_clip(DraftIdRegistry::make_clip_key({}, "v2", "c2")).value_or(0);
+
+    // Simulate editor populating output_count from loaded .yafx manifest (outputs: ["final", "mask"]).
+    SequenceSpec spec = to_sequence_spec(loaded.value());
+    ASSERT_TRUE(spec.clip_effects.count(c1_id) == 1U);
+    spec.clip_effects[c1_id][0].output_count = 2;
+
     const RenderPlan plan = build_render_plan(spec, ms(1500), &loaded.value().effect_params);
     ASSERT_TRUE(validate_render_plan(plan));
 
@@ -731,10 +651,6 @@ TEST(GeneratorAndMultiOutletPlan, SingleEvaluationMultiOutletEffectMemoizationAc
     ASSERT_EQ(exec_res.status, ExecStatus::ok);
     EXPECT_EQ(evaluator.fx_eval_count(), 1U);
 
-    const ClipId c1_id =
-        registry.find_clip(DraftIdRegistry::make_clip_key({}, "v1", "c1")).value_or(0);
-    const ClipId c2_id =
-        registry.find_clip(DraftIdRegistry::make_clip_key({}, "v2", "c2")).value_or(0);
     const std::uint32_t expected_port0 = static_cast<std::uint32_t>(c1_id * 10U + 1000U);
     const std::uint32_t expected_port1 = static_cast<std::uint32_t>(c1_id * 10U + 2000U);
     const std::uint32_t expected_masked_v2 =
@@ -764,19 +680,13 @@ TEST(GeneratorAndMultiOutletPlan, MultiOutletGeneratorTrackMatteSharesSingleGene
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "bg_vid": "media/bg.mp4",
-      "badge_gen": {
-        "kind": "inline_effect",
-        "effect_kind": "generator",
-        "view_box": [320, 120],
-        "outputs": ["final", "mask"],
-        "lua": "function eval(sys, p) return { passes = {}, exports = { final = 'final', mask = 'final' } } end"
-      }
+      "badge_gen": "effects/badge_dual_outlet"
     },
     "tracks": [
       {
         "id": "v_masked_bg",
         "kind": "video",
-        "matte": {"track": "v_badge", "port": "mask", "mode": "alpha"},
+        "matte": {"track": "v_badge", "port": 1, "mode": "alpha"},
         "clips": [
           {"id": "c_bg", "type": "video", "asset": "bg_vid", "timeline": {"start": 0, "end": 3000}, "source": {"in": 0}}
         ]
@@ -798,7 +708,12 @@ TEST(GeneratorAndMultiOutletPlan, MultiOutletGeneratorTrackMatteSharesSingleGene
   const auto loaded = load_draft(kDualOutletGeneratorDraft, paths, opener, &registry);
   ASSERT_TRUE(loaded.has_value());
 
-  const SequenceSpec spec = to_sequence_spec(loaded.value());
+  const ClipId c_badge_id =
+      registry.find_clip(DraftIdRegistry::make_clip_key({}, "v_badge", "c_badge")).value_or(0);
+  SequenceSpec spec = to_sequence_spec(loaded.value());
+  ASSERT_TRUE(spec.generator_clips.count(c_badge_id) == 1U);
+  spec.generator_clips[c_badge_id].output_count = 2;
+
   const RenderPlan plan = build_render_plan(spec, ms(1000), &loaded.value().effect_params);
   ASSERT_TRUE(validate_render_plan(plan));
 
@@ -823,14 +738,14 @@ TEST(GeneratorAndMultiOutletPlan, MultiOutletGeneratorTrackMatteSharesSingleGene
                           [gid = gen_nodes[0]](const PortRef& r) { return r == PortRef{gid, 0}; }));
 }
 
-TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1FieldsAndTypeMismatches) {
+TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesMisplacedL1FieldsAndRejectsInlineAssets) {
   // 1) Self cycle via from_effect (track referencing an effect on itself).
   constexpr std::string_view kSelfFxCycle = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/a.mp4",
-      "k1": {"kind": "inline_effect", "effect_kind": "filter", "outputs": ["final", "mask"], "glsl": "vec4 effect_main(vec2 uv){return vec4(1.0);}"}
+      "k1": "effects/keyer.yafx"
     },
     "tracks": [
       {
@@ -854,7 +769,7 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/a.mp4",
-      "k1": {"kind": "inline_effect", "effect_kind": "filter", "outputs": ["final", "mask"], "glsl": "vec4 effect_main(vec2 uv){return vec4(1.0);}"}
+      "k1": "effects/keyer.yafx"
     },
     "tracks": [
       {
@@ -879,13 +794,13 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
   EXPECT_FALSE(rep_mixed.ok());
   EXPECT_TRUE(has_issue(rep_mixed, ValidationSeverity::error, "MATTE_DEPENDENCY_CYCLE"));
 
-  // 3) Unknown port name, out-of-bounds integer port, dangling from_effect, and conflicting matte fields.
-  constexpr std::string_view kBadMattePorts = R"json({
+  // 3) Dangling from_effect and conflicting matte fields.
+  constexpr std::string_view kBadMatte = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "a1": "media/a.mp4",
-      "k1": {"kind": "inline_effect", "effect_kind": "filter", "outputs": ["final", "mask"], "glsl": "vec4 effect_main(vec2 uv){return vec4(1.0);}"}
+      "k1": "effects/keyer.yafx"
     },
     "tracks": [
       {
@@ -894,18 +809,6 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
         "clips": [
           {"id": "c_src", "type": "video", "asset": "a1", "timeline": {"start": 0, "end": 1000}, "source": {"in": 0}, "effects": [{"id": "fx_k", "asset": "k1"}]}
         ]
-      },
-      {
-        "id": "v_bad_name",
-        "kind": "video",
-        "matte": {"from_effect": "fx_k", "port": "unknown_port"},
-        "clips": [{"id": "c1", "type": "video", "asset": "a1", "timeline": {"start": 0, "end": 1000}, "source": {"in": 0}}]
-      },
-      {
-        "id": "v_bad_idx",
-        "kind": "video",
-        "matte": {"from_effect": "fx_k", "port": 2},
-        "clips": [{"id": "c2", "type": "video", "asset": "a1", "timeline": {"start": 0, "end": 1000}, "source": {"in": 0}}]
       },
       {
         "id": "v_dangling_fx",
@@ -921,37 +824,22 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
       }
     ]
   })json";
-  const ValidationReport rep_ports = validate_draft_json(kBadMattePorts);
-  EXPECT_FALSE(rep_ports.ok());
-  EXPECT_TRUE(has_issue(rep_ports, ValidationSeverity::error, "UNKNOWN_MATTE_PORT",
-                        "/tracks/1/matte/port"));
-  EXPECT_TRUE(has_issue(rep_ports, ValidationSeverity::error, "INVALID_MATTE_PORT",
-                        "/tracks/2/matte/port"));
-  EXPECT_TRUE(has_issue(rep_ports, ValidationSeverity::error, "DANGLING_MATTE_EFFECT",
-                        "/tracks/3/matte/from_effect"));
+  const ValidationReport rep_matte = validate_draft_json(kBadMatte);
+  EXPECT_FALSE(rep_matte.ok());
+  EXPECT_TRUE(has_issue(rep_matte, ValidationSeverity::error, "DANGLING_MATTE_EFFECT",
+                        "/tracks/1/matte/from_effect"));
   EXPECT_TRUE(
-      has_issue(rep_ports, ValidationSeverity::error, "INVALID_MATTE_FIELD", "/tracks/4/matte"));
+      has_issue(rep_matte, ValidationSeverity::error, "INVALID_MATTE_FIELD", "/tracks/2/matte"));
 
-  // 4) MISMATCHED_EFFECT_KIND, misplaced L1 fields on L2 clip, NON_ANIMATABLE_JSON_PARAM, and schema check.
-  constexpr std::string_view kBadKindsAndParams = R"json({
+  // 4) Rejects Draft-level inline_effect / inline svg, misplaced L1 fields, NON_ANIMATABLE_JSON_PARAM, and font bound to generator.
+  constexpr std::string_view kBadDraft = R"json({
     "version": 1,
     "canvas": {"width": 1280, "height": 720},
     "assets": {
-      "a1": "media/a.mp4",
-      "flt_only": {
-        "kind": "inline_effect",
-        "effect_kind": "filter",
-        "glsl": "vec4 effect_main(vec2 uv){return vec4(1.0);}"
-      },
-      "gen_only": {
-        "kind": "inline_effect",
-        "effect_kind": "generator",
-        "params": [
-          {"name": "count", "type": "i64", "default": 5},
-          {"name": "data", "type": "json", "default": []}
-        ],
-        "lua": "function eval(sys, p) return '<svg viewBox=\"0 0 100 100\"/>' end"
-      }
+      "font1": {"kind": "font", "path": "fonts/inter.ttf"},
+      "gen_pkg": "effects/chart_gen",
+      "bad_inline_fx": {"kind": "inline_effect", "glsl": "vec4 effect_main(vec2 uv){return vec4(1.0);}"},
+      "bad_inline_svg": {"svg": "<svg viewBox=\"0 0 100 100\"/>"}
     },
     "tracks": [
       {
@@ -959,20 +847,19 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
         "kind": "video",
         "clips": [
           {
-            "id": "c_misbound_gen",
+            "id": "c_font_gen",
             "type": "generator",
-            "asset": "flt_only",
+            "asset": "font1",
             "timeline": {"start": 0, "end": 1000}
           },
           {
             "id": "c_valid_gen",
             "type": "generator",
-            "asset": "gen_only",
+            "asset": "gen_pkg",
             "vector_style": {"trim_end": 0.5},
             "args": {"count": 3},
             "sizing_mode": "native_size",
-            "timeline": {"start": 1000, "end": 2000},
-            "effects": [{"id": "fx_bad_kind", "asset": "gen_only"}]
+            "timeline": {"start": 1000, "end": 2000}
           }
         ]
       }
@@ -981,38 +868,157 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesBadPortsMisplacedL1Field
       "clips": {
         "c_valid_gen": {
           "args": {
-            "count": "not_an_integer",
-            "data": {"type": "json", "keyframes": [{"t": 0, "v": 1}]},
-            "undeclared_arg": 1.0
+            "data": {"type": "json", "keyframes": [{"t": 0, "v": 1}]}
           }
         }
       }
     }
   })json";
-  const ValidationReport rep_kinds = validate_draft_json(kBadKindsAndParams);
-  EXPECT_FALSE(rep_kinds.ok());
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "MISMATCHED_EFFECT_KIND",
+  const ValidationReport rep_bad = validate_draft_json(kBadDraft);
+  EXPECT_FALSE(rep_bad.ok());
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "INVALID_ASSET_PATH",
+                        "/assets/bad_inline_fx/path"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "UNKNOWN_FIELD",
+                        "/assets/bad_inline_fx/glsl"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "UNKNOWN_FIELD",
+                        "/assets/bad_inline_svg/svg"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "ASSET_KIND_MISMATCH",
                         "/tracks/0/clips/0/asset"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "MISMATCHED_EFFECT_KIND",
-                        "/tracks/0/clips/1/effects/0/asset"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "UNKNOWN_FIELD",
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "UNKNOWN_FIELD",
                         "/tracks/0/clips/1/vector_style"));
   EXPECT_TRUE(
-      has_issue(rep_kinds, ValidationSeverity::error, "UNKNOWN_FIELD", "/tracks/0/clips/1/args"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "UNKNOWN_FIELD",
+      has_issue(rep_bad, ValidationSeverity::error, "UNKNOWN_FIELD", "/tracks/0/clips/1/args"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "UNKNOWN_FIELD",
                         "/tracks/0/clips/1/sizing_mode"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "MISMATCHED_EFFECT_PARAM_TYPE",
-                        "/params/clips/c_valid_gen/args/count"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::error, "NON_ANIMATABLE_JSON_PARAM",
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "NON_ANIMATABLE_JSON_PARAM",
                         "/params/clips/c_valid_gen/args/data/keyframes"));
-  EXPECT_TRUE(has_issue(rep_kinds, ValidationSeverity::warning, "UNKNOWN_EFFECT_PARAM",
-                        "/params/clips/c_valid_gen/args/undeclared_arg"));
 
-  for (const ValidationIssue& issue : rep_kinds.issues) {
+  for (const ValidationIssue& issue : rep_bad.issues) {
     if (issue.path == "/tracks/0/clips/1/vector_style") {
       EXPECT_TRUE(
           issue.hint.find("Move 'vector_style' to '/params/clips/c_valid_gen/vector_style'") !=
           std::string::npos);
     }
+  }
+}
+
+TEST(GeneratorAndMultiOutletPlan, ValidatorAcceptsBareEffectDirsAndRejectsEmptyOrEscapingDirs) {
+  namespace fs = std::filesystem;
+  const fs::path base =
+      fs::temp_directory_path() /
+      ("yacut_bare_fx_dir_test_" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path root = base / "project";
+  const fs::path outside = base / "outside";
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+  } cleanup{base};
+
+  std::error_code ec;
+  fs::create_directories(root / "effects" / "with_manifest", ec);
+  fs::create_directories(root / "effects" / "with_package", ec);
+  fs::create_directories(root / "effects" / "empty_dir", ec);
+  fs::create_directories(outside / "secret_fx", ec);
+  ASSERT_FALSE(ec);
+
+  {
+    std::ofstream ofs(root / "effects" / "with_manifest" / "manifest.json");
+    ofs << R"({"id":"test.manifest","kind":"generator"})";
+  }
+  {
+    std::ofstream ofs(root / "effects" / "with_package" / "package.json");
+    ofs << R"({"id":"test.package","kind":"generator"})";
+  }
+  {
+    std::ofstream ofs(outside / "secret_fx" / "manifest.json");
+    ofs << R"({"id":"test.secret","kind":"generator"})";
+  }
+
+  // Create symlink escaping resource_root (best-effort; skip symlink assertion if platform forbids).
+  std::error_code sym_ec;
+  fs::create_directory_symlink(outside / "secret_fx", root / "effects" / "escaped_link", sym_ec);
+  const bool has_symlink = !sym_ec;
+
+  ValidationOptions opts;
+  opts.resource_root = root.generic_string();
+  opts.check_asset_files = true;
+
+  // 1) Valid bare effect directories (both manifest.json and package.json) pass cleanly.
+  constexpr std::string_view kValidBareDirs = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "fx_m": "effects/with_manifest",
+      "fx_p": {"path": "effects/with_package", "kind": "media"}
+    },
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {"id": "c1", "type": "generator", "asset": "fx_m", "timeline": {"start": 0, "end": 1000}},
+          {"id": "c2", "type": "generator", "asset": "fx_p", "timeline": {"start": 1000, "end": 2000}}
+        ]
+      }
+    ]
+  })json";
+  const ValidationReport rep_ok = validate_draft_json(kValidBareDirs, opts);
+  EXPECT_TRUE(rep_ok.ok());
+  EXPECT_FALSE(rep_ok.has_warnings());
+
+  // 2) Empty dir fails with INVALID_EFFECT_DIRECTORY; traversal fails with INVALID_ASSET_PATH;
+  //    directory used as font fails with INVALID_ASSET_DIRECTORY.
+  constexpr std::string_view kInvalidDirs = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "empty_fx": "effects/empty_dir",
+      "traverse_fx": "../outside/secret_fx",
+      "dir_as_font": {"kind": "font", "path": "effects/with_manifest"}
+    },
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {"id": "c1", "type": "generator", "asset": "empty_fx", "timeline": {"start": 0, "end": 1000}}
+        ]
+      }
+    ]
+  })json";
+  const ValidationReport rep_bad = validate_draft_json(kInvalidDirs, opts);
+  EXPECT_FALSE(rep_bad.ok());
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "INVALID_EFFECT_DIRECTORY",
+                        "/assets/empty_fx"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "INVALID_ASSET_PATH",
+                        "/assets/traverse_fx"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "INVALID_ASSET_DIRECTORY",
+                        "/assets/dir_as_font/path"));
+
+  if (has_symlink) {
+    constexpr std::string_view kSymlinkEscape = R"json({
+      "version": 1,
+      "canvas": {"width": 1280, "height": 720},
+      "assets": {
+        "escaped": "effects/escaped_link"
+      },
+      "tracks": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "clips": [
+            {"id": "c1", "type": "generator", "asset": "escaped", "timeline": {"start": 0, "end": 1000}}
+          ]
+        }
+      ]
+    })json";
+    const ValidationReport rep_sym = validate_draft_json(kSymlinkEscape, opts);
+    EXPECT_FALSE(rep_sym.ok());
+    EXPECT_TRUE(has_issue(rep_sym, ValidationSeverity::error, "INVALID_ASSET_PATH",
+                          "/assets/escaped"));
   }
 }

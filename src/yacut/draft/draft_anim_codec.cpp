@@ -625,42 +625,6 @@ json serialize_anim_color(const core::AnimTrack<core::ColorRGBA>& track) {
   return json{{"keyframes", serialize_anim_keyframes_json(track.keyframes)}};
 }
 
-std::optional<core::EvaluatedValue> parse_evaluated_default_json(const json& val,
-                                                                 core::AnimValueType type) {
-  auto try_type = [&]<typename T>() -> std::optional<core::EvaluatedValue> {
-    auto parsed = parse_scalar_json<T>(val);
-    if (!parsed.has_value()) {
-      return std::nullopt;
-    }
-    return core::EvaluatedValue{std::move(*parsed)};
-  };
-  switch (type) {
-    case core::AnimValueType::f64:
-      return try_type.template operator()<double>();
-    case core::AnimValueType::i64:
-      return try_type.template operator()<std::int64_t>();
-    case core::AnimValueType::big_number:
-      return try_type.template operator()<core::BigNumber>();
-    case core::AnimValueType::boolean:
-      return try_type.template operator()<bool>();
-    case core::AnimValueType::vec2:
-      return try_type.template operator()<core::Vec2>();
-    case core::AnimValueType::vec3:
-      return try_type.template operator()<core::Vec3>();
-    case core::AnimValueType::vec4:
-      return try_type.template operator()<core::Vec4>();
-    case core::AnimValueType::color_rgba:
-      return try_type.template operator()<core::ColorRGBA>();
-    case core::AnimValueType::string:
-      return try_type.template operator()<std::string>();
-  }
-  return std::nullopt;
-}
-
-json serialize_evaluated_default_json(const core::EvaluatedValue& val) {
-  return std::visit([](const auto& v) -> json { return serialize_scalar_json(v); }, val);
-}
-
 namespace {
 
 bool is_structured_json_arg_literal(const json& arg_val) {

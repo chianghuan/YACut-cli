@@ -94,8 +94,6 @@ struct DraftAssetBinding {
   std::string resolved_path;
   bool is_logical_effect_package = false;
   std::string logical_id;
-  bool is_inline_effect = false;
-  bool is_inline_vector = false;
 
   bool operator==(const DraftAssetBinding&) const noexcept = default;
 };
@@ -145,9 +143,6 @@ struct LoadResult {
   // 非致命异常；不影响加载成功。
   std::vector<std::string> warnings;
 };
-
-// 轻量零依赖 SVG <svg viewBox="..." width="..." height="..."> 根标签尺寸嗅探（零文件 IO）。
-YACUT_API std::optional<DraftViewBox> sniff_svg_view_box(std::string_view svg_xml) noexcept;
 
 // 纯解析：将草稿 JSON 文本解析并归一化为三段式 DraftDocument（零文件 IO、零 AssetOpener）。
 YACUT_API Expected<ParseResult> parse_draft(std::string_view json);

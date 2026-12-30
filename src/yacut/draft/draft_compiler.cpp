@@ -566,21 +566,10 @@ bool path_has_intrinsic_vector_ext(std::string_view path_sv) noexcept {
   return eq_icase(ext, ".svg") || eq_icase(ext, ".lot") || eq_icase(ext, ".json");
 }
 
-std::optional<core::PortIndex> resolve_inline_output_port(const std::vector<std::string>& outputs,
-                                                          std::string_view port_name) noexcept {
-  for (std::size_t i = 0; i < outputs.size(); ++i) {
-    if (outputs[i] == port_name && i <= 255U) {
-      return static_cast<core::PortIndex>(i);
-    }
-  }
-  return std::nullopt;
-}
-
 std::vector<core::ClipEffectSpec> compile_draft_effect_list(
     const std::vector<DraftClipEffect>& effects, const std::string& owner_label,
-    bool allow_local_span, const DraftMediaSpec& media,
-    const std::unordered_set<std::string>& seen_asset_ids, const DraftParams& params,
-    DraftIdRegistry& registry, LoadResult& result) {
+    bool allow_local_span, const std::unordered_set<std::string>& seen_asset_ids,
+    const DraftParams& params, DraftIdRegistry& registry, LoadResult& result) {
   std::vector<core::ClipEffectSpec> compiled_fx;
   compiled_fx.reserve(effects.size());
   for (const DraftClipEffect& fx : effects) {
@@ -607,19 +596,10 @@ std::vector<core::ClipEffectSpec> compile_draft_effect_list(
       result.logical_effect_packages.emplace(package_asset_id, fx.asset_id);
     }
 
-    core::PortIndex out_count = 1;
-    if (const auto ait = media.assets.find(fx.asset_id);
-        ait != media.assets.end() && ait->second.kind == AssetKind::inline_effect) {
-      if (const auto& ifx = ait->second.inline_effect; ifx.has_value()) {
-        out_count =
-            static_cast<core::PortIndex>(std::clamp<std::size_t>(ifx->outputs.size(), 1U, 255U));
-      }
-    }
-
     core::ClipEffectSpec spec;
     spec.kind = "yafx";
     spec.instance_id = effect_id;
-    spec.output_count = out_count;
+    spec.output_count = 1;
     spec.package_asset_id = package_asset_id;
     if (allow_local_span) {
       spec.span_start = fx.start;
@@ -763,184 +743,7 @@ std::string DraftIdRegistry::make_clip_key(std::string_view scope, std::string_v
   return key;
 }
 
-// ---------- sniff_svg_view_box / compile_draft / build_effect_params ----------
-
-std::optional<DraftViewBox> sniff_svg_view_box(std::string_view svg_xml) noexcept {
-  auto is_ws = [](char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
-  };
-  auto ascii_eq_nocase = [](std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-      if (std::tolower(static_cast<unsigned char>(a[i])) !=
-          std::tolower(static_cast<unsigned char>(b[i]))) {
-        return false;
-      }
-    }
-    return true;
-  };
-  auto to_pos_dim = [](double v) noexcept -> std::optional<std::uint32_t> {
-    if (!std::isfinite(v) || v <= 0.0 ||
-        v > static_cast<double>(std::numeric_limits<std::uint32_t>::max())) {
-      return std::nullopt;
-    }
-    const auto rounded = static_cast<std::int64_t>(std::llround(v));
-    const std::uint32_t clamped =
-        rounded <= 1 ? 1U : static_cast<std::uint32_t>(
-                                std::min<std::int64_t>(rounded, std::numeric_limits<std::uint32_t>::max()));
-    return clamped;
-  };
-
-  auto slice = [](std::string_view s, std::size_t off, std::size_t len) noexcept {
-    if (off >= s.size()) return std::string_view{};
-    const std::size_t clamped = std::min<std::size_t>(len, s.size() - off);
-    return std::string_view(s.data() + off, clamped);
-  };
-
-  std::size_t pos = 0;
-  if (svg_xml.size() >= 3U && static_cast<unsigned char>(svg_xml[0]) == 0xEFU &&
-      static_cast<unsigned char>(svg_xml[1]) == 0xBBU &&
-      static_cast<unsigned char>(svg_xml[2]) == 0xBFU) {
-    pos = 3U;
-  }
-
-  std::size_t svg_tag_start = std::string_view::npos;
-  while (pos < svg_xml.size()) {
-    const std::size_t lt = svg_xml.find('<', pos);
-    if (lt == std::string_view::npos || lt + 1U >= svg_xml.size()) {
-      return std::nullopt;
-    }
-    if (slice(svg_xml, lt, 4U) == "<!--") {
-      const std::size_t end_c = svg_xml.find("-->", lt + 4U);
-      if (end_c == std::string_view::npos) return std::nullopt;
-      pos = end_c + 3U;
-      continue;
-    }
-    if (svg_xml[lt + 1U] == '?') {
-      const std::size_t end_pi = svg_xml.find("?>", lt + 2U);
-      if (end_pi == std::string_view::npos) return std::nullopt;
-      pos = end_pi + 2U;
-      continue;
-    }
-    if (svg_xml[lt + 1U] == '!') {
-      const std::size_t end_d = svg_xml.find('>', lt + 2U);
-      if (end_d == std::string_view::npos) return std::nullopt;
-      pos = end_d + 1U;
-      continue;
-    }
-    // Check tag name (with optional namespace prefix like svg:svg)
-    std::size_t name_start = lt + 1U;
-    std::size_t name_end = name_start;
-    while (name_end < svg_xml.size() && !is_ws(svg_xml[name_end]) && svg_xml[name_end] != '>' &&
-           svg_xml[name_end] != '/') {
-      ++name_end;
-    }
-    std::string_view tag_name = slice(svg_xml, name_start, name_end - name_start);
-    if (const std::size_t colon = tag_name.find(':'); colon != std::string_view::npos) {
-      tag_name = slice(tag_name, colon + 1U, tag_name.size() - (colon + 1U));
-    }
-    if (ascii_eq_nocase(tag_name, "svg")) {
-      svg_tag_start = name_end;
-      break;
-    }
-    return std::nullopt;
-  }
-
-  if (svg_tag_start == std::string_view::npos) {
-    return std::nullopt;
-  }
-
-  std::optional<std::uint32_t> attr_w;
-  std::optional<std::uint32_t> attr_h;
-  std::size_t cur = svg_tag_start;
-  while (cur < svg_xml.size()) {
-    while (cur < svg_xml.size() && is_ws(svg_xml[cur])) ++cur;
-    if (cur >= svg_xml.size() || svg_xml[cur] == '>') break;
-    if (svg_xml[cur] == '/') {
-      ++cur;
-      continue;
-    }
-    const std::size_t k_start = cur;
-    while (cur < svg_xml.size() && !is_ws(svg_xml[cur]) && svg_xml[cur] != '=' &&
-           svg_xml[cur] != '>' && svg_xml[cur] != '/') {
-      ++cur;
-    }
-    const std::string_view attr_name = slice(svg_xml, k_start, cur - k_start);
-    while (cur < svg_xml.size() && is_ws(svg_xml[cur])) ++cur;
-    if (cur >= svg_xml.size() || svg_xml[cur] != '=') {
-      continue;
-    }
-    ++cur;
-    while (cur < svg_xml.size() && is_ws(svg_xml[cur])) ++cur;
-    if (cur >= svg_xml.size()) break;
-    std::string_view attr_val;
-    if (svg_xml[cur] == '"' || svg_xml[cur] == '\'') {
-      const char quote = svg_xml[cur++];
-      const std::size_t v_start = cur;
-      const std::size_t v_end = svg_xml.find(quote, v_start);
-      if (v_end == std::string_view::npos) return std::nullopt;
-      attr_val = slice(svg_xml, v_start, v_end - v_start);
-      cur = v_end + 1U;
-    } else {
-      const std::size_t v_start = cur;
-      while (cur < svg_xml.size() && !is_ws(svg_xml[cur]) && svg_xml[cur] != '>' &&
-             svg_xml[cur] != '/') {
-        ++cur;
-      }
-      attr_val = slice(svg_xml, v_start, cur - v_start);
-    }
-
-    if (ascii_eq_nocase(attr_name, "viewBox")) {
-      std::array<double, 4> nums{};
-      std::size_t n_idx = 0;
-      std::size_t p = 0;
-      while (p < attr_val.size() && n_idx < 4U) {
-        while (p < attr_val.size() && (is_ws(attr_val[p]) || attr_val[p] == ',')) ++p;
-        if (p >= attr_val.size()) break;
-        const std::size_t tok_start = p;
-        while (p < attr_val.size() && !is_ws(attr_val[p]) && attr_val[p] != ',') ++p;
-        double d = 0.0;
-        if (!core::parse_finite_double(slice(attr_val, tok_start, p - tok_start), d)) {
-          n_idx = 0;
-          break;
-        }
-        nums[n_idx++] = d;
-      }
-      if (n_idx == 4U) {
-        const auto vw = to_pos_dim(nums[2]);
-        const auto vh = to_pos_dim(nums[3]);
-        if (vw.has_value() && vh.has_value()) {
-          return DraftViewBox{*vw, *vh};
-        }
-      }
-    } else if (ascii_eq_nocase(attr_name, "width") || ascii_eq_nocase(attr_name, "height")) {
-      std::string_view trimmed = attr_val;
-      while (!trimmed.empty() && is_ws(trimmed.front())) trimmed.remove_prefix(1);
-      while (!trimmed.empty() && is_ws(trimmed.back())) trimmed.remove_suffix(1);
-      if (trimmed.ends_with('%')) {
-        continue;
-      }
-      if (trimmed.size() > 2U && ascii_eq_nocase(slice(trimmed, trimmed.size() - 2U, 2U), "px")) {
-        trimmed.remove_suffix(2U);
-      }
-      double d = 0.0;
-      if (core::parse_finite_double(trimmed, d)) {
-        if (const auto dim = to_pos_dim(d); dim.has_value()) {
-          if (ascii_eq_nocase(attr_name, "width")) {
-            attr_w = dim;
-          } else {
-            attr_h = dim;
-          }
-        }
-      }
-    }
-  }
-
-  if (attr_w.has_value() && attr_h.has_value()) {
-    return DraftViewBox{*attr_w, *attr_h};
-  }
-  return std::nullopt;
-}
+// ---------- compile_draft / build_effect_params ----------
 
 Expected<LoadResult> compile_draft(const DraftDocument& document, const PathResolver& paths,
                                    AssetOpener& opener, DraftIdRegistry* id_registry) {
@@ -974,31 +777,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     }
     if (!seen_asset_ids.insert(id).second) {
       result.warnings.push_back("asset '" + id + "': duplicate id; skipped");
-      continue;
-    }
-    if (asset.kind == AssetKind::inline_effect) {
-      if (!asset.inline_effect.has_value()) {
-        result.warnings.push_back("asset '" + id + "': missing inline_effect definition; skipped");
-        continue;
-      }
-      const AssetId runtime_id = registry.intern_asset(id);
-      result.assets.emplace(id, runtime_id);
-      DraftAssetBinding binding;
-      binding.id = runtime_id;
-      binding.draft_id = id;
-      binding.is_inline_effect = true;
-      result.asset_bindings.emplace(runtime_id, std::move(binding));
-      continue;
-    }
-
-    if (asset.kind == AssetKind::vector && !asset.inline_svg.empty() && asset.path.empty()) {
-      const AssetId runtime_id = registry.intern_asset(id);
-      result.assets.emplace(id, runtime_id);
-      DraftAssetBinding binding;
-      binding.id = runtime_id;
-      binding.draft_id = id;
-      binding.is_inline_vector = true;
-      result.asset_bindings.emplace(runtime_id, std::move(binding));
       continue;
     }
 
@@ -1059,7 +837,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     bool ambiguous = false;
   };
   std::unordered_map<std::string, CompiledEffectOwnerInfo> effect_owners;
-  std::unordered_map<TrackId, std::string> track_trailing_asset;
 
   std::unordered_set<std::string> seen_track_ids;
   std::unordered_set<std::string> seen_transition_ids;
@@ -1096,7 +873,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         if (!track_spec.effects.empty()) {
           mod.adjustment_effects = compile_draft_effect_list(
               track_spec.effects, "track '" + track_spec.id + "'", /*allow_local_span=*/false,
-              media, seen_asset_ids, params, registry, result);
+              seen_asset_ids, params, registry, result);
           for (const DraftClipEffect& fx : track_spec.effects) {
             if (fx.id.empty()) continue;
             auto [it, inserted] = effect_owners.emplace(
@@ -1230,29 +1007,8 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         core::GeneratorClipSpec gen_spec;
         if (const auto ait = media.assets.find(clip_spec.asset_id); ait != media.assets.end()) {
           const DraftAsset& bound_asset = ait->second;
-          if (bound_asset.kind == AssetKind::inline_effect &&
-              bound_asset.inline_effect.has_value()) {
-            const DraftInlineEffect& ifx = *bound_asset.inline_effect;
-            gen_spec.default_sizing_mode =
-                (ifx.view_box.has_value() && ifx.view_box->valid())
-                    ? core::LayerSizingMode::native_size
-                    : core::LayerSizingMode::fit_canvas;
-            gen_spec.output_count = static_cast<core::PortIndex>(
-                std::clamp<std::size_t>(ifx.outputs.size(), 1U, 255U));
-          } else if (bound_asset.kind == AssetKind::vector) {
-            if (!bound_asset.inline_svg.empty() && bound_asset.path.empty()) {
-              const auto vb =
-                  (bound_asset.view_box.has_value() && bound_asset.view_box->valid())
-                      ? bound_asset.view_box
-                      : sniff_svg_view_box(bound_asset.inline_svg);
-              gen_spec.default_sizing_mode =
-                  (vb.has_value() && vb->valid()) ? core::LayerSizingMode::native_size
-                                                  : core::LayerSizingMode::fit_canvas;
-            } else {
-              gen_spec.default_sizing_mode = core::LayerSizingMode::native_size;
-            }
-          } else if (bound_asset.kind == AssetKind::media &&
-                     path_has_intrinsic_vector_ext(bound_asset.path)) {
+          if (bound_asset.kind == AssetKind::media &&
+              path_has_intrinsic_vector_ext(bound_asset.path)) {
             gen_spec.default_sizing_mode = core::LayerSizingMode::native_size;
           }
         }
@@ -1265,8 +1021,8 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
 
       if (track_spec.kind == TrackKind::video && !clip_spec.effects.empty()) {
         std::vector<core::ClipEffectSpec> compiled_fx = compile_draft_effect_list(
-            clip_spec.effects, "clip", /*allow_local_span=*/!is_adjustment_clip, media,
-            seen_asset_ids, params, registry, result);
+            clip_spec.effects, "clip", /*allow_local_span=*/!is_adjustment_clip, seen_asset_ids,
+            params, registry, result);
         if (!compiled_fx.empty()) {
           result.clip_effects.emplace(clip.id, std::move(compiled_fx));
         }
@@ -1278,21 +1034,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
           if (!inserted) {
             it->second.ambiguous = true;
           }
-        }
-      }
-
-      if (track_spec.kind == TrackKind::video && !is_adjustment_clip) {
-        std::string tail_asset;
-        for (const DraftClipEffect& fx : clip_spec.effects) {
-          if (!fx.is_local_span() && !fx.asset_id.empty()) {
-            tail_asset = fx.asset_id;
-          }
-        }
-        if (tail_asset.empty() && is_generator) {
-          tail_asset = clip_spec.asset_id;
-        }
-        if (!tail_asset.empty()) {
-          track_trailing_asset[track] = std::move(tail_asset);
         }
       }
     }
@@ -1383,7 +1124,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
 
     TrackId dst_track = 0;
     std::optional<EffectId> dst_effect;
-    std::string port_owner_asset_id;
 
     if (!matte_spec.from_effect_id.empty()) {
       const auto fx_id_it = result.effect_ids.find(matte_spec.from_effect_id);
@@ -1412,7 +1152,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         continue;
       }
       dst_effect = fx_id_it->second;
-      port_owner_asset_id = owner_it->second.asset_id;
     } else {
       if (matte_spec.track_id == track_spec.id) {
         result.warnings.push_back("track '" + track_spec.id +
@@ -1436,10 +1175,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
                                   matte_spec.track_id + "' is an adjustment track; ignored");
         continue;
       }
-      if (const auto tail_it = track_trailing_asset.find(dst_track);
-          tail_it != track_trailing_asset.end()) {
-        port_owner_asset_id = tail_it->second;
-      }
     }
 
     // 检查加入 src_track -> dst_track 是否产生有向环路。
@@ -1462,23 +1197,6 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       continue;
     }
 
-    core::PortIndex resolved_port = matte_spec.port;
-    if (!matte_spec.port_name.empty() && !port_owner_asset_id.empty()) {
-      if (const auto ait = media.assets.find(port_owner_asset_id);
-          ait != media.assets.end() && ait->second.kind == AssetKind::inline_effect &&
-          ait->second.inline_effect.has_value()) {
-        if (const auto p_idx =
-                resolve_inline_output_port(ait->second.inline_effect->outputs, matte_spec.port_name);
-            p_idx.has_value()) {
-          resolved_port = *p_idx;
-        } else {
-          result.warnings.push_back("track '" + track_spec.id + "'.matte: unknown port '" +
-                                    matte_spec.port_name + "' on inline_effect '" +
-                                    port_owner_asset_id + "'; falling back to port 0");
-        }
-      }
-    }
-
     matte_edges.emplace(src_track, dst_track);
     core::TrackModifierSpec& mod = result.track_modifiers[src_track];
     if (dst_effect.has_value()) {
@@ -1488,7 +1206,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       mod.matte_source_track = dst_track;
       mod.matte_source_effect.reset();
     }
-    mod.matte_source_port = resolved_port;
+    mod.matte_source_port = matte_spec.port;
     mod.matte_source_port_name = matte_spec.port_name;
     mod.matte_mode = matte_spec.mode;
   }
@@ -1514,7 +1232,6 @@ EffectParams build_effect_params(const DraftDocument& document,
     bool ambiguous = false;
   };
   std::unordered_map<std::string, CompiledEffectOwnerInfo> effect_owners;
-  std::unordered_map<TrackId, std::string> track_trailing_asset;
 
   std::unordered_set<std::string> seen_track_ids;
   std::unordered_set<std::string> seen_transition_ids;

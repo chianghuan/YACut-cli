@@ -244,19 +244,12 @@ void validate_vector_style_field(const json& vs, const std::string& ptr, Validat
   }
 }
 
-void validate_args_map_with_schema(const json& args, const std::string& args_ptr,
-                                   const std::string& bound_asset_id, ValidatorContext& ctx) {
+void validate_args_map(const json& args, const std::string& args_ptr, ValidatorContext& ctx) {
   if (!args.is_object()) {
     ctx.add_error(args_ptr, "INVALID_PARAMS_TYPE",
                   "'args' must be an object or null.",
                   "Provide named argument key-value pairs.");
     return;
-  }
-  const ValidatorContext::InlineEffectMeta* inline_fx = nullptr;
-  if (!bound_asset_id.empty()) {
-    if (const auto it = ctx.inline_effects.find(bound_asset_id); it != ctx.inline_effects.end()) {
-      inline_fx = &it->second;
-    }
   }
 
   for (auto ait = args.begin(); ait != args.end(); ++ait) {
@@ -267,34 +260,8 @@ void validate_args_map_with_schema(const json& args, const std::string& args_ptr
                     "Use a non-empty argument name.");
       continue;
     }
-    const ValidatorContext::InlineParamMeta* param_schema = nullptr;
-    if (inline_fx != nullptr && !ait.value().is_null()) {
-      const auto pit = inline_fx->params.find(ait.key());
-      if (pit == inline_fx->params.end()) {
-        ctx.add_warning(arg_ptr, "UNKNOWN_EFFECT_PARAM",
-                        "Argument '" + ait.key() + "' is not declared in inline_effect '" +
-                            bound_asset_id + "' params[].",
-                        "Declare '" + ait.key() + "' in '/assets/" + bound_asset_id +
-                            "/params' or check for typos.");
-      } else {
-        param_schema = &pit->second;
-      }
-    }
-    validate_arg_value_or_json(ait.value(), arg_ptr, param_schema, ctx);
+    validate_arg_value_or_json(ait.value(), arg_ptr, ctx);
   }
-}
-
-std::string resolve_clip_key_inline_asset(const std::string& clip_key,
-                                          const ValidatorContext& ctx) {
-  if (const auto sit = ctx.clips_by_scoped_key.find(clip_key);
-      sit != ctx.clips_by_scoped_key.end()) {
-    return sit->second.asset_id;
-  }
-  if (const auto fit = ctx.clips_by_flat_id.find(clip_key);
-      fit != ctx.clips_by_flat_id.end() && fit->second.size() == 1U) {
-    return fit->second.front().asset_id;
-  }
-  return {};
 }
 
 void validate_single_clip_params(const json& cp, const std::string& clip_key,
@@ -411,8 +378,7 @@ void validate_single_clip_params(const json& cp, const std::string& clip_key,
   }
 
   if (const json* args = find_field(cp, "args"); args != nullptr && !args->is_null()) {
-    const std::string bound_asset = resolve_clip_key_inline_asset(clip_key, ctx);
-    validate_args_map_with_schema(*args, join_ptr(entry_ptr, "args"), bound_asset, ctx);
+    validate_args_map(*args, join_ptr(entry_ptr, "args"), ctx);
   }
 }
 
@@ -431,8 +397,8 @@ void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
   }
 }
 
-void validate_single_effect_params(const json& ep, const std::string& effect_key,
-                                   const std::string& entry_ptr, ValidatorContext& ctx) {
+void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
+                                   ValidatorContext& ctx) {
   if (ep.is_null()) {
     return;
   }
@@ -458,12 +424,7 @@ void validate_single_effect_params(const json& ep, const std::string& effect_key
   if (args == nullptr || args->is_null()) {
     return;
   }
-  std::string bound_asset;
-  if (const auto fx_it = ctx.effect_instances.find(effect_key);
-      fx_it != ctx.effect_instances.end() && fx_it->second.duplicate_count == 1U) {
-    bound_asset = fx_it->second.asset_id;
-  }
-  validate_args_map_with_schema(*args, join_ptr(entry_ptr, "args"), bound_asset, ctx);
+  validate_args_map(*args, join_ptr(entry_ptr, "args"), ctx);
 }
 
 void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
@@ -478,7 +439,7 @@ void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
     return;
   }
   for (auto it = p_effects->begin(); it != p_effects->end(); ++it) {
-    validate_single_effect_params(it.value(), it.key(), join_ptr("/params/effects", it.key()), ctx);
+    validate_single_effect_params(it.value(), join_ptr("/params/effects", it.key()), ctx);
   }
 }
 

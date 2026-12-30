@@ -9,8 +9,8 @@
 
 ## 1. 任务目标与文件范围（File Ownership）
 
-**核心目标**：将 Wave 1 落地的 **底层 `yacut::vector` + 四模块双模 Lua DSL / `CanvasPass` 求值器（Track A）** 与 **草稿 `inline_effect` / `GeneratorOp` / `EffectId -> NodeId` 多端口 IR（Track B）** 在 `yacut_editor` 与 `yacut_cli` 层彻底接通，实现：
-1. `editor.cpp` L3 内联特效（`inline_effect`）与矢量资产（内联/外部 `.svg`、`.lot`）的 **单资产内容 SHA-256 增量编译缓存**、外部 `.yafx` 命名多输出端口绑定及 `yacut validate --json` GLSL/Lua/SVG 行级结构化诊断；
+**核心目标**：将 Wave 1 落地的 **底层 `yacut::vector` + 四模块双模 Lua DSL / `CanvasPass` 求值器（Track A）** 与 **纯路径制草稿 `GeneratorOp` / `EffectId -> NodeId` 多端口 IR（Track B）** 在 `yacut_editor` 与 `yacut_cli` 层彻底接通，实现：
+1. `editor.cpp` L3 纯路径 `.yafx` / **裸目录特效包**（含 `manifest.json` / `package.json`）与外部 `.svg`/`.lot` 的 **自动 `FsStamp -> reload_from_path() -> SHA-256` 热重载与增量编译缓存**、命名多输出端口绑定及 `yacut validate --json` 行级结构化诊断；
 2. `ops/generator_op.cpp`（`eval_generator`）：视口自适应超采样（`raster_scale` 推镜放大 10 倍不糊）、静态贴纸 $O(1)$ GPU 纹理缓存、L1 `vector_style`（`trim_*` 描边生长与 `#id` 关键帧改色）、紧凑 `content_rect` 汇报及 `editor_bounds.cpp` 精准 `hit_test()` OBB 拾取；
 3. `execute_yafx_package()` 升级支持 **`PassKind::vector_canvas` 与 `PassKind::custom_shader` 共享线性 `RGBA16F` `"rt_*"` 纹理池混排**（含 CPU Raster 兜底）与 **1..N 多输出端口 `NodeOutputs` 导出**（含 `"input_a"` / `"input_b"` 零显存拷贝引用透传与死 RT 活性保护）；
 4. 端到端真 GPU 像素级单测、第 30 号全景展示草稿与公开文档同步。
@@ -33,34 +33,31 @@
 
 ## 2. 逐层集成技术规格
 
-### 2.1 `editor.cpp` L3 单资产 SHA-256 增量编译、命名多端口解析与 CLI 诊断
+### 2.1 `editor.cpp` L3 纯路径 `.yafx` / 裸目录自动热重载（`FsStamp -> reload_from_path() -> SHA-256`）、命名多端口解析与 CLI 诊断
 
-1. **L3 `AssetKind::inline_effect` 编译与去重缓存**：
-   - 编写无损转换函数 `to_inline_effect_spec(std::string_view asset_id, const draft::DraftInlineEffect& src) -> effect::InlineEffectSpec`（完整映射 `kind`、`bounds_padding`、`view_box`、`outputs`、`params`[含 `is_json`]、`glsl_source`、`entry_point`、`entry_shader_name`、`shaders`、`script_source`、`script_function`、`svgs`、`textures`、`uniform_map`）；
-   - 计算该 `DraftInlineEffect` 的规范化内容 SHA-256 指纹：先在 `EditorRuntime` 持有的内联指纹表（或 `runtime_->effect_packages`）按内容哈希查找已编译 `std::shared_ptr<const effect::EffectPackage>`；
-   - **增量保底不变量**：仅当该内联资产内容 SHA-256 未命中时才调用 `effect::compile_inline_effect_package(spec, &shader_diags)` 并存入 `runtime_->effect_packages`；当 AI 或用户在草稿中热改其中 1 个内联生成器的 Lua / GLSL 代码重新 `load()` 时，其余未变组件的 `EffectPackage`（及其关联的 `EffectGpuCache` Metal/Vulkan PSO！）与所有视频轨的 `ClipDecodeSession` 100% 原地复用！
+1. **L3 `.yafx` 归档与裸目录特效包的自动热重载与 SHA-256 增量缓存**：
+   - Draft v1 保持 100% 纯路径制（`AssetKind = { media, font, subtitle }`），`assets.<id>.path` 可指向 `.yafx` 归档或包含 `manifest.json` / `package.json` 的开发期裸目录；
+   - 运行时对每个已加载的路径型特效包记录文件系统时间戳指纹 `FsStamp`（遍历目录内 `manifest.json`/`package.json`、`.lua`、`.frag`、`.svg` 等文件的 mtime + size）；再次 `load()` 或热重载时，先比对 `FsStamp`：未变化则 $O(1)$ 零 IO 复用；发生变化则调用 `EffectPackageRegistry::reload_from_path()` 重编并比对规范化内容 **SHA-256**，仅当哈希变化时更新 `runtime_->effect_packages` 与 PSO，其余未变组件与视频轨 `ClipDecodeSession` 100% 原地复用！
    - 编译失败时：将带行号的 `ShaderCompileDiagnostic` 格式化拼入 `result.warnings`，并将引用该失败包的 `EffectOp` / `TransitionOp` / `GeneratorOp` 平滑降级（不崩溃、不中断其余轨道播放）。
 
-2. **L3 矢量资产快照（`GeneratorAssetSnapshot`）**：
-   - 对 `AssetKind::vector`（内联 `inline_svg` 或外部 `.svg` / `.lot` / `.json`）以及挂在 `ClipKind::generator` 上的外部 `.svg` / `.lot`：
-     - 按单资产内容/路径缓存不可变 `VectorAssetRuntimeEntry`：
+2. **L3 外部矢量资产快照（`GeneratorAssetSnapshot`）**：
+   - 对挂在 `ClipKind::generator` 上的外部 `.svg` / `.lot` / `.json` 路径素材：
+     - 按单资产路径 + `FsStamp` / 内容 SHA-256 缓存不可变 `VectorAssetRuntimeEntry`：
        - SVG：保存预展开前的原始 XML 文本、默认 `vector::SvgDocument`（供无 `vector_style` 覆写时 $O(1)$ 直取）、固有 `(intrinsic_width, intrinsic_height)` 及内容 `sha256`；
-       - Lottie：保存 JSON 原始字节、资源目录路径、固有 `(width, height, fps, duration_sec, total_frames)` 及内容 `sha256`（注意：`vector::LottieAnimation` 内部 `skottie::Animation::seekFrame` 带状态，因此在 `OpContext` 按 `ClipId` 或线程局部实例持有轻量 `LottieAnimation`，或加轻量锁调用 `record_frame_scene(frame_index)` 产出无状态不可变 `VectorScene`！）；
+       - Lottie：保存 JSON 原始字节、资源目录路径、固有 `(width, height, fps, duration_sec, total_frames)` 及内容 `sha256`；
    - 随 `EditorContent` / `EditorRuntime` 发布只读 `GeneratorRuntimeSnapshot`，并据此精确校准每个 `GeneratorClipSpec`：
-     - 若资产为 SVG/Lottie（固有宽高 `> 0`）或 `EffectPackage::manifest.view_box.has_value()`：`default_sizing_mode = core::LayerSizingMode::native_size`；
+     - 若资产为 `.svg` / `.lot`（固有宽高 `> 0`）或 `EffectPackage::manifest.view_box.has_value()`：`default_sizing_mode = core::LayerSizingMode::native_size`；
      - 若资产为无 `view_box` 的 `EffectPackage`（全屏背景/星空/噪波生成器）：`default_sizing_mode = core::LayerSizingMode::fit_canvas`。
 
-3. **外部 `.yafx` 与 `inline_effect` 的多输出端口绑定校准**：
+3. **`.yafx` / 裸目录特效包的多输出端口绑定校准**：
    - 在 `editor.cpp` 完成所有 `EffectPackage` 加载后：
      - 遍历 `next.clip_effects`、`next.track_modifiers`（`adjustment_effects`）与绑定特效包的 `generator_clips`，用真实 `pkg->manifest.outputs.size()` 回填 `ClipEffectSpec::output_count` 与 `GeneratorClipSpec::output_count`；
-     - 遍历 `next.track_modifiers`：若 `mod.matte_source_port_name` 非空（如外部 `.yafx` 抠像包在草稿中写了 `"port": "mask"`），查找源节点对应 `EffectPackage::manifest.outputs` 中 `"mask"` 的下标写入 `mod.matte_source_port`（若端口名在外部 `.yafx` 中不存在，记录清晰 `warnings_` 并安全回退或置空蒙版）。
+     - 遍历 `next.track_modifiers`：若 `mod.matte_source_port_name` 非空（如 `.yafx` 或裸目录抠像包在草稿中写了 `"port": "mask"`），查找源节点对应 `EffectPackage::manifest.outputs` 中 `"mask"` 的下标写入 `mod.matte_source_port`（若端口名不存在，记录清晰 `warnings_` 并安全回退或置空蒙版）。
    - 同时检查 `editor.cpp:116` `audio_track_membership_equal()`：将 `clip.kind == draft::ClipKind::generator` 纳入无音频片段跳过分支，确保对含有 `generator` 片段的草稿调用 `update_params()` 100% 走 `l1_params` 零重建快车道！
    - 更新 `YACutEditor::dump_plan()`（`editor.cpp:1039`）补充 `core::GeneratorOp` 的可读诊断打印（输出 clip 名、asset 名、`sizing_mode`、`raster_scale`、`output_count` 与 `evaluated_args`）。
 
-4. **`yacut validate [--json]` 内联源码行级诊断（`src/yacut/cli/cmd_draft.cpp`）**：
-   - 在 `cmd_validate` 中，当 `parse_draft` 成功且 `doc.media` 含有 `AssetKind::inline_effect` 或内联 `svg` 时：
-     - 对每个 `inline_effect` 调用 `effect::compile_inline_effect_package(spec, &diags)`（并在有 Lua 脚本时做一次字节码加载与 `EffectEvalPlan` 预检）；若失败，输出精确 JSON Pointer（如 `/assets/gen_chart/glsl`、`/assets/gen_chart/shaders/bloom` 或 `/assets/gen_chart/lua`）、错误码 `INLINE_SHADER_COMPILE_ERROR` / `INLINE_LUA_SYNTAX_ERROR` 以及包含 `line` / `column` 的错误消息与修复 `hint`；
-     - 对每个内联 `svg` 调用 `vector::SvgDocument::parse(asset.inline_svg)`，若 XML 损坏则输出 `/assets/<id>/svg`、`INVALID_INLINE_SVG` error。
+4. **`yacut validate [--json]` 外部包与矢量文件行级诊断（`src/yacut/cli/cmd_draft.cpp`）**：
+   - 在 `cmd_validate` 中，当 `parse_draft` 成功且 `resource_root` 下存在 `.yafx` / 裸目录特效包或 `.svg` 资产时，可按路径执行 `EffectPackage` 预编译与 `SvgDocument::parse` 预检，输出精确 JSON Pointer、错误码与行/列号诊断信息。
 
 ### 2.2 `ops/generator_op.cpp`（`eval_generator`）与 `editor_bounds.cpp` 几何拾取
 
@@ -82,7 +79,7 @@
    - 将片段 `op.local_ts` 按 `clip.overflow_policy` 映射为 `frame_index = clamp_or_wrap(local_sec * lottie.fps(), 0, total_frames)`；
    - 调用 `LottieAnimation::record_frame_scene(frame_index)` 录制当帧 `VectorScene`（`SkPicture`），直调 `ctx.renderer.vector_renderer()->render(...)` 输出线性 `RGBA16F` / `BGRA8` GPU 纹理（无 GPU 时走 `VectorScene::rasterize_cpu` 兜底），彻底告别旧 CPU 8-bit 逐帧软光栅上传！
 
-4. **`EffectKind::generator`（`.yafx` / `inline_effect`）路径**：
+4. **`EffectKind::generator`（`.yafx` / 裸目录特效包）路径**：
    - 若 `pkg->manifest.view_box.has_value()`：
      - 计入 `manifest.bounds_padding`（发光/阴影外扩留白）：逻辑外框 $(W_{\text{pad}}, H_{\text{pad}}) = (W_0 + \text{pad.left} + \text{pad.right},\; H_0 + \text{pad.top} + \text{pad.bottom})$，乘以 `op.raster_scale`（受 `max_dim` 等比封顶）得到 `(out_w, out_h)`；
      - 计算归一化内缩 `content_rect = LayerCrop{ pad.left / W_pad, pad.top / H_pad, pad.right / W_pad, pad.bottom / H_pad }` 并写入 `ctx.set_clip_content_rect(op.clip_id, content_rect)`（扩展/复用原 `set_text_content_rect`，供 `CompositorOp` 与 `MaskApplyOp` 做 `native_size` 锚点补偿，确保带 `bounds_padding` 发光外扩的贴纸旋转中心 100% 锁定在 `view_box` 本体中心！）；
@@ -138,34 +135,34 @@
 
 在当前平台原生 GPU 后端（macOS Apple Metal `RGBA16F` 线性工作空间 + CPU 兜底双验）实跑 `YACutEditor` / `YACutGrabber` 像素级断言：
 
-1. **场景 1（声明式 SVG 贴纸自适应超采样 & L1 `vector_style` 热更）**：
-   - 加载内联 SVG 贴纸作为 `"type": "generator"` Clip，施加 `scale = 4.0` 放大，对比同份 SVG 挂在 `"type": "image"`（低分辨率位图拉伸）与 `"type": "generator"` 斜边过渡带梯度锐度，断言 `generator` 斜边清晰锐利且 `query_clip_bounds` / `hit_test` 精确命中贴纸紧凑 OBB；
+1. **场景 1（声明式外部 SVG 贴纸自适应超采样 & L1 `vector_style` 热更）**：
+   - 加载外部 `.svg` 贴纸作为 `"type": "generator"` Clip，施加 `scale = 4.0` 放大，对比同份 SVG 挂在 `"type": "image"`（低分辨率位图拉伸）与 `"type": "generator"` 斜边过渡带梯度锐度，断言 `generator` 斜边清晰锐利且 `query_clip_bounds` / `hit_test` 精确命中贴纸紧凑 OBB；
    - 连续抓取两帧静态贴纸，断言命中 `OpContext` 矢量纹理缓存；
    - 调用 `editor->update_params(...)` 动态修改 `vector_style.trim_end`（`0.0 -> 0.5 -> 1.0`）与 `overrides["#badge"].fill`，断言 `editor->last_change_level() == DraftChangeLevel::l1_params`、`editor->rebuild_count() == 1`（零管线重建），且画面描边像素覆盖率随 `trim_end` 单调增长、目标节点颜色精确切换。
-2. **场景 2（`fframes` 声明式 `svg.render` + `anim.timeline` + `text.break_lines` + 结构化 `"json"` 图表）**：
-   - 单份草稿内联 `"kind": "inline_effect"`, `"effect_kind": "generator"`，传入 `"type": "json"` 多柱状图业务数组 `[{"label": "Q1", "val": 45}, {"label": "Q2", "val": 92}, ...]`，验证多帧弹簧入场动画、长标题自动折行高度自适应与 `yacut validate --json` 零错误通过（并附带一组故意在 `inline_effect` 第 4 行写错 GLSL / Lua 的反向用例，断言 `yacut validate --json` 精确输出行号 `4`！）。
+2. **场景 2（`fframes` 声明式 `svg.render` + `anim.timeline` + `text.break_lines` + 结构化 `"json"` 图表 + 裸目录自动热重载）**：
+   - 使用裸目录特效包（`manifest.json` / `package.json` + `scripts/eval.lua`）作为 `generator`，传入 `"type": "json"` 多柱状图业务数组 `[{"label": "Q1", "val": 45}, {"label": "Q2", "val": 92}, ...]`，验证多帧弹簧入场动画、长标题自动折行高度自适应与修改磁盘 `eval.lua` 后 `FsStamp -> reload_from_path() -> SHA-256` 自动热重载生效。
 3. **场景 3（命令式 `canvas.render` + `path:pos_tan` + 内置 `canvas.shader` SkSL & `canvas.noise` 画笔 + `VectorPass -> ShaderPass` 线性 HDR Bloom）**：
    - Pass 1（`PassKind::vector_canvas -> "rt_vec"`）：用 `canvas.path` + `trim` + `pos_tan` 绘制弯折生长箭头，并用 **`canvas.shader`（含 `> 1.0` 超白 HDR 发光颜色 `{3.0, 1.5, 0.4, 1.0}` 的 SkSL 程序化条纹画笔，嵌套 `canvas.noise` 湍流子画笔）** 绘制笔触；
    - Pass 2（`PassKind::custom_shader -> "final"`）：采样 `"rt_vec"` 做邻域光晕扩散叠加；
    - 在 `WorkingColorSpace::bt2020_hdr`（线性 `RGBA16F` 直通）下回读像素，断言笔触中心保持 `> 1.0` HDR 浮点高光且笔触轮廓外产生平滑非零 Bloom 光晕扩散！
 4. **场景 4（Milestone 4 多输出端口 `outputs = ["final", "mask"]` 单次求值 + 零拷贝 `MaskApplyOp` 跨轨联动）**：
-   - 子用例 4A（抠像分路滤镜）：下层色块/视频轨挂载 2 出口 `inline_effect` 滤镜（Pass 1 用 Skia `canvas.render` 或 GLSL 抽出动态几何圆形遮罩写入 `"rt_mask"`，`exports = { final = "input_a", mask = "rt_mask" }`），上层高亮调色轨通过 `matte: { "from_effect": "fx_matte_1", "port": "mask", "mode": "alpha" }` 消费 `port 1`；断言合成画面圆内与圆外像素严格符合分路抠像预期，且 `dump_plan()` 中 `fx_matte_1` 仅出现 1 个节点被 `:0` 与 `:1` 同时引用；
+   - 子用例 4A（抠像分路滤镜）：下层色块/视频轨挂载 2 出口 `.yafx` / 裸目录滤镜（Pass 1 用 Skia `canvas.render` 或 GLSL 抽出动态几何圆形遮罩写入 `"rt_mask"`，`exports = { final = "input_a", mask = "rt_mask" }`），上层高亮调色轨通过 `matte: { "from_effect": "fx_matte_1", "port": "mask", "mode": "alpha" }` 消费 `port 1`；断言合成画面圆内与圆外像素严格符合分路抠像预期，且 `dump_plan()` 中 `fx_matte_1` 仅出现 1 个节点被 `:0` 与 `:1` 同时引用；
    - 子用例 4B（双出口矢量贴纸生成器）：`guide: false` 贴纸轨既作为主画面输出带描边的 UI 徽章（`port 0 "final"`），又旁路输出实心内部遮罩（`port 1 "mask"`）供另一条轨道做局部遮罩合成。
 
 ### 3.2 新增展示草稿与文档同步
 
 1. **新增 `tests/data/drafts/30-preview-generator-lua-vector-multi-outlet-720p.json`**：
-   - 720p 自包含展示草稿（仅依赖仓库既有 `tests/data/` 测试视频与内联 `inline_effect` / `svg`，零新增二进制大文件），同屏串联展示：声明式 `trim` SVG 贴纸、`canvas.render` + SkSL 程序化画笔 + HDR Bloom 动态指引卡、结构化 JSON 动态数据图表以及 `outputs: ["final", "mask"]` 跨轨动态蒙版联动；在测试中验证 `yacut validate` 与多时间点抽帧全部通过。
+   - 720p 展示草稿（纯路径引用仓库既有 `tests/data/` 测试视频、外部 `.svg` 与裸目录特效包），同屏串联展示：声明式 `trim` SVG 贴纸、`canvas.render` + SkSL 程序化画笔 + HDR Bloom 动态指引卡、结构化 JSON 动态数据图表以及 `outputs: ["final", "mask"]` 跨轨动态蒙版联动；在测试中验证 `yacut validate` 与多时间点抽帧全部通过。
 2. **同步更新核心文档**：
-   - `docs/draft_v1_schema_guide.md`：补充 L3 `"kind": "inline_effect"` & `"kind": "vector"`（内联 `"svg"`）、L2 `"type": "generator"` & 多端口 `matte`（`from_effect` / 命名 `port`）、L1 `sizing_mode` / `vector_style` / `clips.<id>.args`（含 `"type": "json"`）完整示例与字段速查表；
-   - `docs/effect_package_design.md`：补充 `outputs[]` / `exports{}` 多输出端口规范、`view_box`、`PassKind::vector_canvas` 混排模型以及 Lua 5.4 `svg.*` / `canvas.*`（含 `canvas.shader` SkSL、`canvas.noise` 噪波与 HDR 渐变画笔）/ `anim.*` / `text.*` 四大模块参考手册。
+   - `docs/draft_v1_schema_guide.md`：补充纯路径制 L3 `media` 资产（支持媒体、`.svg`/`.lot`、`.yafx` 归档与裸目录特效包）、L2 `"type": "generator"` & 多端口 `matte`（`from_effect` / 命名 `port`）、L1 `sizing_mode` / `vector_style` / `clips.<id>.args`（含 `"type": "json"`）完整示例与字段速查表；
+   - `docs/effect_package_design.md`：补充裸目录热重载（`FsStamp -> reload_from_path() -> SHA-256`）、`outputs[]` / `exports{}` 多输出端口规范、`view_box`、`PassKind::vector_canvas` 混排模型以及 Lua 5.4 `svg.*` / `canvas.*`（含 `canvas.shader` SkSL、`canvas.noise` Perlin 与 HDR 渐变画笔）/ `anim.*` / `text.*` 四大模块参考手册。
 
 ---
 
 ## 4. 分步执行与验收清单
 
 1. **Step 1**：在 `ops/transition_op.cpp` 与 `ops/effect_op.cpp` 完成 `execute_yafx_package_multi()`（`PassKind::vector_canvas` + 死 RT 导出保护 + `"input_a"` 零拷贝透传 + 多端口降级保护）；
-2. **Step 2**：实现 `ops/generator_op.cpp`（裸/内联 SVG 视口自适应超采样 + 静态纹理缓存 + `vector_style`、Lottie GPU 直绘、`.yafx`/`inline_effect` 生成器 + `content_rect`）并接入 `render_node_evaluator.cpp` 与 `editor_bounds.cpp`；
-3. **Step 3**：在 `editor.cpp` 完成 L3 `inline_effect` / `vector` 单资产 SHA-256 增量缓存与命名多端口绑定，并在 `cmd_draft.cpp` 接通 `yacut validate --json` 内联 GLSL/Lua/SVG 行级诊断；
+2. **Step 2**：实现 `ops/generator_op.cpp`（外部 SVG 视口自适应超采样 + 静态纹理缓存 + `vector_style`、Lottie GPU 直绘、`.yafx` / 裸目录生成器 + `content_rect`）并接入 `render_node_evaluator.cpp` 与 `editor_bounds.cpp`；
+3. **Step 3**：在 `editor.cpp` 完成 L3 `.yafx` / 裸目录特效包自动热重载（`FsStamp -> reload_from_path() -> SHA-256`）与命名多端口绑定；
 4. **Step 4**：编写 `tests/unit/generator_multi_outlet_e2e_test.cpp` 与 `tests/data/drafts/30-preview-generator-lua-vector-multi-outlet-720p.json`，同步更新 `docs/draft_v1_schema_guide.md` 与 `docs/effect_package_design.md`；
 5. **Step 5**：全量运行 `ctest --output-on-failure`（含 `yacut_unit_tests`、`yacut_cli_sdk_tests`、`yacut_engine_smoke_tests`）确保 100% 零警告、零泄漏、全绿通过，提交清晰 Commit。

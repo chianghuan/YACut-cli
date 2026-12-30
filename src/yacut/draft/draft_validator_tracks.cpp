@@ -135,21 +135,8 @@ double validate_clip_media_playback(const json& clip_obj, const std::string& cli
   return speed;
 }
 
-const char* inline_fx_kind_label(DraftInlineEffectKind kind) noexcept {
-  switch (kind) {
-    case DraftInlineEffectKind::generator:
-      return "generator";
-    case DraftInlineEffectKind::filter:
-      return "filter";
-    case DraftInlineEffectKind::transition:
-      return "transition";
-  }
-  return "generator";
-}
-
-void validate_bound_effect_asset_kind(const std::string& asset_ref,
-                                      DraftInlineEffectKind expected_kind,
-                                      const std::string& asset_ptr, ValidatorContext& ctx) {
+void validate_bound_effect_asset_kind(const std::string& asset_ref, const std::string& asset_ptr,
+                                      ValidatorContext& ctx) {
   if (asset_ref.empty() || ctx.declared_assets.count(asset_ref) == 0U) {
     return;
   }
@@ -157,32 +144,10 @@ void validate_bound_effect_asset_kind(const std::string& asset_ref,
   if (ak_it == ctx.asset_kinds.end()) {
     return;
   }
-  if (ak_it->second == AssetKind::inline_effect) {
-    if (const auto ifx_it = ctx.inline_effects.find(asset_ref);
-        ifx_it != ctx.inline_effects.end() && ifx_it->second.effect_kind != expected_kind) {
-      ctx.add_error(
-          asset_ptr, "MISMATCHED_EFFECT_KIND",
-          "Inline effect '" + asset_ref + "' has effect_kind '" +
-              std::string(inline_fx_kind_label(ifx_it->second.effect_kind)) +
-              "', which cannot be bound where '" +
-              std::string(inline_fx_kind_label(expected_kind)) + "' is required.",
-          std::string("Use an inline_effect with \"effect_kind\": \"") +
-              inline_fx_kind_label(expected_kind) + "\".");
-    }
-    return;
-  }
   if (ak_it->second == AssetKind::font || ak_it->second == AssetKind::subtitle) {
     ctx.add_error(asset_ptr, "ASSET_KIND_MISMATCH",
                   "Asset '" + asset_ref + "' is a font/subtitle asset and cannot be bound here.",
-                  "Reference a valid media, vector, or inline_effect asset.");
-    return;
-  }
-  if (ak_it->second == AssetKind::vector && expected_kind != DraftInlineEffectKind::generator) {
-    ctx.add_error(asset_ptr, "MISMATCHED_EFFECT_KIND",
-                  "Vector asset '" + asset_ref +
-                      "' can only be bound to a '\"type\": \"generator\"' clip, not as a filter or "
-                      "transition.",
-                  "Bind '" + asset_ref + "' to a generator clip on a video track.");
+                  "Reference a media asset (.svg/.lot/.yafx/effect directory) or registered package_id.");
   }
 }
 
@@ -279,8 +244,7 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
                     "Reference an assets{} key or registered package_id.");
     } else {
       fx_asset_str = fasset->get<std::string>();
-      validate_bound_effect_asset_kind(fx_asset_str, DraftInlineEffectKind::filter,
-                                       join_ptr(item_ptr, "asset"), ctx);
+      validate_bound_effect_asset_kind(fx_asset_str, join_ptr(item_ptr, "asset"), ctx);
     }
     if (unique_on_clip && !fx_id_str.empty()) {
       register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
@@ -444,11 +408,10 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
     if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
       ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
                     "Generator clip must reference a non-empty string 'asset' ID.",
-                    "Reference an L3 assets{} key (vector / inline_effect / .yafx) or registered package_id.");
+                    "Reference an L3 assets{} key (.svg/.lot/.yafx/effect directory) or registered package_id.");
     } else {
       bound_asset_id = asset_f->get<std::string>();
-      validate_bound_effect_asset_kind(bound_asset_id, DraftInlineEffectKind::generator,
-                                       join_ptr(clip_ptr, "asset"), ctx);
+      validate_bound_effect_asset_kind(bound_asset_id, join_ptr(clip_ptr, "asset"), ctx);
     }
   } else if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
     ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
@@ -460,12 +423,6 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       ctx.add_error(join_ptr(clip_ptr, "asset"), "DANGLING_ASSET_REF",
                     "Clip references undeclared asset '" + bound_asset_id + "'.",
                     "Declare '" + bound_asset_id + "' under top-level \"assets\".");
-    } else if (const auto ak_it = ctx.asset_kinds.find(bound_asset_id);
-               ak_it != ctx.asset_kinds.end() && ak_it->second == AssetKind::inline_effect) {
-      ctx.add_error(join_ptr(clip_ptr, "asset"), "MISMATCHED_EFFECT_KIND",
-                    "Inline effect '" + bound_asset_id +
-                        "' cannot be used as a video/image/audio clip asset.",
-                    "Use '\"type\": \"generator\"' for generator inline_effects or attach filters under clip.effects[].");
     }
   }
 
@@ -568,8 +525,7 @@ void validate_single_transition(
                     "Reference an L3 assets{} key or registered package_id.");
     } else if (!af->get<std::string>().empty()) {
       tr_asset_str = af->get<std::string>();
-      validate_bound_effect_asset_kind(tr_asset_str, DraftInlineEffectKind::transition,
-                                       join_ptr(tr_ptr, "asset"), ctx);
+      validate_bound_effect_asset_kind(tr_asset_str, join_ptr(tr_ptr, "asset"), ctx);
     }
   }
   if (!tr_id_str.empty()) {
@@ -771,8 +727,7 @@ void validate_track_adjustment_effects(const json& track_obj, const std::string&
                     "Reference an assets{} key or registered package_id.");
     } else {
       fx_asset_str = fasset->get<std::string>();
-      validate_bound_effect_asset_kind(fx_asset_str, DraftInlineEffectKind::filter,
-                                       join_ptr(item_ptr, "asset"), ctx);
+      validate_bound_effect_asset_kind(fx_asset_str, join_ptr(item_ptr, "asset"), ctx);
     }
     if (unique_on_track && !fx_id_str.empty()) {
       register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
@@ -1082,47 +1037,7 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
                           ctx);
   }
 
-  auto validate_port_on_inline_asset = [&](const TrackMatteEdge& edge,
-                                           const std::string& asset_id) {
-    if (asset_id.empty() || edge.port_ptr.empty()) {
-      return;
-    }
-    const auto ifx_it = ctx.inline_effects.find(asset_id);
-    if (ifx_it == ctx.inline_effects.end()) {
-      return;
-    }
-    const std::vector<std::string>& outs = ifx_it->second.outputs;
-    auto build_ports_hint = [&]() {
-      std::string h = "Available output ports on inline_effect '" + asset_id + "': ";
-      for (std::size_t i = 0; i < outs.size(); ++i) {
-        if (i > 0) h.append(", ");
-        h.push_back('"');
-        h.append(outs[i]);
-        h.push_back('"');
-      }
-      h.push_back('.');
-      return h;
-    };
-    if (!edge.port_name.empty()) {
-      if (std::find(outs.begin(), outs.end(), edge.port_name) == outs.end()) {
-        ctx.add_error(edge.port_ptr, "UNKNOWN_MATTE_PORT",
-                      "Matte port '" + edge.port_name + "' is not declared in inline_effect '" +
-                          asset_id + "' outputs[].",
-                      build_ports_hint());
-      }
-    } else if (edge.port_index.has_value()) {
-      if (*edge.port_index < 0 ||
-          static_cast<std::size_t>(*edge.port_index) >= outs.size()) {
-        ctx.add_error(edge.port_ptr, "INVALID_MATTE_PORT",
-                      "Matte port index " + std::to_string(*edge.port_index) +
-                          " is out of bounds for inline_effect '" + asset_id + "' (output count: " +
-                          std::to_string(outs.size()) + ").",
-                      build_ports_hint());
-      }
-    }
-  };
-
-  // 跨轨蒙版存在性、类型、多端口检查与 3 色 DFS 有向图环路校验（联合 matte.track 与 matte.from_effect）。
+  // 跨轨蒙版存在性、类型与 3 色 DFS 有向图环路校验（联合 matte.track 与 matte.from_effect）。
   std::unordered_map<std::string, std::pair<std::string, std::string>> valid_matte_graph;
   for (const TrackMatteEdge& edge : matte_edges) {
     if (edge.is_from_effect) {
@@ -1164,7 +1079,6 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
                       "Place the matte-producing effect on a distinct video track.");
         continue;
       }
-      validate_port_on_inline_asset(edge, fx_meta.asset_id);
       valid_matte_graph.emplace(edge.track_id,
                                 std::make_pair(fx_meta.owner_track_id, edge.target_ptr));
       continue;
@@ -1196,22 +1110,6 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
                         "' is an adjustment track and cannot be used as a matte source.",
                     "Reference a regular or guide video track instead of an adjustment track.");
       continue;
-    }
-    // 若目标轨道仅包含单一内联生成器片段且无后置滤镜，同样静态预检端口。
-    if (const auto tclips_it = ctx.clips_by_track.find(edge.target_track_id);
-        tclips_it != ctx.clips_by_track.end() && tclips_it->second.size() == 1U) {
-      const ValidatorContext::ClipMeta& sole_clip = tclips_it->second.begin()->second;
-      bool has_clip_fx = false;
-      for (const auto& [fx_id, fx_m] : ctx.effect_instances) {
-        (void)fx_id;
-        if (!fx_m.is_transition && fx_m.owner_track_id == edge.target_track_id) {
-          has_clip_fx = true;
-          break;
-        }
-      }
-      if (!has_clip_fx && sole_clip.clip_kind == ClipKind::generator) {
-        validate_port_on_inline_asset(edge, sole_clip.asset_id);
-      }
     }
     valid_matte_graph.emplace(edge.track_id, std::make_pair(edge.target_track_id, edge.target_ptr));
   }
