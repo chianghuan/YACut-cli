@@ -25,7 +25,7 @@ target_link_libraries(yacut_effect
 
 yacut_set_project_options(yacut_effect)
 
-# shader_compiler.cpp catches spirv_cross::CompilerError internally and converts to core::Expected.
-if(NOT MSVC)
+# shader_compiler.cpp catches spirv_cross::CompilerError internally when MSL transpilation is active.
+if(YACUT_ENABLE_MSL_TRANSPILER AND NOT MSVC)
   set_source_files_properties(shader_compiler.cpp PROPERTIES COMPILE_FLAGS "-fexceptions")
 endif()

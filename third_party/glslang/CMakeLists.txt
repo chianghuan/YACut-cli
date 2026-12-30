@@ -46,9 +46,6 @@ add_library(yacut_glslang STATIC
   SPIRV/Logger.cpp
   SPIRV/SpvBuilder.cpp
   SPIRV/SpvPostProcess.cpp
-  SPIRV/SpvTools.cpp
-  SPIRV/disassemble.cpp
-  SPIRV/doc.cpp
 )
 
 target_include_directories(yacut_glslang SYSTEM PUBLIC

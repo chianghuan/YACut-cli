@@ -469,4 +469,17 @@ TEST(TextEngineFontRegistry, BundledDefaultFontsAndMultiLanguageSystemFallback) 
     }
   }
   EXPECT_TRUE(any_alpha);
+
+  // 7. Variable font wght=900 must apply HVAR/gvar horizontal advance deltas on sub_font
+  //    (regression guard for hb_ot_font_set_funcs(sub_font) after hb_font_create_sub_font).
+  yacut::text::TextLayoutStyle style_w400{};
+  style_w400.font_size = 120.0F;
+  style_w400.font_weight = 400;
+  yacut::text::TextLayoutStyle style_w900 = style_w400;
+  style_w900.font_weight = 900;
+  const auto lay_w400 = yacut::text::layout_text("MASK", style_w400, {}, snap);
+  const auto lay_w900 = yacut::text::layout_text("MASK", style_w900, {}, snap);
+  ASSERT_FALSE(lay_w400.lines.empty());
+  ASSERT_FALSE(lay_w900.lines.empty());
+  EXPECT_TRUE(lay_w900.lines[0].width > lay_w400.lines[0].width * 1.05F);
 }

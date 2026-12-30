@@ -14,6 +14,7 @@
 
 #include "yacut/platform/apple/metal_renderer_internal.hpp"
 
+#include <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 #include <dispatch/dispatch.h>
 #include <unistd.h>
@@ -683,11 +684,18 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
                                                            std::string_view entry_point,
                                                            hal::PixelFormat fmt) {
     std::error_code ec;
-    const std::filesystem::path cache_dir =
-        std::filesystem::temp_directory_path(ec) / "yacut_metal_shader_cache";
-    if (ec) {
-      return nil;
+    std::filesystem::path base_cache_dir;
+    NSArray<NSString*>* cache_dirs =
+        NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+    if (cache_dirs != nil && cache_dirs.count > 0U && cache_dirs[0].length > 0U) {
+      base_cache_dir = std::filesystem::path(cache_dirs[0].UTF8String);
+    } else {
+      base_cache_dir = std::filesystem::temp_directory_path(ec);
+      if (ec) {
+        return nil;
+      }
     }
+    const std::filesystem::path cache_dir = base_cache_dir / "yacut_metal_shader_cache";
     std::filesystem::create_directories(cache_dir, ec);
     if (ec) {
       return nil;

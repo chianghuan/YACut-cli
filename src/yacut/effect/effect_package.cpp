@@ -233,8 +233,8 @@ bool has_precompiled_fast_path(const EffectShaderEntry& entry,
   if (entry.vulkan_spv.empty() || ubo_size_bytes == 0U) {
     return false;
   }
+#if defined(__APPLE__) && (!defined(YACUT_HAS_SPIRV_CROSS_MSL) || YACUT_HAS_SPIRV_CROSS_MSL)
   bool has_metal = !entry.metal_msl.empty();
-#if defined(__APPLE__)
 #if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
   // iOS Simulator 仅支持 metal_msl。
 #elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
@@ -242,8 +242,11 @@ bool has_precompiled_fast_path(const EffectShaderEntry& entry,
 #else
   has_metal = has_metal || !entry.metal_macos_lib.empty();
 #endif
-#endif
   return has_metal;
+#else
+  // 非 Apple 平台（Vulkan）仅需预编译 vulkan_spv 与非空 UBO 布局即可走 0ms 快路径。
+  return true;
+#endif
 }
 
 std::unordered_map<std::string, std::string> build_merged_uniform_map(
@@ -1047,12 +1050,31 @@ core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
         return ErrorCode::invalid_argument;
       }
       const std::string spv_rel = stem + ".spv";
-      const std::string msl_rel = stem + ".metal";
       archive_entries[spv_rel] = sart.vulkan_spv;
-      archive_entries[msl_rel] = string_to_bytes_vec(sart.metal_msl);
-
       sentry.vulkan_spv = spv_rel;
-      sentry.metal_msl = msl_rel;
+
+      if (!sart.metal_msl.empty()) {
+        const std::string msl_rel = stem + ".metal";
+        archive_entries[msl_rel] = string_to_bytes_vec(sart.metal_msl);
+        sentry.metal_msl = msl_rel;
+        sentry.glsl.clear();
+        sentry.glsl_source.clear();
+      } else {
+        sentry.metal_msl.clear();
+        // 非 Metal 宿主（YACUT_ENABLE_MSL_TRANSPILER=OFF）打包时未生成 .metal：
+        // 若存在明文 GLSL，保留 .frag 文件进包，确保该包发往 macOS/iOS 时仍可由端侧即时转译运行。
+        const std::string frag_rel = stem + ".frag";
+        if (!sentry.glsl_source.empty()) {
+          archive_entries[frag_rel] = string_to_bytes_vec(sentry.glsl_source);
+          sentry.glsl = frag_rel;
+          sentry.glsl_source.clear();
+        } else if (!sentry.glsl.empty()) {
+          if (auto raw = dir_reader.read_file(sentry.glsl)) {
+            archive_entries[frag_rel] = std::move(raw.value());
+            sentry.glsl = frag_rel;
+          }
+        }
+      }
       if (!sart.metal_macos_lib.empty() && !sentry.metal_macos_lib.empty()) {
         archive_entries[sentry.metal_macos_lib] = sart.metal_macos_lib;
       } else {
@@ -1063,8 +1085,6 @@ core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
       } else {
         sentry.metal_ios_lib.clear();
       }
-      sentry.glsl.clear();
-      sentry.glsl_source.clear();
       sentry.uniform_map.clear();
       if (!sentry.uniform_buffer.has_value()) {
         sentry.uniform_buffer = pkg.manifest.shader_uniform_buffer(sname);
@@ -1078,6 +1098,7 @@ core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
       entry_out.metal_macos_lib = ref_out.metal_macos_lib;
       entry_out.metal_ios_lib = ref_out.metal_ios_lib;
       entry_out.metal_msl = ref_out.metal_msl;
+      entry_out.glsl = ref_out.glsl;
       entry_out.entry_point = ref_out.entry_point;
       if (out_manifest.entry_shader.textures.has_value()) {
         entry_out.textures = out_manifest.entry_shader.textures;
@@ -1089,12 +1110,29 @@ core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
           !eentry.glsl.empty() ? eentry.glsl : eentry.vulkan_spv;
       const std::string stem = strip_shader_extension_stem(src_hint, "shaders/main");
       const std::string spv_rel = stem + ".spv";
-      const std::string msl_rel = stem + ".metal";
       archive_entries[spv_rel] = pkg.entry_shader.vulkan_spv;
-      archive_entries[msl_rel] = string_to_bytes_vec(pkg.entry_shader.metal_msl);
-
       eentry.vulkan_spv = spv_rel;
-      eentry.metal_msl = msl_rel;
+
+      if (!pkg.entry_shader.metal_msl.empty()) {
+        const std::string msl_rel = stem + ".metal";
+        archive_entries[msl_rel] = string_to_bytes_vec(pkg.entry_shader.metal_msl);
+        eentry.metal_msl = msl_rel;
+        eentry.glsl.clear();
+        eentry.glsl_source.clear();
+      } else {
+        eentry.metal_msl.clear();
+        const std::string frag_rel = stem + ".frag";
+        if (!eentry.glsl_source.empty()) {
+          archive_entries[frag_rel] = string_to_bytes_vec(eentry.glsl_source);
+          eentry.glsl = frag_rel;
+          eentry.glsl_source.clear();
+        } else if (!eentry.glsl.empty()) {
+          if (auto raw = dir_reader.read_file(eentry.glsl)) {
+            archive_entries[frag_rel] = std::move(raw.value());
+            eentry.glsl = frag_rel;
+          }
+        }
+      }
       if (!pkg.entry_shader.metal_macos_lib.empty() && !eentry.metal_macos_lib.empty()) {
         archive_entries[eentry.metal_macos_lib] = pkg.entry_shader.metal_macos_lib;
       } else {
@@ -1105,8 +1143,6 @@ core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
       } else {
         eentry.metal_ios_lib.clear();
       }
-      eentry.glsl.clear();
-      eentry.glsl_source.clear();
       eentry.uniform_map.clear();
     }
 

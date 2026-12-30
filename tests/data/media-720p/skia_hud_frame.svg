@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <style>
+      .corner-bracket {
+        fill: none;
+        stroke: #38BDF8;
+        stroke-width: 3.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        opacity: 0.88;
+      }
+      .pill-bg {
+        fill: #0B1120;
+        fill-opacity: 0.82;
+        stroke: #38BDF8;
+        stroke-width: 2;
+      }
+      .accent-bar {
+        fill: url(#cyanGrad);
+      }
+      .pulse-dot {
+        fill: #22D3EE;
+      }
+      .ring-outer {
+        fill: none;
+        stroke: #38BDF8;
+        stroke-width: 2;
+        stroke-dasharray: 8 5;
+        opacity: 0.72;
+      }
+    </style>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.85"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Clean viewfinder corner brackets rendered via Skia + <style> CSS class inliner -->
+  <path class="corner-bracket" d="M 52 84 L 52 52 L 88 52" />
+  <path class="corner-bracket" d="M 1228 84 L 1228 52 L 1192 52" />
+  <path class="corner-bracket" d="M 52 636 L 52 668 L 88 668" />
+  <path class="corner-bracket" d="M 1228 636 L 1228 668 L 1192 668" />
+
+  <!-- Top-left HUD badge frame (sits above Adjustment Layer to prove un-tinted top track!) -->
+  <rect class="pill-bg" x="72" y="64" width="328" height="46" rx="23" ry="23" />
+  <rect class="accent-bar" x="86" y="79" width="6" height="16" rx="3" ry="3" />
+  <circle class="ring-outer" cx="114" cy="87" r="12" />
+  <circle class="pulse-dot" cx="114" cy="87" r="5" />
+</svg>

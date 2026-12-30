@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.showcase.shutter_wipe_plaintext",
+  "version": "1.0.0",
+  "kind": "transition",
+  "entry_shader": {
+    "glsl": "shaders/wipe.frag"
+  },
+  "params": [
+    {
+      "name": "slats",
+      "type": "f64",
+      "default": 6.0,
+      "min": 2.0,
+      "max": 16.0,
+      "animatable": false
+    },
+    {
+      "name": "accent_color",
+      "type": "rgba",
+      "default": [0.22, 0.74, 0.97, 1.0],
+      "animatable": true
+    }
+  ]
+}

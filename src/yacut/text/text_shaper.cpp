@@ -271,6 +271,10 @@ void shape_visual_run(const std::u32string& cps, std::uint32_t run_start, std::u
     bool owns_sub = false;
     if (!var_axes.empty()) {
       sub_font = hb_font_create_sub_font(base_hb);
+      // 关键：hb_font_create_sub_font 默认使用委托给 parent (base_hb) 的方法表；
+      // 若不显式重新绑定 hb_ot_font_set_funcs(sub_font)，get_glyph_h_advances 会按 base_hb
+      // 默认字重（如 wght=400）查询字宽，导致 wght=700/900 可变字体字形变粗但字距仍按 400 挤压重叠。
+      hb_ot_font_set_funcs(sub_font);
       owns_sub = true;
       std::vector<hb_variation_t> hb_vars;
       hb_vars.reserve(var_axes.size());

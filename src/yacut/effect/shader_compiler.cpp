@@ -3,22 +3,40 @@
 
 #include "yacut/effect/shader_compiler.hpp"
 
+#if !defined(YACUT_HAS_SPIRV_CROSS_MSL)
+#if defined(__APPLE__)
+#define YACUT_HAS_SPIRV_CROSS_MSL 1
+#else
+#define YACUT_HAS_SPIRV_CROSS_MSL 0
+#endif
+#endif
+
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <SPIRV/GlslangToSpv.h>
 #include <SPIRV/Logger.h>
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
+
+#if YACUT_HAS_SPIRV_CROSS_MSL
 #include <spirv_msl.hpp>
 #include <spirv_parser.hpp>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#if YACUT_HAS_SPIRV_CROSS_MSL
 #include <exception>
+#endif
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <queue>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -394,13 +412,601 @@ bool ensure_glslang_initialized_locked() {
   return guard.ok();
 }
 
-std::optional<UniformFieldType> map_spirv_member_type(const spirv_cross::SPIRType& type) noexcept {
-  if (type.columns == 1U) {
-    switch (type.basetype) {
-      case spirv_cross::SPIRType::Float:
-        switch (type.vecsize) {
-          case 1U:
-            return UniformFieldType::f32;
+namespace spv_reflect {
+
+// Khronos SPIR-V 1.0..1.3 core opcodes & enums (dependency-free).
+constexpr std::uint32_t kOpName = 5U;
+constexpr std::uint32_t kOpMemberName = 6U;
+constexpr std::uint32_t kOpEntryPoint = 15U;
+constexpr std::uint32_t kOpTypeVoid = 19U;
+constexpr std::uint32_t kOpTypeBool = 20U;
+constexpr std::uint32_t kOpTypeInt = 21U;
+constexpr std::uint32_t kOpTypeFloat = 22U;
+constexpr std::uint32_t kOpTypeVector = 23U;
+constexpr std::uint32_t kOpTypeMatrix = 24U;
+constexpr std::uint32_t kOpTypeImage = 25U;
+constexpr std::uint32_t kOpTypeSampler = 26U;
+constexpr std::uint32_t kOpTypeSampledImage = 27U;
+constexpr std::uint32_t kOpTypeArray = 28U;
+constexpr std::uint32_t kOpTypeRuntimeArray = 29U;
+constexpr std::uint32_t kOpTypeStruct = 30U;
+constexpr std::uint32_t kOpTypePointer = 32U;
+constexpr std::uint32_t kOpConstant = 43U;
+constexpr std::uint32_t kOpSpecConstant = 50U;
+constexpr std::uint32_t kOpFunction = 54U;
+constexpr std::uint32_t kOpFunctionEnd = 56U;
+constexpr std::uint32_t kOpFunctionCall = 57U;
+constexpr std::uint32_t kOpVariable = 59U;
+constexpr std::uint32_t kOpImageTexelPointer = 60U;
+constexpr std::uint32_t kOpLoad = 61U;
+constexpr std::uint32_t kOpCopyMemory = 63U;
+constexpr std::uint32_t kOpCopyMemorySized = 64U;
+constexpr std::uint32_t kOpAccessChain = 65U;
+constexpr std::uint32_t kOpInBoundsAccessChain = 66U;
+constexpr std::uint32_t kOpPtrAccessChain = 67U;
+constexpr std::uint32_t kOpArrayLength = 68U;
+constexpr std::uint32_t kOpInBoundsPtrAccessChain = 70U;
+constexpr std::uint32_t kOpDecorate = 71U;
+constexpr std::uint32_t kOpMemberDecorate = 72U;
+constexpr std::uint32_t kOpGroupDecorate = 74U;
+constexpr std::uint32_t kOpGroupMemberDecorate = 75U;
+constexpr std::uint32_t kOpCopyObject = 83U;
+constexpr std::uint32_t kOpSelect = 169U;
+constexpr std::uint32_t kOpPhi = 245U;
+
+constexpr std::uint32_t kExecModelFragment = 4U;
+
+constexpr std::uint32_t kStorageUniformConstant = 0U;
+constexpr std::uint32_t kStorageInput = 1U;
+constexpr std::uint32_t kStorageUniform = 2U;
+constexpr std::uint32_t kStorageOutput = 3U;
+constexpr std::uint32_t kStoragePrivate = 6U;
+constexpr std::uint32_t kStorageFunction = 7U;
+
+constexpr std::uint32_t kDecBlock = 2U;
+constexpr std::uint32_t kDecBufferBlock = 3U;
+constexpr std::uint32_t kDecArrayStride = 6U;
+constexpr std::uint32_t kDecMatrixStride = 7U;
+constexpr std::uint32_t kDecBuiltIn = 11U;
+constexpr std::uint32_t kDecLocation = 30U;
+constexpr std::uint32_t kDecBinding = 33U;
+constexpr std::uint32_t kDecDescriptorSet = 34U;
+constexpr std::uint32_t kDecOffset = 35U;
+
+constexpr std::uint32_t kDim2D = 1U;
+
+enum class TypeKind : std::uint8_t {
+  unknown = 0,
+  void_ty,
+  boolean,
+  integer,
+  floating,
+  vector,
+  matrix,
+  image,
+  sampler,
+  sampled_image,
+  array,
+  runtime_array,
+  structure,
+  pointer,
+};
+
+struct SpvType {
+  TypeKind kind = TypeKind::unknown;
+  std::uint32_t width = 0U;
+  std::uint32_t signedness = 0U;
+  std::uint32_t elem_type_id = 0U;
+  std::uint32_t count = 0U;
+  std::uint32_t length_const_id = 0U;
+  std::uint32_t storage_class = 0U;
+  std::uint32_t dim = 0U;
+  std::uint32_t depth = 0U;
+  std::uint32_t arrayed = 0U;
+  std::uint32_t ms = 0U;
+  std::uint32_t sampled = 0U;
+  std::vector<std::uint32_t> member_type_ids;
+};
+
+struct IdDecorations {
+  bool block = false;
+  bool buffer_block = false;
+  bool builtin = false;
+  std::optional<std::uint32_t> location;
+  std::optional<std::uint32_t> binding;
+  std::optional<std::uint32_t> descriptor_set;
+  std::optional<std::uint32_t> array_stride;
+
+  void merge_from(const IdDecorations& src) {
+    block = block || src.block;
+    buffer_block = buffer_block || src.buffer_block;
+    builtin = builtin || src.builtin;
+    if (src.location.has_value()) location = src.location;
+    if (src.binding.has_value()) binding = src.binding;
+    if (src.descriptor_set.has_value()) descriptor_set = src.descriptor_set;
+    if (src.array_stride.has_value()) array_stride = src.array_stride;
+  }
+};
+
+struct MemberDecorations {
+  bool builtin = false;
+  std::optional<std::uint32_t> offset;
+  std::optional<std::uint32_t> matrix_stride;
+
+  void merge_from(const IdDecorations& src) {
+    builtin = builtin || src.builtin;
+  }
+};
+
+struct SpvVariable {
+  std::uint32_t id = 0U;
+  std::uint32_t ptr_type_id = 0U;
+  std::uint32_t storage_class = 0U;
+};
+
+struct ParsedSpvModule {
+  bool has_frag_main = false;
+  std::uint32_t entry_func_id = 0U;
+  std::unordered_map<std::uint32_t, std::string> names;
+  std::unordered_map<std::uint64_t, std::string> member_names;
+  std::unordered_map<std::uint32_t, IdDecorations> id_decs;
+  std::unordered_map<std::uint64_t, MemberDecorations> member_decs;
+  std::unordered_map<std::uint32_t, SpvType> types;
+  std::unordered_map<std::uint32_t, std::uint32_t> u32_constants;
+  std::vector<SpvVariable> module_vars;
+  std::unordered_set<std::uint32_t> active_var_ids;
+};
+
+std::uint64_t make_member_key(std::uint32_t struct_id, std::uint32_t member_idx) noexcept {
+  return (static_cast<std::uint64_t>(struct_id) << 32U) | static_cast<std::uint64_t>(member_idx);
+}
+
+std::string read_spv_literal_string(const std::vector<unsigned int>& words, std::size_t start_word,
+                                    std::size_t end_word) {
+  std::string out;
+  if (start_word >= end_word) {
+    return out;
+  }
+  out.reserve((end_word - start_word) * 4U);
+  for (std::size_t w = start_word; w < end_word; ++w) {
+    const auto val = static_cast<std::uint32_t>(words[w]);
+    for (unsigned b = 0U; b < 4U; ++b) {
+      const char ch = static_cast<char>((val >> (b * 8U)) & 0xFFU);
+      if (ch == '\0') {
+        return out;
+      }
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
+
+bool parse_spv_module(const std::vector<unsigned int>& words, ParsedSpvModule* out) {
+  if (words.size() < 5U || out == nullptr) {
+    return false;
+  }
+
+  std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>> func_calls;
+  std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>> func_ref_ids;
+  std::uint32_t current_func_id = 0U;
+
+  std::size_t cursor = 5U;
+  while (cursor < words.size()) {
+    const auto header = static_cast<std::uint32_t>(words[cursor]);
+    const std::uint32_t wc = header >> 16U;
+    const std::uint32_t op = header & 0xFFFFU;
+    if (wc == 0U || cursor + wc > words.size()) {
+      return false;
+    }
+
+    const auto arg = [&](std::uint32_t idx) noexcept -> std::uint32_t {
+      return static_cast<std::uint32_t>(words[cursor + idx]);
+    };
+
+    switch (op) {
+      case kOpEntryPoint: {
+        if (wc >= 4U) {
+          const std::uint32_t exec_model = arg(1U);
+          const std::uint32_t fn_id = arg(2U);
+          const std::string ep_name = read_spv_literal_string(words, cursor + 3U, cursor + wc);
+          if (exec_model == kExecModelFragment && ep_name == "main") {
+            out->has_frag_main = true;
+            out->entry_func_id = fn_id;
+          }
+        }
+        break;
+      }
+      case kOpName: {
+        if (wc >= 3U) {
+          out->names[arg(1U)] = read_spv_literal_string(words, cursor + 2U, cursor + wc);
+        }
+        break;
+      }
+      case kOpMemberName: {
+        if (wc >= 4U) {
+          out->member_names[make_member_key(arg(1U), arg(2U))] =
+              read_spv_literal_string(words, cursor + 3U, cursor + wc);
+        }
+        break;
+      }
+      case kOpDecorate: {
+        if (wc >= 3U) {
+          IdDecorations& dec = out->id_decs[arg(1U)];
+          const std::uint32_t kind = arg(2U);
+          if (kind == kDecBlock) {
+            dec.block = true;
+          } else if (kind == kDecBufferBlock) {
+            dec.buffer_block = true;
+          } else if (kind == kDecBuiltIn) {
+            dec.builtin = true;
+          } else if (kind == kDecLocation && wc >= 4U) {
+            dec.location = arg(3U);
+          } else if (kind == kDecBinding && wc >= 4U) {
+            dec.binding = arg(3U);
+          } else if (kind == kDecDescriptorSet && wc >= 4U) {
+            dec.descriptor_set = arg(3U);
+          } else if (kind == kDecArrayStride && wc >= 4U) {
+            dec.array_stride = arg(3U);
+          }
+        }
+        break;
+      }
+      case kOpMemberDecorate: {
+        if (wc >= 4U) {
+          MemberDecorations& mdec = out->member_decs[make_member_key(arg(1U), arg(2U))];
+          const std::uint32_t kind = arg(3U);
+          if (kind == kDecBuiltIn) {
+            mdec.builtin = true;
+          } else if (kind == kDecOffset && wc >= 5U) {
+            mdec.offset = arg(4U);
+          } else if (kind == kDecMatrixStride && wc >= 5U) {
+            mdec.matrix_stride = arg(4U);
+          }
+        }
+        break;
+      }
+      case kOpGroupDecorate: {
+        if (wc >= 3U) {
+          const auto grp_it = out->id_decs.find(arg(1U));
+          if (grp_it != out->id_decs.end()) {
+            const IdDecorations grp = grp_it->second;
+            for (std::uint32_t i = 2U; i < wc; ++i) {
+              out->id_decs[arg(i)].merge_from(grp);
+            }
+          }
+        }
+        break;
+      }
+      case kOpGroupMemberDecorate: {
+        if (wc >= 4U) {
+          const auto grp_it = out->id_decs.find(arg(1U));
+          if (grp_it != out->id_decs.end()) {
+            const IdDecorations grp = grp_it->second;
+            for (std::uint32_t i = 2U; i + 1U < wc; i += 2U) {
+              out->member_decs[make_member_key(arg(i), arg(i + 1U))].merge_from(grp);
+            }
+          }
+        }
+        break;
+      }
+      case kOpTypeVoid: {
+        if (wc == 2U) {
+          out->types[arg(1U)] = SpvType{.kind = TypeKind::void_ty};
+        }
+        break;
+      }
+      case kOpTypeBool: {
+        if (wc == 2U) {
+          out->types[arg(1U)] = SpvType{.kind = TypeKind::boolean};
+        }
+        break;
+      }
+      case kOpTypeInt: {
+        if (wc == 4U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::integer,
+              .width = arg(2U),
+              .signedness = arg(3U),
+          };
+        }
+        break;
+      }
+      case kOpTypeFloat: {
+        if (wc == 3U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::floating,
+              .width = arg(2U),
+          };
+        }
+        break;
+      }
+      case kOpTypeVector: {
+        if (wc == 4U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::vector,
+              .elem_type_id = arg(2U),
+              .count = arg(3U),
+          };
+        }
+        break;
+      }
+      case kOpTypeMatrix: {
+        if (wc == 4U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::matrix,
+              .elem_type_id = arg(2U),
+              .count = arg(3U),
+          };
+        }
+        break;
+      }
+      case kOpTypeImage: {
+        if (wc >= 9U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::image,
+              .elem_type_id = arg(2U),
+              .dim = arg(3U),
+              .depth = arg(4U),
+              .arrayed = arg(5U),
+              .ms = arg(6U),
+              .sampled = arg(7U),
+          };
+        }
+        break;
+      }
+      case kOpTypeSampler: {
+        if (wc == 2U) {
+          out->types[arg(1U)] = SpvType{.kind = TypeKind::sampler};
+        }
+        break;
+      }
+      case kOpTypeSampledImage: {
+        if (wc == 3U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::sampled_image,
+              .elem_type_id = arg(2U),
+          };
+        }
+        break;
+      }
+      case kOpTypeArray: {
+        if (wc == 4U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::array,
+              .elem_type_id = arg(2U),
+              .length_const_id = arg(3U),
+          };
+        }
+        break;
+      }
+      case kOpTypeRuntimeArray: {
+        if (wc == 3U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::runtime_array,
+              .elem_type_id = arg(2U),
+          };
+        }
+        break;
+      }
+      case kOpTypeStruct: {
+        if (wc >= 2U) {
+          SpvType st;
+          st.kind = TypeKind::structure;
+          st.member_type_ids.reserve(wc - 2U);
+          for (std::uint32_t i = 2U; i < wc; ++i) {
+            st.member_type_ids.push_back(arg(i));
+          }
+          out->types[arg(1U)] = std::move(st);
+        }
+        break;
+      }
+      case kOpTypePointer: {
+        if (wc == 4U) {
+          out->types[arg(1U)] = SpvType{
+              .kind = TypeKind::pointer,
+              .elem_type_id = arg(3U),
+              .storage_class = arg(2U),
+          };
+        }
+        break;
+      }
+      case kOpConstant:
+      case kOpSpecConstant: {
+        if (wc == 4U) {
+          const auto ty_it = out->types.find(arg(1U));
+          if (ty_it != out->types.end() && ty_it->second.kind == TypeKind::integer &&
+              ty_it->second.width == 32U) {
+            out->u32_constants[arg(2U)] = arg(3U);
+          }
+        }
+        break;
+      }
+      case kOpVariable: {
+        if (wc >= 4U && current_func_id == 0U) {
+          const std::uint32_t sc = arg(3U);
+          if (sc != kStorageFunction) {
+            out->module_vars.push_back(SpvVariable{
+                .id = arg(2U),
+                .ptr_type_id = arg(1U),
+                .storage_class = sc,
+            });
+          }
+        }
+        break;
+      }
+      case kOpFunction: {
+        if (wc >= 3U) {
+          current_func_id = arg(2U);
+        }
+        break;
+      }
+      case kOpFunctionEnd: {
+        current_func_id = 0U;
+        break;
+      }
+      case kOpFunctionCall: {
+        if (current_func_id != 0U && wc >= 4U) {
+          func_calls[current_func_id].insert(arg(3U));
+          auto& refs = func_ref_ids[current_func_id];
+          for (std::uint32_t i = 4U; i < wc; ++i) {
+            refs.insert(arg(i));
+          }
+        }
+        break;
+      }
+      case kOpLoad:
+      case kOpAccessChain:
+      case kOpInBoundsAccessChain:
+      case kOpPtrAccessChain:
+      case kOpInBoundsPtrAccessChain:
+      case kOpImageTexelPointer:
+      case kOpArrayLength:
+      case kOpCopyObject: {
+        if (current_func_id != 0U && wc >= 4U) {
+          func_ref_ids[current_func_id].insert(arg(3U));
+        }
+        break;
+      }
+      case kOpCopyMemory:
+      case kOpCopyMemorySized: {
+        if (current_func_id != 0U && wc >= 3U) {
+          auto& refs = func_ref_ids[current_func_id];
+          refs.insert(arg(1U));
+          refs.insert(arg(2U));
+        }
+        break;
+      }
+      case kOpSelect: {
+        if (current_func_id != 0U && wc >= 6U) {
+          auto& refs = func_ref_ids[current_func_id];
+          refs.insert(arg(4U));
+          refs.insert(arg(5U));
+        }
+        break;
+      }
+      case kOpPhi: {
+        if (current_func_id != 0U && wc >= 5U) {
+          auto& refs = func_ref_ids[current_func_id];
+          for (std::uint32_t i = 3U; i < wc; i += 2U) {
+            refs.insert(arg(i));
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+
+    cursor += wc;
+  }
+
+  if (out->has_frag_main && out->entry_func_id != 0U) {
+    std::unordered_set<std::uint32_t> module_var_set;
+    module_var_set.reserve(out->module_vars.size());
+    for (const SpvVariable& v : out->module_vars) {
+      module_var_set.insert(v.id);
+    }
+
+    std::unordered_set<std::uint32_t> visited_funcs;
+    std::queue<std::uint32_t> q;
+    visited_funcs.insert(out->entry_func_id);
+    q.push(out->entry_func_id);
+
+    while (!q.empty()) {
+      const std::uint32_t fn = q.front();
+      q.pop();
+
+      if (const auto ref_it = func_ref_ids.find(fn); ref_it != func_ref_ids.end()) {
+        for (const std::uint32_t rid : ref_it->second) {
+          if (module_var_set.contains(rid)) {
+            out->active_var_ids.insert(rid);
+          }
+        }
+      }
+      if (const auto call_it = func_calls.find(fn); call_it != func_calls.end()) {
+        for (const std::uint32_t callee : call_it->second) {
+          if (visited_funcs.insert(callee).second) {
+            q.push(callee);
+          }
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+const SpvType* find_type(const ParsedSpvModule& mod, std::uint32_t type_id) noexcept {
+  const auto it = mod.types.find(type_id);
+  return (it != mod.types.end()) ? &it->second : nullptr;
+}
+
+const IdDecorations* find_id_decs(const ParsedSpvModule& mod, std::uint32_t id) noexcept {
+  const auto it = mod.id_decs.find(id);
+  return (it != mod.id_decs.end()) ? &it->second : nullptr;
+}
+
+const MemberDecorations* find_member_decs(const ParsedSpvModule& mod, std::uint32_t struct_id,
+                                          std::uint32_t member_idx) noexcept {
+  const auto it = mod.member_decs.find(make_member_key(struct_id, member_idx));
+  return (it != mod.member_decs.end()) ? &it->second : nullptr;
+}
+
+bool is_builtin_var(const ParsedSpvModule& mod, std::uint32_t var_id,
+                    std::uint32_t pointee_type_id) noexcept {
+  if (const IdDecorations* vdec = find_id_decs(mod, var_id); vdec != nullptr && vdec->builtin) {
+    return true;
+  }
+  if (const IdDecorations* tdec = find_id_decs(mod, pointee_type_id);
+      tdec != nullptr && tdec->builtin) {
+    return true;
+  }
+  if (const SpvType* pt = find_type(mod, pointee_type_id);
+      pt != nullptr && pt->kind == TypeKind::structure) {
+    for (std::uint32_t i = 0U; i < static_cast<std::uint32_t>(pt->member_type_ids.size()); ++i) {
+      if (const MemberDecorations* mdec = find_member_decs(mod, pointee_type_id, i);
+          mdec != nullptr && mdec->builtin) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool is_float_vec_n(const ParsedSpvModule& mod, std::uint32_t type_id,
+                    std::uint32_t expected_n) noexcept {
+  const SpvType* vec_ty = find_type(mod, type_id);
+  if (vec_ty == nullptr || vec_ty->kind != TypeKind::vector || vec_ty->count != expected_n) {
+    return false;
+  }
+  const SpvType* comp_ty = find_type(mod, vec_ty->elem_type_id);
+  return comp_ty != nullptr && comp_ty->kind == TypeKind::floating && comp_ty->width == 32U;
+}
+
+std::optional<UniformFieldType> map_leaf_uniform_type(const ParsedSpvModule& mod,
+                                                      std::uint32_t type_id) noexcept {
+  const SpvType* ty = find_type(mod, type_id);
+  if (ty == nullptr) {
+    return std::nullopt;
+  }
+  switch (ty->kind) {
+    case TypeKind::floating:
+      return (ty->width == 32U) ? std::optional<UniformFieldType>(UniformFieldType::f32)
+                                : std::nullopt;
+    case TypeKind::integer:
+      if (ty->width != 32U) {
+        return std::nullopt;
+      }
+      return (ty->signedness != 0U) ? UniformFieldType::i32 : UniformFieldType::u32;
+    case TypeKind::boolean:
+      return UniformFieldType::boolean;
+    case TypeKind::vector: {
+      const SpvType* comp = find_type(mod, ty->elem_type_id);
+      if (comp == nullptr) {
+        return std::nullopt;
+      }
+      if (comp->kind == TypeKind::floating && comp->width == 32U) {
+        switch (ty->count) {
           case 2U:
             return UniformFieldType::vec2;
           case 3U:
@@ -410,23 +1016,21 @@ std::optional<UniformFieldType> map_spirv_member_type(const spirv_cross::SPIRTyp
           default:
             return std::nullopt;
         }
-      case spirv_cross::SPIRType::Int:
-        switch (type.vecsize) {
-          case 1U:
-            return UniformFieldType::i32;
-          case 2U:
-            return UniformFieldType::ivec2;
-          case 3U:
-            return UniformFieldType::ivec3;
-          case 4U:
-            return UniformFieldType::ivec4;
-          default:
-            return std::nullopt;
+      }
+      if (comp->kind == TypeKind::integer && comp->width == 32U) {
+        if (comp->signedness != 0U) {
+          switch (ty->count) {
+            case 2U:
+              return UniformFieldType::ivec2;
+            case 3U:
+              return UniformFieldType::ivec3;
+            case 4U:
+              return UniformFieldType::ivec4;
+            default:
+              return std::nullopt;
+          }
         }
-      case spirv_cross::SPIRType::UInt:
-        switch (type.vecsize) {
-          case 1U:
-            return UniformFieldType::u32;
+        switch (ty->count) {
           case 2U:
             return UniformFieldType::uvec2;
           case 3U:
@@ -436,30 +1040,35 @@ std::optional<UniformFieldType> map_spirv_member_type(const spirv_cross::SPIRTyp
           default:
             return std::nullopt;
         }
-      case spirv_cross::SPIRType::Boolean:
-        if (type.vecsize == 1U) {
-          return UniformFieldType::boolean;
-        }
-        return std::nullopt;
-      default:
-        return std::nullopt;
+      }
+      return std::nullopt;
     }
-  }
-
-  if (type.basetype == spirv_cross::SPIRType::Float && type.columns == type.vecsize) {
-    switch (type.columns) {
-      case 2U:
-        return UniformFieldType::mat2;
-      case 3U:
-        return UniformFieldType::mat3;
-      case 4U:
-        return UniformFieldType::mat4;
-      default:
+    case TypeKind::matrix: {
+      const SpvType* col_vec = find_type(mod, ty->elem_type_id);
+      if (col_vec == nullptr || col_vec->kind != TypeKind::vector || col_vec->count != ty->count) {
         return std::nullopt;
+      }
+      const SpvType* comp = find_type(mod, col_vec->elem_type_id);
+      if (comp == nullptr || comp->kind != TypeKind::floating || comp->width != 32U) {
+        return std::nullopt;
+      }
+      switch (ty->count) {
+        case 2U:
+          return UniformFieldType::mat2;
+        case 3U:
+          return UniformFieldType::mat3;
+        case 4U:
+          return UniformFieldType::mat4;
+        default:
+          return std::nullopt;
+      }
     }
+    default:
+      return std::nullopt;
   }
-  return std::nullopt;
 }
+
+}  // namespace spv_reflect
 
 }  // namespace
 
@@ -634,371 +1243,470 @@ core::Expected<CompiledGlslShader> compile_glsl_shader(
     }
   }
 
-  // ---- Stage 3: SPIRV-Cross Reflection & MSL 2.3 Transpilation -------------
+  // ---- Stage 3a..3d: Dependency-Free SPIR-V 1.3 Binary Reflection -----------
+  spv_reflect::ParsedSpvModule spv_mod;
+  if (!spv_reflect::parse_spv_module(spv_words, &spv_mod)) {
+    push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                    "Malformed SPIR-V module during shader reflection");
+    return ErrorCode::unsupported_format;
+  }
+
+  // 3a. Verify fragment entry point `void main()`
+  if (!spv_mod.has_frag_main) {
+    push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                    "Shader must declare fragment entry point 'void main()'");
+    return ErrorCode::invalid_argument;
+  }
+
+  std::vector<const spv_reflect::SpvVariable*> stage_inputs;
+  std::vector<const spv_reflect::SpvVariable*> stage_outputs;
+  std::vector<const spv_reflect::SpvVariable*> uniform_buffers;
+  std::vector<const spv_reflect::SpvVariable*> sampled_images;
+
+  for (const spv_reflect::SpvVariable& var : spv_mod.module_vars) {
+    const spv_reflect::SpvType* ptr_ty = spv_reflect::find_type(spv_mod, var.ptr_type_id);
+    if (ptr_ty == nullptr || ptr_ty->kind != spv_reflect::TypeKind::pointer) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Malformed OpVariable pointer type in SPIR-V");
+      return ErrorCode::unsupported_format;
+    }
+    const std::uint32_t pointee_id = ptr_ty->elem_type_id;
+    const spv_reflect::SpvType* pointee_ty = spv_reflect::find_type(spv_mod, pointee_id);
+    if (pointee_ty == nullptr) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Missing pointee type in SPIR-V OpVariable");
+      return ErrorCode::unsupported_format;
+    }
+
+    switch (var.storage_class) {
+      case spv_reflect::kStoragePrivate:
+      case spv_reflect::kStorageFunction:
+        break;
+      case spv_reflect::kStorageInput: {
+        if (!spv_reflect::is_builtin_var(spv_mod, var.id, pointee_id)) {
+          stage_inputs.push_back(&var);
+        }
+        break;
+      }
+      case spv_reflect::kStorageOutput: {
+        if (!spv_reflect::is_builtin_var(spv_mod, var.id, pointee_id)) {
+          stage_outputs.push_back(&var);
+        }
+        break;
+      }
+      case spv_reflect::kStorageUniform: {
+        const spv_reflect::IdDecorations* sdec = spv_reflect::find_id_decs(spv_mod, pointee_id);
+        if (pointee_ty->kind == spv_reflect::TypeKind::structure && sdec != nullptr &&
+            sdec->block && !sdec->buffer_block) {
+          uniform_buffers.push_back(&var);
+        } else {
+          push_diagnostic(
+              diagnostics, request.shader_name, 0, 0,
+              "Disallowed shader resource type (only binding=0 std140 UBO and combined sampler2D textures are permitted)");
+          return ErrorCode::unsupported_format;
+        }
+        break;
+      }
+      case spv_reflect::kStorageUniformConstant: {
+        std::uint32_t leaf_id = pointee_id;
+        const spv_reflect::SpvType* leaf_ty = pointee_ty;
+        while (leaf_ty != nullptr && (leaf_ty->kind == spv_reflect::TypeKind::array ||
+                                      leaf_ty->kind == spv_reflect::TypeKind::runtime_array)) {
+          leaf_id = leaf_ty->elem_type_id;
+          leaf_ty = spv_reflect::find_type(spv_mod, leaf_id);
+        }
+        if (leaf_ty != nullptr && leaf_ty->kind == spv_reflect::TypeKind::sampled_image) {
+          sampled_images.push_back(&var);
+        } else {
+          push_diagnostic(
+              diagnostics, request.shader_name, 0, 0,
+              "Disallowed shader resource type (only binding=0 std140 UBO and combined sampler2D textures are permitted)");
+          return ErrorCode::unsupported_format;
+        }
+        break;
+      }
+      default: {
+        // Reject SSBOs (StorageBuffer), PushConstant, AtomicCounter, StorageImage, Workgroup, etc.
+        push_diagnostic(
+            diagnostics, request.shader_name, 0, 0,
+            "Disallowed shader resource type (only binding=0 std140 UBO and combined sampler2D textures are permitted)");
+        return ErrorCode::unsupported_format;
+      }
+    }
+  }
+
+  // 3b. Validate Full-screen Triangle stage I/O contract (location 0 in vec2, location 0 out vec4)
+  for (const spv_reflect::SpvVariable* inp : stage_inputs) {
+    const spv_reflect::IdDecorations* vdec = spv_reflect::find_id_decs(spv_mod, inp->id);
+    const std::uint32_t loc = (vdec != nullptr && vdec->location.has_value())
+                                  ? *vdec->location
+                                  : std::numeric_limits<std::uint32_t>::max();
+    const spv_reflect::SpvType* ptr_ty = spv_reflect::find_type(spv_mod, inp->ptr_type_id);
+    if (loc != 0U || ptr_ty == nullptr ||
+        !spv_reflect::is_float_vec_n(spv_mod, ptr_ty->elem_type_id, 2U)) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Fragment shader may only consume location 0 vec2 input (v_uv)");
+      return ErrorCode::invalid_argument;
+    }
+  }
+
+  bool has_loc0_vec4_out = false;
+  for (const spv_reflect::SpvVariable* out_var : stage_outputs) {
+    const spv_reflect::IdDecorations* vdec = spv_reflect::find_id_decs(spv_mod, out_var->id);
+    const std::uint32_t loc = (vdec != nullptr && vdec->location.has_value())
+                                  ? *vdec->location
+                                  : std::numeric_limits<std::uint32_t>::max();
+    const spv_reflect::SpvType* ptr_ty = spv_reflect::find_type(spv_mod, out_var->ptr_type_id);
+    if (loc == 0U && ptr_ty != nullptr &&
+        spv_reflect::is_float_vec_n(spv_mod, ptr_ty->elem_type_id, 4U)) {
+      has_loc0_vec4_out = true;
+    } else {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Fragment shader outputs other than location 0 vec4 are disallowed");
+      return ErrorCode::invalid_argument;
+    }
+  }
+  if (!has_loc0_vec4_out) {
+    push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                    "Fragment shader must declare location 0 vec4 output");
+    return ErrorCode::invalid_argument;
+  }
+
+  // 3c. Reflect std140 UBO (at most 1 UBO at set=0, binding=0; size_bytes aligned up to 16B)
+  if (uniform_buffers.size() > 1U) {
+    push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                    "Shader declares " + std::to_string(uniform_buffers.size()) +
+                        " UBOs; at most 1 UBO at binding 0 is allowed");
+    return ErrorCode::invalid_argument;
+  }
+
+  std::unordered_set<std::string> param_names;
+  param_names.reserve(request.params.size());
+  for (const EffectParamDecl& p : request.params) {
+    param_names.insert(p.name);
+  }
+
+  if (!uniform_buffers.empty()) {
+    const spv_reflect::SpvVariable* ubo_var = uniform_buffers[0];
+    const spv_reflect::IdDecorations* ubo_dec = spv_reflect::find_id_decs(spv_mod, ubo_var->id);
+    const std::uint32_t ubo_set =
+        (ubo_dec != nullptr && ubo_dec->descriptor_set.has_value()) ? *ubo_dec->descriptor_set : 0U;
+    const std::uint32_t ubo_binding =
+        (ubo_dec != nullptr && ubo_dec->binding.has_value()) ? *ubo_dec->binding : 0U;
+    if (ubo_set != 0U || ubo_binding != 0U) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "UBO must use layout(set = 0, binding = 0, std140), got set=" +
+                          std::to_string(ubo_set) + ", binding=" + std::to_string(ubo_binding));
+      return ErrorCode::invalid_argument;
+    }
+
+    const spv_reflect::SpvType* ubo_ptr_ty = spv_reflect::find_type(spv_mod, ubo_var->ptr_type_id);
+    const std::uint32_t struct_id = (ubo_ptr_ty != nullptr) ? ubo_ptr_ty->elem_type_id : 0U;
+    const spv_reflect::SpvType* ubo_struct = spv_reflect::find_type(spv_mod, struct_id);
+    if (ubo_struct == nullptr || ubo_struct->member_type_ids.empty()) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0, "UBO struct cannot be empty");
+      return ErrorCode::unsupported_format;
+    }
+
+    const auto member_count = static_cast<std::uint32_t>(ubo_struct->member_type_ids.size());
+    result.uniform_buffer.binding = ubo_binding;
+    result.uniform_buffer.fields.reserve(member_count);
+    std::uint64_t max_end_offset = 0U;
+
+    for (std::uint32_t i = 0U; i < member_count; ++i) {
+      std::string m_name;
+      if (const auto mn_it = spv_mod.member_names.find(spv_reflect::make_member_key(struct_id, i));
+          mn_it != spv_mod.member_names.end()) {
+        m_name = mn_it->second;
+      }
+      if (m_name.empty()) {
+        m_name = "_m" + std::to_string(i);
+      }
+
+      const spv_reflect::MemberDecorations* mdec =
+          spv_reflect::find_member_decs(spv_mod, struct_id, i);
+      if (mdec == nullptr || !mdec->offset.has_value()) {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "UBO field '" + m_name + "' missing SPIR-V Offset decoration");
+        return ErrorCode::invalid_argument;
+      }
+      const std::uint32_t m_offset = *mdec->offset;
+
+      // Unwrap optional array dimensions while collecting strides and element counts.
+      std::uint32_t cur_type_id = ubo_struct->member_type_ids[i];
+      const spv_reflect::SpvType* cur_type = spv_reflect::find_type(spv_mod, cur_type_id);
+      struct ArrayLevel {
+        std::uint32_t len = 0U;
+        std::optional<std::uint32_t> stride;
+      };
+      std::vector<ArrayLevel> array_levels;
+      while (cur_type != nullptr && cur_type->kind == spv_reflect::TypeKind::array) {
+        const auto len_it = spv_mod.u32_constants.find(cur_type->length_const_id);
+        if (len_it == spv_mod.u32_constants.end() || len_it->second == 0U) {
+          push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                          "UBO array field '" + m_name + "' has invalid array length");
+          return ErrorCode::unsupported_format;
+        }
+        const spv_reflect::IdDecorations* adec = spv_reflect::find_id_decs(spv_mod, cur_type_id);
+        array_levels.push_back(ArrayLevel{
+            .len = len_it->second,
+            .stride = (adec != nullptr) ? adec->array_stride : std::nullopt,
+        });
+        cur_type_id = cur_type->elem_type_id;
+        cur_type = spv_reflect::find_type(spv_mod, cur_type_id);
+      }
+
+      const auto mapped_ftype = spv_reflect::map_leaf_uniform_type(spv_mod, cur_type_id);
+      if (!mapped_ftype.has_value() || cur_type == nullptr) {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "Unsupported UBO field type for '" + m_name + "'");
+        return ErrorCode::unsupported_format;
+      }
+
+      std::uint64_t m_size = uniform_field_std140_size(*mapped_ftype);
+      if (cur_type->kind == spv_reflect::TypeKind::matrix && mdec->matrix_stride.has_value()) {
+        m_size = static_cast<std::uint64_t>(*mdec->matrix_stride) * cur_type->count;
+      }
+
+      // Compute nested array byte size from innermost to outermost dimension.
+      for (auto it = array_levels.rbegin(); it != array_levels.rend(); ++it) {
+        const std::uint64_t elem_stride = it->stride.has_value() ? *it->stride : m_size;
+        if (elem_stride == 0U || it->len > (kMaxUboSizeBytes / elem_stride)) {
+          push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                          "UBO array field '" + m_name + "' exceeds maximum UBO size");
+          return ErrorCode::unsupported_format;
+        }
+        m_size = elem_stride * it->len;
+      }
+
+      const std::uint64_t end_offset = static_cast<std::uint64_t>(m_offset) + m_size;
+      if (end_offset > max_end_offset) {
+        max_end_offset = end_offset;
+      }
+
+      UniformFieldLayout field;
+      field.name = m_name;
+      field.type = *mapped_ftype;
+      field.offset = m_offset;
+      field.size = static_cast<std::uint32_t>(m_size);
+
+      if (is_system_uniform_name(m_name)) {
+        field.is_system = true;
+      } else {
+        std::optional<std::string> mapped_param;
+        bool explicit_unmapped = false;
+        if (request.uniform_map != nullptr) {
+          const auto um_it = request.uniform_map->find(m_name);
+          if (um_it != request.uniform_map->end()) {
+            if (um_it->second.empty()) {
+              explicit_unmapped = true;
+            } else {
+              if (!param_names.contains(um_it->second)) {
+                push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                                "uniform_map maps '" + m_name + "' -> '" + um_it->second +
+                                    "', which is not declared in params[]");
+                return ErrorCode::invalid_argument;
+              }
+              mapped_param = um_it->second;
+            }
+          }
+        }
+
+        if (!explicit_unmapped && !mapped_param.has_value()) {
+          if (param_names.contains(m_name)) {
+            mapped_param = m_name;
+          } else if (m_name.starts_with("u_") && param_names.contains(m_name.substr(2U))) {
+            mapped_param = m_name.substr(2U);
+          } else if (request.standalone_shader_check) {
+            mapped_param = m_name.starts_with("u_") ? m_name.substr(2U) : m_name;
+          } else if (!request.has_script) {
+            push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                            "Scriptless shader UBO field '" + m_name +
+                                "' does not match any system uniform or declared param");
+            return ErrorCode::invalid_argument;
+          }
+        }
+
+        if (mapped_param.has_value()) {
+          field.param = std::move(*mapped_param);
+        }
+      }
+
+      result.uniform_buffer.fields.push_back(std::move(field));
+    }
+
+    const std::uint64_t aligned_size =
+        (max_end_offset > 0U) ? ((max_end_offset + 15U) & ~std::uint64_t{15U}) : 0U;
+    if (aligned_size == 0U || aligned_size > kMaxUboSizeBytes) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "UBO aligned size " + std::to_string(aligned_size) +
+                          " bytes exceeds maximum allowed " + std::to_string(kMaxUboSizeBytes));
+      return ErrorCode::unsupported_format;
+    }
+    result.uniform_buffer.size_bytes = static_cast<std::uint32_t>(aligned_size);
+
+    std::sort(result.uniform_buffer.fields.begin(), result.uniform_buffer.fields.end(),
+              [](const UniformFieldLayout& a, const UniformFieldLayout& b) {
+                return a.offset < b.offset;
+              });
+  }
+
+  // 3d. Reflect & validate textures (<= 8 textures, set=0, binding >= 1, 2D sampled images)
+  if (sampled_images.size() > kMaxTextureBindings) {
+    push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                    "Shader uses " + std::to_string(sampled_images.size()) +
+                        " textures, exceeding limit " + std::to_string(kMaxTextureBindings));
+    return ErrorCode::unsupported_format;
+  }
+
+  std::unordered_map<std::uint32_t, std::string> all_tex_by_binding;
+  std::unordered_map<std::uint32_t, std::string> active_tex_by_binding;
+  for (const spv_reflect::SpvVariable* tex : sampled_images) {
+    std::string t_name;
+    if (const auto n_it = spv_mod.names.find(tex->id);
+        n_it != spv_mod.names.end() && !n_it->second.empty()) {
+      t_name = n_it->second;
+    } else {
+      t_name = "_" + std::to_string(tex->id);
+    }
+
+    const spv_reflect::SpvType* ptr_ty = spv_reflect::find_type(spv_mod, tex->ptr_type_id);
+    const spv_reflect::SpvType* si_ty =
+        (ptr_ty != nullptr) ? spv_reflect::find_type(spv_mod, ptr_ty->elem_type_id) : nullptr;
+    const spv_reflect::SpvType* img_ty =
+        (si_ty != nullptr && si_ty->kind == spv_reflect::TypeKind::sampled_image)
+            ? spv_reflect::find_type(spv_mod, si_ty->elem_type_id)
+            : nullptr;
+    if (img_ty == nullptr || img_ty->kind != spv_reflect::TypeKind::image ||
+        img_ty->dim != spv_reflect::kDim2D || img_ty->depth != 0U || img_ty->arrayed != 0U ||
+        img_ty->ms != 0U || img_ty->sampled != 1U) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Texture '" + t_name + "' must be a non-array 2D sampler2D");
+      return ErrorCode::unsupported_format;
+    }
+
+    const spv_reflect::IdDecorations* tdec = spv_reflect::find_id_decs(spv_mod, tex->id);
+    const std::uint32_t t_set =
+        (tdec != nullptr && tdec->descriptor_set.has_value()) ? *tdec->descriptor_set : 0U;
+    const std::uint32_t t_binding =
+        (tdec != nullptr && tdec->binding.has_value()) ? *tdec->binding : 0U;
+    if (t_set != 0U) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Texture '" + t_name + "' must use set = 0 (got set = " +
+                          std::to_string(t_set) + ")");
+      return ErrorCode::invalid_argument;
+    }
+    if (t_binding < 1U) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Texture '" + t_name +
+                          "' must use binding >= 1 (binding 0 is reserved for UBO)");
+      return ErrorCode::invalid_argument;
+    }
+    if (!all_tex_by_binding.emplace(t_binding, t_name).second) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Duplicate texture binding " + std::to_string(t_binding));
+      return ErrorCode::invalid_argument;
+    }
+    if (spv_mod.active_var_ids.contains(tex->id)) {
+      active_tex_by_binding.emplace(t_binding, t_name);
+    }
+  }
+
+  if (request.declared_textures != nullptr) {
+    if (request.declared_textures->size() > kMaxTextureBindings) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                      "Declared textures exceed limit " + std::to_string(kMaxTextureBindings));
+      return ErrorCode::unsupported_format;
+    }
+    std::unordered_map<std::uint32_t, const EffectTextureSlot*> declared_by_binding;
+    for (const EffectTextureSlot& slot : *request.declared_textures) {
+      if (slot.binding == 0U || !declared_by_binding.emplace(slot.binding, &slot).second) {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "Invalid or duplicate declared texture binding " +
+                            std::to_string(slot.binding));
+        return ErrorCode::invalid_argument;
+      }
+    }
+    // 校验 Shader 实际声明/采样的每个 binding 在 manifest 声明表中存在且无名称冲突。
+    for (const auto& [b, r_name] : all_tex_by_binding) {
+      const auto d_it = declared_by_binding.find(b);
+      if (d_it == declared_by_binding.end()) {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "Shader samples undeclared texture binding " + std::to_string(b) +
+                            " ('" + r_name + "')");
+        return ErrorCode::invalid_argument;
+      }
+      if (d_it->second->name != r_name) {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "Texture binding " + std::to_string(b) + " name mismatch: declared '" +
+                            d_it->second->name + "', GLSL has '" + r_name + "'");
+        return ErrorCode::invalid_argument;
+      }
+    }
+    result.textures = *request.declared_textures;
+  } else {
+    // 极简包省略了 textures[]：按自动推导规则补齐（Body-Only 模式仅对实际采样的纹理生成绑定槽位，
+    // Full GLSL 450 模式按显式声明的全部 sampled_images 生成槽位）。
+    const auto& source_map = is_body_only ? active_tex_by_binding : all_tex_by_binding;
+    result.textures.reserve(source_map.size());
+    for (const auto& [b, r_name] : source_map) {
+      EffectTextureSlot slot;
+      slot.binding = b;
+      slot.name = r_name;
+      slot.filter = SamplerFilter::linear;
+      slot.address = SamplerAddress::clamp_to_edge;
+
+      if (r_name == "u_tex_b" || (request.effect_kind == EffectKind::transition && b == 2U)) {
+        slot.source = TextureSource::input_b;
+      } else if (b == 1U || r_name == "u_input" || r_name == "u_tex_a") {
+        slot.source = TextureSource::input_a;
+      } else if (r_name == "u_src" || r_name == "u_prev") {
+        slot.source = TextureSource::prev_pass;
+      } else if (request.standalone_shader_check) {
+        slot.source = TextureSource::package_asset;
+      } else {
+        push_diagnostic(diagnostics, request.shader_name, 0, 0,
+                        "Texture '" + r_name + "' at binding " + std::to_string(b) +
+                            " cannot be auto-inferred; declare it explicitly in textures[]");
+        return ErrorCode::invalid_argument;
+      }
+      result.textures.push_back(std::move(slot));
+    }
+    std::sort(result.textures.begin(), result.textures.end(),
+              [](const EffectTextureSlot& a, const EffectTextureSlot& b) {
+                return a.binding < b.binding;
+              });
+  }
+
+  // Re-validate SPIR-V + reflected resource quotas together.
+  {
+    std::string gate_err;
+    const core::Status gate = validate_spirv_binary(
+        result.vulkan_spv, result.uniform_buffer.size_bytes,
+        static_cast<std::uint32_t>(result.textures.size()), &gate_err);
+    if (!gate.ok()) {
+      push_diagnostic(diagnostics, request.shader_name, 0, 0, std::move(gate_err));
+      return gate.error();
+    }
+  }
+
+#if YACUT_HAS_SPIRV_CROSS_MSL
+  // ---- Stage 3e: SPIRV-Cross MSL 2.3 Transpilation (Apple Metal / Cross-Pack) ----
   try {
     spirv_cross::Parser parser(reinterpret_cast<const std::uint32_t*>(spv_words.data()),
                                spv_words.size());
     parser.parse();
 
     spirv_cross::CompilerMSL msl(std::move(parser.get_parsed_ir()));
+    const spirv_cross::ShaderResources active_res =
+        msl.get_shader_resources(msl.get_active_interface_variables());
 
-    // 3a. Verify fragment entry point `void main()`
-    bool has_frag_main = false;
-    for (const auto& ep : msl.get_entry_points_and_stages()) {
-      if (ep.name == "main" && ep.execution_model == spv::ExecutionModelFragment) {
-        has_frag_main = true;
-        break;
-      }
-    }
-    if (!has_frag_main) {
-      push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                      "Shader must declare fragment entry point 'void main()'");
-      return ErrorCode::invalid_argument;
-    }
-
-    const spirv_cross::ShaderResources all_res = msl.get_shader_resources();
-    const auto active_vars = msl.get_active_interface_variables();
-    const spirv_cross::ShaderResources active_res = msl.get_shader_resources(active_vars);
-
-    // Reject unsupported Vulkan/Metal resource categories (SSBOs, storage images, push constants, etc.)
-    if (!all_res.storage_buffers.empty() || !all_res.storage_images.empty() ||
-        !all_res.push_constant_buffers.empty() || !all_res.subpass_inputs.empty() ||
-        !all_res.atomic_counters.empty() || !all_res.acceleration_structures.empty() ||
-        !all_res.separate_images.empty() || !all_res.separate_samplers.empty()) {
-      push_diagnostic(
-          diagnostics, request.shader_name, 0, 0,
-          "Disallowed shader resource type (only binding=0 std140 UBO and combined sampler2D textures are permitted)");
-      return ErrorCode::unsupported_format;
-    }
-
-    // 3b. Validate Full-screen Triangle stage I/O contract (location 0 in vec2, location 0 out vec4)
-    for (const auto& inp : all_res.stage_inputs) {
-      const std::uint32_t loc =
-          msl.has_decoration(inp.id, spv::DecorationLocation)
-              ? msl.get_decoration(inp.id, spv::DecorationLocation)
-              : std::numeric_limits<std::uint32_t>::max();
-      const auto& t = msl.get_type(inp.type_id);
-      if (loc != 0U || t.basetype != spirv_cross::SPIRType::Float || t.vecsize != 2U ||
-          t.columns != 1U || !t.array.empty()) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "Fragment shader may only consume location 0 vec2 input (v_uv)");
-        return ErrorCode::invalid_argument;
-      }
-    }
-
-    bool has_loc0_vec4_out = false;
-    for (const auto& out_var : all_res.stage_outputs) {
-      const std::uint32_t loc =
-          msl.has_decoration(out_var.id, spv::DecorationLocation)
-              ? msl.get_decoration(out_var.id, spv::DecorationLocation)
-              : std::numeric_limits<std::uint32_t>::max();
-      const auto& t = msl.get_type(out_var.type_id);
-      if (loc == 0U && t.basetype == spirv_cross::SPIRType::Float && t.vecsize == 4U &&
-          t.columns == 1U && t.array.empty()) {
-        has_loc0_vec4_out = true;
-      } else {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "Fragment shader outputs other than location 0 vec4 are disallowed");
-        return ErrorCode::invalid_argument;
-      }
-    }
-    if (!has_loc0_vec4_out) {
-      push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                      "Fragment shader must declare location 0 vec4 output");
-      return ErrorCode::invalid_argument;
-    }
-
-    // 3c. Reflect std140 UBO (at most 1 UBO at set=0, binding=0; size_bytes aligned up to 16B)
-    if (all_res.uniform_buffers.size() > 1U) {
-      push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                      "Shader declares " + std::to_string(all_res.uniform_buffers.size()) +
-                          " UBOs; at most 1 UBO at binding 0 is allowed");
-      return ErrorCode::invalid_argument;
-    }
-
-    std::unordered_set<std::string> param_names;
-    param_names.reserve(request.params.size());
-    for (const EffectParamDecl& p : request.params) {
-      param_names.insert(p.name);
-    }
-
-    if (!all_res.uniform_buffers.empty()) {
-      const auto& ubo_res = all_res.uniform_buffers[0];
-      const std::uint32_t ubo_set =
-          msl.has_decoration(ubo_res.id, spv::DecorationDescriptorSet)
-              ? msl.get_decoration(ubo_res.id, spv::DecorationDescriptorSet)
-              : 0U;
-      const std::uint32_t ubo_binding =
-          msl.has_decoration(ubo_res.id, spv::DecorationBinding)
-              ? msl.get_decoration(ubo_res.id, spv::DecorationBinding)
-              : 0U;
-      if (ubo_set != 0U || ubo_binding != 0U) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "UBO must use layout(set = 0, binding = 0, std140), got set=" +
-                            std::to_string(ubo_set) + ", binding=" + std::to_string(ubo_binding));
-        return ErrorCode::invalid_argument;
-      }
-
-      const auto& ubo_struct = msl.get_type(ubo_res.base_type_id);
-      const std::size_t raw_size = msl.get_declared_struct_size(ubo_struct);
-      const std::size_t aligned_size = (raw_size > 0U) ? ((raw_size + 15U) & ~std::size_t{15U}) : 0U;
-      if (aligned_size == 0U || aligned_size > kMaxUboSizeBytes) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "UBO aligned size " + std::to_string(aligned_size) +
-                            " bytes exceeds maximum allowed " + std::to_string(kMaxUboSizeBytes));
-        return ErrorCode::unsupported_format;
-      }
-
-      result.uniform_buffer.binding = ubo_binding;
-      result.uniform_buffer.size_bytes = static_cast<std::uint32_t>(aligned_size);
-      const auto member_count = static_cast<std::uint32_t>(ubo_struct.member_types.size());
-      result.uniform_buffer.fields.reserve(member_count);
-
-      for (std::uint32_t i = 0U; i < member_count; ++i) {
-        std::string m_name = msl.get_member_name(ubo_res.base_type_id, i);
-        if (m_name.empty()) {
-          m_name = "_m" + std::to_string(i);
-        }
-        const std::uint32_t m_offset = msl.type_struct_member_offset(ubo_struct, i);
-        const spirv_cross::TypeID member_type_id = ubo_struct.member_types[i];
-        const auto& member_type = msl.get_type(member_type_id);
-
-        const auto mapped_ftype = map_spirv_member_type(member_type);
-        if (!mapped_ftype.has_value()) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Unsupported UBO field type for '" + m_name + "'");
-          return ErrorCode::unsupported_format;
-        }
-
-        std::uint64_t m_size = uniform_field_std140_size(*mapped_ftype);
-        if (member_type.columns > 1U &&
-            msl.has_member_decoration(ubo_res.base_type_id, i, spv::DecorationMatrixStride)) {
-          const std::uint32_t mat_stride =
-              msl.type_struct_member_matrix_stride(ubo_struct, i);
-          m_size = static_cast<std::uint64_t>(mat_stride) * member_type.columns;
-        }
-        if (!member_type.array.empty()) {
-          std::uint64_t total_elems = 1U;
-          for (std::size_t d = 0U; d < member_type.array.size(); ++d) {
-            const std::uint32_t dim = member_type.array[d];
-            if (dim == 0U || total_elems > (kMaxUboSizeBytes / dim)) {
-              push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                              "UBO array field '" + m_name + "' exceeds maximum UBO size");
-              return ErrorCode::unsupported_format;
-            }
-            total_elems *= dim;
-          }
-          std::uint64_t arr_stride = m_size;
-          if (msl.has_decoration(member_type_id, spv::DecorationArrayStride)) {
-            arr_stride = msl.get_decoration(member_type_id, spv::DecorationArrayStride);
-          }
-          m_size = arr_stride * total_elems;
-        }
-
-        if (static_cast<std::uint64_t>(m_offset) + m_size > aligned_size) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "UBO field '" + m_name + "' exceeds UBO block size");
-          return ErrorCode::invalid_argument;
-        }
-
-        UniformFieldLayout field;
-        field.name = m_name;
-        field.type = *mapped_ftype;
-        field.offset = m_offset;
-        field.size = static_cast<std::uint32_t>(m_size);
-
-        if (is_system_uniform_name(m_name)) {
-          field.is_system = true;
-        } else {
-          std::optional<std::string> mapped_param;
-          bool explicit_unmapped = false;
-          if (request.uniform_map != nullptr) {
-            const auto um_it = request.uniform_map->find(m_name);
-            if (um_it != request.uniform_map->end()) {
-              if (um_it->second.empty()) {
-                explicit_unmapped = true;
-              } else {
-                if (!param_names.contains(um_it->second)) {
-                  push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                                  "uniform_map maps '" + m_name + "' -> '" + um_it->second +
-                                      "', which is not declared in params[]");
-                  return ErrorCode::invalid_argument;
-                }
-                mapped_param = um_it->second;
-              }
-            }
-          }
-
-          if (!explicit_unmapped && !mapped_param.has_value()) {
-            if (param_names.contains(m_name)) {
-              mapped_param = m_name;
-            } else if (m_name.starts_with("u_") && param_names.contains(m_name.substr(2U))) {
-              mapped_param = m_name.substr(2U);
-            } else if (request.standalone_shader_check) {
-              mapped_param = m_name.starts_with("u_") ? m_name.substr(2U) : m_name;
-            } else if (!request.has_script) {
-              push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                              "Scriptless shader UBO field '" + m_name +
-                                  "' does not match any system uniform or declared param");
-              return ErrorCode::invalid_argument;
-            }
-          }
-
-          if (mapped_param.has_value()) {
-            field.param = std::move(*mapped_param);
-          }
-        }
-
-        result.uniform_buffer.fields.push_back(std::move(field));
-      }
-
-      std::sort(result.uniform_buffer.fields.begin(), result.uniform_buffer.fields.end(),
-                [](const UniformFieldLayout& a, const UniformFieldLayout& b) {
-                  return a.offset < b.offset;
-                });
-    }
-
-    // 3d. Reflect & validate textures (<= 8 textures, set=0, binding >= 1, 2D sampled images)
-    if (all_res.sampled_images.size() > kMaxTextureBindings) {
-      push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                      "Shader uses " + std::to_string(all_res.sampled_images.size()) +
-                          " textures, exceeding limit " + std::to_string(kMaxTextureBindings));
-      return ErrorCode::unsupported_format;
-    }
-
-    auto validate_sampled_list =
-        [&](const spirv_cross::SmallVector<spirv_cross::Resource>& list,
-            std::unordered_map<std::uint32_t, std::string>& out_by_binding)
-        -> std::optional<ErrorCode> {
-      for (const auto& tex : list) {
-        const std::string t_name =
-            !tex.name.empty() ? tex.name : msl.get_fallback_name(tex.id);
-        const auto& t_type = msl.get_type(tex.type_id);
-        if (!t_type.array.empty() || t_type.image.dim != spv::Dim2D || t_type.image.depth ||
-            t_type.image.arrayed || t_type.image.ms) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Texture '" + t_name + "' must be a non-array 2D sampler2D");
-          return ErrorCode::unsupported_format;
-        }
-        const std::uint32_t t_set =
-            msl.has_decoration(tex.id, spv::DecorationDescriptorSet)
-                ? msl.get_decoration(tex.id, spv::DecorationDescriptorSet)
-                : 0U;
-        const std::uint32_t t_binding =
-            msl.has_decoration(tex.id, spv::DecorationBinding)
-                ? msl.get_decoration(tex.id, spv::DecorationBinding)
-                : 0U;
-        if (t_set != 0U) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Texture '" + t_name + "' must use set = 0 (got set = " +
-                              std::to_string(t_set) + ")");
-          return ErrorCode::invalid_argument;
-        }
-        if (t_binding < 1U) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Texture '" + t_name +
-                              "' must use binding >= 1 (binding 0 is reserved for UBO)");
-          return ErrorCode::invalid_argument;
-        }
-        if (!out_by_binding.emplace(t_binding, t_name).second) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Duplicate texture binding " + std::to_string(t_binding));
-          return ErrorCode::invalid_argument;
-        }
-      }
-      return std::nullopt;
-    };
-
-    std::unordered_map<std::uint32_t, std::string> all_tex_by_binding;
-    if (const auto err = validate_sampled_list(all_res.sampled_images, all_tex_by_binding)) {
-      return *err;
-    }
-
-    std::unordered_map<std::uint32_t, std::string> active_tex_by_binding;
-    if (const auto err = validate_sampled_list(active_res.sampled_images, active_tex_by_binding)) {
-      return *err;
-    }
-
-    if (request.declared_textures != nullptr) {
-      if (request.declared_textures->size() > kMaxTextureBindings) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "Declared textures exceed limit " + std::to_string(kMaxTextureBindings));
-        return ErrorCode::unsupported_format;
-      }
-      std::unordered_map<std::uint32_t, const EffectTextureSlot*> declared_by_binding;
-      for (const EffectTextureSlot& slot : *request.declared_textures) {
-        if (slot.binding == 0U || !declared_by_binding.emplace(slot.binding, &slot).second) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Invalid or duplicate declared texture binding " +
-                              std::to_string(slot.binding));
-          return ErrorCode::invalid_argument;
-        }
-      }
-      // 校验 Shader 实际声明/采样的每个 binding 在 manifest 声明表中存在且无名称冲突。
-      for (const auto& [b, r_name] : all_tex_by_binding) {
-        const auto d_it = declared_by_binding.find(b);
-        if (d_it == declared_by_binding.end()) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Shader samples undeclared texture binding " + std::to_string(b) +
-                              " ('" + r_name + "')");
-          return ErrorCode::invalid_argument;
-        }
-        if (d_it->second->name != r_name) {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Texture binding " + std::to_string(b) + " name mismatch: declared '" +
-                              d_it->second->name + "', GLSL has '" + r_name + "'");
-          return ErrorCode::invalid_argument;
-        }
-      }
-      result.textures = *request.declared_textures;
-    } else {
-      // 极简包省略了 textures[]：按自动推导规则补齐（Body-Only 模式仅对实际采样的纹理生成绑定槽位，
-      // Full GLSL 450 模式按显式声明的全部 sampled_images 生成槽位）。
-      const auto& source_map = is_body_only ? active_tex_by_binding : all_tex_by_binding;
-      result.textures.reserve(source_map.size());
-      for (const auto& [b, r_name] : source_map) {
-        EffectTextureSlot slot;
-        slot.binding = b;
-        slot.name = r_name;
-        slot.filter = SamplerFilter::linear;
-        slot.address = SamplerAddress::clamp_to_edge;
-
-        if (r_name == "u_tex_b" || (request.effect_kind == EffectKind::transition && b == 2U)) {
-          slot.source = TextureSource::input_b;
-        } else if (b == 1U || r_name == "u_input" || r_name == "u_tex_a") {
-          slot.source = TextureSource::input_a;
-        } else if (r_name == "u_src" || r_name == "u_prev") {
-          slot.source = TextureSource::prev_pass;
-        } else if (request.standalone_shader_check) {
-          slot.source = TextureSource::package_asset;
-        } else {
-          push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                          "Texture '" + r_name + "' at binding " + std::to_string(b) +
-                              " cannot be auto-inferred; declare it explicitly in textures[]");
-          return ErrorCode::invalid_argument;
-        }
-        result.textures.push_back(std::move(slot));
-      }
-      std::sort(result.textures.begin(), result.textures.end(),
-                [](const EffectTextureSlot& a, const EffectTextureSlot& b) {
-                  return a.binding < b.binding;
-                });
-    }
-
-    // Re-validate SPIR-V + reflected resource quotas together.
-    {
-      std::string gate_err;
-      const core::Status gate = validate_spirv_binary(
-          result.vulkan_spv, result.uniform_buffer.size_bytes,
-          static_cast<std::uint32_t>(result.textures.size()), &gate_err);
-      if (!gate.ok()) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0, std::move(gate_err));
-        return gate.error();
-      }
-    }
-
-    // 3e. Transpile to MSL 2.3 with 1:1 decoration bindings & renamed entry point
     auto msl_opts = msl.get_msl_options();
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    msl_opts.platform = spirv_cross::CompilerMSL::Options::iOS;
+#else
+    msl_opts.platform = spirv_cross::CompilerMSL::Options::macOS;
+#endif
     msl_opts.msl_version = spirv_cross::CompilerMSL::Options::make_msl_version(2, 3);
     msl_opts.enable_decoration_binding = true;
     msl.set_msl_options(msl_opts);
@@ -1038,9 +1746,10 @@ core::Expected<CompiledGlslShader> compile_glsl_shader(
     return ErrorCode::unsupported_format;
   } catch (const std::exception& err) {
     push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                    std::string("Shader reflection/transpilation error: ") + err.what());
+                    std::string("Shader transpilation error: ") + err.what());
     return ErrorCode::unsupported_format;
   }
+#endif
 
   return result;
 }

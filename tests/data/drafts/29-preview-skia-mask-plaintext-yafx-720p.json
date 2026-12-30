@@ -1,0 +1,330 @@
+{
+  "version": 1,
+  "canvas": {
+    "width": 1280,
+    "height": 720
+  },
+  "assets": {
+    "bbb": {
+      "path": "../media-720p/BigBuckBunny-720p-av.mp4"
+    },
+    "sintel": {
+      "path": "../media-720p/Sintel-720p.mp4"
+    },
+    "skia_hud_svg": {
+      "path": "../media-720p/skia_hud_frame.svg"
+    },
+    "skia_orbit_lottie": {
+      "path": "../media-720p/skia_orbit_badge.json"
+    },
+    "fx_grade_src": {
+      "path": "../packages/cinema_grade_source.yafx"
+    },
+    "fx_shutter_src": {
+      "path": "../packages/shutter_wipe_source.yafx"
+    }
+  },
+  "tracks": [
+    {
+      "id": "v_bg_snow",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_bg_sintel",
+          "type": "video",
+          "asset": "sintel",
+          "layer": 0,
+          "has_audio": false,
+          "timeline": { "start": 0, "end": 3500 },
+          "source": { "in": 2100 },
+          "effects": [
+            { "id": "fx_hole_grade", "asset": "fx_grade_src" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v_masked_forest",
+      "kind": "video",
+      "matte": { "track": "v_matte_stencil", "mode": "inv_alpha" },
+      "clips": [
+        {
+          "id": "c_bbb_cutout",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 1,
+          "has_audio": true,
+          "timeline": { "start": 0, "end": 3500 },
+          "source": { "in": 0 }
+        }
+      ]
+    },
+    {
+      "id": "v_matte_stencil",
+      "kind": "video",
+      "guide": true,
+      "clips": [
+        {
+          "id": "c_stencil_title",
+          "type": "text",
+          "text": "YACUT\nSKIA × MASK",
+          "layer": 2,
+          "timeline": { "start": 0, "end": 3500 }
+        }
+      ]
+    },
+    {
+      "id": "v_act2_main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_bbb_hero",
+          "type": "video",
+          "asset": "bbb",
+          "layer": 2,
+          "has_audio": true,
+          "timeline": { "start": 3500, "end": 6000 },
+          "source": { "in": 3500 }
+        },
+        {
+          "id": "c_sintel_hero",
+          "type": "video",
+          "asset": "sintel",
+          "layer": 2,
+          "has_audio": false,
+          "timeline": { "start": 6000, "end": 8500 },
+          "source": { "in": 3800 }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "tr_shutter",
+          "from_clip": "c_bbb_hero",
+          "to_clip": "c_sintel_hero",
+          "asset": "fx_shutter_src",
+          "duration": 650,
+          "layout": "handle",
+          "alignment": 0.5
+        }
+      ]
+    },
+    {
+      "id": "v_adj_grade",
+      "kind": "video",
+      "adjustment": true,
+      "effects": [
+        { "id": "fx_duotone", "asset": "fx_grade_src" }
+      ],
+      "clips": [
+        {
+          "id": "c_adj_window",
+          "type": "adjustment",
+          "layer": 3,
+          "timeline": { "start": 3500, "end": 8500 }
+        }
+      ]
+    },
+    {
+      "id": "v_top_skia_hud",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_skia_svg_frame",
+          "type": "image",
+          "asset": "skia_hud_svg",
+          "layer": 4,
+          "timeline": { "start": 0, "end": 8500 }
+        }
+      ]
+    },
+    {
+      "id": "v_top_skottie",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_skottie_ring",
+          "type": "video",
+          "asset": "skia_orbit_lottie",
+          "layer": 5,
+          "has_audio": false,
+          "timeline": { "start": 0, "end": 8500 },
+          "source": { "in": 0 }
+        }
+      ]
+    },
+    {
+      "id": "v_top_labels",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_hud_pill_text",
+          "type": "text",
+          "text": "SKIA GPU · PLAINTEXT YAFX",
+          "layer": 6,
+          "timeline": { "start": 0, "end": 8500 }
+        }
+      ]
+    },
+    {
+      "id": "v_captions",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_cap_act1",
+          "type": "text",
+          "text": "Act 1 · MaskApplyOp 反向挖洞 (mode: inv_alpha + guide: true 隐身蒙版轨)",
+          "layer": 6,
+          "timeline": { "start": 120, "end": 3380 }
+        },
+        {
+          "id": "c_cap_act2",
+          "type": "text",
+          "text": "Act 2 · 明文 GLSL 调节层 & 百叶转场 + 顶层 Skia SVG/Lottie 免染色",
+          "layer": 6,
+          "timeline": { "start": 3620, "end": 8380 }
+        }
+      ]
+    },
+    {
+      "id": "a_bed",
+      "kind": "audio",
+      "clips": [
+        {
+          "id": "c_audio_tail",
+          "type": "audio",
+          "asset": "bbb",
+          "timeline": { "start": 6000, "end": 8500 },
+          "source": { "in": 6000 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "clips": {
+      "c_bg_sintel": {
+        "opacity": 1.0,
+        "scale": {
+          "keyframes": [
+            { "t": 0, "v": 1.34, "easing": "linear" },
+            { "t": 3500, "v": 1.42 }
+          ]
+        }
+      },
+      "c_bbb_cutout": {
+        "scale": 1.08,
+        "volume": 0.85,
+        "fade_in": 30,
+        "fade_out": 20
+      },
+      "c_stencil_title": {
+        "y": -0.065,
+        "scale": {
+          "keyframes": [
+            { "t": 0, "v": 0.92, "easing": "ease_out" },
+            { "t": 420, "v": 1.0 },
+            { "t": 3500, "v": 1.05 }
+          ]
+        },
+        "opacity": {
+          "keyframes": [
+            { "t": 0, "v": 0.0, "easing": "ease_out" },
+            { "t": 260, "v": 1.0 }
+          ]
+        },
+        "text_style": {
+          "font_size": 116.0,
+          "font_weight": 900,
+          "line_height": 1.18,
+          "letter_spacing": 3.0,
+          "align": "center",
+          "color": "#FFFFFFFF"
+        }
+      },
+      "c_bbb_hero": {
+        "volume": 0.85,
+        "fade_in": 20,
+        "fade_out": 30
+      },
+      "c_audio_tail": {
+        "volume": 0.78,
+        "fade_in": 30,
+        "fade_out": 350
+      },
+      "c_skottie_ring": {
+        "scale": 0.112,
+        "x": 0.392,
+        "y": -0.356
+      },
+      "c_hud_pill_text": {
+        "x": -0.298,
+        "y": -0.379,
+        "text_style": {
+          "font_size": 15.0,
+          "font_weight": 700,
+          "color": "#F8FAFCFF",
+          "letter_spacing": 0.6
+        }
+      },
+      "c_cap_act1": {
+        "y": 0.395,
+        "opacity": {
+          "keyframes": [
+            { "t": 0, "v": 0.0, "easing": "ease_out" },
+            { "t": 240, "v": 1.0 },
+            { "t": 3000, "v": 1.0, "easing": "ease_in" },
+            { "t": 3260, "v": 0.0 }
+          ]
+        },
+        "text_style": {
+          "font_size": 24.0,
+          "font_weight": 600,
+          "color": "#F8FAFCFF",
+          "background_color": "#0F172ACC",
+          "background_radius": 10.0,
+          "background_padding_x": 18.0,
+          "background_padding_y": 8.0
+        }
+      },
+      "c_cap_act2": {
+        "y": 0.395,
+        "opacity": {
+          "keyframes": [
+            { "t": 0, "v": 0.0, "easing": "ease_out" },
+            { "t": 240, "v": 1.0 },
+            { "t": 4480, "v": 1.0, "easing": "ease_in" },
+            { "t": 4760, "v": 0.0 }
+          ]
+        },
+        "text_style": {
+          "font_size": 24.0,
+          "font_weight": 600,
+          "color": "#F8FAFCFF",
+          "background_color": "#0F172ACC",
+          "background_radius": 10.0,
+          "background_padding_x": 18.0,
+          "background_padding_y": 8.0
+        }
+      }
+    },
+    "effects": {
+      "fx_hole_grade": {
+        "args": {
+          "warmth": 1.35,
+          "vignette": 0.05
+        }
+      },
+      "fx_duotone": {
+        "args": {
+          "warmth": 0.92,
+          "vignette": 0.45
+        }
+      },
+      "tr_shutter": {
+        "args": {
+          "slats": 7.0,
+          "accent_color": { "type": "rgba", "value": [0.22, 0.74, 0.97, 1.0] }
+        }
+      }
+    }
+  }
+}
