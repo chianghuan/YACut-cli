@@ -71,6 +71,8 @@ struct InlineEffectSpec {
   std::string version = "1.0.0";
   EffectKind kind = EffectKind::filter;
   BoundsPadding bounds_padding;
+  std::optional<EffectViewBox> view_box;
+  std::vector<std::string> outputs = {"final"};
   // 单 Pass 明文 GLSL 源码（Full GLSL 450 或 Body-Only `vec4 effect_main(vec2 uv)`）。
   std::string glsl_source;
   std::string entry_point = "frag_main";
@@ -87,6 +89,8 @@ struct InlineEffectSpec {
   std::unordered_map<std::string, std::string> uniform_map;
   // 可选内联素材原始字节（键为包内安全相对路径，如 "assets/noise.png"）。
   std::unordered_map<std::string, std::vector<std::byte>> assets;
+  // 可选内联 SVG 矢量素材源码（键为包内安全相对路径或短名如 "logo.svg"，自动存入 EffectPackage::assets）。
+  std::unordered_map<std::string, std::string> svgs;
 };
 
 enum class EffectPackMode : std::uint8_t {

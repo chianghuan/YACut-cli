@@ -28,6 +28,9 @@ core::Expected<EffectEvalPlan> DirectUniformEvaluator::evaluate(
     const EffectPackage& package, const SystemUniforms& sys, const EvaluatedArgs& args,
     bool working_color_is_linear) const {
   const EffectManifest& manifest = package.manifest;
+  if (manifest.entry_shader.empty() || manifest.outputs.size() > 1U) {
+    return core::ErrorCode::invalid_argument;
+  }
   const UniformBufferLayout& ubo = manifest.shader_uniform_buffer("");
 
   EffectEvalPlan plan;
@@ -89,6 +92,8 @@ core::Expected<EffectEvalPlan> DirectUniformEvaluator::evaluate(
   detail::copy_manifest_textures(manifest, pass.textures, "");
 
   plan.passes.push_back(std::move(pass));
+  const std::string port_name = manifest.outputs.empty() ? std::string("final") : manifest.outputs[0];
+  plan.exports.push_back(PortExport{.port_name = port_name, .source_ref = "final"});
   return plan;
 }
 

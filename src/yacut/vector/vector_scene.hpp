@@ -5,13 +5,15 @@
 
 // Pimpl 封装的不可变 2D 矢量场景载荷（底层基于 SkPicture，零 Skia 头文件暴露）：
 // - 支持从 SvgDocument、LottieAnimation 或命令式 VectorSceneBuilder（支持 >1.0 线性浮点 HDR 颜色、
-//   SVG Path 'd' 曲线、圆角矩形、渐变填充与描边）录制；
+//   SVG Path 'd' 曲线、圆角矩形、内置 SkSL / Perlin Noise / 三大 HDR 渐变画笔、Trim/Dash、
+//   阴影/高斯模糊、裁剪栈与 SkTextBlob 字形簇）录制；
 // - 通过 opaque_payload() 生成类型安全的不透明 std::shared_ptr<const void> 直通 hal::VectorRenderRequest；
 // - 同时提供 CPU 软光栅兜底（支持 bgra8 / rgba8 / rgba16f）。
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -19,25 +21,13 @@
 #include "yacut/core/video_types.hpp"
 #include "yacut/export.hpp"
 #include "yacut/hal/media_info.hpp"
+#include "yacut/vector/vector_path.hpp"
+#include "yacut/vector/vector_shader.hpp"
+#include "yacut/vector/vector_text.hpp"
 
 namespace yacut::vector {
 
 class SvgDocument;
-
-// 支持 > 1.0 超白线性 HDR 浮点的 RGBA 颜色（Straight Alpha 输入，C++ 侧自动绑定 SkColor4f）。
-struct VectorColor4f {
-  float r = 0.0F;
-  float g = 0.0F;
-  float b = 0.0F;
-  float a = 1.0F;
-};
-
-struct VectorRect {
-  float x = 0.0F;
-  float y = 0.0F;
-  float width = 0.0F;
-  float height = 0.0F;
-};
 
 enum class VectorStrokeCap : std::uint8_t {
   butt = 0,
@@ -51,17 +41,12 @@ enum class VectorStrokeJoin : std::uint8_t {
   bevel,
 };
 
-struct VectorGradientStop {
-  float offset = 0.0F;
-  VectorColor4f color{};
-};
-
-struct VectorLinearGradient {
-  float x0 = 0.0F;
-  float y0 = 0.0F;
-  float x1 = 0.0F;
-  float y1 = 0.0F;
-  std::vector<VectorGradientStop> stops;
+struct VectorDropShadow {
+  float dx = 0.0F;
+  float dy = 0.0F;
+  float blur_sigma = 0.0F;
+  VectorColor4f color{0.0F, 0.0F, 0.0F, 0.5F};
+  bool color_is_linear = true;
 };
 
 struct VectorPaint {
@@ -77,6 +62,14 @@ struct VectorPaint {
   core::BlendMode blend_mode = core::BlendMode::source_over;
   bool has_linear_gradient = false;
   VectorLinearGradient linear_gradient{};
+
+  // Milestone 3 程序化画笔、描边裁剪/虚线、高斯模糊与投影扩展：
+  VectorShader shader{};
+  std::optional<VectorTrimSpec> trim{};
+  std::vector<float> stroke_dasharray{};
+  float stroke_dashoffset = 0.0F;
+  float blur_sigma = 0.0F;
+  std::optional<VectorDropShadow> shadow{};
 };
 
 class YACUT_API VectorScene {
@@ -105,6 +98,14 @@ class YACUT_API VectorScene {
                      hal::AlphaMode alpha_mode = hal::AlphaMode::premultiplied,
                      bool clear_transparent = true) const;
 
+  // 直接回放 opaque_payload() 不透明句柄到 CPU 像素缓冲（供 PassDispatch::vector_scene CPU 兜底使用）。
+  static bool rasterize_opaque_cpu(const std::shared_ptr<const void>& opaque_scene,
+                                   float source_width, float source_height, std::uint8_t* dst,
+                                   std::uint32_t dst_width, std::uint32_t dst_height,
+                                   std::size_t dst_stride, core::PixelFormat format,
+                                   hal::AlphaMode alpha_mode = hal::AlphaMode::premultiplied,
+                                   bool clear_transparent = true);
+
   struct Impl;
   explicit VectorScene(std::shared_ptr<const Impl> impl) noexcept;
 
@@ -122,18 +123,29 @@ class YACUT_API VectorSceneBuilder {
   VectorSceneBuilder& operator=(const VectorSceneBuilder&) = delete;
 
   void save();
+  void save_layer(float opacity, core::BlendMode blend = core::BlendMode::source_over,
+                  float blur_sigma = 0.0F);
   void restore();
   void translate(float dx, float dy);
   void scale(float sx, float sy);
   void rotate_degrees(float degrees);
+  void skew(float sx, float sy);
+
+  void clip_rect(const VectorRect& rect, bool anti_alias = true);
+  void clip_round_rect(const VectorRect& rect, float rx, float ry, bool anti_alias = true);
+  void clip_path(const VectorPath& path, bool anti_alias = true);
 
   void clear(const VectorColor4f& color);
   void draw_rect(const VectorRect& rect, const VectorPaint& paint);
   void draw_round_rect(const VectorRect& rect, float rx, float ry, const VectorPaint& paint);
   void draw_circle(float cx, float cy, float radius, const VectorPaint& paint);
+  void draw_oval(const VectorRect& rect, const VectorPaint& paint);
   void draw_line(float x0, float y0, float x1, float y1, const VectorPaint& paint);
+  void draw_path(const VectorPath& path, const VectorPaint& paint);
   bool draw_svg_path(std::string_view svg_path_d, const VectorPaint& paint);
+  void draw_glyph_run(const VectorGlyphRun& run, const VectorPaint& paint);
   void draw_svg(const SvgDocument& document, const VectorRect& dst_rect);
+  void draw_scene(const VectorScene& scene, float x = 0.0F, float y = 0.0F);
 
   VectorScene finish();
 

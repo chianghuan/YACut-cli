@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -152,7 +153,19 @@ class IPackageFileReader {
  public:
   virtual ~IPackageFileReader() = default;
   virtual core::Expected<std::vector<std::byte>> read_file(std::string_view rel_path) const = 0;
+  virtual std::vector<std::string> list_discoverable_assets() const { return {}; }
 };
+
+bool has_svg_extension_icase(std::string_view path) noexcept {
+  if (path.size() < 4U) {
+    return false;
+  }
+  const char* tail = path.data() + (path.size() - 4U);
+  return tail[0] == '.' &&
+         std::tolower(static_cast<unsigned char>(tail[1])) == 's' &&
+         std::tolower(static_cast<unsigned char>(tail[2])) == 'v' &&
+         std::tolower(static_cast<unsigned char>(tail[3])) == 'g';
+}
 
 class DirectoryFileReader final : public IPackageFileReader {
  public:
@@ -180,14 +193,72 @@ class DirectoryFileReader final : public IPackageFileReader {
     return read_regular_file_bytes(resolved, kMaxSingleFileBytes, /*allow_empty=*/true);
   }
 
+  std::vector<std::string> list_discoverable_assets() const override {
+    std::vector<std::string> out;
+    std::error_code ec;
+    auto scan_subdir = [&](const char* sub_name) {
+      const std::filesystem::path sub_dir = canonical_root_ / sub_name;
+      if (!std::filesystem::is_directory(sub_dir, ec) || ec) {
+        ec.clear();
+        return;
+      }
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(sub_dir, ec)) {
+        if (ec) {
+          ec.clear();
+          break;
+        }
+        const std::string fname = entry.path().filename().generic_string();
+        if (fname.empty() || fname.front() == '.') {
+          continue;
+        }
+        if (!entry.is_regular_file(ec) && !entry.is_symlink(ec)) {
+          ec.clear();
+          continue;
+        }
+        ec.clear();
+        const std::string rel =
+            std::filesystem::relative(entry.path(), canonical_root_, ec).generic_string();
+        if (!ec && is_safe_relative_package_path(rel)) {
+          out.push_back(rel);
+        }
+        ec.clear();
+      }
+    };
+    scan_subdir("assets");
+    scan_subdir("svgs");
+
+    for (const auto& entry : std::filesystem::directory_iterator(canonical_root_, ec)) {
+      if (ec) {
+        ec.clear();
+        break;
+      }
+      const std::string fname = entry.path().filename().generic_string();
+      if (fname.empty() || fname.front() == '.' || !has_svg_extension_icase(fname)) {
+        continue;
+      }
+      if (!entry.is_regular_file(ec) && !entry.is_symlink(ec)) {
+        ec.clear();
+        continue;
+      }
+      ec.clear();
+      if (is_safe_relative_package_path(fname)) {
+        out.push_back(fname);
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
+
  private:
   std::filesystem::path canonical_root_;
 };
 
 class ZipMemoryReader final : public IPackageFileReader {
  public:
-  explicit ZipMemoryReader(std::unordered_map<std::string, std::vector<std::byte>> entries)
-      : entries_(std::move(entries)) {}
+  explicit ZipMemoryReader(std::unordered_map<std::string, std::vector<std::byte>> entries,
+                           std::vector<std::string> explicit_assets = {})
+      : entries_(std::move(entries)), explicit_assets_(std::move(explicit_assets)) {}
 
   core::Expected<std::vector<std::byte>> read_file(std::string_view rel_path) const override {
     if (!is_safe_relative_package_path(rel_path)) {
@@ -200,8 +271,21 @@ class ZipMemoryReader final : public IPackageFileReader {
     return it->second;
   }
 
+  std::vector<std::string> list_discoverable_assets() const override {
+    std::vector<std::string> out = explicit_assets_;
+    for (const auto& [rel, _] : entries_) {
+      if (rel.starts_with("assets/") || rel.starts_with("svgs/") || has_svg_extension_icase(rel)) {
+        out.push_back(rel);
+      }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+  }
+
  private:
   std::unordered_map<std::string, std::vector<std::byte>> entries_;
+  std::vector<std::string> explicit_assets_;
 };
 
 void hash_u64_le(Sha256& hasher, std::uint64_t v) noexcept {
@@ -423,6 +507,15 @@ core::Expected<EffectPackage> assemble_package(
   pkg.manifest = std::move(parsed_manifest.value());
   pkg.warnings = std::move(warnings);
 
+  // package.json 简写兼容：若声明了 script 但省略了 entry_shader/shaders，且包内实际存在 shaders/main.frag，
+  // 自动补齐默认 entry_shader；若不存在 shaders/main.frag 则按纯 Lua CanvasPass 包处理。
+  if (is_package_json && pkg.manifest.entry_shader.empty() && pkg.manifest.shaders.empty() &&
+      pkg.manifest.script.has_value()) {
+    if (reader.read_file("shaders/main.frag").has_value()) {
+      pkg.manifest.entry_shader.glsl = "shaders/main.frag";
+    }
+  }
+
   std::unordered_map<std::string, std::vector<std::byte>> glsl_file_cache;
   auto read_glsl_file_cached = [&](const std::string& rel_path,
                                    std::string_view shader_label) -> core::Expected<std::string> {
@@ -630,6 +723,22 @@ core::Expected<EffectPackage> assemble_package(
         return st.error();
       }
     }
+  }
+
+  for (const std::string& extra_rel : reader.list_discoverable_assets()) {
+    if (pkg.assets.contains(extra_rel)) {
+      continue;
+    }
+    if (pkg.manifest.script.has_value() && pkg.manifest.script->entry == extra_rel) {
+      continue;
+    }
+    auto asset_bytes = reader.read_file(extra_rel);
+    if (!asset_bytes) {
+      push_pkg_diag(diagnostics, extra_rel, 0, 0,
+                    "Failed to read package asset: '" + extra_rel + "'");
+      return asset_bytes.error();
+    }
+    pkg.assets.emplace(extra_rel, std::move(asset_bytes.value()));
   }
 
   if (pkg.manifest.script.has_value()) {
@@ -840,10 +949,33 @@ core::Expected<EffectPackage> compile_inline_effect_package(
                   "InlineEffectSpec requires non-empty id and version");
     return ErrorCode::invalid_argument;
   }
-  if (spec.glsl_source.empty() && spec.entry_shader_name.empty() && spec.shaders.empty()) {
+  if (spec.glsl_source.empty() && spec.entry_shader_name.empty() && spec.shaders.empty() &&
+      spec.script_source.empty()) {
     push_pkg_diag(diagnostics, "inline_effect", 0, 0,
-                  "InlineEffectSpec must provide glsl_source or named shaders");
+                  "InlineEffectSpec must provide glsl_source, named shaders, or Lua script_source");
     return ErrorCode::invalid_argument;
+  }
+
+  if (spec.view_box.has_value() && !spec.view_box->valid()) {
+    push_pkg_diag(diagnostics, "inline_effect", 0, 0,
+                  "InlineEffectSpec view_box width and height must be positive");
+    return ErrorCode::invalid_argument;
+  }
+
+  if (spec.outputs.empty() || spec.outputs.size() > kMaxEffectOutputs) {
+    push_pkg_diag(diagnostics, "inline_effect", 0, 0,
+                  "InlineEffectSpec outputs count must be in [1, 8]");
+    return ErrorCode::invalid_argument;
+  }
+  {
+    std::unordered_set<std::string> seen_out;
+    for (const std::string& port : spec.outputs) {
+      if (!is_valid_effect_output_port_name(port) || !seen_out.insert(port).second) {
+        push_pkg_diag(diagnostics, "inline_effect", 0, 0,
+                      "InlineEffectSpec has invalid or duplicate output port '" + port + "'");
+        return ErrorCode::invalid_argument;
+      }
+    }
   }
 
   auto check_pad = [](double v) noexcept {
@@ -861,6 +993,8 @@ core::Expected<EffectPackage> compile_inline_effect_package(
   manifest.version = spec.version;
   manifest.kind = spec.kind;
   manifest.bounds_padding = spec.bounds_padding;
+  manifest.view_box = spec.view_box;
+  manifest.outputs = spec.outputs;
   manifest.params = spec.params;
   manifest.textures = spec.textures;
   manifest.has_explicit_textures = spec.has_explicit_textures || !spec.textures.empty();
@@ -916,12 +1050,28 @@ core::Expected<EffectPackage> compile_inline_effect_package(
   }
 
   std::unordered_map<std::string, std::vector<std::byte>> mem_files;
+  std::vector<std::string> explicit_asset_keys;
+  explicit_asset_keys.reserve(spec.assets.size() + spec.svgs.size());
   for (const auto& [asset_path, asset_bytes] : spec.assets) {
     if (!is_safe_relative_package_path(asset_path)) {
       push_pkg_diag(diagnostics, asset_path, 0, 0, "Unsafe inline asset relative path");
       return ErrorCode::invalid_argument;
     }
     mem_files.emplace(asset_path, asset_bytes);
+    explicit_asset_keys.push_back(asset_path);
+  }
+  for (const auto& [svg_path, svg_xml] : spec.svgs) {
+    if (!is_safe_relative_package_path(svg_path) || svg_xml.empty()) {
+      push_pkg_diag(diagnostics, svg_path, 0, 0,
+                    "Unsafe or empty inline SVG asset '" + svg_path + "'");
+      return ErrorCode::invalid_argument;
+    }
+    if (!mem_files.emplace(svg_path, string_to_bytes_vec(svg_xml)).second) {
+      push_pkg_diag(diagnostics, svg_path, 0, 0,
+                    "Duplicate inline asset path '" + svg_path + "'");
+      return ErrorCode::invalid_argument;
+    }
+    explicit_asset_keys.push_back(svg_path);
   }
   if (manifest.script.has_value()) {
     mem_files.emplace(manifest.script->entry, string_to_bytes_vec(spec.script_source));
@@ -931,7 +1081,7 @@ core::Expected<EffectPackage> compile_inline_effect_package(
       serialize_effect_manifest_json(manifest, /*include_uniform_buffer=*/false);
   mem_files.emplace("manifest.json", string_to_bytes_vec(serialized_manifest));
 
-  ZipMemoryReader reader(std::move(mem_files));
+  ZipMemoryReader reader(std::move(mem_files), std::move(explicit_asset_keys));
   auto assembled = assemble_package(reader, diagnostics);
   if (!assembled) {
     return assembled.error();

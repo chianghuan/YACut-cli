@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "yacut/vector/colr_glyph.hpp"
+#include "yacut/vector/skia_interop_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1009,4 +1010,20 @@ void clear_colr_typeface_cache() noexcept {
   global_typeface_cache().clear();
 }
 
+namespace internal {
+
+SkTypeface* get_or_ref_cached_sk_typeface(std::uint64_t face_cache_id,
+                                          std::span<const std::uint8_t> font_bytes,
+                                          std::uint32_t face_index,
+                                          std::span<const ColrVarAxis> var_axes) {
+  ColrGlyphRequest req;
+  req.face_cache_id = face_cache_id;
+  req.font_bytes = font_bytes;
+  req.face_index = face_index;
+  req.var_axes = var_axes;
+  sk_sp<SkTypeface> tf = global_typeface_cache().get_or_create(req);
+  return tf.release();
+}
+
+}  // namespace internal
 }  // namespace yacut::vector

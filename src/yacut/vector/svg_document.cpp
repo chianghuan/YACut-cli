@@ -101,7 +101,10 @@ core::Expected<SvgDocument> SvgDocument::parse(std::string_view svg_xml,
 
   std::string expanded_storage;
   std::string_view effective_xml = svg_xml;
-  if (options.inline_css_styles) {
+  if (options.style_overrides != nullptr && !options.style_overrides->is_identity()) {
+    expanded_storage = apply_svg_style_overrides(svg_xml, *options.style_overrides);
+    effective_xml = expanded_storage;
+  } else if (options.inline_css_styles) {
     expanded_storage = inline_svg_styles(svg_xml);
     effective_xml = expanded_storage;
   }

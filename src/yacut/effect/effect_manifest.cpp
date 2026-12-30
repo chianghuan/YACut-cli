@@ -161,6 +161,46 @@ std::optional<EvaluatedValue> parse_default_value(const json& v, AnimValueType t
       if (!v.is_string()) return std::nullopt;
       return EvaluatedValue{v.get<std::string>()};
     }
+    default:
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+bool check_json_depth_limit(const json& v, int max_depth) {
+  if (max_depth < 0) {
+    return false;
+  }
+  if (v.is_array()) {
+    for (const json& child : v) {
+      if (!check_json_depth_limit(child, max_depth - 1)) {
+        return false;
+      }
+    }
+  } else if (v.is_object()) {
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      if (!check_json_depth_limit(it.value(), max_depth - 1)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+std::optional<std::uint32_t> read_positive_u32_val(const json& v) {
+  if (v.is_number_unsigned()) {
+    const auto raw = v.get<std::uint64_t>();
+    if (raw == 0U || raw > std::numeric_limits<std::uint32_t>::max()) {
+      return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(raw);
+  }
+  if (v.is_number_integer()) {
+    const auto raw = v.get<std::int64_t>();
+    if (raw <= 0 || raw > static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())) {
+      return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(raw);
   }
   return std::nullopt;
 }
@@ -556,62 +596,67 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
     }
   }
 
-  // shaders (Phase 5 多 Pass 着色器表，先于 entry_shader 解析以支持 entry_shader: "<shader_name>" 引用)
-  if (const json* shaders_obj = find_field(root, "shaders");
-      shaders_obj != nullptr && !shaders_obj->is_null()) {
-    if (!shaders_obj->is_object()) {
+  // view_box (可选固有设计画框：支持 [w, h] 或 {"width": w, "height": h}，宽高须为正整数)
+  if (const json* vb_val = find_field(root, "view_box");
+      vb_val != nullptr && !vb_val->is_null()) {
+    EffectViewBox vb;
+    if (vb_val->is_array()) {
+      if (vb_val->size() != 2U) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto w = read_positive_u32_val((*vb_val)[0]);
+      const auto h = read_positive_u32_val((*vb_val)[1]);
+      if (!w.has_value() || !h.has_value()) {
+        return ErrorCode::invalid_argument;
+      }
+      vb.width = *w;
+      vb.height = *h;
+    } else if (vb_val->is_object()) {
+      for (auto it = vb_val->begin(); it != vb_val->end(); ++it) {
+        if (it.key() != "width" && it.key() != "height") {
+          return ErrorCode::invalid_argument;
+        }
+      }
+      const json* w_f = find_field(*vb_val, "width");
+      const json* h_f = find_field(*vb_val, "height");
+      if (w_f == nullptr || h_f == nullptr) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto w = read_positive_u32_val(*w_f);
+      const auto h = read_positive_u32_val(*h_f);
+      if (!w.has_value() || !h.has_value()) {
+        return ErrorCode::invalid_argument;
+      }
+      vb.width = *w;
+      vb.height = *h;
+    } else {
       return ErrorCode::invalid_argument;
     }
-    for (auto it = shaders_obj->begin(); it != shaders_obj->end(); ++it) {
-      if (it.key().empty()) {
+    manifest.view_box = vb;
+  }
+
+  // outputs (可选多输出端口名数组，省略时默认 {"final"})
+  if (const json* out_arr = find_field(root, "outputs");
+      out_arr != nullptr && !out_arr->is_null()) {
+    if (!out_arr->is_array() || out_arr->empty() || out_arr->size() > kMaxEffectOutputs) {
+      return ErrorCode::invalid_argument;
+    }
+    std::unordered_set<std::string> seen_ports;
+    manifest.outputs.clear();
+    manifest.outputs.reserve(out_arr->size());
+    for (const json& item : *out_arr) {
+      if (!item.is_string()) {
         return ErrorCode::invalid_argument;
       }
-      const std::string default_glsl = "shaders/" + it.key() + ".frag";
-      auto parsed_shader = parse_shader_entry(it.value(), allow_package_shorthand, default_glsl);
-      if (!parsed_shader) {
-        return parsed_shader.error();
+      const std::string port = item.get<std::string>();
+      if (!is_valid_effect_output_port_name(port) || !seen_ports.insert(port).second) {
+        return ErrorCode::invalid_argument;
       }
-      manifest.shaders.emplace(it.key(), std::move(parsed_shader.value()));
+      manifest.outputs.push_back(port);
     }
   }
 
-  // entry_shader (单 Pass 入口，或引用 shaders[name] 的命名字符串)
-  if (const json* entry_shader = find_field(root, "entry_shader");
-      entry_shader != nullptr && !entry_shader->is_null()) {
-    if (entry_shader->is_string()) {
-      const std::string ref_or_path = entry_shader->get<std::string>();
-      const auto ref_it = manifest.shaders.find(ref_or_path);
-      if (ref_it != manifest.shaders.end()) {
-        manifest.entry_shader_ref = ref_or_path;
-        manifest.entry_shader.vulkan_spv = ref_it->second.vulkan_spv;
-        manifest.entry_shader.metal_macos_lib = ref_it->second.metal_macos_lib;
-        manifest.entry_shader.metal_ios_lib = ref_it->second.metal_ios_lib;
-        manifest.entry_shader.metal_msl = ref_it->second.metal_msl;
-        manifest.entry_shader.glsl = ref_it->second.glsl;
-        manifest.entry_shader.glsl_source = ref_it->second.glsl_source;
-        manifest.entry_shader.entry_point = ref_it->second.entry_point;
-      } else if (allow_package_shorthand && is_safe_relative_package_path(ref_or_path)) {
-        manifest.entry_shader.glsl = ref_or_path;
-      } else {
-        return ErrorCode::invalid_argument;
-      }
-    } else {
-      auto parsed_shader =
-          parse_shader_entry(*entry_shader, allow_package_shorthand, "shaders/main.frag");
-      if (!parsed_shader) {
-        return parsed_shader.error();
-      }
-      manifest.entry_shader = std::move(parsed_shader.value());
-    }
-  } else if (allow_package_shorthand && manifest.shaders.empty()) {
-    manifest.entry_shader.glsl = "shaders/main.frag";
-  }
-
-  if (manifest.entry_shader.empty() && manifest.shaders.empty()) {
-    return ErrorCode::invalid_argument;
-  }
-
-  // script (Phase 4 可选 Lua 5.4 脚本声明)
+  // script (Phase 4 可选 Lua 5.4 脚本声明，先于 entry_shader 缺省校验解析以支持纯 Lua CanvasPass 包)
   if (const json* script_obj = find_field(root, "script");
       script_obj != nullptr && !script_obj->is_null()) {
     if (!script_obj->is_object()) {
@@ -641,6 +686,61 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
     manifest.script = std::move(decl);
   }
 
+  // shaders (Phase 5 多 Pass 着色器表，先于 entry_shader 解析以支持 entry_shader: "<shader_name>" 引用)
+  if (const json* shaders_obj = find_field(root, "shaders");
+      shaders_obj != nullptr && !shaders_obj->is_null()) {
+    if (!shaders_obj->is_object()) {
+      return ErrorCode::invalid_argument;
+    }
+    for (auto it = shaders_obj->begin(); it != shaders_obj->end(); ++it) {
+      if (it.key().empty()) {
+        return ErrorCode::invalid_argument;
+      }
+      const std::string default_glsl = "shaders/" + it.key() + ".frag";
+      auto parsed_shader = parse_shader_entry(it.value(), allow_package_shorthand, default_glsl);
+      if (!parsed_shader) {
+        return parsed_shader.error();
+      }
+      manifest.shaders.emplace(it.key(), std::move(parsed_shader.value()));
+    }
+  }
+
+  // entry_shader (单 Pass 入口，或引用 shaders[name] 的命名字符串；有 Lua script 时允许省略)
+  if (const json* entry_shader = find_field(root, "entry_shader");
+      entry_shader != nullptr && !entry_shader->is_null()) {
+    if (entry_shader->is_string()) {
+      const std::string ref_or_path = entry_shader->get<std::string>();
+      const auto ref_it = manifest.shaders.find(ref_or_path);
+      if (ref_it != manifest.shaders.end()) {
+        manifest.entry_shader_ref = ref_or_path;
+        manifest.entry_shader.vulkan_spv = ref_it->second.vulkan_spv;
+        manifest.entry_shader.metal_macos_lib = ref_it->second.metal_macos_lib;
+        manifest.entry_shader.metal_ios_lib = ref_it->second.metal_ios_lib;
+        manifest.entry_shader.metal_msl = ref_it->second.metal_msl;
+        manifest.entry_shader.glsl = ref_it->second.glsl;
+        manifest.entry_shader.glsl_source = ref_it->second.glsl_source;
+        manifest.entry_shader.entry_point = ref_it->second.entry_point;
+      } else if (allow_package_shorthand && is_safe_relative_package_path(ref_or_path)) {
+        manifest.entry_shader.glsl = ref_or_path;
+      } else {
+        return ErrorCode::invalid_argument;
+      }
+    } else {
+      auto parsed_shader =
+          parse_shader_entry(*entry_shader, allow_package_shorthand, "shaders/main.frag");
+      if (!parsed_shader) {
+        return parsed_shader.error();
+      }
+      manifest.entry_shader = std::move(parsed_shader.value());
+    }
+  } else if (allow_package_shorthand && manifest.shaders.empty() && !manifest.script.has_value()) {
+    manifest.entry_shader.glsl = "shaders/main.frag";
+  }
+
+  if (manifest.entry_shader.empty() && manifest.shaders.empty() && !manifest.script.has_value()) {
+    return ErrorCode::invalid_argument;
+  }
+
   // params
   if (const json* params_arr = find_field(root, "params");
       params_arr != nullptr && !params_arr->is_null()) {
@@ -662,6 +762,33 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
       if (!seen_param_names.insert(*pname).second) {
         return ErrorCode::invalid_argument;
       }
+      EffectParamDecl decl;
+      decl.name = *pname;
+
+      if (*ptype_str == "json") {
+        if (!check_json_depth_limit(*def_val, 32)) {
+          return ErrorCode::invalid_argument;
+        }
+        decl.type = AnimValueType::string;
+        decl.is_json = true;
+        decl.animatable = false;
+        decl.default_value = EvaluatedValue{def_val->dump()};
+        if (const json* mn = find_field(item, "min"); mn != nullptr && !mn->is_null()) {
+          return ErrorCode::invalid_argument;
+        }
+        if (const json* mx = find_field(item, "max"); mx != nullptr && !mx->is_null()) {
+          return ErrorCode::invalid_argument;
+        }
+        if (const json* anim = find_field(item, "animatable");
+            anim != nullptr && !anim->is_null()) {
+          if (!anim->is_boolean() || anim->get<bool>()) {
+            return ErrorCode::invalid_argument;
+          }
+        }
+        manifest.params.push_back(std::move(decl));
+        continue;
+      }
+
       const auto ptype = core::parse_anim_value_type(*ptype_str);
       if (!ptype.has_value()) {
         return ErrorCode::unsupported_format;
@@ -671,8 +798,6 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
         return ErrorCode::invalid_argument;
       }
 
-      EffectParamDecl decl;
-      decl.name = *pname;
       decl.type = *ptype;
       decl.default_value = *parsed_default;
 
@@ -789,6 +914,8 @@ std::string_view anim_param_type_manifest_name(AnimValueType type) noexcept {
       return "rgba";
     case AnimValueType::string:
       return "string";
+    default:
+      return "f64";
   }
   return "f64";
 }
@@ -1112,6 +1239,19 @@ bool is_safe_relative_package_path(std::string_view path) noexcept {
   return true;
 }
 
+bool is_valid_effect_output_port_name(std::string_view name) noexcept {
+  if (name.empty()) {
+    return false;
+  }
+  if (name.starts_with("rt_") || name.starts_with("builtin:")) {
+    return false;
+  }
+  if (name == "input_a" || name == "input_b") {
+    return false;
+  }
+  return true;
+}
+
 const EffectParamDecl* EffectManifest::find_param(std::string_view name) const noexcept {
   for (const auto& p : params) {
     if (p.name == name) {
@@ -1178,6 +1318,20 @@ std::string serialize_effect_manifest_json(const EffectManifest& manifest,
     root["bounds_padding"] = std::move(bp);
   }
 
+  if (manifest.view_box.has_value() && manifest.view_box->valid()) {
+    root["view_box"] =
+        ordered_json::array({manifest.view_box->width, manifest.view_box->height});
+  }
+
+  if (!manifest.outputs.empty() &&
+      !(manifest.outputs.size() == 1U && manifest.outputs[0] == "final")) {
+    ordered_json out_arr = ordered_json::array();
+    for (const std::string& port : manifest.outputs) {
+      out_arr.push_back(port);
+    }
+    root["outputs"] = std::move(out_arr);
+  }
+
   if (!manifest.entry_shader_ref.empty()) {
     root["entry_shader"] = manifest.entry_shader_ref;
   } else if (!manifest.entry_shader.empty()) {
@@ -1208,11 +1362,23 @@ std::string serialize_effect_manifest_json(const EffectManifest& manifest,
   for (const EffectParamDecl& p : manifest.params) {
     ordered_json pj;
     pj["name"] = p.name;
-    pj["type"] = anim_param_type_manifest_name(p.type);
-    pj["default"] = serialize_evaluated_value_json(p.default_value);
-    if (p.min_value.has_value()) pj["min"] = *p.min_value;
-    if (p.max_value.has_value()) pj["max"] = *p.max_value;
-    pj["animatable"] = p.animatable;
+    if (p.is_json) {
+      pj["type"] = "json";
+      if (const auto* raw_json = std::get_if<std::string>(&p.default_value)) {
+        ordered_json parsed_def = ordered_json::parse(
+            raw_json->begin(), raw_json->end(), nullptr, /*allow_exceptions=*/false);
+        pj["default"] = parsed_def.is_discarded() ? ordered_json::object() : std::move(parsed_def);
+      } else {
+        pj["default"] = ordered_json::object();
+      }
+      pj["animatable"] = false;
+    } else {
+      pj["type"] = anim_param_type_manifest_name(p.type);
+      pj["default"] = serialize_evaluated_value_json(p.default_value);
+      if (p.min_value.has_value()) pj["min"] = *p.min_value;
+      if (p.max_value.has_value()) pj["max"] = *p.max_value;
+      pj["animatable"] = p.animatable;
+    }
     params_arr.push_back(std::move(pj));
   }
   root["params"] = std::move(params_arr);

@@ -5,13 +5,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "yacut/vector/vector_path.hpp"
 
 namespace yacut::vector {
 namespace {
@@ -604,17 +610,214 @@ std::uint64_t make_rank(bool important, const CssSelector& sel, std::uint32_t or
          static_cast<std::uint64_t>(order);
 }
 
+bool is_ascii_hex(char ch) noexcept {
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+unsigned hex_nibble_val(char ch) noexcept {
+  if (ch >= '0' && ch <= '9') return static_cast<unsigned>(ch - '0');
+  if (ch >= 'a' && ch <= 'f') return static_cast<unsigned>(10 + (ch - 'a'));
+  if (ch >= 'A' && ch <= 'F') return static_cast<unsigned>(10 + (ch - 'A'));
+  return 0U;
+}
+
+bool contains_css4_hex_alpha_token(std::string_view xml) noexcept {
+  for (std::size_t i = 0; i < xml.size(); ++i) {
+    if (xml[i] != '#') {
+      continue;
+    }
+    std::size_t n = 0;
+    while (i + 1 + n < xml.size() && is_ascii_hex(xml[i + 1 + n])) {
+      ++n;
+    }
+    if (n == 4U || n == 8U) {
+      const std::size_t end_pos = i + 1 + n;
+      const bool trailing_ident =
+          end_pos < xml.size() &&
+          (std::isalnum(static_cast<unsigned char>(xml[end_pos])) != 0 ||
+           xml[end_pos] == '_' || xml[end_pos] == '-');
+      if (!trailing_ident) {
+        return true;
+      }
+    }
+    i += n;
+  }
+  return false;
+}
+
+bool try_split_css4_hex_alpha(std::string_view raw_val, std::string& out_hex6,
+                              float& out_alpha) {
+  const std::string_view v = trim_sv(raw_val);
+  if (v.size() != 5U && v.size() != 9U) {
+    return false;
+  }
+  if (v[0] != '#') {
+    return false;
+  }
+  for (std::size_t i = 1U; i < v.size(); ++i) {
+    if (!is_ascii_hex(v[i])) {
+      return false;
+    }
+  }
+  if (v.size() == 5U) {
+    out_hex6 = {'#', v[1], v[1], v[2], v[2], v[3], v[3]};
+    const unsigned a = hex_nibble_val(v[4]) * 17U;
+    out_alpha = static_cast<float>(a) / 255.0F;
+    return true;
+  }
+  out_hex6.assign(v.substr(0U, 7U));
+  const unsigned a = (hex_nibble_val(v[7]) << 4U) | hex_nibble_val(v[8]);
+  out_alpha = static_cast<float>(a) / 255.0F;
+  return true;
+}
+
+std::string format_svg_opacity_float(float v) {
+  if (!std::isfinite(v)) {
+    return "0";
+  }
+  char buf[48]{};
+  std::snprintf(buf, sizeof(buf), "%.5f", static_cast<double>(std::clamp(v, 0.0F, 1.0F)));
+  std::string s(buf);
+  if (s.find('.') != std::string::npos) {
+    while (!s.empty() && s.back() == '0') {
+      s.pop_back();
+    }
+    if (!s.empty() && s.back() == '.') {
+      s.pop_back();
+    }
+  }
+  return (s == "-0" || s.empty()) ? std::string("0") : s;
+}
+
+float parse_svg_opacity_value(std::string_view sv) {
+  sv = trim_sv(sv);
+  if (sv.empty()) {
+    return 1.0F;
+  }
+  bool is_pct = false;
+  if (sv.back() == '%') {
+    is_pct = true;
+    sv.remove_suffix(1U);
+  }
+  const std::string tmp(sv);
+  char* end_ptr = nullptr;
+  float v = std::strtof(tmp.c_str(), &end_ptr);
+  if (end_ptr == tmp.c_str() || !std::isfinite(v)) {
+    return 1.0F;
+  }
+  if (is_pct) {
+    v *= 0.01F;
+  }
+  return std::clamp(v, 0.0F, 1.0F);
+}
+
+std::string get_attr_or_inline_style(const std::vector<XmlAttr>& attrs,
+                                     std::string_view prop_lower) {
+  for (const XmlAttr& a : attrs) {
+    if (a.lower_name == "style") {
+      std::string found;
+      for (const CssDeclaration& d : parse_declarations(a.value)) {
+        if (d.property == prop_lower) {
+          found = d.value;
+        }
+      }
+      if (!found.empty()) {
+        return found;
+      }
+    }
+  }
+  for (const XmlAttr& a : attrs) {
+    if (a.lower_name == prop_lower) {
+      return a.value;
+    }
+  }
+  return {};
+}
+
+void set_attr_clearing_inline_style(std::vector<XmlAttr>& attrs, std::string_view prop_lower,
+                                    std::string value) {
+  for (auto it = attrs.begin(); it != attrs.end();) {
+    if (it->lower_name == "style") {
+      const std::vector<CssDeclaration> decls = parse_declarations(it->value);
+      std::string rebuilt;
+      for (const CssDeclaration& d : decls) {
+        if (d.property == prop_lower) {
+          continue;
+        }
+        if (!rebuilt.empty()) {
+          rebuilt.append("; ");
+        }
+        rebuilt.append(d.property);
+        rebuilt.append(": ");
+        rebuilt.append(d.value);
+        if (d.important) {
+          rebuilt.append(" !important");
+        }
+      }
+      if (rebuilt.empty()) {
+        it = attrs.erase(it);
+        continue;
+      }
+      it->value = std::move(rebuilt);
+      it->quote = '"';
+    }
+    ++it;
+  }
+  for (XmlAttr& a : attrs) {
+    if (a.lower_name == prop_lower) {
+      a.value = std::move(value);
+      a.quote = '"';
+      return;
+    }
+  }
+  attrs.push_back(XmlAttr{std::string(prop_lower), std::string(prop_lower), std::move(value), '"'});
+}
+
+// SkSVGDOM 仅支持 SVG 1.1 的 #RGB / #RRGGBB 十六进制颜色，会将 CSS Color 4 的 #RGBA / #RRGGBBAA
+// 视为非法并回退纯黑。此处无损拆分为 #RRGGBB + 对应的 *-opacity 属性。
+bool normalize_css4_hex_colors_in_attrs(std::vector<XmlAttr>& attrs) {
+  static constexpr std::pair<std::string_view, std::string_view> kColorOpacityPairs[] = {
+      {"fill", "fill-opacity"},
+      {"stroke", "stroke-opacity"},
+      {"stop-color", "stop-opacity"},
+      {"flood-color", "flood-opacity"},
+  };
+  bool changed = false;
+  for (const auto& [color_prop, opacity_prop] : kColorOpacityPairs) {
+    const std::string cur = get_attr_or_inline_style(attrs, color_prop);
+    if (cur.empty()) {
+      continue;
+    }
+    std::string hex6;
+    float hex_alpha = 1.0F;
+    if (!try_split_css4_hex_alpha(cur, hex6, hex_alpha)) {
+      continue;
+    }
+    const std::string existing_op_str = get_attr_or_inline_style(attrs, opacity_prop);
+    const float existing_op = existing_op_str.empty() ? 1.0F : parse_svg_opacity_value(existing_op_str);
+    const float combined_op = std::clamp(existing_op * hex_alpha, 0.0F, 1.0F);
+    set_attr_clearing_inline_style(attrs, color_prop, std::move(hex6));
+    if (combined_op < 1.0F - 1e-6F || !existing_op_str.empty()) {
+      set_attr_clearing_inline_style(attrs, opacity_prop, format_svg_opacity_float(combined_op));
+    }
+    changed = true;
+  }
+  return changed;
+}
+
 }  // namespace
 
 std::string inline_svg_styles(std::string_view svg_xml) {
-  if (find_icase(svg_xml, "<style") == std::string_view::npos) {
+  const bool has_style_tag = (find_icase(svg_xml, "<style") != std::string_view::npos);
+  const bool has_hex_alpha = contains_css4_hex_alpha_token(svg_xml);
+  if (!has_style_tag && !has_hex_alpha) {
     return std::string(svg_xml);
   }
 
   // Pass 1: Extract all <style>...</style> CSS rules in document order.
   std::vector<CssRule> rules;
   std::uint32_t rule_counter = 0;
-  {
+  if (has_style_tag) {
     std::size_t pos = 0;
     while (pos < svg_xml.size()) {
       const std::size_t st_open = find_icase(svg_xml, "<style", pos);
@@ -645,7 +848,7 @@ std::string inline_svg_styles(std::string_view svg_xml) {
     }
   }
 
-  if (rules.empty()) {
+  if (rules.empty() && !has_hex_alpha) {
     return std::string(svg_xml);
   }
 
@@ -805,23 +1008,22 @@ std::string inline_svg_styles(std::string_view svg_xml) {
       }
     }
 
-    if (resolved.empty()) {
+    for (const ResolvedProperty& rp : resolved) {
+      auto attr_it = std::find_if(attrs.begin(), attrs.end(), [&](const XmlAttr& a) {
+        return a.lower_name == rp.property;
+      });
+      if (attr_it != attrs.end()) {
+        attr_it->value = rp.value;
+        attr_it->quote = '"';
+      } else {
+        attrs.push_back(XmlAttr{rp.property, rp.property, rp.value, '"'});
+      }
+    }
+    const bool hex_normalized = normalize_css4_hex_colors_in_attrs(attrs);
+
+    if (resolved.empty() && !hex_normalized) {
       out.append(svg_xml.substr(lt, (gt + 1) - lt));
     } else {
-      for (const ResolvedProperty& rp : resolved) {
-        auto attr_it = std::find_if(attrs.begin(), attrs.end(), [&](const XmlAttr& a) {
-          return a.lower_name == rp.property;
-        });
-        if (attr_it != attrs.end()) {
-          // Only fill when element doesn't already override via explicit presentation attribute,
-          // OR wait: in SVG/CSS cascade, stylesheet <style> rules DO override presentation attrs,
-          // EXCEPT if an element has no conflict; updating existing attr prevents duplicate XML attrs.
-          attr_it->value = rp.value;
-          attr_it->quote = '"';
-        } else {
-          attrs.push_back(XmlAttr{rp.property, rp.property, rp.value, '"'});
-        }
-      }
       out.push_back('<');
       out.append(raw_tag_name);
       for (const XmlAttr& a : attrs) {
@@ -842,6 +1044,426 @@ std::string inline_svg_styles(std::string_view svg_xml) {
     if (self_closing) {
       stack.pop_back();
     }
+    cursor = gt + 1;
+  }
+
+  return out;
+}
+
+namespace {
+
+constexpr float kSvgPi = 3.14159265358979323846F;
+
+bool is_svg_geometry_tag(std::string_view tag_lower) noexcept {
+  return tag_lower == "path" || tag_lower == "rect" || tag_lower == "circle" ||
+         tag_lower == "ellipse" || tag_lower == "line" || tag_lower == "polyline" ||
+         tag_lower == "polygon";
+}
+
+std::string format_svg_float(float v) {
+  if (!std::isfinite(v)) {
+    return "0";
+  }
+  char buf[48]{};
+  std::snprintf(buf, sizeof(buf), "%.4f", static_cast<double>(v));
+  std::string s(buf);
+  if (s.find('.') != std::string::npos) {
+    while (!s.empty() && s.back() == '0') {
+      s.pop_back();
+    }
+    if (!s.empty() && s.back() == '.') {
+      s.pop_back();
+    }
+  }
+  if (s == "-0" || s.empty()) {
+    return "0";
+  }
+  return s;
+}
+
+std::string sanitize_xml_attr_val(std::string_view v) {
+  std::string clean(v);
+  for (char& ch : clean) {
+    if (ch == '"') {
+      ch = '\'';
+    }
+  }
+  return clean;
+}
+
+float parse_svg_scalar(std::string_view sv, float fallback = 0.0F) {
+  sv = trim_sv(sv);
+  if (sv.empty()) {
+    return fallback;
+  }
+  const std::string tmp(sv);
+  char* end_ptr = nullptr;
+  const float val = std::strtof(tmp.c_str(), &end_ptr);
+  if (end_ptr == tmp.c_str() || !std::isfinite(val)) {
+    return fallback;
+  }
+  return val;
+}
+
+std::string get_xml_attr_or_style(const std::vector<XmlAttr>& attrs,
+                                  std::string_view prop_lower) {
+  return get_attr_or_inline_style(attrs, prop_lower);
+}
+
+void set_and_override_xml_attr(std::vector<XmlAttr>& attrs, std::string_view prop_lower,
+                               std::string_view value) {
+  set_attr_clearing_inline_style(attrs, prop_lower, sanitize_xml_attr_val(value));
+}
+
+float ellipse_perimeter_approx(float rx, float ry) noexcept {
+  if (rx <= 0.0F || ry <= 0.0F) {
+    return 0.0F;
+  }
+  if (std::fabs(rx - ry) <= 1e-5F) {
+    return 2.0F * kSvgPi * rx;
+  }
+  const float term = (3.0F * rx + ry) * (rx + 3.0F * ry);
+  return kSvgPi * (3.0F * (rx + ry) - std::sqrt(std::max(0.0F, term)));
+}
+
+std::vector<float> parse_svg_points_list(std::string_view pts_str) {
+  std::vector<float> nums;
+  std::size_t i = 0;
+  while (i < pts_str.size()) {
+    while (i < pts_str.size() && (is_ascii_space(pts_str[i]) || pts_str[i] == ',')) {
+      ++i;
+    }
+    if (i >= pts_str.size()) {
+      break;
+    }
+    const std::string sub(pts_str.substr(i));
+    char* end_ptr = nullptr;
+    const float v = std::strtof(sub.c_str(), &end_ptr);
+    if (end_ptr == sub.c_str() || !std::isfinite(v)) {
+      break;
+    }
+    nums.push_back(v);
+    i += static_cast<std::size_t>(end_ptr - sub.c_str());
+  }
+  return nums;
+}
+
+float compute_svg_shape_perimeter(std::string_view tag_lower, const std::vector<XmlAttr>& attrs) {
+  if (tag_lower == "path") {
+    const std::string d = get_xml_attr_or_style(attrs, "d");
+    if (d.empty()) {
+      return 0.0F;
+    }
+    const auto vp = VectorPath::from_svg_string(d);
+    return vp.has_value() ? vp.value().total_length() : 0.0F;
+  }
+  if (tag_lower == "line") {
+    const float x1 = parse_svg_scalar(get_xml_attr_or_style(attrs, "x1"), 0.0F);
+    const float y1 = parse_svg_scalar(get_xml_attr_or_style(attrs, "y1"), 0.0F);
+    const float x2 = parse_svg_scalar(get_xml_attr_or_style(attrs, "x2"), 0.0F);
+    const float y2 = parse_svg_scalar(get_xml_attr_or_style(attrs, "y2"), 0.0F);
+    return std::hypot(x2 - x1, y2 - y1);
+  }
+  if (tag_lower == "circle") {
+    const float r = std::max(0.0F, parse_svg_scalar(get_xml_attr_or_style(attrs, "r"), 0.0F));
+    return 2.0F * kSvgPi * r;
+  }
+  if (tag_lower == "ellipse") {
+    const float rx = std::max(0.0F, parse_svg_scalar(get_xml_attr_or_style(attrs, "rx"), 0.0F));
+    const float ry = std::max(0.0F, parse_svg_scalar(get_xml_attr_or_style(attrs, "ry"), 0.0F));
+    return ellipse_perimeter_approx(rx, ry);
+  }
+  if (tag_lower == "rect") {
+    const float w = std::max(0.0F, parse_svg_scalar(get_xml_attr_or_style(attrs, "width"), 0.0F));
+    const float h = std::max(0.0F, parse_svg_scalar(get_xml_attr_or_style(attrs, "height"), 0.0F));
+    if (w <= 0.0F || h <= 0.0F) {
+      return 0.0F;
+    }
+    const std::string rx_str = get_xml_attr_or_style(attrs, "rx");
+    const std::string ry_str = get_xml_attr_or_style(attrs, "ry");
+    float rx = rx_str.empty() ? -1.0F : std::max(0.0F, parse_svg_scalar(rx_str, 0.0F));
+    float ry = ry_str.empty() ? -1.0F : std::max(0.0F, parse_svg_scalar(ry_str, 0.0F));
+    if (rx < 0.0F && ry < 0.0F) {
+      return 2.0F * (w + h);
+    }
+    if (rx < 0.0F) rx = ry;
+    if (ry < 0.0F) ry = rx;
+    rx = std::min(rx, w * 0.5F);
+    ry = std::min(ry, h * 0.5F);
+    if (rx <= 0.0F || ry <= 0.0F) {
+      return 2.0F * (w + h);
+    }
+    const float straight = 2.0F * std::max(0.0F, w - 2.0F * rx) +
+                           2.0F * std::max(0.0F, h - 2.0F * ry);
+    return straight + ellipse_perimeter_approx(rx, ry);
+  }
+  if (tag_lower == "polyline" || tag_lower == "polygon") {
+    const std::vector<float> coords =
+        parse_svg_points_list(get_xml_attr_or_style(attrs, "points"));
+    const std::size_t n_pts = coords.size() / 2U;
+    if (n_pts < 2U) {
+      return 0.0F;
+    }
+    float len = 0.0F;
+    for (std::size_t i = 1U; i < n_pts; ++i) {
+      len += std::hypot(coords[i * 2U] - coords[(i - 1U) * 2U],
+                        coords[i * 2U + 1U] - coords[(i - 1U) * 2U + 1U]);
+    }
+    if (tag_lower == "polygon" && n_pts >= 2U) {
+      len += std::hypot(coords[0] - coords[(n_pts - 1U) * 2U],
+                        coords[1] - coords[(n_pts - 1U) * 2U + 1U]);
+    }
+    return len;
+  }
+  return 0.0F;
+}
+
+void apply_node_override_to_attrs(std::vector<XmlAttr>& attrs, const SvgNodeOverride& ov) {
+  if (ov.fill.has_value()) {
+    set_and_override_xml_attr(attrs, "fill", *ov.fill);
+  }
+  if (ov.stroke.has_value()) {
+    set_and_override_xml_attr(attrs, "stroke", *ov.stroke);
+  }
+  if (ov.stroke_width.has_value()) {
+    set_and_override_xml_attr(attrs, "stroke-width",
+                              format_svg_float(std::max(0.0F, *ov.stroke_width)));
+  }
+  if (ov.opacity.has_value()) {
+    set_and_override_xml_attr(attrs, "opacity",
+                              format_svg_float(std::clamp(*ov.opacity, 0.0F, 1.0F)));
+  }
+  if (ov.visible.has_value()) {
+    set_and_override_xml_attr(attrs, "display", *ov.visible ? "inline" : "none");
+  }
+}
+
+}  // namespace
+
+std::string apply_svg_style_overrides(std::string_view svg_xml,
+                                      const SvgStyleOverrides& overrides) {
+  std::string base_xml = inline_svg_styles(svg_xml);
+  if (overrides.is_identity()) {
+    return base_xml;
+  }
+
+  std::unordered_map<std::string, SvgNodeOverride> norm_by_id;
+  norm_by_id.reserve(overrides.by_id.size());
+  for (const auto& [raw_key, ov] : overrides.by_id) {
+    if (raw_key.empty() || ov.is_empty()) {
+      continue;
+    }
+    std::string_view key_sv(raw_key);
+    if (key_sv.front() == '#') {
+      key_sv.remove_prefix(1);
+    }
+    if (!key_sv.empty()) {
+      norm_by_id.emplace(std::string(key_sv), ov);
+    }
+  }
+
+  const bool has_trim =
+      (std::fabs(overrides.trim_start) > 1e-6F || std::fabs(overrides.trim_end - 1.0F) > 1e-6F);
+  const float trim_lo =
+      std::clamp(std::min(overrides.trim_start, overrides.trim_end), 0.0F, 1.0F);
+  const float trim_hi =
+      std::clamp(std::max(overrides.trim_start, overrides.trim_end), 0.0F, 1.0F);
+  const float trim_span = trim_hi - trim_lo;
+
+  struct InheritedStrokeEntry {
+    std::string tag_lower;
+    std::string stroke;
+  };
+  std::vector<InheritedStrokeEntry> stroke_stack;
+
+  const std::string_view xml(base_xml);
+  std::string out;
+  out.reserve(xml.size() + 256U);
+
+  std::size_t cursor = 0;
+  while (cursor < xml.size()) {
+    const std::size_t lt = xml.find('<', cursor);
+    if (lt == std::string_view::npos) {
+      out.append(xml.substr(cursor));
+      break;
+    }
+    out.append(xml.substr(cursor, lt - cursor));
+
+    if (xml.substr(lt).starts_with("<!--")) {
+      const std::size_t end_c = xml.find("-->", lt + 4);
+      if (end_c == std::string_view::npos) {
+        out.append(xml.substr(lt));
+        break;
+      }
+      out.append(xml.substr(lt, (end_c + 3) - lt));
+      cursor = end_c + 3;
+      continue;
+    }
+    if (xml.substr(lt).starts_with("<![CDATA[")) {
+      const std::size_t end_cd = xml.find("]]>", lt + 9);
+      if (end_cd == std::string_view::npos) {
+        out.append(xml.substr(lt));
+        break;
+      }
+      out.append(xml.substr(lt, (end_cd + 3) - lt));
+      cursor = end_cd + 3;
+      continue;
+    }
+    if (lt + 1 < xml.size() && (xml[lt + 1] == '?' || xml[lt + 1] == '!')) {
+      const std::size_t gt = find_tag_end(xml, lt);
+      if (gt == std::string_view::npos) {
+        out.append(xml.substr(lt));
+        break;
+      }
+      out.append(xml.substr(lt, (gt + 1) - lt));
+      cursor = gt + 1;
+      continue;
+    }
+
+    const std::size_t gt = find_tag_end(xml, lt);
+    if (gt == std::string_view::npos) {
+      out.append(xml.substr(lt));
+      break;
+    }
+
+    if (lt + 1 < xml.size() && xml[lt + 1] == '/') {
+      const std::string close_lower =
+          ascii_lower_str(strip_xml_prefix(trim_sv(xml.substr(lt + 2, gt - (lt + 2)))));
+      if (!stroke_stack.empty()) {
+        for (auto it = stroke_stack.end(); it != stroke_stack.begin();) {
+          --it;
+          if (it->tag_lower == close_lower) {
+            stroke_stack.erase(it, stroke_stack.end());
+            break;
+          }
+        }
+      }
+      out.append(xml.substr(lt, (gt + 1) - lt));
+      cursor = gt + 1;
+      continue;
+    }
+
+    std::string_view inside = xml.substr(lt + 1, gt - (lt + 1));
+    bool self_closing = false;
+    std::string_view trimmed_inside = trim_sv(inside);
+    if (!trimmed_inside.empty() && trimmed_inside.back() == '/') {
+      self_closing = true;
+      trimmed_inside.remove_suffix(1);
+    }
+
+    std::size_t name_end = 0;
+    while (name_end < trimmed_inside.size() && !is_ascii_space(trimmed_inside[name_end])) {
+      ++name_end;
+    }
+    const std::string_view raw_tag_name = trimmed_inside.substr(0, name_end);
+    const std::string local_tag_lower = ascii_lower_str(strip_xml_prefix(raw_tag_name));
+    const std::string_view attr_part =
+        name_end < trimmed_inside.size() ? trimmed_inside.substr(name_end) : std::string_view{};
+
+    std::vector<XmlAttr> attrs;
+    if (!parse_xml_start_tag_attrs(attr_part, attrs)) {
+      if (!self_closing && !local_tag_lower.empty()) {
+        const std::string inherited =
+            stroke_stack.empty() ? std::string{} : stroke_stack.back().stroke;
+        stroke_stack.push_back(InheritedStrokeEntry{local_tag_lower, inherited});
+      }
+      out.append(xml.substr(lt, (gt + 1) - lt));
+      cursor = gt + 1;
+      continue;
+    }
+
+    std::string elem_id;
+    for (const XmlAttr& a : attrs) {
+      if (a.lower_name == "id") {
+        elem_id = a.value;
+        break;
+      }
+    }
+
+    bool modified = false;
+    const bool is_geom = is_svg_geometry_tag(local_tag_lower);
+    if (is_geom && !overrides.global.is_empty()) {
+      apply_node_override_to_attrs(attrs, overrides.global);
+      modified = true;
+    }
+    if (!elem_id.empty()) {
+      if (const auto id_it = norm_by_id.find(elem_id); id_it != norm_by_id.end()) {
+        apply_node_override_to_attrs(attrs, id_it->second);
+        modified = true;
+      }
+    }
+    if (normalize_css4_hex_colors_in_attrs(attrs)) {
+      modified = true;
+    }
+
+    std::string effective_stroke = get_xml_attr_or_style(attrs, "stroke");
+    if (effective_stroke.empty() && !stroke_stack.empty()) {
+      effective_stroke = stroke_stack.back().stroke;
+    }
+    const std::string stroke_lower = ascii_lower_str(trim_sv(effective_stroke));
+    const bool has_active_stroke = !stroke_lower.empty() && stroke_lower != "none";
+
+    if (has_trim && is_geom && has_active_stroke) {
+      if (!std::isfinite(overrides.trim_start) || !std::isfinite(overrides.trim_end) ||
+          trim_span <= 1e-6F) {
+        set_and_override_xml_attr(attrs, "stroke", "none");
+        modified = true;
+      } else if (trim_span < 1.0F - 1e-6F) {
+        const float perimeter = compute_svg_shape_perimeter(local_tag_lower, attrs);
+        if (perimeter > 1e-5F) {
+          const float off = std::isfinite(overrides.trim_offset) ? overrides.trim_offset : 0.0F;
+          const float shifted = trim_lo + off;
+          float s = shifted - std::floor(shifted);
+          if (s >= 1.0F || s < 0.0F) {
+            s = 0.0F;
+          }
+          if (s + trim_span <= 1.0F + 1e-6F) {
+            const float on_len = std::max(1e-4F, trim_span * perimeter);
+            const float off_len = perimeter + 16.0F;
+            const float dash_offset = -s * perimeter;
+            set_and_override_xml_attr(
+                attrs, "stroke-dasharray",
+                format_svg_float(on_len) + " " + format_svg_float(off_len));
+            set_and_override_xml_attr(attrs, "stroke-dashoffset", format_svg_float(dash_offset));
+          } else {
+            const float head_on = std::max(1e-4F, (s + trim_span - 1.0F) * perimeter);
+            const float mid_off = std::max(1e-4F, (1.0F - trim_span) * perimeter);
+            const float tail_on = std::max(1e-4F, (1.0F - s) * perimeter) + 16.0F;
+            set_and_override_xml_attr(
+                attrs, "stroke-dasharray",
+                format_svg_float(head_on) + " " + format_svg_float(mid_off) + " " +
+                    format_svg_float(tail_on) + " " + format_svg_float(perimeter));
+            set_and_override_xml_attr(attrs, "stroke-dashoffset", "0");
+          }
+          modified = true;
+        }
+      }
+    }
+
+    if (!self_closing) {
+      stroke_stack.push_back(InheritedStrokeEntry{local_tag_lower, effective_stroke});
+    }
+
+    if (!modified) {
+      out.append(xml.substr(lt, (gt + 1) - lt));
+    } else {
+      out.push_back('<');
+      out.append(raw_tag_name);
+      for (const XmlAttr& a : attrs) {
+        out.push_back(' ');
+        out.append(a.raw_name);
+        out.push_back('=');
+        out.push_back(a.quote);
+        out.append(a.value);
+        out.push_back(a.quote);
+      }
+      if (self_closing) {
+        out.append("/>");
+      } else {
+        out.push_back('>');
+      }
+    }
+
     cursor = gt + 1;
   }
 

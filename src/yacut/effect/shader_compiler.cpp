@@ -137,6 +137,7 @@ std::optional<std::string_view> param_type_to_glsl(AnimValueType type) noexcept 
       return "vec4";
     case AnimValueType::big_number:
     case AnimValueType::string:
+    default:
       return std::nullopt;
   }
   return std::nullopt;
