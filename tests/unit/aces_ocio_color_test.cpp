@@ -644,9 +644,10 @@ TEST(AcesOcioColor, VulkanGpuComputeReadback3dLutNv12AndP010MatchesCpu) {
   rb_nv12.output_color = nv12_dst;
   rb_nv12.color_lut = lut;
   // lavapipe 等软件 Vulkan 实现缺少 NV12/P010 所需的 storage image 格式支持，GPU compute
-  // 回读会直接失败；这类半平面打包校验只在硬件 GPU 上执行，软件设备跳过。
+  // 回读会直接失败；这类半平面打包校验只在硬件 GPU 上执行，软件设备跳过本用例剩余部分。
+  // 注意：项目测试框架非 gtest，没有 GTEST_SKIP，直接提前返回。
   if (renderer.vulkan_context().is_software_device()) {
-    GTEST_SKIP() << "软件 Vulkan 设备不支持 NV12/P010 GPU compute 回读";
+    return;
   }
   ASSERT_TRUE(renderer.context().readback(converted.value().frame, rb_nv12).ok());
 
