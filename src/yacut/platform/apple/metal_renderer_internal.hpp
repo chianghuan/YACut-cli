@@ -147,7 +147,7 @@ struct MetalRenderer::Impl {
 // 提交离屏渲染命令缓冲并挂接纹理生命周期保活 + MTLSharedEvent 时间线或同步完成回调。
 inline std::uint64_t commit_offscreen_command_buffer(
     MetalGpuContext& context, id<MTLCommandBuffer> cmd,
-    std::shared_ptr<std::vector<core::FrameRef>> held_frames, bool async,
+    const std::shared_ptr<std::vector<core::FrameRef>>& held_frames, bool async,
     const std::shared_ptr<core::CallbackAwaiter>& done) {
   auto completion_guard =
       std::make_shared<std::shared_ptr<void>>(context.track_command_completion());

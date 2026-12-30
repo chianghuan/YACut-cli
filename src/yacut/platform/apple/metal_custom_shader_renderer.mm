@@ -373,29 +373,33 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     if (handle == hal::kInvalidShaderProgram) {
       return;
     }
-    @autoreleasepool {
-      ProgramEntry removed;
-      {
-        std::lock_guard<std::mutex> lock(programs_mutex_);
-        const auto it = programs_.find(handle);
-        if (it == programs_.end()) {
-          return;
-        }
-        if (it->second.ref_count > 1U) {
-          --it->second.ref_count;
-          return;
-        }
-        if (!it->second.cache_key.empty()) {
-          const hal::ProgramCacheKey key{it->second.cache_key, it->second.output_format};
-          const auto kit = key_to_handle_.find(key);
-          if (kit != key_to_handle_.end() && kit->second == handle) {
-            key_to_handle_.erase(kit);
+    try {
+      @autoreleasepool {
+        ProgramEntry removed;
+        {
+          std::lock_guard<std::mutex> lock(programs_mutex_);
+          const auto it = programs_.find(handle);
+          if (it == programs_.end()) {
+            return;
           }
+          if (it->second.ref_count > 1U) {
+            --it->second.ref_count;
+            return;
+          }
+          if (!it->second.cache_key.empty()) {
+            const hal::ProgramCacheKey key{it->second.cache_key, it->second.output_format};
+            const auto kit = key_to_handle_.find(key);
+            if (kit != key_to_handle_.end() && kit->second == handle) {
+              key_to_handle_.erase(kit);
+            }
+          }
+          removed = std::move(it->second);
+          programs_.erase(it);
         }
-        removed = std::move(it->second);
-        programs_.erase(it);
+        removed.pso = nil;
       }
-      removed.pso = nil;
+    } catch (...) {
+      return;
     }
   }
 
@@ -631,7 +635,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
         held->push_back(b.texture);
       }
       held->push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
+      seq = commit_offscreen_command_buffer(context_, cmd, held, async, done);
       committed = true;
     }
 

@@ -389,7 +389,7 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
         held->push_back(request.matte.texture);
       }
       held->push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
+      seq = commit_offscreen_command_buffer(context_, cmd, held, async, done);
       committed = true;
     }
 

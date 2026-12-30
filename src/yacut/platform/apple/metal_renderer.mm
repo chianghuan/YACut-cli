@@ -199,42 +199,46 @@ id<MTLTexture> MetalRenderer::Impl::ensure_color_lut_texture(
   if (lut == nullptr || !lut->valid() || device == nil) {
     return dummy_lut_3d;
   }
-  std::lock_guard<std::mutex> lock(lut_mutex);
-  for (const MetalLut3DEntry& entry : lut3d_cache) {
-    if (entry.hash == lut->hash && entry.edge_size == lut->edge_size && entry.texture != nil) {
-      return entry.texture;
+  try {
+    std::lock_guard<std::mutex> lock(lut_mutex);
+    for (const MetalLut3DEntry& entry : lut3d_cache) {
+      if (entry.hash == lut->hash && entry.edge_size == lut->edge_size && entry.texture != nil) {
+        return entry.texture;
+      }
     }
-  }
-  @autoreleasepool {
-    MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
-    desc.textureType = MTLTextureType3D;
-    desc.pixelFormat = MTLPixelFormatRGBA16Float;
-    desc.width = lut->edge_size;
-    desc.height = lut->edge_size;
-    desc.depth = lut->edge_size;
-    desc.usage = MTLTextureUsageShaderRead;
-    desc.storageMode = MTLStorageModeShared;
-    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
-    if (tex == nil) {
-      return dummy_lut_3d;
+    @autoreleasepool {
+      MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
+      desc.textureType = MTLTextureType3D;
+      desc.pixelFormat = MTLPixelFormatRGBA16Float;
+      desc.width = lut->edge_size;
+      desc.height = lut->edge_size;
+      desc.depth = lut->edge_size;
+      desc.usage = MTLTextureUsageShaderRead;
+      desc.storageMode = MTLStorageModeShared;
+      id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+      if (tex == nil) {
+        return dummy_lut_3d;
+      }
+      std::vector<std::uint16_t> half_data(lut->rgba.size());
+      for (std::size_t i = 0; i < lut->rgba.size(); ++i) {
+        half_data[i] = metal_f32_to_f16(lut->rgba[i]);
+      }
+      const std::size_t row_bytes = static_cast<std::size_t>(lut->edge_size) * 8U;
+      const std::size_t img_bytes = row_bytes * lut->edge_size;
+      [tex replaceRegion:MTLRegionMake3D(0, 0, 0, lut->edge_size, lut->edge_size, lut->edge_size)
+             mipmapLevel:0
+                   slice:0
+               withBytes:half_data.data()
+             bytesPerRow:row_bytes
+           bytesPerImage:img_bytes];
+      if (lut3d_cache.size() >= 8U) {
+        lut3d_cache.erase(lut3d_cache.begin());
+      }
+      lut3d_cache.push_back(MetalLut3DEntry{lut->hash, lut->edge_size, tex});
+      return tex;
     }
-    std::vector<std::uint16_t> half_data(lut->rgba.size());
-    for (std::size_t i = 0; i < lut->rgba.size(); ++i) {
-      half_data[i] = metal_f32_to_f16(lut->rgba[i]);
-    }
-    const std::size_t row_bytes = static_cast<std::size_t>(lut->edge_size) * 8U;
-    const std::size_t img_bytes = row_bytes * lut->edge_size;
-    [tex replaceRegion:MTLRegionMake3D(0, 0, 0, lut->edge_size, lut->edge_size, lut->edge_size)
-           mipmapLevel:0
-                 slice:0
-             withBytes:half_data.data()
-           bytesPerRow:row_bytes
-         bytesPerImage:img_bytes];
-    if (lut3d_cache.size() >= 8U) {
-      lut3d_cache.erase(lut3d_cache.begin());
-    }
-    lut3d_cache.push_back(MetalLut3DEntry{lut->hash, lut->edge_size, tex});
-    return tex;
+  } catch (...) {
+    return dummy_lut_3d;
   }
 }
 
