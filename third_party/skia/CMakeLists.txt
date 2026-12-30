@@ -57,18 +57,68 @@ endif()
 
 set(YACUT_SKIA_ROOT "${_yacut_skia_default_root}" CACHE PATH
     "Path to prebuilt trimmed Skia directory containing include/ and lib/${_yacut_skia_lib_name}")
+option(YACUT_SKIA_AUTO_BUILD
+    "Automatically build trimmed Skia locally via scripts/skia/build_skia.py when prebuilt archive is missing"
+    ON)
 
 set(YACUT_SKIA_INCLUDE_DIR "${YACUT_SKIA_ROOT}/include")
 set(YACUT_SKIA_LIBRARY "${YACUT_SKIA_ROOT}/lib/${_yacut_skia_lib_name}")
+
+if((NOT EXISTS "${YACUT_SKIA_LIBRARY}" OR NOT IS_DIRECTORY "${YACUT_SKIA_INCLUDE_DIR}") AND YACUT_SKIA_AUTO_BUILD)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    set(_yacut_skia_python "${Python3_EXECUTABLE}")
+  else()
+    find_program(_yacut_skia_python NAMES python3 python)
+  endif()
+
+  if(_yacut_skia_python)
+    set(_yacut_skia_build_script "${CMAKE_SOURCE_DIR}/scripts/skia/build_skia.py")
+    set(_yacut_skia_build_cmd
+      "${_yacut_skia_python}" "${_yacut_skia_build_script}"
+      --triplet "${_yacut_skia_triplet}"
+      --output-root "${YACUT_SKIA_ROOT}"
+    )
+    if(ANDROID AND ANDROID_NDK)
+      list(APPEND _yacut_skia_build_cmd --ndk "${ANDROID_NDK}")
+    endif()
+    if(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+      if(OHOS_NATIVE_HOME)
+        list(APPEND _yacut_skia_build_cmd --ohos-sdk "${OHOS_NATIVE_HOME}")
+      elseif(DEFINED ENV{OHOS_NATIVE_HOME} AND NOT "$ENV{OHOS_NATIVE_HOME}" STREQUAL "")
+        list(APPEND _yacut_skia_build_cmd --ohos-sdk "$ENV{OHOS_NATIVE_HOME}")
+      endif()
+    endif()
+
+    message(STATUS
+      "Prebuilt Skia not found for '${_yacut_skia_triplet}'; automatically building locally via "
+      "scripts/skia/build_skia.py (set -DYACUT_SKIA_AUTO_BUILD=OFF to disable)...")
+    execute_process(
+      COMMAND ${_yacut_skia_build_cmd}
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      RESULT_VARIABLE _yacut_skia_build_rc
+    )
+    if(NOT _yacut_skia_build_rc EQUAL 0)
+      message(FATAL_ERROR
+        "Automatic Skia build failed for triplet '${_yacut_skia_triplet}' (exit code ${_yacut_skia_build_rc}).\n"
+        "  Command: ${_yacut_skia_build_cmd}\n"
+        "Fix the reported error above, or build manually and re-run CMake:\n"
+        "  python3 scripts/skia/build_skia.py --triplet ${_yacut_skia_triplet}\n"
+        "  # or override via: -DYACUT_SKIA_ROOT=/path/to/skia-prebuilt")
+    endif()
+  else()
+    message(WARNING
+      "YACUT_SKIA_AUTO_BUILD=ON, but Python 3 was not found to run scripts/skia/build_skia.py.")
+  endif()
+endif()
 
 if(NOT EXISTS "${YACUT_SKIA_LIBRARY}" OR NOT IS_DIRECTORY "${YACUT_SKIA_INCLUDE_DIR}")
   message(FATAL_ERROR
     "Prebuilt trimmed Skia archive not found for triplet '${_yacut_skia_triplet}'.\n"
     "  Expected library : ${YACUT_SKIA_LIBRARY}\n"
     "  Expected headers : ${YACUT_SKIA_INCLUDE_DIR}\n"
-    "Build locally or fetch the prebuilt package before configuring CMake:\n"
+    "Build locally before configuring CMake (or enable -DYACUT_SKIA_AUTO_BUILD=ON):\n"
     "  python3 scripts/skia/build_skia.py --triplet ${_yacut_skia_triplet}\n"
-    "  # or: python3 scripts/skia/fetch_skia.py --triplet ${_yacut_skia_triplet}\n"
     "  # or override via: -DYACUT_SKIA_ROOT=/path/to/skia-prebuilt")
 endif()
 
@@ -119,17 +169,29 @@ else()
     IMPORTED_LOCATION "${YACUT_SKIA_LIBRARY}"
   )
   if(WIN32)
+    add_library(yacut_skia_win_stub STATIC
+      "${CMAKE_CURRENT_SOURCE_DIR}/shim/win_png_decoder_stub.cpp"
+    )
+    target_include_directories(yacut_skia_win_stub SYSTEM PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/shim"
+      "${YACUT_SKIA_INCLUDE_DIR}"
+      "${YACUT_SKIA_INCLUDE_DIR}/include"
+    )
     set(_yacut_skia_sys_deps dwrite gdi32 ole32 user32 fontsub)
+    target_link_libraries(yacut_skia_prebuilt INTERFACE
+      "$<BUILD_INTERFACE:yacut_skia_win_stub>"
+      ${_yacut_skia_sys_deps}
+    )
   elseif(ANDROID)
     set(_yacut_skia_sys_deps yacut_freetype z log android)
+    target_link_libraries(yacut_skia_prebuilt INTERFACE ${_yacut_skia_sys_deps})
   elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
     set(_yacut_skia_sys_deps yacut_freetype z)
+    target_link_libraries(yacut_skia_prebuilt INTERFACE ${_yacut_skia_sys_deps})
   elseif(UNIX)
     set(_yacut_skia_sys_deps yacut_freetype z pthread ${CMAKE_DL_LIBS})
+    target_link_libraries(yacut_skia_prebuilt INTERFACE ${_yacut_skia_sys_deps})
   endif()
-  # 将 yacut_freetype 等下游依赖挂在 IMPORTED STATIC 目标上，确保 GNU ld 单遍链接时
-  # libyacut_freetype.a 始终排在 libyacut_skia.a 之后，避免 SkFontHost_FreeType 未定义符号。
-  target_link_libraries(yacut_skia_prebuilt INTERFACE ${_yacut_skia_sys_deps})
 
   target_link_libraries(yacut_skia INTERFACE
     "$<BUILD_INTERFACE:yacut_skia_prebuilt>"

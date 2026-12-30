@@ -8,11 +8,13 @@
   "externals": {
     "third_party/externals/expat": {
       "url": "https://chromium.googlesource.com/external/github.com/libexpat/libexpat.git",
+      "mirror_url": "https://github.com/libexpat/libexpat.git",
       "commit": "624da0f593bb8d7e146b9f42b06d8e6c80d032a3",
       "required_for": ["all"]
     },
     "third_party/externals/vulkanmemoryallocator": {
       "url": "https://chromium.googlesource.com/external/github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git",
+      "mirror_url": "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git",
       "commit": "a6bfc237255a6bac1513f7c1ebde6d8aed6b5191",
       "required_for": ["vulkan"]
     },

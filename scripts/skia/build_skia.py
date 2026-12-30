@@ -127,7 +127,21 @@ def ensure_git_commit(repo_dir: Path, url: str, commit: str, fallback_url: Optio
                 check=False,
             )
             run_cmd(["git", "remote", "add", "origin", candidate_url], cwd=repo_dir)
-            run_cmd(["git", "fetch", "--depth", "1", "origin", commit], cwd=repo_dir)
+            run_cmd(
+                [
+                    "git",
+                    "-c",
+                    "http.lowSpeedLimit=1000",
+                    "-c",
+                    "http.lowSpeedTime=30",
+                    "fetch",
+                    "--depth",
+                    "1",
+                    "origin",
+                    commit,
+                ],
+                cwd=repo_dir,
+            )
             run_cmd(["git", "checkout", "-q", "-f", "FETCH_HEAD"], cwd=repo_dir)
             return
         except Exception as exc:  # noqa: BLE001
@@ -136,7 +150,13 @@ def ensure_git_commit(repo_dir: Path, url: str, commit: str, fallback_url: Optio
     raise RuntimeError(f"Failed to fetch {commit} into {repo_dir}: {last_err}")
 
 
-def ensure_gn_binary(skia_src: Path) -> Path:
+def ensure_gn_binary(skia_src: Path, gn_override: Optional[str] = None) -> Path:
+    explicit_gn = gn_override or os.environ.get("YACUT_GN_BIN")
+    if explicit_gn:
+        gn_path = Path(explicit_gn).resolve()
+        if gn_path.is_file():
+            return gn_path
+        raise RuntimeError(f"Explicit gn binary not found: {gn_path}")
     exe_name = "gn.exe" if os.name == "nt" else "gn"
     local_gn = skia_src / "bin" / exe_name
     if local_gn.is_file() and os.access(local_gn, os.X_OK):
@@ -180,6 +200,146 @@ def inject_extra_cflags(args_text: str, extra_flags: Sequence[str]) -> str:
     return args_text.rstrip() + f"\nextra_cflags = [ {flags_list} ]\n"
 
 
+def detect_windows_vc() -> Optional[Path]:
+    vc_env = os.environ.get("VCINSTALLDIR")
+    if vc_env and Path(vc_env).is_dir():
+        return Path(vc_env).resolve()
+
+    if os.name == "nt":
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        vswhere = Path(pf86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if vswhere.is_file():
+            proc = subprocess.run(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                check=False,
+            )
+            install_root = proc.stdout.strip()
+            if install_root:
+                vc_dir = Path(install_root) / "VC"
+                if vc_dir.is_dir():
+                    return vc_dir.resolve()
+
+        cl_bin = shutil.which("cl")
+        if cl_bin:
+            p = Path(cl_bin).resolve()
+            for parent in p.parents:
+                if parent.name.lower() == "vc" and (parent / "Tools" / "MSVC").is_dir():
+                    return parent
+    return None
+
+
+def detect_windows_sdk() -> Optional[Path]:
+    sdk_env = os.environ.get("WindowsSdkDir")
+    if sdk_env and Path(sdk_env).is_dir():
+        return Path(sdk_env).resolve()
+
+    if os.name == "nt":
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            for key_path in (
+                r"SOFTWARE\Microsoft\Windows Kits\Installed Roots",
+                r"SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots",
+            ):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path) as key:
+                        val, _ = winreg.QueryValueEx(key, "KitsRoot10")
+                        if val and (Path(val) / "Include").is_dir():
+                            return Path(val).resolve()
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+
+        default_sdk = Path(r"C:\Program Files (x86)\Windows Kits\10")
+        if (default_sdk / "Include").is_dir():
+            return default_sdk
+    return None
+
+
+def resolve_android_ndk(cli_ndk: Optional[str]) -> Optional[Path]:
+    for raw in (
+        cli_ndk,
+        os.environ.get("ANDROID_NDK_HOME"),
+        os.environ.get("ANDROID_NDK_ROOT"),
+        os.environ.get("ANDROID_NDK"),
+    ):
+        if raw and Path(raw).is_dir():
+            return Path(raw).resolve()
+
+    for sdk_env in (os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")):
+        if not sdk_env:
+            continue
+        ndk_parent = Path(sdk_env) / "ndk"
+        if ndk_parent.is_dir():
+            candidates = sorted(
+                (p for p in ndk_parent.iterdir() if (p / "toolchains" / "llvm" / "prebuilt").is_dir()),
+                key=lambda p: p.name,
+                reverse=True,
+            )
+            if candidates:
+                return candidates[0].resolve()
+    return None
+
+
+def resolve_ohos_native_root(cli_ohos: Optional[str]) -> Optional[Path]:
+    for raw in (
+        cli_ohos,
+        os.environ.get("OHOS_NATIVE_HOME"),
+        os.environ.get("OHOS_NDK_HOME"),
+        os.environ.get("OHOS_SDK_NATIVE"),
+        os.environ.get("OHOS_SDK"),
+        os.environ.get("DEVECO_SDK_HOME"),
+    ):
+        if not raw:
+            continue
+        base = Path(raw).resolve()
+        for cand in (
+            base,
+            base / "native",
+            base / "default" / "openharmony" / "native",
+        ):
+            if (cand / "llvm" / "bin").is_dir():
+                return cand
+    return None
+
+
+def find_toolchain_bin(
+    triplet: str,
+    tool_stem: str,
+    android_ndk: Optional[Path] = None,
+    ohos_native: Optional[Path] = None,
+) -> Optional[str]:
+    exe = f"{tool_stem}.exe" if os.name == "nt" else tool_stem
+    if triplet.startswith("android-") and android_ndk:
+        sys_name = platform.system().lower()
+        host_tag = (
+            "windows-x86_64"
+            if sys_name == "windows"
+            else ("darwin-x86_64" if sys_name == "darwin" else "linux-x86_64")
+        )
+        cand = android_ndk / "toolchains" / "llvm" / "prebuilt" / host_tag / "bin" / exe
+        if cand.is_file():
+            return str(cand)
+    if triplet.startswith("ohos-") and ohos_native:
+        cand = ohos_native / "llvm" / "bin" / exe
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def prepare_args_gn(
     triplet: str,
     template_path: Path,
@@ -214,32 +374,34 @@ def prepare_args_gn(
             text += '\ncc = "clang"\ncxx = "clang++"\n'
 
     if triplet.startswith("android-"):
-        ndk_dir = (
-            android_ndk
-            or os.environ.get("ANDROID_NDK_HOME")
-            or os.environ.get("ANDROID_NDK_ROOT")
-            or os.environ.get("ANDROID_NDK")
-        )
+        ndk_dir = resolve_android_ndk(android_ndk)
         if not ndk_dir:
             raise RuntimeError(
-                "Android build requires --ndk or ANDROID_NDK_HOME / ANDROID_NDK_ROOT environment variable."
+                "Android build requires --ndk or ANDROID_NDK_HOME / ANDROID_NDK_ROOT / ANDROID_HOME environment variable."
             )
-        ndk_posix = Path(ndk_dir).resolve().as_posix()
-        text += f'\nndk = "{ndk_posix}"\n'
+        text += f'\nndk = "{ndk_dir.as_posix()}"\n'
 
     if triplet.startswith("ohos-"):
-        sdk_dir = ohos_sdk or os.environ.get("OHOS_NDK_HOME") or os.environ.get("OHOS_SDK_NATIVE")
-        if not sdk_dir:
+        native_root = resolve_ohos_native_root(ohos_sdk)
+        if not native_root:
             raise RuntimeError(
-                "OHOS build requires --ohos-sdk or OHOS_NDK_HOME / OHOS_SDK_NATIVE environment variable."
+                "OHOS build requires --ohos-sdk/--ohos-ndk or OHOS_NATIVE_HOME / OHOS_NDK_HOME / OHOS_SDK_NATIVE / DEVECO_SDK_HOME environment variable."
             )
-        native_root = Path(sdk_dir).resolve()
         llvm_bin = native_root / "llvm" / "bin"
         sysroot = native_root / "sysroot"
-        text += f'\ncc = "{(llvm_bin / "clang").as_posix()}"\n'
-        text += f'cxx = "{(llvm_bin / "clang++").as_posix()}"\n'
-        text += f'ar = "{(llvm_bin / "llvm-ar").as_posix()}"\n'
+        exe_sfx = ".exe" if os.name == "nt" else ""
+        text += f'\ncc = "{(llvm_bin / f"clang{exe_sfx}").as_posix()}"\n'
+        text += f'cxx = "{(llvm_bin / f"clang++{exe_sfx}").as_posix()}"\n'
+        text += f'ar = "{(llvm_bin / f"llvm-ar{exe_sfx}").as_posix()}"\n'
         injected_cflags.append(f"--sysroot={sysroot.as_posix()}")
+
+    if triplet.startswith("windows-"):
+        win_vc = detect_windows_vc()
+        if win_vc and re.search(r"^\s*win_vc\s*=", text, re.MULTILINE) is None:
+            text += f'\nwin_vc = "{win_vc.as_posix()}"\n'
+        win_sdk = detect_windows_sdk()
+        if win_sdk and re.search(r"^\s*win_sdk\s*=", text, re.MULTILINE) is None:
+            text += f'\nwin_sdk = "{win_sdk.as_posix()}"\n'
 
     return inject_extra_cflags(text, injected_cflags)
 
@@ -280,6 +442,8 @@ def build_single_static_archive(
     objects: Sequence[Path],
     output_archive: Path,
     triplet: str,
+    android_ndk: Optional[Path] = None,
+    ohos_native: Optional[Path] = None,
 ) -> bool:
     """Pack compiled objects into a single static archive; return True if coalesced via ld -r."""
     output_archive.parent.mkdir(parents=True, exist_ok=True)
@@ -321,16 +485,30 @@ def build_single_static_archive(
     if triplet.startswith("windows-"):
         lib_exe = shutil.which("lib") or shutil.which("llvm-lib")
         if not lib_exe:
-            raise RuntimeError("Neither lib.exe nor llvm-lib found in PATH to build Windows archive.")
+            win_vc = detect_windows_vc()
+            if win_vc:
+                msvc_root = win_vc / "Tools" / "MSVC"
+                if msvc_root.is_dir():
+                    for ver_dir in sorted(msvc_root.iterdir(), reverse=True):
+                        cand = ver_dir / "bin" / "Hostx64" / "x64" / "lib.exe"
+                        if cand.is_file():
+                            lib_exe = str(cand)
+                            break
+        if not lib_exe:
+            raise RuntimeError("Neither lib.exe nor llvm-lib found in PATH or MSVC installation to build Windows archive.")
         with tempfile.TemporaryDirectory(prefix="yacut_skia_lib_") as tmp_dir:
             rsp_file = Path(tmp_dir) / "objects.rsp"
             rsp_file.write_text("\n".join(f'"{o}"' for o in objects) + "\n", encoding="utf-8")
             run_cmd([lib_exe, "/NOLOGO", f"/OUT:{output_archive}", f"@{rsp_file}"])
         return False
 
-    ar_bin = shutil.which("llvm-ar") or shutil.which("ar")
+    ar_bin = (
+        find_toolchain_bin(triplet, "llvm-ar", android_ndk=android_ndk, ohos_native=ohos_native)
+        or shutil.which("llvm-ar")
+        or shutil.which("ar")
+    )
     if not ar_bin:
-        raise RuntimeError("Neither llvm-ar nor ar found in PATH to build static archive.")
+        raise RuntimeError("Neither llvm-ar nor ar found in toolchain or PATH to build static archive.")
 
     # Coalesce ELF objects on native Linux via `ld -r --discard-all --strip-debug` with an
     # explicit section-merging script. By default GNU `ld -r` leaves all C++ COMDAT `.text.*` /
@@ -385,7 +563,11 @@ def build_single_static_archive(
                 if output_archive.exists():
                     output_archive.unlink()
 
-    strip_bin = shutil.which("llvm-strip") or shutil.which("strip")
+    strip_bin = (
+        find_toolchain_bin(triplet, "llvm-strip", android_ndk=android_ndk, ohos_native=ohos_native)
+        or shutil.which("llvm-strip")
+        or (shutil.which("strip") if not triplet.startswith(("android-", "ohos-")) else None)
+    )
     with tempfile.TemporaryDirectory(prefix="yacut_skia_ar_") as tmp_dir:
         staged_objs: List[Path] = []
         for idx, obj in enumerate(objects):
@@ -393,7 +575,10 @@ def build_single_static_archive(
             shutil.copy2(obj, dst)
             staged_objs.append(dst)
         if strip_bin:
-            run_cmd([strip_bin, "--strip-debug", *[str(o) for o in staged_objs]])
+            batch_size = 100
+            for start in range(0, len(staged_objs), batch_size):
+                batch = staged_objs[start : start + batch_size]
+                run_cmd([strip_bin, "--strip-debug", *[str(o) for o in batch]])
         rsp_file = Path(tmp_dir) / "objects.rsp"
         rsp_file.write_text("\n".join(o.as_posix() for o in staged_objs) + "\n", encoding="utf-8")
         run_cmd([ar_bin, "rcs", str(output_archive), f"@{rsp_file}"])
@@ -460,10 +645,19 @@ def sync_license_files(skia_src: Path) -> None:
         shutil.copy2(expat_lic, SKIA_ROOT / "LICENSE-expat")
 
 
-def verify_symbol_hygiene(archive_path: Path, triplet: str) -> None:
+def verify_symbol_hygiene(
+    archive_path: Path,
+    triplet: str,
+    android_ndk: Optional[Path] = None,
+    ohos_native: Optional[Path] = None,
+) -> None:
     if triplet.startswith("windows-"):
         return
-    nm_bin = shutil.which("llvm-nm") or shutil.which("nm")
+    nm_bin = (
+        find_toolchain_bin(triplet, "llvm-nm", android_ndk=android_ndk, ohos_native=ohos_native)
+        or shutil.which("llvm-nm")
+        or shutil.which("nm")
+    )
     if not nm_bin:
         print("[skia-build] Warning: nm not found, skipping symbol hygiene check.")
         return
@@ -480,7 +674,8 @@ def verify_symbol_hygiene(archive_path: Path, triplet: str) -> None:
     )
     leaked_ft: Set[str] = set()
     leaked_hb: Set[str] = set()
-    dangling_codecs: Set[str] = set()
+    defined_syms: Set[str] = set()
+    undef_codecs: Set[str] = set()
     for line in proc.stdout.splitlines():
         parts = line.strip().split()
         if len(parts) < 2:
@@ -493,12 +688,15 @@ def verify_symbol_hygiene(archive_path: Path, triplet: str) -> None:
                 tok in clean_sym
                 for tok in ("SkPngDecoder", "SkJpegDecoder", "SkWebpDecoder", "SkPngEncoder", "SkJpegEncoder")
             ):
-                dangling_codecs.add(clean_sym)
+                undef_codecs.add(clean_sym)
             continue
+        defined_syms.add(clean_sym)
         if clean_sym.startswith("FT_"):
             leaked_ft.add(clean_sym)
         elif clean_sym.startswith("hb_"):
             leaked_hb.add(clean_sym)
+
+    dangling_codecs = undef_codecs - defined_syms
 
     if leaked_ft or leaked_hb or dangling_codecs:
         raise RuntimeError(
@@ -552,7 +750,23 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Destination prebuilt root (default: third_party/skia/prebuilt/<triplet>).",
     )
     parser.add_argument("--ndk", default=None, help="Android NDK directory (for android-* triplets).")
-    parser.add_argument("--ohos-sdk", default=None, help="OpenHarmony native SDK directory (for ohos-* triplets).")
+    parser.add_argument(
+        "--ohos-sdk",
+        "--ohos-ndk",
+        dest="ohos_sdk",
+        default=None,
+        help="OpenHarmony native SDK directory (for ohos-* triplets).",
+    )
+    parser.add_argument(
+        "--gn",
+        default=None,
+        help="Optional path to preinstalled gn binary (overrides PATH / bin/fetch-gn).",
+    )
+    parser.add_argument(
+        "--dry-run-args",
+        action="store_true",
+        help="Generate and print args.gn for the target triplet without cloning or compiling.",
+    )
     parser.add_argument(
         "--max-size-mb",
         type=float,
@@ -571,10 +785,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"ERROR: Unsupported triplet '{triplet}'. Available templates: {available}", file=sys.stderr)
         return 1
 
+    args_gn_text = prepare_args_gn(triplet, args_template, args.ndk, args.ohos_sdk)
+    if args.dry_run_args:
+        print(args_gn_text, end="")
+        return 0
+
     meta = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
     skia_src = args.skia_src.resolve()
     dest_root = (args.output_root or (PREBUILT_ROOT / triplet)).resolve()
     is_windows_msvc = triplet.startswith("windows-")
+    resolved_android_ndk = resolve_android_ndk(args.ndk) if triplet.startswith("android-") else None
+    resolved_ohos_native = resolve_ohos_native_root(args.ohos_sdk) if triplet.startswith("ohos-") else None
 
     print(f"[skia-build] Target triplet : {triplet}")
     print(f"[skia-build] Skia revision  : {meta['branch']} @ {meta['commit']}")
@@ -588,14 +809,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     sync_license_files(skia_src)
 
-    args_gn_text = prepare_args_gn(triplet, args_template, args.ndk, args.ohos_sdk)
     needed_tags = required_external_tags(triplet, args_gn_text)
     for rel_dir, ext_info in meta.get("externals", {}).items():
         req_for = set(ext_info.get("required_for", ["all"]))
         if req_for & needed_tags:
-            ensure_git_commit(skia_src / rel_dir, url=ext_info["url"], commit=ext_info["commit"])
+            ensure_git_commit(
+                skia_src / rel_dir,
+                url=ext_info["url"],
+                commit=ext_info["commit"],
+                fallback_url=ext_info.get("mirror_url"),
+            )
 
-    gn_bin = ensure_gn_binary(skia_src)
+    gn_bin = ensure_gn_binary(skia_src, gn_override=args.gn)
     ninja_bin = find_ninja_binary(skia_src)
 
     out_dir = skia_src / "out" / triplet
@@ -619,9 +844,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     lib_filename = "yacut_skia.lib" if is_windows_msvc else "libyacut_skia.a"
     merged_lib = dest_root / "lib" / lib_filename
-    coalesced = build_single_static_archive(objects, merged_lib, triplet=triplet)
+    coalesced = build_single_static_archive(
+        objects,
+        merged_lib,
+        triplet=triplet,
+        android_ndk=resolved_android_ndk,
+        ohos_native=resolved_ohos_native,
+    )
 
-    verify_symbol_hygiene(merged_lib, triplet=triplet)
+    verify_symbol_hygiene(
+        merged_lib,
+        triplet=triplet,
+        android_ndk=resolved_android_ndk,
+        ohos_native=resolved_ohos_native,
+    )
 
     hdr_count = extract_minimal_headers(skia_src, dest_root / "include")
     size_bytes = merged_lib.stat().st_size

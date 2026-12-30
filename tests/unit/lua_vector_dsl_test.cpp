@@ -806,14 +806,53 @@ TEST(lua_vector_dsl, ProceduralBrushesSkslCacheNoiseAndHdrGradientsCpuAndGpu) {
       auto gpu_res = yacut::core::sync_wait(
           vk_renderer.vector_renderer()->render(req, yacut::core::VideoToken{}));
       ASSERT_TRUE(gpu_res.has_value());
-      const auto* gpu_tex = gpu_res.value().frame.as<yacut::hal::GpuTexture>();
-      ASSERT_TRUE(gpu_tex != nullptr && gpu_tex->native_texture != nullptr);
-      const auto* gpu_half = static_cast<const std::uint16_t*>(gpu_tex->native_texture);
-      std::vector<std::uint16_t> gpu_vec(gpu_half, gpu_half + std::size_t{128} * 128U * 4U);
+      ASSERT_TRUE(gpu_res.value().frame.valid());
 
-      EXPECT_GT(sample_rgba16f(gpu_vec, 128U, 4U, 16U).r, 2.8F);
-      EXPECT_GT(sample_rgba16f(gpu_vec, 128U, 60U, 16U).b, 3.2F);
-      EXPECT_GT(sample_rgba16f(gpu_vec, 128U, 96U, 32U).r, 2.5F);
+      // Probe linear RGBA16F HDR values (> 1.0) on Vulkan without dereferencing native_texture
+      // (which is a VulkanTexture*, not a CPU pixel buffer): scale by 0.2x into [0, 1] linear
+      // via the Vulkan compositor, read back to linear BGRA8, and recover * 5.0.
+      yacut::hal::RenderLayer probe_layer{};
+      probe_layer.texture = gpu_res.value().frame;
+      probe_layer.opacity = 0.2F;
+      yacut::hal::RenderRequest probe_req{};
+      probe_req.layers = std::span<const yacut::hal::RenderLayer>(&probe_layer, 1U);
+      probe_req.output = yacut::hal::TextureDescriptor{
+          yacut::hal::TextureKind::native_texture, PixelFormat::rgba16f, 128U, 128U};
+      probe_req.output_color = req.output_color;
+      probe_req.clear_transparent = true;
+      auto probed = yacut::core::sync_wait(
+          vk_renderer.render(probe_req, yacut::core::VideoToken{}));
+      ASSERT_TRUE(probed.has_value());
+
+      std::vector<std::uint8_t> rb_bgra(std::size_t{128} * 128U * 4U, 0U);
+      yacut::hal::ReadbackTarget rb{};
+      rb.data = rb_bgra.data();
+      rb.stride = 128U * 4U;
+      rb.width = 128U;
+      rb.height = 128U;
+      rb.format = PixelFormat::bgra8;
+      rb.output_color = yacut::hal::ColorInfo{
+          yacut::hal::ColorPrimaries::bt709,
+          yacut::hal::TransferFunction::linear,
+          yacut::hal::MatrixCoefficients::identity,
+          yacut::hal::ColorRange::full,
+          yacut::hal::BitDepth::bit8,
+          yacut::hal::AlphaMode::premultiplied,
+      };
+      ASSERT_TRUE(vk_renderer.context().readback(probed.value().frame, rb).ok());
+
+      auto sample_vk_hdr = [&](std::uint32_t x, std::uint32_t y) -> std::array<float, 3> {
+        const std::size_t idx = (static_cast<std::size_t>(y) * 128U + x) * 4U;
+        return {
+            (static_cast<float>(rb_bgra[idx + 2U]) / 255.0F) * 5.0F,
+            (static_cast<float>(rb_bgra[idx + 1U]) / 255.0F) * 5.0F,
+            (static_cast<float>(rb_bgra[idx + 0U]) / 255.0F) * 5.0F,
+        };
+      };
+      EXPECT_GT(sample_vk_hdr(4U, 16U)[0], 2.8F);
+      EXPECT_GT(sample_vk_hdr(60U, 16U)[2], 3.2F);
+      EXPECT_GT(sample_vk_hdr(96U, 32U)[0], 2.5F);
+      vk_renderer.reset_pools();
     }
   }
 #endif

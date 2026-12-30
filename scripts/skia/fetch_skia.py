@@ -12,6 +12,7 @@ import hashlib
 import json
 import platform
 import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -94,7 +95,19 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Re-download even if prebuilt archive already exists locally.",
     )
+    parser.add_argument(
+        "--no-build-fallback",
+        action="store_true",
+        help="Fail instead of falling back to scripts/skia/build_skia.py when no published prebuilt exists.",
+    )
     return parser.parse_args(argv)
+
+
+def fallback_to_local_build(triplet: str, dest_root: Path) -> int:
+    build_script = SCRIPT_DIR / "build_skia.py"
+    cmd = [sys.executable, str(build_script), "--triplet", triplet, "--output-root", str(dest_root)]
+    print(f"[skia-fetch] Falling back to local build: {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, check=False).returncode
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -113,6 +126,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     url = args.url or meta["release_url_template"].format(version=version, triplet=triplet)
     expected_sha256 = args.sha256 or meta.get("prebuilt_sha256", {}).get(triplet)
     if not expected_sha256:
+        if not args.no_build_fallback:
+            print(
+                f"[skia-fetch] No published prebuilt SHA-256 recorded for '{triplet}' (version {version}); "
+                f"building locally instead.",
+                flush=True,
+            )
+            return fallback_to_local_build(triplet, dest_root)
         print(
             f"ERROR: No published SHA-256 checksum recorded yet for '{triplet}' (version {version}).\n"
             f"Build locally instead via:\n"
@@ -128,6 +148,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             with urllib.request.urlopen(url, timeout=120) as resp, archive_path.open("wb") as out_f:
                 shutil.copyfileobj(resp, out_f)
         except urllib.error.URLError as exc:
+            if not args.no_build_fallback:
+                print(
+                    f"[skia-fetch] Warning: Download failed ({exc}); building locally instead.",
+                    file=sys.stderr,
+                )
+                return fallback_to_local_build(triplet, dest_root)
             print(
                 f"ERROR: Failed to download {url}: {exc}\n"
                 f"You can build locally instead with: python3 scripts/skia/build_skia.py --triplet {triplet}",
