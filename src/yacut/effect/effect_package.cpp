@@ -5,14 +5,25 @@
 
 #include <miniz.h>
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "yacut/effect/lua_effect_evaluator.hpp"
 #include "yacut/effect/sha256.hpp"
 #include "yacut/effect/spirv_validator.hpp"
 
@@ -32,11 +43,53 @@ std::string bytes_to_string(std::span<const std::byte> bytes) {
   return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
+std::vector<std::byte> string_to_bytes_vec(std::string_view text) {
+  std::vector<std::byte> out(text.size());
+  if (!text.empty()) {
+    std::memcpy(out.data(), text.data(), text.size());
+  }
+  return out;
+}
+
 std::span<const std::byte> string_as_bytes(const std::string& text) noexcept {
   if (text.empty()) {
     return {};
   }
   return std::span<const std::byte>(reinterpret_cast<const std::byte*>(text.data()), text.size());
+}
+
+void push_pkg_diag(std::vector<ShaderCompileDiagnostic>* diagnostics, std::string shader_name,
+                   int line, int column, std::string message) {
+  if (diagnostics == nullptr) {
+    return;
+  }
+  diagnostics->push_back(ShaderCompileDiagnostic{
+      .shader_name = std::move(shader_name),
+      .line = line,
+      .column = column,
+      .message = std::move(message),
+  });
+}
+
+int extract_lua_error_line(std::string_view err_msg) noexcept {
+  // Lua chunk error format: `<chunk_name>:<line>: <msg>`
+  const std::size_t c1 = err_msg.find(':');
+  if (c1 == std::string_view::npos) {
+    return 0;
+  }
+  const std::size_t c2 = err_msg.find(':', c1 + 1U);
+  if (c2 == std::string_view::npos || c2 <= c1 + 1U) {
+    return 0;
+  }
+  int line = 0;
+  for (std::size_t i = c1 + 1U; i < c2; ++i) {
+    const char ch = err_msg[i];
+    if (ch < '0' || ch > '9') {
+      return 0;
+    }
+    line = line * 10 + (ch - '0');
+  }
+  return line;
 }
 
 core::Expected<std::vector<std::byte>> read_regular_file_bytes(const std::filesystem::path& path,
@@ -159,11 +212,59 @@ void hash_u64_le(Sha256& hasher, std::uint64_t v) noexcept {
   hasher.update(std::span<const std::byte>(buf, 8U));
 }
 
-core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& entry,
-                                                    const IPackageFileReader& reader,
-                                                    std::uint32_t ubo_size_bytes,
-                                                    std::uint32_t texture_count) {
+bool has_ubo_texture_collision(const UniformBufferLayout& ubo,
+                               const std::vector<EffectTextureSlot>& slots) noexcept {
+  if (ubo.size_bytes == 0U) {
+    return false;
+  }
+  for (const EffectTextureSlot& slot : slots) {
+    if (slot.binding == ubo.binding) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool has_precompiled_fast_path(const EffectShaderEntry& entry,
+                               std::uint32_t ubo_size_bytes) noexcept {
+  if (entry.glsl.empty() && entry.glsl_source.empty()) {
+    return true;
+  }
+  if (entry.vulkan_spv.empty() || ubo_size_bytes == 0U) {
+    return false;
+  }
+  bool has_metal = !entry.metal_msl.empty();
+#if defined(__APPLE__)
+#if defined(TARGET_OS_SIMULATOR) && TARGET_OS_SIMULATOR
+  // iOS Simulator 仅支持 metal_msl。
+#elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+  has_metal = has_metal || !entry.metal_ios_lib.empty();
+#else
+  has_metal = has_metal || !entry.metal_macos_lib.empty();
+#endif
+#endif
+  return has_metal;
+}
+
+std::unordered_map<std::string, std::string> build_merged_uniform_map(
+    const EffectManifest& manifest, const EffectShaderEntry& entry) {
+  std::unordered_map<std::string, std::string> merged;
+  for (const auto& [k, v] : manifest.uniform_map) {
+    merged[k] = v;
+  }
+  for (const auto& [k, v] : entry.uniform_map) {
+    merged[k] = v;
+  }
+  return merged;
+}
+
+core::Expected<ShaderArtifact> load_precompiled_shader_artifact(
+    const EffectShaderEntry& entry, const IPackageFileReader& reader, std::uint32_t ubo_size_bytes,
+    std::uint32_t texture_count, std::string_view shader_label,
+    std::vector<ShaderCompileDiagnostic>* diagnostics) {
   if (ubo_size_bytes > kMaxUboSizeBytes || texture_count > kMaxTextureBindings) {
+    push_pkg_diag(diagnostics, std::string(shader_label), 0, 0,
+                  "Shader resource quota exceeded (UBO <= 16384 B, textures <= 8)");
     return ErrorCode::unsupported_format;
   }
 
@@ -177,6 +278,8 @@ core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& ent
     }
     auto bytes = reader.read_file(path);
     if (!bytes) {
+      push_pkg_diag(diagnostics, std::string(shader_label), 0, 0,
+                    "Failed to read shader artifact '" + path + "'");
       return bytes.error();
     }
     dst = std::move(bytes.value());
@@ -188,9 +291,11 @@ core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& ent
     if (!st.ok()) {
       return st.error();
     }
+    std::string gate_err;
     const core::Status gate =
-        validate_spirv_binary(artifact.vulkan_spv, ubo_size_bytes, texture_count);
+        validate_spirv_binary(artifact.vulkan_spv, ubo_size_bytes, texture_count, &gate_err);
     if (!gate.ok()) {
+      push_pkg_diag(diagnostics, std::string(shader_label), 0, 0, std::move(gate_err));
       return gate.error();
     }
   }
@@ -206,6 +311,8 @@ core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& ent
   if (!entry.metal_msl.empty()) {
     auto bytes = reader.read_file(entry.metal_msl);
     if (!bytes) {
+      push_pkg_diag(diagnostics, std::string(shader_label), 0, 0,
+                    "Failed to read Metal shader '" + entry.metal_msl + "'");
       return bytes.error();
     }
     artifact.metal_msl = bytes_to_string(bytes.value());
@@ -214,8 +321,10 @@ core::Expected<ShaderArtifact> load_shader_artifact(const EffectShaderEntry& ent
   return artifact;
 }
 
-void collect_shader_hash_views(const EffectShaderEntry& entry, const ShaderArtifact& artifact,
-                               std::map<std::string, std::span<const std::byte>>& views) {
+void collect_shader_hash_views(
+    std::string_view shader_key, const EffectShaderEntry& entry, const ShaderArtifact& artifact,
+    const std::unordered_map<std::string, std::vector<std::byte>>& glsl_file_cache,
+    std::map<std::string, std::span<const std::byte>>& views) {
   if (!entry.vulkan_spv.empty()) {
     views.emplace(entry.vulkan_spv, std::span<const std::byte>(artifact.vulkan_spv));
   }
@@ -228,11 +337,68 @@ void collect_shader_hash_views(const EffectShaderEntry& entry, const ShaderArtif
   if (!entry.metal_msl.empty()) {
     views.emplace(entry.metal_msl, string_as_bytes(artifact.metal_msl));
   }
+  if (!entry.glsl.empty()) {
+    const auto it = glsl_file_cache.find(entry.glsl);
+    if (it != glsl_file_cache.end()) {
+      views.emplace(entry.glsl, std::span<const std::byte>(it->second));
+    }
+  }
+  if (!entry.glsl_source.empty()) {
+    views.emplace("__inline_glsl__:" + std::string(shader_key),
+                  string_as_bytes(entry.glsl_source));
+  }
 }
 
-core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader) {
+std::string compute_canonical_package_sha256(
+    std::string_view manifest_key, std::span<const std::byte> raw_manifest_bytes,
+    const EffectPackage& pkg,
+    const std::unordered_map<std::string, std::vector<std::byte>>& glsl_file_cache) {
+  std::map<std::string, std::span<const std::byte>> hash_views;
+  hash_views.emplace(std::string(manifest_key), raw_manifest_bytes);
+  if (!pkg.manifest.entry_shader.empty()) {
+    collect_shader_hash_views("entry_shader", pkg.manifest.entry_shader, pkg.entry_shader,
+                              glsl_file_cache, hash_views);
+  }
+  for (const auto& [shader_name, shader_entry] : pkg.manifest.shaders) {
+    const auto it = pkg.shaders.find(shader_name);
+    if (it != pkg.shaders.end()) {
+      collect_shader_hash_views(shader_name, shader_entry, it->second, glsl_file_cache, hash_views);
+    }
+  }
+  for (const auto& [asset_path, asset_bytes] : pkg.assets) {
+    hash_views.emplace(asset_path, std::span<const std::byte>(asset_bytes));
+  }
+  if (pkg.manifest.script.has_value()) {
+    hash_views.emplace(pkg.manifest.script->entry, string_as_bytes(pkg.script_source));
+  }
+
+  Sha256 hasher;
+  for (const auto& [rel_path, content] : hash_views) {
+    hasher.update(rel_path);
+    const std::byte sep = std::byte{0};
+    hasher.update(std::span<const std::byte>(&sep, 1U));
+    hash_u64_le(hasher, static_cast<std::uint64_t>(content.size()));
+    hasher.update(content);
+  }
+  return hasher.finalize_hex();
+}
+
+core::Expected<EffectPackage> assemble_package(
+    const IPackageFileReader& reader, std::vector<ShaderCompileDiagnostic>* diagnostics) {
+  std::string manifest_filename = "manifest.json";
+  bool is_package_json = false;
   auto manifest_bytes = reader.read_file("manifest.json");
+  if (!manifest_bytes && manifest_bytes.error() == ErrorCode::container_open_failed) {
+    auto pkg_json_bytes = reader.read_file("package.json");
+    if (pkg_json_bytes) {
+      manifest_bytes = std::move(pkg_json_bytes);
+      manifest_filename = "package.json";
+      is_package_json = true;
+    }
+  }
   if (!manifest_bytes) {
+    push_pkg_diag(diagnostics, "manifest.json", 0, 0,
+                  "Package missing manifest.json (and fallback package.json)");
     return manifest_bytes.error();
   }
 
@@ -243,8 +409,10 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
                              manifest_bytes.value().size());
 
   std::vector<std::string> warnings;
-  auto parsed_manifest = parse_effect_manifest(manifest_text, &warnings);
+  auto parsed_manifest = is_package_json ? parse_effect_package_json(manifest_text, &warnings)
+                                         : parse_effect_manifest(manifest_text, &warnings);
   if (!parsed_manifest) {
+    push_pkg_diag(diagnostics, manifest_filename, 0, 0, "Invalid effect manifest schema");
     return parsed_manifest.error();
   }
 
@@ -252,29 +420,178 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
   pkg.manifest = std::move(parsed_manifest.value());
   pkg.warnings = std::move(warnings);
 
-  if (!pkg.manifest.entry_shader.empty()) {
-    const std::uint32_t entry_ubo_size = pkg.manifest.shader_uniform_buffer("").size_bytes;
-    const auto entry_tex_count =
-        static_cast<std::uint32_t>(pkg.manifest.shader_textures("").size());
+  std::unordered_map<std::string, std::vector<std::byte>> glsl_file_cache;
+  auto read_glsl_file_cached = [&](const std::string& rel_path,
+                                   std::string_view shader_label) -> core::Expected<std::string> {
+    if (const auto hit = glsl_file_cache.find(rel_path); hit != glsl_file_cache.end()) {
+      return bytes_to_string(hit->second);
+    }
+    auto bytes = reader.read_file(rel_path);
+    if (!bytes) {
+      push_pkg_diag(diagnostics, std::string(shader_label), 0, 0,
+                    "Shader source file not found: '" + rel_path + "'");
+      return bytes.error();
+    }
+    const std::string text = bytes_to_string(bytes.value());
+    glsl_file_cache.emplace(rel_path, std::move(bytes.value()));
+    return text;
+  };
+
+  auto compile_or_load_entry =
+      [&](EffectShaderEntry& shader_entry, std::string_view shader_key,
+          bool is_top_entry) -> core::Expected<ShaderArtifact> {
+    const std::string label =
+        !shader_entry.glsl.empty()
+            ? shader_entry.glsl
+            : (shader_key.empty() ? std::string("entry_shader") : std::string(shader_key));
+
+    // 预读取明文 glsl 文件字节以纳入确定性 SHA-256（即使同时附带预编译产物）。
+    std::string glsl_text;
+    if (!shader_entry.glsl_source.empty()) {
+      glsl_text = shader_entry.glsl_source;
+    } else if (!shader_entry.glsl.empty()) {
+      auto loaded_glsl = read_glsl_file_cached(shader_entry.glsl, label);
+      if (!loaded_glsl) {
+        return loaded_glsl.error();
+      }
+      glsl_text = std::move(loaded_glsl.value());
+    }
+
+    const std::uint32_t existing_ubo_size =
+        pkg.manifest.shader_uniform_buffer(shader_key).size_bytes;
+    if (has_precompiled_fast_path(shader_entry, existing_ubo_size)) {
+      const auto tex_count =
+          static_cast<std::uint32_t>(pkg.manifest.shader_textures(shader_key).size());
+      return load_precompiled_shader_artifact(shader_entry, reader, existing_ubo_size, tex_count,
+                                              label, diagnostics);
+    }
+
+    // 明文编译 + 反射补齐慢路径
+    const auto merged_umap = build_merged_uniform_map(pkg.manifest, shader_entry);
+    const std::vector<EffectTextureSlot>* declared_tex = nullptr;
+    if (shader_entry.textures.has_value()) {
+      declared_tex = &(*shader_entry.textures);
+    } else if (pkg.manifest.has_explicit_textures) {
+      declared_tex = &pkg.manifest.textures;
+    }
+
+    ShaderCompileRequest req;
+    req.glsl_source = glsl_text;
+    req.shader_name = label;
+    req.entry_point = shader_entry.entry_point;
+    req.effect_kind = pkg.manifest.kind;
+    req.has_script = pkg.manifest.script.has_value();
+    req.params = pkg.manifest.params;
+    req.declared_textures = declared_tex;
+    req.uniform_map = merged_umap.empty() ? nullptr : &merged_umap;
+
+    auto compiled = compile_glsl_shader(req, diagnostics);
+    if (!compiled) {
+      return compiled.error();
+    }
+
+    ShaderArtifact artifact;
+    artifact.vulkan_spv = std::move(compiled.value().vulkan_spv);
+    artifact.metal_msl = std::move(compiled.value().metal_msl);
+    artifact.entry_point = std::move(compiled.value().entry_point);
+
+    if (!shader_entry.metal_macos_lib.empty()) {
+      auto bytes = reader.read_file(shader_entry.metal_macos_lib);
+      if (!bytes) return bytes.error();
+      artifact.metal_macos_lib = std::move(bytes.value());
+    }
+    if (!shader_entry.metal_ios_lib.empty()) {
+      auto bytes = reader.read_file(shader_entry.metal_ios_lib);
+      if (!bytes) return bytes.error();
+      artifact.metal_ios_lib = std::move(bytes.value());
+    }
+
+    // 回填反射出的 UniformBufferLayout 与自动推导的纹理槽位
+    if (is_top_entry) {
+      if (shader_entry.uniform_buffer.has_value() &&
+          shader_entry.uniform_buffer->size_bytes == 0U) {
+        shader_entry.uniform_buffer = std::move(compiled.value().uniform_buffer);
+      } else if (!shader_entry.uniform_buffer.has_value() &&
+                 pkg.manifest.uniform_buffer.size_bytes == 0U) {
+        pkg.manifest.uniform_buffer = std::move(compiled.value().uniform_buffer);
+      }
+      if (declared_tex == nullptr) {
+        pkg.manifest.textures = std::move(compiled.value().textures);
+        pkg.manifest.has_explicit_textures = true;
+      }
+    } else {
+      if (!shader_entry.uniform_buffer.has_value() ||
+          shader_entry.uniform_buffer->size_bytes == 0U) {
+        shader_entry.uniform_buffer = std::move(compiled.value().uniform_buffer);
+      }
+      if (declared_tex == nullptr) {
+        shader_entry.textures = std::move(compiled.value().textures);
+      }
+    }
+
+    return artifact;
+  };
+
+  // 1. 按字典序编译/加载多 Pass shaders 表（确保跨平台诊断顺序与哈希一致）。
+  if (!pkg.manifest.shaders.empty()) {
+    std::vector<std::string> sorted_names;
+    sorted_names.reserve(pkg.manifest.shaders.size());
+    for (const auto& [sname, _] : pkg.manifest.shaders) {
+      sorted_names.push_back(sname);
+    }
+    std::sort(sorted_names.begin(), sorted_names.end());
+    for (const std::string& sname : sorted_names) {
+      EffectShaderEntry& sentry = pkg.manifest.shaders.at(sname);
+      auto art = compile_or_load_entry(sentry, sname, /*is_top_entry=*/false);
+      if (!art) {
+        return art.error();
+      }
+      pkg.shaders.emplace(sname, std::move(art.value()));
+    }
+  }
+
+  // 2. 编译/加载 entry_shader（若引用了 shaders[entry_shader_ref] 则直接零开销共享产物与反射布局）。
+  if (!pkg.manifest.entry_shader_ref.empty()) {
+    const std::string& ref_name = pkg.manifest.entry_shader_ref;
+    const auto art_it = pkg.shaders.find(ref_name);
+    const auto ent_it = pkg.manifest.shaders.find(ref_name);
+    if (art_it == pkg.shaders.end() || ent_it == pkg.manifest.shaders.end()) {
+      return ErrorCode::invalid_argument;
+    }
+    pkg.entry_shader = art_it->second;
+    if (pkg.manifest.uniform_buffer.size_bytes == 0U &&
+        ent_it->second.uniform_buffer.has_value()) {
+      pkg.manifest.uniform_buffer = *ent_it->second.uniform_buffer;
+    }
+    if (!pkg.manifest.has_explicit_textures && ent_it->second.textures.has_value()) {
+      pkg.manifest.textures = *ent_it->second.textures;
+      pkg.manifest.has_explicit_textures = true;
+    }
+  } else if (!pkg.manifest.entry_shader.empty()) {
     auto entry_art =
-        load_shader_artifact(pkg.manifest.entry_shader, reader, entry_ubo_size, entry_tex_count);
+        compile_or_load_entry(pkg.manifest.entry_shader, "", /*is_top_entry=*/true);
     if (!entry_art) {
       return entry_art.error();
     }
     pkg.entry_shader = std::move(entry_art.value());
   }
 
-  for (const auto& [shader_name, shader_entry] : pkg.manifest.shaders) {
-    const std::uint32_t shader_ubo_size =
-        pkg.manifest.shader_uniform_buffer(shader_name).size_bytes;
-    const auto shader_tex_count =
-        static_cast<std::uint32_t>(pkg.manifest.shader_textures(shader_name).size());
-    auto art =
-        load_shader_artifact(shader_entry, reader, shader_ubo_size, shader_tex_count);
-    if (!art) {
-      return art.error();
+  // 校验反射回填后的所有 (UBO, textures) 无槽位冲突。
+  if (!pkg.manifest.entry_shader.empty()) {
+    if (has_ubo_texture_collision(pkg.manifest.shader_uniform_buffer(""),
+                                  pkg.manifest.shader_textures(""))) {
+      push_pkg_diag(diagnostics, "entry_shader", 0, 0,
+                    "UBO binding collides with texture binding");
+      return ErrorCode::invalid_argument;
     }
-    pkg.shaders.emplace(shader_name, std::move(art.value()));
+  }
+  for (const auto& [shader_name, _] : pkg.manifest.shaders) {
+    if (has_ubo_texture_collision(pkg.manifest.shader_uniform_buffer(shader_name),
+                                  pkg.manifest.shader_textures(shader_name))) {
+      push_pkg_diag(diagnostics, shader_name, 0, 0,
+                    "UBO binding collides with texture binding");
+      return ErrorCode::invalid_argument;
+    }
   }
 
   auto load_package_assets_from_slots =
@@ -283,6 +600,8 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
       if (tex.source == TextureSource::package_asset && !pkg.assets.contains(tex.path)) {
         auto asset_bytes = reader.read_file(tex.path);
         if (!asset_bytes) {
+          push_pkg_diag(diagnostics, tex.path, 0, 0,
+                        "Package asset file not found: '" + tex.path + "'");
           return asset_bytes.error();
         }
         pkg.assets.emplace(tex.path, std::move(asset_bytes.value()));
@@ -313,43 +632,20 @@ core::Expected<EffectPackage> assemble_package(const IPackageFileReader& reader)
   if (pkg.manifest.script.has_value()) {
     auto script_bytes = reader.read_file(pkg.manifest.script->entry);
     if (!script_bytes) {
+      push_pkg_diag(diagnostics, pkg.manifest.script->entry, 0, 0,
+                    "Declared Lua script file not found: '" + pkg.manifest.script->entry + "'");
       return script_bytes.error();
     }
     if (script_bytes.value().size() > kMaxScriptFileBytes) {
+      push_pkg_diag(diagnostics, pkg.manifest.script->entry, 0, 0,
+                    "Lua script exceeds 1 MiB limit");
       return ErrorCode::container_read_failed;
     }
     pkg.script_source = bytes_to_string(script_bytes.value());
   }
 
-  // 零拷贝规范化内容指纹：按相对路径字典序将全部参与包语义的文件视图喂入 SHA-256。
-  std::map<std::string, std::span<const std::byte>> hash_views;
-  hash_views.emplace("manifest.json", std::span<const std::byte>(manifest_bytes.value()));
-  if (!pkg.manifest.entry_shader.empty()) {
-    collect_shader_hash_views(pkg.manifest.entry_shader, pkg.entry_shader, hash_views);
-  }
-  for (const auto& [shader_name, shader_entry] : pkg.manifest.shaders) {
-    const auto it = pkg.shaders.find(shader_name);
-    if (it != pkg.shaders.end()) {
-      collect_shader_hash_views(shader_entry, it->second, hash_views);
-    }
-  }
-  for (const auto& [asset_path, asset_bytes] : pkg.assets) {
-    hash_views.emplace(asset_path, std::span<const std::byte>(asset_bytes));
-  }
-  if (pkg.manifest.script.has_value()) {
-    hash_views.emplace(pkg.manifest.script->entry, string_as_bytes(pkg.script_source));
-  }
-
-  Sha256 hasher;
-  for (const auto& [rel_path, content] : hash_views) {
-    hasher.update(rel_path);
-    const std::byte sep = std::byte{0};
-    hasher.update(std::span<const std::byte>(&sep, 1U));
-    hash_u64_le(hasher, static_cast<std::uint64_t>(content.size()));
-    hasher.update(content);
-  }
-  pkg.sha256 = hasher.finalize_hex();
-
+  pkg.sha256 = compute_canonical_package_sha256(manifest_filename, manifest_bytes.value(), pkg,
+                                                glsl_file_cache);
   return pkg;
 }
 
@@ -421,55 +717,495 @@ std::string normalize_cache_path(const std::filesystem::path& path) {
   return canon.generic_string();
 }
 
+std::string strip_shader_extension_stem(std::string_view rel_path,
+                                        std::string_view fallback_stem) {
+  if (rel_path.empty()) {
+    return std::string(fallback_stem);
+  }
+  const std::size_t slash = rel_path.find_last_of('/');
+  const std::size_t dot = rel_path.find_last_of('.');
+  if (dot != std::string_view::npos && (slash == std::string_view::npos || dot > slash + 1U)) {
+    return std::string(rel_path.substr(0U, dot));
+  }
+  return std::string(rel_path);
+}
+
+core::Expected<std::vector<std::byte>> build_deterministic_zip_bytes(
+    const std::map<std::string, std::vector<std::byte>>& sorted_entries) {
+  mz_zip_archive zip{};
+  if (mz_zip_writer_init_heap(&zip, 0U, 4096U) == 0) {
+    return ErrorCode::container_write_failed;
+  }
+
+  for (const auto& [arc_name, content] : sorted_entries) {
+    if (!is_safe_relative_package_path(arc_name)) {
+      mz_zip_writer_end(&zip);
+      return ErrorCode::invalid_argument;
+    }
+    std::byte dummy{0};
+    const void* ptr = content.empty() ? static_cast<const void*>(&dummy)
+                                      : static_cast<const void*>(content.data());
+    if (mz_zip_writer_add_mem(&zip, arc_name.c_str(), ptr, content.size(), MZ_BEST_COMPRESSION) ==
+        0) {
+      mz_zip_writer_end(&zip);
+      return ErrorCode::container_write_failed;
+    }
+  }
+
+  void* heap_buf = nullptr;
+  std::size_t heap_size = 0U;
+  if (mz_zip_writer_finalize_heap_archive(&zip, &heap_buf, &heap_size) == 0 ||
+      heap_buf == nullptr) {
+    if (heap_buf != nullptr) {
+      std::free(heap_buf);
+    }
+    mz_zip_writer_end(&zip);
+    return ErrorCode::container_write_failed;
+  }
+  mz_zip_writer_end(&zip);
+
+  std::vector<std::byte> out(heap_size);
+  if (heap_size > 0U) {
+    std::memcpy(out.data(), heap_buf, heap_size);
+  }
+  std::free(heap_buf);
+  return out;
+}
+
 }  // namespace
 
 core::Expected<EffectPackage> load_effect_package_from_directory(
-    const std::filesystem::path& dir_path) {
+    const std::filesystem::path& dir_path, std::vector<ShaderCompileDiagnostic>* diagnostics) {
   std::error_code ec;
   if (!std::filesystem::is_directory(dir_path, ec) || ec) {
+    push_pkg_diag(diagnostics, dir_path.generic_string(), 0, 0, "Directory not found");
     return ErrorCode::container_open_failed;
   }
   const std::filesystem::path canonical_root = std::filesystem::weakly_canonical(dir_path, ec);
   if (ec) {
+    push_pkg_diag(diagnostics, dir_path.generic_string(), 0, 0, "Failed to resolve directory path");
     return ErrorCode::container_open_failed;
   }
   DirectoryFileReader reader(canonical_root);
-  return assemble_package(reader);
+  return assemble_package(reader, diagnostics);
 }
 
 core::Expected<EffectPackage> load_effect_package_from_zip_bytes(
-    std::span<const std::byte> zip_bytes) {
+    std::span<const std::byte> zip_bytes, std::vector<ShaderCompileDiagnostic>* diagnostics) {
   if (zip_bytes.empty()) {
+    push_pkg_diag(diagnostics, ".yafx", 0, 0, "ZIP archive bytes are empty");
     return ErrorCode::invalid_argument;
   }
   ScopedZipReader zip_reader;
   if (!zip_reader.init_mem(zip_bytes)) {
+    push_pkg_diag(diagnostics, ".yafx", 0, 0, "Invalid or corrupted ZIP archive");
     return ErrorCode::container_open_failed;
   }
   auto extracted = extract_zip_archive(*zip_reader.get());
   if (!extracted) {
+    push_pkg_diag(diagnostics, ".yafx", 0, 0, "ZIP archive failed security extraction check");
     return extracted.error();
   }
   ZipMemoryReader reader(std::move(extracted.value()));
-  return assemble_package(reader);
+  return assemble_package(reader, diagnostics);
 }
 
 core::Expected<EffectPackage> load_effect_package_from_zip_file(
-    const std::filesystem::path& zip_path) {
+    const std::filesystem::path& zip_path, std::vector<ShaderCompileDiagnostic>* diagnostics) {
   auto zip_bytes =
       read_regular_file_bytes(zip_path, kMaxTotalUncompressedBytes, /*allow_empty=*/false);
   if (!zip_bytes) {
+    push_pkg_diag(diagnostics, zip_path.generic_string(), 0, 0, "Failed to open .yafx archive");
     return zip_bytes.error();
   }
-  return load_effect_package_from_zip_bytes(zip_bytes.value());
+  return load_effect_package_from_zip_bytes(zip_bytes.value(), diagnostics);
 }
 
-core::Expected<EffectPackage> load_effect_package(const std::filesystem::path& path) {
+core::Expected<EffectPackage> load_effect_package(
+    const std::filesystem::path& path, std::vector<ShaderCompileDiagnostic>* diagnostics) {
   std::error_code ec;
   if (std::filesystem::is_directory(path, ec) && !ec) {
-    return load_effect_package_from_directory(path);
+    return load_effect_package_from_directory(path, diagnostics);
   }
-  return load_effect_package_from_zip_file(path);
+  return load_effect_package_from_zip_file(path, diagnostics);
+}
+
+core::Expected<EffectPackage> compile_inline_effect_package(
+    const InlineEffectSpec& spec, std::vector<ShaderCompileDiagnostic>* diagnostics) {
+  if (spec.id.empty() || spec.version.empty()) {
+    push_pkg_diag(diagnostics, "inline_effect", 0, 0,
+                  "InlineEffectSpec requires non-empty id and version");
+    return ErrorCode::invalid_argument;
+  }
+  if (spec.glsl_source.empty() && spec.entry_shader_name.empty() && spec.shaders.empty()) {
+    push_pkg_diag(diagnostics, "inline_effect", 0, 0,
+                  "InlineEffectSpec must provide glsl_source or named shaders");
+    return ErrorCode::invalid_argument;
+  }
+
+  auto check_pad = [](double v) noexcept {
+    return v >= 0.0 && v <= kMaxBoundsPaddingPx;
+  };
+  if (!check_pad(spec.bounds_padding.top) || !check_pad(spec.bounds_padding.right) ||
+      !check_pad(spec.bounds_padding.bottom) || !check_pad(spec.bounds_padding.left)) {
+    push_pkg_diag(diagnostics, "inline_effect", 0, 0, "bounds_padding out of [0, 2048] range");
+    return ErrorCode::invalid_argument;
+  }
+
+  EffectManifest manifest;
+  manifest.schema_version = kSupportedManifestSchemaVersion;
+  manifest.id = spec.id;
+  manifest.version = spec.version;
+  manifest.kind = spec.kind;
+  manifest.bounds_padding = spec.bounds_padding;
+  manifest.params = spec.params;
+  manifest.textures = spec.textures;
+  manifest.has_explicit_textures = spec.has_explicit_textures || !spec.textures.empty();
+
+  for (const auto& [k, v] : spec.uniform_map) {
+    manifest.uniform_map.emplace_back(k, v);
+  }
+  std::sort(manifest.uniform_map.begin(), manifest.uniform_map.end());
+
+  if (!spec.script_source.empty()) {
+    if (spec.script_source.size() > kMaxScriptFileBytes || spec.script_function.empty()) {
+      push_pkg_diag(diagnostics, "inline_script.lua", 0, 0,
+                    "Invalid Lua script size or empty function name");
+      return ErrorCode::invalid_argument;
+    }
+    manifest.script = EffectScriptDecl{
+        .engine = "lua54",
+        .entry = "scripts/inline.lua",
+        .function = spec.script_function,
+    };
+  }
+
+  for (const auto& [sname, sspec] : spec.shaders) {
+    if (sname.empty() || sspec.glsl_source.empty()) {
+      push_pkg_diag(diagnostics, sname, 0, 0, "Inline named shader missing name or glsl_source");
+      return ErrorCode::invalid_argument;
+    }
+    EffectShaderEntry sentry;
+    sentry.glsl_source = sspec.glsl_source;
+    sentry.entry_point = sspec.entry_point.empty() ? std::string("frag_main") : sspec.entry_point;
+    sentry.textures = sspec.textures;
+    for (const auto& [uk, uv] : sspec.uniform_map) {
+      sentry.uniform_map.emplace_back(uk, uv);
+    }
+    std::sort(sentry.uniform_map.begin(), sentry.uniform_map.end());
+    manifest.shaders.emplace(sname, std::move(sentry));
+  }
+
+  if (!spec.entry_shader_name.empty()) {
+    const auto it = manifest.shaders.find(spec.entry_shader_name);
+    if (it == manifest.shaders.end()) {
+      push_pkg_diag(diagnostics, spec.entry_shader_name, 0, 0,
+                    "entry_shader_name '" + spec.entry_shader_name + "' not found in shaders");
+      return ErrorCode::invalid_argument;
+    }
+    manifest.entry_shader_ref = spec.entry_shader_name;
+    manifest.entry_shader.glsl_source = it->second.glsl_source;
+    manifest.entry_shader.entry_point = it->second.entry_point;
+  } else if (!spec.glsl_source.empty()) {
+    manifest.entry_shader.glsl_source = spec.glsl_source;
+    manifest.entry_shader.entry_point =
+        spec.entry_point.empty() ? std::string("frag_main") : spec.entry_point;
+  }
+
+  std::unordered_map<std::string, std::vector<std::byte>> mem_files;
+  for (const auto& [asset_path, asset_bytes] : spec.assets) {
+    if (!is_safe_relative_package_path(asset_path)) {
+      push_pkg_diag(diagnostics, asset_path, 0, 0, "Unsafe inline asset relative path");
+      return ErrorCode::invalid_argument;
+    }
+    mem_files.emplace(asset_path, asset_bytes);
+  }
+  if (manifest.script.has_value()) {
+    mem_files.emplace(manifest.script->entry, string_to_bytes_vec(spec.script_source));
+  }
+
+  const std::string serialized_manifest =
+      serialize_effect_manifest_json(manifest, /*include_uniform_buffer=*/false);
+  mem_files.emplace("manifest.json", string_to_bytes_vec(serialized_manifest));
+
+  ZipMemoryReader reader(std::move(mem_files));
+  auto assembled = assemble_package(reader, diagnostics);
+  if (!assembled) {
+    return assembled.error();
+  }
+
+  // 若内联规格包含 Lua 5.4 脚本，执行即时沙箱语法与契约预检。
+  if (assembled.value().manifest.script.has_value()) {
+    LuaEffectParamEvaluator lua_eval;
+    const SystemUniforms probe_sys{
+        .progress = 0.5F,
+        .duration_sec = 1.0F,
+        .width = 1920.0F,
+        .height = 1080.0F,
+    };
+    const auto eval_res =
+        lua_eval.evaluate(assembled.value(), probe_sys, EvaluatedArgs{}, /*working_color_is_linear=*/true);
+    if (!eval_res) {
+      const std::string err = lua_eval.last_error_message();
+      push_pkg_diag(diagnostics, assembled.value().manifest.script->entry,
+                    extract_lua_error_line(err), 0, err);
+      return eval_res.error();
+    }
+  }
+
+  return assembled;
+}
+
+core::Expected<std::vector<std::byte>> pack_effect_package_to_zip_bytes(
+    const std::filesystem::path& src_dir, EffectPackMode mode,
+    std::vector<ShaderCompileDiagnostic>* diagnostics) {
+  auto loaded = load_effect_package_from_directory(src_dir, diagnostics);
+  if (!loaded) {
+    return loaded.error();
+  }
+  const EffectPackage& pkg = loaded.value();
+
+  // Lua 5.4 脚本语法与输出结构预检（确保打包产出的 .yafx 脚本 100% 合法可运行）。
+  if (pkg.manifest.script.has_value()) {
+    LuaEffectParamEvaluator lua_eval;
+    const SystemUniforms probe_sys{
+        .progress = 0.5F,
+        .duration_sec = 1.0F,
+        .width = 1920.0F,
+        .height = 1080.0F,
+    };
+    const auto eval_res =
+        lua_eval.evaluate(pkg, probe_sys, EvaluatedArgs{}, /*working_color_is_linear=*/true);
+    if (!eval_res) {
+      const std::string err = lua_eval.last_error_message();
+      push_pkg_diag(diagnostics, pkg.manifest.script->entry, extract_lua_error_line(err), 0, err);
+      return eval_res.error();
+    }
+  }
+
+  std::error_code ec;
+  const std::filesystem::path canonical_root = std::filesystem::weakly_canonical(src_dir, ec);
+  if (ec) {
+    return ErrorCode::container_open_failed;
+  }
+  DirectoryFileReader dir_reader(canonical_root);
+
+  std::map<std::string, std::vector<std::byte>> archive_entries;
+
+  // 1. 收集所有已声明的 package_asset 以及 assets/ 目录下的其它非隐藏文件（对齐 tools/pack_yafx.py）。
+  for (const auto& [asset_path, asset_bytes] : pkg.assets) {
+    archive_entries[asset_path] = asset_bytes;
+  }
+  const std::filesystem::path assets_dir = canonical_root / "assets";
+  if (std::filesystem::is_directory(assets_dir, ec) && !ec) {
+    for (const auto& dir_entry : std::filesystem::recursive_directory_iterator(assets_dir, ec)) {
+      if (ec) break;
+      if (!dir_entry.is_regular_file(ec) || ec) continue;
+      const std::string fname = dir_entry.path().filename().generic_string();
+      if (fname.empty() || fname.front() == '.') continue;
+      const std::string rel =
+          std::filesystem::relative(dir_entry.path(), canonical_root, ec).generic_string();
+      if (ec || !is_safe_relative_package_path(rel)) continue;
+      if (!archive_entries.contains(rel)) {
+        auto bytes = dir_reader.read_file(rel);
+        if (!bytes) return bytes.error();
+        archive_entries.emplace(rel, std::move(bytes.value()));
+      }
+    }
+  }
+
+  // 2. 收集可选 Lua 脚本源码。
+  if (pkg.manifest.script.has_value()) {
+    archive_entries[pkg.manifest.script->entry] = string_to_bytes_vec(pkg.script_source);
+  }
+
+  // 3. 按模式写出着色器产物与规范化 manifest.json。
+  EffectManifest out_manifest = pkg.manifest;
+  const std::string entry_ref = out_manifest.entry_shader_ref;
+  out_manifest.entry_shader_ref.clear();
+
+  if (mode == EffectPackMode::precompiled) {
+    out_manifest.uniform_map.clear();
+    std::unordered_set<std::string> seen_stems;
+
+    std::vector<std::string> sorted_names;
+    sorted_names.reserve(out_manifest.shaders.size());
+    for (const auto& [sname, _] : out_manifest.shaders) {
+      sorted_names.push_back(sname);
+    }
+    std::sort(sorted_names.begin(), sorted_names.end());
+
+    for (const std::string& sname : sorted_names) {
+      EffectShaderEntry& sentry = out_manifest.shaders.at(sname);
+      const ShaderArtifact& sart = pkg.shaders.at(sname);
+      const std::string src_hint =
+          !sentry.glsl.empty() ? sentry.glsl : sentry.vulkan_spv;
+      const std::string stem = strip_shader_extension_stem(src_hint, "shaders/" + sname);
+      if (!seen_stems.insert(stem).second) {
+        push_pkg_diag(diagnostics, sname, 0, 0,
+                      "Duplicate shader output stem '" + stem + "'");
+        return ErrorCode::invalid_argument;
+      }
+      const std::string spv_rel = stem + ".spv";
+      const std::string msl_rel = stem + ".metal";
+      archive_entries[spv_rel] = sart.vulkan_spv;
+      archive_entries[msl_rel] = string_to_bytes_vec(sart.metal_msl);
+
+      sentry.vulkan_spv = spv_rel;
+      sentry.metal_msl = msl_rel;
+      if (!sart.metal_macos_lib.empty() && !sentry.metal_macos_lib.empty()) {
+        archive_entries[sentry.metal_macos_lib] = sart.metal_macos_lib;
+      } else {
+        sentry.metal_macos_lib.clear();
+      }
+      if (!sart.metal_ios_lib.empty() && !sentry.metal_ios_lib.empty()) {
+        archive_entries[sentry.metal_ios_lib] = sart.metal_ios_lib;
+      } else {
+        sentry.metal_ios_lib.clear();
+      }
+      sentry.glsl.clear();
+      sentry.glsl_source.clear();
+      sentry.uniform_map.clear();
+      if (!sentry.uniform_buffer.has_value()) {
+        sentry.uniform_buffer = pkg.manifest.shader_uniform_buffer(sname);
+      }
+    }
+
+    if (!entry_ref.empty()) {
+      const EffectShaderEntry& ref_out = out_manifest.shaders.at(entry_ref);
+      EffectShaderEntry entry_out;
+      entry_out.vulkan_spv = ref_out.vulkan_spv;
+      entry_out.metal_macos_lib = ref_out.metal_macos_lib;
+      entry_out.metal_ios_lib = ref_out.metal_ios_lib;
+      entry_out.metal_msl = ref_out.metal_msl;
+      entry_out.entry_point = ref_out.entry_point;
+      if (out_manifest.entry_shader.textures.has_value()) {
+        entry_out.textures = out_manifest.entry_shader.textures;
+      }
+      out_manifest.entry_shader = std::move(entry_out);
+    } else if (!out_manifest.entry_shader.empty()) {
+      EffectShaderEntry& eentry = out_manifest.entry_shader;
+      const std::string src_hint =
+          !eentry.glsl.empty() ? eentry.glsl : eentry.vulkan_spv;
+      const std::string stem = strip_shader_extension_stem(src_hint, "shaders/main");
+      const std::string spv_rel = stem + ".spv";
+      const std::string msl_rel = stem + ".metal";
+      archive_entries[spv_rel] = pkg.entry_shader.vulkan_spv;
+      archive_entries[msl_rel] = string_to_bytes_vec(pkg.entry_shader.metal_msl);
+
+      eentry.vulkan_spv = spv_rel;
+      eentry.metal_msl = msl_rel;
+      if (!pkg.entry_shader.metal_macos_lib.empty() && !eentry.metal_macos_lib.empty()) {
+        archive_entries[eentry.metal_macos_lib] = pkg.entry_shader.metal_macos_lib;
+      } else {
+        eentry.metal_macos_lib.clear();
+      }
+      if (!pkg.entry_shader.metal_ios_lib.empty() && !eentry.metal_ios_lib.empty()) {
+        archive_entries[eentry.metal_ios_lib] = pkg.entry_shader.metal_ios_lib;
+      } else {
+        eentry.metal_ios_lib.clear();
+      }
+      eentry.glsl.clear();
+      eentry.glsl_source.clear();
+      eentry.uniform_map.clear();
+    }
+
+    const std::string manifest_json =
+        serialize_effect_manifest_json(out_manifest, /*include_uniform_buffer=*/true);
+    archive_entries["manifest.json"] = string_to_bytes_vec(manifest_json);
+  } else {
+    // EffectPackMode::source — 仅打包明文 .frag、Lua 脚本、素材与精简 manifest.json
+    auto emit_source_shader = [&](EffectShaderEntry& sentry,
+                                  const std::string& fallback_rel) -> core::Status {
+      std::string glsl_rel = sentry.glsl.empty() ? fallback_rel : sentry.glsl;
+      if (!is_safe_relative_package_path(glsl_rel)) {
+        return ErrorCode::invalid_argument;
+      }
+      if (!sentry.glsl_source.empty()) {
+        archive_entries[glsl_rel] = string_to_bytes_vec(sentry.glsl_source);
+      } else if (!sentry.glsl.empty()) {
+        auto raw = dir_reader.read_file(sentry.glsl);
+        if (!raw) {
+          push_pkg_diag(diagnostics, sentry.glsl, 0, 0,
+                        "Source packing requires plaintext GLSL file '" + sentry.glsl + "'");
+          return raw.error();
+        }
+        archive_entries[glsl_rel] = std::move(raw.value());
+      } else {
+        push_pkg_diag(diagnostics, fallback_rel, 0, 0,
+                      "Cannot pack in '--mode source': package has no plaintext GLSL shader");
+        return ErrorCode::invalid_argument;
+      }
+      sentry.glsl = glsl_rel;
+      sentry.glsl_source.clear();
+      sentry.vulkan_spv.clear();
+      sentry.metal_macos_lib.clear();
+      sentry.metal_ios_lib.clear();
+      sentry.metal_msl.clear();
+      sentry.uniform_buffer.reset();
+      return {};
+    };
+
+    for (auto& [sname, sentry] : out_manifest.shaders) {
+      const core::Status st = emit_source_shader(sentry, "shaders/" + sname + ".frag");
+      if (!st.ok()) {
+        return st.error();
+      }
+    }
+
+    if (!entry_ref.empty()) {
+      out_manifest.entry_shader = EffectShaderEntry{};
+      out_manifest.entry_shader_ref = entry_ref;
+    } else if (!out_manifest.entry_shader.empty()) {
+      const core::Status st = emit_source_shader(out_manifest.entry_shader, "shaders/main.frag");
+      if (!st.ok()) {
+        return st.error();
+      }
+    }
+
+    out_manifest.uniform_buffer = UniformBufferLayout{};
+    const std::string manifest_json =
+        serialize_effect_manifest_json(out_manifest, /*include_uniform_buffer=*/false);
+    archive_entries["manifest.json"] = string_to_bytes_vec(manifest_json);
+  }
+
+  return build_deterministic_zip_bytes(archive_entries);
+}
+
+core::Status pack_effect_package_to_file(const std::filesystem::path& src_dir,
+                                         const std::filesystem::path& out_yafx_path,
+                                         EffectPackMode mode,
+                                         std::vector<ShaderCompileDiagnostic>* diagnostics) {
+  if (out_yafx_path.empty()) {
+    return ErrorCode::invalid_argument;
+  }
+  auto zip_bytes = pack_effect_package_to_zip_bytes(src_dir, mode, diagnostics);
+  if (!zip_bytes) {
+    return zip_bytes.error();
+  }
+
+  std::error_code ec;
+  const std::filesystem::path parent = out_yafx_path.parent_path();
+  if (!parent.empty()) {
+    std::filesystem::create_directories(parent, ec);
+    if (ec) {
+      return ErrorCode::container_write_failed;
+    }
+  }
+
+  std::ofstream ofs(out_yafx_path, std::ios::binary | std::ios::trunc);
+  if (!ofs.is_open()) {
+    return ErrorCode::container_open_failed;
+  }
+  if (!zip_bytes.value().empty()) {
+    ofs.write(reinterpret_cast<const char*>(zip_bytes.value().data()),
+              static_cast<std::streamsize>(zip_bytes.value().size()));
+  }
+  ofs.flush();
+  if (!ofs.good()) {
+    return ErrorCode::container_write_failed;
+  }
+  return {};
 }
 
 // ---- EffectPackageRegistry -----------------------------------------------

@@ -94,6 +94,10 @@ core::Status validate_spirv_binary(std::span<const std::byte> spv_bytes,
   }
 
   const std::size_t total_words = spv_bytes.size() / 4U;
+  if (total_words > kMaxSpirvWords) {
+    return fail(error_detail, "SPIR-V word count " + std::to_string(total_words) +
+                                  " exceeds max allowed " + std::to_string(kMaxSpirvWords));
+  }
   std::size_t cursor = 5U;
   while (cursor < total_words) {
     const std::uint32_t header = read_le32(spv_bytes, cursor);

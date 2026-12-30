@@ -225,6 +225,9 @@ ExitCode dispatch_cli(CliContext& ctx, const std::vector<std::string>& args) {
   if (cmd == "audio") {
     return cmd_audio(ctx, args);
   }
+  if (cmd == "effect") {
+    return cmd_effect(ctx, args);
+  }
 
   return ctx.emit_error(ctx.effective_json(args), cmd, "unknown_command",
                         "unknown command: " + cmd, ExitCode::usage_error);

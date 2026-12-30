@@ -11,6 +11,7 @@ add_library(yacut_cli_core STATIC
   cli_tokenizer.cpp
   cmd_audio.cpp
   cmd_draft.cpp
+  cmd_effect.cpp
   cmd_info.cpp
   cmd_media.cpp
   cmd_validate_fonts.cpp

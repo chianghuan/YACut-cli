@@ -94,6 +94,8 @@ add_subdirectory(third_party/freetype)
 add_subdirectory(third_party/harfbuzz)
 add_subdirectory(third_party/sheenbidi)
 add_subdirectory(third_party/libunibreak)
+add_subdirectory(third_party/spirv_cross)
+add_subdirectory(third_party/glslang)
 add_subdirectory(src/yacut)
 
 if(YACUT_BUILD_DESKTOP_PREVIEW)

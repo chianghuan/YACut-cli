@@ -112,6 +112,8 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `inspect-video <file|draft.json> -o <out_path_or_dir> [--at <ms> | --range <start:end:step> | --keyframes | --contact-sheet <cols>x<rows>] [--format png|jpg|webp] [--resource-root <dir>] [--json]` — Capture frame(s) or contact sheets for visual inspection.
 - `extract-audio <file|draft.json> -o <out.wav|out.m4a> [--preset <id>] [--sample-rate <N>] [--channels <N>] [--resource-root <dir>] [--json]` — Extract audio track (defaults to 16kHz mono WAV for ASR, or M4A AAC).
 - `audio analyze <file> [--silence-db N] [--min-silence-ms N] [--peak-ms N] [--json]` — Measure EBU R128 loudness (LUFS/dBTP), waveform peaks, and silence segments.
+- `effect check <path> [--json]` — Compile and validate a `.yafx` archive, source effect directory (`manifest.json` / `package.json`), or standalone `.frag` GLSL shader, reporting reflected `std140` UBO offsets, texture slots, and line-mapped diagnostics.
+- `effect pack <src_dir> -o <out.yafx> [--mode precompiled|source] [--json]` — Deterministically compile and pack a `.yafx` effect package with zero external tools.
 - `validate <draft.json> [--resource-root <dir>] [--workflow <id>] [--preset <id>] [--strict-portable] [--json]` — Validate Draft v1 JSON schema, asset existence, glyph coverage, and preset preflight compatibility.
 - `export <draft.json> -o <out> [--workflow <id>] [--preset <id>] [--width N] [--height N] [--fps N/D] [--bitrate N] [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu] [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt] [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>] [--resource-root <dir>] [--json]` — Render and export a Draft v1 project.
 
@@ -149,7 +151,10 @@ void print_usage(CliContext& ctx) {
       << "      [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
       << "      [--resource-root <dir>] [--json]\n"
       << "  yacut audio analyze <file> [--silence-db N] [--min-silence-ms N]\n"
-      << "      [--peak-ms N] [--json]\n";
+      << "      [--peak-ms N] [--json]\n"
+      << "  yacut effect check <path> [--json]\n"
+      << "  yacut effect pack <src_dir> -o <out.yafx>\n"
+      << "      [--mode precompiled|source] [--json]\n";
   ctx.write_stdout(out.str());
 }
 
