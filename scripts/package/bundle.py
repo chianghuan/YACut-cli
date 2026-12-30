@@ -801,6 +801,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         sym = _strip_binary(exe_path, system, is_shared_lib=False, symbols_dir=symbols_dir)
         if sym is not None:
             detached_symbols.append(sym)
+        stripped_seen: Set[pathlib.Path] = set()
         for lib_candidate in (
             output_dir / "bin" / "libyacut.dll",
             output_dir / "bin" / "yacut.dll",
@@ -808,8 +809,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             output_dir / "lib" / "libyacut.dylib",
         ):
             if lib_candidate.is_file():
+                real_lib = lib_candidate.resolve()
+                if real_lib in stripped_seen:
+                    continue
+                stripped_seen.add(real_lib)
                 sym = _strip_binary(
-                    lib_candidate, system, is_shared_lib=True, symbols_dir=symbols_dir
+                    real_lib, system, is_shared_lib=True, symbols_dir=symbols_dir
                 )
                 if sym is not None:
                     detached_symbols.append(sym)

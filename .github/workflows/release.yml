@@ -129,7 +129,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/skia/prebuilt
-          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**', 'third_party/skia/shim/**', 'third_party/freetype/include/**', 'third_party/freetype/config/**') }}
 
       - name: Build prebuilt Skia (Unix)
         if: runner.os != 'Windows' && steps.skia-cache.outputs.cache-hit != 'true'

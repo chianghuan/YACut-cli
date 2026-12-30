@@ -101,17 +101,6 @@ if(APPLE)
     "$<BUILD_INTERFACE:-Wl,-load_hidden,${YACUT_SKIA_LIBRARY}>"
     "$<INSTALL_INTERFACE:-Wl,-load_hidden,$<INSTALL_PREFIX>/lib/yacut_internal/${_yacut_skia_lib_name}>"
   )
-else()
-  target_link_libraries(yacut_skia INTERFACE
-    "$<BUILD_INTERFACE:${YACUT_SKIA_LIBRARY}>"
-    "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/yacut_internal/${_yacut_skia_lib_name}>"
-  )
-  if(UNIX)
-    target_link_options(yacut_skia INTERFACE "-Wl,--exclude-libs,${_yacut_skia_lib_name}")
-  endif()
-endif()
-
-if(APPLE)
   target_link_libraries(yacut_skia INTERFACE
     "-framework CoreFoundation"
     "-framework CoreGraphics"
@@ -124,14 +113,36 @@ if(APPLE)
   if(NOT IOS)
     target_link_libraries(yacut_skia INTERFACE "-framework ApplicationServices")
   endif()
-elseif(WIN32)
-  target_link_libraries(yacut_skia INTERFACE dwrite gdi32 ole32 user32 fontsub)
-elseif(ANDROID)
-  target_link_libraries(yacut_skia INTERFACE yacut_freetype z log android)
-elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
-  target_link_libraries(yacut_skia INTERFACE yacut_freetype z)
-elseif(UNIX)
-  target_link_libraries(yacut_skia INTERFACE yacut_freetype z pthread ${CMAKE_DL_LIBS})
+else()
+  add_library(yacut_skia_prebuilt STATIC IMPORTED GLOBAL)
+  set_target_properties(yacut_skia_prebuilt PROPERTIES
+    IMPORTED_LOCATION "${YACUT_SKIA_LIBRARY}"
+  )
+  if(WIN32)
+    set(_yacut_skia_sys_deps dwrite gdi32 ole32 user32 fontsub)
+  elseif(ANDROID)
+    set(_yacut_skia_sys_deps yacut_freetype z log android)
+  elseif(OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS")
+    set(_yacut_skia_sys_deps yacut_freetype z)
+  elseif(UNIX)
+    set(_yacut_skia_sys_deps yacut_freetype z pthread ${CMAKE_DL_LIBS})
+  endif()
+  # 将 yacut_freetype 等下游依赖挂在 IMPORTED STATIC 目标上，确保 GNU ld 单遍链接时
+  # libyacut_freetype.a 始终排在 libyacut_skia.a 之后，避免 SkFontHost_FreeType 未定义符号。
+  target_link_libraries(yacut_skia_prebuilt INTERFACE ${_yacut_skia_sys_deps})
+
+  target_link_libraries(yacut_skia INTERFACE
+    "$<BUILD_INTERFACE:yacut_skia_prebuilt>"
+    "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/lib/yacut_internal/${_yacut_skia_lib_name}>"
+    "$<INSTALL_INTERFACE:${_yacut_skia_sys_deps}>"
+  )
+  if(UNIX)
+    # 必须走 target_link_libraries 而非 target_link_options：静态子库以 PRIVATE 链接 yacut_skia 时
+    # CMake $<LINK_ONLY:...> 会丢弃 INTERFACE_LINK_OPTIONS，放在此处才能透传至 libyacut.so。
+    target_link_libraries(yacut_skia INTERFACE
+      "-Wl,--exclude-libs,${_yacut_skia_lib_name}"
+    )
+  endif()
 endif()
 
 if(NOT YACUT_BUILD_SHARED)

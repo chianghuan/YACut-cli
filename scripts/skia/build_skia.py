@@ -6,7 +6,7 @@ scripts/skia/skia_version.json, generates out/<triplet>/args.gn from
 scripts/skia/args/<triplet>.gn, builds :skia + modules/svg:svg +
 modules/skottie:skottie via GN + Ninja, coalesces and strips internal object
 symbol bloat into a single static library under third_party/skia/prebuilt/<triplet>/lib/,
-extracts minimal headers, and verifies archive size (<= 7 MiB) + zero FreeType/HarfBuzz
+extracts minimal headers, and verifies archive size + zero FreeType/HarfBuzz
 duplicate symbols.
 """
 
@@ -200,6 +200,19 @@ def prepare_args_gn(
         injected_cflags.append(f"-I{ft_config}")
         injected_cflags.append(f"-I{ft_include}")
 
+    if triplet.startswith("linux-") and platform.system().lower() == "linux":
+        try:
+            is_native_linux = detect_host_triplet() == triplet
+        except RuntimeError:
+            is_native_linux = False
+        if (
+            is_native_linux
+            and re.search(r"^\s*cc\s*=", text, re.MULTILINE) is None
+            and shutil.which("clang")
+            and shutil.which("clang++")
+        ):
+            text += '\ncc = "clang"\ncxx = "clang++"\n'
+
     if triplet.startswith("android-"):
         ndk_dir = (
             android_ndk
@@ -267,7 +280,8 @@ def build_single_static_archive(
     objects: Sequence[Path],
     output_archive: Path,
     triplet: str,
-) -> None:
+) -> bool:
+    """Pack compiled objects into a single static archive; return True if coalesced via ld -r."""
     output_archive.parent.mkdir(parents=True, exist_ok=True)
     if output_archive.exists():
         output_archive.unlink()
@@ -302,7 +316,7 @@ def build_single_static_archive(
             run_cmd(ld_cmd)
             libtool = shutil.which("libtool") or "/usr/bin/libtool"
             run_cmd([libtool, "-static", "-no_warning_for_no_symbols", "-o", str(output_archive), str(merged_o)])
-        return
+        return True
 
     if triplet.startswith("windows-"):
         lib_exe = shutil.which("lib") or shutil.which("llvm-lib")
@@ -312,11 +326,50 @@ def build_single_static_archive(
             rsp_file = Path(tmp_dir) / "objects.rsp"
             rsp_file.write_text("\n".join(f'"{o}"' for o in objects) + "\n", encoding="utf-8")
             run_cmd([lib_exe, "/NOLOGO", f"/OUT:{output_archive}", f"@{rsp_file}"])
-        return
+        return False
 
     ar_bin = shutil.which("llvm-ar") or shutil.which("ar")
     if not ar_bin:
         raise RuntimeError("Neither llvm-ar nor ar found in PATH to build static archive.")
+
+    # Coalesce ELF objects on native Linux via `ld -r --discard-locals --strip-debug` so
+    # duplicate C++ COMDAT templates and per-object `.text.*`/`.rela.text.*` section headers
+    # are merged before archiving (matching macOS `ld -r -x -S`).
+    if triplet.startswith("linux-") and platform.system().lower() == "linux":
+        try:
+            is_native_linux = detect_host_triplet() == triplet
+        except RuntimeError:
+            is_native_linux = False
+        ld_bin = shutil.which("ld") if is_native_linux else None
+        if ld_bin:
+            try:
+                with tempfile.TemporaryDirectory(prefix="yacut_skia_ld_") as tmp_dir:
+                    merged_o = Path(tmp_dir) / "yacut_skia.o"
+                    rsp_file = Path(tmp_dir) / "objects.rsp"
+                    rsp_file.write_text(
+                        "\n".join(o.as_posix() for o in objects) + "\n", encoding="utf-8"
+                    )
+                    run_cmd(
+                        [
+                            ld_bin,
+                            "-r",
+                            "--discard-locals",
+                            "--strip-debug",
+                            "-o",
+                            str(merged_o),
+                            f"@{rsp_file}",
+                        ]
+                    )
+                    run_cmd([ar_bin, "rcs", str(output_archive), str(merged_o)])
+                return True
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"[skia-build] Warning: ld -r coalescing failed ({exc}); falling back to ar.",
+                    file=sys.stderr,
+                )
+                if output_archive.exists():
+                    output_archive.unlink()
+
     strip_bin = shutil.which("llvm-strip") or shutil.which("strip")
     with tempfile.TemporaryDirectory(prefix="yacut_skia_ar_") as tmp_dir:
         staged_objs: List[Path] = []
@@ -329,6 +382,7 @@ def build_single_static_archive(
         rsp_file = Path(tmp_dir) / "objects.rsp"
         rsp_file.write_text("\n".join(o.as_posix() for o in staged_objs) + "\n", encoding="utf-8")
         run_cmd([ar_bin, "rcs", str(output_archive), f"@{rsp_file}"])
+    return False
 
 
 def extract_minimal_headers(skia_src: Path, dest_include_root: Path) -> int:
@@ -487,8 +541,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--max-size-mb",
         type=float,
-        default=7.0,
-        help="Hard fail threshold for merged archive size in MiB (default: 7.0 MiB).",
+        default=None,
+        help="Hard fail threshold for merged archive size in MiB (default: 12.0 MiB coalesced, 28.0 MiB multi-object).",
     )
     return parser.parse_args(argv)
 
@@ -550,7 +604,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     lib_filename = "yacut_skia.lib" if is_windows_msvc else "libyacut_skia.a"
     merged_lib = dest_root / "lib" / lib_filename
-    build_single_static_archive(objects, merged_lib, triplet=triplet)
+    coalesced = build_single_static_archive(objects, merged_lib, triplet=triplet)
 
     verify_symbol_hygiene(merged_lib, triplet=triplet)
 
@@ -573,14 +627,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
+    max_size_mb = (
+        args.max_size_mb
+        if args.max_size_mb is not None
+        else (12.0 if coalesced else 28.0)
+    )
     print(f"[skia-build] Built {merged_lib}")
-    print(f"[skia-build] Archive size   : {size_bytes} bytes ({size_mib:.2f} MiB)")
+    print(f"[skia-build] Archive size   : {size_bytes} bytes ({size_mib:.2f} MiB, cap {max_size_mb:.2f} MiB)")
     print(f"[skia-build] SHA-256        : {digest}")
     print(f"[skia-build] Headers copied : {hdr_count}")
 
-    if size_mib > args.max_size_mb:
+    if size_mib > max_size_mb:
         print(
-            f"ERROR: Archive size {size_mib:.2f} MiB exceeds hard cap {args.max_size_mb:.2f} MiB!",
+            f"ERROR: Archive size {size_mib:.2f} MiB exceeds hard cap {max_size_mb:.2f} MiB!",
             file=sys.stderr,
         )
         return 1

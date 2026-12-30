@@ -18,6 +18,11 @@ skia_enable_skottie = true
 
 skia_use_freetype = true
 skia_use_system_freetype2 = true
+skia_enable_fontmgr_android = false
+skia_enable_fontmgr_android_ndk = false
+skia_enable_fontmgr_custom_directory = false
+skia_enable_fontmgr_custom_embedded = false
+skia_enable_fontmgr_custom_empty = true
 skia_use_zlib = true
 skia_use_system_zlib = true
 

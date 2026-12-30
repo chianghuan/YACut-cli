@@ -20,8 +20,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  prepare-skia-linux:
+    name: Prepare Prebuilt Skia (Linux x64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache prebuilt Skia
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia/prebuilt
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**', 'third_party/skia/shim/**', 'third_party/freetype/include/**', 'third_party/freetype/config/**') }}
+
+      - name: Install Skia build dependencies
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            clang \
+            curl \
+            git \
+            ninja-build \
+            python3 \
+            zlib1g-dev
+
+      - name: Build prebuilt Skia (Linux x64)
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/skia/build_skia.py --triplet linux-x86_64
+          rm -rf third_party/skia/src
+
   build-and-test:
     name: Build & Test (${{ matrix.name }})
+    needs: prepare-skia-linux
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -105,7 +140,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/skia/prebuilt
-          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**', 'third_party/skia/shim/**', 'third_party/freetype/include/**', 'third_party/freetype/config/**') }}
 
       - name: Build prebuilt Skia (Unix)
         if: runner.os != 'Windows' && steps.skia-cache.outputs.cache-hit != 'true'
@@ -137,21 +172,27 @@ jobs:
       - name: Configure, build, and run unit + fuzz corpus tests (preset dev)
         run: python scripts/build/build.py --preset dev
 
-      - name: Run incremental clang-tidy gate (Linux)
+      - name: Run incremental clang-tidy & duplication gate (Linux)
         if: runner.os == 'Linux'
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
             BASE_REF="${{ github.event.pull_request.base.sha }}"
-          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
             BASE_REF="${{ github.event.before }}"
           else
             BASE_REF="HEAD~1"
           fi
           python scripts/ci/clang-tidy-diff.py --base "${BASE_REF}" --build-dir build/dev
+          python scripts/ci/jscpd-check.py \
+            --target src \
+            --threshold 0.5 \
+            --base "${BASE_REF}" \
+            --max-new-clones 0
 
-      - name: Bundle & verify external C++20 SDK consumer
+      - name: Bundle & verify standalone CLI and external C++20 SDK consumer
         run: |
           python scripts/package/bundle.py --build-dir build/dev --output-dir build/dist
+          python scripts/deploy/smoke-test-dist.py --dist-dir build/dist
           python scripts/deploy/smoke-test-sdk.py --sdk-dir build/dist
 
       - name: Upload CTest logs on failure
@@ -165,72 +206,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  clang-tidy-diff:
-    name: Static Analysis (clang-tidy, changed files)
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install clang-tidy and build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
-            clang \
-            clang-tidy \
-            cmake \
-            curl \
-            git \
-            ninja-build \
-            pkg-config \
-            python3 \
-            unzip \
-            zlib1g-dev \
-            libavformat-dev \
-            libavcodec-dev \
-            libavutil-dev \
-            libswresample-dev
-
-      - name: Cache prebuilt Skia
-        id: skia-cache
-        uses: actions/cache@v4
-        with:
-          path: third_party/skia/prebuilt
-          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
-
-      - name: Build prebuilt Skia
-        if: steps.skia-cache.outputs.cache-hit != 'true'
-        run: |
-          python3 scripts/skia/build_skia.py --triplet linux-x86_64
-          rm -rf third_party/skia/src
-
-      - name: Configure (export compile_commands.json)
-        run: cmake --preset dev
-
-      # 只检查本次改动的翻译单元及其头文件的使用者：存量代码不阻塞 PR，但新代码必须零告警。
-      - name: Run clang-tidy on changed files
-        run: |
-          python3 scripts/ci/clang-tidy-diff.py \
-            --build-dir build/dev \
-            --base "origin/${{ github.base_ref || 'master' }}"
-
-      # 可选：若 runner 存在 Node.js 环境则自动安装/运行 jscpd 仅检查 src 目录（全量 <= 0.5% + 变更行 0 新增重复块），否则跳过并返回 0。
-      - name: Run optional jscpd duplication check (src)
-        run: |
-          python3 scripts/ci/jscpd-check.py \
-            --target src \
-            --threshold 0.5 \
-            --base "origin/${{ github.base_ref || 'master' }}" \
-            --max-new-clones 0
-
   sanitizers-and-fuzz:
     name: Sanitizer & Fuzz Gate (${{ matrix.name }})
     # 仅在 PR 与手动 dispatch 时执行，避免 master 直接提交重复消耗 sanitizer 机时。
     if: github.event_name != 'push'
+    needs: prepare-skia-linux
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -280,7 +260,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/skia/prebuilt
-          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**', 'third_party/skia/shim/**', 'third_party/freetype/include/**', 'third_party/freetype/config/**') }}
 
       - name: Build prebuilt Skia
         if: steps.skia-cache.outputs.cache-hit != 'true'
@@ -331,7 +311,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party/skia/prebuilt
-          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**', 'third_party/skia/shim/**', 'third_party/freetype/include/**', 'third_party/freetype/config/**') }}
 
       - name: Build prebuilt Skia (Windows MSVC)
         if: steps.skia-cache.outputs.cache-hit != 'true'
