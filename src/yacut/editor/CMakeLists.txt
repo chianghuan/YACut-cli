@@ -34,6 +34,7 @@ add_library(yacut_editor STATIC
   ops/compositor_op.cpp
   ops/effect_op.cpp
   ops/image_load_op.cpp
+  ops/mask_apply_op.cpp
   ops/op_context.cpp
   ops/text_render_op.cpp
   ops/transition_op.cpp

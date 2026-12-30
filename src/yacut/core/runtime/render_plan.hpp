@@ -164,8 +164,35 @@ struct TransitionOp {
   std::vector<CompositorLayerDesc> input_layers;
 };
 
+enum class MaskMode : std::uint8_t {
+  alpha = 0,
+  inv_alpha = 1,
+  luma = 2,
+  inv_luma = 3,
+};
+
+inline constexpr const char* mask_mode_name(MaskMode mode) noexcept {
+  switch (mode) {
+    case MaskMode::alpha:
+      return "alpha";
+    case MaskMode::inv_alpha:
+      return "inv_alpha";
+    case MaskMode::luma:
+      return "luma";
+    case MaskMode::inv_luma:
+      return "inv_luma";
+  }
+  return "alpha";
+}
+
 struct MaskApplyOp {
-  bool invert = false;
+  MaskMode mode = MaskMode::alpha;
+  std::uint32_t canvas_width = 0;
+  std::uint32_t canvas_height = 0;
+  std::uint32_t logical_canvas_width = 0;
+  std::uint32_t logical_canvas_height = 0;
+  CompositorLayerDesc content_layer{};
+  CompositorLayerDesc matte_layer{};
 };
 
 struct CompositorOp {
@@ -232,10 +259,13 @@ struct TrackModifierSpec {
   bool is_adjustment_layer = false;
   std::vector<ClipEffectSpec> adjustment_effects;
 
+  // 辅助遮罩隐身轨：仅在被 matte_source_track 引用时按需编译，不直接进入主 CompositorOp。
+  bool is_guide_track = false;
+
   // 跨轨遮罩（Track Matte）：引用另一条轨的指定输出口（如 AI 抠像的 port 1）作为本轨遮罩。
   std::optional<TrackId> matte_source_track;
   PortIndex matte_source_port = 0;
-  bool matte_invert = false;
+  MaskMode matte_mode = MaskMode::alpha;
 
   // 交叠转场扩展：无绑定包时默认 hard_cut 硬切兜底；支持按 (from_clip, to_clip) 绑定多条不同 .yafx 转场，
   // 未命中时回退 transition_mode；可选第 3/4 输入转场素材（如 Luma Wipe Matte / Overlay）。
@@ -313,6 +343,8 @@ class YACUT_API CachedRenderPlanBuilder {
     NodeId node_id = kInvalidNodeId;
     // 有值表示单片段滤镜（按 warp(clip, pts) 更新 local_ts）；空值表示调节层滤镜（直接用 pts）。
     std::optional<Clip> clip;
+    Timestamp adj_start{0};
+    Timestamp adj_end{0};
   };
 
   bool has_cache_ = false;

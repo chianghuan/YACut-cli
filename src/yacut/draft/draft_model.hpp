@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "yacut/core/animation/anim_track.hpp"
+#include "yacut/core/runtime/render_plan.hpp"
 #include "yacut/core/timeline/timeline.hpp"
 #include "yacut/core/video_types.hpp"
 
@@ -35,7 +36,7 @@ namespace yacut::draft {
 
 enum class TrackKind : std::uint8_t { video = 0, audio, subtitle };
 
-enum class ClipKind : std::uint8_t { video = 0, image, audio, text };
+enum class ClipKind : std::uint8_t { video = 0, image, audio, text, adjustment };
 
 enum class AssetKind : std::uint8_t { media = 0, font, subtitle };
 
@@ -212,6 +213,14 @@ struct DraftTransition {
   bool operator==(const DraftTransition&) const noexcept = default;
 };
 
+struct DraftTrackMatte {
+  std::string track_id;
+  core::MaskMode mode = core::MaskMode::alpha;
+  core::PortIndex port = 0;
+
+  bool operator==(const DraftTrackMatte&) const noexcept = default;
+};
+
 struct DraftTrack {
   std::string id;
   TrackKind kind = TrackKind::video;
@@ -219,6 +228,11 @@ struct DraftTrack {
   std::vector<DraftClip> clips;
   // 仅视频轨有效；按 (from_clip, to_clip, id) 规范排序，消除乱序导致的 L2 假 diff。
   std::vector<DraftTransition> transitions;
+  // 仅 TrackKind::video 有效：跨轨遮罩引用、辅助隐身遮罩轨标志、调节层标志与轨道级特效链。
+  std::optional<DraftTrackMatte> matte = std::nullopt;
+  bool is_guide = false;
+  bool is_adjustment = false;
+  std::vector<DraftClipEffect> effects{};
   // 仅 TrackKind::subtitle 有效：BCP-47 语言标签、外部字幕素材 ID、轨道标志与时间同步偏移。
   std::string language{};
   std::string asset_id{};

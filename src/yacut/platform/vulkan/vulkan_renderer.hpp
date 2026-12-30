@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 #include "yacut/hal/renderer.hpp"
@@ -59,10 +60,15 @@ class VulkanRenderer final : public hal::IRenderer,
 
   VulkanGpuContext& vulkan_context() noexcept { return context_; }
 
+  hal::IMaskRenderer* mask_renderer() noexcept override;
+
  private:
   struct Impl;
   VulkanGpuContext context_;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<hal::IMaskRenderer> create_mask_renderer();
+  std::once_flag mask_once_;
+  std::unique_ptr<hal::IMaskRenderer> mask_;
 };
 
 }  // namespace yacut::platform::vulkan

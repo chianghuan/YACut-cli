@@ -99,6 +99,7 @@ if(TARGET yacut::platform_vulkan)
     unit/vulkan_renderer_test.cpp
   )
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_vulkan)
+  target_compile_definitions(yacut_unit_tests PRIVATE YACUT_TEST_HAS_VULKAN=1)
 endif()
 
 # 容器与软解码用例只在检测到 FFmpeg 时注册；无 FFmpeg 环境下核心模块测试照常运行。
@@ -129,6 +130,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/lifecycle_recovery_test.cpp
     unit/effect_gpu_cache_test.cpp
     unit/transition_yafx_e2e_test.cpp
+    unit/mask_apply_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
     unit/export_resume_test.cpp

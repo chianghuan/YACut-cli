@@ -176,9 +176,12 @@ TrackExpansionResult expand_track_clips_and_transitions(
       continue;
     }
 
-    const bool is_image = (clip_spec.kind == ClipKind::image || clip_spec.kind == ClipKind::text);
+    const bool is_image = (clip_spec.kind == ClipKind::image || clip_spec.kind == ClipKind::text ||
+                           clip_spec.kind == ClipKind::adjustment);
     const bool valid_kind =
-        (track_spec.kind == TrackKind::video &&
+        (track_spec.kind == TrackKind::video && track_spec.is_adjustment &&
+         clip_spec.kind == ClipKind::adjustment) ||
+        (track_spec.kind == TrackKind::video && !track_spec.is_adjustment &&
          (clip_spec.kind == ClipKind::video || clip_spec.kind == ClipKind::image ||
           clip_spec.kind == ClipKind::text)) ||
         (track_spec.kind == TrackKind::audio && clip_spec.kind == ClipKind::audio) ||
@@ -506,6 +509,56 @@ void populate_effect_entry(EffectParams& out, EffectId effect_id, const DraftEff
   }
 }
 
+std::vector<core::ClipEffectSpec> compile_draft_effect_list(
+    const std::vector<DraftClipEffect>& effects, const std::string& owner_label,
+    bool allow_local_span, const std::unordered_set<std::string>& seen_asset_ids,
+    const DraftParams& params, DraftIdRegistry& registry, LoadResult& result) {
+  std::vector<core::ClipEffectSpec> compiled_fx;
+  compiled_fx.reserve(effects.size());
+  for (const DraftClipEffect& fx : effects) {
+    if (fx.id.empty() || fx.asset_id.empty()) {
+      continue;
+    }
+    const EffectId effect_id = registry.intern_effect(fx.id);
+    result.effect_ids.emplace(fx.id, effect_id);
+
+    AssetId package_asset_id = 0;
+    if (const auto opened_it = result.assets.find(fx.asset_id);
+        opened_it != result.assets.end()) {
+      package_asset_id = opened_it->second;
+    } else if (seen_asset_ids.count(fx.asset_id) > 0U) {
+      result.warnings.push_back(owner_label + " effect '" + fx.id + "': effect package asset '" +
+                                fx.asset_id + "' is unavailable; skipped");
+      continue;
+    } else {
+      package_asset_id = registry.intern_asset(fx.asset_id);
+      result.asset_bindings.emplace(
+          package_asset_id,
+          DraftAssetBinding{package_asset_id, fx.asset_id, /*resolved_path=*/{},
+                            /*is_logical_effect_package=*/true, /*logical_id=*/fx.asset_id});
+      result.logical_effect_packages.emplace(package_asset_id, fx.asset_id);
+    }
+
+    core::ClipEffectSpec spec;
+    spec.kind = "yafx";
+    spec.instance_id = effect_id;
+    spec.package_asset_id = package_asset_id;
+    if (allow_local_span) {
+      spec.span_start = fx.start;
+      spec.span_end = fx.end;
+    }
+    compiled_fx.push_back(std::move(spec));
+    populate_effect_entry(result.effect_params, effect_id, params.effect_params(fx.id));
+  }
+  return compiled_fx;
+}
+
+bool has_non_default_track_modifier(const core::TrackModifierSpec& mod) noexcept {
+  return mod.is_adjustment_layer || mod.is_guide_track || mod.matte_source_track.has_value() ||
+         !mod.adjustment_effects.empty() || !mod.transitions.empty() ||
+         !mod.transition_extra_clips.empty();
+}
+
 }  // namespace
 
 // ---------- DraftIdRegistry ----------
@@ -709,9 +762,22 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
   }
 
   // L2 + L1：编译轨道、片段、声明式转场展开与参数快照。
+  struct WholeTrackAdjustmentPending {
+    TrackId track = 0;
+    std::string track_id_str;
+    std::uint32_t layer = 0;
+  };
+  std::vector<WholeTrackAdjustmentPending> whole_track_adjustments;
+  Timestamp max_video_clip_end{0};
+
   std::unordered_set<std::string> seen_track_ids;
   std::unordered_set<std::string> seen_transition_ids;
-  for (const DraftTrack& track_spec : topology.tracks) {
+  std::unordered_set<TrackId> adjustment_track_set;
+  std::vector<const DraftTrack*> accepted_tracks;
+  accepted_tracks.reserve(topology.tracks.size());
+
+  for (std::size_t track_idx = 0; track_idx < topology.tracks.size(); ++track_idx) {
+    const DraftTrack& track_spec = topology.tracks[track_idx];
     if (track_spec.id.empty()) {
       result.warnings.push_back("track: empty id; skipped");
       continue;
@@ -720,12 +786,29 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       result.warnings.push_back("track '" + track_spec.id + "': duplicate id; skipped");
       continue;
     }
+    accepted_tracks.push_back(&track_spec);
 
     const TrackId track =
         registry.intern_track(DraftIdRegistry::make_track_key({}, track_spec.id));
     result.track_ids.emplace(track_spec.id, track);
     result.track_kinds.emplace(track, track_spec.kind);
     result.track_order.push_back(track);
+
+    if (track_spec.kind == TrackKind::video) {
+      if (track_spec.is_guide && !track_spec.is_adjustment) {
+        result.track_modifiers[track].is_guide_track = true;
+      }
+      if (track_spec.is_adjustment) {
+        adjustment_track_set.insert(track);
+        core::TrackModifierSpec& mod = result.track_modifiers[track];
+        mod.is_adjustment_layer = true;
+        if (!track_spec.effects.empty()) {
+          mod.adjustment_effects = compile_draft_effect_list(
+              track_spec.effects, "track '" + track_spec.id + "'", /*allow_local_span=*/false,
+              seen_asset_ids, params, registry, result);
+        }
+      }
+    }
 
     const DraftTrackParams& tp = params.track_params(track_spec.id);
     populate_track_audio_params(result.effect_params, track, tp);
@@ -738,6 +821,12 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
     const TrackExpansionResult expanded =
         expand_track_clips_and_transitions(track_spec, seen_transition_ids, &result.warnings);
 
+    if (track_spec.kind == TrackKind::video && track_spec.is_adjustment && expanded.clips.empty() &&
+        !track_spec.effects.empty()) {
+      whole_track_adjustments.push_back(
+          WholeTrackAdjustmentPending{track, track_spec.id, static_cast<std::uint32_t>(track_idx)});
+    }
+
     std::vector<ClipId> expanded_clip_ids(expanded.clips.size(), ClipId{0});
     for (std::size_t idx = 0; idx < expanded.clips.size(); ++idx) {
       const ExpandedTrackClip& exp = expanded.clips[idx];
@@ -747,6 +836,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
 
       const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);
       const bool is_text = (clip_spec.kind == ClipKind::text);
+      const bool is_adjustment_clip = (clip_spec.kind == ClipKind::adjustment);
       if (is_text && !clip_spec.font_asset_id.empty() &&
           result.assets.find(clip_spec.font_asset_id) == result.assets.end()) {
         result.warnings.push_back(label + ": font asset '" + clip_spec.font_asset_id +
@@ -761,8 +851,10 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         continue;
       }
 
-      const auto asset_it = is_text ? result.assets.end() : result.assets.find(clip_spec.asset_id);
-      const bool offline = !is_text && (asset_it == result.assets.end());
+      const auto asset_it = (is_text || is_adjustment_clip)
+                                ? result.assets.end()
+                                : result.assets.find(clip_spec.asset_id);
+      const bool offline = !is_text && !is_adjustment_clip && (asset_it == result.assets.end());
       if (offline) {
         result.warnings.push_back(label + ": asset '" + clip_spec.asset_id +
                                   "' is unavailable; clip kept offline");
@@ -792,7 +884,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       clip.id = registry.intern_clip(
           DraftIdRegistry::make_clip_key({}, track_spec.id, clip_spec.id));
       clip.track = track;
-      clip.asset_id = (offline || is_text) ? AssetId{0} : asset_it->second;
+      clip.asset_id = (offline || is_text || is_adjustment_clip) ? AssetId{0} : asset_it->second;
       clip.layer = clip_spec.layer;
       clip.timeline_start = ms_to_ns(exp.timeline_start_ms);
       clip.source_in = exp.source_in;
@@ -804,7 +896,7 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
       clip.fade_in = exp.is_image ? Timestamp{0} : fade_in;
       clip.fade_out = exp.is_image ? Timestamp{0} : fade_out;
       clip.offline = offline;
-      clip.is_image = (clip_spec.kind == ClipKind::image);
+      clip.is_image = (clip_spec.kind == ClipKind::image || is_adjustment_clip);
       clip.is_text = is_text;
       clip.overflow_policy = exp.overflow_policy;
 
@@ -814,47 +906,18 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
         continue;
       }
       expanded_clip_ids[idx] = clip.id;
+      if (track_spec.kind == TrackKind::video && !is_adjustment_clip) {
+        max_video_clip_end = std::max(max_video_clip_end, core::clip_end(clip));
+      }
 
       populate_clip_effect_params(result.effect_params, track, clip.id, track_spec.kind, cp,
                                   media.canvas, exp.is_image, effective_fade_in_ms,
                                   effective_fade_out_ms);
 
       if (track_spec.kind == TrackKind::video && !clip_spec.effects.empty()) {
-        std::vector<core::ClipEffectSpec> compiled_fx;
-        compiled_fx.reserve(clip_spec.effects.size());
-        for (const DraftClipEffect& fx : clip_spec.effects) {
-          if (fx.id.empty() || fx.asset_id.empty()) {
-            continue;
-          }
-          const EffectId effect_id = registry.intern_effect(fx.id);
-          result.effect_ids.emplace(fx.id, effect_id);
-
-          AssetId package_asset_id = 0;
-          if (const auto opened_it = result.assets.find(fx.asset_id);
-              opened_it != result.assets.end()) {
-            package_asset_id = opened_it->second;
-          } else if (seen_asset_ids.count(fx.asset_id) > 0U) {
-            result.warnings.push_back("clip effect '" + fx.id + "': effect package asset '" +
-                                      fx.asset_id + "' is unavailable; skipped");
-            continue;
-          } else {
-            package_asset_id = registry.intern_asset(fx.asset_id);
-            result.asset_bindings.emplace(
-                package_asset_id,
-                DraftAssetBinding{package_asset_id, fx.asset_id, /*resolved_path=*/{},
-                                  /*is_logical_effect_package=*/true, /*logical_id=*/fx.asset_id});
-            result.logical_effect_packages.emplace(package_asset_id, fx.asset_id);
-          }
-
-          core::ClipEffectSpec spec;
-          spec.kind = "yafx";
-          spec.instance_id = effect_id;
-          spec.package_asset_id = package_asset_id;
-          spec.span_start = fx.start;
-          spec.span_end = fx.end;
-          compiled_fx.push_back(std::move(spec));
-          populate_effect_entry(result.effect_params, effect_id, params.effect_params(fx.id));
-        }
+        std::vector<core::ClipEffectSpec> compiled_fx = compile_draft_effect_list(
+            clip_spec.effects, "clip", /*allow_local_span=*/!is_adjustment_clip, seen_asset_ids,
+            params, registry, result);
         if (!compiled_fx.empty()) {
           result.clip_effects.emplace(clip.id, std::move(compiled_fx));
         }
@@ -906,10 +969,90 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
 
         populate_effect_entry(result.effect_params, effect_id, params.effect_params(tr.id));
       }
-      if (modifier.transitions.empty()) {
-        result.track_modifiers.erase(track);
-      }
     }
+
+    if (const auto mod_it = result.track_modifiers.find(track);
+        mod_it != result.track_modifiers.end() && !has_non_default_track_modifier(mod_it->second)) {
+      result.track_modifiers.erase(mod_it);
+    }
+  }
+
+  // 整轨生效调节层兜底：当 adjustment: true 轨道声明了轨道级 effects 但未放置显式区间 clips 时，
+  // 自动生成覆盖整个视频有效时长 [0, max_video_clip_end) 的占位区间片段。
+  if (max_video_clip_end > Timestamp{0}) {
+    for (const WholeTrackAdjustmentPending& pending_adj : whole_track_adjustments) {
+      Clip synthetic_adj;
+      synthetic_adj.id = registry.intern_clip(
+          DraftIdRegistry::make_clip_key({}, pending_adj.track_id_str, "__track_adjustment__"));
+      synthetic_adj.track = pending_adj.track;
+      synthetic_adj.asset_id = AssetId{0};
+      synthetic_adj.layer = pending_adj.layer;
+      synthetic_adj.timeline_start = Timestamp{0};
+      synthetic_adj.source_in = Timestamp{0};
+      synthetic_adj.source_out = max_video_clip_end;
+      synthetic_adj.speed = 1.0;
+      synthetic_adj.is_image = true;
+      static_cast<void>(result.timeline.add_clip(synthetic_adj));
+    }
+  }
+
+  // 二次扫描绑定跨轨遮罩（支持下方轨道前向引用上方轨道）并做防环校验。
+  std::unordered_map<TrackId, TrackId> matte_edges;
+  for (const DraftTrack* track_ptr : accepted_tracks) {
+    const DraftTrack& track_spec = *track_ptr;
+    if (track_spec.kind != TrackKind::video || track_spec.is_adjustment ||
+        !track_spec.matte.has_value() || track_spec.matte->track_id.empty()) {
+      continue;
+    }
+    const TrackId src_track = result.track_ids.at(track_spec.id);
+    if (track_spec.matte->track_id == track_spec.id) {
+      result.warnings.push_back("track '" + track_spec.id +
+                                "'.matte: self-matte is not allowed; ignored");
+      continue;
+    }
+    const auto target_it = result.track_ids.find(track_spec.matte->track_id);
+    if (target_it == result.track_ids.end()) {
+      result.warnings.push_back("track '" + track_spec.id + "'.matte: target track '" +
+                                track_spec.matte->track_id + "' not found; ignored");
+      continue;
+    }
+    const TrackId dst_track = target_it->second;
+    if (result.track_kinds[dst_track] != TrackKind::video) {
+      result.warnings.push_back("track '" + track_spec.id + "'.matte: target track '" +
+                                track_spec.matte->track_id + "' is not a video track; ignored");
+      continue;
+    }
+    if (adjustment_track_set.count(dst_track) > 0U) {
+      result.warnings.push_back("track '" + track_spec.id + "'.matte: target track '" +
+                                track_spec.matte->track_id + "' is an adjustment track; ignored");
+      continue;
+    }
+
+    // 检查加入 src_track -> dst_track 是否产生有向环路。
+    bool creates_cycle = false;
+    TrackId walk = dst_track;
+    for (std::size_t step = 0; step <= matte_edges.size() + 1U; ++step) {
+      if (walk == src_track) {
+        creates_cycle = true;
+        break;
+      }
+      const auto next_it = matte_edges.find(walk);
+      if (next_it == matte_edges.end()) {
+        break;
+      }
+      walk = next_it->second;
+    }
+    if (creates_cycle) {
+      result.warnings.push_back("track '" + track_spec.id +
+                                "'.matte: circular matte dependency detected; ignored");
+      continue;
+    }
+
+    matte_edges.emplace(src_track, dst_track);
+    core::TrackModifierSpec& mod = result.track_modifiers[src_track];
+    mod.matte_source_track = dst_track;
+    mod.matte_source_port = track_spec.matte->port;
+    mod.matte_mode = track_spec.matte->mode;
   }
 
   return Expected<LoadResult>(std::move(result));

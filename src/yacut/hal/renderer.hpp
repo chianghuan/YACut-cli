@@ -498,6 +498,37 @@ class ICompositorRenderer {
   virtual std::chrono::nanoseconds latency() const noexcept = 0;
 };
 
+// 遮罩权重提取模式（线性 Premultiplied Alpha 工作空间）。
+enum class MaskMode : std::uint8_t {
+  alpha = 0,
+  inv_alpha = 1,
+  luma = 2,
+  inv_luma = 3,
+};
+
+// 单次画布空间双图层遮罩合成请求。
+struct MaskApplyRequest {
+  RenderLayer content;
+  RenderLayer matte;
+  MaskMode mode = MaskMode::alpha;
+  TextureDescriptor output;
+  ColorInfo output_color;
+  std::chrono::nanoseconds pts{0};
+  std::uint64_t epoch = 0;
+};
+
+// 双图层画布空间遮罩合成渲染器（支持逆矩阵 UV 采样与 RGBA16F >1.0 HDR 保真）。
+class IMaskRenderer {
+ public:
+  IMaskRenderer() = default;
+  IMaskRenderer(const IMaskRenderer&) = delete;
+  IMaskRenderer& operator=(const IMaskRenderer&) = delete;
+  virtual ~IMaskRenderer() = default;
+
+  virtual core::Task<core::Expected<RenderResult>> render(const MaskApplyRequest& request,
+                                                          const core::VideoToken& token) = 0;
+};
+
 // 渲染器 HAL 入口：只负责按功能取用后端能力，本身不承载任何具体渲染语义。
 // - context()：各能力共用的 GPU 上下文（纹理池、导入、执行器亲和）；
 // - compositor_renderer()：多轨合成能力，所有渲染后端都必须提供；
@@ -527,6 +558,9 @@ class IRenderer {
 
   // 轻量内存裁剪：清理空闲瞬态纹理池与外部纹理缓存（不破坏在途帧引用与已加载着色器管线）。
   virtual void trim_caches() noexcept {}
+
+  // 双图层画布空间遮罩合成能力；不支持的后端返回 nullptr。
+  virtual IMaskRenderer* mask_renderer() noexcept { return nullptr; }
 };
 
 // 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，

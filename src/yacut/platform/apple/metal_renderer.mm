@@ -273,4 +273,16 @@ void MetalRenderer::trim_caches() noexcept {
   }
 }
 
+hal::IMaskRenderer* MetalRenderer::mask_renderer() noexcept {
+  if (!valid() || impl_ == nullptr) {
+    return nullptr;
+  }
+  try {
+    std::call_once(mask_once_, [this]() { mask_ = create_mask_renderer(); });
+  } catch (...) {
+    return nullptr;
+  }
+  return mask_.get();
+}
+
 }  // namespace yacut::platform::apple

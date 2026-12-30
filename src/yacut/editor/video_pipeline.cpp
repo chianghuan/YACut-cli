@@ -261,6 +261,12 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     if (clip.offline || clip.is_text) {
       continue;
     }
+    if (clip.asset_id == 0) {
+      const auto mod_it = content.track_modifiers.find(clip.track);
+      if (mod_it != content.track_modifiers.end() && mod_it->second.is_adjustment_layer) {
+        continue;
+      }
+    }
     const auto it = content.assets.find(clip.asset_id);
     if (it == content.assets.end() || it->second.path.empty() ||
         !std::filesystem::exists(std::filesystem::path(it->second.path))) {

@@ -111,7 +111,8 @@ std::string dump_render_plan(const RenderPlan& plan) {
             }
             oss << buf;
           } else if constexpr (std::is_same_v<T, MaskApplyOp>) {
-            oss << "MaskApply(invert=" << (op.invert ? 1 : 0) << ")";
+            oss << "MaskApply(mode=" << mask_mode_name(op.mode) << " " << op.canvas_width << "x"
+                << op.canvas_height << ")";
           } else if constexpr (std::is_same_v<T, CompositorOp>) {
             oss << "Compositor(" << op.canvas_width << "x" << op.canvas_height
                 << " layers=" << op.layers.size() << ")";
@@ -202,8 +203,15 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           comp->canvas_height == 0U) {
         continue;
       }
-      for (CompositorLayerDesc& layer : comp->layers) {
+      for (std::size_t li = 0; li < comp->layers.size(); ++li) {
+        CompositorLayerDesc& layer = comp->layers[li];
         if (layer.is_transition_output) {
+          // 若该层来自 MaskApplyOp，仅同步其混合模式（几何与不透明度已在 MaskApplyOp 画布空间完成）。
+          if (li < node.inputs.size() && node.inputs[li].node < plan.nodes.size()) {
+            if (const auto* mask = std::get_if<MaskApplyOp>(&plan.nodes[node.inputs[li].node].op)) {
+              layer.blend_mode = mask->content_layer.blend_mode;
+            }
+          }
           continue;
         }
         const double local_ms =
@@ -217,6 +225,24 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           layer.blend_mode = lp->blend_mode;
         }
       }
+    } else if (auto* mask = std::get_if<MaskApplyOp>(&node.op)) {
+      auto refresh_mask_layer = [&](CompositorLayerDesc& layer) {
+        if (layer.is_transition_output || layer.clip == 0) {
+          return;
+        }
+        const double local_ms =
+            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
+        if (const std::optional<EvaluatedLayerParams> lp =
+                effect_params->eval_layer(layer.track, layer.clip, local_ms);
+            lp.has_value()) {
+          layer.transform = lp->transform;
+          layer.opacity = lp->opacity;
+          layer.crop = lp->crop;
+          layer.blend_mode = lp->blend_mode;
+        }
+      };
+      refresh_mask_layer(mask->content_layer);
+      refresh_mask_layer(mask->matte_layer);
     } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {
       for (CompositorLayerDesc& layer : trans->input_layers) {
         const double local_ms =
@@ -299,6 +325,11 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
         }
       } else {
         fx.local_ts = pts;
+        if (binding.adj_end > binding.adj_start) {
+          const double ratio = static_cast<double>((pts - binding.adj_start).count()) /
+                               static_cast<double>((binding.adj_end - binding.adj_start).count());
+          fx.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+        }
       }
     }
     apply_effect_params(out, pts, effect_params);
@@ -335,13 +366,18 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
               std::min(clip_end(*q.clips[0].clip), clip_end(*q.clips[1].clip));
           transition_bindings_.push_back(CachedTransitionBinding{node.id, start, end});
         }
-      } else if (std::holds_alternative<EffectOp>(node.op)) {
+      } else if (const auto* fx_op = std::get_if<EffectOp>(&node.op)) {
         std::optional<Clip> owner_clip;
         if (const std::optional<ClipId> clip_id = find_effect_owner_clip(fresh, node.id);
             clip_id.has_value()) {
           owner_clip = find_spec_clip(*spec, *clip_id);
         }
-        effect_bindings_.push_back(CachedEffectBinding{node.id, owner_clip});
+        Timestamp adj_start = fx_op->clip_timeline_start;
+        Timestamp adj_end = adj_start;
+        if (!owner_clip.has_value() && fx_op->duration_sec > 0.0) {
+          adj_end = adj_start + Timestamp{static_cast<std::int64_t>(fx_op->duration_sec * 1e9)};
+        }
+        effect_bindings_.push_back(CachedEffectBinding{node.id, owner_clip, adj_start, adj_end});
       }
     }
     has_cache_ = true;

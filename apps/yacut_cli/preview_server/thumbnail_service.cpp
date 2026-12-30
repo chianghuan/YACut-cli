@@ -97,6 +97,8 @@ const char* clip_kind_str(yacut::draft::ClipKind k) noexcept {
       return "audio";
     case yacut::draft::ClipKind::text:
       return "text";
+    case yacut::draft::ClipKind::adjustment:
+      return "adjustment";
   }
   return "video";
 }
