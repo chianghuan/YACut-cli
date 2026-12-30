@@ -108,6 +108,8 @@ set(_yacut_third_party_license_components
   harfbuzz
   sheenbidi
   libunibreak
+  spirv_cross
+  glslang
 )
 foreach(_yacut_tp_comp IN LISTS _yacut_third_party_license_components)
   set(_yacut_tp_dir "${PROJECT_SOURCE_DIR}/third_party/${_yacut_tp_comp}")

@@ -696,6 +696,18 @@ void VulkanRenderer::trim_caches() noexcept {
   context_.trim_caches();
 }
 
+hal::IMaskRenderer* VulkanRenderer::mask_renderer() noexcept {
+  if (!valid() || impl_ == nullptr) {
+    return nullptr;
+  }
+  try {
+    std::call_once(mask_once_, [this]() { mask_ = create_mask_renderer(); });
+  } catch (...) {
+    return nullptr;
+  }
+  return mask_.get();
+}
+
 hal::IVectorRenderer* VulkanRenderer::vector_renderer() noexcept {
   return (valid() && vector_renderer_ != nullptr) ? vector_renderer_.get() : nullptr;
 }

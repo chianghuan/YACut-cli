@@ -239,6 +239,8 @@ if(TARGET yacut_editor)
       yacut_harfbuzz
       yacut_sheenbidi
       yacut_libunibreak
+      yacut_spirv_cross
+      yacut_glslang
       CACHE INTERNAL "Internal targets exported alongside static YACut::yacut"
     )
   endif()

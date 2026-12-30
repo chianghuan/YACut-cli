@@ -24,6 +24,7 @@ namespace yacut::effect {
 inline constexpr std::uint32_t kSpirvMagic = 0x07230203U;
 inline constexpr std::uint32_t kMinSpirvVersion = 0x00010000U;  // SPIR-V 1.0
 inline constexpr std::uint32_t kMaxSpirvVersion = 0x00010300U;  // SPIR-V 1.3
+inline constexpr std::uint32_t kMaxSpirvWords = 65536U;         // 64K words anti-unroll-bomb cap
 inline constexpr std::uint32_t kMaxUboSizeBytes = 16384U;       // 16 KB
 inline constexpr std::uint32_t kMaxTextureBindings = 8U;
 

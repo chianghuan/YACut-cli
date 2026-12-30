@@ -15,6 +15,7 @@ add_library(yacut_platform_apple STATIC
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm
   apple_backends.cpp
+  metal_mask_renderer.mm
   metal_vector_renderer.mm
 )
 
@@ -33,6 +34,7 @@ set_source_files_properties(
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm
+  metal_mask_renderer.mm
   metal_vector_renderer.mm
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
 )

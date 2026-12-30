@@ -221,8 +221,18 @@ const char* clip_kind_name(ClipKind kind) noexcept {
       return "audio";
     case ClipKind::text:
       return "text";
+    case ClipKind::adjustment:
+      return "adjustment";
   }
   return "video";
+}
+
+std::optional<core::MaskMode> parse_mask_mode(std::string_view name) noexcept {
+  if (name == "alpha") return core::MaskMode::alpha;
+  if (name == "inv_alpha") return core::MaskMode::inv_alpha;
+  if (name == "luma") return core::MaskMode::luma;
+  if (name == "inv_luma") return core::MaskMode::inv_luma;
+  return std::nullopt;
 }
 
 const char* transition_layout_name(TransitionLayout layout) noexcept {
@@ -357,7 +367,7 @@ void parse_assets(const json& root, DraftMediaSpec& media, std::vector<std::stri
 
 // L2：纯拓扑片段解析（不含参数）。
 void parse_clip(const json& clip_object, std::size_t index, const std::string& track_id,
-                TrackKind track_kind, std::uint32_t default_layer,
+                TrackKind track_kind, bool is_adjustment_track, std::uint32_t default_layer,
                 std::unordered_set<std::string>& seen_clip_ids, DraftTrack& out_track,
                 std::vector<std::string>& warnings) {
   const std::string label = "track '" + track_id + "' clip #" + std::to_string(index);
@@ -381,7 +391,12 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   ClipKind clip_kind = ClipKind::video;
   bool valid_type = false;
   if (type) {
-    if (track_kind == TrackKind::video && *type == "video") {
+    if (is_adjustment_track) {
+      if (track_kind == TrackKind::video && *type == "adjustment") {
+        clip_kind = ClipKind::adjustment;
+        valid_type = true;
+      }
+    } else if (track_kind == TrackKind::video && *type == "video") {
       clip_kind = ClipKind::video;
       valid_type = true;
     } else if (track_kind == TrackKind::video && *type == "image") {
@@ -400,12 +415,17 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     warnings.push_back(label + ": missing or mismatched type; skipped");
     return;
   }
-  const bool is_static = (clip_kind == ClipKind::image || clip_kind == ClipKind::text);
+  const bool is_static = (clip_kind == ClipKind::image || clip_kind == ClipKind::text ||
+                          clip_kind == ClipKind::adjustment);
 
   std::string asset_id_val;
   if (const auto asset_id = read_string(clip_object, "asset"); asset_id.has_value()) {
-    asset_id_val = *asset_id;
-  } else if (clip_kind != ClipKind::text) {
+    if (clip_kind == ClipKind::adjustment) {
+      warnings.push_back(label + ": adjustment clip does not accept asset; ignored");
+    } else {
+      asset_id_val = *asset_id;
+    }
+  } else if (clip_kind != ClipKind::text && clip_kind != ClipKind::adjustment) {
     warnings.push_back(label + ": missing asset; skipped");
     return;
   }
@@ -737,6 +757,119 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
     }
     detail::parse_subtitle_track_fields(track_obj, track.id, track, warnings);
 
+    if (const json* guide_f = find_field(track_obj, "guide");
+        guide_f != nullptr && !guide_f->is_null()) {
+      if (track.kind != TrackKind::video) {
+        warnings.push_back("track '" + track.id +
+                           "': guide is only supported on video tracks; ignored");
+      } else if (guide_f->is_boolean()) {
+        track.is_guide = guide_f->get<bool>();
+      } else {
+        warnings.push_back("track '" + track.id + "': guide must be boolean; using false");
+      }
+    }
+
+    if (const json* adj_f = find_field(track_obj, "adjustment");
+        adj_f != nullptr && !adj_f->is_null()) {
+      if (track.kind != TrackKind::video) {
+        warnings.push_back("track '" + track.id +
+                           "': adjustment is only supported on video tracks; ignored");
+      } else if (adj_f->is_boolean()) {
+        track.is_adjustment = adj_f->get<bool>();
+      } else {
+        warnings.push_back("track '" + track.id + "': adjustment must be boolean; using false");
+      }
+    }
+
+    if (track.is_guide && track.is_adjustment) {
+      warnings.push_back("track '" + track.id +
+                         "': guide and adjustment are mutually exclusive; ignoring guide");
+      track.is_guide = false;
+    }
+
+    if (const json* track_fx = find_field(track_obj, "effects");
+        track_fx != nullptr && !track_fx->is_null()) {
+      if (track.kind != TrackKind::video || !track.is_adjustment) {
+        warnings.push_back("track '" + track.id +
+                           "': effects are only supported on adjustment video tracks; ignored");
+      } else if (!track_fx->is_array()) {
+        warnings.push_back("track '" + track.id + "': effects must be an array; ignored");
+      } else {
+        std::unordered_set<std::string> seen_fx_ids;
+        track.effects.reserve(track_fx->size());
+        for (std::size_t fx_idx = 0; fx_idx < track_fx->size(); ++fx_idx) {
+          const json& fx_obj = (*track_fx)[fx_idx];
+          const std::string fx_label =
+              "track '" + track.id + "'.effects[" + std::to_string(fx_idx) + "]";
+          if (!fx_obj.is_object()) {
+            warnings.push_back(fx_label + ": must be an object; skipped");
+            continue;
+          }
+          const auto fx_id = read_string(fx_obj, "id");
+          const auto fx_asset = read_string(fx_obj, "asset");
+          if (!fx_id || fx_id->empty() || !fx_asset || fx_asset->empty()) {
+            warnings.push_back(fx_label + ": missing non-empty id or asset; skipped");
+            continue;
+          }
+          if (!seen_fx_ids.insert(*fx_id).second) {
+            warnings.push_back(fx_label + ": duplicate effect id '" + *fx_id + "'; skipped");
+            continue;
+          }
+          if (find_field(fx_obj, "start") != nullptr || find_field(fx_obj, "end") != nullptr) {
+            warnings.push_back(fx_label +
+                               ": invalid span [start, end) on track effect; ignored");
+          }
+          DraftClipEffect fx;
+          fx.id = *fx_id;
+          fx.asset_id = *fx_asset;
+          track.effects.push_back(std::move(fx));
+        }
+      }
+    }
+
+    if (const json* matte_f = find_field(track_obj, "matte");
+        matte_f != nullptr && !matte_f->is_null()) {
+      const std::string matte_label = "track '" + track.id + "'.matte";
+      if (track.kind != TrackKind::video) {
+        warnings.push_back(matte_label + ": only supported on video tracks; ignored");
+      } else if (track.is_adjustment) {
+        warnings.push_back(matte_label + ": not supported on adjustment tracks; ignored");
+      } else if (!matte_f->is_object()) {
+        warnings.push_back(matte_label + ": must be an object; ignored");
+      } else {
+        const auto matte_track = read_string(*matte_f, "track");
+        if (!matte_track || matte_track->empty()) {
+          warnings.push_back(matte_label + ": missing or empty track; ignored");
+        } else {
+          DraftTrackMatte matte;
+          matte.track_id = *matte_track;
+          if (const json* mode_f = find_field(*matte_f, "mode");
+              mode_f != nullptr && !mode_f->is_null()) {
+            if (mode_f->is_string()) {
+              if (const auto parsed_mode = parse_mask_mode(mode_f->get<std::string>());
+                  parsed_mode.has_value()) {
+                matte.mode = *parsed_mode;
+              } else {
+                warnings.push_back(matte_label + ".mode: unknown mask mode; using alpha");
+              }
+            } else {
+              warnings.push_back(matte_label + ".mode: must be a string; using alpha");
+            }
+          }
+          if (const json* port_f = find_field(*matte_f, "port");
+              port_f != nullptr && !port_f->is_null()) {
+            const auto port_val = read_int(*matte_f, "port");
+            if (port_val && *port_val >= 0 && *port_val <= 255) {
+              matte.port = static_cast<core::PortIndex>(*port_val);
+            } else {
+              warnings.push_back(matte_label + ".port: must be an integer in [0, 255]; using 0");
+            }
+          }
+          track.matte = std::move(matte);
+        }
+      }
+    }
+
     const json* clips = find_field(track_obj, "clips");
     if (clips != nullptr) {
       if (!clips->is_array()) {
@@ -747,8 +880,8 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
         const std::uint32_t default_layer =
             (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(index) : 0U;
         for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
-          parse_clip((*clips)[c_idx], c_idx, track.id, track.kind, default_layer, seen_clip_ids,
-                     track, warnings);
+          parse_clip((*clips)[c_idx], c_idx, track.id, track.kind, track.is_adjustment,
+                     default_layer, seen_clip_ids, track, warnings);
         }
         track.normalize_clips();
       }
@@ -813,7 +946,8 @@ void apply_clip_params_obj(const std::string& track_id, TrackKind track_kind,
 
   DraftClipParams cp = target.clip_params(track_id, clip_id);
   const bool is_video_track = (track_kind == TrackKind::video || track_kind == TrackKind::subtitle);
-  const bool is_image = (clip_kind == ClipKind::image || clip_kind == ClipKind::text);
+  const bool is_image = (clip_kind == ClipKind::image || clip_kind == ClipKind::text ||
+                         clip_kind == ClipKind::adjustment);
 
   // 扁平几何变换字段（支持标量或关键帧曲线）：仅视频轨生效。
   const auto read_anim_field = [&](const char* key, double default_val,
@@ -1016,6 +1150,11 @@ void apply_params_object(const json& params_obj, const DraftTopology& topology,
     for (const DraftTransition& tr : track.transitions) {
       if (!tr.id.empty()) {
         valid_effects.insert(tr.id);
+      }
+    }
+    for (const DraftClipEffect& fx : track.effects) {
+      if (!fx.id.empty()) {
+        valid_effects.insert(fx.id);
       }
     }
   }
@@ -1257,6 +1396,31 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
     track_obj["id"] = track.id;
     track_obj["kind"] = track_kind_name(track.kind);
     detail::serialize_subtitle_track_fields(track, track_obj);
+    if (track.kind == TrackKind::video) {
+      if (track.is_guide) {
+        track_obj["guide"] = true;
+      }
+      if (track.is_adjustment) {
+        track_obj["adjustment"] = true;
+      }
+      if (track.matte.has_value() && !track.matte->track_id.empty()) {
+        json matte_obj = json{{"track", track.matte->track_id}};
+        if (track.matte->mode != core::MaskMode::alpha) {
+          matte_obj["mode"] = core::mask_mode_name(track.matte->mode);
+        }
+        if (track.matte->port != 0U) {
+          matte_obj["port"] = static_cast<unsigned>(track.matte->port);
+        }
+        track_obj["matte"] = std::move(matte_obj);
+      }
+      if (!track.effects.empty()) {
+        json tfx_arr = json::array();
+        for (const DraftClipEffect& fx : track.effects) {
+          tfx_arr.push_back(json{{"id", fx.id}, {"asset", fx.asset_id}});
+        }
+        track_obj["effects"] = std::move(tfx_arr);
+      }
+    }
 
     const std::uint32_t default_layer =
         (track.kind == TrackKind::video) ? static_cast<std::uint32_t>(track_idx) : 0U;
@@ -1266,14 +1430,16 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       json clip_obj = json::object();
       clip_obj["id"] = clip.id;
       clip_obj["type"] = clip_kind_name(clip.kind);
-      if (clip.kind != ClipKind::text || !clip.asset_id.empty()) {
+      if ((clip.kind != ClipKind::text && clip.kind != ClipKind::adjustment) ||
+          !clip.asset_id.empty()) {
         clip_obj["asset"] = clip.asset_id;
       }
       if (clip.layer != default_layer) {
         clip_obj["layer"] = clip.layer;
       }
       clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
-      if (clip.kind != ClipKind::image && clip.kind != ClipKind::text) {
+      if (clip.kind != ClipKind::image && clip.kind != ClipKind::text &&
+          clip.kind != ClipKind::adjustment) {
         clip_obj["source"] = json{{"in", clip.source_in_ms}};
         if (clip.speed != 1.0) {
           clip_obj["speed"] = clip.speed;

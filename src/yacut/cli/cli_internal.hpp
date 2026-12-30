@@ -178,5 +178,6 @@ ExitCode cmd_extract_audio(CliContext& ctx, const std::vector<std::string>& args
 ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_audio(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_effect(CliContext& ctx, const std::vector<std::string>& args);
 
 }  // namespace yacut::cli

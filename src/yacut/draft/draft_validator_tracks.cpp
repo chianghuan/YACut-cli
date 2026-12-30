@@ -193,6 +193,7 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, Tr
 
 void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
                           const std::string& track_id, TrackKind track_kind,
+                          bool is_adjustment_track,
                           std::unordered_set<std::string>& seen_clip_ids,
                           std::unordered_map<std::string, ValidatorContext::ClipMeta>& track_clips,
                           ValidatorContext& ctx) {
@@ -255,23 +256,34 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
 
   const json* type_f = find_field(clip_obj, "type");
   std::optional<ClipKind> clip_kind;
+  std::string raw_type_str;
   if (type_f != nullptr && type_f->is_string()) {
-    const std::string t_str = type_f->get<std::string>();
-    if (track_kind == TrackKind::video && t_str == "video") {
+    raw_type_str = type_f->get<std::string>();
+    if (is_adjustment_track) {
+      if (track_kind == TrackKind::video && raw_type_str == "adjustment") {
+        clip_kind = ClipKind::adjustment;
+      }
+    } else if (track_kind == TrackKind::video && raw_type_str == "video") {
       clip_kind = ClipKind::video;
-    } else if (track_kind == TrackKind::video && t_str == "image") {
+    } else if (track_kind == TrackKind::video && raw_type_str == "image") {
       clip_kind = ClipKind::image;
     } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
-               t_str == "text") {
+               raw_type_str == "text") {
       clip_kind = ClipKind::text;
-    } else if (track_kind == TrackKind::audio && t_str == "audio") {
+    } else if (track_kind == TrackKind::audio && raw_type_str == "audio") {
       clip_kind = ClipKind::audio;
     }
   }
   if (!clip_kind.has_value()) {
     const char* hint = "Use \"audio\" on an audio track.";
     if (track_kind == TrackKind::video) {
-      hint = "Use \"video\", \"image\", or \"text\" on a video track.";
+      if (is_adjustment_track) {
+        hint = "Adjustment tracks (\"adjustment\": true) only accept \"type\": \"adjustment\" clips.";
+      } else if (raw_type_str == "adjustment") {
+        hint = "Set '\"adjustment\": true' on the parent video track to use \"adjustment\" clips.";
+      } else {
+        hint = "Use \"video\", \"image\", or \"text\" on a video track.";
+      }
     } else if (track_kind == TrackKind::subtitle) {
       hint = "Use \"text\" on a subtitle track.";
     }
@@ -279,10 +291,23 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
                   "Clip 'type' is missing or incompatible with track kind.", hint);
   }
   const bool is_text = clip_kind.has_value() && *clip_kind == ClipKind::text;
-  const bool is_static = (clip_kind.has_value() && *clip_kind == ClipKind::image) || is_text;
+  const bool is_adjustment_clip = clip_kind.has_value() && *clip_kind == ClipKind::adjustment;
+  const bool is_static =
+      (clip_kind.has_value() && *clip_kind == ClipKind::image) || is_text || is_adjustment_clip;
 
   const json* asset_f = find_field(clip_obj, "asset");
-  if (is_text) {
+  if (is_adjustment_clip) {
+    if (asset_f != nullptr && !asset_f->is_null()) {
+      ctx.add_error(join_ptr(clip_ptr, "asset"), "INVALID_ADJUSTMENT_CLIP",
+                    "Adjustment clip must not specify an 'asset'; attach effects under 'effects'.",
+                    "Remove 'asset' from the adjustment clip.");
+    }
+    if (const json* src_f = find_field(clip_obj, "source"); src_f != nullptr && !src_f->is_null()) {
+      ctx.add_error(join_ptr(clip_ptr, "source"), "INVALID_ADJUSTMENT_CLIP",
+                    "Adjustment clip must not specify a 'source' window.",
+                    "Remove 'source' from the adjustment clip.");
+    }
+  } else if (is_text) {
     if (asset_f != nullptr && !asset_f->is_null()) {
       if (!asset_f->is_string() || asset_f->get<std::string>().empty()) {
         ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
@@ -508,10 +533,151 @@ void validate_track_transitions(
   }
 }
 
+struct TrackMatteEdge {
+  std::string track_id;
+  std::string target_track_id;
+  std::string target_ptr;
+};
+
+bool is_valid_mask_mode_str(std::string_view mode) noexcept {
+  return mode == "alpha" || mode == "inv_alpha" || mode == "luma" || mode == "inv_luma";
+}
+
+void validate_track_adjustment_effects(const json& track_obj, const std::string& track_ptr,
+                                       TrackKind track_kind, bool is_adjustment_track,
+                                       ValidatorContext& ctx) {
+  const json* fx_arr = find_field(track_obj, "effects");
+  if (fx_arr == nullptr || fx_arr->is_null()) {
+    return;
+  }
+  const std::string fx_ptr = join_ptr(track_ptr, "effects");
+  if (track_kind != TrackKind::video || !is_adjustment_track) {
+    ctx.add_error(fx_ptr, "INVALID_EFFECTS_FIELD",
+                  "Track-level 'effects' are only valid on video tracks with '\"adjustment\": true'.",
+                  "Set '\"adjustment\": true' on the video track or move 'effects' onto individual clips.");
+    return;
+  }
+  if (!fx_arr->is_array()) {
+    ctx.add_error(fx_ptr, "INVALID_EFFECTS_FIELD", "Track 'effects' must be an array.",
+                  "Provide an array of {\"id\": ..., \"asset\": ...} objects.");
+    return;
+  }
+
+  std::unordered_set<std::string> seen_fx_ids;
+  for (std::size_t fi = 0; fi < fx_arr->size(); ++fi) {
+    const json& fx_obj = (*fx_arr)[fi];
+    const std::string item_ptr = join_index(fx_ptr, fi);
+    if (!fx_obj.is_object()) {
+      ctx.add_error(item_ptr, "INVALID_EFFECT_ENTRY",
+                    "Track effect entry must be an object.",
+                    "Provide {\"id\": \"fx_grade\", \"asset\": \"pkg_id\"}.");
+      continue;
+    }
+    static constexpr std::array<std::string_view, 3> kTrackEffectFields = {"id", "asset", "kind"};
+    validate_known_fields(
+        fx_obj, item_ptr, kTrackEffectFields, ctx,
+        "Allowed track effect fields: id, asset, kind.",
+        [](std::string_view key) -> std::string {
+          if (key == "args" || key == "params" || key == "bypass") {
+            return "Bind effect parameters under L1 '/params/effects/<effect_id>/args'.";
+          }
+          if (key == "start" || key == "end") {
+            return "UTF-32 codepoint spans [start, end) are only supported on text clip effects.";
+          }
+          return {};
+        });
+    const json* fid = find_field(fx_obj, "id");
+    const json* fasset = find_field(fx_obj, "asset");
+    if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
+      ctx.add_error(join_ptr(item_ptr, "id"), "INVALID_EFFECT_ENTRY",
+                    "Effect 'id' must be a non-empty string.",
+                    "Assign a unique effect id.");
+    } else if (!seen_fx_ids.insert(fid->get<std::string>()).second) {
+      ctx.add_error(join_ptr(item_ptr, "id"), "DUPLICATE_EFFECT_ID",
+                    "Duplicate effect id '" + fid->get<std::string>() + "' on adjustment track.",
+                    "Assign a unique effect id within the track.");
+    }
+    if (fasset == nullptr || !fasset->is_string() || fasset->get<std::string>().empty()) {
+      ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
+                    "Effect 'asset' must be a non-empty string.",
+                    "Reference an assets{} key or registered package_id.");
+    }
+  }
+}
+
+void validate_track_matte_field(const json& track_obj, const std::string& track_ptr,
+                                const std::string& track_id, TrackKind track_kind,
+                                bool is_adjustment_track, std::vector<TrackMatteEdge>& matte_edges,
+                                ValidatorContext& ctx) {
+  const json* matte_f = find_field(track_obj, "matte");
+  if (matte_f == nullptr || matte_f->is_null()) {
+    return;
+  }
+  const std::string matte_ptr = join_ptr(track_ptr, "matte");
+  if (track_kind != TrackKind::video) {
+    ctx.add_error(matte_ptr, "INVALID_MATTE_FIELD",
+                  "Track 'matte' is only supported on video tracks.",
+                  "Remove 'matte' from non-video tracks.");
+    return;
+  }
+  if (is_adjustment_track) {
+    ctx.add_error(matte_ptr, "CONFLICTING_TRACK_ROLE",
+                  "Adjustment tracks (\"adjustment\": true) cannot also specify 'matte'.",
+                  "Apply 'matte' to regular video tracks rather than adjustment tracks.");
+    return;
+  }
+  if (!matte_f->is_object()) {
+    ctx.add_error(matte_ptr, "INVALID_MATTE_FIELD",
+                  "Track 'matte' must be an object {\"track\": ..., \"mode\": ..., \"port\": ...}.",
+                  "Provide {\"track\": \"v_mask\", \"mode\": \"alpha\"}.");
+    return;
+  }
+
+  static constexpr std::array<std::string_view, 3> kMatteFields = {"track", "mode", "port"};
+  validate_known_fields(*matte_f, matte_ptr, kMatteFields, ctx,
+                        "Allowed matte fields are 'track', 'mode', and 'port'.");
+
+  const json* target_f = find_field(*matte_f, "track");
+  std::string target_track;
+  if (target_f == nullptr || !target_f->is_string() || target_f->get<std::string>().empty()) {
+    ctx.add_error(join_ptr(matte_ptr, "track"), "MISSING_MATTE_TRACK",
+                  "matte.track must be a non-empty string referencing a video track ID.",
+                  "Set \"track\" to another video track's ID in tracks[].");
+  } else {
+    target_track = target_f->get<std::string>();
+  }
+
+  if (const json* mode_f = find_field(*matte_f, "mode");
+      mode_f != nullptr && !mode_f->is_null()) {
+    if (!mode_f->is_string() || !is_valid_mask_mode_str(mode_f->get<std::string>())) {
+      ctx.add_error(join_ptr(matte_ptr, "mode"), "INVALID_MATTE_MODE",
+                    "matte.mode must be \"alpha\", \"inv_alpha\", \"luma\", or \"inv_luma\".",
+                    "Use one of: alpha, inv_alpha, luma, inv_luma.");
+    }
+  }
+
+  if (const json* port_f = find_field(*matte_f, "port");
+      port_f != nullptr && !port_f->is_null()) {
+    const auto port_val = as_i64(*port_f);
+    if (!port_val.has_value() || *port_val < 0 || *port_val > 255) {
+      ctx.add_error(join_ptr(matte_ptr, "port"), "INVALID_MATTE_PORT",
+                    "matte.port must be an integer in [0, 255].",
+                    "Use port 0 (default) or a valid multi-outlet port index.");
+    }
+  }
+
+  if (!track_id.empty() && !target_track.empty()) {
+    matte_edges.push_back(
+        TrackMatteEdge{track_id, std::move(target_track), join_ptr(matte_ptr, "track")});
+  }
+}
+
 void validate_single_track(const json& track_obj, const std::string& track_ptr,
                            std::unordered_set<std::string>& seen_track_ids,
                            std::unordered_set<std::string>& seen_transition_ids,
-                           ValidatorContext& ctx) {
+                           std::vector<std::string>& ordered_track_ids,
+                           std::unordered_set<std::string>& adjustment_tracks,
+                           std::vector<TrackMatteEdge>& matte_edges, ValidatorContext& ctx) {
   if (!track_obj.is_object()) {
     ctx.add_error(track_ptr, "INVALID_TRACK_ENTRY", "Track entry must be a JSON object.",
                   "Provide {\"id\": \"v1\", \"kind\": \"video\", \"clips\": []}.");
@@ -530,16 +696,19 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
       ctx.add_error(join_ptr(track_ptr, "id"), "DUPLICATE_TRACK_ID",
                     "Duplicate track id '" + track_id + "'.",
                     "Every track must have a globally unique id.");
+    } else {
+      ordered_track_ids.push_back(track_id);
     }
   }
 
-  static constexpr std::array<std::string_view, 12> kTrackFields = {
+  static constexpr std::array<std::string_view, 16> kTrackFields = {
       "id", "kind", "language", "asset", "default", "forced", "sdh", "offset_ms", "source_in_ms",
-      "clips", "transitions", "modifiers",
+      "clips", "transitions", "modifiers", "matte", "guide", "adjustment", "effects",
   };
   validate_known_fields(
       track_obj, track_ptr, kTrackFields, ctx,
-      "Allowed track fields: id, kind, clips, transitions (plus subtitle track fields).",
+      "Allowed track fields: id, kind, clips, transitions, matte, guide, adjustment, effects (plus "
+      "subtitle track fields).",
       [&track_id](std::string_view key) -> std::string {
         if (key == "volume" || key == "mute" || key == "text_style" || key == "subtitle_position") {
           const std::string target_id = track_id.empty() ? std::string("<track_id>") : track_id;
@@ -571,6 +740,49 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     validate_subtitle_track_fields(track_obj, track_ptr, ctx);
   }
 
+  bool is_guide_track = false;
+  if (const json* guide_f = find_field(track_obj, "guide");
+      guide_f != nullptr && !guide_f->is_null()) {
+    if (*track_kind != TrackKind::video) {
+      ctx.add_error(join_ptr(track_ptr, "guide"), "INVALID_GUIDE_TRACK",
+                    "Track 'guide' is only supported on video tracks.",
+                    "Remove 'guide' from audio or subtitle tracks.");
+    } else if (!guide_f->is_boolean()) {
+      ctx.add_error(join_ptr(track_ptr, "guide"), "INVALID_BOOLEAN_FIELD",
+                    "Track 'guide' must be a boolean.", "Set true or false.");
+    } else {
+      is_guide_track = guide_f->get<bool>();
+    }
+  }
+
+  bool is_adjustment_track = false;
+  if (const json* adj_f = find_field(track_obj, "adjustment");
+      adj_f != nullptr && !adj_f->is_null()) {
+    if (*track_kind != TrackKind::video) {
+      ctx.add_error(join_ptr(track_ptr, "adjustment"), "INVALID_ADJUSTMENT_TRACK",
+                    "Track 'adjustment' is only supported on video tracks.",
+                    "Remove 'adjustment' from audio or subtitle tracks.");
+    } else if (!adj_f->is_boolean()) {
+      ctx.add_error(join_ptr(track_ptr, "adjustment"), "INVALID_BOOLEAN_FIELD",
+                    "Track 'adjustment' must be a boolean.", "Set true or false.");
+    } else {
+      is_adjustment_track = adj_f->get<bool>();
+    }
+  }
+
+  if (is_guide_track && is_adjustment_track) {
+    ctx.add_error(join_ptr(track_ptr, "guide"), "CONFLICTING_TRACK_ROLE",
+                  "Track cannot set both 'guide' and 'adjustment' to true.",
+                  "Use either '\"guide\": true' (matte source) or '\"adjustment\": true'.");
+  }
+  if (is_adjustment_track && !track_id.empty()) {
+    adjustment_tracks.insert(track_id);
+  }
+
+  validate_track_adjustment_effects(track_obj, track_ptr, *track_kind, is_adjustment_track, ctx);
+  validate_track_matte_field(track_obj, track_ptr, track_id, *track_kind, is_adjustment_track,
+                             matte_edges, ctx);
+
   if (!track_id.empty()) {
     ctx.tracks_by_id.emplace(track_id, *track_kind);
   }
@@ -586,7 +798,7 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     } else {
       for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
         validate_single_clip((*clips)[c_idx], join_index(clips_ptr, c_idx), track_id, *track_kind,
-                             seen_clip_ids, track_clips, ctx);
+                             is_adjustment_track, seen_clip_ids, track_clips, ctx);
       }
     }
   }
@@ -638,9 +850,93 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
 
   std::unordered_set<std::string> seen_track_ids;
   std::unordered_set<std::string> seen_transition_ids;
+  std::vector<std::string> ordered_track_ids;
+  std::unordered_set<std::string> adjustment_tracks;
+  std::vector<TrackMatteEdge> matte_edges;
   for (std::size_t t_idx = 0; t_idx < tracks->size(); ++t_idx) {
     validate_single_track((*tracks)[t_idx], join_index("/tracks", t_idx), seen_track_ids,
-                          seen_transition_ids, ctx);
+                          seen_transition_ids, ordered_track_ids, adjustment_tracks, matte_edges,
+                          ctx);
+  }
+
+  // 跨轨蒙版存在性、类型与 DFS 有向图环路校验。
+  std::unordered_map<std::string, std::pair<std::string, std::string>> valid_matte_graph;
+  for (const TrackMatteEdge& edge : matte_edges) {
+    if (edge.track_id == edge.target_track_id) {
+      ctx.add_error(edge.target_ptr, "MATTE_DEPENDENCY_CYCLE",
+                    "Track '" + edge.track_id + "' cannot reference itself as matte (cycle: " +
+                        edge.track_id + " -> " + edge.track_id + ").",
+                    "Reference a distinct video track in matte.track.");
+      continue;
+    }
+    const auto target_it = ctx.tracks_by_id.find(edge.target_track_id);
+    if (target_it == ctx.tracks_by_id.end()) {
+      ctx.add_error(edge.target_ptr, "DANGLING_MATTE_TRACK",
+                    "Matte track '" + edge.target_track_id + "' does not exist in tracks[].",
+                    "Reference an existing video track ID declared in tracks[].");
+      continue;
+    }
+    if (target_it->second != TrackKind::video) {
+      ctx.add_error(edge.target_ptr, "INVALID_MATTE_TRACK_KIND",
+                    "Matte track '" + edge.target_track_id + "' must be a 'video' track.",
+                    "Only tracks with \"kind\": \"video\" can be used as a matte source.");
+      continue;
+    }
+    if (adjustment_tracks.count(edge.target_track_id) > 0U) {
+      ctx.add_error(edge.target_ptr, "INVALID_MATTE_TRACK",
+                    "Matte track '" + edge.target_track_id +
+                        "' is an adjustment track and cannot be used as a matte source.",
+                    "Reference a regular or guide video track instead of an adjustment track.");
+      continue;
+    }
+    valid_matte_graph.emplace(edge.track_id, std::make_pair(edge.target_track_id, edge.target_ptr));
+  }
+
+  if (!valid_matte_graph.empty()) {
+    // 0 = 未访问, 1 = 当前 DFS 栈中（灰）, 2 = 已完成（黑）
+    std::unordered_map<std::string, int> color;
+    std::vector<std::string> stack;
+    for (const std::string& start_id : ordered_track_ids) {
+      if (color[start_id] != 0 || valid_matte_graph.find(start_id) == valid_matte_graph.end()) {
+        continue;
+      }
+      stack.clear();
+      std::string cur = start_id;
+      while (true) {
+        color[cur] = 1;
+        stack.push_back(cur);
+        const auto next_it = valid_matte_graph.find(cur);
+        if (next_it == valid_matte_graph.end()) {
+          break;
+        }
+        const std::string& next_id = next_it->second.first;
+        const std::string& edge_ptr = next_it->second.second;
+        const int next_color = color[next_id];
+        if (next_color == 1) {
+          std::string cycle_str;
+          auto cycle_start = std::find(stack.begin(), stack.end(), next_id);
+          for (auto it = cycle_start; it != stack.end(); ++it) {
+            if (!cycle_str.empty()) {
+              cycle_str.append(" -> ");
+            }
+            cycle_str.append(*it);
+          }
+          cycle_str.append(" -> ");
+          cycle_str.append(next_id);
+          ctx.add_error(edge_ptr, "MATTE_DEPENDENCY_CYCLE",
+                        "Track matte dependency cycle detected: " + cycle_str + ".",
+                        "Break the circular matte dependency between video tracks.");
+          break;
+        }
+        if (next_color == 2) {
+          break;
+        }
+        cur = next_id;
+      }
+      for (const std::string& visited : stack) {
+        color[visited] = 2;
+      }
+    }
   }
 }
 

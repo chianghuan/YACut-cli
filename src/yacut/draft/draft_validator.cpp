@@ -505,7 +505,24 @@ bool is_parser_warning_already_covered(const std::string& warning,
     return true;
   }
   if (warning.find("invalid span [start, end)") != std::string::npos &&
-      has_code("INVALID_EFFECT_SPAN")) {
+      (has_code("INVALID_EFFECT_SPAN") || has_code("UNKNOWN_FIELD"))) {
+    return true;
+  }
+  if (warning.find("guide") != std::string::npos &&
+      (has_code("INVALID_GUIDE_TRACK") || has_code("INVALID_BOOLEAN_FIELD") ||
+       has_code("CONFLICTING_TRACK_ROLE"))) {
+    return true;
+  }
+  if (warning.find("adjustment") != std::string::npos &&
+      (has_code("INVALID_ADJUSTMENT_TRACK") || has_code("INVALID_ADJUSTMENT_CLIP") ||
+       has_code("INVALID_BOOLEAN_FIELD") || has_code("CONFLICTING_TRACK_ROLE") ||
+       has_code("INVALID_CLIP_TYPE") || has_code("INVALID_EFFECTS_FIELD"))) {
+    return true;
+  }
+  if (warning.find(".matte") != std::string::npos &&
+      (has_code("INVALID_MATTE_FIELD") || has_code("MISSING_MATTE_TRACK") ||
+       has_code("INVALID_MATTE_MODE") || has_code("INVALID_MATTE_PORT") ||
+       has_code("CONFLICTING_TRACK_ROLE"))) {
     return true;
   }
   return false;

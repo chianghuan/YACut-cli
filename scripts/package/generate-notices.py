@@ -109,6 +109,18 @@ VENDORED_METADATA = {
         "https://github.com/adah1972/libunibreak",
         "",
     ),
+    "spirv_cross": (
+        "Khronos SPIRV-Cross",
+        "Apache-2.0 OR MIT",
+        "https://github.com/KhronosGroup/SPIRV-Cross",
+        "",
+    ),
+    "glslang": (
+        "Khronos glslang (GLSL Front-End & SPIR-V Code Generator)",
+        "BSD-3-Clause AND Apache-2.0 AND MIT",
+        "https://github.com/KhronosGroup/glslang",
+        "",
+    ),
 }
 
 LICENSE_PATTERNS = ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*")

@@ -299,8 +299,8 @@
         },
         "type": {
           "type": "string",
-          "enum": ["video", "image", "audio", "text"],
-          "description": "Clip media kind. Must match track kind (video/image/text on video track, audio on audio track, text on subtitle track)."
+          "enum": ["video", "image", "audio", "text", "adjustment"],
+          "description": "Clip media kind. Must match track kind (video/image/text on video track, adjustment on adjustment video track, audio on audio track, text on subtitle track)."
         },
         "asset": {
           "type": "string",
@@ -491,6 +491,63 @@
         }
       }
     },
+    "MaskMode": {
+      "type": "string",
+      "enum": ["alpha", "inv_alpha", "luma", "inv_luma"],
+      "default": "alpha",
+      "description": "Track matte channel/polarity extraction mode."
+    },
+    "TrackMatte": {
+      "type": "object",
+      "required": ["track"],
+      "additionalProperties": false,
+      "description": "Cross-track matte reference (video tracks only; acyclic).",
+      "properties": {
+        "track": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ID of another video track in tracks[] used as the matte source."
+        },
+        "mode": {
+          "oneOf": [
+            { "$ref": "#/$defs/MaskMode" },
+            { "type": "null" }
+          ],
+          "default": "alpha"
+        },
+        "port": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 255,
+          "default": 0,
+          "description": "Output port index of the matte source track (default 0)."
+        }
+      }
+    },
+    "TrackEffect": {
+      "type": "object",
+      "required": ["id", "asset"],
+      "additionalProperties": false,
+      "description": "Track-level visual effect attached to an adjustment video track.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique effect instance ID (referenced by params.effects)."
+        },
+        "asset": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Asset key in top-level assets{} or registered logical EffectPackageRegistry package_id."
+        },
+        "kind": {
+          "oneOf": [
+            { "type": "string", "enum": ["filter"] },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
     "Track": {
       "type": "object",
       "required": ["id", "kind"],
@@ -551,6 +608,30 @@
           "description": "Declarative transitions between adjacent clips (video tracks only).",
           "items": {
             "$ref": "#/$defs/Transition"
+          }
+        },
+        "matte": {
+          "oneOf": [
+            { "$ref": "#/$defs/TrackMatte" },
+            { "type": "null" }
+          ],
+          "description": "Optional cross-track matte binding (video tracks only)."
+        },
+        "guide": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "When true, this video track acts purely as a hidden matte source and is not composited directly."
+        },
+        "adjustment": {
+          "type": ["boolean", "null"],
+          "default": false,
+          "description": "When true, this video track composites and grades all layers below it using adjustment effects."
+        },
+        "effects": {
+          "type": "array",
+          "description": "Track-level visual effect chain (adjustment video tracks only).",
+          "items": {
+            "$ref": "#/$defs/TrackEffect"
           }
         },
         "modifiers": {

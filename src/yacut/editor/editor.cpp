@@ -113,7 +113,8 @@ bool audio_track_membership_equal(const draft::DraftDocument& prev,
     const bool prev_t_zero = is_static_zero(p.track_params(track.id).volume);
     const bool next_t_zero = is_static_zero(n.track_params(track.id).volume);
     for (const draft::DraftClip& clip : track.clips) {
-      if (clip.kind == draft::ClipKind::image) {
+      if (clip.kind == draft::ClipKind::image || clip.kind == draft::ClipKind::text ||
+          clip.kind == draft::ClipKind::adjustment) {
         continue;
       }
       const bool prev_off =
@@ -698,6 +699,11 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
         referenced_package_ids.insert(tr.package_asset_id);
       }
     }
+    for (const core::ClipEffectSpec& fx : modifier.adjustment_effects) {
+      if (fx.package_asset_id != 0) {
+        referenced_package_ids.insert(fx.package_asset_id);
+      }
+    }
   }
   for (const auto& [clip_id, fx_list] : next.clip_effects) {
     (void)clip_id;
@@ -741,6 +747,11 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
         if (failed_package_ids.count(tr.package_asset_id) > 0U) {
           tr.package_asset_id = 0;
           tr.mode = "hard_cut";
+        }
+      }
+      for (core::ClipEffectSpec& fx : modifier.adjustment_effects) {
+        if (failed_package_ids.count(fx.package_asset_id) > 0U) {
+          fx.package_asset_id = 0;
         }
       }
     }
@@ -1118,7 +1129,8 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
             }
             oss << ")";
           } else if constexpr (std::is_same_v<T, core::MaskApplyOp>) {
-            oss << "MaskApply(invert=" << (op.invert ? 1 : 0) << ")";
+            oss << "MaskApply(mode=" << core::mask_mode_name(op.mode) << ", " << op.canvas_width
+                << "x" << op.canvas_height << ")";
           } else if constexpr (std::is_same_v<T, core::CompositorOp>) {
             oss << "Compositor(" << op.canvas_width << "x" << op.canvas_height
                 << ", layers=" << op.layers.size() << ")";

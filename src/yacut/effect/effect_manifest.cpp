@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <unordered_set>
 #include <utility>
 
@@ -31,6 +32,7 @@ using core::Vec2;
 using core::Vec3;
 using core::Vec4;
 using nlohmann::json;
+using nlohmann::ordered_json;
 
 const json* find_field(const json& obj, const char* key) {
   if (!obj.is_object()) {
@@ -161,6 +163,29 @@ std::optional<EvaluatedValue> parse_default_value(const json& v, AnimValueType t
     }
   }
   return std::nullopt;
+}
+
+core::Expected<std::vector<std::pair<std::string, std::string>>> parse_uniform_map(
+    const json& umap_obj) {
+  if (!umap_obj.is_object()) {
+    return ErrorCode::invalid_argument;
+  }
+  std::vector<std::pair<std::string, std::string>> out;
+  out.reserve(umap_obj.size());
+  for (auto it = umap_obj.begin(); it != umap_obj.end(); ++it) {
+    if (it.key().empty()) {
+      return ErrorCode::invalid_argument;
+    }
+    if (it.value().is_null()) {
+      out.emplace_back(it.key(), std::string{});
+    } else if (it.value().is_string()) {
+      out.emplace_back(it.key(), it.value().get<std::string>());
+    } else {
+      return ErrorCode::invalid_argument;
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
 }
 
 core::Expected<UniformBufferLayout> parse_uniform_buffer_layout(const json& ubo_obj) {
@@ -346,7 +371,19 @@ bool has_ubo_texture_binding_collision(const UniformBufferLayout& ubo,
   return false;
 }
 
-core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj) {
+core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj,
+                                                     bool allow_package_shorthand = false,
+                                                     std::string_view default_glsl = {}) {
+  if (allow_package_shorthand && obj.is_string()) {
+    const std::string rel = obj.get<std::string>();
+    if (!is_safe_relative_package_path(rel)) {
+      return ErrorCode::invalid_argument;
+    }
+    EffectShaderEntry entry;
+    entry.glsl = rel;
+    return entry;
+  }
+
   if (!obj.is_object()) {
     return ErrorCode::invalid_argument;
   }
@@ -369,8 +406,22 @@ core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj) {
   if (!read_opt_path("vulkan_spv", entry.vulkan_spv) ||
       !read_opt_path("metal_macos_lib", entry.metal_macos_lib) ||
       !read_opt_path("metal_ios_lib", entry.metal_ios_lib) ||
-      !read_opt_path("metal_msl", entry.metal_msl)) {
+      !read_opt_path("metal_msl", entry.metal_msl) ||
+      !read_opt_path("glsl", entry.glsl)) {
     return ErrorCode::invalid_argument;
+  }
+
+  if (const json* glsl_src = find_field(obj, "glsl_source");
+      glsl_src != nullptr && !glsl_src->is_null()) {
+    if (!glsl_src->is_string() || glsl_src->get<std::string>().empty()) {
+      return ErrorCode::invalid_argument;
+    }
+    entry.glsl_source = glsl_src->get<std::string>();
+  }
+
+  if (allow_package_shorthand && entry.empty() && !default_glsl.empty() &&
+      is_safe_relative_package_path(default_glsl)) {
+    entry.glsl = std::string(default_glsl);
   }
 
   if (const json* ep = find_field(obj, "entry_point"); ep != nullptr && !ep->is_null()) {
@@ -400,10 +451,438 @@ core::Expected<EffectShaderEntry> parse_shader_entry(const json& obj) {
     entry.textures = std::move(parsed_tex.value());
   }
 
+  if (const json* umap_obj = find_field(obj, "uniform_map");
+      umap_obj != nullptr && !umap_obj->is_null()) {
+    auto parsed_umap = parse_uniform_map(*umap_obj);
+    if (!parsed_umap) {
+      return parsed_umap.error();
+    }
+    entry.uniform_map = std::move(parsed_umap.value());
+  }
+
   if (entry.empty()) {
     return ErrorCode::invalid_argument;
   }
   return entry;
+}
+
+core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
+                                                   bool allow_package_shorthand,
+                                                   std::vector<std::string>* warnings) {
+  const json root =
+      json::parse(json_text.begin(), json_text.end(), nullptr, /*allow_exceptions=*/false);
+  if (root.is_discarded() || !root.is_object()) {
+    return ErrorCode::invalid_argument;
+  }
+
+  EffectManifest manifest;
+
+  if (const json* sv = find_field(root, "schema_version"); sv != nullptr) {
+    const auto schema_version = read_u32(root, "schema_version");
+    if (!schema_version.has_value()) {
+      return ErrorCode::invalid_argument;
+    }
+    if (*schema_version != kSupportedManifestSchemaVersion) {
+      return ErrorCode::unsupported_format;
+    }
+    manifest.schema_version = *schema_version;
+  } else if (allow_package_shorthand) {
+    manifest.schema_version = kSupportedManifestSchemaVersion;
+  } else {
+    return ErrorCode::invalid_argument;
+  }
+
+  const auto id = read_string(root, "id");
+  if (!id.has_value() || id->empty()) {
+    return ErrorCode::invalid_argument;
+  }
+  manifest.id = *id;
+
+  if (const json* ver = find_field(root, "version"); ver != nullptr) {
+    if (!ver->is_string() || ver->get<std::string>().empty()) {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.version = ver->get<std::string>();
+  } else {
+    manifest.version = "1.0.0";
+  }
+
+  const auto kind_str = read_string(root, "kind");
+  if (!kind_str.has_value()) {
+    return ErrorCode::invalid_argument;
+  }
+  const auto kind = parse_effect_kind(*kind_str);
+  if (!kind.has_value()) {
+    return ErrorCode::unsupported_format;
+  }
+  manifest.kind = *kind;
+
+  // bounds_padding (可选静态外扩，单边范围 [0.0, 2048.0] 逻辑像素；package.json 额外支持统一数值)
+  if (const json* bp_obj = find_field(root, "bounds_padding");
+      bp_obj != nullptr && !bp_obj->is_null()) {
+    if (allow_package_shorthand && bp_obj->is_number()) {
+      const auto n = read_number(*bp_obj);
+      if (!n.has_value() || !std::isfinite(*n) || *n < 0.0 || *n > kMaxBoundsPaddingPx) {
+        return ErrorCode::invalid_argument;
+      }
+      manifest.bounds_padding = BoundsPadding{*n, *n, *n, *n};
+    } else if (bp_obj->is_object()) {
+      for (auto it = bp_obj->begin(); it != bp_obj->end(); ++it) {
+        if (it.key() != "top" && it.key() != "right" && it.key() != "bottom" &&
+            it.key() != "left") {
+          return ErrorCode::invalid_argument;
+        }
+      }
+      auto read_pad = [&](const char* key, double& dst) -> bool {
+        const json* v = find_field(*bp_obj, key);
+        if (v == nullptr || v->is_null()) {
+          return true;
+        }
+        const auto n = read_number(*v);
+        if (!n.has_value() || !std::isfinite(*n) || *n < 0.0 || *n > kMaxBoundsPaddingPx) {
+          return false;
+        }
+        dst = *n;
+        return true;
+      };
+      if (!read_pad("top", manifest.bounds_padding.top) ||
+          !read_pad("right", manifest.bounds_padding.right) ||
+          !read_pad("bottom", manifest.bounds_padding.bottom) ||
+          !read_pad("left", manifest.bounds_padding.left)) {
+        return ErrorCode::invalid_argument;
+      }
+    } else {
+      return ErrorCode::invalid_argument;
+    }
+  }
+
+  // shaders (Phase 5 多 Pass 着色器表，先于 entry_shader 解析以支持 entry_shader: "<shader_name>" 引用)
+  if (const json* shaders_obj = find_field(root, "shaders");
+      shaders_obj != nullptr && !shaders_obj->is_null()) {
+    if (!shaders_obj->is_object()) {
+      return ErrorCode::invalid_argument;
+    }
+    for (auto it = shaders_obj->begin(); it != shaders_obj->end(); ++it) {
+      if (it.key().empty()) {
+        return ErrorCode::invalid_argument;
+      }
+      const std::string default_glsl = "shaders/" + it.key() + ".frag";
+      auto parsed_shader = parse_shader_entry(it.value(), allow_package_shorthand, default_glsl);
+      if (!parsed_shader) {
+        return parsed_shader.error();
+      }
+      manifest.shaders.emplace(it.key(), std::move(parsed_shader.value()));
+    }
+  }
+
+  // entry_shader (单 Pass 入口，或引用 shaders[name] 的命名字符串)
+  if (const json* entry_shader = find_field(root, "entry_shader");
+      entry_shader != nullptr && !entry_shader->is_null()) {
+    if (entry_shader->is_string()) {
+      const std::string ref_or_path = entry_shader->get<std::string>();
+      const auto ref_it = manifest.shaders.find(ref_or_path);
+      if (ref_it != manifest.shaders.end()) {
+        manifest.entry_shader_ref = ref_or_path;
+        manifest.entry_shader.vulkan_spv = ref_it->second.vulkan_spv;
+        manifest.entry_shader.metal_macos_lib = ref_it->second.metal_macos_lib;
+        manifest.entry_shader.metal_ios_lib = ref_it->second.metal_ios_lib;
+        manifest.entry_shader.metal_msl = ref_it->second.metal_msl;
+        manifest.entry_shader.glsl = ref_it->second.glsl;
+        manifest.entry_shader.glsl_source = ref_it->second.glsl_source;
+        manifest.entry_shader.entry_point = ref_it->second.entry_point;
+      } else if (allow_package_shorthand && is_safe_relative_package_path(ref_or_path)) {
+        manifest.entry_shader.glsl = ref_or_path;
+      } else {
+        return ErrorCode::invalid_argument;
+      }
+    } else {
+      auto parsed_shader =
+          parse_shader_entry(*entry_shader, allow_package_shorthand, "shaders/main.frag");
+      if (!parsed_shader) {
+        return parsed_shader.error();
+      }
+      manifest.entry_shader = std::move(parsed_shader.value());
+    }
+  } else if (allow_package_shorthand && manifest.shaders.empty()) {
+    manifest.entry_shader.glsl = "shaders/main.frag";
+  }
+
+  if (manifest.entry_shader.empty() && manifest.shaders.empty()) {
+    return ErrorCode::invalid_argument;
+  }
+
+  // script (Phase 4 可选 Lua 5.4 脚本声明)
+  if (const json* script_obj = find_field(root, "script");
+      script_obj != nullptr && !script_obj->is_null()) {
+    if (!script_obj->is_object()) {
+      return ErrorCode::invalid_argument;
+    }
+    std::optional<std::string> engine = read_string(*script_obj, "engine");
+    if (!engine.has_value() && allow_package_shorthand) {
+      engine = std::string("lua54");
+    }
+    std::optional<std::string> entry = read_string(*script_obj, "entry");
+    if (!entry.has_value() && allow_package_shorthand) {
+      entry = std::string("scripts/eval.lua");
+    }
+    if (!engine.has_value() || engine->empty() || !entry.has_value() ||
+        !is_safe_relative_package_path(*entry)) {
+      return ErrorCode::invalid_argument;
+    }
+    EffectScriptDecl decl;
+    decl.engine = *engine;
+    decl.entry = *entry;
+    if (const json* fn = find_field(*script_obj, "function"); fn != nullptr && !fn->is_null()) {
+      if (!fn->is_string() || fn->get<std::string>().empty()) {
+        return ErrorCode::invalid_argument;
+      }
+      decl.function = fn->get<std::string>();
+    }
+    manifest.script = std::move(decl);
+  }
+
+  // params
+  if (const json* params_arr = find_field(root, "params");
+      params_arr != nullptr && !params_arr->is_null()) {
+    if (!params_arr->is_array()) {
+      return ErrorCode::invalid_argument;
+    }
+    std::unordered_set<std::string> seen_param_names;
+    manifest.params.reserve(params_arr->size());
+    for (const json& item : *params_arr) {
+      if (!item.is_object()) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto pname = read_string(item, "name");
+      const auto ptype_str = read_string(item, "type");
+      const json* def_val = find_field(item, "default");
+      if (!pname.has_value() || pname->empty() || !ptype_str.has_value() || def_val == nullptr) {
+        return ErrorCode::invalid_argument;
+      }
+      if (!seen_param_names.insert(*pname).second) {
+        return ErrorCode::invalid_argument;
+      }
+      const auto ptype = core::parse_anim_value_type(*ptype_str);
+      if (!ptype.has_value()) {
+        return ErrorCode::unsupported_format;
+      }
+      const auto parsed_default = parse_default_value(*def_val, *ptype);
+      if (!parsed_default.has_value()) {
+        return ErrorCode::invalid_argument;
+      }
+
+      EffectParamDecl decl;
+      decl.name = *pname;
+      decl.type = *ptype;
+      decl.default_value = *parsed_default;
+
+      if (const json* mn = find_field(item, "min"); mn != nullptr && !mn->is_null()) {
+        const auto v = read_number(*mn);
+        if (!v.has_value()) return ErrorCode::invalid_argument;
+        decl.min_value = *v;
+      }
+      if (const json* mx = find_field(item, "max"); mx != nullptr && !mx->is_null()) {
+        const auto v = read_number(*mx);
+        if (!v.has_value()) return ErrorCode::invalid_argument;
+        decl.max_value = *v;
+      }
+      if (decl.min_value.has_value() && decl.max_value.has_value() &&
+          *decl.min_value > *decl.max_value) {
+        return ErrorCode::invalid_argument;
+      }
+      if (const json* anim = find_field(item, "animatable"); anim != nullptr && !anim->is_null()) {
+        if (!anim->is_boolean()) return ErrorCode::invalid_argument;
+        decl.animatable = anim->get<bool>();
+      }
+
+      manifest.params.push_back(std::move(decl));
+    }
+  }
+
+  // uniform_buffer
+  if (const json* ubo_obj = find_field(root, "uniform_buffer");
+      ubo_obj != nullptr && !ubo_obj->is_null()) {
+    auto parsed_ubo = parse_uniform_buffer_layout(*ubo_obj);
+    if (!parsed_ubo) {
+      return parsed_ubo.error();
+    }
+    manifest.uniform_buffer = std::move(parsed_ubo.value());
+  }
+
+  // textures
+  if (const json* tex_arr = find_field(root, "textures");
+      tex_arr != nullptr && !tex_arr->is_null()) {
+    auto parsed_tex = parse_texture_slots(*tex_arr, &manifest.uniform_buffer);
+    if (!parsed_tex) {
+      return parsed_tex.error();
+    }
+    manifest.textures = std::move(parsed_tex.value());
+    manifest.has_explicit_textures = true;
+  }
+
+  // uniform_map (可选明文反射期显式 uniform -> param 映射)
+  if (const json* umap_obj = find_field(root, "uniform_map");
+      umap_obj != nullptr && !umap_obj->is_null()) {
+    auto parsed_umap = parse_uniform_map(*umap_obj);
+    if (!parsed_umap) {
+      return parsed_umap.error();
+    }
+    manifest.uniform_map = std::move(parsed_umap.value());
+  }
+
+  // 若 entry_shader 引用了 shaders[name] 且顶层省略了 uniform_buffer / textures，从目标着色器同步。
+  if (!manifest.entry_shader_ref.empty()) {
+    const auto ref_it = manifest.shaders.find(manifest.entry_shader_ref);
+    if (ref_it != manifest.shaders.end()) {
+      if (manifest.uniform_buffer.size_bytes == 0U && ref_it->second.uniform_buffer.has_value()) {
+        manifest.uniform_buffer = *ref_it->second.uniform_buffer;
+      }
+      if (!manifest.has_explicit_textures && ref_it->second.textures.has_value()) {
+        manifest.textures = *ref_it->second.textures;
+        manifest.has_explicit_textures = true;
+      } else if (ref_it->second.textures.has_value() &&
+                 *ref_it->second.textures != manifest.textures) {
+        manifest.entry_shader.textures = *ref_it->second.textures;
+      }
+    }
+  }
+
+  // 校验所有着色器的有效 (uniform_buffer, textures) 组合不存在 binding 冲突（包含回退顶层时的交叉场景）。
+  if (!manifest.entry_shader.empty()) {
+    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(""),
+                                          manifest.shader_textures(""))) {
+      return ErrorCode::invalid_argument;
+    }
+  }
+  for (const auto& [shader_name, _] : manifest.shaders) {
+    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(shader_name),
+                                          manifest.shader_textures(shader_name))) {
+      return ErrorCode::invalid_argument;
+    }
+  }
+
+  if (warnings != nullptr && manifest.script.has_value() && manifest.script->engine != "lua54") {
+    warnings->push_back("manifest declares unsupported script engine '" + manifest.script->engine +
+                        "' (" + manifest.script->entry + ")");
+  }
+
+  return manifest;
+}
+
+std::string_view anim_param_type_manifest_name(AnimValueType type) noexcept {
+  switch (type) {
+    case AnimValueType::f64:
+      return "f64";
+    case AnimValueType::i64:
+      return "i64";
+    case AnimValueType::big_number:
+      return "bignumber";
+    case AnimValueType::boolean:
+      return "bool";
+    case AnimValueType::vec2:
+      return "vec2";
+    case AnimValueType::vec3:
+      return "vec3";
+    case AnimValueType::vec4:
+      return "vec4";
+    case AnimValueType::color_rgba:
+      return "rgba";
+    case AnimValueType::string:
+      return "string";
+  }
+  return "f64";
+}
+
+ordered_json serialize_evaluated_value_json(const EvaluatedValue& val) {
+  if (const auto* d = std::get_if<double>(&val)) return *d;
+  if (const auto* i = std::get_if<std::int64_t>(&val)) return *i;
+  if (const auto* bn = std::get_if<BigNumber>(&val)) return bn->to_string();
+  if (const auto* b = std::get_if<bool>(&val)) return *b;
+  if (const auto* v2 = std::get_if<Vec2>(&val)) return ordered_json::array({v2->x, v2->y});
+  if (const auto* v3 = std::get_if<Vec3>(&val)) return ordered_json::array({v3->x, v3->y, v3->z});
+  if (const auto* v4 = std::get_if<Vec4>(&val)) {
+    return ordered_json::array({v4->x, v4->y, v4->z, v4->w});
+  }
+  if (const auto* c = std::get_if<ColorRGBA>(&val)) {
+    return ordered_json::array({c->r, c->g, c->b, c->a});
+  }
+  if (const auto* s = std::get_if<std::string>(&val)) return *s;
+  return 0.0;
+}
+
+ordered_json serialize_texture_slots_json(const std::vector<EffectTextureSlot>& slots) {
+  ordered_json arr = ordered_json::array();
+  for (const EffectTextureSlot& slot : slots) {
+    ordered_json item;
+    item["binding"] = slot.binding;
+    item["name"] = slot.name;
+    item["source"] = texture_source_name(slot.source);
+    if (slot.source == TextureSource::package_asset) {
+      item["path"] = slot.path;
+      item["color_mode"] = texture_color_mode_name(slot.color_mode);
+    } else if (!slot.path.empty()) {
+      item["path"] = slot.path;
+    }
+    item["filter"] = sampler_filter_name(slot.filter);
+    item["address"] = sampler_address_name(slot.address);
+    arr.push_back(std::move(item));
+  }
+  return arr;
+}
+
+ordered_json serialize_ubo_json(const UniformBufferLayout& ubo) {
+  ordered_json obj;
+  obj["binding"] = ubo.binding;
+  obj["size_bytes"] = ubo.size_bytes;
+  ordered_json fields = ordered_json::array();
+  for (const UniformFieldLayout& f : ubo.fields) {
+    ordered_json fj;
+    fj["name"] = f.name;
+    fj["type"] = uniform_field_type_name(f.type);
+    fj["offset"] = f.offset;
+    fj["size"] = f.size;
+    if (f.is_system) {
+      fj["system"] = true;
+    }
+    if (!f.param.empty()) {
+      fj["param"] = f.param;
+    }
+    if (f.color_space != UniformColorSpace::unspecified) {
+      fj["color_space"] = uniform_color_space_name(f.color_space);
+    }
+    fields.push_back(std::move(fj));
+  }
+  obj["fields"] = std::move(fields);
+  return obj;
+}
+
+ordered_json serialize_shader_entry_json(const EffectShaderEntry& entry, bool include_ubo) {
+  ordered_json obj;
+  if (!entry.vulkan_spv.empty()) obj["vulkan_spv"] = entry.vulkan_spv;
+  if (!entry.metal_macos_lib.empty()) obj["metal_macos_lib"] = entry.metal_macos_lib;
+  if (!entry.metal_ios_lib.empty()) obj["metal_ios_lib"] = entry.metal_ios_lib;
+  if (!entry.metal_msl.empty()) obj["metal_msl"] = entry.metal_msl;
+  if (!entry.glsl.empty()) obj["glsl"] = entry.glsl;
+  if (!entry.glsl_source.empty()) obj["glsl_source"] = entry.glsl_source;
+  obj["entry_point"] = entry.entry_point;
+  if (entry.textures.has_value()) {
+    obj["textures"] = serialize_texture_slots_json(*entry.textures);
+  }
+  if (include_ubo && entry.uniform_buffer.has_value()) {
+    obj["uniform_buffer"] = serialize_ubo_json(*entry.uniform_buffer);
+  }
+  if (!entry.uniform_map.empty()) {
+    ordered_json umap;
+    for (const auto& [k, v] : entry.uniform_map) {
+      if (v.empty()) {
+        umap[k] = nullptr;
+      } else {
+        umap[k] = v;
+      }
+    }
+    obj["uniform_map"] = std::move(umap);
+  }
+  return obj;
 }
 
 }  // namespace
@@ -467,6 +946,116 @@ std::optional<UniformColorSpace> parse_uniform_color_space(std::string_view name
   if (name == "linear") return UniformColorSpace::linear;
   if (name == "srgb") return UniformColorSpace::srgb;
   return std::nullopt;
+}
+
+std::string_view effect_kind_name(EffectKind kind) noexcept {
+  switch (kind) {
+    case EffectKind::transition:
+      return "transition";
+    case EffectKind::filter:
+      return "filter";
+    case EffectKind::generator:
+      return "generator";
+  }
+  return "filter";
+}
+
+std::string_view texture_source_name(TextureSource src) noexcept {
+  switch (src) {
+    case TextureSource::input_a:
+      return "input_a";
+    case TextureSource::input_b:
+      return "input_b";
+    case TextureSource::package_asset:
+      return "package_asset";
+    case TextureSource::prev_pass:
+      return "prev_pass";
+    case TextureSource::builtin:
+      return "builtin";
+  }
+  return "input_a";
+}
+
+std::string_view texture_color_mode_name(TextureColorMode mode) noexcept {
+  switch (mode) {
+    case TextureColorMode::data:
+      return "data";
+    case TextureColorMode::working_color:
+      return "working_color";
+  }
+  return "data";
+}
+
+std::string_view sampler_filter_name(SamplerFilter filter) noexcept {
+  switch (filter) {
+    case SamplerFilter::linear:
+      return "linear";
+    case SamplerFilter::nearest:
+      return "nearest";
+  }
+  return "linear";
+}
+
+std::string_view sampler_address_name(SamplerAddress addr) noexcept {
+  switch (addr) {
+    case SamplerAddress::clamp_to_edge:
+      return "clamp";
+    case SamplerAddress::repeat:
+      return "repeat";
+    case SamplerAddress::mirrored_repeat:
+      return "mirrored_repeat";
+  }
+  return "clamp";
+}
+
+std::string_view uniform_field_type_name(UniformFieldType type) noexcept {
+  switch (type) {
+    case UniformFieldType::f32:
+      return "f32";
+    case UniformFieldType::i32:
+      return "i32";
+    case UniformFieldType::u32:
+      return "u32";
+    case UniformFieldType::boolean:
+      return "bool";
+    case UniformFieldType::vec2:
+      return "vec2";
+    case UniformFieldType::vec3:
+      return "vec3";
+    case UniformFieldType::vec4:
+      return "vec4";
+    case UniformFieldType::ivec2:
+      return "ivec2";
+    case UniformFieldType::ivec3:
+      return "ivec3";
+    case UniformFieldType::ivec4:
+      return "ivec4";
+    case UniformFieldType::uvec2:
+      return "uvec2";
+    case UniformFieldType::uvec3:
+      return "uvec3";
+    case UniformFieldType::uvec4:
+      return "uvec4";
+    case UniformFieldType::mat2:
+      return "mat2";
+    case UniformFieldType::mat3:
+      return "mat3";
+    case UniformFieldType::mat4:
+      return "mat4";
+  }
+  return "f32";
+}
+
+std::string_view uniform_color_space_name(UniformColorSpace cs) noexcept {
+  switch (cs) {
+    case UniformColorSpace::linear:
+      return "linear";
+    case UniformColorSpace::srgb:
+      return "srgb";
+    case UniformColorSpace::unspecified:
+      return "";
+  }
+  return "";
 }
 
 std::uint32_t uniform_field_std140_size(UniformFieldType type) noexcept {
@@ -564,227 +1153,92 @@ const std::vector<EffectTextureSlot>& EffectManifest::shader_textures(
 
 core::Expected<EffectManifest> parse_effect_manifest(std::string_view json_text,
                                                      std::vector<std::string>* warnings) {
-  const json root = json::parse(json_text.begin(), json_text.end(), nullptr, /*allow_exceptions=*/false);
-  if (root.is_discarded() || !root.is_object()) {
-    return ErrorCode::invalid_argument;
+  return parse_manifest_impl(json_text, /*allow_package_shorthand=*/false, warnings);
+}
+
+core::Expected<EffectManifest> parse_effect_package_json(std::string_view json_text,
+                                                         std::vector<std::string>* warnings) {
+  return parse_manifest_impl(json_text, /*allow_package_shorthand=*/true, warnings);
+}
+
+std::string serialize_effect_manifest_json(const EffectManifest& manifest,
+                                           bool include_uniform_buffer) {
+  ordered_json root;
+  root["schema_version"] = manifest.schema_version;
+  root["id"] = manifest.id;
+  root["version"] = manifest.version.empty() ? std::string("1.0.0") : manifest.version;
+  root["kind"] = effect_kind_name(manifest.kind);
+
+  if (!manifest.bounds_padding.is_zero()) {
+    ordered_json bp;
+    bp["top"] = manifest.bounds_padding.top;
+    bp["right"] = manifest.bounds_padding.right;
+    bp["bottom"] = manifest.bounds_padding.bottom;
+    bp["left"] = manifest.bounds_padding.left;
+    root["bounds_padding"] = std::move(bp);
   }
 
-  EffectManifest manifest;
-
-  const auto schema_version = read_u32(root, "schema_version");
-  if (!schema_version.has_value()) {
-    return ErrorCode::invalid_argument;
+  if (!manifest.entry_shader_ref.empty()) {
+    root["entry_shader"] = manifest.entry_shader_ref;
+  } else if (!manifest.entry_shader.empty()) {
+    root["entry_shader"] = serialize_shader_entry_json(manifest.entry_shader, include_uniform_buffer);
   }
-  if (*schema_version != kSupportedManifestSchemaVersion) {
-    return ErrorCode::unsupported_format;
-  }
-  manifest.schema_version = *schema_version;
 
-  const auto id = read_string(root, "id");
-  if (!id.has_value() || id->empty()) {
-    return ErrorCode::invalid_argument;
-  }
-  manifest.id = *id;
-
-  if (const json* ver = find_field(root, "version"); ver != nullptr) {
-    if (!ver->is_string() || ver->get<std::string>().empty()) {
-      return ErrorCode::invalid_argument;
+  if (!manifest.shaders.empty()) {
+    std::map<std::string, const EffectShaderEntry*> sorted_shaders;
+    for (const auto& [k, v] : manifest.shaders) {
+      sorted_shaders.emplace(k, &v);
     }
-    manifest.version = ver->get<std::string>();
-  } else {
-    manifest.version = "1.0.0";
-  }
-
-  const auto kind_str = read_string(root, "kind");
-  if (!kind_str.has_value()) {
-    return ErrorCode::invalid_argument;
-  }
-  const auto kind = parse_effect_kind(*kind_str);
-  if (!kind.has_value()) {
-    return ErrorCode::unsupported_format;
-  }
-  manifest.kind = *kind;
-
-  // bounds_padding (可选静态外扩，单边范围 [0.0, 2048.0] 逻辑像素)
-  if (const json* bp_obj = find_field(root, "bounds_padding");
-      bp_obj != nullptr && !bp_obj->is_null()) {
-    if (!bp_obj->is_object()) {
-      return ErrorCode::invalid_argument;
+    ordered_json shaders_obj;
+    for (const auto& [k, entry_ptr] : sorted_shaders) {
+      shaders_obj[k] = serialize_shader_entry_json(*entry_ptr, include_uniform_buffer);
     }
-    auto read_pad = [&](const char* key, double& dst) -> bool {
-      const json* v = find_field(*bp_obj, key);
-      if (v == nullptr || v->is_null()) {
-        return true;
+    root["shaders"] = std::move(shaders_obj);
+  }
+
+  if (manifest.script.has_value()) {
+    ordered_json sc;
+    sc["engine"] = manifest.script->engine;
+    sc["entry"] = manifest.script->entry;
+    sc["function"] = manifest.script->function;
+    root["script"] = std::move(sc);
+  }
+
+  ordered_json params_arr = ordered_json::array();
+  for (const EffectParamDecl& p : manifest.params) {
+    ordered_json pj;
+    pj["name"] = p.name;
+    pj["type"] = anim_param_type_manifest_name(p.type);
+    pj["default"] = serialize_evaluated_value_json(p.default_value);
+    if (p.min_value.has_value()) pj["min"] = *p.min_value;
+    if (p.max_value.has_value()) pj["max"] = *p.max_value;
+    pj["animatable"] = p.animatable;
+    params_arr.push_back(std::move(pj));
+  }
+  root["params"] = std::move(params_arr);
+
+  if (manifest.has_explicit_textures || !manifest.textures.empty()) {
+    root["textures"] = serialize_texture_slots_json(manifest.textures);
+  }
+
+  if (include_uniform_buffer &&
+      (manifest.uniform_buffer.size_bytes > 0U || !manifest.entry_shader.empty())) {
+    root["uniform_buffer"] = serialize_ubo_json(manifest.uniform_buffer);
+  }
+
+  if (!manifest.uniform_map.empty()) {
+    ordered_json umap;
+    for (const auto& [k, v] : manifest.uniform_map) {
+      if (v.empty()) {
+        umap[k] = nullptr;
+      } else {
+        umap[k] = v;
       }
-      const auto n = read_number(*v);
-      if (!n.has_value() || !std::isfinite(*n) || *n < 0.0 || *n > kMaxBoundsPaddingPx) {
-        return false;
-      }
-      dst = *n;
-      return true;
-    };
-    if (!read_pad("top", manifest.bounds_padding.top) ||
-        !read_pad("right", manifest.bounds_padding.right) ||
-        !read_pad("bottom", manifest.bounds_padding.bottom) ||
-        !read_pad("left", manifest.bounds_padding.left)) {
-      return ErrorCode::invalid_argument;
     }
+    root["uniform_map"] = std::move(umap);
   }
 
-  // entry_shader (单 Pass 入口)
-  if (const json* entry_shader = find_field(root, "entry_shader");
-      entry_shader != nullptr && !entry_shader->is_null()) {
-    auto parsed_shader = parse_shader_entry(*entry_shader);
-    if (!parsed_shader) {
-      return parsed_shader.error();
-    }
-    manifest.entry_shader = std::move(parsed_shader.value());
-  }
-
-  // shaders (Phase 5 预留多 Pass 着色器表)
-  if (const json* shaders_obj = find_field(root, "shaders");
-      shaders_obj != nullptr && !shaders_obj->is_null()) {
-    if (!shaders_obj->is_object()) {
-      return ErrorCode::invalid_argument;
-    }
-    for (auto it = shaders_obj->begin(); it != shaders_obj->end(); ++it) {
-      if (it.key().empty()) {
-        return ErrorCode::invalid_argument;
-      }
-      auto parsed_shader = parse_shader_entry(it.value());
-      if (!parsed_shader) {
-        return parsed_shader.error();
-      }
-      manifest.shaders.emplace(it.key(), std::move(parsed_shader.value()));
-    }
-  }
-
-  if (manifest.entry_shader.empty() && manifest.shaders.empty()) {
-    return ErrorCode::invalid_argument;
-  }
-
-  // script (Phase 4 预留可选脚本声明)
-  if (const json* script_obj = find_field(root, "script");
-      script_obj != nullptr && !script_obj->is_null()) {
-    if (!script_obj->is_object()) {
-      return ErrorCode::invalid_argument;
-    }
-    const auto engine = read_string(*script_obj, "engine");
-    const auto entry = read_string(*script_obj, "entry");
-    if (!engine.has_value() || engine->empty() || !entry.has_value() ||
-        !is_safe_relative_package_path(*entry)) {
-      return ErrorCode::invalid_argument;
-    }
-    EffectScriptDecl decl;
-    decl.engine = *engine;
-    decl.entry = *entry;
-    if (const json* fn = find_field(*script_obj, "function"); fn != nullptr && !fn->is_null()) {
-      if (!fn->is_string() || fn->get<std::string>().empty()) {
-        return ErrorCode::invalid_argument;
-      }
-      decl.function = fn->get<std::string>();
-    }
-    manifest.script = std::move(decl);
-  }
-
-  // params
-  if (const json* params_arr = find_field(root, "params");
-      params_arr != nullptr && !params_arr->is_null()) {
-    if (!params_arr->is_array()) {
-      return ErrorCode::invalid_argument;
-    }
-    std::unordered_set<std::string> seen_param_names;
-    manifest.params.reserve(params_arr->size());
-    for (const json& item : *params_arr) {
-      if (!item.is_object()) {
-        return ErrorCode::invalid_argument;
-      }
-      const auto pname = read_string(item, "name");
-      const auto ptype_str = read_string(item, "type");
-      const json* def_val = find_field(item, "default");
-      if (!pname.has_value() || pname->empty() || !ptype_str.has_value() || def_val == nullptr) {
-        return ErrorCode::invalid_argument;
-      }
-      if (!seen_param_names.insert(*pname).second) {
-        return ErrorCode::invalid_argument;
-      }
-      const auto ptype = core::parse_anim_value_type(*ptype_str);
-      if (!ptype.has_value()) {
-        return ErrorCode::unsupported_format;
-      }
-      const auto parsed_default = parse_default_value(*def_val, *ptype);
-      if (!parsed_default.has_value()) {
-        return ErrorCode::invalid_argument;
-      }
-
-      EffectParamDecl decl;
-      decl.name = *pname;
-      decl.type = *ptype;
-      decl.default_value = *parsed_default;
-
-      if (const json* mn = find_field(item, "min"); mn != nullptr && !mn->is_null()) {
-        const auto v = read_number(*mn);
-        if (!v.has_value()) return ErrorCode::invalid_argument;
-        decl.min_value = *v;
-      }
-      if (const json* mx = find_field(item, "max"); mx != nullptr && !mx->is_null()) {
-        const auto v = read_number(*mx);
-        if (!v.has_value()) return ErrorCode::invalid_argument;
-        decl.max_value = *v;
-      }
-      if (decl.min_value.has_value() && decl.max_value.has_value() &&
-          *decl.min_value > *decl.max_value) {
-        return ErrorCode::invalid_argument;
-      }
-      if (const json* anim = find_field(item, "animatable"); anim != nullptr && !anim->is_null()) {
-        if (!anim->is_boolean()) return ErrorCode::invalid_argument;
-        decl.animatable = anim->get<bool>();
-      }
-
-      manifest.params.push_back(std::move(decl));
-    }
-  }
-
-  // uniform_buffer
-  if (const json* ubo_obj = find_field(root, "uniform_buffer");
-      ubo_obj != nullptr && !ubo_obj->is_null()) {
-    auto parsed_ubo = parse_uniform_buffer_layout(*ubo_obj);
-    if (!parsed_ubo) {
-      return parsed_ubo.error();
-    }
-    manifest.uniform_buffer = std::move(parsed_ubo.value());
-  }
-
-  // textures
-  if (const json* tex_arr = find_field(root, "textures");
-      tex_arr != nullptr && !tex_arr->is_null()) {
-    auto parsed_tex = parse_texture_slots(*tex_arr, &manifest.uniform_buffer);
-    if (!parsed_tex) {
-      return parsed_tex.error();
-    }
-    manifest.textures = std::move(parsed_tex.value());
-  }
-
-  // 校验所有着色器的有效 (uniform_buffer, textures) 组合不存在 binding 冲突（包含回退顶层时的交叉场景）。
-  if (!manifest.entry_shader.empty()) {
-    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(""),
-                                          manifest.shader_textures(""))) {
-      return ErrorCode::invalid_argument;
-    }
-  }
-  for (const auto& [shader_name, _] : manifest.shaders) {
-    if (has_ubo_texture_binding_collision(manifest.shader_uniform_buffer(shader_name),
-                                          manifest.shader_textures(shader_name))) {
-      return ErrorCode::invalid_argument;
-    }
-  }
-
-  if (warnings != nullptr && manifest.script.has_value() && manifest.script->engine != "lua54") {
-    warnings->push_back("manifest declares unsupported script engine '" + manifest.script->engine +
-                        "' (" + manifest.script->entry + ")");
-  }
-
-  return manifest;
+  return root.dump(2) + "\n";
 }
 
 }  // namespace yacut::effect

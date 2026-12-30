@@ -99,6 +99,7 @@ if(TARGET yacut::platform_vulkan)
     unit/vulkan_renderer_test.cpp
   )
   target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_vulkan)
+  target_compile_definitions(yacut_unit_tests PRIVATE YACUT_TEST_HAS_VULKAN=1)
 endif()
 
 # 容器与软解码用例只在检测到 FFmpeg 时注册；无 FFmpeg 环境下核心模块测试照常运行。
@@ -129,6 +130,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/lifecycle_recovery_test.cpp
     unit/effect_gpu_cache_test.cpp
     unit/transition_yafx_e2e_test.cpp
+    unit/mask_apply_test.cpp
     unit/layer_geometry_test.cpp
     unit/exporter_test.cpp
     unit/export_resume_test.cpp
@@ -272,6 +274,36 @@ target_include_directories(text_engine_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(text_engine_test PRIVATE yacut::text)
 yacut_set_project_options(text_engine_test)
 add_test(NAME text_engine_test COMMAND text_engine_test)
+
+add_executable(shader_compiler_test
+  support/test_main.cpp
+  unit/shader_compiler_test.cpp
+)
+target_include_directories(shader_compiler_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(shader_compiler_test SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+target_compile_definitions(shader_compiler_test PRIVATE
+  YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(shader_compiler_test PRIVATE
+  yacut_test_support
+  yacut::effect
+)
+if(TARGET yacut_cli_core)
+  target_link_libraries(shader_compiler_test PRIVATE yacut::cli_core)
+  target_compile_definitions(shader_compiler_test PRIVATE YACUT_HAS_CLI_CORE=1)
+elseif(TARGET yacut_editor)
+  target_link_libraries(shader_compiler_test PRIVATE yacut::editor)
+endif()
+if(APPLE AND TARGET yacut::platform_apple)
+  target_link_libraries(shader_compiler_test PRIVATE yacut::platform_apple)
+  target_compile_definitions(shader_compiler_test PRIVATE YACUT_HAS_APPLE_METAL_TEST=1)
+endif()
+if(TARGET yacut::platform_vulkan)
+  target_link_libraries(shader_compiler_test PRIVATE yacut::platform_vulkan)
+endif()
+yacut_set_project_options(shader_compiler_test)
+add_test(NAME shader_compiler_test COMMAND shader_compiler_test)
+set_tests_properties(shader_compiler_test PROPERTIES
+  WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
 add_executable(skia_vector_renderer_test
   support/test_main.cpp

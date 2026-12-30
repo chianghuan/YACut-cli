@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 #include "yacut/hal/renderer.hpp"
@@ -60,10 +61,15 @@ class MetalRenderer final : public hal::IRenderer,
   MetalGpuContext& metal_context() noexcept { return context_; }
   hal::IVectorRenderer* vector_renderer() noexcept override;
 
+  hal::IMaskRenderer* mask_renderer() noexcept override;
+
  private:
   struct Impl;
   MetalGpuContext context_;
   std::unique_ptr<Impl> impl_;
+  std::unique_ptr<hal::IMaskRenderer> create_mask_renderer();
+  std::once_flag mask_once_;
+  std::unique_ptr<hal::IMaskRenderer> mask_;
   std::unique_ptr<hal::IVectorRenderer> vector_renderer_;
 };
 

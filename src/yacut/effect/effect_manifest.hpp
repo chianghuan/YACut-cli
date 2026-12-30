@@ -3,15 +3,16 @@
 
 #pragma once
 
-// .yafx 特效/转场资源包 manifest.json 数据模型与严格 Schema 解析校验。
-// 对应 docs/effect_package_design.md 第 4.2、4.4、5.1、7 节（预留 Phase 4 Lua 脚本与
-// Phase 5 多 Pass shaders map 扩展位）。
+// .yafx 特效/转场资源包 manifest.json / package.json 数据模型与严格 Schema 解析校验。
+// 对应 docs/effect_package_design.md 第 4.2、4.4、5.1、7 节与 docs/plan_yafx_plaintext_shader.md
+//（原生支持预编译 SPIR-V/MSL 与明文 GLSL / Body-Only 双轨加载、多 Pass shaders 表与 Lua 脚本）。
 
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "yacut/core/animation/anim_track.hpp"
@@ -89,6 +90,14 @@ std::optional<SamplerAddress> parse_sampler_address(std::string_view name) noexc
 std::optional<UniformFieldType> parse_uniform_field_type(std::string_view name) noexcept;
 std::optional<UniformColorSpace> parse_uniform_color_space(std::string_view name) noexcept;
 
+std::string_view effect_kind_name(EffectKind kind) noexcept;
+std::string_view texture_source_name(TextureSource src) noexcept;
+std::string_view texture_color_mode_name(TextureColorMode mode) noexcept;
+std::string_view sampler_filter_name(SamplerFilter filter) noexcept;
+std::string_view sampler_address_name(SamplerAddress addr) noexcept;
+std::string_view uniform_field_type_name(UniformFieldType type) noexcept;
+std::string_view uniform_color_space_name(UniformColorSpace cs) noexcept;
+
 // 返回 Uniform 字段在 std140 布局下至少占用的字节数。
 std::uint32_t uniform_field_std140_size(UniformFieldType type) noexcept;
 
@@ -147,15 +156,20 @@ struct EffectShaderEntry {
   std::string metal_macos_lib;
   std::string metal_ios_lib;
   std::string metal_msl;
+  // 明文 GLSL 双入口：包内相对路径（如 "shaders/main.frag"）或内联明文源码字符串。
+  std::string glsl;
+  std::string glsl_source;
   std::string entry_point = "frag_main";
   // Phase 5 多 Pass：命名着色器可独立声明各自的 textures[] 与 uniform_buffer；
   // 缺省（std::nullopt）时回退顶层 manifest.textures / manifest.uniform_buffer。
   std::optional<std::vector<EffectTextureSlot>> textures;
   std::optional<UniformBufferLayout> uniform_buffer;
+  // 可选明文反射期显式 uniform -> param 映射（空字符串值表示不绑定草稿参数）。
+  std::vector<std::pair<std::string, std::string>> uniform_map;
 
   bool empty() const noexcept {
     return vulkan_spv.empty() && metal_macos_lib.empty() && metal_ios_lib.empty() &&
-           metal_msl.empty();
+           metal_msl.empty() && glsl.empty() && glsl_source.empty();
   }
 
   bool operator==(const EffectShaderEntry&) const noexcept = default;
@@ -191,13 +205,18 @@ struct EffectManifest {
   EffectKind kind = EffectKind::transition;
   BoundsPadding bounds_padding;
   EffectShaderEntry entry_shader;
+  // 当 entry_shader 以字符串形式引用 shaders[name]（如 "combine"）时记录引用目标名。
+  std::string entry_shader_ref;
   // Phase 5 多 Pass：按命名索引多个着色器。
   std::unordered_map<std::string, EffectShaderEntry> shaders;
   // 可选 Lua 5.4 参数脚本声明。
   std::optional<EffectScriptDecl> script;
   std::vector<EffectParamDecl> params;
   std::vector<EffectTextureSlot> textures;
+  bool has_explicit_textures = false;
   UniformBufferLayout uniform_buffer;
+  // 可选顶层明文反射期 uniform -> param 映射。
+  std::vector<std::pair<std::string, std::string>> uniform_map;
 
   const EffectParamDecl* find_param(std::string_view name) const noexcept;
   // 按名称查找着色器条目：shader_name 为空返回 entry_shader（若非空），否则查 shaders[name]。
@@ -209,8 +228,16 @@ struct EffectManifest {
       std::string_view shader_name) const noexcept;
 };
 
-// 解析并校验 manifest.json；warnings 可选，用于收集非致命提示。
+// 解析并校验标准 manifest.json（兼容预编译产物与明文 glsl / glsl_source）；warnings 可选。
 core::Expected<EffectManifest> parse_effect_manifest(
     std::string_view json_text, std::vector<std::string>* warnings = nullptr);
+
+// 解析并校验开发期源码裸目录 package.json（额外兼容单数字 bounds_padding 与省略 entry_shader 默认路径）。
+core::Expected<EffectManifest> parse_effect_package_json(
+    std::string_view json_text, std::vector<std::string>* warnings = nullptr);
+
+// 将 EffectManifest 序列化为确定性规范化 manifest.json 文本（2 空格缩进 + 末尾换行）。
+std::string serialize_effect_manifest_json(const EffectManifest& manifest,
+                                           bool include_uniform_buffer = true);
 
 }  // namespace yacut::effect
