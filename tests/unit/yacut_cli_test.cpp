@@ -576,6 +576,172 @@ TEST(YacutCli, InspectVideoAt500msJson) {
   EXPECT_TRUE(std::filesystem::file_size(out_png) > 100U);
 }
 
+TEST(YacutCli, InspectVideoBoundsCropOnionAndTargetedContactSheet) {
+  TempDirGuard tmp("inspect_v2");
+  const std::filesystem::path data_root =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data";
+  const std::filesystem::path draft30 =
+      data_root / "drafts" / "30-preview-generator-lua-vector-multi-outlet-720p.json";
+  ASSERT_TRUE(std::filesystem::exists(draft30));
+
+  // Helper to read PNG IHDR width & height (big-endian u32 at bytes 16..24).
+  auto read_png_dims = [](const std::filesystem::path& p) -> std::pair<std::uint32_t, std::uint32_t> {
+    std::ifstream ifs(p, std::ios::binary);
+    std::array<unsigned char, 24> hdr{};
+    ifs.read(reinterpret_cast<char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()));
+    if (ifs.gcount() != 24) {
+      return {0U, 0U};
+    }
+    auto u32 = [&](std::size_t off) -> std::uint32_t {
+      return (static_cast<std::uint32_t>(hdr[off]) << 24U) |
+             (static_cast<std::uint32_t>(hdr[off + 1U]) << 16U) |
+             (static_cast<std::uint32_t>(hdr[off + 2U]) << 8U) |
+             static_cast<std::uint32_t>(hdr[off + 3U]);
+    };
+    return {u32(16U), u32(20U)};
+  };
+
+  // A1: --show-bounds --json
+  const std::filesystem::path bounds_png = tmp.dir / "bounds.png";
+  const ProcessResult r_bounds = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      bounds_png.generic_string(),
+      "--at",
+      "2000",
+      "--show-bounds",
+      "--json",
+  });
+  ASSERT_EQ(r_bounds.exit_code, 0);
+  const json j_bounds = json::parse(r_bounds.stdout_text);
+  ASSERT_TRUE(j_bounds.at("ok").get<bool>());
+  ASSERT_TRUE(j_bounds.at("data").contains("bounds"));
+  const auto& b_arr = j_bounds.at("data").at("bounds");
+  ASSERT_EQ(b_arr.size(), 1U);
+  EXPECT_EQ(b_arr[0].at("timestamp_ms").get<std::int64_t>(), 2000);
+  ASSERT_FALSE(b_arr[0].at("layers").empty());
+  const auto& first_layer = b_arr[0].at("layers")[0];
+  EXPECT_TRUE(first_layer.contains("clip_id"));
+  EXPECT_TRUE(first_layer.contains("track_id"));
+  EXPECT_TRUE(first_layer.contains("layer"));
+  EXPECT_EQ(first_layer.at("center").size(), 2U);
+  EXPECT_EQ(first_layer.at("corners").size(), 4U);
+  EXPECT_EQ(first_layer.at("aabb").size(), 4U);
+  EXPECT_EQ(read_png_dims(bounds_png), std::make_pair(1280U, 720U));
+
+  // A3: --crop 0.5,0.5,0.5,0.5 -> 640x360
+  const std::filesystem::path crop_png = tmp.dir / "crop.png";
+  const ProcessResult r_crop = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      crop_png.generic_string(),
+      "--at",
+      "2000",
+      "--crop",
+      "0.5,0.5,0.5,0.5",
+      "--json",
+  });
+  ASSERT_EQ(r_crop.exit_code, 0);
+  EXPECT_EQ(read_png_dims(crop_png), std::make_pair(640U, 360U));
+
+  // A4: --onion 0:2000:4
+  const std::filesystem::path onion_png = tmp.dir / "onion.png";
+  const ProcessResult r_onion = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      onion_png.generic_string(),
+      "--onion",
+      "0:2000:4",
+      "--json",
+  });
+  ASSERT_EQ(r_onion.exit_code, 0);
+  const json j_onion = json::parse(r_onion.stdout_text);
+  EXPECT_EQ(j_onion.at("data").at("mode").get<std::string>(), "onion");
+  EXPECT_EQ(read_png_dims(onion_png), std::make_pair(1280U, 720U));
+
+  // A5: --contact-sheet 2x2 --at 500,1500,2500,3500
+  const std::filesystem::path sheet_at_png = tmp.dir / "sheet_at.png";
+  const ProcessResult r_sheet_at = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      sheet_at_png.generic_string(),
+      "--contact-sheet",
+      "2x2",
+      "--at",
+      "500,1500,2500,3500",
+      "--json",
+  });
+  ASSERT_EQ(r_sheet_at.exit_code, 0);
+  const json j_sheet_at = json::parse(r_sheet_at.stdout_text);
+  EXPECT_EQ(j_sheet_at.at("data").at("mode").get<std::string>(), "contact_sheet");
+  EXPECT_EQ(j_sheet_at.at("data").at("count").get<std::size_t>(), 1U);
+  ASSERT_TRUE(std::filesystem::exists(sheet_at_png));
+
+  // A5: --contact-sheet 2x2 --range 0:1500:500
+  const std::filesystem::path sheet_rng_png = tmp.dir / "sheet_rng.png";
+  const ProcessResult r_sheet_rng = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      sheet_rng_png.generic_string(),
+      "--contact-sheet",
+      "2x2",
+      "--range",
+      "0:1500:500",
+      "--json",
+  });
+  ASSERT_EQ(r_sheet_rng.exit_code, 0);
+  ASSERT_TRUE(std::filesystem::exists(sheet_rng_png));
+
+  // A5: multi-timestamp --at without --contact-sheet -> output directory
+  const std::filesystem::path multi_dir = tmp.dir / "multi_at";
+  const ProcessResult r_multi = run_cli_process({
+      "inspect-video",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "-o",
+      multi_dir.generic_string(),
+      "--at",
+      "500,1500",
+      "--json",
+  });
+  ASSERT_EQ(r_multi.exit_code, 0);
+  const json j_multi = json::parse(r_multi.stdout_text);
+  EXPECT_EQ(j_multi.at("data").at("mode").get<std::string>(), "multi");
+  EXPECT_EQ(j_multi.at("data").at("count").get<std::size_t>(), 2U);
+
+  // Argument validation negative checks
+  const ProcessResult bad_crop = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", (tmp.dir / "bad.png").generic_string(),
+      "--crop", "0.8,0.0,0.5,0.5", "--json"});
+  EXPECT_EQ(bad_crop.exit_code, 2);
+
+  const ProcessResult bad_onion = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", (tmp.dir / "bad2.png").generic_string(),
+      "--onion", "2000:1000:4", "--json"});
+  EXPECT_EQ(bad_onion.exit_code, 2);
+
+  const ProcessResult bad_onion_cs = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", (tmp.dir / "bad3.png").generic_string(),
+      "--onion", "0:1000:4", "--contact-sheet", "2x2", "--json"});
+  EXPECT_EQ(bad_onion_cs.exit_code, 2);
+}
+
 TEST(YacutCli, ExtractAudioJson) {
   TempDirGuard tmp("extract_audio");
   const std::filesystem::path out_wav = tmp.dir / "asr_16k.wav";

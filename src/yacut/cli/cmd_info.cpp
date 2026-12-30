@@ -109,7 +109,7 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `doctor [--json]` — Inspect runtime capabilities and registered hardware backends.
 - `presets [--json]` — List available workflow presets and export presets.
 - `probe <file> [--json]` — Probe container, video/audio/subtitle streams, orientation, and HDR/color metadata.
-- `inspect-video <file|draft.json> -o <out_path_or_dir> [--at <ms> | --range <start:end:step> | --keyframes | --contact-sheet <cols>x<rows>] [--format png|jpg|webp] [--resource-root <dir>] [--json]` — Capture frame(s) or contact sheets for visual inspection.
+- `inspect-video <file|draft.json> -o <out_path_or_dir> [--at <ms[,ms,...]> | --range <start:end:step> | --keyframes | --onion <start:end:count>] [--contact-sheet <cols>x<rows>] [--show-bounds] [--crop <x,y,w,h>] [--format png|jpg|webp] [--resource-root <dir>] [--json]` — Capture frame(s), onion-skin trails, bounds overlays, or targeted contact sheets for visual inspection.
 - `extract-audio <file|draft.json> -o <out.wav|out.m4a> [--preset <id>] [--sample-rate <N>] [--channels <N>] [--resource-root <dir>] [--json]` — Extract audio track (defaults to 16kHz mono WAV for ASR, or M4A AAC).
 - `audio analyze <file> [--silence-db N] [--min-silence-ms N] [--peak-ms N] [--json]` — Measure EBU R128 loudness (LUFS/dBTP), waveform peaks, and silence segments.
 - `effect check <path> [--json]` — Compile and validate a `.yafx` archive, source effect directory (`manifest.json` / `package.json`), or standalone `.frag` GLSL shader, reporting reflected `std140` UBO offsets, texture slots, and line-mapped diagnostics.
