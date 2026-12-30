@@ -138,10 +138,12 @@ void print_usage(CliContext& ctx) {
       << "  yacut doctor [--json]\n"
       << "  yacut presets [--json]\n"
       << "  yacut probe <file> [--json]\n"
-      << "  yacut inspect-video <file|draft.json> -o <out_path_or_dir>\n"
-      << "      [--at <ms>] [--range <start:end:step>] [--keyframes]\n"
-      << "      [--contact-sheet <cols>x<rows>] [--format png|jpg|webp]\n"
-      << "      [--resource-root <dir>] [--json]\n"
+      << "  yacut inspect-video <file|draft.json> [-o <out_path_or_dir>]\n"
+      << "      [--detect-scenes] [--at <ms[,ms,...]>] [--range <start:end:step>]\n"
+      << "      [--keyframes] [--onion <start:end:count>]\n"
+      << "      [--contact-sheet <cols>x<rows>|auto] [--by-scene] [--max-cells N]\n"
+      << "      [--show-bounds] [--safe-area [auto|vertical-9x16|reels-ads|title-safe|T,R,B,L]]\n"
+      << "      [--crop <x,y,w,h>] [--format png|jpg|webp] [--resource-root <dir>] [--json]\n"
       << "  yacut extract-audio <file|draft.json> -o <out.wav|out.m4a>\n"
       << "      [--preset <id>] [--sample-rate <N>] [--channels <N>]\n"
       << "      [--resource-root <dir>] [--json]\n"
@@ -150,12 +152,17 @@ void print_usage(CliContext& ctx) {
       << "  yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
       << "      [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
       << "      [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
+      << "      [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt]\n"
+      << "      [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>]\n"
       << "      [--resource-root <dir>] [--json]\n"
-      << "  yacut audio analyze <file> [--silence-db N] [--min-silence-ms N]\n"
-      << "      [--peak-ms N] [--json]\n"
+      << "  yacut audio analyze <file|draft.json> [--silence-db N] [--min-silence-ms N]\n"
+      << "      [--peak-ms N] [--beats] [--waveform <out.png>] [--resource-root <dir>] [--json]\n"
+      << "  yacut audio at <draft.json> --at <ms[,ms...]> [--window-ms 100]\n"
+      << "      [--resource-root <dir>] [--json]\n"
       << "  yacut effect check <path> [--json]\n"
       << "  yacut effect pack <src_dir> -o <out.yafx>\n"
-      << "      [--mode precompiled|source] [--json]\n";
+      << "      [--mode precompiled|source] [--json]\n"
+      << "  yacut preview <open|notes|clear-notes|status|stop> [options]\n";
   ctx.write_stdout(out.str());
 }
 
