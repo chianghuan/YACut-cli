@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.showcase.circle_matte_split",
+  "version": "1.0.0",
+  "kind": "filter",
+  "outputs": ["final", "mask"],
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    { "name": "radius", "type": "f64", "default": 0.25 }
+  ]
+}

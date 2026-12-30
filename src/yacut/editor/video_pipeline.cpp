@@ -267,6 +267,11 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
         continue;
       }
     }
+    if (clip.is_generator &&
+        content.effect_package_bindings.find(clip.asset_id) !=
+            content.effect_package_bindings.end()) {
+      continue;
+    }
     const auto it = content.assets.find(clip.asset_id);
     if (it == content.assets.end() || it->second.path.empty() ||
         !std::filesystem::exists(std::filesystem::path(it->second.path))) {
@@ -309,6 +314,7 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     next_spec->logical_canvas_height = content_snapshot_.canvas_height;
     next_spec->track_modifiers = content_snapshot_.track_modifiers;
     next_spec->clip_effects = content_snapshot_.clip_effects;
+    next_spec->generator_clips = content_snapshot_.generator_clips;
     spec_snapshot_ = std::move(next_spec);
     plan_builder_.invalidate();
     prewarm_has_last_ = false;
@@ -321,7 +327,7 @@ VideoCompileResult VideoPipeline::compile(const EditorContent& content) {
     std::unordered_map<core::ClipId, std::pair<core::AssetId, std::string>> next_clip_sources;
     next_clip_sources.reserve(next_video_timeline.clips().size());
     for (const core::Clip& clip : next_video_timeline.clips()) {
-      if (clip.offline || clip.is_image || clip.is_text) {
+      if (clip.offline || clip.is_image || clip.is_text || clip.is_generator) {
         continue;
       }
       if (const auto src_it = content.assets.find(clip.asset_id); src_it != content.assets.end()) {

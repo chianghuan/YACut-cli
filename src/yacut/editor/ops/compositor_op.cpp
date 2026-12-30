@@ -66,9 +66,13 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
       geom_opts.sizing_mode = desc.sizing_mode;
       geom_opts.tex_scale = desc.tex_scale;
       geom_opts.content_rect = desc.content_rect;
-      if (desc.sizing_mode == core::LayerSizingMode::native_size && geom_opts.content_rect.is_full()) {
-        if (const auto cached_rect = ctx.find_text_content_rect(desc.clip); cached_rect.has_value()) {
-          geom_opts.content_rect = *cached_rect;
+      if (desc.sizing_mode == core::LayerSizingMode::native_size) {
+        geom_opts.tex_scale *= ctx.find_clip_tex_scale_factor(desc.clip);
+        if (geom_opts.content_rect.is_full()) {
+          if (const auto cached_rect = ctx.find_text_content_rect(desc.clip);
+              cached_rect.has_value()) {
+            geom_opts.content_rect = *cached_rect;
+          }
         }
       }
       if (op.canvas_width > 0U && op.canvas_height > 0U) {

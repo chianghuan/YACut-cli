@@ -12,7 +12,10 @@
 #include "yacut/editor/editor.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -27,6 +30,8 @@
 #include "yacut/editor/media_probe.hpp"
 #include "yacut/editor/subtitle_overlay_renderer.hpp"
 #include "yacut/text/text_layout.hpp"
+#include "yacut/vector/lottie_animation.hpp"
+#include "yacut/vector/svg_document.hpp"
 
 namespace yacut::editor {
 
@@ -43,6 +48,10 @@ struct VideoClipEntry {
   std::string asset_path;
   bool offline = false;
   bool is_text = false;
+  bool is_generator = false;
+  core::LayerSizingMode default_sizing_mode = core::LayerSizingMode::fit_canvas;
+  std::uint32_t intrinsic_width = 0;
+  std::uint32_t intrinsic_height = 0;
 };
 
 struct BoundsSnapshot {
@@ -117,12 +126,76 @@ struct BoundsIndex {
 
 namespace {
 
+std::string to_lower_ext(const std::filesystem::path& p) {
+  std::string ext = p.extension().string();
+  for (char& c : ext) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return ext;
+}
+
+std::pair<std::uint32_t, std::uint32_t> resolve_generator_intrinsic_size(
+    const EditorContent& content, const EditorRuntime* runtime, core::AssetId asset_id,
+    const std::string& asset_path) {
+  if (!asset_path.empty()) {
+    const std::filesystem::path fs_path(asset_path);
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(fs_path, ec) && !ec) {
+      const std::string ext = to_lower_ext(fs_path);
+      if (ext == ".svg") {
+        if (auto doc = vector::SvgDocument::load_file(asset_path);
+            doc && doc.value().valid() && doc.value().intrinsic_width() > 0.0F &&
+            doc.value().intrinsic_height() > 0.0F) {
+          return {static_cast<std::uint32_t>(std::max<long>(1L, std::lround(doc.value().intrinsic_width()))),
+                  static_cast<std::uint32_t>(std::max<long>(1L, std::lround(doc.value().intrinsic_height())))};
+        }
+      } else if (ext == ".lot" || ext == ".lottie" || ext == ".json") {
+        if (auto anim = vector::LottieAnimation::load_file(asset_path);
+            anim && anim.value().valid() && anim.value().width() > 0.0F &&
+            anim.value().height() > 0.0F) {
+          return {static_cast<std::uint32_t>(std::max<long>(1L, std::lround(anim.value().width()))),
+                  static_cast<std::uint32_t>(std::max<long>(1L, std::lround(anim.value().height())))};
+        }
+      }
+    }
+  }
+  if (runtime != nullptr && runtime->effect_packages != nullptr) {
+    std::shared_ptr<const effect::EffectPackage> pkg;
+    if (const auto bit = content.effect_package_bindings.find(asset_id);
+        bit != content.effect_package_bindings.end()) {
+      pkg = runtime->effect_packages->find_by_id(bit->second.ref);
+      if (!pkg && !bit->second.is_logical_id && !bit->second.ref.empty()) {
+        if (auto loaded = runtime->effect_packages->load_from_path(bit->second.ref)) {
+          pkg = std::move(loaded.value());
+        }
+      }
+    } else if (!asset_path.empty()) {
+      if (auto loaded = runtime->effect_packages->load_from_path(asset_path)) {
+        pkg = std::move(loaded.value());
+      }
+    }
+    if (pkg && pkg->manifest.view_box.has_value() && pkg->manifest.view_box->valid()) {
+      return {pkg->manifest.view_box->width, pkg->manifest.view_box->height};
+    }
+  }
+  return {0U, 0U};
+}
+
 std::optional<ClipBounds> evaluate_entry(const BoundsIndex& index, const BoundsSnapshot& snap,
                                          const VideoClipEntry& entry, core::Timestamp pts,
                                          const core::EffectParams* params,
                                          const EditorRuntime& runtime) {
   const double local_ms =
       static_cast<double>((pts - entry.timeline_start).count()) / 1'000'000.0;
+  core::EvaluatedLayerParams lp{};
+  if (params != nullptr) {
+    if (const std::optional<core::EvaluatedLayerParams> evaluated =
+            params->eval_layer(entry.runtime_track_id, entry.runtime_clip_id, local_ms);
+        evaluated.has_value()) {
+      lp = *evaluated;
+    }
+  }
+
   std::uint32_t src_w = snap.canvas_width;
   std::uint32_t src_h = snap.canvas_height;
   core::LayerGeometryOptions geom_opts{};
@@ -162,20 +235,23 @@ std::optional<ClipBounds> evaluate_entry(const BoundsIndex& index, const BoundsS
     }
     src_w = static_cast<std::uint32_t>(std::max<long>(1L, std::lround(measured.width)));
     src_h = static_cast<std::uint32_t>(std::max<long>(1L, std::lround(measured.height)));
-    geom_opts.sizing_mode = core::LayerSizingMode::native_size;
+    geom_opts.sizing_mode = lp.sizing_mode.value_or(core::LayerSizingMode::native_size);
+  } else if (entry.is_generator) {
+    const core::LayerSizingMode eff_sizing = lp.sizing_mode.value_or(entry.default_sizing_mode);
+    geom_opts.sizing_mode = eff_sizing;
+    if (eff_sizing == core::LayerSizingMode::native_size && entry.intrinsic_width > 0U &&
+        entry.intrinsic_height > 0U) {
+      src_w = entry.intrinsic_width;
+      src_h = entry.intrinsic_height;
+    } else {
+      src_w = snap.canvas_width;
+      src_h = snap.canvas_height;
+    }
   } else {
     std::tie(src_w, src_h) =
         index.resolve_dimensions(entry.asset_path, snap.canvas_width, snap.canvas_height);
   }
 
-  core::EvaluatedLayerParams lp{};
-  if (params != nullptr) {
-    if (const std::optional<core::EvaluatedLayerParams> evaluated =
-            params->eval_layer(entry.runtime_track_id, entry.runtime_clip_id, local_ms);
-        evaluated.has_value()) {
-      lp = *evaluated;
-    }
-  }
   ClipBounds out;
   out.track_id = entry.track_id;
   out.clip_id = entry.clip_id;
@@ -249,11 +325,20 @@ void YACutEditor::publish_bounds_snapshot() {
       entry.timeline_end = core::clip_end(compiled_clip);
       entry.offline = compiled_clip.offline;
       entry.is_text = compiled_clip.is_text;
+      entry.is_generator = compiled_clip.is_generator;
       if (!compiled_clip.offline && !compiled_clip.is_text) {
         if (const auto asset_it = content_.assets.find(compiled_clip.asset_id);
             asset_it != content_.assets.end()) {
           entry.asset_path = asset_it->second.path;
         }
+      }
+      if (compiled_clip.is_generator && !compiled_clip.offline) {
+        if (const auto gen_it = content_.generator_clips.find(compiled_clip.id);
+            gen_it != content_.generator_clips.end()) {
+          entry.default_sizing_mode = gen_it->second.default_sizing_mode;
+        }
+        std::tie(entry.intrinsic_width, entry.intrinsic_height) = resolve_generator_intrinsic_size(
+            content_, runtime_.get(), compiled_clip.asset_id, entry.asset_path);
       }
       next->clips.push_back(std::move(entry));
     }

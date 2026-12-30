@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "canvas": { "width": 1280, "height": 720 },
+  "assets": {
+    "bg_video": { "path": "media-720p/BigBuckBunny-720p.mp4" },
+    "overlay_video": { "path": "media-720p/Sintel-720p.mp4" },
+    "hud_svg": { "path": "media-720p/skia_hud_frame.svg" },
+    "gen_chart": { "path": "packages/gen_chart_bar_src" },
+    "gen_hdr_arrow": { "path": "packages/gen_hdr_arrow_bloom_src" },
+    "fx_matte_split": { "path": "packages/fx_circle_matte_split_src" }
+  },
+  "tracks": [
+    {
+      "id": "v_bg",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_bg",
+          "type": "video",
+          "asset": "bg_video",
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 0, "out": 4000 },
+          "effects": [
+            { "id": "fx_split_1", "asset": "fx_matte_split" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v_matted_overlay",
+      "kind": "video",
+      "matte": {
+        "from_effect": "fx_split_1",
+        "port": "mask",
+        "mode": "alpha"
+      },
+      "clips": [
+        {
+          "id": "c_overlay",
+          "type": "video",
+          "asset": "overlay_video",
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 0, "out": 4000 }
+        }
+      ]
+    },
+    {
+      "id": "v_svg_hud",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_hud",
+          "type": "generator",
+          "asset": "hud_svg",
+          "timeline": { "start": 0, "end": 4000 }
+        }
+      ]
+    },
+    {
+      "id": "v_chart",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_chart",
+          "type": "generator",
+          "asset": "gen_chart",
+          "timeline": { "start": 0, "end": 4000 }
+        }
+      ]
+    },
+    {
+      "id": "v_arrow",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_arrow",
+          "type": "generator",
+          "asset": "gen_hdr_arrow",
+          "timeline": { "start": 0, "end": 4000 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "clips": {
+      "v_svg_hud/c_hud": {
+        "vector_style": {
+          "trim_end": {
+            "keyframes": [
+              { "t": 0, "v": 0.15 },
+              { "t": 1500, "v": 1.0 }
+            ]
+          }
+        }
+      },
+      "v_chart/c_chart": {
+        "x": -360,
+        "y": 190,
+        "args": {
+          "title": "Q1-Q4 Vector GPU Metrics",
+          "items": {
+            "type": "json",
+            "value": [
+              { "label": "Q1", "val": 42 },
+              { "label": "Q2", "val": 88 },
+              { "label": "Q3", "val": 67 },
+              { "label": "Q4", "val": 95 }
+            ]
+          }
+        }
+      },
+      "v_arrow/c_arrow": {
+        "x": 320,
+        "y": -160,
+        "args": {
+          "bloom_gain": 0.55
+        }
+      }
+    },
+    "effects": {
+      "fx_split_1": {
+        "args": {
+          "radius": 0.28
+        }
+      }
+    }
+  }
+}

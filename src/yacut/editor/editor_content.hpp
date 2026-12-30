@@ -47,6 +47,7 @@ using EffectPackageBindingTable = std::unordered_map<core::AssetId, EffectPackag
 using AssetIdtTable = std::unordered_map<core::AssetId, AssetIdtEntry>;
 using TrackModifierTable = std::unordered_map<core::TrackId, core::TrackModifierSpec>;
 using ClipEffectTable = std::unordered_map<core::ClipId, std::vector<core::ClipEffectSpec>>;
+using GeneratorClipTable = std::unordered_map<core::ClipId, core::GeneratorClipSpec>;
 
 struct SubtitleClipEntry {
   std::string id;
@@ -122,6 +123,7 @@ struct EditorContent {
   TrackKindTable track_kinds;
   TrackModifierTable track_modifiers;
   ClipEffectTable clip_effects;
+  GeneratorClipTable generator_clips;
   EffectPackageBindingTable effect_package_bindings;
   AssetIdtTable asset_idts;
   std::vector<SubtitleTrackEntry> subtitle_tracks;
@@ -150,7 +152,7 @@ struct EditorContent {
   core::Timeline audio_timeline() const {
     core::Timeline result;
     for (const core::Clip& clip : timeline.clips()) {
-      if (clip.offline || clip.volume <= 0.0F) {
+      if (clip.offline || clip.is_generator || clip.is_image || clip.is_text || clip.volume <= 0.0F) {
         continue;
       }
       const TrackKind kind = track_kind(clip.track);
@@ -163,7 +165,8 @@ struct EditorContent {
 
   bool has_audio_tracks() const noexcept {
     for (const core::Clip& clip : timeline.clips()) {
-      if (!clip.offline && clip.volume > 0.0F) {
+      if (!clip.offline && !clip.is_generator && !clip.is_image && !clip.is_text &&
+          clip.volume > 0.0F) {
         return true;
       }
     }

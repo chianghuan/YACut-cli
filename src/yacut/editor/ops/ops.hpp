@@ -196,9 +196,26 @@ class OpContext {
   text::TextRasterCache& text_raster_cache() noexcept { return text_raster_cache_; }
   text::FontRegistrySnapshot font_snapshot() const;
 
-  // 记录/查询文本片段最近一次光栅化的紧凑内容区 content_rect（供 CompositorOp 锚点补偿）。
+  // 记录/查询文本/生成器片段最近一次光栅化的紧凑内容区 content_rect 与过采样修正因子（供 CompositorOp / MaskApplyOp 锚点与尺寸补偿）。
   void set_text_content_rect(core::ClipId clip_id, const core::LayerCrop& content_rect);
   std::optional<core::LayerCrop> find_text_content_rect(core::ClipId clip_id) const;
+  void clear_text_content_rect(core::ClipId clip_id);
+  void set_clip_tex_scale_factor(core::ClipId clip_id, double factor);
+  double find_clip_tex_scale_factor(core::ClipId clip_id) const noexcept;
+
+  // 静态矢量贴纸有界 GPU/CPU 纹理 LRU 缓存（按条目数与近似字节数双上限淘汰）。
+  static constexpr std::size_t kDefaultVectorCacheMaxEntries = 32;
+  static constexpr std::size_t kDefaultVectorCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
+  std::optional<core::FrameRef> find_cached_vector_texture(const std::string& key);
+  void put_cached_vector_texture(std::string key, core::FrameRef frame, std::size_t approx_bytes);
+  void clear_vector_texture_cache() noexcept;
+  std::size_t vector_texture_cache_size() const noexcept;
+
+  // 将当前最新工程字体快照按需同步至 LuaEffectParamEvaluator（仅在 generation 变化时刷新，保护 Lua 文本 LRU）。
+  void sync_evaluator_fonts();
+
+  // 生成 1x1 全透明兜底帧（供多输出节点降级/旁路时填充非主端口，避免下游 MaskApplyOp 越界）。
+  core::FrameRef make_transparent_fallback_frame();
 
   void shutdown() noexcept;
 
@@ -221,10 +238,15 @@ class OpContext {
   std::unordered_set<core::AssetId> failed_idt_luts_;
   core::BoundedLruCache<core::AssetId, core::FrameRef> image_cache_{
       kDefaultImageCacheMaxEntries, kDefaultImageCacheMaxBytes};
+  core::BoundedLruCache<std::string, core::FrameRef> vector_texture_cache_{
+      kDefaultVectorCacheMaxEntries, kDefaultVectorCacheMaxBytes};
   TextLayoutCache text_layout_cache_;
   text::GlyphBitmapCache glyph_bitmap_cache_;
   text::TextRasterCache text_raster_cache_;
   std::unordered_map<core::ClipId, core::LayerCrop> text_content_rects_;
+  std::unordered_map<core::ClipId, double> clip_tex_scale_factors_;
+  std::uint64_t synced_font_generation_ = 0;
+  bool synced_initial_fonts_ = false;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_decode_execs_;
   std::unordered_map<core::ClipId, std::unique_ptr<core::SerialExecutor>> clip_io_execs_;
 
@@ -250,6 +272,9 @@ struct YafxExecRequest {
   const char* log_tag = "effect";
   const char* fallback_desc = "pass-through";
 };
+
+core::Task<core::Expected<std::vector<core::FrameRef>>> execute_yafx_package_multi(
+    OpContext& ctx, const YafxExecRequest& request, const core::VideoToken& token);
 
 core::Task<core::Expected<core::FrameRef>> execute_yafx_package(
     OpContext& ctx, const YafxExecRequest& request, const core::VideoToken& token);
@@ -282,7 +307,12 @@ core::Task<core::NodeOutputs> eval_compositor(OpContext& ctx, const core::Compos
 
 core::Task<core::NodeOutputs> eval_effect(OpContext& ctx, const core::EffectOp& op,
                                           std::span<const core::EvaluatedInput> inputs,
-                                          const core::VideoToken& token);
+                                          const core::VideoToken& token,
+                                          core::PortIndex expected_outputs = 1);
+
+core::Task<core::NodeOutputs> eval_generator(OpContext& ctx, const core::GeneratorOp& op,
+                                             std::span<const core::EvaluatedInput> inputs,
+                                             const core::VideoToken& token);
 
 core::Task<core::NodeOutputs> eval_mask_apply(OpContext& ctx, const core::MaskApplyOp& op,
                                               std::span<const core::EvaluatedInput> inputs,

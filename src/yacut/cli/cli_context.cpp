@@ -56,6 +56,8 @@ struct CliCancelHookAccess {
       try {
         immediate_hook();
       } catch (...) {
+        // Cancel hooks are best-effort and must not escape cancel registration.
+        return 0;
       }
       return 0;
     }
@@ -104,6 +106,8 @@ void CliCancelSource::cancel() noexcept {
     try {
       to_invoke();
     } catch (...) {
+      // Cancel hooks are best-effort inside noexcept cancel().
+      (void)0;
     }
     {
       std::lock_guard<std::mutex> lock(impl.mutex);
@@ -201,10 +205,18 @@ class CliAssetOpener final : public draft::AssetOpener {
  public:
   core::Status open(std::string_view, std::string_view path) override {
     std::error_code ec;
-    if (!std::filesystem::is_regular_file(path_from_utf8(path), ec) || ec) {
-      return core::ErrorCode::container_open_failed;
+    const std::filesystem::path fs_path = path_from_utf8(path);
+    if (std::filesystem::is_regular_file(fs_path, ec) && !ec) {
+      return {};
     }
-    return {};
+    ec.clear();
+    if (std::filesystem::is_directory(fs_path, ec) && !ec) {
+      if (std::filesystem::is_regular_file(fs_path / "manifest.json", ec) ||
+          std::filesystem::is_regular_file(fs_path / "package.json", ec)) {
+        return {};
+      }
+    }
+    return core::ErrorCode::container_open_failed;
   }
 };
 

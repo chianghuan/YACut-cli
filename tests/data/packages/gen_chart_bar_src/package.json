@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.showcase.chart_bar",
+  "version": "1.0.0",
+  "kind": "generator",
+  "view_box": { "width": 440, "height": 240 },
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "title",
+      "type": "string",
+      "default": "Quarterly Revenue Growth & GPU Vector Metrics"
+    },
+    {
+      "name": "items",
+      "type": "json",
+      "default": "[{\"label\":\"Q1\",\"val\":45},{\"label\":\"Q2\",\"val\":78},{\"label\":\"Q3\",\"val\":64},{\"label\":\"Q4\",\"val\":96}]"
+    }
+  ]
+}

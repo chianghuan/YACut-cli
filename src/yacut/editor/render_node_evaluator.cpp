@@ -35,6 +35,7 @@ struct OpDispatcher {
   OpContext& ctx;
   std::span<const core::EvaluatedInput> inputs;
   const core::VideoToken& token;
+  core::PortIndex expected_outputs = 1;
 
   core::Task<core::NodeOutputs> operator()(const core::ClipDecodeOp& op) const {
     return eval_clip_decode(ctx, op, inputs, token);
@@ -49,7 +50,7 @@ struct OpDispatcher {
     return eval_color_normalize(ctx, op, inputs, token);
   }
   core::Task<core::NodeOutputs> operator()(const core::EffectOp& op) const {
-    return eval_effect(ctx, op, inputs, token);
+    return eval_effect(ctx, op, inputs, token, expected_outputs);
   }
   core::Task<core::NodeOutputs> operator()(const core::TransitionOp& op) const {
     return eval_transition(ctx, op, inputs, token);
@@ -60,8 +61,8 @@ struct OpDispatcher {
   core::Task<core::NodeOutputs> operator()(const core::CompositorOp& op) const {
     return eval_compositor(ctx, op, inputs, token);
   }
-  core::Task<core::NodeOutputs> operator()(const core::GeneratorOp&) const {
-    co_return core::NodeOutputs::no_material();
+  core::Task<core::NodeOutputs> operator()(const core::GeneratorOp& op) const {
+    return eval_generator(ctx, op, inputs, token);
   }
 };
 
@@ -132,7 +133,7 @@ core::Task<core::NodeOutputs> RenderNodeEvaluator::evaluate(
   if (token.cancelled()) {
     co_return core::NodeOutputs::cancelled();
   }
-  co_return co_await std::visit(OpDispatcher{impl_->ctx, inputs, token}, node.op);
+  co_return co_await std::visit(OpDispatcher{impl_->ctx, inputs, token, node.output_count}, node.op);
 }
 
 namespace {
@@ -169,7 +170,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
 
   for (std::size_t idx = 0; idx < clips.size(); ++idx) {
     const core::Clip& clip = clips[idx];
-    if (clip.offline || clip.is_image || clip.is_text) {
+    if (clip.offline || clip.is_image || clip.is_text || clip.is_generator) {
       continue;
     }
     const core::Timestamp start = clip.timeline_start;
@@ -198,7 +199,7 @@ WindowScanResult scan_prewarm_window(const core::Timeline& timeline, core::Times
     const core::Timestamp c_end = core::clip_end(c);
     for (const core::Clip& other : clips) {
       if (other.id == c.id || other.offline || other.is_image || other.is_text ||
-          other.track != c.track) {
+          other.is_generator || other.track != c.track) {
         continue;
       }
       const core::Timestamp o_start = other.timeline_start;

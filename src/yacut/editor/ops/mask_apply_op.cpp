@@ -61,10 +61,12 @@ hal::RenderLayer build_mask_render_layer(OpContext& ctx, const core::FrameRef& f
   geom_opts.sizing_mode = desc.sizing_mode;
   geom_opts.tex_scale = desc.tex_scale;
   geom_opts.content_rect = desc.content_rect;
-  if (desc.sizing_mode == core::LayerSizingMode::native_size && geom_opts.content_rect.is_full() &&
-      desc.clip != 0) {
-    if (const auto cached_rect = ctx.find_text_content_rect(desc.clip); cached_rect.has_value()) {
-      geom_opts.content_rect = *cached_rect;
+  if (desc.sizing_mode == core::LayerSizingMode::native_size && desc.clip != 0) {
+    geom_opts.tex_scale *= ctx.find_clip_tex_scale_factor(desc.clip);
+    if (geom_opts.content_rect.is_full()) {
+      if (const auto cached_rect = ctx.find_text_content_rect(desc.clip); cached_rect.has_value()) {
+        geom_opts.content_rect = *cached_rect;
+      }
     }
   }
   if (out_w > 0U && out_h > 0U) {

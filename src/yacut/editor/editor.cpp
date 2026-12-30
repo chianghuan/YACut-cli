@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -98,6 +100,79 @@ bool has_yafx_suffix(std::string_view path) noexcept {
   return true;
 }
 
+std::string lowercase_ext(const std::filesystem::path& p) {
+  std::string ext = p.extension().string();
+  for (char& c : ext) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return ext;
+}
+
+bool is_vector_asset_path(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec) || ec) {
+    return false;
+  }
+  const std::string ext = lowercase_ext(path);
+  return ext == ".svg" || ext == ".lot" || ext == ".lottie" || ext == ".json";
+}
+
+bool is_effect_package_path(const std::filesystem::path& path) {
+  if (has_yafx_suffix(path.string())) {
+    return true;
+  }
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec) && !ec) {
+    return std::filesystem::is_regular_file(path / "manifest.json", ec) ||
+           std::filesystem::is_regular_file(path / "package.json", ec);
+  }
+  return false;
+}
+
+template <typename StampEntry>
+std::vector<StampEntry> compute_fs_stamp(const std::filesystem::path& root) {
+  std::vector<StampEntry> out;
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(root, ec) && !ec) {
+    const auto sz = std::filesystem::file_size(root, ec);
+    const auto wt = std::filesystem::last_write_time(root, ec);
+    if (!ec) {
+      const auto ns =
+          std::chrono::duration_cast<std::chrono::nanoseconds>(wt.time_since_epoch()).count();
+      out.push_back(StampEntry{root.filename().string(), static_cast<std::uint64_t>(sz), ns});
+    }
+    return out;
+  }
+  if (!std::filesystem::is_directory(root, ec) || ec) {
+    return out;
+  }
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(
+           root, std::filesystem::directory_options::skip_permission_denied, ec)) {
+    if (ec) {
+      break;
+    }
+    std::error_code fec;
+    if (!entry.is_regular_file(fec) || fec) {
+      continue;
+    }
+    const auto rel = std::filesystem::relative(entry.path(), root, fec);
+    if (fec) {
+      continue;
+    }
+    const auto sz = entry.file_size(fec);
+    const auto wt = entry.last_write_time(fec);
+    if (fec) {
+      continue;
+    }
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(wt.time_since_epoch()).count();
+    out.push_back(StampEntry{rel.generic_string(), static_cast<std::uint64_t>(sz), ns});
+  }
+  std::sort(out.begin(), out.end(),
+            [](const StampEntry& a, const StampEntry& b) { return a.rel_path < b.rel_path; });
+  return out;
+}
+
 bool audio_track_membership_equal(const draft::DraftDocument& prev,
                                   const draft::DraftDocument& next) {
   if (!prev.topology || !next.topology) {
@@ -114,7 +189,7 @@ bool audio_track_membership_equal(const draft::DraftDocument& prev,
     const bool next_t_zero = is_static_zero(n.track_params(track.id).volume);
     for (const draft::DraftClip& clip : track.clips) {
       if (clip.kind == draft::ClipKind::image || clip.kind == draft::ClipKind::text ||
-          clip.kind == draft::ClipKind::adjustment) {
+          clip.kind == draft::ClipKind::adjustment || clip.kind == draft::ClipKind::generator) {
         continue;
       }
       const bool prev_off =
@@ -441,6 +516,7 @@ Expected<std::unique_ptr<YACutEditor>> YACutEditor::clone() const {
   copy->track_order_ = track_order_;
   copy->loaded_ = loaded_;
   copy->registered_effect_packages_ = registered_effect_packages_;
+  copy->watched_asset_stamps_ = watched_asset_stamps_;
   copy->runtime_->metrics_owner = runtime_->metrics_owner;
   copy->runtime_->metrics = runtime_->metrics_owner.get();
   copy->runtime_->decode_session_soft_limit = runtime_->decode_session_soft_limit;
@@ -582,8 +658,63 @@ Status YACutEditor::update_params(std::string_view params_patch_json) {
 Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
                                        std::vector<std::string> parse_warnings) {
   const bool was_loaded = loaded_;
-  const draft::DraftChangeLevel level =
+  draft::DraftChangeLevel level =
       was_loaded ? draft::diff_draft_level(document_, next_doc) : draft::DraftChangeLevel::l3_media;
+
+  // 在 none / l1_params 短路前执行磁盘 FsStamp -> reload_from_path() -> SHA-256 热更检测：
+  // - 仅 .lua / .frag / 包内素材 / .svg/.lot 内容变化时原地热更，保留全部热视频 ClipDecodeSession；
+  // - 若 manifest.outputs[] / kind / view_box 结构变化或重新加载失败，则升级至 L2 完整重建。
+  bool hot_reloaded_body = false;
+  bool escalate_to_l2 = false;
+  if (was_loaded &&
+      (level == draft::DraftChangeLevel::none || level == draft::DraftChangeLevel::l1_params) &&
+      !watched_asset_stamps_.empty()) {
+    for (auto& [asset_path, state] : watched_asset_stamps_) {
+      const std::vector<FsEntryStamp> cur_stamp =
+          compute_fs_stamp<FsEntryStamp>(std::filesystem::path(asset_path));
+      if (cur_stamp == state.stamp) {
+        continue;
+      }
+      if (state.is_effect_package) {
+        if (!runtime_ || !runtime_->effect_packages) {
+          escalate_to_l2 = true;
+          break;
+        }
+        auto reloaded = runtime_->effect_packages->reload_from_path(asset_path);
+        if (!reloaded || !reloaded.value()) {
+          escalate_to_l2 = true;
+          break;
+        }
+        const effect::EffectPackage& pkg = *reloaded.value();
+        state.stamp = cur_stamp;
+        const bool has_vb = pkg.manifest.view_box.has_value() && pkg.manifest.view_box->valid();
+        const std::uint32_t vb_w = has_vb ? pkg.manifest.view_box->width : 0U;
+        const std::uint32_t vb_h = has_vb ? pkg.manifest.view_box->height : 0U;
+        const bool structural_changed =
+            (pkg.manifest.outputs != state.pkg_outputs) ||
+            (static_cast<std::uint8_t>(pkg.manifest.kind) != state.pkg_kind) ||
+            (has_vb != state.pkg_has_view_box) || (vb_w != state.pkg_view_box_w) ||
+            (vb_h != state.pkg_view_box_h);
+        state.sha256 = pkg.sha256;
+        if (structural_changed) {
+          state.pkg_outputs = pkg.manifest.outputs;
+          state.pkg_kind = static_cast<std::uint8_t>(pkg.manifest.kind);
+          state.pkg_has_view_box = has_vb;
+          state.pkg_view_box_w = vb_w;
+          state.pkg_view_box_h = vb_h;
+          escalate_to_l2 = true;
+          break;
+        }
+        hot_reloaded_body = true;
+      } else {
+        state.stamp = cur_stamp;
+        hot_reloaded_body = true;
+      }
+    }
+    if (escalate_to_l2) {
+      level = draft::DraftChangeLevel::l2_topology;
+    }
+  }
 
   if (was_loaded && level == draft::DraftChangeLevel::none) {
     // 播放中不接受 load() 重载（播放态调参请使用 update_params()）。
@@ -593,6 +724,17 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     }
     warnings_ = std::move(parse_warnings);
     last_change_level_ = draft::DraftChangeLevel::none;
+    if (hot_reloaded_body) {
+      publish_bounds_snapshot();
+      if (target_ == EditorTarget::player) {
+        static_cast<void>(player_->refresh_current_frame());
+      } else if (target_ == EditorTarget::grabber) {
+        grabber_->update_content(content_);
+      } else if (target_ == EditorTarget::exporter) {
+        exporter_->update_draft_context(content_, compute_draft_context_hash(),
+                                        collect_extra_external_paths());
+      }
+    }
     return {};
   }
 
@@ -618,6 +760,9 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     document_ = next_doc;
     warnings_ = std::move(parse_warnings);
     last_change_level_ = draft::DraftChangeLevel::l1_params;
+    if (hot_reloaded_body) {
+      publish_bounds_snapshot();
+    }
     if (target_ == EditorTarget::player) {
       static_cast<void>(player_->refresh_current_frame());
     } else if (target_ == EditorTarget::grabber) {
@@ -674,6 +819,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   runtime_->text_snapshot.publish(next.text_snapshot);
   next.track_modifiers = std::move(result.track_modifiers);
   next.clip_effects = std::move(result.clip_effects);
+  next.generator_clips = std::move(result.generator_clips);
   for (const auto& [asset_id, idt] : result.asset_idts) {
     AssetIdtEntry entry;
     entry.lut_path = idt.resolved_lut_path;
@@ -690,7 +836,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
     next.asset_idts.emplace(asset_id, std::move(entry));
   }
 
-  // 收集转场与片段特效显式引用的特效包 AssetId，并为 .yafx 路径素材与逻辑 package_id 建立绑定及预加载。
+  // 收集转场、片段特效与生成器显式引用的特效包 AssetId，并为 .yafx / 裸目录资源包与逻辑 package_id 建立绑定及预加载。
   std::unordered_set<core::AssetId> referenced_package_ids;
   for (const auto& [track_id, modifier] : next.track_modifiers) {
     (void)track_id;
@@ -713,23 +859,53 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       }
     }
   }
+  for (const core::Clip& clip : next.timeline.clips()) {
+    if (clip.is_generator && !clip.offline && clip.asset_id != 0) {
+      if (const auto bit = result.asset_bindings.find(clip.asset_id);
+          bit != result.asset_bindings.end() &&
+          (bit->second.is_logical_effect_package ||
+           is_effect_package_path(std::filesystem::path(bit->second.resolved_path)))) {
+        referenced_package_ids.insert(clip.asset_id);
+      }
+    }
+  }
+
   std::unordered_set<core::AssetId> failed_package_ids;
+  std::unordered_map<core::AssetId, std::shared_ptr<const effect::EffectPackage>> loaded_packages;
+  std::unordered_map<std::string, WatchedAssetState> next_watched_stamps;
   for (const auto& [asset_id, binding] : result.asset_bindings) {
     if (binding.is_logical_effect_package) {
       next.effect_package_bindings.emplace(
           asset_id, EffectPackageAssetBinding{binding.logical_id, /*is_logical_id=*/true});
-      if (runtime_->effect_packages == nullptr ||
-          !runtime_->effect_packages->find_by_id(binding.logical_id)) {
-        result.warnings.push_back("effect package '" + binding.logical_id +
-                                  "' is not registered; falling back until registered");
+      if (runtime_->effect_packages != nullptr) {
+        if (auto pkg = runtime_->effect_packages->find_by_id(binding.logical_id)) {
+          loaded_packages.emplace(asset_id, std::move(pkg));
+        } else {
+          result.warnings.push_back("effect package '" + binding.logical_id +
+                                    "' is not registered; falling back until registered");
+        }
       }
-    } else if (has_yafx_suffix(binding.resolved_path) ||
+    } else if (is_effect_package_path(std::filesystem::path(binding.resolved_path)) ||
                referenced_package_ids.count(asset_id) > 0U) {
       if (runtime_->effect_packages != nullptr) {
-        auto pkg = runtime_->effect_packages->load_from_path(binding.resolved_path);
-        if (pkg) {
+        auto pkg = runtime_->effect_packages->reload_from_path(binding.resolved_path);
+        if (pkg && pkg.value()) {
           next.effect_package_bindings.emplace(
               asset_id, EffectPackageAssetBinding{binding.resolved_path, /*is_logical_id=*/false});
+          const effect::EffectPackage& p = *pkg.value();
+          WatchedAssetState ws;
+          ws.stamp = compute_fs_stamp<FsEntryStamp>(std::filesystem::path(binding.resolved_path));
+          ws.sha256 = p.sha256;
+          ws.is_effect_package = true;
+          ws.pkg_kind = static_cast<std::uint8_t>(p.manifest.kind);
+          ws.pkg_outputs = p.manifest.outputs;
+          ws.pkg_has_view_box = p.manifest.view_box.has_value() && p.manifest.view_box->valid();
+          if (ws.pkg_has_view_box) {
+            ws.pkg_view_box_w = p.manifest.view_box->width;
+            ws.pkg_view_box_h = p.manifest.view_box->height;
+          }
+          next_watched_stamps.insert_or_assign(binding.resolved_path, std::move(ws));
+          loaded_packages.emplace(asset_id, std::move(pkg.value()));
         } else {
           failed_package_ids.insert(asset_id);
           result.warnings.push_back("effect package '" + binding.draft_id +
@@ -737,9 +913,15 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
                                     "'; falling back");
         }
       }
+    } else if (is_vector_asset_path(std::filesystem::path(binding.resolved_path))) {
+      WatchedAssetState ws;
+      ws.stamp = compute_fs_stamp<FsEntryStamp>(std::filesystem::path(binding.resolved_path));
+      ws.is_effect_package = false;
+      next_watched_stamps.insert_or_assign(binding.resolved_path, std::move(ws));
     }
   }
-  // 加载失败的 .yafx 资产直接降级，避免播放期每帧重复尝试读取损坏归档。
+
+  // 加载失败的 .yafx / 裸目录资产直接降级，避免播放期每帧重复尝试读取损坏归档。
   if (!failed_package_ids.empty()) {
     for (auto& [track_id, modifier] : next.track_modifiers) {
       (void)track_id;
@@ -761,6 +943,89 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
         if (failed_package_ids.count(fx.package_asset_id) > 0U) {
           fx.package_asset_id = 0;
         }
+      }
+    }
+  }
+
+  // 回填多输出端口数（output_count）、生成器智能默认 sizing_mode 及命名多端口绑定（"mask" -> PortIndex）。
+  std::unordered_map<core::EffectId, std::shared_ptr<const effect::EffectPackage>>
+      effect_packages_by_id;
+  for (auto& [clip_id, fx_list] : next.clip_effects) {
+    (void)clip_id;
+    for (core::ClipEffectSpec& fx : fx_list) {
+      if (const auto pit = loaded_packages.find(fx.package_asset_id);
+          pit != loaded_packages.end() && pit->second) {
+        fx.output_count = static_cast<core::PortIndex>(
+            std::clamp<std::size_t>(pit->second->manifest.outputs.size(), 1U,
+                                    effect::kMaxEffectOutputs));
+        effect_packages_by_id.insert_or_assign(fx.instance_id, pit->second);
+      }
+    }
+  }
+  for (auto& [track_id, modifier] : next.track_modifiers) {
+    (void)track_id;
+    for (core::ClipEffectSpec& fx : modifier.adjustment_effects) {
+      if (const auto pit = loaded_packages.find(fx.package_asset_id);
+          pit != loaded_packages.end() && pit->second) {
+        fx.output_count = static_cast<core::PortIndex>(
+            std::clamp<std::size_t>(pit->second->manifest.outputs.size(), 1U,
+                                    effect::kMaxEffectOutputs));
+        effect_packages_by_id.insert_or_assign(fx.instance_id, pit->second);
+      }
+    }
+  }
+  std::unordered_map<core::TrackId, std::shared_ptr<const effect::EffectPackage>>
+      track_generator_packages;
+  for (const core::Clip& clip : next.timeline.clips()) {
+    if (!clip.is_generator || clip.offline) {
+      continue;
+    }
+    core::GeneratorClipSpec& gspec = next.generator_clips[clip.id];
+    if (const auto pit = loaded_packages.find(clip.asset_id);
+        pit != loaded_packages.end() && pit->second) {
+      gspec.output_count = static_cast<core::PortIndex>(
+          std::clamp<std::size_t>(pit->second->manifest.outputs.size(), 1U,
+                                  effect::kMaxEffectOutputs));
+      gspec.default_sizing_mode =
+          (pit->second->manifest.view_box.has_value() && pit->second->manifest.view_box->valid())
+              ? core::LayerSizingMode::native_size
+              : core::LayerSizingMode::fit_canvas;
+      track_generator_packages.insert_or_assign(clip.track, pit->second);
+    } else if (const auto ait = next.assets.find(clip.asset_id);
+               ait != next.assets.end() &&
+               is_vector_asset_path(std::filesystem::path(ait->second.path))) {
+      gspec.output_count = 1U;
+      gspec.default_sizing_mode = core::LayerSizingMode::native_size;
+    }
+  }
+  for (auto& [track_id, modifier] : next.track_modifiers) {
+    (void)track_id;
+    if (modifier.matte_source_port_name.empty()) {
+      continue;
+    }
+    std::shared_ptr<const effect::EffectPackage> src_pkg;
+    if (modifier.matte_source_effect.has_value()) {
+      if (const auto it = effect_packages_by_id.find(*modifier.matte_source_effect);
+          it != effect_packages_by_id.end()) {
+        src_pkg = it->second;
+      }
+    } else if (modifier.matte_source_track.has_value()) {
+      if (const auto it = track_generator_packages.find(*modifier.matte_source_track);
+          it != track_generator_packages.end()) {
+        src_pkg = it->second;
+      }
+    }
+    if (src_pkg) {
+      const auto& outs = src_pkg->manifest.outputs;
+      const auto found = std::find(outs.begin(), outs.end(), modifier.matte_source_port_name);
+      if (found != outs.end()) {
+        modifier.matte_source_port =
+            static_cast<core::PortIndex>(std::distance(outs.begin(), found));
+      } else {
+        result.warnings.push_back("matte port '" + modifier.matte_source_port_name +
+                                  "' not found in package '" + src_pkg->manifest.id +
+                                  "'; falling back to port 0");
+        modifier.matte_source_port = 0U;
       }
     }
   }
@@ -836,6 +1101,7 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
   ++rebuild_count_;
   id_registry_ = std::move(next_id_registry);
   track_order_ = std::move(result.track_order);
+  watched_asset_stamps_ = std::move(next_watched_stamps);
   warnings_ = std::move(merged_warnings);
   loaded_ = true;
   publish_bounds_snapshot();
@@ -986,6 +1252,7 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
   spec.canvas_height = content_.canvas_height;
   spec.track_modifiers = content_.track_modifiers;
   spec.clip_effects = content_.clip_effects;
+  spec.generator_clips = content_.generator_clips;
 
   const core::EffectParamsVersion::Snapshot params_snap =
       runtime_ ? runtime_->params.acquire() : core::EffectParamsVersion::Snapshot{};
@@ -1079,6 +1346,32 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
               oss << " \"" << *name << "\"";
             }
             oss << ", out=" << static_cast<unsigned>(op.output_count) << ")";
+          } else if constexpr (std::is_same_v<T, core::GeneratorOp>) {
+            if (op.asset_id != 0) {
+              if (content_.effect_package_bindings.count(op.asset_id) > 0U) {
+                ref_effect_packages.insert(op.asset_id);
+              } else {
+                ref_media_assets.insert(op.asset_id);
+              }
+            }
+            oss << "Generator(clip=" << op.clip_id;
+            if (const auto name = id_registry_.find_clip_name(op.clip_id); name.has_value()) {
+              oss << " \"" << *name << "\"";
+            }
+            oss << ", asset=" << op.asset_id;
+            if (const auto aname = id_registry_.find_asset_name(op.asset_id); aname.has_value()) {
+              oss << " \"" << *aname << "\"";
+            }
+            char gbuf[128];
+            std::snprintf(gbuf, sizeof(gbuf), ", sizing=%s, raster_scale=%.3g, out=%u",
+                          op.sizing_mode == core::LayerSizingMode::native_size ? "native_size"
+                                                                               : "fit_canvas",
+                          op.raster_scale, static_cast<unsigned>(op.output_count));
+            oss << gbuf;
+            if (options.include_evaluated_args) {
+              append_evaluated_args(oss, op.evaluated_args);
+            }
+            oss << ")";
           } else if constexpr (std::is_same_v<T, core::ColorNormalizeOp>) {
             oss << "ColorNorm(clip=" << op.clip_id << ", asset=" << op.asset_id << ")";
           } else if constexpr (std::is_same_v<T, core::EffectOp>) {

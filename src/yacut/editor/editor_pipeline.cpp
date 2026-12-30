@@ -42,7 +42,8 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
         compositor_(inner.compositor_renderer(), runtime_error_),
         color_convert_(inner.color_convert_renderer(), runtime_error_),
         custom_shader_(inner.custom_shader_renderer(), runtime_error_),
-        mask_(inner, runtime_error_) {}
+        mask_(inner, runtime_error_),
+        vector_(inner, runtime_error_) {}
 
   hal::IGpuContext& context() noexcept override { return gpu_context_; }
 
@@ -60,6 +61,10 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
 
   hal::IMaskRenderer* mask_renderer() noexcept override {
     return inner_.mask_renderer() != nullptr ? &mask_ : nullptr;
+  }
+
+  hal::IVectorRenderer* vector_renderer() noexcept override {
+    return inner_.vector_renderer() != nullptr ? &vector_ : nullptr;
   }
 
   void reset_pools() noexcept override { inner_.reset_pools(); }
@@ -249,6 +254,29 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
     std::atomic<core::ErrorCode>& error_slot_;
   };
 
+  class ObservingVector final : public hal::IVectorRenderer {
+   public:
+    ObservingVector(hal::IRenderer& owner, std::atomic<core::ErrorCode>& error_slot)
+        : owner_(owner), error_slot_(error_slot) {}
+
+    core::Task<core::Expected<hal::RenderResult>> render(const hal::VectorRenderRequest& request,
+                                                         const core::VideoToken& token) override {
+      hal::IVectorRenderer* inner = owner_.vector_renderer();
+      if (inner == nullptr) {
+        co_return core::ErrorCode::unsupported_format;
+      }
+      auto res = co_await inner->render(request, token);
+      if (!res) {
+        record_runtime_fault(error_slot_, res.error());
+      }
+      co_return res;
+    }
+
+   private:
+    hal::IRenderer& owner_;
+    std::atomic<core::ErrorCode>& error_slot_;
+  };
+
   hal::IRenderer& inner_;
   std::atomic<core::ErrorCode> runtime_error_{core::ErrorCode::none};
   ObservingGpuContext gpu_context_;
@@ -256,6 +284,7 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
   ObservingColorConvert color_convert_;
   ObservingCustomShader custom_shader_;
   ObservingMask mask_;
+  ObservingVector vector_;
 };
 
 EditorPipeline::EditorPipeline(EditorRuntime& runtime, hal::IRenderer& renderer,

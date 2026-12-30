@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.showcase.hdr_arrow_bloom",
+  "version": "1.0.0",
+  "kind": "generator",
+  "view_box": { "width": 320, "height": 180 },
+  "bounds_padding": { "top": 20, "right": 20, "bottom": 20, "left": 20 },
+  "entry_shader": "bloom",
+  "shaders": {
+    "bloom": {
+      "glsl": "shaders/bloom.frag",
+      "textures": [
+        { "binding": 1, "name": "u_vec", "source": "prev_pass" }
+      ]
+    }
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    { "name": "bloom_gain", "type": "f64", "default": 0.45 }
+  ]
+}

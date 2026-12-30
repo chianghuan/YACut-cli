@@ -464,12 +464,103 @@ std::optional<core::LayerCrop> OpContext::find_text_content_rect(core::ClipId cl
                                          : std::nullopt;
 }
 
+void OpContext::clear_text_content_rect(core::ClipId clip_id) {
+  std::lock_guard<std::mutex> lock(mutex);
+  text_content_rects_.erase(clip_id);
+}
+
+void OpContext::set_clip_tex_scale_factor(core::ClipId clip_id, double factor) {
+  std::lock_guard<std::mutex> lock(mutex);
+  if (!std::isfinite(factor) || factor <= 1e-6 || std::abs(factor - 1.0) <= 1e-6) {
+    clip_tex_scale_factors_.erase(clip_id);
+  } else {
+    clip_tex_scale_factors_.insert_or_assign(clip_id, factor);
+  }
+}
+
+double OpContext::find_clip_tex_scale_factor(core::ClipId clip_id) const noexcept try {
+  std::lock_guard<std::mutex> lock(mutex);
+  const auto it = clip_tex_scale_factors_.find(clip_id);
+  return it != clip_tex_scale_factors_.end() ? it->second : 1.0;
+} catch (...) {
+  return 1.0;
+}
+
+std::optional<core::FrameRef> OpContext::find_cached_vector_texture(const std::string& key) {
+  std::lock_guard<std::mutex> lock(mutex);
+  core::FrameRef* hit = vector_texture_cache_.find(key);
+  return hit != nullptr ? std::optional<core::FrameRef>(*hit) : std::nullopt;
+}
+
+void OpContext::put_cached_vector_texture(std::string key, core::FrameRef frame,
+                                          std::size_t approx_bytes) {
+  std::vector<core::FrameRef> evicted;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    vector_texture_cache_.put(std::move(key), std::move(frame), approx_bytes, evicted);
+  }
+}
+
+void OpContext::clear_vector_texture_cache() noexcept try {
+  std::vector<core::FrameRef> evicted;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    vector_texture_cache_.clear(evicted);
+  }
+} catch (...) {
+  return;
+}
+
+std::size_t OpContext::vector_texture_cache_size() const noexcept try {
+  std::lock_guard<std::mutex> lock(mutex);
+  return vector_texture_cache_.size();
+} catch (...) {
+  return 0;
+}
+
+void OpContext::sync_evaluator_fonts() {
+  auto* lua_eval = dynamic_cast<effect::LuaEffectParamEvaluator*>(effect_evaluator.get());
+  if (lua_eval == nullptr) {
+    return;
+  }
+  const auto tsnap = runtime.text_snapshot.acquire();
+  const std::uint64_t gen = tsnap ? tsnap->generation : 0U;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (synced_initial_fonts_ && gen == synced_font_generation_) {
+      return;
+    }
+    synced_font_generation_ = gen;
+    synced_initial_fonts_ = true;
+  }
+  text::FontRegistrySnapshot fonts = font_snapshot();
+  if (fonts.valid()) {
+    lua_eval->set_font_snapshot(std::move(fonts));
+  }
+}
+
+core::FrameRef OpContext::make_transparent_fallback_frame() {
+  if (renderer.custom_shader_renderer() != nullptr) {
+    if (auto builtin = effect_gpu_cache_.get_builtin_texture(hal::BuiltinTextureKind::transparent);
+        builtin && builtin.value().valid()) {
+      return std::move(builtin.value());
+    }
+  }
+  core::FrameBufferPool& pool = cpu_bgra_pool(1U, 1U);
+  core::BufferHandle handle = pool.acquire();
+  if (auto* storage = hal::texture_storage_cast<CpuTextureStorage>(handle.data())) {
+    std::fill(storage->pixels.begin(), storage->pixels.end(), std::uint8_t{0});
+  }
+  return core::FrameRef(std::move(handle));
+}
+
 void OpContext::shutdown() noexcept try {
   if (session_manager_ != nullptr) {
     session_manager_->clear_idle();
   }
   effect_gpu_cache_.clear();
   clear_image_cache();
+  clear_vector_texture_cache();
   text_layout_cache_.clear();
   glyph_bitmap_cache_.clear();
   text_raster_cache_.clear();
@@ -477,6 +568,7 @@ void OpContext::shutdown() noexcept try {
     std::lock_guard<std::mutex> lock(mutex);
     cpu_pools_.clear();
     text_content_rects_.clear();
+    clip_tex_scale_factors_.clear();
   }
   if (probe_cache_ != nullptr) {
     probe_cache_->clear();

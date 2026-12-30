@@ -131,6 +131,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/editor_test.cpp
     unit/lifecycle_recovery_test.cpp
     unit/effect_gpu_cache_test.cpp
+    unit/generator_multi_outlet_e2e_test.cpp
     unit/transition_yafx_e2e_test.cpp
     unit/mask_apply_test.cpp
     unit/layer_geometry_test.cpp

@@ -27,7 +27,7 @@ target_include_directories(yacut_cli_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/t
 target_compile_features(yacut_cli_core PUBLIC cxx_std_20)
 target_link_libraries(yacut_cli_core
   PUBLIC yacut::editor
-  PRIVATE yacut::platform_default
+  PRIVATE yacut::platform_default yacut::vector
 )
 
 if(TARGET yacut_update_build_info)

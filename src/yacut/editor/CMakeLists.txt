@@ -33,6 +33,7 @@ add_library(yacut_editor STATIC
   ops/color_normalize_op.cpp
   ops/compositor_op.cpp
   ops/effect_op.cpp
+  ops/generator_op.cpp
   ops/image_load_op.cpp
   ops/mask_apply_op.cpp
   ops/op_context.cpp
@@ -58,5 +59,5 @@ target_include_directories(yacut_editor SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/thi
 target_compile_features(yacut_editor PUBLIC cxx_std_20)
 target_link_libraries(yacut_editor
   PUBLIC yacut::core yacut::hal yacut::pipeline yacut::effect yacut::text
-  PRIVATE yacut::ffmpeg yacut::platform_common)
+  PRIVATE yacut::ffmpeg yacut::platform_common yacut::vector)
 yacut_set_project_options(yacut_editor)

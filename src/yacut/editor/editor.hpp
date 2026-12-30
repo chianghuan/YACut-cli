@@ -344,6 +344,23 @@ class YACUT_API YACutEditor {
   std::unique_ptr<YACutGrabber> grabber_;
   std::optional<ExportConfig> active_exporter_config_;
   std::map<std::string, std::string> registered_effect_packages_;
+  struct FsEntryStamp {
+    std::string rel_path;
+    std::uint64_t size = 0;
+    std::int64_t mtime_ns = 0;
+    bool operator==(const FsEntryStamp&) const noexcept = default;
+  };
+  struct WatchedAssetState {
+    std::vector<FsEntryStamp> stamp;
+    std::string sha256;
+    bool is_effect_package = false;
+    std::uint8_t pkg_kind = 0;
+    std::vector<std::string> pkg_outputs;
+    std::uint32_t pkg_view_box_w = 0;
+    std::uint32_t pkg_view_box_h = 0;
+    bool pkg_has_view_box = false;
+  };
+  std::unordered_map<std::string, WatchedAssetState> watched_asset_stamps_;
   std::shared_ptr<BoundsIndex> bounds_index_;
 };
 

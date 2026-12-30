@@ -3,21 +3,29 @@
 
 #include "cli_internal.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <iomanip>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "yacut/draft/draft_loader.hpp"
+#include "yacut/draft/draft_path.hpp"
 #include "yacut/draft/draft_validator.hpp"
 #include "yacut/editor/exporter.hpp"
 #include "yacut/editor/presets.hpp"
+#include "yacut/effect/effect_package.hpp"
+#include "yacut/effect/lua_effect_evaluator.hpp"
+#include "yacut/vector/svg_document.hpp"
 
 namespace yacut::cli {
 namespace {
@@ -79,7 +87,7 @@ std::vector<std::string> split_csv_ids(std::string_view raw) {
   return out;
 }
 
-bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) noexcept {
+bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) {
   if (!doc.topology) {
     return false;
   }
@@ -110,6 +118,238 @@ bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) noexcep
     }
   }
   return false;
+}
+
+bool is_effect_package_candidate(const std::filesystem::path& p) {
+  const std::string ext = to_lower_ascii(p.extension().string());
+  if (ext == ".yafx") {
+    return true;
+  }
+  std::error_code ec;
+  if (std::filesystem::is_directory(p, ec) && !ec) {
+    return std::filesystem::is_regular_file(p / "manifest.json", ec) ||
+           std::filesystem::is_regular_file(p / "package.json", ec);
+  }
+  return false;
+}
+
+void push_validate_issue(json& issues, json& errors, json& warnings, std::string_view severity,
+                         std::string path, std::string code, std::string message,
+                         std::string hint = {}) {
+  json item = {
+      {"severity", severity},
+      {"path", std::move(path)},
+      {"code", std::move(code)},
+      {"message", std::move(message)},
+  };
+  if (!hint.empty()) {
+    item["hint"] = std::move(hint);
+  }
+  issues.push_back(item);
+  if (severity == "error") {
+    errors.push_back(std::move(item));
+  } else if (severity == "warning") {
+    warnings.push_back(std::move(item));
+  }
+}
+
+void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::string& res_root,
+                                    std::uint32_t canvas_w, std::uint32_t canvas_h, json& issues,
+                                    json& errors, json& warnings) {
+  if (!doc.media || !doc.topology) {
+    return;
+  }
+  const draft::PathResolver paths(res_root);
+  std::unordered_set<std::string> effect_asset_ids;
+  std::unordered_map<std::string, std::string> effect_id_to_asset_id;
+  std::unordered_map<std::string, std::string> track_id_to_gen_asset_id;
+  std::unordered_map<std::string, effect::EvaluatedArgs> sample_args_by_asset;
+
+  const draft::DraftParams empty_params{};
+  const draft::DraftParams& params = doc.params ? *doc.params : empty_params;
+
+  auto collect_eval_args = [](const std::map<std::string, core::AnimValue>& args) {
+    effect::EvaluatedArgs out;
+    out.reserve(args.size());
+    for (const auto& [k, v] : args) {
+      out.push_back(effect::NamedEvaluatedArg{k, core::eval_anim_value(v, 0.0)});
+    }
+    return out;
+  };
+
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    for (const draft::DraftClipEffect& fx : track.effects) {
+      if (!fx.asset_id.empty()) {
+        effect_asset_ids.insert(fx.asset_id);
+        effect_id_to_asset_id.emplace(fx.id, fx.asset_id);
+        if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+          sample_args_by_asset.emplace(fx.asset_id, collect_eval_args(pit->second.args));
+        }
+      }
+    }
+    for (const draft::DraftTransition& tr : track.transitions) {
+      if (!tr.asset_id.empty()) {
+        effect_asset_ids.insert(tr.asset_id);
+        effect_id_to_asset_id.emplace(tr.id, tr.asset_id);
+        if (const auto pit = params.effects.find(tr.id); pit != params.effects.end()) {
+          sample_args_by_asset.emplace(tr.asset_id, collect_eval_args(pit->second.args));
+        }
+      }
+    }
+    for (const draft::DraftClip& clip : track.clips) {
+      for (const draft::DraftClipEffect& fx : clip.effects) {
+        if (!fx.asset_id.empty()) {
+          effect_asset_ids.insert(fx.asset_id);
+          effect_id_to_asset_id.emplace(fx.id, fx.asset_id);
+          if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+            sample_args_by_asset.emplace(fx.asset_id, collect_eval_args(pit->second.args));
+          }
+        }
+      }
+      if (clip.kind == draft::ClipKind::generator && !clip.asset_id.empty()) {
+        track_id_to_gen_asset_id.emplace(track.id, clip.asset_id);
+        const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
+        if (!cp.args.empty()) {
+          sample_args_by_asset.emplace(clip.asset_id, collect_eval_args(cp.args));
+        }
+      }
+    }
+  }
+
+  std::unordered_map<std::string, effect::EffectPackage> loaded_packages;
+  effect::LuaEffectParamEvaluator lua_eval;
+  const effect::SystemUniforms probe_sys{
+      .progress = 0.0F,
+      .duration_sec = 1.0F,
+      .width = static_cast<float>(canvas_w > 0U ? canvas_w : 1280U),
+      .height = static_cast<float>(canvas_h > 0U ? canvas_h : 720U),
+  };
+
+  for (const auto& [asset_key, asset] : doc.media->assets) {
+    if (asset.kind != draft::AssetKind::media || asset.path.empty()) {
+      continue;
+    }
+    const std::string& aid = asset.id.empty() ? asset_key : asset.id;
+    const auto resolved = paths.resolve(asset.path);
+    if (!resolved) {
+      continue;
+    }
+    const std::filesystem::path fs_path(resolved.value());
+    const std::string ext = to_lower_ascii(fs_path.extension().string());
+
+    if (ext == ".svg") {
+      std::error_code ec;
+      if (std::filesystem::is_regular_file(fs_path, ec) && !ec) {
+        auto parsed_svg = vector::SvgDocument::load_file(resolved.value());
+        if (!parsed_svg || !parsed_svg.value().valid()) {
+          push_validate_issue(issues, errors, warnings, "error", "/assets/" + aid,
+                              "INVALID_SVG_ASSET",
+                              "failed to parse SVG asset '" + asset.path + "'",
+                              "Check SVG XML syntax and viewBox/width/height attributes.");
+        }
+      }
+      continue;
+    }
+
+    const bool is_pkg =
+        is_effect_package_candidate(fs_path) || effect_asset_ids.count(aid) > 0U;
+    if (!is_pkg) {
+      continue;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(fs_path, ec) || ec) {
+      continue;
+    }
+
+    std::vector<effect::ShaderCompileDiagnostic> shader_diags;
+    auto loaded = effect::load_effect_package(fs_path, &shader_diags);
+    if (!loaded) {
+      if (!shader_diags.empty()) {
+        for (const effect::ShaderCompileDiagnostic& d : shader_diags) {
+          std::ostringstream msg;
+          if (!d.shader_name.empty()) {
+            msg << "[" << d.shader_name << "] ";
+          }
+          if (d.line > 0) {
+            msg << "line " << d.line;
+            if (d.column > 0) {
+              msg << ":" << d.column;
+            }
+            msg << ": ";
+          }
+          msg << d.message;
+          push_validate_issue(issues, errors, warnings, "error", "/assets/" + aid,
+                              "EFFECT_SHADER_COMPILE_ERROR", msg.str(),
+                              "Fix GLSL shader syntax or uniform declarations in '" + asset.path +
+                                  "'.");
+        }
+      } else {
+        push_validate_issue(issues, errors, warnings, "error", "/assets/" + aid,
+                            "EFFECT_PACKAGE_LOAD_ERROR",
+                            "failed to load effect package '" + asset.path + "'",
+                            "Verify manifest.json/package.json schema and shader/script files.");
+      }
+      continue;
+    }
+
+    effect::EffectPackage pkg = std::move(loaded.value());
+    if (pkg.manifest.script.has_value()) {
+      const auto args_it = sample_args_by_asset.find(aid);
+      const effect::EvaluatedArgs& probe_args =
+          (args_it != sample_args_by_asset.end()) ? args_it->second : effect::EvaluatedArgs{};
+      auto eval_res = lua_eval.evaluate(pkg, probe_sys, probe_args, /*working_color_is_linear=*/true);
+      if (!eval_res) {
+        const std::string detail = lua_eval.last_error_message();
+        push_validate_issue(
+            issues, errors, warnings, "error", "/assets/" + aid, "EFFECT_LUA_ERROR",
+            detail.empty() ? ("Lua script evaluation failed in '" + asset.path + "'") : detail,
+            "Check Lua 5.4 script syntax, return schema, and sandbox API usage.");
+      }
+    }
+    loaded_packages.emplace(aid, std::move(pkg));
+  }
+
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    if (!track.matte.has_value()) {
+      continue;
+    }
+    const draft::DraftTrackMatte& matte = *track.matte;
+    if (matte.port_name.empty()) {
+      continue;
+    }
+    std::string src_asset_id;
+    if (!matte.from_effect_id.empty()) {
+      if (const auto it = effect_id_to_asset_id.find(matte.from_effect_id);
+          it != effect_id_to_asset_id.end()) {
+        src_asset_id = it->second;
+      }
+    } else if (!matte.track_id.empty()) {
+      if (const auto it = track_id_to_gen_asset_id.find(matte.track_id);
+          it != track_id_to_gen_asset_id.end()) {
+        src_asset_id = it->second;
+      }
+    }
+    if (src_asset_id.empty()) {
+      continue;
+    }
+    const auto pkg_it = loaded_packages.find(src_asset_id);
+    if (pkg_it == loaded_packages.end()) {
+      continue;
+    }
+    const auto& outs = pkg_it->second.manifest.outputs;
+    if (std::find(outs.begin(), outs.end(), matte.port_name) == outs.end()) {
+      std::string avail;
+      for (std::size_t i = 0; i < outs.size(); ++i) {
+        if (i > 0) avail += ", ";
+        avail += outs[i];
+      }
+      push_validate_issue(issues, errors, warnings, "error",
+                          "/tracks/" + track.id + "/matte/port", "UNKNOWN_MATTE_PORT",
+                          "unknown output port '" + matte.port_name + "' on effect package '" +
+                              pkg_it->second.manifest.id + "'",
+                          "Available output ports: [" + avail + "]");
+    }
+  }
 }
 
 }  // namespace
@@ -254,6 +494,7 @@ ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args) {
 
     validate_bundled_font_glyphs(*draft_json, doc, res_root, check_burn_in_subs, strict_portable,
                                  editor_cfg, issues, errors, warnings);
+    validate_draft_effect_packages(doc, res_root, canvas_w, canvas_h, issues, errors, warnings);
 
     editor::PreflightEnvironment env = editor::default_preflight_environment();
     env.canvas_width = canvas_w;
