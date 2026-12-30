@@ -74,6 +74,16 @@ std::string dump_render_plan(const RenderPlan& plan) {
                           static_cast<double>(op.local_ts.count()) / 1e9, op.raster_scale,
                           static_cast<unsigned>(op.output_count));
             oss << buf;
+          } else if constexpr (std::is_same_v<T, GeneratorOp>) {
+            char buf[192];
+            std::snprintf(
+                buf, sizeof(buf),
+                "Generator(clip=%llu asset=%llu progress=%.3f scale=%.3g out=%u args=%zu)",
+                static_cast<unsigned long long>(op.clip_id),
+                static_cast<unsigned long long>(op.asset_id),
+                static_cast<double>(op.progress), op.raster_scale,
+                static_cast<unsigned>(op.output_count), op.evaluated_args.size());
+            oss << buf;
           } else if constexpr (std::is_same_v<T, ColorNormalizeOp>) {
             oss << "ColorNorm(clip=" << op.clip_id << " asset=" << op.asset_id;
             if (op.max_output_width > 0U && op.max_output_height > 0U) {
@@ -179,6 +189,9 @@ std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effe
     if (const auto* txt = std::get_if<TextRenderOp>(&node.op)) {
       return txt->clip_id;
     }
+    if (const auto* gen = std::get_if<GeneratorOp>(&node.op)) {
+      return gen->clip_id;
+    }
     if (const auto* comp = std::get_if<CompositorOp>(&node.op)) {
       // 穿透文本局部特效合流用的内部子 CompositorOp；调节层 CompositorOp 不穿透。
       if (comp->clear_transparent.value_or(false) && comp->canvas_width == 0U &&
@@ -193,10 +206,95 @@ std::optional<ClipId> find_effect_owner_clip(const RenderPlan& plan, NodeId effe
   return std::nullopt;
 }
 
-void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* effect_params) {
+struct GeneratorLayerOverride {
+  TrackId track = 0;
+  ClipId clip = 0;
+  LayerSizingMode sizing_mode = LayerSizingMode::fit_canvas;
+  double tex_scale = 1.0;
+};
+
+const GeneratorLayerOverride* find_generator_layer_override(
+    const std::vector<GeneratorLayerOverride>& overrides, TrackId track, ClipId clip) noexcept {
+  for (const GeneratorLayerOverride& item : overrides) {
+    if (item.track == track && item.clip == clip) {
+      return &item;
+    }
+  }
+  return nullptr;
+}
+
+template <typename GeneratorBindingsVec>
+void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* effect_params,
+                         const GeneratorBindingsVec& generator_bindings) {
+  std::vector<GeneratorLayerOverride> gen_overrides;
+  if (effect_params != nullptr && !generator_bindings.empty()) {
+    gen_overrides.reserve(generator_bindings.size());
+    for (const auto& binding : generator_bindings) {
+      if (binding.node_id >= plan.nodes.size()) {
+        continue;
+      }
+      auto* gen = std::get_if<GeneratorOp>(&plan.nodes[binding.node_id].op);
+      if (gen == nullptr) {
+        continue;
+      }
+      const double local_ms =
+          static_cast<double>((pts - binding.clip.timeline_start).count()) / 1'000'000.0;
+      LayerSizingMode eff_sizing = binding.default_sizing_mode;
+      double cur_scale = 1.0;
+      if (const std::optional<EvaluatedLayerParams> lp =
+              effect_params->eval_layer(binding.clip.track, binding.clip.id, local_ms);
+          lp.has_value()) {
+        if (lp->sizing_mode.has_value()) {
+          eff_sizing = *lp->sizing_mode;
+        }
+        cur_scale = std::max(
+            1e-3, std::max(std::fabs(lp->transform.scale_x), std::fabs(lp->transform.scale_y)));
+      }
+      gen->sizing_mode = eff_sizing;
+      gen->raster_scale =
+          (eff_sizing == LayerSizingMode::native_size) ? (binding.canvas_scale * cur_scale) : 1.0;
+      const double eff_tex_scale =
+          (eff_sizing == LayerSizingMode::native_size) ? cur_scale : 1.0;
+      if (std::optional<EvaluatedGeneratorParams> gp =
+              effect_params->eval_generator(binding.clip.track, binding.clip.id, local_ms);
+          gp.has_value()) {
+        gen->vector_style = std::move(gp->vector_style);
+        gen->evaluated_args = std::move(gp->args);
+      }
+      gen_overrides.push_back(
+          GeneratorLayerOverride{binding.clip.track, binding.clip.id, eff_sizing, eff_tex_scale});
+    }
+  }
+
   if (effect_params == nullptr) {
     return;
   }
+
+  auto refresh_single_layer = [&](CompositorLayerDesc& layer) {
+    const double local_ms =
+        static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
+    if (const std::optional<EvaluatedLayerParams> lp =
+            effect_params->eval_layer(layer.track, layer.clip, local_ms);
+        lp.has_value()) {
+      layer.transform = lp->transform;
+      layer.opacity = lp->opacity;
+      layer.crop = lp->crop;
+      layer.blend_mode = lp->blend_mode;
+      if (lp->sizing_mode.has_value()) {
+        layer.sizing_mode = *lp->sizing_mode;
+        if (layer.sizing_mode == LayerSizingMode::fit_canvas) {
+          layer.tex_scale = 1.0;
+        }
+      }
+    }
+    if (const GeneratorLayerOverride* gov =
+            find_generator_layer_override(gen_overrides, layer.track, layer.clip);
+        gov != nullptr) {
+      layer.sizing_mode = gov->sizing_mode;
+      layer.tex_scale = gov->tex_scale;
+    }
+  };
+
   for (RenderNode& node : plan.nodes) {
     if (auto* comp = std::get_if<CompositorOp>(&node.op)) {
       if (comp->clear_transparent.value_or(false) && comp->canvas_width == 0U &&
@@ -214,47 +312,20 @@ void apply_effect_params(RenderPlan& plan, Timestamp pts, const EffectParams* ef
           }
           continue;
         }
-        const double local_ms =
-            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<EvaluatedLayerParams> lp =
-                effect_params->eval_layer(layer.track, layer.clip, local_ms);
-            lp.has_value()) {
-          layer.transform = lp->transform;
-          layer.opacity = lp->opacity;
-          layer.crop = lp->crop;
-          layer.blend_mode = lp->blend_mode;
-        }
+        refresh_single_layer(layer);
       }
     } else if (auto* mask = std::get_if<MaskApplyOp>(&node.op)) {
       auto refresh_mask_layer = [&](CompositorLayerDesc& layer) {
         if (layer.is_transition_output || layer.clip == 0) {
           return;
         }
-        const double local_ms =
-            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<EvaluatedLayerParams> lp =
-                effect_params->eval_layer(layer.track, layer.clip, local_ms);
-            lp.has_value()) {
-          layer.transform = lp->transform;
-          layer.opacity = lp->opacity;
-          layer.crop = lp->crop;
-          layer.blend_mode = lp->blend_mode;
-        }
+        refresh_single_layer(layer);
       };
       refresh_mask_layer(mask->content_layer);
       refresh_mask_layer(mask->matte_layer);
     } else if (auto* trans = std::get_if<TransitionOp>(&node.op)) {
       for (CompositorLayerDesc& layer : trans->input_layers) {
-        const double local_ms =
-            static_cast<double>((pts - layer.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<EvaluatedLayerParams> lp =
-                effect_params->eval_layer(layer.track, layer.clip, local_ms);
-            lp.has_value()) {
-          layer.transform = lp->transform;
-          layer.opacity = lp->opacity;
-          layer.crop = lp->crop;
-          layer.blend_mode = lp->blend_mode;
-        }
+        refresh_single_layer(layer);
       }
       if (trans->instance_id != 0) {
         if (std::optional<EvaluatedEffectParams> evaluated =
@@ -304,6 +375,17 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
       auto& txt = std::get<TextRenderOp>(out.nodes[binding.node_id].op);
       txt.local_ts = warp(binding.clip, pts);
     }
+    for (const CachedGeneratorBinding& binding : generator_bindings_) {
+      auto& gen = std::get<GeneratorOp>(out.nodes[binding.node_id].op);
+      gen.local_ts = warp(binding.clip, pts);
+      const Timestamp end = clip_end(binding.clip);
+      if (end > binding.clip.timeline_start) {
+        const double ratio =
+            static_cast<double>((pts - binding.clip.timeline_start).count()) /
+            static_cast<double>((end - binding.clip.timeline_start).count());
+        gen.progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+      }
+    }
     for (const CachedTransitionBinding& binding : transition_bindings_) {
       auto& trans = std::get<TransitionOp>(out.nodes[binding.node_id].op);
       if (binding.end > binding.start) {
@@ -332,7 +414,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
         }
       }
     }
-    apply_effect_params(out, pts, effect_params);
+    apply_effect_params(out, pts, effect_params, generator_bindings_);
     return out;
   }
 
@@ -344,6 +426,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
   cached_has_compound_ = !spec->compound_clips.empty();
   decode_bindings_.clear();
   text_bindings_.clear();
+  generator_bindings_.clear();
   transition_bindings_.clear();
   effect_bindings_.clear();
 
@@ -356,6 +439,24 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
       } else if (const auto* txt = std::get_if<TextRenderOp>(&node.op)) {
         if (std::optional<Clip> clip = find_spec_clip(*spec, txt->clip_id); clip.has_value()) {
           text_bindings_.push_back(CachedTextBinding{node.id, *clip});
+        }
+      } else if (const auto* gen = std::get_if<GeneratorOp>(&node.op)) {
+        if (std::optional<Clip> clip = find_spec_clip(*spec, gen->clip_id); clip.has_value()) {
+          const double canvas_scale =
+              (gen->logical_canvas_width > 0U && gen->logical_canvas_height > 0U &&
+               gen->canvas_width > 0U && gen->canvas_height > 0U)
+                  ? std::min(static_cast<double>(gen->canvas_width) /
+                                 static_cast<double>(gen->logical_canvas_width),
+                             static_cast<double>(gen->canvas_height) /
+                                 static_cast<double>(gen->logical_canvas_height))
+                  : 1.0;
+          LayerSizingMode def_sizing = LayerSizingMode::fit_canvas;
+          if (const auto git = spec->generator_clips.find(gen->clip_id);
+              git != spec->generator_clips.end()) {
+            def_sizing = git->second.default_sizing_mode;
+          }
+          generator_bindings_.push_back(
+              CachedGeneratorBinding{node.id, *clip, canvas_scale, def_sizing});
         }
       } else if (const auto* trans = std::get_if<TransitionOp>(&node.op)) {
         const TrackQuery q = spec->timeline->query_track(trans->track_id, pts);
@@ -385,7 +486,7 @@ RenderPlan CachedRenderPlanBuilder::build(const SequenceSpecSnapshot& spec, Time
     has_cache_ = false;
   }
 
-  apply_effect_params(fresh, pts, effect_params);
+  apply_effect_params(fresh, pts, effect_params, generator_bindings_);
   return fresh;
 }
 

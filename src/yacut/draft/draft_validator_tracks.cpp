@@ -72,12 +72,18 @@ ClipTimelineRange validate_clip_timeline(const json& clip_obj, const std::string
 }
 
 double validate_clip_media_playback(const json& clip_obj, const std::string& clip_ptr,
-                                    ValidatorContext& ctx) {
+                                    bool require_source, ValidatorContext& ctx) {
   const json* src_f = find_field(clip_obj, "source");
   const std::string src_ptr = join_ptr(clip_ptr, "source");
-  if (src_f == nullptr || !src_f->is_object()) {
+  if (src_f == nullptr || src_f->is_null()) {
+    if (require_source) {
+      ctx.add_error(src_ptr, "INVALID_SOURCE",
+                    "Video/audio clip must provide a 'source' object with 'in'.",
+                    "Add \"source\": {\"in\": 0}.");
+    }
+  } else if (!src_f->is_object()) {
     ctx.add_error(src_ptr, "INVALID_SOURCE",
-                  "Video/audio clip must provide a 'source' object with 'in'.",
+                  "Clip 'source' must be an object with 'in'.",
                   "Add \"source\": {\"in\": 0}.");
   } else {
     static constexpr std::array<std::string_view, 2> kSourceFields = {"in", "out"};
@@ -129,8 +135,85 @@ double validate_clip_media_playback(const json& clip_obj, const std::string& cli
   return speed;
 }
 
-void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, TrackKind track_kind,
-                           bool is_text_clip, ValidatorContext& ctx) {
+const char* inline_fx_kind_label(DraftInlineEffectKind kind) noexcept {
+  switch (kind) {
+    case DraftInlineEffectKind::generator:
+      return "generator";
+    case DraftInlineEffectKind::filter:
+      return "filter";
+    case DraftInlineEffectKind::transition:
+      return "transition";
+  }
+  return "generator";
+}
+
+void validate_bound_effect_asset_kind(const std::string& asset_ref,
+                                      DraftInlineEffectKind expected_kind,
+                                      const std::string& asset_ptr, ValidatorContext& ctx) {
+  if (asset_ref.empty() || ctx.declared_assets.count(asset_ref) == 0U) {
+    return;
+  }
+  const auto ak_it = ctx.asset_kinds.find(asset_ref);
+  if (ak_it == ctx.asset_kinds.end()) {
+    return;
+  }
+  if (ak_it->second == AssetKind::inline_effect) {
+    if (const auto ifx_it = ctx.inline_effects.find(asset_ref);
+        ifx_it != ctx.inline_effects.end() && ifx_it->second.effect_kind != expected_kind) {
+      ctx.add_error(
+          asset_ptr, "MISMATCHED_EFFECT_KIND",
+          "Inline effect '" + asset_ref + "' has effect_kind '" +
+              std::string(inline_fx_kind_label(ifx_it->second.effect_kind)) +
+              "', which cannot be bound where '" +
+              std::string(inline_fx_kind_label(expected_kind)) + "' is required.",
+          std::string("Use an inline_effect with \"effect_kind\": \"") +
+              inline_fx_kind_label(expected_kind) + "\".");
+    }
+    return;
+  }
+  if (ak_it->second == AssetKind::font || ak_it->second == AssetKind::subtitle) {
+    ctx.add_error(asset_ptr, "ASSET_KIND_MISMATCH",
+                  "Asset '" + asset_ref + "' is a font/subtitle asset and cannot be bound here.",
+                  "Reference a valid media, vector, or inline_effect asset.");
+    return;
+  }
+  if (ak_it->second == AssetKind::vector && expected_kind != DraftInlineEffectKind::generator) {
+    ctx.add_error(asset_ptr, "MISMATCHED_EFFECT_KIND",
+                  "Vector asset '" + asset_ref +
+                      "' can only be bound to a '\"type\": \"generator\"' clip, not as a filter or "
+                      "transition.",
+                  "Bind '" + asset_ref + "' to a generator clip on a video track.");
+  }
+}
+
+void register_global_effect_instance(const std::string& fx_id, const std::string& owner_track_id,
+                                     const std::string& asset_id, const std::string& id_ptr,
+                                     bool is_adjustment_track, bool is_transition,
+                                     ValidatorContext& ctx) {
+  if (fx_id.empty()) {
+    return;
+  }
+  auto it = ctx.effect_instances.find(fx_id);
+  if (it != ctx.effect_instances.end()) {
+    ++it->second.duplicate_count;
+    if (!is_transition) {
+      ctx.add_warning(
+          id_ptr, "DUPLICATE_EFFECT_ID",
+          "Effect id '" + fx_id +
+              "' is used more than once across clips/tracks; keep effect IDs globally unique so "
+              "params.effects and matte.from_effect remain unambiguous.",
+          "Assign a globally unique effect ID.");
+    }
+    return;
+  }
+  ctx.effect_instances.emplace(
+      fx_id, ValidatorContext::EffectInstanceMeta{owner_track_id, asset_id, id_ptr,
+                                                  is_adjustment_track, is_transition, 1U});
+}
+
+void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
+                           const std::string& track_id, TrackKind track_kind,
+                           bool is_adjustment_track, bool is_text_clip, ValidatorContext& ctx) {
   const json* fx_arr = find_field(clip_obj, "effects");
   if (fx_arr == nullptr || fx_arr->is_null()) {
     return;
@@ -173,19 +256,35 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr, Tr
         });
     const json* fid = find_field(fx_obj, "id");
     const json* fasset = find_field(fx_obj, "asset");
+    std::string fx_id_str;
+    std::string fx_asset_str;
+    bool unique_on_clip = false;
     if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "id"), "INVALID_EFFECT_ENTRY",
                     "Effect 'id' must be a non-empty string.",
                     "Assign a unique effect id.");
-    } else if (!seen_fx_ids.insert(fid->get<std::string>()).second) {
-      ctx.add_error(join_ptr(item_ptr, "id"), "DUPLICATE_EFFECT_ID",
-                    "Duplicate effect id '" + fid->get<std::string>() + "' on clip.",
-                    "Assign a unique effect id within the clip.");
+    } else {
+      fx_id_str = fid->get<std::string>();
+      if (!seen_fx_ids.insert(fx_id_str).second) {
+        ctx.add_error(join_ptr(item_ptr, "id"), "DUPLICATE_EFFECT_ID",
+                      "Duplicate effect id '" + fx_id_str + "' on clip.",
+                      "Assign a unique effect id within the clip.");
+      } else {
+        unique_on_clip = true;
+      }
     }
     if (fasset == nullptr || !fasset->is_string() || fasset->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
                     "Effect 'asset' must be a non-empty string.",
                     "Reference an assets{} key or registered package_id.");
+    } else {
+      fx_asset_str = fasset->get<std::string>();
+      validate_bound_effect_asset_kind(fx_asset_str, DraftInlineEffectKind::filter,
+                                       join_ptr(item_ptr, "asset"), ctx);
+    }
+    if (unique_on_clip && !fx_id_str.empty()) {
+      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
+                                      is_adjustment_track, /*is_transition=*/false, ctx);
     }
   }
   validate_clip_local_effects(*fx_arr, fx_ptr, is_text_clip, ctx);
@@ -227,23 +326,27 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       "Allowed L2 clip fields: id, type, asset, layer, timeline, source, speed, reversed, "
       "preserve_pitch, has_audio, effects, text, font_asset, font_family, words.",
       [&clip_id](std::string_view key) -> std::string {
-        static constexpr std::array<std::string_view, 21> kL1ClipParams = {
-            "x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "flip_x",
-            "flip_y", "opacity", "crop_left", "crop_top", "crop_right", "crop_bottom",
-            "blend_mode", "volume", "mute", "fade_in", "fade_out", "text_style",
+        static constexpr std::array<std::string_view, 24> kL1ClipParams = {
+            "x",          "y",           "scale",        "scale_x",     "scale_y",    "rotation",
+            "anchor_x",   "anchor_y",    "flip_x",       "flip_y",      "opacity",    "crop_left",
+            "crop_top",   "crop_right",  "crop_bottom",  "blend_mode",  "sizing_mode","volume",
+            "mute",       "fade_in",     "fade_out",     "text_style",  "vector_style","args",
         };
         if (std::any_of(kL1ClipParams.begin(), kL1ClipParams.end(),
                         [&](std::string_view p) { return p == key; })) {
           const std::string target_id = clip_id.empty() ? std::string("<clip_id>") : clip_id;
-          std::string h = "'" + std::string(key) +
-                          "' is an L1 parameter, not an L2 clip field; move it to '/params/clips/" +
-                          target_id + "/" + std::string(key) + "'";
+          std::string h = "Move '" + std::string(key) + "' to '/params/clips/" + target_id + "/" +
+                          std::string(key) + "'";
           if (key == "volume" || key == "mute") {
             h.append(" (or set '\"has_audio\": false' on a video clip to mute embedded audio).");
           } else {
             h.push_back('.');
           }
           return h;
+        }
+        if (key == "params") {
+          const std::string target_id = clip_id.empty() ? std::string("<clip_id>") : clip_id;
+          return "Move clip arguments to '/params/clips/" + target_id + "/args'.";
         }
         if (key == "start" || key == "end") {
           return "Wrap clip timestamps inside '\"timeline\": {\"start\": ..., \"end\": ...}'.";
@@ -267,6 +370,8 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       clip_kind = ClipKind::video;
     } else if (track_kind == TrackKind::video && raw_type_str == "image") {
       clip_kind = ClipKind::image;
+    } else if (track_kind == TrackKind::video && raw_type_str == "generator") {
+      clip_kind = ClipKind::generator;
     } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
                raw_type_str == "text") {
       clip_kind = ClipKind::text;
@@ -282,7 +387,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       } else if (raw_type_str == "adjustment") {
         hint = "Set '\"adjustment\": true' on the parent video track to use \"adjustment\" clips.";
       } else {
-        hint = "Use \"video\", \"image\", or \"text\" on a video track.";
+        hint = "Use \"video\", \"image\", \"text\", or \"generator\" on a video track.";
       }
     } else if (track_kind == TrackKind::subtitle) {
       hint = "Use \"text\" on a subtitle track.";
@@ -292,9 +397,11 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
   }
   const bool is_text = clip_kind.has_value() && *clip_kind == ClipKind::text;
   const bool is_adjustment_clip = clip_kind.has_value() && *clip_kind == ClipKind::adjustment;
+  const bool is_generator_clip = clip_kind.has_value() && *clip_kind == ClipKind::generator;
   const bool is_static =
       (clip_kind.has_value() && *clip_kind == ClipKind::image) || is_text || is_adjustment_clip;
 
+  std::string bound_asset_id;
   const json* asset_f = find_field(clip_obj, "asset");
   if (is_adjustment_clip) {
     if (asset_f != nullptr && !asset_f->is_null()) {
@@ -317,6 +424,8 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
         ctx.add_error(join_ptr(clip_ptr, "asset"), "DANGLING_ASSET_REF",
                       "Clip references undeclared asset '" + asset_f->get<std::string>() + "'.",
                       "Declare '" + asset_f->get<std::string>() + "' under top-level \"assets\".");
+      } else {
+        bound_asset_id = asset_f->get<std::string>();
       }
     }
     validate_text_clip_fields(clip_obj, clip_ptr, ctx);
@@ -331,16 +440,32 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
         (tf != nullptr && tf->is_string() && !tf->get<std::string>().empty()) ||
         (wf != nullptr && wf->is_array() && !wf->empty());
     ctx.text_clip_checks.push_back(std::move(font_chk));
+  } else if (is_generator_clip) {
+    if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
+      ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
+                    "Generator clip must reference a non-empty string 'asset' ID.",
+                    "Reference an L3 assets{} key (vector / inline_effect / .yafx) or registered package_id.");
+    } else {
+      bound_asset_id = asset_f->get<std::string>();
+      validate_bound_effect_asset_kind(bound_asset_id, DraftInlineEffectKind::generator,
+                                       join_ptr(clip_ptr, "asset"), ctx);
+    }
   } else if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
     ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
                   "Clip must reference a non-empty string 'asset' ID.",
                   "Set \"asset\" to a key declared in top-level assets{}.");
   } else {
-    const std::string asset_ref = asset_f->get<std::string>();
-    if (ctx.declared_assets.count(asset_ref) == 0U) {
+    bound_asset_id = asset_f->get<std::string>();
+    if (ctx.declared_assets.count(bound_asset_id) == 0U) {
       ctx.add_error(join_ptr(clip_ptr, "asset"), "DANGLING_ASSET_REF",
-                    "Clip references undeclared asset '" + asset_ref + "'.",
-                    "Declare '" + asset_ref + "' under top-level \"assets\".");
+                    "Clip references undeclared asset '" + bound_asset_id + "'.",
+                    "Declare '" + bound_asset_id + "' under top-level \"assets\".");
+    } else if (const auto ak_it = ctx.asset_kinds.find(bound_asset_id);
+               ak_it != ctx.asset_kinds.end() && ak_it->second == AssetKind::inline_effect) {
+      ctx.add_error(join_ptr(clip_ptr, "asset"), "MISMATCHED_EFFECT_KIND",
+                    "Inline effect '" + bound_asset_id +
+                        "' cannot be used as a video/image/audio clip asset.",
+                    "Use '\"type\": \"generator\"' for generator inline_effects or attach filters under clip.effects[].");
     }
   }
 
@@ -352,7 +477,10 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
   }
 
   const ClipTimelineRange range = validate_clip_timeline(clip_obj, clip_ptr, ctx);
-  const double speed = is_static ? 1.0 : validate_clip_media_playback(clip_obj, clip_ptr, ctx);
+  const double speed =
+      is_static ? 1.0
+                : validate_clip_media_playback(clip_obj, clip_ptr, /*require_source=*/!is_generator_clip,
+                                               ctx);
 
   if (clip_kind.has_value() && *clip_kind == ClipKind::video) {
     if (const json* ha_f = find_field(clip_obj, "has_audio");
@@ -373,7 +501,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
     }
   }
 
-  validate_clip_effects(clip_obj, clip_ptr, track_kind, is_text, ctx);
+  validate_clip_effects(clip_obj, clip_ptr, track_id, track_kind, is_adjustment_track, is_text, ctx);
 
   if (!clip_id.empty() && clip_kind.has_value()) {
     ValidatorContext::ClipMeta meta;
@@ -381,14 +509,19 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
     meta.track_kind = track_kind;
     meta.clip_id = clip_id;
     meta.clip_kind = *clip_kind;
+    meta.asset_id = std::move(bound_asset_id);
     meta.start_ms = range.has_start ? range.start_ms : 0;
     meta.end_ms = range.has_end ? range.end_ms : 0;
+    ctx.clips_by_flat_id[clip_id].push_back(meta);
+    if (!track_id.empty()) {
+      ctx.clips_by_scoped_key.emplace(track_id + "/" + clip_id, meta);
+    }
     track_clips.emplace(clip_id, std::move(meta));
   }
 }
 
 void validate_single_transition(
-    const json& tr, const std::string& tr_ptr,
+    const json& tr, const std::string& tr_ptr, const std::string& track_id,
     const std::unordered_map<std::string, ValidatorContext::ClipMeta>& track_clips,
     std::unordered_set<std::string>& seen_transition_ids, ValidatorContext& ctx) {
   if (!tr.is_object()) {
@@ -413,14 +546,35 @@ void validate_single_transition(
       });
 
   const json* tid = find_field(tr, "id");
+  std::string tr_id_str;
   if (tid == nullptr || !tid->is_string() || tid->get<std::string>().empty()) {
     ctx.add_error(join_ptr(tr_ptr, "id"), "MISSING_TRANSITION_ID",
                   "Transition must have a non-empty string 'id'.",
                   "Assign a unique transition ID such as \"tr1\".");
-  } else if (!seen_transition_ids.insert(tid->get<std::string>()).second) {
-    ctx.add_error(join_ptr(tr_ptr, "id"), "DUPLICATE_TRANSITION_ID",
-                  "Duplicate transition id '" + tid->get<std::string>() + "'.",
-                  "Every transition must have a globally unique id.");
+  } else {
+    tr_id_str = tid->get<std::string>();
+    if (!seen_transition_ids.insert(tr_id_str).second) {
+      ctx.add_error(join_ptr(tr_ptr, "id"), "DUPLICATE_TRANSITION_ID",
+                    "Duplicate transition id '" + tr_id_str + "'.",
+                    "Every transition must have a globally unique id.");
+    }
+  }
+
+  std::string tr_asset_str;
+  if (const json* af = find_field(tr, "asset"); af != nullptr && !af->is_null()) {
+    if (!af->is_string()) {
+      ctx.add_error(join_ptr(tr_ptr, "asset"), "INVALID_TRANSITION_ENTRY",
+                    "Transition 'asset' must be a string or null.",
+                    "Reference an L3 assets{} key or registered package_id.");
+    } else if (!af->get<std::string>().empty()) {
+      tr_asset_str = af->get<std::string>();
+      validate_bound_effect_asset_kind(tr_asset_str, DraftInlineEffectKind::transition,
+                                       join_ptr(tr_ptr, "asset"), ctx);
+    }
+  }
+  if (!tr_id_str.empty()) {
+    register_global_effect_instance(tr_id_str, track_id, tr_asset_str, join_ptr(tr_ptr, "id"),
+                                    /*is_adjustment_track=*/false, /*is_transition=*/true, ctx);
   }
 
   const json* from_f = find_field(tr, "from_clip");
@@ -506,7 +660,8 @@ void validate_single_transition(
 }
 
 void validate_track_transitions(
-    const json& track_obj, const std::string& track_ptr, TrackKind track_kind,
+    const json& track_obj, const std::string& track_ptr, const std::string& track_id,
+    TrackKind track_kind,
     const std::unordered_map<std::string, ValidatorContext::ClipMeta>& track_clips,
     std::unordered_set<std::string>& seen_transition_ids, ValidatorContext& ctx) {
   const json* transitions = find_field(track_obj, "transitions");
@@ -528,15 +683,20 @@ void validate_track_transitions(
   }
 
   for (std::size_t ti = 0; ti < transitions->size(); ++ti) {
-    validate_single_transition((*transitions)[ti], join_index(trs_ptr, ti), track_clips,
+    validate_single_transition((*transitions)[ti], join_index(trs_ptr, ti), track_id, track_clips,
                                seen_transition_ids, ctx);
   }
 }
 
 struct TrackMatteEdge {
   std::string track_id;
+  bool is_from_effect = false;
   std::string target_track_id;
+  std::string target_effect_id;
   std::string target_ptr;
+  std::optional<std::int64_t> port_index;
+  std::string port_name;
+  std::string port_ptr;
 };
 
 bool is_valid_mask_mode_str(std::string_view mode) noexcept {
@@ -544,8 +704,8 @@ bool is_valid_mask_mode_str(std::string_view mode) noexcept {
 }
 
 void validate_track_adjustment_effects(const json& track_obj, const std::string& track_ptr,
-                                       TrackKind track_kind, bool is_adjustment_track,
-                                       ValidatorContext& ctx) {
+                                       const std::string& track_id, TrackKind track_kind,
+                                       bool is_adjustment_track, ValidatorContext& ctx) {
   const json* fx_arr = find_field(track_obj, "effects");
   if (fx_arr == nullptr || fx_arr->is_null()) {
     return;
@@ -588,19 +748,35 @@ void validate_track_adjustment_effects(const json& track_obj, const std::string&
         });
     const json* fid = find_field(fx_obj, "id");
     const json* fasset = find_field(fx_obj, "asset");
+    std::string fx_id_str;
+    std::string fx_asset_str;
+    bool unique_on_track = false;
     if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "id"), "INVALID_EFFECT_ENTRY",
                     "Effect 'id' must be a non-empty string.",
                     "Assign a unique effect id.");
-    } else if (!seen_fx_ids.insert(fid->get<std::string>()).second) {
-      ctx.add_error(join_ptr(item_ptr, "id"), "DUPLICATE_EFFECT_ID",
-                    "Duplicate effect id '" + fid->get<std::string>() + "' on adjustment track.",
-                    "Assign a unique effect id within the track.");
+    } else {
+      fx_id_str = fid->get<std::string>();
+      if (!seen_fx_ids.insert(fx_id_str).second) {
+        ctx.add_error(join_ptr(item_ptr, "id"), "DUPLICATE_EFFECT_ID",
+                      "Duplicate effect id '" + fx_id_str + "' on adjustment track.",
+                      "Assign a unique effect id within the track.");
+      } else {
+        unique_on_track = true;
+      }
     }
     if (fasset == nullptr || !fasset->is_string() || fasset->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
                     "Effect 'asset' must be a non-empty string.",
                     "Reference an assets{} key or registered package_id.");
+    } else {
+      fx_asset_str = fasset->get<std::string>();
+      validate_bound_effect_asset_kind(fx_asset_str, DraftInlineEffectKind::filter,
+                                       join_ptr(item_ptr, "asset"), ctx);
+    }
+    if (unique_on_track && !fx_id_str.empty()) {
+      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
+                                      /*is_adjustment_track=*/true, /*is_transition=*/false, ctx);
     }
   }
 }
@@ -627,24 +803,58 @@ void validate_track_matte_field(const json& track_obj, const std::string& track_
     return;
   }
   if (!matte_f->is_object()) {
-    ctx.add_error(matte_ptr, "INVALID_MATTE_FIELD",
-                  "Track 'matte' must be an object {\"track\": ..., \"mode\": ..., \"port\": ...}.",
-                  "Provide {\"track\": \"v_mask\", \"mode\": \"alpha\"}.");
+    ctx.add_error(
+        matte_ptr, "INVALID_MATTE_FIELD",
+        "Track 'matte' must be an object {\"track\"|\"from_effect\": ..., \"mode\": ..., \"port\": ...}.",
+        "Provide {\"track\": \"v_mask\", \"mode\": \"alpha\"} or {\"from_effect\": \"fx_matte\", \"port\": \"mask\"}.");
     return;
   }
 
-  static constexpr std::array<std::string_view, 3> kMatteFields = {"track", "mode", "port"};
+  static constexpr std::array<std::string_view, 4> kMatteFields = {
+      "track", "from_effect", "mode", "port",
+  };
   validate_known_fields(*matte_f, matte_ptr, kMatteFields, ctx,
-                        "Allowed matte fields are 'track', 'mode', and 'port'.");
+                        "Allowed matte fields are 'track', 'from_effect', 'mode', and 'port'.");
 
-  const json* target_f = find_field(*matte_f, "track");
-  std::string target_track;
-  if (target_f == nullptr || !target_f->is_string() || target_f->get<std::string>().empty()) {
-    ctx.add_error(join_ptr(matte_ptr, "track"), "MISSING_MATTE_TRACK",
-                  "matte.track must be a non-empty string referencing a video track ID.",
-                  "Set \"track\" to another video track's ID in tracks[].");
+  const json* target_track_f = find_field(*matte_f, "track");
+  const json* target_fx_f = find_field(*matte_f, "from_effect");
+  const bool has_track_f = (target_track_f != nullptr && !target_track_f->is_null());
+  const bool has_fx_f = (target_fx_f != nullptr && !target_fx_f->is_null());
+
+  TrackMatteEdge edge;
+  edge.track_id = track_id;
+  bool valid_target = false;
+
+  if (has_track_f && has_fx_f) {
+    ctx.add_error(matte_ptr, "INVALID_MATTE_FIELD",
+                  "matte cannot specify both 'track' and 'from_effect'; choose exactly one.",
+                  "Keep either '\"track\": \"...\"' or '\"from_effect\": \"...\"', not both.");
+  } else if (!has_track_f && !has_fx_f) {
+    ctx.add_error(matte_ptr, "INVALID_MATTE_FIELD",
+                  "matte must specify either 'track' or 'from_effect'.",
+                  "Provide {\"track\": \"v_mask\"} or {\"from_effect\": \"fx_matte\"}.");
+  } else if (has_track_f) {
+    edge.target_ptr = join_ptr(matte_ptr, "track");
+    if (!target_track_f->is_string() || target_track_f->get<std::string>().empty()) {
+      ctx.add_error(edge.target_ptr, "MISSING_MATTE_TRACK",
+                    "matte.track must be a non-empty string referencing a video track ID.",
+                    "Set \"track\" to another video track's ID in tracks[].");
+    } else {
+      edge.is_from_effect = false;
+      edge.target_track_id = target_track_f->get<std::string>();
+      valid_target = true;
+    }
   } else {
-    target_track = target_f->get<std::string>();
+    edge.target_ptr = join_ptr(matte_ptr, "from_effect");
+    if (!target_fx_f->is_string() || target_fx_f->get<std::string>().empty()) {
+      ctx.add_error(edge.target_ptr, "INVALID_MATTE_FIELD",
+                    "matte.from_effect must be a non-empty string referencing an effect ID.",
+                    "Set \"from_effect\" to a clip effect ID on another video track.");
+    } else {
+      edge.is_from_effect = true;
+      edge.target_effect_id = target_fx_f->get<std::string>();
+      valid_target = true;
+    }
   }
 
   if (const json* mode_f = find_field(*matte_f, "mode");
@@ -658,17 +868,29 @@ void validate_track_matte_field(const json& track_obj, const std::string& track_
 
   if (const json* port_f = find_field(*matte_f, "port");
       port_f != nullptr && !port_f->is_null()) {
-    const auto port_val = as_i64(*port_f);
-    if (!port_val.has_value() || *port_val < 0 || *port_val > 255) {
-      ctx.add_error(join_ptr(matte_ptr, "port"), "INVALID_MATTE_PORT",
-                    "matte.port must be an integer in [0, 255].",
-                    "Use port 0 (default) or a valid multi-outlet port index.");
+    edge.port_ptr = join_ptr(matte_ptr, "port");
+    if (port_f->is_string()) {
+      if (port_f->get<std::string>().empty()) {
+        ctx.add_error(edge.port_ptr, "INVALID_MATTE_PORT",
+                      "matte.port string must not be empty.",
+                      "Provide a named output port such as \"mask\" or an integer in [0, 255].");
+      } else {
+        edge.port_name = port_f->get<std::string>();
+      }
+    } else {
+      const auto port_val = as_i64(*port_f);
+      if (!port_val.has_value() || *port_val < 0 || *port_val > 255) {
+        ctx.add_error(edge.port_ptr, "INVALID_MATTE_PORT",
+                      "matte.port must be an integer in [0, 255] or a non-empty port name string.",
+                      "Use port 0 (default), a valid port index, or a named port like \"mask\".");
+      } else {
+        edge.port_index = port_val;
+      }
     }
   }
 
-  if (!track_id.empty() && !target_track.empty()) {
-    matte_edges.push_back(
-        TrackMatteEdge{track_id, std::move(target_track), join_ptr(matte_ptr, "track")});
+  if (!track_id.empty() && valid_target) {
+    matte_edges.push_back(std::move(edge));
   }
 }
 
@@ -779,7 +1001,8 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     adjustment_tracks.insert(track_id);
   }
 
-  validate_track_adjustment_effects(track_obj, track_ptr, *track_kind, is_adjustment_track, ctx);
+  validate_track_adjustment_effects(track_obj, track_ptr, track_id, *track_kind,
+                                    is_adjustment_track, ctx);
   validate_track_matte_field(track_obj, track_ptr, track_id, *track_kind, is_adjustment_track,
                              matte_edges, ctx);
 
@@ -803,8 +1026,8 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     }
   }
 
-  validate_track_transitions(track_obj, track_ptr, *track_kind, track_clips, seen_transition_ids,
-                             ctx);
+  validate_track_transitions(track_obj, track_ptr, track_id, *track_kind, track_clips,
+                             seen_transition_ids, ctx);
 
   if (*track_kind == TrackKind::subtitle) {
     ValidatorContext::SubtitleTrackFontCheck sub_chk;
@@ -859,9 +1082,94 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
                           ctx);
   }
 
-  // 跨轨蒙版存在性、类型与 DFS 有向图环路校验。
+  auto validate_port_on_inline_asset = [&](const TrackMatteEdge& edge,
+                                           const std::string& asset_id) {
+    if (asset_id.empty() || edge.port_ptr.empty()) {
+      return;
+    }
+    const auto ifx_it = ctx.inline_effects.find(asset_id);
+    if (ifx_it == ctx.inline_effects.end()) {
+      return;
+    }
+    const std::vector<std::string>& outs = ifx_it->second.outputs;
+    auto build_ports_hint = [&]() {
+      std::string h = "Available output ports on inline_effect '" + asset_id + "': ";
+      for (std::size_t i = 0; i < outs.size(); ++i) {
+        if (i > 0) h.append(", ");
+        h.push_back('"');
+        h.append(outs[i]);
+        h.push_back('"');
+      }
+      h.push_back('.');
+      return h;
+    };
+    if (!edge.port_name.empty()) {
+      if (std::find(outs.begin(), outs.end(), edge.port_name) == outs.end()) {
+        ctx.add_error(edge.port_ptr, "UNKNOWN_MATTE_PORT",
+                      "Matte port '" + edge.port_name + "' is not declared in inline_effect '" +
+                          asset_id + "' outputs[].",
+                      build_ports_hint());
+      }
+    } else if (edge.port_index.has_value()) {
+      if (*edge.port_index < 0 ||
+          static_cast<std::size_t>(*edge.port_index) >= outs.size()) {
+        ctx.add_error(edge.port_ptr, "INVALID_MATTE_PORT",
+                      "Matte port index " + std::to_string(*edge.port_index) +
+                          " is out of bounds for inline_effect '" + asset_id + "' (output count: " +
+                          std::to_string(outs.size()) + ").",
+                      build_ports_hint());
+      }
+    }
+  };
+
+  // 跨轨蒙版存在性、类型、多端口检查与 3 色 DFS 有向图环路校验（联合 matte.track 与 matte.from_effect）。
   std::unordered_map<std::string, std::pair<std::string, std::string>> valid_matte_graph;
   for (const TrackMatteEdge& edge : matte_edges) {
+    if (edge.is_from_effect) {
+      const auto fx_it = ctx.effect_instances.find(edge.target_effect_id);
+      if (fx_it == ctx.effect_instances.end()) {
+        ctx.add_error(edge.target_ptr, "DANGLING_MATTE_EFFECT",
+                      "Matte from_effect '" + edge.target_effect_id +
+                          "' does not exist on any video clip.",
+                      "Reference an existing clip.effects[] ID declared on another video track.");
+        continue;
+      }
+      const ValidatorContext::EffectInstanceMeta& fx_meta = fx_it->second;
+      if (fx_meta.is_transition) {
+        ctx.add_error(edge.target_ptr, "DANGLING_MATTE_EFFECT",
+                      "Transition '" + edge.target_effect_id +
+                          "' cannot be referenced by matte.from_effect.",
+                      "Reference a clip effect ID in clip.effects[] on a video track.");
+        continue;
+      }
+      if (fx_meta.duplicate_count > 1U) {
+        ctx.add_error(edge.target_ptr, "DUPLICATE_EFFECT_ID",
+                      "Effect '" + edge.target_effect_id +
+                          "' is duplicated across multiple clips/tracks and ambiguous in matte.from_effect.",
+                      "Assign globally unique effect IDs.");
+        continue;
+      }
+      if (fx_meta.is_adjustment_track || adjustment_tracks.count(fx_meta.owner_track_id) > 0U) {
+        ctx.add_error(edge.target_ptr, "INVALID_MATTE_TRACK",
+                      "Effect '" + edge.target_effect_id + "' belongs to adjustment track '" +
+                          fx_meta.owner_track_id + "' and cannot be used as a matte source.",
+                      "Reference an effect on a regular or guide video track.");
+        continue;
+      }
+      if (fx_meta.owner_track_id == edge.track_id) {
+        ctx.add_error(edge.target_ptr, "MATTE_DEPENDENCY_CYCLE",
+                      "Track '" + edge.track_id + "' cannot reference effect '" +
+                          edge.target_effect_id + "' on itself as matte (cycle: " + edge.track_id +
+                          " -> " + edge.track_id + ").",
+                      "Place the matte-producing effect on a distinct video track.");
+        continue;
+      }
+      validate_port_on_inline_asset(edge, fx_meta.asset_id);
+      valid_matte_graph.emplace(edge.track_id,
+                                std::make_pair(fx_meta.owner_track_id, edge.target_ptr));
+      continue;
+    }
+
     if (edge.track_id == edge.target_track_id) {
       ctx.add_error(edge.target_ptr, "MATTE_DEPENDENCY_CYCLE",
                     "Track '" + edge.track_id + "' cannot reference itself as matte (cycle: " +
@@ -888,6 +1196,22 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
                         "' is an adjustment track and cannot be used as a matte source.",
                     "Reference a regular or guide video track instead of an adjustment track.");
       continue;
+    }
+    // 若目标轨道仅包含单一内联生成器片段且无后置滤镜，同样静态预检端口。
+    if (const auto tclips_it = ctx.clips_by_track.find(edge.target_track_id);
+        tclips_it != ctx.clips_by_track.end() && tclips_it->second.size() == 1U) {
+      const ValidatorContext::ClipMeta& sole_clip = tclips_it->second.begin()->second;
+      bool has_clip_fx = false;
+      for (const auto& [fx_id, fx_m] : ctx.effect_instances) {
+        (void)fx_id;
+        if (!fx_m.is_transition && fx_m.owner_track_id == edge.target_track_id) {
+          has_clip_fx = true;
+          break;
+        }
+      }
+      if (!has_clip_fx && sole_clip.clip_kind == ClipKind::generator) {
+        validate_port_on_inline_asset(edge, sole_clip.asset_id);
+      }
     }
     valid_matte_graph.emplace(edge.track_id, std::make_pair(edge.target_track_id, edge.target_ptr));
   }

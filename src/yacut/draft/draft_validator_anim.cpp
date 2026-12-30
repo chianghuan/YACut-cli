@@ -125,7 +125,17 @@ bool validate_anim_scalar_for_type(const json& val, core::AnimValueType type,
     case core::AnimValueType::vec3:
       return check_vec(3U);
     case core::AnimValueType::vec4:
+      return check_vec(4U);
     case core::AnimValueType::color_rgba:
+      if (val.is_string()) {
+        if (!is_valid_hex_color_rgba(val.get<std::string>())) {
+          ctx.add_error(ptr, "INVALID_PARAM_VALUE",
+                        "Invalid hex color string for rgba value.",
+                        "Use #RGB, #RGBA, #RRGGBB, #RRGGBBAA, or [r, g, b, a].");
+          return false;
+        }
+        return true;
+      }
       return check_vec(4U);
     case core::AnimValueType::string:
       if (!val.is_string()) {
@@ -409,6 +419,267 @@ void validate_anim_value(const json& field, const std::string& ptr, ValidatorCon
     }
   }
   validate_anim_scalar_for_type(*val, *value_type, join_ptr(ptr, "value"), ctx);
+}
+
+bool validate_scalar_for_declared_type(const json& val, core::AnimValueType type,
+                                       const std::string& ptr, ValidatorContext& ctx) {
+  return validate_anim_scalar_for_type(val, type, ptr, ctx);
+}
+
+void validate_anim_color(const json& field, const std::string& ptr, ValidatorContext& ctx) {
+  if (field.is_null()) {
+    return;
+  }
+  if (!field.is_object()) {
+    validate_anim_scalar_for_type(field, core::AnimValueType::color_rgba, ptr, ctx);
+    return;
+  }
+
+  static constexpr std::array<std::string_view, 3> kAnimColorObjFields = {
+      "type", "value", "keyframes",
+  };
+  validate_known_fields(field, ptr, kAnimColorObjFields, ctx,
+                        "Allowed animated color fields: type, value, keyframes.");
+
+  if (const json* tf = find_field(field, "type"); tf != nullptr) {
+    if (!tf->is_string()) {
+      ctx.add_error(join_ptr(ptr, "type"), "INVALID_ANIM_VALUE_TYPE",
+                    "Color 'type' must be a string.", "Use \"rgba\" (or omit 'type').");
+      return;
+    }
+    const auto parsed_t = core::parse_anim_value_type(tf->get<std::string>());
+    if (!parsed_t.has_value() || *parsed_t != core::AnimValueType::color_rgba) {
+      ctx.add_error(join_ptr(ptr, "type"), "INVALID_ANIM_VALUE_TYPE",
+                    "Expected color type 'rgba' / 'color_rgba'.",
+                    "Use \"type\": \"rgba\" or omit 'type'.");
+      return;
+    }
+  }
+
+  const json* kfs = find_field(field, "keyframes");
+  const json* val = find_field(field, "value");
+  if (kfs == nullptr && val == nullptr) {
+    ctx.add_error(ptr, "INVALID_PARAM_VALUE",
+                  "Color object must contain 'value' or 'keyframes'.",
+                  "Provide \"value\": \"#38BDF8\" or \"keyframes\": [...].");
+    return;
+  }
+  if (kfs != nullptr) {
+    const std::string kfs_ptr = join_ptr(ptr, "keyframes");
+    if (!kfs->is_array() || kfs->empty()) {
+      ctx.add_error(kfs_ptr, "INVALID_KEYFRAMES", "'keyframes' must be a non-empty array.",
+                    "Provide an array of {t, v} color keyframes.");
+      return;
+    }
+    std::optional<double> prev_t;
+    for (std::size_t i = 0; i < kfs->size(); ++i) {
+      const json& item = (*kfs)[i];
+      const std::string item_ptr = join_index(kfs_ptr, i);
+      if (!item.is_object()) {
+        ctx.add_error(item_ptr, "INVALID_KEYFRAMES", "Keyframe entry must be an object.",
+                      "Provide {\"t\": <number>, \"v\": <color>}.");
+        continue;
+      }
+      static constexpr std::array<std::string_view, 8> kColorKfFields = {
+          "t", "v", "easing", "interp", "ease", "in_handle", "out_handle", "mode",
+      };
+      validate_known_fields(item, item_ptr, kColorKfFields, ctx,
+                            "Allowed color keyframe fields: t, v, easing, ease, in_handle, "
+                            "out_handle, mode.");
+      const json* t_f = find_field(item, "t");
+      const json* v_f = find_field(item, "v");
+      if (t_f == nullptr || !t_f->is_number() || !std::isfinite(t_f->get<double>())) {
+        ctx.add_error(join_ptr(item_ptr, "t"), "INVALID_KEYFRAMES",
+                      "Keyframe 't' must be a finite number.", "Provide numeric timestamp 't'.");
+      } else {
+        const double tv = t_f->get<double>();
+        if (prev_t.has_value() && tv < *prev_t) {
+          ctx.add_error(join_ptr(item_ptr, "t"), "KEYFRAME_TIME_DECREASING",
+                        "Keyframe timestamps must be non-decreasing.",
+                        "Sort keyframes in ascending order of 't'.");
+        }
+        prev_t = tv;
+      }
+      if (v_f == nullptr) {
+        ctx.add_error(join_ptr(item_ptr, "v"), "INVALID_KEYFRAMES",
+                      "Keyframe is missing 'v'.", "Provide color value 'v'.");
+      } else {
+        validate_anim_scalar_for_type(*v_f, core::AnimValueType::color_rgba,
+                                      join_ptr(item_ptr, "v"), ctx);
+      }
+      validate_keyframe_timing(item, item_ptr, ctx);
+    }
+    return;
+  }
+  validate_anim_scalar_for_type(*val, core::AnimValueType::color_rgba, join_ptr(ptr, "value"), ctx);
+}
+
+namespace {
+
+bool is_unwrapped_json_arg_literal(const json& field) {
+  if (field.is_array()) {
+    return !infer_literal_type(field).has_value();
+  }
+  if (field.is_object()) {
+    if (find_field(field, "type") != nullptr || find_field(field, "keyframes") != nullptr) {
+      return false;
+    }
+    if (field.size() == 1U) {
+      if (const json* vf = find_field(field, "value");
+          vf != nullptr && infer_literal_type(*vf).has_value()) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+bool is_scalar_compatible_with_schema_type(const json& scalar_val, core::AnimValueType expected) {
+  switch (expected) {
+    case core::AnimValueType::f64:
+      return scalar_val.is_number() && std::isfinite(scalar_val.get<double>());
+    case core::AnimValueType::i64:
+      return as_i64(scalar_val).has_value();
+    case core::AnimValueType::big_number:
+      return scalar_val.is_number() ||
+             (scalar_val.is_string() &&
+              core::BigNumber::from_string(scalar_val.get<std::string>()).has_value());
+    case core::AnimValueType::boolean:
+      return scalar_val.is_boolean();
+    case core::AnimValueType::vec2:
+      return infer_literal_type(scalar_val) == core::AnimValueType::vec2;
+    case core::AnimValueType::vec3:
+      return infer_literal_type(scalar_val) == core::AnimValueType::vec3;
+    case core::AnimValueType::vec4:
+      return infer_literal_type(scalar_val) == core::AnimValueType::vec4;
+    case core::AnimValueType::color_rgba:
+      return infer_literal_type(scalar_val) == core::AnimValueType::vec4 ||
+             (scalar_val.is_string() && is_valid_hex_color_rgba(scalar_val.get<std::string>()));
+    case core::AnimValueType::string:
+      return scalar_val.is_string();
+  }
+  return false;
+}
+
+}  // namespace
+
+void validate_arg_value_or_json(const json& field, const std::string& ptr,
+                                const ValidatorContext::InlineParamMeta* schema,
+                                ValidatorContext& ctx) {
+  if (field.is_null()) {
+    return;
+  }
+
+  // 1) Explicit {"type": "json", ...}
+  if (field.is_object()) {
+    if (const json* tf = find_field(field, "type");
+        tf != nullptr && tf->is_string() && tf->get<std::string>() == "json") {
+      static constexpr std::array<std::string_view, 3> kJsonArgFields = {
+          "type", "value", "keyframes",
+      };
+      validate_known_fields(field, ptr, kJsonArgFields, ctx,
+                            "Allowed 'json' arg fields are 'type' and 'value'.");
+      if (find_field(field, "keyframes") != nullptr) {
+        ctx.add_error(join_ptr(ptr, "keyframes"), "NON_ANIMATABLE_JSON_PARAM",
+                      "Structured 'json' argument cannot use 'keyframes' interpolation.",
+                      "Provide a static JSON value under '\"value\": ...' instead of 'keyframes'.");
+        return;
+      }
+      if (find_field(field, "value") == nullptr) {
+        ctx.add_error(ptr, "INVALID_PARAM_VALUE",
+                      "Argument with '\"type\": \"json\"' must provide a 'value' field.",
+                      "Add '\"value\": <json>'.");
+        return;
+      }
+      if (schema != nullptr && !schema->is_json) {
+        ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
+                      "Argument has type 'json', but inline_effect parameter expects '" +
+                          std::string(core::anim_value_type_name(schema->type)) + "'.",
+                      "Provide a value matching the declared inline_effect parameter type.");
+      }
+      return;
+    }
+  }
+
+  // 2) Unwrapped plain JSON object {...} or structured JSON array [{...}, ...]
+  if (is_unwrapped_json_arg_literal(field)) {
+    if (schema != nullptr && !schema->is_json) {
+      ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
+                    "Structured JSON object/array passed to non-json inline_effect parameter of type '" +
+                        std::string(core::anim_value_type_name(schema->type)) + "'.",
+                    "Provide a scalar/vector/keyframe value matching '" +
+                        std::string(core::anim_value_type_name(schema->type)) + "'.");
+    }
+    return;
+  }
+
+  // 3) Standard AnimValue (scalar literal or {type?, value/keyframes})
+  const std::size_t errors_before = ctx.report.issues.size();
+  validate_anim_value(field, ptr, ctx);
+  if (ctx.report.issues.size() > errors_before || schema == nullptr) {
+    return;
+  }
+
+  if (schema->is_json) {
+    ctx.add_error(
+        ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
+        "Inline effect parameter is declared as type 'json', but received a non-json AnimValue.",
+        "Wrap the value in '{\"type\": \"json\", \"value\": ...}' or pass a JSON object/structured array.");
+    return;
+  }
+
+  if (field.is_object()) {
+    const json* tf = find_field(field, "type");
+    const json* kfs = find_field(field, "keyframes");
+    const json* vf = find_field(field, "value");
+    if (!schema->animatable && kfs != nullptr && kfs->is_array() && kfs->size() >= 2U) {
+      ctx.add_error(join_ptr(ptr, "keyframes"), "NON_ANIMATABLE_PARAM",
+                    "Parameter is declared with 'animatable': false and cannot use keyframes.",
+                    "Pass a static value instead of 'keyframes'.");
+      return;
+    }
+    if (tf != nullptr && tf->is_string()) {
+      const auto explicit_t = core::parse_anim_value_type(tf->get<std::string>());
+      if (explicit_t.has_value() && *explicit_t != schema->type) {
+        ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
+                      "Argument explicitly declares type '" + tf->get<std::string>() +
+                          "', which does not match inline_effect parameter type '" +
+                          std::string(core::anim_value_type_name(schema->type)) + "'.",
+                      "Use type '" + std::string(core::anim_value_type_name(schema->type)) + "'.");
+      }
+      return;
+    }
+    if (vf != nullptr && !is_scalar_compatible_with_schema_type(*vf, schema->type)) {
+      ctx.add_error(join_ptr(ptr, "value"), "MISMATCHED_EFFECT_PARAM_TYPE",
+                    "Argument value does not match inline_effect parameter type '" +
+                        std::string(core::anim_value_type_name(schema->type)) + "'.",
+                    "Provide a value compatible with '" +
+                        std::string(core::anim_value_type_name(schema->type)) + "'.");
+    } else if (kfs != nullptr && kfs->is_array()) {
+      for (std::size_t i = 0; i < kfs->size(); ++i) {
+        if (const json* kv = find_field((*kfs)[i], "v");
+            kv != nullptr && !is_scalar_compatible_with_schema_type(*kv, schema->type)) {
+          ctx.add_error(join_ptr(join_index(join_ptr(ptr, "keyframes"), i), "v"),
+                        "MISMATCHED_EFFECT_PARAM_TYPE",
+                        "Keyframe value does not match inline_effect parameter type '" +
+                            std::string(core::anim_value_type_name(schema->type)) + "'.",
+                        "Provide keyframe values compatible with '" +
+                            std::string(core::anim_value_type_name(schema->type)) + "'.");
+          break;
+        }
+      }
+    }
+    return;
+  }
+
+  if (!is_scalar_compatible_with_schema_type(field, schema->type)) {
+    ctx.add_error(ptr, "MISMATCHED_EFFECT_PARAM_TYPE",
+                  "Argument literal does not match inline_effect parameter type '" +
+                      std::string(core::anim_value_type_name(schema->type)) + "'.",
+                  "Provide a value compatible with '" +
+                      std::string(core::anim_value_type_name(schema->type)) + "'.");
+  }
 }
 
 }  // namespace yacut::draft::validator_detail

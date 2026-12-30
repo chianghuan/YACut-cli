@@ -344,14 +344,18 @@ void validate_asset_text_fields(const json& val, const std::string& asset_id,
     const std::string k_ptr = join_ptr(entry_ptr, "kind");
     if (!kf->is_string()) {
       ctx.add_error(k_ptr, "INVALID_ASSET_KIND", "Asset 'kind' must be a string.",
-                    "Use \"media\", \"font\", or \"subtitle\".");
+                    "Use \"media\", \"font\", \"subtitle\", \"vector\", or \"inline_effect\".");
     } else if (const std::string k = kf->get<std::string>(); k == "font") {
       kind = AssetKind::font;
     } else if (k == "subtitle") {
       kind = AssetKind::subtitle;
+    } else if (k == "vector") {
+      kind = AssetKind::vector;
+    } else if (k == "inline_effect") {
+      kind = AssetKind::inline_effect;
     } else if (k != "media") {
       ctx.add_error(k_ptr, "INVALID_ASSET_KIND", "Unknown asset kind '" + k + "'.",
-                    "Use \"media\", \"font\", or \"subtitle\".");
+                    "Use \"media\", \"font\", \"subtitle\", \"vector\", or \"inline_effect\".");
     }
   }
   ctx.asset_kinds[asset_id] = kind;

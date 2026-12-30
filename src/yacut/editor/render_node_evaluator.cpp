@@ -60,6 +60,9 @@ struct OpDispatcher {
   core::Task<core::NodeOutputs> operator()(const core::CompositorOp& op) const {
     return eval_compositor(ctx, op, inputs, token);
   }
+  core::Task<core::NodeOutputs> operator()(const core::GeneratorOp&) const {
+    co_return core::NodeOutputs::no_material();
+  }
 };
 
 }  // namespace
@@ -116,6 +119,9 @@ core::Executor& RenderNodeEvaluator::executor_for(const core::RenderNode& node) 
   }
   if (const auto* txt = std::get_if<core::TextRenderOp>(&node.op)) {
     return impl_->ctx.clip_io_exec(txt->clip_id);
+  }
+  if (std::holds_alternative<core::GeneratorOp>(node.op)) {
+    return impl_->ctx.gpu_or_render_exec();
   }
   return impl_->ctx.gpu_or_render_exec();
 }
