@@ -7,6 +7,9 @@ add_library(yacut_vector STATIC
   svg_document.cpp
   lottie_animation.cpp
   colr_glyph.cpp
+  vector_path.cpp
+  vector_shader.cpp
+  vector_text.cpp
   vector_scene.cpp
 )
 

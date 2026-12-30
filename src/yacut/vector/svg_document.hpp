@@ -12,6 +12,7 @@
 
 #include "yacut/core/error.hpp"
 #include "yacut/export.hpp"
+#include "yacut/vector/svg_style_inliner.hpp"
 
 namespace yacut::vector {
 
@@ -20,6 +21,8 @@ struct SvgParseOptions {
   std::string_view resource_dir{};
   // 是否在喂给底层 DOM 前执行 <style> CSS 属性内联预展开（默认开启）。
   bool inline_css_styles = true;
+  // 可选声明式全局 / #id 属性与 Trim Paths 覆写（非空且非恒等时自动执行 apply_svg_style_overrides）。
+  const SvgStyleOverrides* style_overrides = nullptr;
 };
 
 class YACUT_API SvgDocument {

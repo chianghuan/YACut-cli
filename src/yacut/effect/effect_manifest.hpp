@@ -22,6 +22,15 @@ namespace yacut::effect {
 
 inline constexpr std::uint32_t kSupportedManifestSchemaVersion = 1U;
 inline constexpr double kMaxBoundsPaddingPx = 2048.0;
+inline constexpr std::size_t kMaxEffectOutputs = 8U;
+
+struct EffectViewBox {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+
+  bool valid() const noexcept { return width > 0U && height > 0U; }
+  bool operator==(const EffectViewBox&) const noexcept = default;
+};
 
 enum class EffectKind : std::uint8_t {
   transition = 0,
@@ -104,6 +113,9 @@ std::uint32_t uniform_field_std140_size(UniformFieldType type) noexcept;
 // 校验包内相对路径安全性（拒绝绝对路径、反斜杠、驱动器前缀、`.`/`..` 目录穿越、NUL 字节）。
 bool is_safe_relative_package_path(std::string_view path) noexcept;
 
+// 校验特效输出端口名称合法性（非空，且禁止与内部源引用 "rt_*" / "builtin:*" / "input_a" / "input_b" 冲突）。
+bool is_valid_effect_output_port_name(std::string_view name) noexcept;
+
 struct EffectParamDecl {
   std::string name;
   core::AnimValueType type = core::AnimValueType::f64;
@@ -111,6 +123,9 @@ struct EffectParamDecl {
   std::optional<double> min_value;
   std::optional<double> max_value;
   bool animatable = true;
+  // 为 true 时表示结构化只读 JSON 参数（"type": "json"，底层以规范化 JSON 字符串存于 default_value，
+  // 在 Lua 5.4 沙箱中自动映射为深冻结只读代理表）。
+  bool is_json = false;
 
   bool operator==(const EffectParamDecl&) const noexcept = default;
 };
@@ -204,6 +219,10 @@ struct EffectManifest {
   std::string version;
   EffectKind kind = EffectKind::transition;
   BoundsPadding bounds_padding;
+  // 可选固有逻辑设计画框（用于贴纸 native_size 居中与 canvas.render 默认尺寸）。
+  std::optional<EffectViewBox> view_box;
+  // 正交多输出端口名列表（省略时默认单出口 {"final"}，最多 kMaxEffectOutputs = 8 路）。
+  std::vector<std::string> outputs = {"final"};
   EffectShaderEntry entry_shader;
   // 当 entry_shader 以字符串形式引用 shaders[name]（如 "combine"）时记录引用目标名。
   std::string entry_shader_ref;

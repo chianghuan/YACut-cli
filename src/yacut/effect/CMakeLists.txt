@@ -5,6 +5,10 @@ add_library(yacut_effect STATIC
   effect_manifest.cpp
   effect_package.cpp
   effect_evaluator.cpp
+  lua_dsl_anim.cpp
+  lua_dsl_svg.cpp
+  lua_dsl_text.cpp
+  lua_dsl_canvas.cpp
   lua_effect_evaluator.cpp
 )
 
@@ -17,6 +21,8 @@ target_link_libraries(yacut_effect
   PUBLIC
     yacut::core
   PRIVATE
+    yacut_vector
+    yacut_text
     yacut_miniz
     yacut_lua54
     yacut_glslang

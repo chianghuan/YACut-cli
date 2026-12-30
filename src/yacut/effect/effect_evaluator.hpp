@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -69,16 +70,38 @@ struct PassTextureBinding {
   SamplerAddress address = SamplerAddress::clamp_to_edge;
 };
 
+enum class PassKind : std::uint8_t {
+  custom_shader = 0,
+  vector_canvas = 1,
+};
+
 struct PassDispatch {
-  std::string shader_name;  // 为空表示使用 package.entry_shader
+  PassKind kind = PassKind::custom_shader;
+  std::string shader_name;  // kind == custom_shader 时有效；为空表示使用 package.entry_shader
+  // kind == vector_canvas 时有效：持有 yacut::vector::VectorScene::opaque_payload()，
+  // 严守 0 上游 GPU 纹理输入（textures 恒为空）！
+  std::shared_ptr<const void> vector_scene;
+  float vector_source_width = 0.0F;
+  float vector_source_height = 0.0F;
+
   float scale = 1.0F;       // Phase 5 Multi-Pass 临时 RT 缩放比例
   std::string output = "final";
   std::vector<PassTextureBinding> textures;
   std::vector<std::byte> uniform_bytes;
 };
 
+struct PortExport {
+  std::string port_name;   // 对应 manifest.outputs[i]，如 "final"、"mask"
+  std::string source_ref;  // 合法值："final" | "rt_<name>" | "input_a" | "input_b"
+
+  bool operator==(const PortExport&) const noexcept = default;
+};
+
 struct EffectEvalPlan {
   std::vector<PassDispatch> passes;
+  // 与 package.manifest.outputs 一一对齐（长度 == manifest.outputs.size()）；
+  // 单输出包缺省为 { PortExport{"final", "final"} }。
+  std::vector<PortExport> exports;
   std::vector<std::string> warnings;
 };
 

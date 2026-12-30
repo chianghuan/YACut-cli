@@ -55,9 +55,10 @@ add_executable(yacut_unit_tests
   unit/clip_decoder_test.cpp
   unit/clip_session_manager_test.cpp
   unit/subtitle_codec_test.cpp
+  unit/lua_vector_dsl_test.cpp
 )
 
-target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::text yacut::effect yacut::pipeline yacut_hal_mock)
+target_link_libraries(yacut_unit_tests PRIVATE yacut_test_support yacut::vector yacut::text yacut::effect yacut::pipeline yacut_hal_mock)
 target_compile_definitions(yacut_unit_tests PRIVATE
   YACUT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 yacut_set_project_options(yacut_unit_tests)

@@ -3,11 +3,19 @@
 
 #include "yacut/effect/lua_effect_evaluator.hpp"
 
+#if !defined(__cpp_exceptions) && !defined(__EXCEPTIONS) && !defined(_CPPUNWIND)
+#define JSON_NOEXCEPTION 1
+#endif
+
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <limits>
@@ -15,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -25,10 +34,228 @@ extern "C" {
 }
 
 #include "yacut/core/color_math.hpp"
+#include "yacut/effect/lua_dsl_anim.hpp"
+#include "yacut/effect/lua_dsl_canvas.hpp"
+#include "yacut/effect/lua_dsl_internal.hpp"
+#include "yacut/effect/lua_dsl_svg.hpp"
+#include "yacut/effect/lua_dsl_text.hpp"
 #include "yacut/effect/sha256.hpp"
 #include "yacut/effect/uniform_packing_internal.hpp"
+#include "yacut/vector/svg_document.hpp"
+#include "yacut/vector/vector_scene.hpp"
 
 namespace yacut::effect {
+
+namespace dsl {
+
+LuaVmRuntimeState* get_vm_state(lua_State* L) noexcept {
+  void* ud = nullptr;
+  lua_getallocf(L, &ud);
+  return static_cast<LuaVmRuntimeState*>(ud);
+}
+
+namespace {
+
+constexpr int kMaxJsonParseDepth = 32;
+constexpr std::size_t kMaxJsonDecodeBytes = std::size_t{512} * 1024U;
+
+int readonly_proxy_len(lua_State* L) {
+  lua_pushinteger(L, static_cast<lua_Integer>(lua_rawlen(L, lua_upvalueindex(1))));
+  return 1;
+}
+
+int readonly_proxy_next(lua_State* L) {
+  lua_settop(L, 2);  // [1]=proxy state (ignored), [2]=current key
+  if (lua_next(L, lua_upvalueindex(1)) == 0) {
+    lua_pushnil(L);
+    return 1;
+  }
+  return 2;
+}
+
+int readonly_proxy_pairs(lua_State* L) {
+  lua_pushvalue(L, lua_upvalueindex(1));  // target table (never exposed to Lua!)
+  lua_pushcclosure(L, &readonly_proxy_next, 1);
+  lua_pushvalue(L, 1);  // state = proxy
+  lua_pushnil(L);       // initial key = nil
+  return 3;
+}
+
+bool push_nlohmann_json_readonly_recursive(lua_State* L, const nlohmann::json& j, int depth,
+                                           std::string* err_out) {
+  if (depth > kMaxJsonParseDepth) {
+    if (err_out != nullptr) {
+      *err_out = "JSON nesting depth exceeds 32";
+    }
+    return false;
+  }
+  if (lua_checkstack(L, 8) == 0) {
+    if (err_out != nullptr) {
+      *err_out = "Lua stack overflow while constructing JSON proxy";
+    }
+    return false;
+  }
+
+  switch (j.type()) {
+    case nlohmann::json::value_t::null:
+    case nlohmann::json::value_t::discarded:
+      lua_pushnil(L);
+      return true;
+    case nlohmann::json::value_t::boolean:
+      lua_pushboolean(L, j.get<bool>() ? 1 : 0);
+      return true;
+    case nlohmann::json::value_t::number_integer:
+      lua_pushinteger(L, static_cast<lua_Integer>(j.get<std::int64_t>()));
+      return true;
+    case nlohmann::json::value_t::number_unsigned: {
+      const auto u = j.get<std::uint64_t>();
+      if (u <= static_cast<std::uint64_t>(std::numeric_limits<lua_Integer>::max())) {
+        lua_pushinteger(L, static_cast<lua_Integer>(u));
+      } else {
+        lua_pushnumber(L, static_cast<double>(u));
+      }
+      return true;
+    }
+    case nlohmann::json::value_t::number_float:
+      lua_pushnumber(L, j.get<double>());
+      return true;
+    case nlohmann::json::value_t::string: {
+      const auto& s = j.get_ref<const std::string&>();
+      lua_pushlstring(L, s.data(), s.size());
+      return true;
+    }
+    case nlohmann::json::value_t::array: {
+      lua_createtable(L, static_cast<int>(j.size()), 0);
+      const int target_idx = lua_gettop(L);
+      for (std::size_t i = 0U; i < j.size(); ++i) {
+        if (!push_nlohmann_json_readonly_recursive(L, j[i], depth + 1, err_out)) {
+          lua_pop(L, 1);
+          return false;
+        }
+        lua_rawseti(L, target_idx, static_cast<lua_Integer>(i) + 1);
+      }
+      push_deep_readonly_proxy(L, target_idx);
+      lua_remove(L, target_idx);
+      return true;
+    }
+    case nlohmann::json::value_t::object: {
+      lua_createtable(L, 0, static_cast<int>(j.size()));
+      const int target_idx = lua_gettop(L);
+      for (auto it = j.begin(); it != j.end(); ++it) {
+        lua_pushlstring(L, it.key().data(), it.key().size());
+        if (!push_nlohmann_json_readonly_recursive(L, it.value(), depth + 1, err_out)) {
+          lua_pop(L, 2);
+          return false;
+        }
+        lua_rawset(L, target_idx);
+      }
+      push_deep_readonly_proxy(L, target_idx);
+      lua_remove(L, target_idx);
+      return true;
+    }
+    case nlohmann::json::value_t::binary:
+      lua_pushnil(L);
+      return true;
+  }
+  lua_pushnil(L);
+  return true;
+}
+
+int lua_json_decode(lua_State* L) {
+  std::size_t len = 0U;
+  const char* str = luaL_checklstring(L, 1, &len);
+  char err_buf[256]{};
+  bool ok = false;
+  {
+    std::string err;
+    ok = push_json_as_readonly_lua(L, std::string_view(str, len), &err);
+    if (!ok) {
+      std::snprintf(err_buf, sizeof(err_buf), "json.decode: %s", err.c_str());
+    }
+  }
+  if (!ok) {
+    return luaL_error(L, "%s", err_buf);
+  }
+  return 1;
+}
+
+}  // namespace
+
+int readonly_table_newindex(lua_State* L) {
+  return luaL_error(L, "attempt to modify read-only sandbox table");
+}
+
+void push_readonly_proxy(lua_State* L, int target_idx) {
+  const int abs_target = lua_absindex(L, target_idx);
+  lua_createtable(L, 0, 0);  // proxy
+  lua_createtable(L, 0, 3);  // metatable
+  lua_pushvalue(L, abs_target);
+  lua_setfield(L, -2, "__index");
+  lua_pushcfunction(L, &readonly_table_newindex);
+  lua_setfield(L, -2, "__newindex");
+  lua_pushboolean(L, 0);
+  lua_setfield(L, -2, "__metatable");
+  lua_setmetatable(L, -2);
+}
+
+// Lua 5.4 深冻结只读代理五元组（__index / __newindex / __len / __pairs / __metatable = false）：
+// 确保 #p.series、ipairs(p.series)、pairs(p.config) 100% 原生工作，且底层 target 绝不暴露可写引用。
+void push_deep_readonly_proxy(lua_State* L, int target_idx) {
+  const int abs_target = lua_absindex(L, target_idx);
+  lua_createtable(L, 0, 0);  // proxy
+  lua_createtable(L, 0, 5);  // metatable
+
+  lua_pushvalue(L, abs_target);
+  lua_setfield(L, -2, "__index");
+
+  lua_pushcfunction(L, &readonly_table_newindex);
+  lua_setfield(L, -2, "__newindex");
+
+  lua_pushvalue(L, abs_target);
+  lua_pushcclosure(L, &readonly_proxy_len, 1);
+  lua_setfield(L, -2, "__len");
+
+  lua_pushvalue(L, abs_target);
+  lua_pushcclosure(L, &readonly_proxy_pairs, 1);
+  lua_setfield(L, -2, "__pairs");
+
+  lua_pushboolean(L, 0);
+  lua_setfield(L, -2, "__metatable");
+
+  lua_setmetatable(L, -2);
+}
+
+bool push_json_as_readonly_lua(lua_State* L, std::string_view json_str, std::string* err_out) {
+  if (json_str.size() > kMaxJsonDecodeBytes) {
+    if (err_out != nullptr) {
+      *err_out = "JSON payload exceeds 512 KiB limit";
+    }
+    return false;
+  }
+  const nlohmann::json parsed = nlohmann::json::parse(
+      json_str.begin(), json_str.end(), nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_discarded()) {
+    if (err_out != nullptr) {
+      *err_out = "malformed JSON text";
+    }
+    return false;
+  }
+  return push_nlohmann_json_readonly_recursive(L, parsed, 0, err_out);
+}
+
+void register_json_module(lua_State* L, int stdlib_idx) {
+  const int abs_stdlib = lua_absindex(L, stdlib_idx);
+  lua_createtable(L, 0, 1);
+  const int j_idx = lua_gettop(L);
+  lua_pushcfunction(L, &lua_json_decode);
+  lua_setfield(L, j_idx, "decode");
+  push_readonly_proxy(L, j_idx);
+  lua_setfield(L, abs_stdlib, "json");
+  lua_pop(L, 1);
+}
+
+}  // namespace dsl
+
 namespace {
 
 using core::BigNumber;
@@ -39,15 +266,11 @@ using core::Vec2;
 using core::Vec3;
 using core::Vec4;
 
-struct VmRuntimeState {
-  std::size_t used_bytes = 0U;
-  std::size_t max_memory_bytes = std::size_t{2} * 1024U * 1024U;
-  bool instruction_limit_hit = false;
-  bool memory_limit_hit = false;
-};
+constexpr std::uint32_t kDefaultShaderMaxInstructions = 10000U;
+constexpr std::size_t kDefaultShaderMaxMemoryBytes = std::size_t{2} * 1024U * 1024U;
 
 void* sandbox_alloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) noexcept {
-  auto* state = static_cast<VmRuntimeState*>(ud);
+  auto* state = static_cast<dsl::LuaVmRuntimeState*>(ud);
   const std::size_t old_bytes = (ptr != nullptr) ? osize : 0U;
 
   if (nsize == 0U) {
@@ -73,38 +296,13 @@ void* sandbox_alloc(void* ud, void* ptr, std::size_t osize, std::size_t nsize) n
   return next;
 }
 
-VmRuntimeState* get_vm_state(lua_State* L) noexcept {
-  void* ud = nullptr;
-  lua_getallocf(L, &ud);
-  return static_cast<VmRuntimeState*>(ud);
-}
-
 void instruction_limit_hook(lua_State* L, lua_Debug* /*ar*/) {
-  if (auto* state = get_vm_state(L); state != nullptr) {
+  if (auto* state = dsl::get_vm_state(L); state != nullptr) {
     state->instruction_limit_hit = true;
   }
   // Re-arm every instruction so pcall/xpcall inside Lua cannot trap and spin indefinitely.
   lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, 1);
   luaL_error(L, "instruction limit exceeded");
-}
-
-int readonly_table_newindex(lua_State* L) {
-  return luaL_error(L, "attempt to modify read-only sandbox table");
-}
-
-// Wraps the table at `target_idx` in an empty read-only proxy table whose metatable uses
-// `__index = target`, `__newindex = error`, and `__metatable = false`. Leaves proxy on stack top.
-void push_readonly_proxy(lua_State* L, int target_idx) {
-  const int abs_target = lua_absindex(L, target_idx);
-  lua_createtable(L, 0, 0);  // proxy
-  lua_createtable(L, 0, 3);  // metatable
-  lua_pushvalue(L, abs_target);
-  lua_setfield(L, -2, "__index");
-  lua_pushcfunction(L, &readonly_table_newindex);
-  lua_setfield(L, -2, "__newindex");
-  lua_pushboolean(L, 0);
-  lua_setfield(L, -2, "__metatable");
-  lua_setmetatable(L, -2);
 }
 
 // Copies ONLY the whitelisted keys from `src_idx` into a newly allocated table on top of stack.
@@ -127,7 +325,7 @@ int init_sandbox_vm_entry(lua_State* L) {
   luaL_requiref(L, LUA_GNAME, luaopen_base, 1);  // stack: [ud, _G]
   const int raw_g_idx = lua_gettop(L);
 
-  lua_createtable(L, 0, 16);  // stack: [ud, _G, safe_stdlib]
+  lua_createtable(L, 0, 20);  // stack: [ud, _G, safe_stdlib]
   const int stdlib_idx = lua_gettop(L);
 
   static constexpr std::array<const char*, 11> kSafeBaseFuncs = {
@@ -140,65 +338,68 @@ int init_sandbox_vm_entry(lua_State* L) {
   }
 
   // 2. Open math library and copy ONLY pure deterministic functions/constants (strictly omitting
-  //    stateful `random` and `randomseed`, which leak ASLR heap address, wall clock, and
-  //    cross-package/frame state).
+  //    stateful `random` and `randomseed`).
   static constexpr std::array<const char*, 25> kSafeMathKeys = {
       "abs",       "acos", "asin", "atan",  "ceil",       "cos",  "deg", "exp", "floor",
       "fmod",      "huge", "log",  "max",   "maxinteger", "min",  "mininteger", "modf",
       "pi",        "rad",  "sin",  "sqrt",  "tan",        "tointeger", "type", "ult",
   };
-  luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 0);  // [..., raw_math]
-  push_whitelisted_table(L, -1, kSafeMathKeys);        // [..., raw_math, safe_math]
-  push_readonly_proxy(L, -1);                          // [..., raw_math, safe_math, math_proxy]
+  luaL_requiref(L, LUA_MATHLIBNAME, luaopen_math, 0);
+  push_whitelisted_table(L, -1, kSafeMathKeys);
+  dsl::push_readonly_proxy(L, -1);
   lua_setfield(L, stdlib_idx, "math");
-  lua_pop(L, 2);  // pop safe_math, raw_math
+  lua_pop(L, 2);
 
-  // 3. Open string library and copy ONLY bounded/linear-time functions (strictly omitting
-  //    `find`/`match`/`gsub`/`gmatch` catastrophic backtracking DoS, `rep` C-loop DoS on "",
-  //    `dump` bytecode export, and `pack`/`unpack`).
+  // 3. Open string library and copy ONLY bounded/linear-time functions.
   static constexpr std::array<const char*, 8> kSafeStringKeys = {
       "byte", "char", "format", "len", "lower", "reverse", "sub", "upper",
   };
-  luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 0);  // [..., raw_string]
-  push_whitelisted_table(L, -1, kSafeStringKeys);       // [..., raw_string, safe_string]
-  push_readonly_proxy(L, -1);                           // [..., raw_string, safe_string, str_proxy]
+  luaL_requiref(L, LUA_STRLIBNAME, luaopen_string, 0);
+  push_whitelisted_table(L, -1, kSafeStringKeys);
+  dsl::push_readonly_proxy(L, -1);
   const int str_proxy_idx = lua_gettop(L);
-  // Lock global string metatable so ("abc"):upper() routes ONLY through frozen `str_proxy`.
   lua_pushliteral(L, "");
   if (lua_getmetatable(L, -1) != 0) {
     lua_pushvalue(L, str_proxy_idx);
     lua_setfield(L, -2, "__index");
     lua_pushboolean(L, 0);
     lua_setfield(L, -2, "__metatable");
-    lua_pop(L, 1);  // pop string metatable
+    lua_pop(L, 1);
   }
-  lua_pop(L, 1);  // pop ""
+  lua_pop(L, 1);
   lua_setfield(L, stdlib_idx, "string");
-  lua_pop(L, 2);  // pop safe_string, raw_string
+  lua_pop(L, 2);
 
-  // 4. Open table library and copy ONLY safe operations (strictly omitting `move`, which can loop
-  //    2^50 times in C copying nil with 0 Lua instructions and 0 memory).
+  // 4. Open table library and copy ONLY safe operations.
   static constexpr std::array<const char*, 6> kSafeTableKeys = {
       "concat", "insert", "pack", "remove", "sort", "unpack",
   };
-  luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 0);  // [..., raw_table]
-  push_whitelisted_table(L, -1, kSafeTableKeys);       // [..., raw_table, safe_table]
-  push_readonly_proxy(L, -1);                          // [..., raw_table, safe_table, tab_proxy]
+  luaL_requiref(L, LUA_TABLIBNAME, luaopen_table, 0);
+  push_whitelisted_table(L, -1, kSafeTableKeys);
+  dsl::push_readonly_proxy(L, -1);
   lua_setfield(L, stdlib_idx, "table");
-  lua_pop(L, 2);  // pop safe_table, raw_table
+  lua_pop(L, 2);
 
-  // 5. Scrub real global table (_G) and package.loaded (_LOADED) so no unsafe closures linger.
+  // 5. Register read-only Vector DSL modules (svg.*, canvas.*, anim.*, text.*, json.*).
+  dsl::register_dsl_userdata_metatables(L);
+  dsl::register_json_module(L, stdlib_idx);
+  dsl::register_anim_module(L, stdlib_idx);
+  dsl::register_svg_module(L, stdlib_idx);
+  dsl::register_text_module(L, stdlib_idx);
+  dsl::register_canvas_module(L, stdlib_idx);
+
+  // 6. Scrub real global table (_G) and package.loaded (_LOADED) so no unsafe closures linger.
   lua_pushnil(L);
   while (lua_next(L, raw_g_idx) != 0) {
-    lua_pop(L, 1);             // pop value, keep key
-    lua_pushvalue(L, -1);      // duplicate key
-    lua_pushnil(L);            // nil value
-    lua_rawset(L, raw_g_idx);  // _G[key] = nil
+    lua_pop(L, 1);
+    lua_pushvalue(L, -1);
+    lua_pushnil(L);
+    lua_rawset(L, raw_g_idx);
   }
   lua_pushnil(L);
   lua_setfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
 
-  // 6. Build shared per-evaluation _ENV metatable: { __index = safe_stdlib, __metatable = false }.
+  // 7. Build shared per-evaluation _ENV metatable: { __index = safe_stdlib, __metatable = false }.
   lua_createtable(L, 0, 2);
   lua_pushvalue(L, stdlib_idx);
   lua_setfield(L, -2, "__index");
@@ -209,11 +410,24 @@ int init_sandbox_vm_entry(lua_State* L) {
   return 0;
 }
 
-// Note: All helpers invoked inside `protected_eval_entry` MUST keep only trivially-destructible
-// local variables alive across Lua C API calls that may longjmp (e.g. LUA_ERRMEM), storing any
-// owning C++ containers in `EvalCallContext` allocated above `lua_pcall`.
+void push_evaluated_value(lua_State* L, const EvaluatedValue& value, bool is_json_param,
+                          std::vector<std::string>& warnings, std::string_view param_name,
+                          std::string& scratch) {
+  if (is_json_param) {
+    if (const auto* s = std::get_if<std::string>(&value)) {
+      std::string err;
+      if (dsl::push_json_as_readonly_lua(L, *s, &err)) {
+        return;
+      }
+      warnings.emplace_back("LuaEffectParamEvaluator: invalid JSON for param '" +
+                            std::string(param_name) + "' (" + err + "); pushing empty proxy");
+      lua_createtable(L, 0, 0);
+      dsl::push_deep_readonly_proxy(L, -1);
+      lua_remove(L, -2);
+      return;
+    }
+  }
 
-void push_evaluated_value(lua_State* L, const EvaluatedValue& value, std::string& scratch) {
   if (const auto* d = std::get_if<double>(&value)) {
     lua_pushnumber(L, *d);
   } else if (const auto* i = std::get_if<std::int64_t>(&value)) {
@@ -265,11 +479,15 @@ void push_evaluated_value(lua_State* L, const EvaluatedValue& value, std::string
 }
 
 void push_sys_table(lua_State* L, const SystemUniforms& sys) {
-  lua_createtable(L, 0, 5);
-  lua_pushnumber(L, static_cast<double>(sys.progress));
+  lua_createtable(L, 0, 6);
+  const double prog = static_cast<double>(sys.progress);
+  const double dur = static_cast<double>(sys.duration_sec);
+  lua_pushnumber(L, prog);
   lua_setfield(L, -2, "progress");
-  lua_pushnumber(L, static_cast<double>(sys.duration_sec));
+  lua_pushnumber(L, dur);
   lua_setfield(L, -2, "duration_sec");
+  lua_pushnumber(L, prog * dur);
+  lua_setfield(L, -2, "time_sec");
   lua_pushnumber(L, static_cast<double>(sys.width));
   lua_setfield(L, -2, "width");
   lua_pushnumber(L, static_cast<double>(sys.height));
@@ -289,7 +507,7 @@ void push_params_table(lua_State* L, const EffectManifest& manifest, const Evalu
 
   for (const EffectParamDecl& decl : manifest.params) {
     lua_pushlstring(L, decl.name.data(), decl.name.size());
-    push_evaluated_value(L, decl.default_value, scratch);
+    push_evaluated_value(L, decl.default_value, decl.is_json, warnings, decl.name, scratch);
     lua_rawset(L, params_idx);
   }
 
@@ -300,22 +518,15 @@ void push_params_table(lua_State* L, const EffectManifest& manifest, const Evalu
                             "'; keeping manifest default");
       continue;
     }
+    const bool is_json = (decl != nullptr && decl->is_json);
     lua_pushlstring(L, arg.name.data(), arg.name.size());
-    push_evaluated_value(L, arg.value, scratch);
+    push_evaluated_value(L, arg.value, is_json, warnings, arg.name, scratch);
     lua_rawset(L, params_idx);
   }
 }
 
 bool read_strict_number(lua_State* L, int idx, double& out) noexcept {
-  if (lua_type(L, idx) != LUA_TNUMBER) {
-    return false;
-  }
-  const double v = static_cast<double>(lua_tonumber(L, idx));
-  if (!std::isfinite(v)) {
-    return false;
-  }
-  out = v;
-  return true;
+  return dsl::read_finite_number(L, idx, out);
 }
 
 bool read_strict_i32(lua_State* L, int idx, std::int32_t& out) noexcept {
@@ -378,10 +589,8 @@ bool read_float_vec_from_table(lua_State* L, int table_idx, int count, float* ou
   }
   const int abs_idx = lua_absindex(L, table_idx);
 
-  // Fast path: 1-based Lua sequence {c1, c2, ...}.
-  lua_rawgeti(L, abs_idx, 1);
-  const bool has_index_1 = (lua_type(L, -1) != LUA_TNIL);
-  if (has_index_1) {
+  // Fast path: 1-based Lua sequence {c1, c2, ...} (supports read-only JSON proxy via lua_geti).
+  if (lua_geti(L, abs_idx, 1) != LUA_TNIL) {
     double v0 = 0.0;
     const bool ok0 = read_strict_number(L, -1, v0);
     lua_pop(L, 1);
@@ -391,7 +600,7 @@ bool read_float_vec_from_table(lua_State* L, int table_idx, int count, float* ou
     }
     out[0] = *f0;
     for (int i = 2; i <= count; ++i) {
-      lua_rawgeti(L, abs_idx, i);
+      lua_geti(L, abs_idx, i);
       double vi = 0.0;
       const bool oki = read_strict_number(L, -1, vi);
       lua_pop(L, 1);
@@ -405,13 +614,11 @@ bool read_float_vec_from_table(lua_State* L, int table_idx, int count, float* ou
   }
   lua_pop(L, 1);
 
-  // Fallback: named keys {x, y, z, w} or {r, g, b, a}.
   static constexpr const char* kXyzw[4] = {"x", "y", "z", "w"};
   static constexpr const char* kRgba[4] = {"r", "g", "b", "a"};
   auto try_keys = [&](const char* const* keys) -> bool {
     for (int i = 0; i < count; ++i) {
-      lua_pushstring(L, keys[i]);
-      lua_rawget(L, abs_idx);
+      lua_getfield(L, abs_idx, keys[i]);
       double vi = 0.0;
       const bool ok = read_strict_number(L, -1, vi);
       lua_pop(L, 1);
@@ -435,7 +642,7 @@ bool pack_int_vec_from_table(lua_State* L, int table_idx, ElemReader reader,
   const int abs_idx = lua_absindex(L, table_idx);
   T out[N]{};
   for (std::size_t i = 0; i < N; ++i) {
-    lua_rawgeti(L, abs_idx, static_cast<lua_Integer>(i + 1U));
+    lua_geti(L, abs_idx, static_cast<lua_Integer>(i) + 1);
     T vi{};
     const bool ok = reader(L, -1, vi);
     lua_pop(L, 1);
@@ -457,7 +664,7 @@ bool read_float_mat_from_table(lua_State* L, int table_idx, int cols, int rows,
   float raw[16]{};
   const int total = cols * rows;
   for (int i = 1; i <= total; ++i) {
-    lua_rawgeti(L, abs_idx, i);
+    lua_geti(L, abs_idx, i);
     double vi = 0.0;
     const bool ok = read_strict_number(L, -1, vi);
     lua_pop(L, 1);
@@ -467,7 +674,6 @@ bool read_float_mat_from_table(lua_State* L, int table_idx, int cols, int rows,
     }
     raw[i - 1] = *fi;
   }
-  // std140 matrix columns are aligned to vec4 (16 bytes) each.
   for (int c = 0; c < cols; ++c) {
     float col_padded[4]{0.0F, 0.0F, 0.0F, 0.0F};
     for (int r = 0; r < rows; ++r) {
@@ -602,8 +808,7 @@ ErrorCode pack_uniform_table(lua_State* L, int table_idx, const EffectManifest& 
     bool provided = false;
     bool packed = false;
     if (abs_table_idx != 0) {
-      lua_pushlstring(L, field.name.data(), field.name.size());
-      lua_rawget(L, abs_table_idx);
+      lua_getfield(L, abs_table_idx, field.name.c_str());
       if (lua_type(L, -1) != LUA_TNIL) {
         provided = true;
         packed = pack_lua_value(L, -1, manifest, field, working_color_is_linear, dst);
@@ -669,6 +874,27 @@ bool has_produced_rt(const std::vector<std::string>& produced_rts, std::string_v
   return false;
 }
 
+bool starts_with_svg_xml(std::string_view sv) noexcept {
+  if (sv.size() >= 3U && static_cast<unsigned char>(sv[0]) == 0xEFU &&
+      static_cast<unsigned char>(sv[1]) == 0xBBU &&
+      static_cast<unsigned char>(sv[2]) == 0xBFU) {
+    sv.remove_prefix(3U);
+  }
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front())) != 0) {
+    sv.remove_prefix(1U);
+  }
+  if (sv.size() >= 4U && sv[0] == '<' &&
+      (sv[1] == 's' || sv[1] == 'S') &&
+      (sv[2] == 'v' || sv[2] == 'V') &&
+      (sv[3] == 'g' || sv[3] == 'G')) {
+    return true;
+  }
+  if (sv.size() >= 5U && sv.starts_with("<?xml")) {
+    return true;
+  }
+  return false;
+}
+
 ErrorCode apply_pass_input_overrides(lua_State* L, int inputs_idx, const EffectManifest& manifest,
                                      std::string_view shader_name,
                                      const std::vector<std::string>& produced_rts,
@@ -697,8 +923,18 @@ ErrorCode apply_pass_input_overrides(lua_State* L, int inputs_idx, const EffectM
       TextureSource parsed_source = TextureSource::input_a;
       std::string_view parsed_ref;
       if (ref == "input_a") {
+        if (manifest.kind == EffectKind::generator) {
+          lua_pop(L, 2);
+          detail_error = "generator pass cannot sample 'input_a'";
+          return ErrorCode::invalid_argument;
+        }
         parsed_source = TextureSource::input_a;
       } else if (ref == "input_b") {
+        if (manifest.kind != EffectKind::transition) {
+          lua_pop(L, 2);
+          detail_error = "non-transition pass cannot sample 'input_b'";
+          return ErrorCode::invalid_argument;
+        }
         parsed_source = TextureSource::input_b;
       } else if (ref.starts_with("pkg:")) {
         const std::string_view rest = ref.substr(4U);
@@ -745,7 +981,7 @@ ErrorCode apply_pass_input_overrides(lua_State* L, int inputs_idx, const EffectM
         warnings.emplace_back("LuaEffectParamEvaluator: pass input '" + std::string(slot_name) +
                               "' does not match any declared texture slot");
       }
-      lua_pop(L, 1);  // pop value, keep key for lua_next
+      lua_pop(L, 1);
     }
   }
 
@@ -779,7 +1015,11 @@ struct LuaEffectParamEvaluator::Impl {
   explicit Impl(LuaSandboxConfig cfg) : config(cfg) {
     config.max_instructions = std::clamp<std::uint32_t>(
         cfg.max_instructions, 1U, static_cast<std::uint32_t>(std::numeric_limits<int>::max()));
+    config.canvas_max_instructions = std::clamp<std::uint32_t>(
+        cfg.canvas_max_instructions, 1U,
+        static_cast<std::uint32_t>(std::numeric_limits<int>::max()));
     config.gc_step_size_kb = std::max(cfg.gc_step_size_kb, 0);
+    dsl_caches.max_vector_items = cfg.max_cached_vector_items;
     vm_state.max_memory_bytes = std::max<std::size_t>(cfg.max_memory_bytes, 1U);
   }
 
@@ -796,16 +1036,66 @@ struct LuaEffectParamEvaluator::Impl {
     vm_state.used_bytes = 0U;
     vm_state.instruction_limit_hit = false;
     vm_state.memory_limit_hit = false;
+    vm_state.active_session = nullptr;
   }
 
-  bool ensure_vm_locked() {
+  std::uint32_t select_initial_instruction_limit(const EffectPackage& pkg,
+                                                 bool& out_is_canvas_budget) const noexcept {
+    const bool is_canvas_pkg =
+        (pkg.manifest.kind == EffectKind::generator) ||
+        (pkg.manifest.entry_shader.empty() && pkg.manifest.shaders.empty());
+    if (config.max_instructions != kDefaultShaderMaxInstructions) {
+      out_is_canvas_budget = true;
+      return config.max_instructions;
+    }
+    if (is_canvas_pkg) {
+      out_is_canvas_budget = true;
+      return config.canvas_max_instructions;
+    }
+    out_is_canvas_budget = false;
+    return config.max_instructions;
+  }
+
+  std::size_t select_initial_memory_limit(const EffectPackage& pkg) const noexcept {
+    const bool is_canvas_pkg =
+        (pkg.manifest.kind == EffectKind::generator) ||
+        (pkg.manifest.entry_shader.empty() && pkg.manifest.shaders.empty());
+    if (config.max_memory_bytes != kDefaultShaderMaxMemoryBytes) {
+      return std::max<std::size_t>(config.max_memory_bytes, 1U);
+    }
+    return std::max<std::size_t>(
+        is_canvas_pkg ? config.canvas_max_memory_bytes : config.max_memory_bytes, 1U);
+  }
+
+  static void on_canvas_dsl_used_upgrade(lua_State* state_L, void* owner) noexcept {
+    auto* self = static_cast<Impl*>(owner);
+    if (self == nullptr) {
+      return;
+    }
+    if (self->config.max_memory_bytes == kDefaultShaderMaxMemoryBytes &&
+        self->vm_state.max_memory_bytes < self->config.canvas_max_memory_bytes) {
+      self->vm_state.max_memory_bytes = self->config.canvas_max_memory_bytes;
+    }
+    if (!self->active_eval_upgraded_instr &&
+        self->config.max_instructions == kDefaultShaderMaxInstructions &&
+        self->config.canvas_max_instructions > self->config.max_instructions &&
+        !self->vm_state.instruction_limit_hit) {
+      self->active_eval_upgraded_instr = true;
+      const auto bonus = static_cast<int>(self->config.canvas_max_instructions -
+                                          self->config.max_instructions);
+      lua_sethook(state_L, &instruction_limit_hook, LUA_MASKCOUNT, std::max(1, bonus));
+    }
+  }
+
+  bool ensure_vm_locked(std::size_t required_mem_cap) {
     if (L != nullptr) {
+      vm_state.max_memory_bytes = required_mem_cap;
       return true;
     }
     vm_state.used_bytes = 0U;
     vm_state.instruction_limit_hit = false;
     vm_state.memory_limit_hit = false;
-    vm_state.max_memory_bytes = std::max<std::size_t>(config.max_memory_bytes, 1U);
+    vm_state.max_memory_bytes = required_mem_cap;
 
     L = lua_newstate(&sandbox_alloc, &vm_state);
     if (L == nullptr) {
@@ -840,15 +1130,18 @@ struct LuaEffectParamEvaluator::Impl {
     const SystemUniforms* sys = nullptr;
     const EvaluatedArgs* args = nullptr;
     bool working_color_is_linear = false;
+    std::uint32_t initial_instr_limit = 10000U;
     std::string cache_key;
     std::string chunk_name;
     std::string fn_name;
     std::string scratch;
     std::vector<std::string> produced_rts;
+    bool produced_final = false;
     int active_chunk_ref = LUA_NOREF;
     ErrorCode status = ErrorCode::none;
     std::string detail_error;
     EffectEvalPlan plan;
+    dsl::LuaDslEvalSession dsl_session;
   };
 
   static std::uint32_t safe_float_to_u32(float v) noexcept {
@@ -877,10 +1170,6 @@ struct LuaEffectParamEvaluator::Impl {
     return pass_sys;
   }
 
-  // Note: All static helpers below run inside `lua_pcall` (`protected_eval_entry`). Keep only
-  // trivially-destructible local variables alive across Lua C API calls that may longjmp; store
-  // all owning C++ containers in `EvalCallContext` on the caller frame above `lua_pcall`.
-
   static bool load_or_cache_chunk(lua_State* L, EvalCallContext& ctx, int& chunk_idx_out) {
     Impl* self = ctx.impl;
     const EffectPackage& pkg = *ctx.package;
@@ -891,7 +1180,6 @@ struct LuaEffectParamEvaluator::Impl {
       chunk_ref = it->second;
       lua_rawgeti(L, LUA_REGISTRYINDEX, chunk_ref);
     } else {
-      // Text-only mode "t" rejects untrusted raw bytecode.
       const int load_rc = luaL_loadbufferx(L, pkg.script_source.data(), pkg.script_source.size(),
                                            ctx.chunk_name.c_str(), "t");
       if (load_rc != LUA_OK) {
@@ -918,7 +1206,7 @@ struct LuaEffectParamEvaluator::Impl {
           }
           self->chunk_order.pop_front();
         }
-        lua_pushvalue(L, -1);  // keep chunk copy on stack
+        lua_pushvalue(L, -1);
         chunk_ref = luaL_ref(L, LUA_REGISTRYINDEX);
         self->chunk_refs.emplace(ctx.cache_key, chunk_ref);
         self->chunk_order.push_back(ctx.cache_key);
@@ -931,7 +1219,7 @@ struct LuaEffectParamEvaluator::Impl {
 
   static bool invoke_with_instruction_limit(lua_State* L, Impl& self, EvalCallContext& ctx,
                                             int nargs, int nresults) {
-    const int instr_limit = static_cast<int>(self.config.max_instructions);
+    const int instr_limit = static_cast<int>(ctx.initial_instr_limit);
     self.vm_state.instruction_limit_hit = false;
     lua_sethook(L, &instruction_limit_hook, LUA_MASKCOUNT, instr_limit);
     lua_call(L, nargs, nresults);
@@ -944,12 +1232,9 @@ struct LuaEffectParamEvaluator::Impl {
     return true;
   }
 
-  // Creates an isolated per-evaluation `_ENV` table, runs the chunk body under the instruction
-  // limit, looks up the entry function via rawget on `_ENV`, and pushes `sys` & `params` tables.
   static bool push_eval_context_table(lua_State* L, EvalCallContext& ctx, int chunk_idx) {
     Impl* self = ctx.impl;
 
-    // Fresh isolated _ENV table backed by frozen stdlib metatable, bound as chunk upvalue #1.
     lua_createtable(L, 0, 8);
     const int env_idx = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, self->env_mt_ref);
@@ -957,13 +1242,11 @@ struct LuaEffectParamEvaluator::Impl {
     lua_pushvalue(L, env_idx);
     lua_setupvalue(L, chunk_idx, 1);
 
-    // Execute chunk top-level body to populate functions in `env`.
     lua_pushvalue(L, chunk_idx);
     if (!invoke_with_instruction_limit(L, *self, ctx, 0, 0)) {
       return false;
     }
 
-    // Lookup target entry function strictly via rawget on `env` (never stdlib).
     lua_pushlstring(L, ctx.fn_name.data(), ctx.fn_name.size());
     lua_rawget(L, env_idx);
     if (lua_type(L, -1) != LUA_TFUNCTION) {
@@ -972,40 +1255,14 @@ struct LuaEffectParamEvaluator::Impl {
       return false;
     }
 
-    // Push `sys` and `params` arguments for `eval(sys, params)`.
     push_sys_table(L, *ctx.sys);
     push_params_table(L, ctx.package->manifest, *ctx.args, ctx.plan.warnings, ctx.scratch);
     return true;
   }
 
-  static bool parse_pass_shader_and_scale(lua_State* L, int pass_tbl_idx,
-                                          const EffectManifest& manifest, bool is_last_pass,
-                                          PassDispatch& pass, EvalCallContext& ctx) {
-    lua_pushliteral(L, "shader");
-    lua_rawget(L, pass_tbl_idx);
-    const int shader_type = lua_type(L, -1);
-    if (shader_type == LUA_TSTRING) {
-      std::size_t len = 0U;
-      const char* s = lua_tolstring(L, -1, &len);
-      pass.shader_name.assign(s != nullptr ? s : "", len);
-    } else if (shader_type != LUA_TNIL) {
-      lua_pop(L, 1);
-      ctx.status = ErrorCode::invalid_argument;
-      ctx.detail_error = "pass 'shader' must be a string";
-      return false;
-    }
-    lua_pop(L, 1);
-
-    if (manifest.find_shader(pass.shader_name) == nullptr) {
-      ctx.status = ErrorCode::invalid_argument;
-      ctx.detail_error = pass.shader_name.empty()
-                             ? "pass omitted shader name but manifest has no entry_shader"
-                             : ("unknown shader '" + pass.shader_name + "'");
-      return false;
-    }
-
-    lua_pushliteral(L, "scale");
-    lua_rawget(L, pass_tbl_idx);
+  static bool parse_pass_scale_field(lua_State* L, int pass_tbl_idx, bool is_final_target,
+                                     PassDispatch& pass, EvalCallContext& ctx) {
+    lua_getfield(L, pass_tbl_idx, "scale");
     if (lua_type(L, -1) != LUA_TNIL) {
       double scale_d = 1.0;
       if (!read_strict_number(L, -1, scale_d) || scale_d < 0.0625 || scale_d > 1.0) {
@@ -1014,9 +1271,7 @@ struct LuaEffectParamEvaluator::Impl {
         ctx.detail_error = "pass 'scale' must be a finite number in [0.0625, 1.0]";
         return false;
       }
-      // 中间 Pass 缩放按 1/16 阶梯量化（保留 0.0625/0.125/0.25/0.5/0.75/1.0 精确值），
-      // 防止脚本按 progress 连续变化 scale 导致 GPU 纹理池按分辨率无限分裂；final Pass 归一为 1.0。
-      if (is_last_pass) {
+      if (is_final_target) {
         pass.scale = 1.0F;
       } else {
         const double quantized = std::round(scale_d * 16.0) / 16.0;
@@ -1028,9 +1283,9 @@ struct LuaEffectParamEvaluator::Impl {
   }
 
   static bool parse_pass_output_target(lua_State* L, int pass_tbl_idx, bool is_last_pass,
-                                       PassDispatch& pass, EvalCallContext& ctx) {
-    lua_pushliteral(L, "output");
-    lua_rawget(L, pass_tbl_idx);
+                                       bool has_explicit_exports, PassDispatch& pass,
+                                       EvalCallContext& ctx) {
+    lua_getfield(L, pass_tbl_idx, "output");
     const int out_type = lua_type(L, -1);
     if (out_type == LUA_TNIL) {
       lua_pop(L, 1);
@@ -1053,38 +1308,201 @@ struct LuaEffectParamEvaluator::Impl {
     pass.output.assign(s != nullptr ? s : "", len);
     lua_pop(L, 1);
 
-    if (is_last_pass) {
-      if (pass.output != "final") {
+    if (!has_explicit_exports) {
+      if (is_last_pass) {
+        if (pass.output != "final") {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "final pass must output 'final'";
+          return false;
+        }
+        return true;
+      }
+      if (pass.output == "final" || !is_valid_rt_name(pass.output)) {
         ctx.status = ErrorCode::invalid_argument;
-        ctx.detail_error = "final pass must output 'final'";
+        ctx.detail_error = "non-final pass output must be 'rt_<name>' (not 'final')";
         return false;
       }
       return true;
     }
-    if (pass.output == "final" || !is_valid_rt_name(pass.output)) {
+
+    // Explicit `exports` mode: any pass may output "final" or "rt_<name>".
+    if (pass.output != "final" && !is_valid_rt_name(pass.output)) {
       ctx.status = ErrorCode::invalid_argument;
-      ctx.detail_error = "non-final pass output must be 'rt_<name>' (not 'final')";
+      ctx.detail_error = "pass output must be 'final' or 'rt_<name>'";
       return false;
     }
     return true;
   }
 
+  static bool parse_vector_canvas_pass_entry(lua_State* L, int pass_tbl_idx, bool is_last_pass,
+                                             bool has_explicit_exports, PassDispatch& pass,
+                                             EvalCallContext& ctx) {
+    // 0-upstream-GPU-texture iron rule: vector_canvas pass must NEVER declare shader, uniforms,
+    // or non-empty inputs!
+    if (lua_getfield(L, pass_tbl_idx, "shader") != LUA_TNIL) {
+      lua_pop(L, 1);
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = "vector_canvas pass cannot declare 'shader'";
+      return false;
+    }
+    lua_pop(L, 1);
+
+    if (lua_getfield(L, pass_tbl_idx, "uniforms") != LUA_TNIL) {
+      lua_pop(L, 1);
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = "vector_canvas pass cannot declare 'uniforms'";
+      return false;
+    }
+    lua_pop(L, 1);
+
+    const int in_t = lua_getfield(L, pass_tbl_idx, "inputs");
+    if (in_t != LUA_TNIL) {
+      if (in_t != LUA_TTABLE) {
+        lua_pop(L, 1);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "vector_canvas pass cannot declare 'inputs'";
+        return false;
+      }
+      lua_pushnil(L);
+      if (lua_next(L, -2) != 0) {
+        lua_pop(L, 3);  // value, key, inputs_tbl
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error =
+            "vector_canvas pass must have 0 upstream GPU texture inputs ('inputs' not allowed)";
+        return false;
+      }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, pass_tbl_idx, "canvas");
+    const bool has_canvas_field = (lua_type(L, -1) != LUA_TNIL);
+    lua_getfield(L, pass_tbl_idx, "svg");
+    const bool has_svg_field = (lua_type(L, -1) != LUA_TNIL);
+    if (has_canvas_field && has_svg_field) {
+      lua_pop(L, 2);
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = "vector_canvas pass cannot specify both 'canvas' and 'svg'";
+      return false;
+    }
+
+    vector::VectorScene scene;
+    if (has_canvas_field) {
+      const vector::VectorScene* sc = dsl::try_get_vector_scene(L, -2);
+      if (sc == nullptr || !sc->valid()) {
+        lua_pop(L, 2);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "pass 'canvas' must be a valid VectorScene from canvas.render/svg.render";
+        return false;
+      }
+      scene = *sc;
+    } else {
+      if (const vector::VectorScene* sc = dsl::try_get_vector_scene(L, -1); sc != nullptr) {
+        if (!sc->valid()) {
+          lua_pop(L, 2);
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "pass 'svg' VectorScene is invalid";
+          return false;
+        }
+        scene = *sc;
+      } else if (lua_type(L, -1) == LUA_TSTRING) {
+        std::size_t xlen = 0U;
+        const char* xptr = lua_tolstring(L, -1, &xlen);
+        auto doc = vector::SvgDocument::parse(
+            std::string_view(xptr != nullptr ? xptr : "", xlen));
+        if (!doc.has_value() || !doc.value().valid()) {
+          lua_pop(L, 2);
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "pass 'svg' contains invalid SVG XML";
+          return false;
+        }
+        scene = vector::VectorScene::from_svg(doc.value());
+        if (!scene.valid()) {
+          lua_pop(L, 2);
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "failed to record pass 'svg' into VectorScene";
+          return false;
+        }
+      } else {
+        lua_pop(L, 2);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "pass 'svg' must be an SVG XML string or VectorScene";
+        return false;
+      }
+    }
+    lua_pop(L, 2);  // pop svg & canvas
+
+    if (!parse_pass_output_target(L, pass_tbl_idx, is_last_pass, has_explicit_exports, pass, ctx) ||
+        !parse_pass_scale_field(L, pass_tbl_idx, pass.output == "final", pass, ctx)) {
+      return false;
+    }
+
+    pass.kind = PassKind::vector_canvas;
+    pass.shader_name.clear();
+    pass.vector_scene = scene.opaque_payload();
+    pass.vector_source_width = scene.width();
+    pass.vector_source_height = scene.height();
+    pass.textures.clear();
+    pass.uniform_bytes.clear();
+
+    if (pass.output == "final") {
+      ctx.produced_final = true;
+    } else if (!has_produced_rt(ctx.produced_rts, pass.output)) {
+      ctx.produced_rts.push_back(pass.output);
+    }
+    return true;
+  }
+
   static bool parse_pass_entry(lua_State* L, int pass_tbl_idx, bool is_last_pass,
-                               EvalCallContext& ctx) {
+                               bool has_explicit_exports, EvalCallContext& ctx) {
     const EffectManifest& manifest = ctx.package->manifest;
     PassDispatch& pass = ctx.plan.passes.emplace_back();
     pass.scale = 1.0F;
     pass.output.clear();
 
-    if (!parse_pass_shader_and_scale(L, pass_tbl_idx, manifest, is_last_pass, pass, ctx) ||
-        !parse_pass_output_target(L, pass_tbl_idx, is_last_pass, pass, ctx)) {
+    lua_getfield(L, pass_tbl_idx, "canvas");
+    const bool has_canvas = (lua_type(L, -1) != LUA_TNIL);
+    lua_pop(L, 1);
+    lua_getfield(L, pass_tbl_idx, "svg");
+    const bool has_svg = (lua_type(L, -1) != LUA_TNIL);
+    lua_pop(L, 1);
+
+    if (has_canvas || has_svg) {
+      return parse_vector_canvas_pass_entry(L, pass_tbl_idx, is_last_pass, has_explicit_exports,
+                                            pass, ctx);
+    }
+
+    pass.kind = PassKind::custom_shader;
+
+    lua_getfield(L, pass_tbl_idx, "shader");
+    const int shader_type = lua_type(L, -1);
+    if (shader_type == LUA_TSTRING) {
+      std::size_t len = 0U;
+      const char* s = lua_tolstring(L, -1, &len);
+      pass.shader_name.assign(s != nullptr ? s : "", len);
+    } else if (shader_type != LUA_TNIL) {
+      lua_pop(L, 1);
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = "pass 'shader' must be a string";
+      return false;
+    }
+    lua_pop(L, 1);
+
+    if (manifest.find_shader(pass.shader_name) == nullptr) {
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = pass.shader_name.empty()
+                             ? "pass omitted shader name but manifest has no entry_shader"
+                             : ("unknown shader '" + pass.shader_name + "'");
+      return false;
+    }
+
+    if (!parse_pass_output_target(L, pass_tbl_idx, is_last_pass, has_explicit_exports, pass, ctx) ||
+        !parse_pass_scale_field(L, pass_tbl_idx, pass.output == "final", pass, ctx)) {
       return false;
     }
 
     const SystemUniforms pass_sys = compute_pass_system_uniforms(*ctx.sys, pass.scale);
 
-    lua_pushliteral(L, "uniforms");
-    lua_rawget(L, pass_tbl_idx);
+    lua_getfield(L, pass_tbl_idx, "uniforms");
     const int u_type = lua_type(L, -1);
     if (u_type != LUA_TNIL && u_type != LUA_TTABLE) {
       lua_pop(L, 1);
@@ -1103,8 +1521,7 @@ struct LuaEffectParamEvaluator::Impl {
       return false;
     }
 
-    lua_pushliteral(L, "inputs");
-    lua_rawget(L, pass_tbl_idx);
+    lua_getfield(L, pass_tbl_idx, "inputs");
     const int in_type = lua_type(L, -1);
     if (in_type != LUA_TNIL && in_type != LUA_TTABLE) {
       lua_pop(L, 1);
@@ -1116,53 +1533,212 @@ struct LuaEffectParamEvaluator::Impl {
     const ErrorCode in_err = apply_pass_input_overrides(
         L, inputs_idx, manifest, pass.shader_name, ctx.produced_rts, pass.textures,
         ctx.plan.warnings, ctx.detail_error);
-    lua_pop(L, 1);  // inputs
+    lua_pop(L, 1);
     if (in_err != ErrorCode::none) {
       ctx.status = in_err;
       return false;
     }
 
-    if (!is_last_pass && !has_produced_rt(ctx.produced_rts, pass.output)) {
+    if (pass.output == "final") {
+      ctx.produced_final = true;
+    } else if (!has_produced_rt(ctx.produced_rts, pass.output)) {
       ctx.produced_rts.push_back(pass.output);
     }
     return true;
   }
 
-  static bool parse_multi_pass_result(lua_State* L, int passes_idx, EvalCallContext& ctx) {
-    const std::size_t n_passes = lua_rawlen(L, passes_idx);
-    if (n_passes == 0U || n_passes > kMaxPassesPerEffect) {
+  static bool validate_and_fill_exports(lua_State* L, int exports_idx, EvalCallContext& ctx) {
+    const EffectManifest& manifest = ctx.package->manifest;
+    const std::vector<std::string>& declared_outputs = manifest.outputs;
+
+    if (exports_idx == 0) {
+      if (declared_outputs.size() > 1U) {
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error =
+            "multi-output manifest requires script to return 'exports' table mapping all ports";
+        return false;
+      }
+      const std::string port =
+          declared_outputs.empty() ? std::string("final") : declared_outputs.front();
+      ctx.plan.exports = {PortExport{.port_name = port, .source_ref = "final"}};
+      return true;
+    }
+
+    const int abs_exp = lua_absindex(L, exports_idx);
+    // Reject unknown keys in `exports` that do not match any declared port in manifest.outputs.
+    lua_pushnil(L);
+    while (lua_next(L, abs_exp) != 0) {
+      if (lua_type(L, -2) != LUA_TSTRING || lua_type(L, -1) != LUA_TSTRING) {
+        lua_pop(L, 2);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "'exports' must map string port names to string source refs";
+        return false;
+      }
+      std::size_t klen = 0U;
+      const char* kptr = lua_tolstring(L, -2, &klen);
+      const std::string_view key_sv(kptr != nullptr ? kptr : "", klen);
+      bool declared = false;
+      for (const std::string& p : declared_outputs) {
+        if (p == key_sv) {
+          declared = true;
+          break;
+        }
+      }
+      if (!declared) {
+        lua_pop(L, 2);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "undeclared output port '" + std::string(key_sv) + "' in 'exports'";
+        return false;
+      }
+      lua_pop(L, 1);
+    }
+
+    ctx.plan.exports.clear();
+    ctx.plan.exports.reserve(declared_outputs.size());
+    for (const std::string& port_name : declared_outputs) {
+      if (lua_getfield(L, abs_exp, port_name.c_str()) != LUA_TSTRING) {
+        lua_pop(L, 1);
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error = "missing export binding for declared output port '" + port_name + "'";
+        return false;
+      }
+      std::size_t rlen = 0U;
+      const char* rptr = lua_tolstring(L, -1, &rlen);
+      const std::string ref(rptr != nullptr ? rptr : "", rlen);
+      lua_pop(L, 1);
+
+      if (ref == "final") {
+        if (!ctx.produced_final) {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error.assign("port '");
+          ctx.detail_error.append(port_name);
+          ctx.detail_error.append("' exports 'final', but no pass produced 'final'");
+          return false;
+        }
+      } else if (is_valid_rt_name(ref)) {
+        if (!has_produced_rt(ctx.produced_rts, ref)) {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error.assign("port '");
+          ctx.detail_error.append(port_name);
+          ctx.detail_error.append("' exports '");
+          ctx.detail_error.append(ref);
+          ctx.detail_error.append("', which was not produced by any pass");
+          return false;
+        }
+      } else if (ref == "input_a") {
+        if (manifest.kind != EffectKind::filter && manifest.kind != EffectKind::transition) {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "generator package cannot export 'input_a'";
+          return false;
+        }
+      } else if (ref == "input_b") {
+        if (manifest.kind != EffectKind::transition) {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "non-transition package cannot export 'input_b'";
+          return false;
+        }
+      } else {
+        ctx.status = ErrorCode::invalid_argument;
+        ctx.detail_error.assign("invalid export source_ref '");
+        ctx.detail_error.append(ref);
+        ctx.detail_error.append("' for port '");
+        ctx.detail_error.append(port_name);
+        ctx.detail_error.push_back('\'');
+        return false;
+      }
+
+      ctx.plan.exports.push_back(PortExport{.port_name = port_name, .source_ref = ref});
+    }
+
+    if (ctx.plan.passes.empty()) {
+      // Zero-pass plan is valid ONLY when all exports passthrough input_a / input_b directly.
+      for (const PortExport& pe : ctx.plan.exports) {
+        if (pe.source_ref != "input_a" && pe.source_ref != "input_b") {
+          ctx.status = ErrorCode::invalid_argument;
+          ctx.detail_error = "empty 'passes' allowed only for direct input_a/input_b passthrough";
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static bool parse_multi_pass_result(lua_State* L, int passes_idx, int exports_idx,
+                                      EvalCallContext& ctx) {
+    const bool has_explicit_exports = (exports_idx != 0);
+    const std::size_t n_passes = (passes_idx != 0) ? lua_rawlen(L, passes_idx) : 0U;
+    if (n_passes > kMaxPassesPerEffect || (!has_explicit_exports && n_passes == 0U)) {
       ctx.status = ErrorCode::invalid_argument;
       ctx.detail_error = "script returned invalid passes count";
       return false;
     }
+
     ctx.produced_rts.clear();
+    ctx.produced_final = false;
     ctx.produced_rts.reserve(n_passes);
     ctx.plan.passes.reserve(n_passes);
+
     for (std::size_t i = 1U; i <= n_passes; ++i) {
       const bool is_last_pass = (i == n_passes);
       lua_rawgeti(L, passes_idx, static_cast<lua_Integer>(i));
       if (lua_type(L, -1) != LUA_TTABLE) {
+        lua_pop(L, 1);
         ctx.status = ErrorCode::invalid_argument;
         ctx.detail_error = "each entry in passes must be a table";
         return false;
       }
       const int pass_tbl_idx = lua_gettop(L);
-      if (!parse_pass_entry(L, pass_tbl_idx, is_last_pass, ctx)) {
+      if (!parse_pass_entry(L, pass_tbl_idx, is_last_pass, has_explicit_exports, ctx)) {
+        lua_pop(L, 1);
         return false;
       }
-      lua_pop(L, 1);  // pass_tbl
+      lua_pop(L, 1);
     }
+
+    return validate_and_fill_exports(L, exports_idx, ctx);
+  }
+
+  static bool parse_direct_vector_scene_result(const vector::VectorScene& scene,
+                                               EvalCallContext& ctx) {
+    const EffectManifest& manifest = ctx.package->manifest;
+    if (manifest.outputs.size() > 1U) {
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error =
+          "multi-output manifest cannot return a bare VectorScene without 'exports'";
+      return false;
+    }
+    if (!scene.valid()) {
+      ctx.status = ErrorCode::render_failed;
+      ctx.detail_error = "script returned an invalid VectorScene";
+      return false;
+    }
+    PassDispatch& pass = ctx.plan.passes.emplace_back();
+    pass.kind = PassKind::vector_canvas;
+    pass.vector_scene = scene.opaque_payload();
+    pass.vector_source_width = scene.width();
+    pass.vector_source_height = scene.height();
+    pass.scale = 1.0F;
+    pass.output = "final";
+    const std::string port =
+        manifest.outputs.empty() ? std::string("final") : manifest.outputs.front();
+    ctx.plan.exports = {PortExport{.port_name = port, .source_ref = "final"}};
     return true;
   }
 
   static bool parse_single_pass_result(lua_State* L, int result_idx, EvalCallContext& ctx) {
     const EffectManifest& manifest = ctx.package->manifest;
+    if (manifest.outputs.size() > 1U) {
+      ctx.status = ErrorCode::invalid_argument;
+      ctx.detail_error = "multi-output manifest requires '{ passes = ..., exports = ... }' return";
+      return false;
+    }
     if (manifest.find_shader("") == nullptr) {
       ctx.status = ErrorCode::invalid_argument;
-      ctx.detail_error = "single-pass return requires manifest entry_shader";
+      ctx.detail_error = "single-pass uniform return requires manifest entry_shader";
       return false;
     }
     PassDispatch& pass = ctx.plan.passes.emplace_back();
+    pass.kind = PassKind::custom_shader;
     pass.shader_name.clear();
     pass.scale = 1.0F;
     pass.output = "final";
@@ -1175,13 +1751,16 @@ struct LuaEffectParamEvaluator::Impl {
       return false;
     }
     detail::copy_manifest_textures(manifest, pass.textures, "");
+    const std::string port =
+        manifest.outputs.empty() ? std::string("final") : manifest.outputs.front();
+    ctx.plan.exports = {PortExport{.port_name = port, .source_ref = "final"}};
     return true;
   }
 
   static int protected_eval_entry(lua_State* L) {
     auto* ctx = static_cast<EvalCallContext*>(lua_touserdata(L, 1));
 
-    if (lua_checkstack(L, 16) == 0) {
+    if (lua_checkstack(L, 24) == 0) {
       ctx->status = ErrorCode::render_failed;
       ctx->detail_error = "Lua stack overflow";
       return 0;
@@ -1202,25 +1781,64 @@ struct LuaEffectParamEvaluator::Impl {
       }
 
       const int result_idx = lua_gettop(L);
-      if (lua_type(L, result_idx) != LUA_TTABLE) {
-        ctx->status = ErrorCode::render_failed;
-        ctx->detail_error = "script entry function must return a table";
+
+      // 1) Direct VectorScene userdata shorthand (`return svg.render(...)` / `return canvas.render(...)`).
+      if (const vector::VectorScene* direct_scene = dsl::try_get_vector_scene(L, result_idx);
+          direct_scene != nullptr) {
+        parse_direct_vector_scene_result(*direct_scene, *ctx);
         return 0;
       }
 
-      lua_pushliteral(L, "passes");
-      lua_rawget(L, result_idx);
-      const int passes_type = lua_type(L, -1);
-      if (passes_type != LUA_TNIL) {
-        if (passes_type != LUA_TTABLE) {
+      // 2) Direct "<svg ...>...</svg>" XML string shorthand.
+      if (lua_type(L, result_idx) == LUA_TSTRING) {
+        std::size_t slen = 0U;
+        const char* sptr = lua_tolstring(L, result_idx, &slen);
+        const std::string_view sv(sptr != nullptr ? sptr : "", slen);
+        if (!starts_with_svg_xml(sv)) {
+          ctx->status = ErrorCode::render_failed;
+          ctx->detail_error = "script entry function must return a table, VectorScene, or <svg> XML";
+          return 0;
+        }
+        auto doc = vector::SvgDocument::parse(sv);
+        if (!doc.has_value() || !doc.value().valid()) {
+          ctx->status = ErrorCode::render_failed;
+          ctx->detail_error = "script returned invalid <svg> XML string";
+          return 0;
+        }
+        parse_direct_vector_scene_result(vector::VectorScene::from_svg(doc.value()), *ctx);
+        return 0;
+      }
+
+      if (lua_type(L, result_idx) != LUA_TTABLE) {
+        ctx->status = ErrorCode::render_failed;
+        ctx->detail_error = "script entry function must return a table or VectorScene";
+        return 0;
+      }
+
+      lua_getfield(L, result_idx, "passes");
+      const int passes_slot = lua_gettop(L);
+      const int passes_type = lua_type(L, passes_slot);
+
+      lua_getfield(L, result_idx, "exports");
+      const int exports_slot = lua_gettop(L);
+      const int exports_type = lua_type(L, exports_slot);
+
+      if (passes_type != LUA_TNIL || exports_type != LUA_TNIL) {
+        if (passes_type != LUA_TNIL && passes_type != LUA_TTABLE) {
           ctx->status = ErrorCode::invalid_argument;
           ctx->detail_error = "'passes' field must be a table";
           return 0;
         }
-        parse_multi_pass_result(L, lua_gettop(L), *ctx);
+        if (exports_type != LUA_TNIL && exports_type != LUA_TTABLE) {
+          ctx->status = ErrorCode::invalid_argument;
+          ctx->detail_error = "'exports' field must be a table";
+          return 0;
+        }
+        parse_multi_pass_result(L, (passes_type == LUA_TTABLE) ? passes_slot : 0,
+                                (exports_type == LUA_TTABLE) ? exports_slot : 0, *ctx);
         return 0;
       }
-      lua_pop(L, 1);  // pop nil passes
+      lua_pop(L, 2);
 
       parse_single_pass_result(L, result_idx, *ctx);
       return 0;
@@ -1261,7 +1879,8 @@ struct LuaEffectParamEvaluator::Impl {
       return ErrorCode::invalid_argument;
     }
 
-    if (!ensure_vm_locked()) {
+    const std::size_t mem_cap = select_initial_memory_limit(package);
+    if (!ensure_vm_locked(mem_cap)) {
       return ErrorCode::render_failed;
     }
 
@@ -1271,21 +1890,32 @@ struct LuaEffectParamEvaluator::Impl {
     ctx.sys = &sys;
     ctx.args = &args;
     ctx.working_color_is_linear = working_color_is_linear;
+    ctx.initial_instr_limit =
+        select_initial_instruction_limit(package, active_eval_upgraded_instr);
     ctx.cache_key = !package.sha256.empty() ? package.sha256 : sha256_hex(package.script_source);
     ctx.chunk_name = "@" + script.entry;
     ctx.fn_name = script.function.empty() ? std::string("eval") : script.function;
 
+    ctx.dsl_session.session_token = ++session_counter;
+    ctx.dsl_session.package = &package;
+    ctx.dsl_session.sys = &sys;
+    ctx.dsl_session.package_cache_key = ctx.cache_key;
+    ctx.dsl_session.working_color_is_linear = working_color_is_linear;
+    ctx.dsl_session.caches = &dsl_caches;
+    ctx.dsl_session.upgrade_canvas_budget_fn = &Impl::on_canvas_dsl_used_upgrade;
+    ctx.dsl_session.budget_owner = this;
+
     vm_state.instruction_limit_hit = false;
     vm_state.memory_limit_hit = false;
+    vm_state.active_session = &ctx.dsl_session;
 
     lua_settop(L, 0);
     lua_pushcfunction(L, &protected_eval_entry);
     lua_pushlightuserdata(L, &ctx);
     const int rc = lua_pcall(L, 1, 0, 0);
 
-    // Always disarm hook, capture error message if needed, clear stack, and detach ephemeral _ENV
-    // from the cached chunk upvalue #1 so it can be collected immediately.
     lua_sethook(L, nullptr, 0, 0);
+    vm_state.active_session = nullptr;
 
     if (rc != LUA_OK) {
       if (lua_gettop(L) > 0 && lua_type(L, -1) == LUA_TSTRING) {
@@ -1338,7 +1968,10 @@ struct LuaEffectParamEvaluator::Impl {
 
   LuaSandboxConfig config;
   mutable std::mutex mutex;
-  VmRuntimeState vm_state;
+  dsl::LuaVmRuntimeState vm_state;
+  dsl::LuaDslPersistentCaches dsl_caches;
+  std::uint64_t session_counter = 0ULL;
+  bool active_eval_upgraded_instr = false;
   lua_State* L = nullptr;
   int env_mt_ref = LUA_NOREF;
   std::unordered_map<std::string, int> chunk_refs;
@@ -1357,7 +1990,6 @@ LuaEffectParamEvaluator& LuaEffectParamEvaluator::operator=(LuaEffectParamEvalua
 core::Expected<EffectEvalPlan> LuaEffectParamEvaluator::evaluate(
     const EffectPackage& package, const SystemUniforms& sys, const EvaluatedArgs& args,
     bool working_color_is_linear) const {
-  // Zero-overhead fast path: scriptless packages bypass Lua & mutex completely.
   if (!package.manifest.script.has_value()) {
     return direct_fallback_.evaluate(package, sys, args, working_color_is_linear);
   }
@@ -1366,6 +1998,16 @@ core::Expected<EffectEvalPlan> LuaEffectParamEvaluator::evaluate(
   }
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->evaluate_locked(package, sys, args, working_color_is_linear);
+}
+
+void LuaEffectParamEvaluator::set_font_snapshot(text::FontRegistrySnapshot fonts) {
+  if (!impl_) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->dsl_caches.custom_fonts = std::move(fonts);
+  impl_->dsl_caches.text_index.clear();
+  impl_->dsl_caches.text_lru.clear();
 }
 
 std::size_t LuaEffectParamEvaluator::current_memory_bytes() const noexcept {
