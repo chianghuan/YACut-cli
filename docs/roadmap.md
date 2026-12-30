@@ -180,7 +180,8 @@ flowchart LR
 
 | 缺口类别 | 具体能力 | 归属阶段 |
 | --- | --- | --- |
-| Agent 分发与评测 | `YACut-cli` 跨平台预编译发行包（GitHub Releases / Homebrew / Scoop）、审核复现套件与端到端评测（三仓 Skill 与 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 |
+| Agent 分发与评测 | `YACut-cli` 跨平台预编译发行包（GitHub Releases / Homebrew / Scoop）、审核复现套件与端到端评测（三仓 Skill、CLI `--help` 对齐 `41f8010`、`check-skills.mjs` 0 错 0 警与 `194.9 → 138.63 KiB` 瘦身及 Review Deck 审片闭环已落地） | [next_priorities.md](next_priorities.md) P0-1 |
+| Agent 上下文瘦身 | **素材接触表与审片多模态上下文治理**：优化 `inspect-video --contact-sheet` 默认单格分辨率 / JPEG 体积与 VLM Token 预算、精简文本/JSON 场景摘要与单次看图时间码笔记复用（迭代仅复检受影响时间戳），以及重型素材分诊（接触表 + 原始 ASR）子 Agent 隔离 | [next_priorities.md](next_priorities.md) P1-9 |
 | 解码并发重构 | `DecodeSession` 审计缺陷修复与分层状态机重构 + `player.cpp` `suspend(light)->resume->play` 死锁修复 | [next_priorities.md](next_priorities.md) P0-3 |
 | 协同审片进阶 | Review Deck 画布点击 `hit_test` 对象拾取、带笔迹快照回传、桌面 `--watch`、A/B 对比、安全区叠层与画布工具（比例/背景/封面）实装（多轨缩略图/音频波形时间轴、`get_clip_bounds` 悬停 OBB 选框、轨道 `guide`/`matte` 徽标、120fps 离线导出与 15 语种 i18n 已落地，详见 [preview_reviewer_requirements.md](preview_reviewer_requirements.md)） | [next_priorities.md](next_priorities.md) P1-3 |
 | 渲染与特效 | 360° Equirectangular → 平面 Reframe 虚拟运镜节点、随包外部 `.yafx` 扩充与 `UNKNOWN_EFFECT_ASSET` 强校验（`MaskApplyOp` 跨轨蒙版/引导轨/调节层与 Lua+Skia `graphic` 生成器/多输出管线已落地） | [next_priorities.md](next_priorities.md) P1-8 / Milestone 3 |
