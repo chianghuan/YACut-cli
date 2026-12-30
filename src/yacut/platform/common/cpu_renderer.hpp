@@ -43,7 +43,9 @@ class DesktopGpuContext final : public hal::IGpuContext {
   std::unique_ptr<core::FrameBufferPool> imported_pool_;
 };
 
-class DesktopCpuRenderer final : public hal::IRenderer, public hal::ICompositorRenderer {
+class DesktopCpuRenderer final : public hal::IRenderer,
+                                 public hal::ICompositorRenderer,
+                                 public hal::IMaskRenderer {
  public:
   DesktopCpuRenderer() = default;
 
@@ -53,9 +55,14 @@ class DesktopCpuRenderer final : public hal::IRenderer, public hal::ICompositorR
       const hal::RenderRequest& request, const core::VideoToken& token) override;
   std::chrono::nanoseconds latency() const noexcept override { return latency_; }
 
+  // ---- hal::IMaskRenderer ----------------------------------------------
+  core::Task<core::Expected<hal::RenderResult>> render(
+      const hal::MaskApplyRequest& request, const core::VideoToken& token) override;
+
   // ---- hal::IRenderer --------------------------------------------------
   hal::IGpuContext& context() noexcept override { return context_; }
   hal::ICompositorRenderer* compositor_renderer() noexcept override { return this; }
+  hal::IMaskRenderer* mask_renderer() noexcept override { return this; }
   // CPU 后端不做 GPU 色彩转换，color_convert_renderer() 保持默认返回 nullptr。
 
   // 主人侧拆除钩子：必须在引用本渲染器的 Flow 析构之前调用。

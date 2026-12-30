@@ -391,9 +391,11 @@ class PlanCompiler {
                                              Timestamp pts, std::uint32_t eff_logical_w,
                                              std::uint32_t eff_logical_h) {
     const TrackMemoKey memo_key{&spec, track, pts.count()};
-    if (const auto found = track_memo_.find(memo_key); found != track_memo_.end()) {
+    if (const auto found = compiled_tracks_.find(memo_key); found != compiled_tracks_.end()) {
       return found->second;
     }
+    // 预先写入空占位防止异常环形引用导致递归死循环，编译完成后覆写为确定结果。
+    compiled_tracks_.emplace(memo_key, std::nullopt);
     if (spec.timeline == nullptr) {
       return std::nullopt;
     }
@@ -423,7 +425,7 @@ class PlanCompiler {
           is_text_clip ? LayerSizingMode::native_size : LayerSizingMode::fit_canvas,
           is_text_clip ? text_zoom_bucket(clip) : 1.0,
       };
-      track_memo_.emplace(memo_key, compiled);
+      compiled_tracks_[memo_key] = compiled;
       return compiled;
     }
 
@@ -555,8 +557,34 @@ class PlanCompiler {
     TrackCompiled compiled{PortRef{trans_node, 0}, second->id, second->layer,
                            second->timeline_start};
     compiled.is_transition_output = true;
-    track_memo_.emplace(memo_key, compiled);
+    compiled_tracks_[memo_key] = compiled;
     return compiled;
+  }
+
+  CompositorLayerDesc make_compiled_layer_desc(const SequenceSpec& spec, TrackId track,
+                                               const TrackCompiled& compiled,
+                                               Timestamp pts) const {
+    CompositorLayerDesc desc;
+    desc.track = track;
+    desc.clip = compiled.primary_clip;
+    desc.layer = compiled.layer;
+    desc.clip_timeline_start = compiled.clip_timeline_start;
+    desc.sizing_mode = compiled.sizing_mode;
+    desc.tex_scale = compiled.tex_scale;
+    desc.is_transition_output = compiled.is_transition_output;
+    if (!desc.is_transition_output && effect_params_ != nullptr && &spec == &root_spec_) {
+      const double local_ms =
+          static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
+      if (const std::optional<EvaluatedLayerParams> lp =
+              effect_params_->eval_layer(track, compiled.primary_clip, local_ms);
+          lp.has_value()) {
+        desc.transform = lp->transform;
+        desc.opacity = lp->opacity;
+        desc.crop = lp->crop;
+        desc.blend_mode = lp->blend_mode;
+      }
+    }
+    return desc;
   }
 
   struct PendingLayer {
@@ -624,23 +652,77 @@ class PlanCompiler {
         modifier = &it->second;
       }
 
+      if (modifier != nullptr && modifier->is_guide_track) {
+        // 辅助遮罩隐身轨：不直接进入主合成层，仅在被其它轨道经 matte_source_track 引用时
+        // 由 compiled_tracks_ 记忆化按需编译一次并复用同一个 NodeId。
+        continue;
+      }
+
       if (modifier != nullptr && modifier->is_adjustment_layer) {
         if (pending.empty()) {
           continue;
         }
+        const Clip& adj_clip = *q.clips.front().clip;
+        const Timestamp adj_end = clip_end(adj_clip);
+        float adj_progress = 0.0F;
+        double adj_duration_sec = 0.0;
+        if (adj_end > adj_clip.timeline_start) {
+          const auto dur_ns = (adj_end - adj_clip.timeline_start).count();
+          adj_duration_sec = static_cast<double>(dur_ns) / 1'000'000'000.0;
+          const double ratio = static_cast<double>((pts - adj_clip.timeline_start).count()) /
+                               static_cast<double>(dur_ns);
+          adj_progress = static_cast<float>(std::clamp(ratio, 0.0, 1.0));
+        }
+        const double adj_local_ms =
+            static_cast<double>((pts - adj_clip.timeline_start).count()) / 1'000'000.0;
+
         PortRef current = flush_compositor(spec, pending);
-        for (const ClipEffectSpec& fx : modifier->adjustment_effects) {
+        auto append_adj_effect = [&](const ClipEffectSpec& fx) {
           EffectOp op;
           op.kind = fx.kind;
           op.instance_id = fx.instance_id;
+          op.package_asset_id = fx.package_asset_id;
           op.local_ts = pts;
+          op.clip_timeline_start = adj_clip.timeline_start;
+          op.progress = adj_progress;
+          op.duration_sec = adj_duration_sec;
           op.intensity = fx.intensity;
+          if (effect_params_ != nullptr && op.instance_id != 0) {
+            if (std::optional<EvaluatedEffectParams> evaluated =
+                    effect_params_->eval_effect(op.instance_id, adj_local_ms);
+                evaluated.has_value()) {
+              op.bypass = evaluated->bypass;
+              op.evaluated_args = std::move(evaluated->args);
+            }
+          }
           current = PortRef{add_node({current}, std::move(op), fx.output_count), 0};
+        };
+        for (const ClipEffectSpec& fx : modifier->adjustment_effects) {
+          append_adj_effect(fx);
+        }
+        if (const auto clip_fx_it = spec.clip_effects.find(adj_clip.id);
+            clip_fx_it != spec.clip_effects.end()) {
+          for (const ClipEffectSpec& fx : clip_fx_it->second) {
+            if (!fx.is_span_effect()) {
+              append_adj_effect(fx);
+            }
+          }
         }
         CompositorLayerDesc graded_desc;
         graded_desc.track = q.track;
-        graded_desc.clip = q.clips.front().clip->id;
-        graded_desc.layer = q.clips.front().clip->layer;
+        graded_desc.clip = adj_clip.id;
+        graded_desc.layer = adj_clip.layer;
+        graded_desc.clip_timeline_start = adj_clip.timeline_start;
+        if (effect_params_ != nullptr && &spec == &root_spec_) {
+          if (const std::optional<EvaluatedLayerParams> lp =
+                  effect_params_->eval_layer(q.track, adj_clip.id, adj_local_ms);
+              lp.has_value()) {
+            graded_desc.transform = lp->transform;
+            graded_desc.opacity = lp->opacity;
+            graded_desc.crop = lp->crop;
+            graded_desc.blend_mode = lp->blend_mode;
+          }
+        }
         pending.push_back(PendingLayer{current, graded_desc});
         continue;
       }
@@ -651,38 +733,48 @@ class PlanCompiler {
         continue;
       }
       PortRef layer_out = compiled->output;
+      CompositorLayerDesc desc = make_compiled_layer_desc(spec, q.track, *compiled, pts);
 
       if (modifier != nullptr && modifier->matte_source_track.has_value()) {
         const std::optional<TrackCompiled> matte =
             compile_track(spec, *modifier->matte_source_track, pts, eff_logical_w, eff_logical_h);
+        MaskApplyOp mask_op;
+        mask_op.mode = modifier->matte_mode;
+        mask_op.canvas_width = spec.canvas_width;
+        mask_op.canvas_height = spec.canvas_height;
+        mask_op.logical_canvas_width = eff_logical_w;
+        mask_op.logical_canvas_height = eff_logical_h;
+        mask_op.content_layer = desc;
+
+        std::vector<PortRef> mask_inputs;
         if (matte.has_value()) {
-          const PortRef matte_ref{matte->output.node, modifier->matte_source_port};
-          MaskApplyOp mask_op;
-          mask_op.invert = modifier->matte_invert;
-          layer_out = PortRef{add_node({layer_out, matte_ref}, mask_op, 1), 0};
+          const PortIndex requested_port = modifier->matte_source_port;
+          const PortIndex avail_ports =
+              (matte->output.node < plan_.nodes.size())
+                  ? plan_.nodes[matte->output.node].output_count
+                  : PortIndex{1};
+          const PortIndex safe_port =
+              (requested_port < avail_ports) ? requested_port : PortIndex{0};
+          mask_op.matte_layer =
+              make_compiled_layer_desc(spec, *modifier->matte_source_track, *matte, pts);
+          mask_inputs = {layer_out, PortRef{matte->output.node, safe_port}};
+        } else {
+          mask_inputs = {layer_out};
         }
+        layer_out = PortRef{add_node(std::move(mask_inputs), std::move(mask_op), 1), 0};
+
+        // 经过 MaskApplyOp 输出的图层已在画布空间完成自身 transform/crop/opacity 归一化，
+        // 必须标记 is_transition_output = true，防止外层 CompositorOp 二次叠加主片段变换。
+        CompositorLayerDesc normalized_desc;
+        normalized_desc.track = desc.track;
+        normalized_desc.clip = desc.clip;
+        normalized_desc.layer = desc.layer;
+        normalized_desc.clip_timeline_start = desc.clip_timeline_start;
+        normalized_desc.blend_mode = desc.blend_mode;
+        normalized_desc.is_transition_output = true;
+        desc = normalized_desc;
       }
 
-      CompositorLayerDesc desc;
-      desc.track = q.track;
-      desc.clip = compiled->primary_clip;
-      desc.layer = compiled->layer;
-      desc.clip_timeline_start = compiled->clip_timeline_start;
-      desc.sizing_mode = compiled->sizing_mode;
-      desc.tex_scale = compiled->tex_scale;
-      desc.is_transition_output = compiled->is_transition_output;
-      if (!desc.is_transition_output && effect_params_ != nullptr && &spec == &root_spec_) {
-        const double local_ms =
-            static_cast<double>((pts - desc.clip_timeline_start).count()) / 1'000'000.0;
-        if (const std::optional<EvaluatedLayerParams> lp =
-                effect_params_->eval_layer(q.track, compiled->primary_clip, local_ms);
-            lp.has_value()) {
-          desc.transform = lp->transform;
-          desc.opacity = lp->opacity;
-          desc.crop = lp->crop;
-          desc.blend_mode = lp->blend_mode;
-        }
-      }
       pending.push_back(PendingLayer{layer_out, desc});
     }
 
@@ -696,7 +788,7 @@ class PlanCompiler {
   const EffectParams* effect_params_ = nullptr;
   RenderPlan plan_;
   std::vector<const SequenceSpec*> visited_specs_;
-  std::unordered_map<TrackMemoKey, TrackCompiled, TrackMemoHash> track_memo_;
+  std::unordered_map<TrackMemoKey, std::optional<TrackCompiled>, TrackMemoHash> compiled_tracks_;
 };
 
 }  // namespace

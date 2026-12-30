@@ -698,6 +698,115 @@ void composite_layer_into_output(const OutputCanvas& canvas, const hal::RenderLa
   composite_layer_affine(canvas, layer);
 }
 
+struct MaskLayerSampler {
+  ResolvedLayer layer{};
+  float ia = 1.0F;
+  float ib = 0.0F;
+  float ic = 0.0F;
+  float id = 1.0F;
+  std::int32_t sw_max = 0;
+  std::int32_t sh_max = 0;
+  bool active = false;
+};
+
+core::ErrorCode validate_and_resolve_mask_layer(const hal::RenderLayer& input,
+                                                MaskLayerSampler& out) noexcept {
+  out = {};
+  if (!input.texture.valid()) {
+    return core::ErrorCode::none;
+  }
+  const auto* tex = input.texture.as<hal::GpuTexture>();
+  if (tex == nullptr || tex->native_texture == nullptr || tex->width == 0 || tex->height == 0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (tex->kind != hal::TextureKind::cpu_buffer || !contains(kOutputFormats, tex->format)) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  const float opacity = std::clamp(input.opacity, 0.0F, 1.0F);
+  const float crop_u0 = std::clamp(input.crop_rect[0], 0.0F, 1.0F);
+  const float crop_v0 = std::clamp(input.crop_rect[1], 0.0F, 1.0F);
+  const float crop_u1 = std::clamp(input.crop_rect[2], 0.0F, 1.0F);
+  const float crop_v1 = std::clamp(input.crop_rect[3], 0.0F, 1.0F);
+  const float m00 = input.transform[0];
+  const float m10 = input.transform[1];
+  const float m01 = input.transform[4];
+  const float m11 = input.transform[5];
+  const float det = m00 * m11 - m01 * m10;
+  if (opacity <= 0.0F || crop_u1 <= crop_u0 || crop_v1 <= crop_v0 || std::abs(det) < 1e-8F) {
+    return core::ErrorCode::none;
+  }
+
+  out.layer.source_pixels = static_cast<const std::uint8_t*>(tex->native_texture);
+  out.layer.source_width = tex->width;
+  out.layer.source_height = tex->height;
+  out.layer.source_is_rgba = (tex->format == hal::PixelFormat::rgba8);
+  out.layer.source_is_straight = (tex->color.alpha == hal::AlphaMode::straight);
+  out.layer.m00 = m00;
+  out.layer.m10 = m10;
+  out.layer.m01 = m01;
+  out.layer.m11 = m11;
+  out.layer.tx = input.transform[12];
+  out.layer.ty = input.transform[13];
+  out.layer.opacity = opacity;
+  out.layer.crop_x0 = crop_u0 * static_cast<float>(tex->width);
+  out.layer.crop_y0 = crop_v0 * static_cast<float>(tex->height);
+  out.layer.crop_x1 = crop_u1 * static_cast<float>(tex->width);
+  out.layer.crop_y1 = crop_v1 * static_cast<float>(tex->height);
+
+  const float inv_det = 1.0F / det;
+  out.ia = m11 * inv_det;
+  out.ib = -m01 * inv_det;
+  out.ic = -m10 * inv_det;
+  out.id = m00 * inv_det;
+  out.sw_max = static_cast<std::int32_t>(tex->width - 1U);
+  out.sh_max = static_cast<std::int32_t>(tex->height - 1U);
+  out.active = true;
+  return core::ErrorCode::none;
+}
+
+inline bool sample_mask_layer_bgra(const MaskLayerSampler& sampler, float px, float py,
+                                   float out[4]) noexcept {
+  if (!sampler.active) {
+    out[0] = 0.0F;
+    out[1] = 0.0F;
+    out[2] = 0.0F;
+    out[3] = 0.0F;
+    return false;
+  }
+  const float dx = px - sampler.layer.tx;
+  const float dy = py - sampler.layer.ty;
+  const float sx = sampler.ia * dx + sampler.ib * dy;
+  const float sy = sampler.ic * dx + sampler.id * dy;
+  if (sx < sampler.layer.crop_x0 || sx >= sampler.layer.crop_x1 || sy < sampler.layer.crop_y0 ||
+      sy >= sampler.layer.crop_y1) {
+    out[0] = 0.0F;
+    out[1] = 0.0F;
+    out[2] = 0.0F;
+    out[3] = 0.0F;
+    return false;
+  }
+  sample_bilinear_premult(sampler.layer, sx, sy, sampler.sw_max, sampler.sh_max, out);
+  return true;
+}
+
+inline float compute_mask_weight_bgra(const float mp[4], hal::MaskMode mode) noexcept {
+  constexpr float kInv255 = 1.0F / 255.0F;
+  switch (mode) {
+    case hal::MaskMode::alpha:
+      return std::clamp(mp[3] * kInv255, 0.0F, 1.0F);
+    case hal::MaskMode::inv_alpha:
+      return 1.0F - std::clamp(mp[3] * kInv255, 0.0F, 1.0F);
+    case hal::MaskMode::luma:
+      return std::clamp((0.2126F * mp[2] + 0.7152F * mp[1] + 0.0722F * mp[0]) * kInv255, 0.0F,
+                        1.0F);
+    case hal::MaskMode::inv_luma:
+      return 1.0F - std::clamp((0.2126F * mp[2] + 0.7152F * mp[1] + 0.0722F * mp[0]) * kInv255,
+                               0.0F, 1.0F);
+  }
+  return 0.0F;
+}
+
 }  // namespace
 
 core::SerialExecutor& DesktopGpuContext::executor() noexcept { return strand_; }
@@ -803,6 +912,110 @@ core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
     }
     const bool dst_is_black = skip_initial_clear && (layer_index == first_active);
     composite_layer_into_output(canvas, layer, dst_is_black);
+  }
+
+  hal::RenderResult result;
+  result.frame = core::FrameRef(std::move(handle));
+  result.completion_fence = 0;
+  result.render_latency = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now() - started);
+  latency_ = result.render_latency;
+  co_return result;
+}
+
+core::Task<core::Expected<hal::RenderResult>> DesktopCpuRenderer::render(
+    const hal::MaskApplyRequest& request, const core::VideoToken& token) {
+  if (token.cancelled()) {
+    co_return core::Expected<hal::RenderResult>(core::ErrorCode::cancelled);
+  }
+
+  hal::TextureDescriptor out_desc = request.output;
+  if (out_desc.width == 0 || out_desc.height == 0 || out_desc.width > kMaxTextureSize ||
+      out_desc.height > kMaxTextureSize) {
+    co_return core::Expected<hal::RenderResult>(core::ErrorCode::invalid_argument);
+  }
+  if (!contains(kOutputFormats, out_desc.format) ||
+      out_desc.kind != hal::TextureKind::cpu_buffer) {
+    co_return core::Expected<hal::RenderResult>(core::ErrorCode::unsupported_format);
+  }
+  if (request.output_color.transfer != hal::TransferFunction::unspecified &&
+      !contains(kTransferFunctions, request.output_color.transfer)) {
+    co_return core::Expected<hal::RenderResult>(core::ErrorCode::unsupported_format);
+  }
+  out_desc.format = hal::PixelFormat::bgra8;
+
+  MaskLayerSampler content_sampler{};
+  if (const core::ErrorCode err =
+          validate_and_resolve_mask_layer(request.content, content_sampler);
+      err != core::ErrorCode::none) {
+    co_return core::Expected<hal::RenderResult>(err);
+  }
+  MaskLayerSampler matte_sampler{};
+  if (const core::ErrorCode err = validate_and_resolve_mask_layer(request.matte, matte_sampler);
+      err != core::ErrorCode::none) {
+    co_return core::Expected<hal::RenderResult>(err);
+  }
+
+  const auto started = std::chrono::steady_clock::now();
+  core::BufferHandle handle = context_.texture_pool(out_desc).acquire();
+  if (!handle.valid()) {
+    co_return core::Expected<hal::RenderResult>(core::ErrorCode::render_failed);
+  }
+  auto* output = hal::texture_storage_cast<DesktopTexture>(handle.data());
+  output->native_texture = output->pixels.data();
+  output->completion_fence = 0;
+  output->color = request.output_color;
+  output->color.alpha = hal::AlphaMode::premultiplied;
+
+  const std::size_t out_w = out_desc.width;
+  const std::size_t out_h = out_desc.height;
+  auto* words = reinterpret_cast<std::uint32_t*>(output->pixels.data());
+  std::fill_n(words, out_w * out_h, 0x00000000U);
+
+  const bool matte_zero_kills_all =
+      !matte_sampler.active &&
+      (request.mode == hal::MaskMode::alpha || request.mode == hal::MaskMode::luma);
+  if (content_sampler.active && !matte_zero_kills_all) {
+    const ResolvedLayer& cl = content_sampler.layer;
+    const float sw = static_cast<float>(cl.source_width);
+    const float sh = static_cast<float>(cl.source_height);
+    const float cx[4] = {cl.tx, cl.m00 * sw + cl.tx, cl.m01 * sh + cl.tx,
+                         cl.m00 * sw + cl.m01 * sh + cl.tx};
+    const float cy[4] = {cl.ty, cl.m10 * sw + cl.ty, cl.m11 * sh + cl.ty,
+                         cl.m10 * sw + cl.m11 * sh + cl.ty};
+    const std::int64_t x_begin = std::max<std::int64_t>(
+        0, static_cast<std::int64_t>(std::floor(std::min({cx[0], cx[1], cx[2], cx[3]}))));
+    const std::int64_t x_end = std::min<std::int64_t>(
+        static_cast<std::int64_t>(out_w),
+        static_cast<std::int64_t>(std::ceil(std::max({cx[0], cx[1], cx[2], cx[3]}))));
+    const std::int64_t y_begin = std::max<std::int64_t>(
+        0, static_cast<std::int64_t>(std::floor(std::min({cy[0], cy[1], cy[2], cy[3]}))));
+    const std::int64_t y_end = std::min<std::int64_t>(
+        static_cast<std::int64_t>(out_h),
+        static_cast<std::int64_t>(std::ceil(std::max({cy[0], cy[1], cy[2], cy[3]}))));
+
+    for (std::int64_t y = y_begin; y < y_end; ++y) {
+      const float py = static_cast<float>(y) + 0.5F;
+      std::uint8_t* dst_row = output->pixels.data() + static_cast<std::size_t>(y) * out_w * 4U;
+      for (std::int64_t x = x_begin; x < x_end; ++x) {
+        const float px = static_cast<float>(x) + 0.5F;
+        float cp[4];
+        if (!sample_mask_layer_bgra(content_sampler, px, py, cp)) {
+          continue;
+        }
+        float mp[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+        static_cast<void>(sample_mask_layer_bgra(matte_sampler, px, py, mp));
+        const float w = compute_mask_weight_bgra(mp, request.mode);
+        if (w <= 0.0F) {
+          continue;
+        }
+        std::uint8_t* dp = dst_row + static_cast<std::size_t>(x) * 4U;
+        dp[0] = clamp_u8(static_cast<int>(std::lround(cp[0] * w)));
+        dp[1] = clamp_u8(static_cast<int>(std::lround(cp[1] * w)));
+        dp[2] = clamp_u8(static_cast<int>(std::lround(cp[2] * w)));
+        dp[3] = clamp_u8(static_cast<int>(std::lround(cp[3] * w)));
+      }
+    }
   }
 
   hal::RenderResult result;
