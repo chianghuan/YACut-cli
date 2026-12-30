@@ -429,7 +429,9 @@ TEST(shader_compiler, BareSourceDirectoriesMatchPrecompiledYafxReflectionAndGpuR
     EXPECT_EQ(sm.shader_textures(""), ym.shader_textures(""));
     EXPECT_EQ(src_pkg.value().shaders.size(), yafx_pkg.value().shaders.size());
     EXPECT_FALSE(src_pkg.value().entry_shader.vulkan_spv.empty());
+#if defined(__APPLE__) || (defined(YACUT_HAS_SPIRV_CROSS_MSL) && YACUT_HAS_SPIRV_CROSS_MSL)
     EXPECT_FALSE(src_pkg.value().entry_shader.metal_msl.empty());
+#endif
 
     for (const auto& [sname, _] : ym.shaders) {
       ASSERT_TRUE(sm.shaders.contains(sname));
@@ -437,7 +439,9 @@ TEST(shader_compiler, BareSourceDirectoriesMatchPrecompiledYafxReflectionAndGpuR
       EXPECT_EQ(sm.shader_textures(sname), ym.shader_textures(sname));
       ASSERT_TRUE(src_pkg.value().shaders.contains(sname));
       EXPECT_FALSE(src_pkg.value().shaders.at(sname).vulkan_spv.empty());
+#if defined(__APPLE__) || (defined(YACUT_HAS_SPIRV_CROSS_MSL) && YACUT_HAS_SPIRV_CROSS_MSL)
       EXPECT_FALSE(src_pkg.value().shaders.at(sname).metal_msl.empty());
+#endif
     }
   }
 

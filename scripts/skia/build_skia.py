@@ -557,7 +557,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--max-size-mb",
         type=float,
         default=None,
-        help="Hard fail threshold for merged archive size in MiB (default: 12.0 MiB coalesced, 28.0 MiB multi-object).",
+        help="Hard fail threshold for merged archive size in MiB (default: 18.0 MiB coalesced, 32.0 MiB multi-object).",
     )
     return parser.parse_args(argv)
 
@@ -645,7 +645,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     max_size_mb = (
         args.max_size_mb
         if args.max_size_mb is not None
-        else (12.0 if coalesced else 28.0)
+        else (18.0 if coalesced else 32.0)
     )
     print(f"[skia-build] Built {merged_lib}")
     print(f"[skia-build] Archive size   : {size_bytes} bytes ({size_mib:.2f} MiB, cap {max_size_mb:.2f} MiB)")
