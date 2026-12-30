@@ -163,6 +163,9 @@ class PlanCompiler {
     std::vector<std::uint32_t> cuts;
     cuts.reserve(span_effects.size() * 2U);
     for (const ClipEffectSpec* fx : span_effects) {
+      if (!fx->span_start.has_value() || !fx->span_end.has_value()) {
+        continue;
+      }
       cuts.push_back(*fx->span_start);
       cuts.push_back(*fx->span_end);
     }
@@ -178,6 +181,9 @@ class PlanCompiler {
       }
       std::vector<const ClipEffectSpec*> active;
       for (const ClipEffectSpec* fx : span_effects) {
+        if (!fx->span_start.has_value() || !fx->span_end.has_value()) {
+          continue;
+        }
         if (*fx->span_start <= seg_lo && seg_hi <= *fx->span_end) {
           active.push_back(fx);
         }
@@ -761,7 +767,7 @@ class PlanCompiler {
         } else {
           mask_inputs = {layer_out};
         }
-        layer_out = PortRef{add_node(std::move(mask_inputs), std::move(mask_op), 1), 0};
+        layer_out = PortRef{add_node(std::move(mask_inputs), mask_op, 1), 0};
 
         // 经过 MaskApplyOp 输出的图层已在画布空间完成自身 transform/crop/opacity 归一化，
         // 必须标记 is_transition_output = true，防止外层 CompositorOp 二次叠加主片段变换。

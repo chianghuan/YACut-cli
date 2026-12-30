@@ -118,8 +118,9 @@ void write_solid_bmp(const std::filesystem::path& path, std::uint32_t width, std
     buf[off + 3] = static_cast<std::uint8_t>((v >> 24U) & 0xFFU);
   };
   auto put_u16 = [&](std::size_t off, std::uint16_t v) {
-    buf[off + 0] = static_cast<std::uint8_t>(v & 0xFFU);
-    buf[off + 1] = static_cast<std::uint8_t>((v >> 8U) & 0xFFU);
+    const std::uint32_t vu = static_cast<std::uint32_t>(v);
+    buf[off + 0] = static_cast<std::uint8_t>(vu & 0xFFU);
+    buf[off + 1] = static_cast<std::uint8_t>((vu >> 8U) & 0xFFU);
   };
   put_u32(2, file_size);
   put_u32(10, 54U);
@@ -137,7 +138,7 @@ void write_solid_bmp(const std::filesystem::path& path, std::uint32_t width, std
       row[x * 3U + 2] = r;
     }
   }
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  std::ofstream out(path, std::ios::binary);
   out.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
 }
 
@@ -242,7 +243,7 @@ void verify_gpu_mask_modes_and_hdr(hal::IRenderer& renderer) {
   // 上传 4x4 直通线性数据纹理到 RGBA16F：利用 ColorConvert (TransferFunction::linear -> linear)。
   auto make_linear_rgba16f = [&](std::uint8_t r, std::uint8_t g, std::uint8_t b,
                                  std::uint8_t a) -> core::FrameRef {
-    std::vector<std::uint8_t> raw(4U * 4U * 4U, 0U);
+    std::vector<std::uint8_t> raw(std::size_t{4} * 4U * 4U, 0U);
     for (std::size_t i = 0; i < 16U; ++i) {
       raw[i * 4U + 0U] = b;
       raw[i * 4U + 1U] = g;
@@ -339,7 +340,7 @@ void verify_gpu_mask_modes_and_hdr(hal::IRenderer& renderer) {
     auto probed = core::sync_wait(comp_renderer->render(probe_req, core::VideoToken{}));
     ASSERT_TRUE(probed.has_value());
 
-    std::vector<std::uint8_t> rb_bytes(4U * 4U * 4U, 0U);
+    std::vector<std::uint8_t> rb_bytes(std::size_t{4} * 4U * 4U, 0U);
     hal::ReadbackTarget rb{
         .data = rb_bytes.data(),
         .stride = 16U,
@@ -438,8 +439,8 @@ TEST(MaskApply, CpuRendererFourModesPrecisionAndCanvasTransformAlignment) {
     ASSERT_TRUE(out_tex != nullptr);
     const auto* px = static_cast<const std::uint8_t*>(out_tex->native_texture);
 
-    const std::uint8_t* outside = px + (1U * 8U + 1U) * 4U;
-    const std::uint8_t* inside = px + (6U * 8U + 6U) * 4U;
+    const std::uint8_t* outside = px + (std::size_t{1} * 8U + 1U) * 4U;
+    const std::uint8_t* inside = px + (std::size_t{6} * 8U + 6U) * 4U;
 
     EXPECT_NEAR(outside[0], static_cast<int>(std::lround(200.0F * 0.8F * tc.w_outside)), 1);
     EXPECT_NEAR(outside[1], static_cast<int>(std::lround(150.0F * 0.8F * tc.w_outside)), 1);
@@ -923,7 +924,8 @@ TEST(MaskApply, AdjustmentLayerGradesLowerTracksWithYafxAndLeavesUpperTrackUntou
   auto ungraded = ed->grabber().grab(500ms);
   ASSERT_TRUE(ungraded.has_value());
   const std::uint8_t* ug_center =
-      ungraded.value().pixels.data() + 60U * ungraded.value().stride + 80U * 4U;
+      ungraded.value().pixels.data() + std::size_t{60} * ungraded.value().stride +
+      std::size_t{80} * 4U;
   EXPECT_NEAR(ug_center[2], ug_center[0], 3);
 
   // t = 1500ms（调节层生效）：下层左半轨 (x=40) 与右半轨 (x=120) 均被收口合图并染成明显暖红（R 远高于 B），
@@ -931,14 +933,17 @@ TEST(MaskApply, AdjustmentLayerGradesLowerTracksWithYafxAndLeavesUpperTrackUntou
   auto graded = ed->grabber().grab(1500ms);
   ASSERT_TRUE(graded.has_value());
   const std::uint8_t* gr_left =
-      graded.value().pixels.data() + 60U * graded.value().stride + 40U * 4U;
+      graded.value().pixels.data() + std::size_t{60} * graded.value().stride +
+      std::size_t{40} * 4U;
   const std::uint8_t* gr_right =
-      graded.value().pixels.data() + 60U * graded.value().stride + 120U * 4U;
+      graded.value().pixels.data() + std::size_t{60} * graded.value().stride +
+      std::size_t{120} * 4U;
   EXPECT_TRUE(static_cast<int>(gr_left[2]) - static_cast<int>(gr_left[0]) > 60);
   EXPECT_TRUE(static_cast<int>(gr_right[2]) - static_cast<int>(gr_right[0]) > 55);
 
   const std::uint8_t* top_badge =
-      graded.value().pixels.data() + 10U * graded.value().stride + 10U * 4U;
+      graded.value().pixels.data() + std::size_t{10} * graded.value().stride +
+      std::size_t{10} * 4U;
   EXPECT_TRUE(top_badge[0] < 15U);
   EXPECT_TRUE(top_badge[1] > 225U);
   EXPECT_TRUE(top_badge[2] < 15U);
@@ -950,7 +955,8 @@ TEST(MaskApply, AdjustmentLayerGradesLowerTracksWithYafxAndLeavesUpperTrackUntou
   auto bypassed = ed->grabber().grab(1500ms);
   ASSERT_TRUE(bypassed.has_value());
   const std::uint8_t* bp_right =
-      bypassed.value().pixels.data() + 60U * bypassed.value().stride + 120U * 4U;
+      bypassed.value().pixels.data() + std::size_t{60} * bypassed.value().stride +
+      std::size_t{120} * 4U;
   EXPECT_NEAR(bp_right[2], bp_right[0], 3);
 }
 

@@ -69,7 +69,7 @@ bool contains(const std::array<T, N>& values, T value) noexcept {
 }
 
 inline std::uint32_t swap_rb_u32(std::uint32_t px) noexcept {
-  return (px & 0xFF00FF00U) | ((px & 0x000000FFU) << 16) | ((px & 0x00FF0000U) >> 16);
+  return (px & 0xFF00FF00U) | ((px & 0x000000FFU) << 16U) | ((px & 0x00FF0000U) >> 16U);
 }
 
 inline std::uint8_t clamp_u8(int v) noexcept {

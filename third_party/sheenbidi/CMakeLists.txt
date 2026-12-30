@@ -11,8 +11,11 @@ target_include_directories(yacut_sheenbidi
     "${CMAKE_CURRENT_SOURCE_DIR}/Source"
 )
 
-target_compile_definitions(yacut_sheenbidi PRIVATE
-  SB_CONFIG_UNITY
+target_compile_definitions(yacut_sheenbidi
+  PUBLIC
+    SB_PUBLIC=
+  PRIVATE
+    SB_CONFIG_UNITY
 )
 
 set_target_properties(yacut_sheenbidi PROPERTIES

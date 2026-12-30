@@ -137,20 +137,26 @@ std::vector<ResolvedCharStyle> build_char_styles(std::size_t cp_count,
     const std::uint32_t e = std::min(sp.end, max_cp);
     for (std::uint32_t i = s; i < e; ++i) {
       auto& w = work[i];
-      if (sp.font_asset_id) w.r.font_asset_id = *sp.font_asset_id;
-      if (sp.font_family) w.r.font_family = *sp.font_family;
-      if (sp.font_weight) w.r.font_weight = *sp.font_weight;
-      if (sp.italic) w.r.italic = *sp.italic;
-      if (sp.underline) w.r.underline = *sp.underline;
-      if (sp.strikethrough) w.r.strikethrough = *sp.strikethrough;
-      if (sp.font_size) w.explicit_size = *sp.font_size;
-      if (sp.font_size_scale) w.size_scale = *sp.font_size_scale;
-      if (sp.color) w.r.color = *sp.color;
-      if (sp.stroke_color) w.r.stroke_color = *sp.stroke_color;
-      if (sp.stroke_width) w.r.stroke_width = *sp.stroke_width;
-      if (sp.background_color) w.r.background_color = *sp.background_color;
-      if (sp.baseline_offset) w.r.baseline_offset = *sp.baseline_offset;
-      if (sp.effect_port) w.r.effect_port = *sp.effect_port;
+      if (sp.font_asset_id.has_value()) {
+        w.r.font_asset_id = sp.font_asset_id.value_or(std::string{});
+      }
+      if (sp.font_family.has_value()) {
+        w.r.font_family = sp.font_family.value_or(std::string{});
+      }
+      w.r.font_weight = sp.font_weight.value_or(w.r.font_weight);
+      w.r.italic = sp.italic.value_or(w.r.italic);
+      w.r.underline = sp.underline.value_or(w.r.underline);
+      w.r.strikethrough = sp.strikethrough.value_or(w.r.strikethrough);
+      if (sp.font_size.has_value()) {
+        w.explicit_size = sp.font_size;
+      }
+      w.size_scale = sp.font_size_scale.value_or(w.size_scale);
+      w.r.color = sp.color.value_or(w.r.color);
+      w.r.stroke_color = sp.stroke_color.value_or(w.r.stroke_color);
+      w.r.stroke_width = sp.stroke_width.value_or(w.r.stroke_width);
+      w.r.background_color = sp.background_color.value_or(w.r.background_color);
+      w.r.baseline_offset = sp.baseline_offset.value_or(w.r.baseline_offset);
+      w.r.effect_port = sp.effect_port.value_or(w.r.effect_port);
     }
   }
 

@@ -44,9 +44,10 @@
 namespace {
 
 float f16_to_f32(std::uint16_t h) noexcept {
-  const std::uint32_t sign = (static_cast<std::uint32_t>(h & 0x8000U)) << 16U;
-  const std::uint32_t exp = (h >> 10U) & 0x1FU;
-  const std::uint32_t mant = h & 0x03FFU;
+  const std::uint32_t hu = static_cast<std::uint32_t>(h);
+  const std::uint32_t sign = (hu & 0x8000U) << 16U;
+  const std::uint32_t exp = (hu >> 10U) & 0x1FU;
+  const std::uint32_t mant = hu & 0x03FFU;
   std::uint32_t bits = 0;
   if (exp == 0U) {
     if (mant == 0U) {
@@ -76,8 +77,9 @@ struct ByteWriter {
 
   void u8(std::uint8_t v) { data.push_back(v); }
   void u16(std::uint16_t v) {
-    data.push_back(static_cast<std::uint8_t>((v >> 8U) & 0xFFU));
-    data.push_back(static_cast<std::uint8_t>(v & 0xFFU));
+    const std::uint32_t vu = static_cast<std::uint32_t>(v);
+    data.push_back(static_cast<std::uint8_t>((vu >> 8U) & 0xFFU));
+    data.push_back(static_cast<std::uint8_t>(vu & 0xFFU));
   }
   void i16(std::int16_t v) { u16(static_cast<std::uint16_t>(v)); }
   void u24(std::uint32_t v) {
@@ -545,8 +547,8 @@ TEST(SkiaVectorBackend, SvgStyleInlinerSpecificityAndInlinePrecedence) {
   EXPECT_EQ(static_cast<int>(std::lround(doc_res.value().intrinsic_width())), 180);
   EXPECT_EQ(static_cast<int>(std::lround(doc_res.value().intrinsic_height())), 60);
 
-  std::vector<std::uint8_t> bgra(180U * 60U * 4U, 0U);
-  ASSERT_TRUE(doc_res.value().rasterize_bgra8_straight(bgra.data(), 180U, 60U, 180U * 4U));
+  std::vector<std::uint8_t> bgra(std::size_t{180} * 60U * 4U, 0U);
+  ASSERT_TRUE(doc_res.value().rasterize_bgra8_straight(bgra.data(), 180U, 60U, std::size_t{180} * 4U));
 
   auto px = [&](std::uint32_t x, std::uint32_t y) {
     return &bgra[(static_cast<std::size_t>(y) * 180U + x) * 4U];
@@ -585,7 +587,7 @@ TEST(SkiaVectorBackend, SkottieMultiFrameRandomSeekDeterminism) {
   EXPECT_EQ(static_cast<int>(anim.height()), 60);
   EXPECT_EQ(static_cast<int>(std::lround(anim.total_frames())), 30);
 
-  const std::size_t frame_bytes = 120U * 60U * 4U;
+  const std::size_t frame_bytes = std::size_t{120} * 60U * 4U;
   std::vector<std::uint8_t> f0_first(frame_bytes), f15_first(frame_bytes), f27_first(frame_bytes);
   std::vector<std::uint8_t> f0_after(frame_bytes), f15_after(frame_bytes), f27_after(frame_bytes);
 
@@ -612,7 +614,7 @@ TEST(SkiaVectorBackend, SkottieMultiFrameRandomSeekDeterminism) {
                                     yacut::core::PixelFormat::bgra8,
                                     yacut::hal::AlphaMode::straight));
   // Center pixel at frame 15 (x=60, y=30) must be green.
-  const std::uint8_t* center = &scene_buf[(30U * 120U + 60U) * 4U];
+  const std::uint8_t* center = &scene_buf[(std::size_t{30} * 120U + 60U) * 4U];
   EXPECT_TRUE(center[1] > 180U);
   EXPECT_EQ(center[3], 255U);
 }
@@ -634,8 +636,10 @@ TEST(SkiaVectorBackend, ColrV0AndColrV1GradientCompositeGlyphsEndToEnd) {
     bool saw_green_center = false;
     for (int y = 0; y < bmp->height; ++y) {
       for (int x = 0; x < bmp->width; ++x) {
-        const std::uint8_t* p =
-            &bmp->premul_rgba8[static_cast<std::size_t>((y * bmp->width + x) * 4)];
+        const std::uint8_t* p = &bmp->premul_rgba8[(static_cast<std::size_t>(y) *
+                                                    static_cast<std::size_t>(bmp->width) +
+                                                    static_cast<std::size_t>(x)) *
+                                                   4U];
         if (p[3] > 240U && p[0] > 220U && p[1] < 30U && p[2] < 30U) {
           saw_red_border = true;
         }
@@ -660,13 +664,11 @@ TEST(SkiaVectorBackend, ColrV0AndColrV1GradientCompositeGlyphsEndToEnd) {
     ASSERT_TRUE(grad_bmp.has_value());
     ASSERT_TRUE(grad_bmp->width >= 50 && grad_bmp->height >= 50);
 
-    const int mid_y = grad_bmp->height / 2;
-    const std::uint8_t* left_px =
-        &grad_bmp->premul_rgba8[static_cast<std::size_t>((mid_y * grad_bmp->width + 8) * 4)];
-    const std::uint8_t* mid_px = &grad_bmp->premul_rgba8[static_cast<std::size_t>(
-        (mid_y * grad_bmp->width + grad_bmp->width / 2) * 4)];
-    const std::uint8_t* right_px = &grad_bmp->premul_rgba8[static_cast<std::size_t>(
-        (mid_y * grad_bmp->width + grad_bmp->width - 9) * 4)];
+    const auto mid_y = static_cast<std::size_t>(grad_bmp->height / 2);
+    const auto bmp_w = static_cast<std::size_t>(grad_bmp->width);
+    const std::uint8_t* left_px = &grad_bmp->premul_rgba8[(mid_y * bmp_w + 8U) * 4U];
+    const std::uint8_t* mid_px = &grad_bmp->premul_rgba8[(mid_y * bmp_w + bmp_w / 2U) * 4U];
+    const std::uint8_t* right_px = &grad_bmp->premul_rgba8[(mid_y * bmp_w + bmp_w - 9U) * 4U];
 
     // Left is predominantly Red, middle is interpolated Purple, right is predominantly Blue.
     EXPECT_TRUE(left_px[0] > 180U && left_px[2] < 80U);
@@ -754,7 +756,7 @@ TEST(SkiaVectorBackend, MetalGpuZeroCopyRgba16fHdrUnclippedAndCompositorInterop)
 
     const auto* half_px = static_cast<const std::uint16_t*>(gpu_tex->native_texture);
     // Center pixel (32, 32): HDR super-white {2.5, 1.2, 0.5, 1.0}
-    const std::uint16_t* c = &half_px[(32U * 64U + 32U) * 4U];
+    const std::uint16_t* c = &half_px[(std::size_t{32} * 64U + 32U) * 4U];
     const float r = f16_to_f32(c[0]);
     const float g = f16_to_f32(c[1]);
     const float b = f16_to_f32(c[2]);
@@ -765,7 +767,7 @@ TEST(SkiaVectorBackend, MetalGpuZeroCopyRgba16fHdrUnclippedAndCompositorInterop)
     EXPECT_TRUE(a > 0.99F && a < 1.01F);
 
     // Corner pixel (2, 2): transparent clear (0, 0, 0, 0)
-    const std::uint16_t* corner = &half_px[(2U * 64U + 2U) * 4U];
+    const std::uint16_t* corner = &half_px[(std::size_t{2} * 64U + 2U) * 4U];
     EXPECT_EQ(corner[3], 0U);
   }
 
@@ -806,12 +808,12 @@ TEST(SkiaVectorBackend, MetalGpuZeroCopyRgba16fHdrUnclippedAndCompositorInterop)
     ASSERT_TRUE(comp_res.has_value());
     ASSERT_TRUE(comp_res.value().frame.valid());
 
-    std::vector<std::uint8_t> sdr_bgra(64U * 64U * 4U, 0U);
+    std::vector<std::uint8_t> sdr_bgra(std::size_t{64} * 64U * 4U, 0U);
     yacut::hal::ReadbackTarget rb{};
     rb.data = sdr_bgra.data();
     rb.width = 64U;
     rb.height = 64U;
-    rb.stride = 64U * 4U;
+    rb.stride = std::size_t{64} * 4U;
     rb.format = yacut::hal::PixelFormat::bgra8;
     rb.output_color = yacut::hal::ColorInfo{
         yacut::hal::ColorPrimaries::bt709, yacut::hal::TransferFunction::srgb,
@@ -819,7 +821,7 @@ TEST(SkiaVectorBackend, MetalGpuZeroCopyRgba16fHdrUnclippedAndCompositorInterop)
         yacut::hal::BitDepth::bit8, yacut::hal::AlphaMode::premultiplied};
     ASSERT_TRUE(renderer.context().readback(comp_res.value().frame, rb).ok());
 
-    const std::uint8_t* mid = &sdr_bgra[(32U * 64U + 32U) * 4U];
+    const std::uint8_t* mid = &sdr_bgra[(std::size_t{32} * 64U + 32U) * 4U];
     const int b_u8 = static_cast<int>(mid[0]);
     const int g_u8 = static_cast<int>(mid[1]);
     const int r_u8 = static_cast<int>(mid[2]);

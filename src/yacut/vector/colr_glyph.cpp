@@ -319,7 +319,8 @@ bool extract_unscaled_glyph_path(FT_Face face, FT_UInt glyph_id, SkPath& out_pat
   funcs.delta = 0;
 
   out_path.reset();
-  if ((outline.flags & FT_OUTLINE_EVEN_ODD_FILL) != 0) {
+  if ((static_cast<unsigned int>(outline.flags) &
+       static_cast<unsigned int>(FT_OUTLINE_EVEN_ODD_FILL)) != 0U) {
     out_path.setFillType(SkPathFillType::kEvenOdd);
   } else {
     out_path.setFillType(SkPathFillType::kWinding);
@@ -338,16 +339,16 @@ float ft_f2dot14_to_f(FT_F2Dot14 v) noexcept {
 SkColor4f resolve_cpal_color(const FT_Palette_Data& pal_data, const FT_Color* palette,
                              FT_UInt16 color_index, FT_F2Dot14 alpha_f2dot14,
                              const ColrGlyphRequest& req) noexcept {
-  float r = req.fg_r / 255.0F;
-  float g = req.fg_g / 255.0F;
-  float b = req.fg_b / 255.0F;
-  float a = req.fg_a / 255.0F;
+  float r = static_cast<float>(req.fg_r) / 255.0F;
+  float g = static_cast<float>(req.fg_g) / 255.0F;
+  float b = static_cast<float>(req.fg_b) / 255.0F;
+  float a = static_cast<float>(req.fg_a) / 255.0F;
   if (color_index != 0xFFFFU && palette != nullptr && color_index < pal_data.num_palette_entries) {
     const FT_Color& c = palette[color_index];
-    r = c.red / 255.0F;
-    g = c.green / 255.0F;
-    b = c.blue / 255.0F;
-    a = c.alpha / 255.0F;
+    r = static_cast<float>(c.red) / 255.0F;
+    g = static_cast<float>(c.green) / 255.0F;
+    b = static_cast<float>(c.blue) / 255.0F;
+    a = static_cast<float>(c.alpha) / 255.0F;
   }
   return SkColor4f{r, g, b, std::clamp(a * ft_f2dot14_to_f(alpha_f2dot14), 0.0F, 1.0F)};
 }
@@ -485,7 +486,7 @@ void render_colr_v1_paint(ColrV1DrawContext& ctx, SkCanvas* canvas, FT_OpaquePai
   if (depth > kMaxColrRecursionDepth || canvas == nullptr) {
     return;
   }
-  FT_COLR_Paint paint{};
+  FT_COLR_Paint paint{};  // NOLINT(bugprone-invalid-enum-default-initialization)
   if (FT_Get_Paint(ctx.face, opaque_paint, &paint) == 0) {
     return;
   }
@@ -635,7 +636,7 @@ void render_colr_v1_paint(ColrV1DrawContext& ctx, SkCanvas* canvas, FT_OpaquePai
         break;
       }
       // Fast-path: direct anti-aliased drawPath when child paint is PaintSolid.
-      FT_COLR_Paint child_paint{};
+      FT_COLR_Paint child_paint{};  // NOLINT(bugprone-invalid-enum-default-initialization)
       if (FT_Get_Paint(ctx.face, paint.u.glyph.paint, &child_paint) != 0 &&
           child_paint.format == FT_COLR_PAINTFORMAT_SOLID) {
         SkPaint sk_paint;
@@ -777,7 +778,7 @@ std::optional<ColrGlyphBitmap> rasterize_via_sk_typeface_fallback(const ColrGlyp
   out.height = h;
   out.bearing_x = left_px;
   out.bearing_y = -top_px;
-  out.premul_rgba8.assign(static_cast<std::size_t>(w * h * 4), 0U);
+  out.premul_rgba8.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U, 0U);
 
   const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType,
                                              SkColorSpace::MakeSRGB());
@@ -895,7 +896,7 @@ std::optional<ColrGlyphBitmap> rasterize_colr_glyph(const ColrGlyphRequest& requ
       out.height = h;
       out.bearing_x = left_px;
       out.bearing_y = -top_px;
-      out.premul_rgba8.assign(static_cast<std::size_t>(w * h * 4), 0U);
+      out.premul_rgba8.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U, 0U);
 
       const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType,
                                                  SkColorSpace::MakeSRGB());
@@ -949,7 +950,7 @@ std::optional<ColrGlyphBitmap> rasterize_colr_glyph(const ColrGlyphRequest& requ
         }
         const SkColor4f col = resolve_cpal_color(pal_data, palette,
                                                  static_cast<FT_UInt16>(layer_cidx), 16384, request);
-        layers.push_back(LayerItem{std::move(p), col});
+        layers.push_back(LayerItem{p, col});
       }
 
       if (!layers.empty() && !union_bounds.isEmpty()) {
@@ -970,7 +971,8 @@ std::optional<ColrGlyphBitmap> rasterize_colr_glyph(const ColrGlyphRequest& requ
         out.height = h;
         out.bearing_x = left_px;
         out.bearing_y = -top_px;
-        out.premul_rgba8.assign(static_cast<std::size_t>(w * h * 4), 0U);
+        out.premul_rgba8.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U,
+                                0U);
 
         const SkImageInfo info = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType,
                                                    kPremul_SkAlphaType, SkColorSpace::MakeSRGB());

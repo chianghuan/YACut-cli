@@ -530,14 +530,14 @@ struct DraftParams {
   // 键为转场/特效实例 ID（如 "tr_1"）；仅保存与默认值不同的条目（canonical 规范化）。
   std::map<std::string, DraftEffectParams> effects;
 
-  const DraftTrackParams& track_params(const std::string& track_id) const noexcept {
+  const DraftTrackParams& track_params(const std::string& track_id) const {
     static const DraftTrackParams kDefault{};
     const auto it = tracks.find(track_id);
     return it == tracks.end() ? kDefault : it->second;
   }
 
   const DraftClipParams& clip_params(const std::string& track_id,
-                                     const std::string& clip_id) const noexcept {
+                                     const std::string& clip_id) const {
     static const DraftClipParams kDefault{};
     const auto it = clips.find(std::make_pair(track_id, clip_id));
     return it == clips.end() ? kDefault : it->second;

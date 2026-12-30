@@ -179,7 +179,7 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
     return VK_NULL_HANDLE;
   }
 
-  std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+  std::array<VkPipelineShaderStageCreateInfo, 2> stages{};  // NOLINT(bugprone-invalid-enum-default-initialization)
   stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
   stages[0].module = vs;
@@ -213,8 +213,11 @@ VkPipeline create_graphics_pipeline(VkDevice device, VkRenderPass render_pass,
   msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
   VkPipelineColorBlendAttachmentState blend_att{};
-  blend_att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+  blend_att.colorWriteMask =
+      static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_R_BIT) |
+      static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_G_BIT) |
+      static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_B_BIT) |
+      static_cast<VkColorComponentFlags>(VK_COLOR_COMPONENT_A_BIT);
   if (enable_blend) {
     blend_att.blendEnable = VK_TRUE;
     blend_att.colorBlendOp = VK_BLEND_OP_ADD;

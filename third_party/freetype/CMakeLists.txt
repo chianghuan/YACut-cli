@@ -33,8 +33,11 @@ target_include_directories(yacut_freetype SYSTEM PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
 )
 
-target_compile_definitions(yacut_freetype PRIVATE
-  FT2_BUILD_LIBRARY
+target_compile_definitions(yacut_freetype
+  PUBLIC
+    FT_PUBLIC_FUNCTION_ATTRIBUTE=
+  PRIVATE
+    FT2_BUILD_LIBRARY
 )
 
 set_target_properties(yacut_freetype PROPERTIES

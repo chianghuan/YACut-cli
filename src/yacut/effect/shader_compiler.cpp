@@ -110,7 +110,7 @@ bool contains_identifier_token(std::string_view src, std::string_view ident) noe
       while (i < src.size() && is_ident_char(src[i])) {
         ++i;
       }
-      if (src.substr(start, i - start) == ident) {
+      if (std::string_view(src.data() + start, i - start) == ident) {
         return true;
       }
       continue;
@@ -337,24 +337,26 @@ core::Expected<std::string> build_body_only_glsl_source(const ShaderCompileReque
   out += "};\n";
 
   if (req.declared_textures != nullptr) {
-    std::vector<const EffectTextureSlot*> sorted_slots;
-    sorted_slots.reserve(req.declared_textures->size());
-    for (const EffectTextureSlot& slot : *req.declared_textures) {
-      if (!is_valid_glsl_identifier(slot.name)) {
+    const auto& slots = *req.declared_textures;
+    std::vector<std::size_t> sorted_indices;
+    sorted_indices.reserve(slots.size());
+    for (std::size_t idx = 0U; idx < slots.size(); ++idx) {
+      if (!is_valid_glsl_identifier(slots[idx].name)) {
         if (out_err != nullptr) {
-          *out_err = "Invalid GLSL identifier for texture '" + slot.name + "'";
+          *out_err = "Invalid GLSL identifier for texture '" + slots[idx].name + "'";
         }
         return ErrorCode::invalid_argument;
       }
-      sorted_slots.push_back(&slot);
+      sorted_indices.push_back(idx);
     }
-    std::sort(sorted_slots.begin(), sorted_slots.end(),
-              [](const EffectTextureSlot* a, const EffectTextureSlot* b) {
-                return a->binding < b->binding;
+    std::sort(sorted_indices.begin(), sorted_indices.end(),
+              [&](std::size_t ia, std::size_t ib) {
+                return slots[ia].binding < slots[ib].binding;
               });
-    for (const EffectTextureSlot* slot : sorted_slots) {
-      out += "layout(set = 0, binding = " + std::to_string(slot->binding) +
-             ") uniform sampler2D " + slot->name + ";\n";
+    for (const std::size_t idx : sorted_indices) {
+      const EffectTextureSlot& slot = slots[idx];
+      out += "layout(set = 0, binding = " + std::to_string(slot.binding) +
+             ") uniform sampler2D " + slot.name + ";\n";
     }
   } else {
     if (req.effect_kind == EffectKind::filter) {
@@ -1119,7 +1121,7 @@ GlslSourceSyntax detect_glsl_source_syntax(std::string_view glsl_source) noexcep
     ++i;
   }
   static constexpr std::string_view kVersionKw = "version";
-  if (glsl_source.substr(i).starts_with(kVersionKw)) {
+  if (std::string_view(glsl_source.data() + i, glsl_source.size() - i).starts_with(kVersionKw)) {
     const std::size_t after = i + kVersionKw.size();
     if (after == glsl_source.size() || !is_ident_char(glsl_source[after])) {
       return GlslSourceSyntax::full_glsl_450;
@@ -1734,9 +1736,14 @@ core::Expected<CompiledGlslShader> compile_glsl_shader(
       const std::string smp_attr = "[[sampler(" + std::to_string(b) + ")]]";
       if (result.metal_msl.find(tex_attr) == std::string::npos ||
           result.metal_msl.find(smp_attr) == std::string::npos) {
-        push_diagnostic(diagnostics, request.shader_name, 0, 0,
-                        "Generated MSL missing 1:1 binding " + tex_attr + " / " + smp_attr +
-                            " for '" + r_name + "'");
+        std::string msg = "Generated MSL missing 1:1 binding ";
+        msg += tex_attr;
+        msg += " / ";
+        msg += smp_attr;
+        msg += " for '";
+        msg += r_name;
+        msg += '\'';
+        push_diagnostic(diagnostics, request.shader_name, 0, 0, std::move(msg));
         return ErrorCode::unsupported_format;
       }
     }

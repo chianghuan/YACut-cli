@@ -389,23 +389,7 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
         held->push_back(request.matte.texture);
       }
       held->push_back(out_frame);
-      auto completion_guard =
-          std::make_shared<std::shared_ptr<void>>(context_.track_command_completion());
-      [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-        held->clear();
-        completion_guard->reset();
-      }];
-
-      if (async) {
-        seq = context_.next_timeline_value();
-        [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context_.native_shared_event()
-                         value:seq];
-      } else {
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-          done->complete();
-        }];
-      }
-      [cmd commit];
+      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
       committed = true;
     }
 
@@ -418,15 +402,9 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
     } else {
       co_await *done;
     }
-
-    if (token.cancelled()) {
-      co_return core::ErrorCode::cancelled;
-    }
-
-    if (out_desc.kind == hal::TextureKind::cpu_buffer) {
-      if (!MetalGpuContext::readback_to_cpu(out_frame)) {
-        co_return core::ErrorCode::render_failed;
-      }
+    if (const core::ErrorCode err = finalize_offscreen_render_frame(out_desc, token, out_frame);
+        err != core::ErrorCode::none) {
+      co_return err;
     }
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(

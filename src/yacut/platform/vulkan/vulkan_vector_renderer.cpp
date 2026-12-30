@@ -164,10 +164,11 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
     vk_img_info.fImageTiling = VK_IMAGE_TILING_OPTIMAL;
     vk_img_info.fImageLayout = plane.layout;
     vk_img_info.fFormat = plane.format;
-    vk_img_info.fImageUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                   VK_IMAGE_USAGE_SAMPLED_BIT |
-                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    vk_img_info.fImageUsageFlags =
+        static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
+        static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_SAMPLED_BIT) |
+        static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_TRANSFER_SRC_BIT) |
+        static_cast<VkImageUsageFlags>(VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     vk_img_info.fSampleCount = 1;
     vk_img_info.fLevelCount = 1;
     vk_img_info.fCurrentQueueFamily = ctx_impl->graphics_queue_family;
@@ -232,13 +233,15 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
         release_sync_slot(slot);
         co_return core::ErrorCode::render_failed;
       }
-      vk_cmd_transition_image(slot->cmd, plane.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                              VK_PIPELINE_STAGE_TRANSFER_BIT,
-                              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
-                              VK_ACCESS_TRANSFER_READ_BIT);
+      vk_cmd_transition_image(
+          slot->cmd, plane.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT) |
+              static_cast<VkPipelineStageFlags>(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT),
+          VK_PIPELINE_STAGE_TRANSFER_BIT,
+          static_cast<VkAccessFlags>(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) |
+              static_cast<VkAccessFlags>(VK_ACCESS_SHADER_READ_BIT),
+          VK_ACCESS_TRANSFER_READ_BIT);
       VkBufferImageCopy region{};
       region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
       region.imageSubresource.layerCount = 1;
@@ -333,54 +336,62 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
  private:
   template <class Fn>
   void run_on_executor_sync(Fn&& fn) noexcept {
-    if (!context_.valid()) {
+    try {
+      if (!context_.valid()) {
+        return;
+      }
+      if (context_.executor().is_current()) {
+        fn();
+        return;
+      }
+      auto task = [](core::SerialExecutor& ex, Fn f) -> core::Task<void> {
+        co_await core::schedule_on(ex);
+        f();
+      }(context_.executor(), std::forward<Fn>(fn));
+      core::sync_wait(std::move(task));
+    } catch (...) {
       return;
     }
-    if (context_.executor().is_current()) {
-      fn();
-      return;
-    }
-    auto task = [](core::SerialExecutor& ex, Fn f) -> core::Task<void> {
-      co_await core::schedule_on(ex);
-      f();
-    }(context_.executor(), std::forward<Fn>(fn));
-    core::sync_wait(std::move(task));
   }
 
   bool ensure_gr_context_on_executor(VulkanGpuContext::Impl& ctx_impl) noexcept {
-    if (gr_context_ != nullptr) {
-      return true;
-    }
-    skgpu::VulkanGetProc get_proc = [](const char* name, VkInstance inst,
-                                       VkDevice dev) -> PFN_vkVoidFunction {
-      if (dev != VK_NULL_HANDLE && vkGetDeviceProcAddr != nullptr) {
-        if (PFN_vkVoidFunction fn = vkGetDeviceProcAddr(dev, name); fn != nullptr) {
-          return fn;
+    try {
+      if (gr_context_ != nullptr) {
+        return true;
+      }
+      skgpu::VulkanGetProc get_proc = [](const char* name, VkInstance inst,
+                                         VkDevice dev) -> PFN_vkVoidFunction {
+        if (dev != VK_NULL_HANDLE && vkGetDeviceProcAddr != nullptr) {
+          if (PFN_vkVoidFunction fn = vkGetDeviceProcAddr(dev, name); fn != nullptr) {
+            return fn;
+          }
         }
-      }
-      if (vkGetInstanceProcAddr != nullptr) {
-        return vkGetInstanceProcAddr(inst, name);
-      }
-      return reinterpret_cast<PFN_vkVoidFunction>(get_instance_proc_addr(inst, name));
-    };
+        if (vkGetInstanceProcAddr != nullptr) {
+          return vkGetInstanceProcAddr(inst, name);
+        }
+        return reinterpret_cast<PFN_vkVoidFunction>(get_instance_proc_addr(inst, name));
+      };
 
-    vk_extensions_.init(get_proc, ctx_impl.instance, ctx_impl.physical_device, 0, nullptr, 0,
-                        nullptr);
+      vk_extensions_.init(get_proc, ctx_impl.instance, ctx_impl.physical_device, 0, nullptr, 0,
+                          nullptr);
 
-    skgpu::VulkanBackendContext backend_ctx{};
-    backend_ctx.fInstance = ctx_impl.instance;
-    backend_ctx.fPhysicalDevice = ctx_impl.physical_device;
-    backend_ctx.fDevice = ctx_impl.device;
-    backend_ctx.fQueue = ctx_impl.graphics_queue;
-    backend_ctx.fGraphicsQueueIndex = ctx_impl.graphics_queue_family;
-    backend_ctx.fMaxAPIVersion = ctx_impl.instance_api_version;
-    backend_ctx.fVkExtensions = &vk_extensions_;
-    backend_ctx.fGetProc = std::move(get_proc);
+      skgpu::VulkanBackendContext backend_ctx{};
+      backend_ctx.fInstance = ctx_impl.instance;
+      backend_ctx.fPhysicalDevice = ctx_impl.physical_device;
+      backend_ctx.fDevice = ctx_impl.device;
+      backend_ctx.fQueue = ctx_impl.graphics_queue;
+      backend_ctx.fGraphicsQueueIndex = ctx_impl.graphics_queue_family;
+      backend_ctx.fMaxAPIVersion = ctx_impl.instance_api_version;
+      backend_ctx.fVkExtensions = &vk_extensions_;
+      backend_ctx.fGetProc = std::move(get_proc);
 
-    GrContextOptions opts{};
-    std::lock_guard<std::mutex> qlock(ctx_impl.queue_mutex);
-    gr_context_ = GrDirectContexts::MakeVulkan(backend_ctx, opts);
-    return gr_context_ != nullptr;
+      GrContextOptions opts{};
+      std::lock_guard<std::mutex> qlock(ctx_impl.queue_mutex);
+      gr_context_ = GrDirectContexts::MakeVulkan(backend_ctx, opts);
+      return gr_context_ != nullptr;
+    } catch (...) {
+      return false;
+    }
   }
 
   VectorSyncSlot* acquire_sync_slot(VkDevice dev, std::uint32_t queue_family) {
@@ -404,31 +415,39 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
   }
 
   void release_sync_slot(VectorSyncSlot* slot) noexcept {
-    if (slot == nullptr) {
+    try {
+      if (slot == nullptr) {
+        return;
+      }
+      std::lock_guard<std::mutex> lock(slot_mutex_);
+      free_slots_.push_back(slot);
+    } catch (...) {
       return;
     }
-    std::lock_guard<std::mutex> lock(slot_mutex_);
-    free_slots_.push_back(slot);
   }
 
   void destroy_on_executor() noexcept {
     run_on_executor_sync([this]() noexcept {
-      VulkanGpuContext::Impl* ctx_impl = context_.impl();
-      if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
-        ctx_impl->drain_fences();
-        if (gr_context_ != nullptr) {
-          std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-          gr_context_->flushAndSubmit(GrSyncCpu::kYes);
-          vkDeviceWaitIdle(ctx_impl->device);
+      try {
+        VulkanGpuContext::Impl* ctx_impl = context_.impl();
+        if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
+          ctx_impl->drain_fences();
+          if (gr_context_ != nullptr) {
+            std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+            gr_context_->flushAndSubmit(GrSyncCpu::kYes);
+            vkDeviceWaitIdle(ctx_impl->device);
+          }
         }
+        if (gr_context_ != nullptr) {
+          gr_context_->freeGpuResources();
+          gr_context_.reset();
+        }
+        std::lock_guard<std::mutex> lock(slot_mutex_);
+        free_slots_.clear();
+        all_slots_.clear();
+      } catch (...) {
+        return;
       }
-      if (gr_context_ != nullptr) {
-        gr_context_->freeGpuResources();
-        gr_context_.reset();
-      }
-      std::lock_guard<std::mutex> lock(slot_mutex_);
-      free_slots_.clear();
-      all_slots_.clear();
     });
   }
 

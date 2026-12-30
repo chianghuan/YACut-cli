@@ -938,7 +938,7 @@ core::Expected<EffectPackage> compile_inline_effect_package(
   }
 
   // 若内联规格包含 Lua 5.4 脚本，执行即时沙箱语法与契约预检。
-  if (assembled.value().manifest.script.has_value()) {
+  if (const auto& script_spec = assembled.value().manifest.script; script_spec.has_value()) {
     LuaEffectParamEvaluator lua_eval;
     const SystemUniforms probe_sys{
         .progress = 0.5F,
@@ -950,8 +950,7 @@ core::Expected<EffectPackage> compile_inline_effect_package(
         lua_eval.evaluate(assembled.value(), probe_sys, EvaluatedArgs{}, /*working_color_is_linear=*/true);
     if (!eval_res) {
       const std::string err = lua_eval.last_error_message();
-      push_pkg_diag(diagnostics, assembled.value().manifest.script->entry,
-                    extract_lua_error_line(err), 0, err);
+      push_pkg_diag(diagnostics, script_spec->entry, extract_lua_error_line(err), 0, err);
       return eval_res.error();
     }
   }

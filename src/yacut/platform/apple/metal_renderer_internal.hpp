@@ -24,9 +24,11 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <vector>
 
+#include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/cube_lut.hpp"
 #include "yacut/core/platform_profile.hpp"
 #include "yacut/platform/apple/metal_renderer.hpp"
@@ -141,5 +143,43 @@ struct MetalRenderer::Impl {
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_compose_blend{nil, nil, nil};
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
+
+// 提交离屏渲染命令缓冲并挂接纹理生命周期保活 + MTLSharedEvent 时间线或同步完成回调。
+inline std::uint64_t commit_offscreen_command_buffer(
+    MetalGpuContext& context, id<MTLCommandBuffer> cmd,
+    std::shared_ptr<std::vector<core::FrameRef>> held_frames, bool async,
+    const std::shared_ptr<core::CallbackAwaiter>& done) {
+  auto completion_guard =
+      std::make_shared<std::shared_ptr<void>>(context.track_command_completion());
+  [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+    held_frames->clear();
+    completion_guard->reset();
+  }];
+  std::uint64_t seq = 0;
+  if (async) {
+    seq = context.next_timeline_value();
+    [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context.native_shared_event() value:seq];
+  } else {
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+      done->complete();
+    }];
+  }
+  [cmd commit];
+  return seq;
+}
+
+// 离屏渲染完成后统一检查取消令牌并按需将纹理回读到 CPU 缓冲。
+inline core::ErrorCode finalize_offscreen_render_frame(
+    const hal::TextureDescriptor& out_desc, const core::VideoToken& token,
+    core::FrameRef& out_frame) {
+  if (token.cancelled()) {
+    return core::ErrorCode::cancelled;
+  }
+  if (out_desc.kind == hal::TextureKind::cpu_buffer &&
+      !MetalGpuContext::readback_to_cpu(out_frame)) {
+    return core::ErrorCode::render_failed;
+  }
+  return core::ErrorCode::none;
+}
 
 }  // namespace yacut::platform::apple

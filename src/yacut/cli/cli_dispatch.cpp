@@ -66,23 +66,27 @@ struct CliSession::Impl {
   };
 
   void broadcast_cancel_unlocked_snapshot(bool mark_closed) noexcept {
-    std::vector<std::shared_ptr<CliCancelSource>> to_cancel;
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      if (mark_closed) {
-        closed = true;
-      }
-      to_cancel.reserve(active_cancels.size());
-      for (const auto& weak : active_cancels) {
-        if (auto locked = weak.lock()) {
-          to_cancel.push_back(std::move(locked));
+    try {
+      std::vector<std::shared_ptr<CliCancelSource>> to_cancel;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (mark_closed) {
+          closed = true;
         }
+        to_cancel.reserve(active_cancels.size());
+        for (const auto& weak : active_cancels) {
+          if (auto locked = weak.lock()) {
+            to_cancel.push_back(std::move(locked));
+          }
+        }
+        active_cancels.clear();
       }
-      active_cancels.clear();
-    }
-    // Always invoke cancel() outside session mutex to preserve strict lock ordering.
-    for (const auto& src : to_cancel) {
-      src->cancel();
+      // Always invoke cancel() outside session mutex to preserve strict lock ordering.
+      for (const auto& src : to_cancel) {
+        src->cancel();
+      }
+    } catch (...) {
+      return;
     }
   }
 

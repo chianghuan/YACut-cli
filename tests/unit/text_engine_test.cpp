@@ -143,6 +143,7 @@ TEST(TextEngineFontRegistry, Woff2RejectedAndZeroUiIoAndSingleFlight) {
   // Single-Flight concurrent load_or_get across 8 threads
   constexpr int kThreads = 8;
   std::vector<std::thread> workers;
+  workers.reserve(kThreads);
   std::vector<std::uint64_t> cache_ids(kThreads, 0);
   for (int i = 0; i < kThreads; ++i) {
     workers.emplace_back([&, i] {
@@ -371,6 +372,7 @@ TEST(TextEngineRasterizer, FourPassStraightAlphaAndByteWeightedLru) {
   opts.dynamic_font_size = true;
   std::atomic<int> ok_count{0};
   std::vector<std::thread> threads;
+  threads.reserve(4);
   for (int i = 0; i < 4; ++i) {
     threads.emplace_back([&] {
       auto img = yacut::text::rasterize_text(lay, style, opts, nullptr, &gcache);

@@ -581,7 +581,7 @@ vec4 effect_main(vec2 uv) {
 #if defined(YACUT_HAS_APPLE_METAL_TEST)
   MetalRenderer renderer;
   if (renderer.valid()) {
-    const std::vector<std::uint8_t> white_bgra(16U * 16U * 4U, 255U);
+    const std::vector<std::uint8_t> white_bgra(std::size_t{16} * 16U * 4U, 255U);
     const FrameRef tex_white = upload_bgra_to_linear_f16(renderer, white_bgra, 16U, 16U);
     ASSERT_TRUE(tex_white.valid());
 
@@ -593,7 +593,7 @@ vec4 effect_main(vec2 uv) {
     };
     const auto out_bgra = execute_package_on_gpu(renderer, pkg, tex_white, FrameRef{}, 16U, 16U,
                                                  0.5F, tint_only_args);
-    ASSERT_EQ(out_bgra.size(), std::size_t{16U * 16U * 4U});
+    ASSERT_EQ(out_bgra.size(), std::size_t{16} * 16U * 4U);
     // BGRA8: B ≈ 0.4*255=102, G ≈ 0.8*255=204, R ≈ 0.2*255=51, A = 255
     EXPECT_NEAR(out_bgra[0], 102, 3);
     EXPECT_NEAR(out_bgra[1], 204, 3);

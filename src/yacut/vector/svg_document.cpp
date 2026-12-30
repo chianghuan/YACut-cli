@@ -67,8 +67,8 @@ bool looks_like_svg_xml(std::string_view data) noexcept {
   if (pos >= data.size() || data[pos] != '<') {
     return false;
   }
-  const std::string_view head =
-      data.substr(pos, std::min<std::size_t>(data.size() - pos, 4096U));
+  const std::string_view head(data.data() + pos,
+                              std::min<std::size_t>(data.size() - pos, 4096U));
   for (std::size_t i = 0; i + 4 <= head.size(); ++i) {
     if (head[i] == '<' && (head[i + 1] == 's' || head[i + 1] == 'S') &&
         (head[i + 2] == 'v' || head[i + 2] == 'V') &&

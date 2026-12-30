@@ -37,6 +37,7 @@
  * export/import attribute the target platform and `SB_CONFIG_DLL_EXPORT` /
  * `SB_CONFIG_DLL_IMPORT` require.
  */
+#ifndef SB_PUBLIC
 #if defined(_WIN32)
 
 #if defined(SB_CONFIG_DLL_EXPORT)
@@ -47,6 +48,7 @@
 
 #elif defined(__GNUC__)
 #define SB_PUBLIC __attribute__((visibility("default")))
+#endif
 #endif
 
 #ifndef SB_PUBLIC

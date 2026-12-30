@@ -128,7 +128,7 @@ void format_pass_summary_text(std::ostringstream& out, std::string_view pass_nam
   }
 }
 
-int parse_lua_line_from_message(std::string_view err_msg) noexcept {
+int parse_lua_line_from_message(std::string_view err_msg) {
   const std::size_t c1 = err_msg.find(':');
   if (c1 == std::string_view::npos) {
     return 0;

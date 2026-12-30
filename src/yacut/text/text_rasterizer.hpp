@@ -9,7 +9,7 @@
 // 1. ThreadLocalFreeTypeContext RAII（FT_LOAD_NO_HINTING，持有 shared_ptr<const FontBuffer>，
 //    析构时先 FT_Done_Face 再 FT_Done_FreeType）；
 // 2. 4-Pass 分层合成：Pass 1 底板/per_line/BiDi 胶囊 -> Pass 2 脏包围盒阴影 ->
-//    Pass 3 FT_STROKER_LINEJOIN_ROUND/LINECAP_ROUND 外描边 -> Pass 4 填充 + COLRv0/v1 (ThorVG) + 装饰线；
+//    Pass 3 FT_STROKER_LINEJOIN_ROUND/LINECAP_ROUND 外描边 -> Pass 4 填充 + COLRv0/v1 (Skia) + 装饰线；
 // 3. 内部预乘合成后在输出端单次解预乘为 Straight-Alpha RGBA8 / BGRA8；
 // 4. GlyphBitmapCache（√2 Mip 分桶 + 1/4px 子像素分桶）与 TextRasterCache 均采用简单 std::mutex，
 //    绝不持锁执行光栅化。
@@ -118,7 +118,7 @@ struct TextRasterOptions {
 // 计算动态字号 √2 Mip 分桶（钳位至 [8, 512]）。
 YACUT_API std::uint16_t quantize_sqrt2_mip_px(float req_px) noexcept;
 
-// 执行 4-Pass CPU 光栅化（绝不持缓存锁执行 FreeType/ThorVG）。
+// 执行 4-Pass CPU 光栅化（绝不持缓存锁执行 FreeType/Skia）。
 YACUT_API RasterizedTextImage rasterize_text(const CachedTextLayout& layout,
                                              const TextLayoutStyle& style,
                                              const TextRasterOptions& opts,

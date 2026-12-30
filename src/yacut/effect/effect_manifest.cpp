@@ -679,12 +679,12 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
       if (const json* mn = find_field(item, "min"); mn != nullptr && !mn->is_null()) {
         const auto v = read_number(*mn);
         if (!v.has_value()) return ErrorCode::invalid_argument;
-        decl.min_value = *v;
+        decl.min_value = v;
       }
       if (const json* mx = find_field(item, "max"); mx != nullptr && !mx->is_null()) {
         const auto v = read_number(*mx);
         if (!v.has_value()) return ErrorCode::invalid_argument;
-        decl.max_value = *v;
+        decl.max_value = v;
       }
       if (decl.min_value.has_value() && decl.max_value.has_value() &&
           *decl.min_value > *decl.max_value) {
@@ -1103,7 +1103,7 @@ bool is_safe_relative_package_path(std::string_view path) noexcept {
   while (pos < path.size()) {
     const std::size_t slash = path.find('/', pos);
     const std::size_t end = (slash == std::string_view::npos) ? path.size() : slash;
-    const std::string_view seg = path.substr(pos, end - pos);
+    const std::string_view seg(path.data() + pos, end - pos);
     if (seg.empty() || seg == "." || seg == "..") {
       return false;
     }

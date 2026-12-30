@@ -63,7 +63,7 @@ std::size_t find_icase(std::string_view haystack, std::string_view needle,
 }
 
 bool is_supported_presentation_attr(std::string_view prop_lower) noexcept {
-  static const std::unordered_set<std::string_view> kAllowed = {
+  static constexpr std::string_view kAllowed[] = {
       "fill",
       "fill-opacity",
       "fill-rule",
@@ -100,7 +100,12 @@ bool is_supported_presentation_attr(std::string_view prop_lower) noexcept {
       "dominant-baseline",
       "transform",
   };
-  return kAllowed.find(prop_lower) != kAllowed.end();
+  for (const std::string_view allowed : kAllowed) {
+    if (allowed == prop_lower) {
+      return true;
+    }
+  }
+  return false;
 }
 
 struct CompoundSelector {
@@ -178,7 +183,10 @@ bool is_ident_char(char ch) noexcept {
 
 std::string_view strip_xml_prefix(std::string_view qname) noexcept {
   const std::size_t colon = qname.find(':');
-  return colon == std::string_view::npos ? qname : qname.substr(colon + 1);
+  if (colon != std::string_view::npos) {
+    qname.remove_prefix(colon + 1U);
+  }
+  return qname;
 }
 
 bool parse_single_compound(std::string_view token, CompoundSelector& out,

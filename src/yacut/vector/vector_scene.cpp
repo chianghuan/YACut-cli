@@ -361,36 +361,40 @@ bool replay_opaque_vector_scene(const std::shared_ptr<const void>& opaque_scene,
                                 float source_height,
                                 std::uint32_t target_width,
                                 std::uint32_t target_height) noexcept {
-  if (!opaque_scene || canvas == nullptr || target_width == 0 || target_height == 0) {
-    return false;
-  }
-  const auto* impl = static_cast<const VectorScene::Impl*>(opaque_scene.get());
-  if (impl->magic != kVectorSceneMagic) {
-    return false;
-  }
+  try {
+    if (!opaque_scene || canvas == nullptr || target_width == 0 || target_height == 0) {
+      return false;
+    }
+    const auto* impl = static_cast<const VectorScene::Impl*>(opaque_scene.get());
+    if (impl->magic != kVectorSceneMagic) {
+      return false;
+    }
 
-  const float src_w = (source_width > 0.0F) ? source_width : impl->width;
-  const float src_h = (source_height > 0.0F) ? source_height : impl->height;
-  if (src_w <= 0.0F || src_h <= 0.0F) {
-    return false;
-  }
+    const float src_w = (source_width > 0.0F) ? source_width : impl->width;
+    const float src_h = (source_height > 0.0F) ? source_height : impl->height;
+    if (src_w <= 0.0F || src_h <= 0.0F) {
+      return false;
+    }
 
-  canvas->save();
-  const float sx = static_cast<float>(target_width) / src_w;
-  const float sy = static_cast<float>(target_height) / src_h;
-  if (std::fabs(sx - 1.0F) > 1e-5F || std::fabs(sy - 1.0F) > 1e-5F) {
-    canvas->scale(sx, sy);
-  }
-  if (impl->picture != nullptr) {
-    impl->picture->playback(canvas);
-  } else if (impl->custom_draw) {
-    impl->custom_draw(canvas);
-  } else {
+    canvas->save();
+    const float sx = static_cast<float>(target_width) / src_w;
+    const float sy = static_cast<float>(target_height) / src_h;
+    if (std::fabs(sx - 1.0F) > 1e-5F || std::fabs(sy - 1.0F) > 1e-5F) {
+      canvas->scale(sx, sy);
+    }
+    if (impl->picture != nullptr) {
+      impl->picture->playback(canvas);
+    } else if (impl->custom_draw) {
+      impl->custom_draw(canvas);
+    } else {
+      canvas->restore();
+      return false;
+    }
     canvas->restore();
+    return true;
+  } catch (...) {
     return false;
   }
-  canvas->restore();
-  return true;
 }
 
 std::shared_ptr<const void> make_custom_canvas_scene(
