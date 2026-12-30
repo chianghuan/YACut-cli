@@ -334,7 +334,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       clip_kind = ClipKind::video;
     } else if (track_kind == TrackKind::video && raw_type_str == "image") {
       clip_kind = ClipKind::image;
-    } else if (track_kind == TrackKind::video && raw_type_str == "generator") {
+    } else if (track_kind == TrackKind::video && raw_type_str == "graphic") {
       clip_kind = ClipKind::generator;
     } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
                raw_type_str == "text") {
@@ -351,7 +351,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
       } else if (raw_type_str == "adjustment") {
         hint = "Set '\"adjustment\": true' on the parent video track to use \"adjustment\" clips.";
       } else {
-        hint = "Use \"video\", \"image\", \"text\", or \"generator\" on a video track.";
+        hint = "Use \"video\", \"image\", \"text\", or \"graphic\" on a video track.";
       }
     } else if (track_kind == TrackKind::subtitle) {
       hint = "Use \"text\" on a subtitle track.";
@@ -407,7 +407,7 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
   } else if (is_generator_clip) {
     if (asset_f == nullptr || !asset_f->is_string() || asset_f->get<std::string>().empty()) {
       ctx.add_error(join_ptr(clip_ptr, "asset"), "MISSING_CLIP_ASSET",
-                    "Generator clip must reference a non-empty string 'asset' ID.",
+                    "Graphic clip must reference a non-empty string 'asset' ID.",
                     "Reference an L3 assets{} key (.svg/.lot/.yafx/effect directory) or registered package_id.");
     } else {
       bound_asset_id = asset_f->get<std::string>();

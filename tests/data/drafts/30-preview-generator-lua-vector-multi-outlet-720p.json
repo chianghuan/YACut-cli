@@ -50,7 +50,7 @@
       "clips": [
         {
           "id": "c_hud",
-          "type": "generator",
+          "type": "graphic",
           "asset": "hud_svg",
           "timeline": { "start": 0, "end": 4000 }
         }
@@ -62,7 +62,7 @@
       "clips": [
         {
           "id": "c_chart",
-          "type": "generator",
+          "type": "graphic",
           "asset": "gen_chart",
           "timeline": { "start": 0, "end": 4000 }
         }
@@ -74,9 +74,40 @@
       "clips": [
         {
           "id": "c_arrow",
-          "type": "generator",
+          "type": "graphic",
           "asset": "gen_hdr_arrow",
           "timeline": { "start": 0, "end": 4000 }
+        }
+      ]
+    },
+    {
+      "id": "v_text_matte",
+      "kind": "video",
+      "guide": true,
+      "clips": [
+        {
+          "id": "c_title_mask",
+          "type": "text",
+          "timeline": { "start": 0, "end": 4000 },
+          "text": "YACUT"
+        }
+      ]
+    },
+    {
+      "id": "v_text_cutout",
+      "kind": "video",
+      "matte": {
+        "track": "v_text_matte",
+        "mode": "alpha"
+      },
+      "clips": [
+        {
+          "id": "c_text_fill",
+          "type": "video",
+          "asset": "overlay_video",
+          "has_audio": false,
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 6000, "out": 10000 }
         }
       ]
     }
@@ -114,6 +145,21 @@
         "y": -0.22,
         "args": {
           "bloom_gain": 1.4
+        }
+      },
+      "v_text_matte/c_title_mask": {
+        "x": 0.25,
+        "y": 0.28,
+        "scale": {
+          "keyframes": [
+            { "t": 0, "v": 0.94, "easing": "ease_out" },
+            { "t": 4000, "v": 1.06 }
+          ]
+        },
+        "text_style": {
+          "font_size": 110,
+          "font_weight": 900,
+          "color": "#FFFFFFFF"
         }
       }
     },

@@ -21,6 +21,12 @@
     },
     "fx_neon_fire": {
       "path": "../packages/text_neon_fire.yafx"
+    },
+    "fx_warm": {
+      "path": "../packages/warm_tint.yafx"
+    },
+    "tr_dissolve_pkg": {
+      "path": "../packages/cross_dissolve.yafx"
     }
   },
   "tracks": [
@@ -33,8 +39,13 @@
           "type": "video",
           "asset": "bbb",
           "layer": 0,
-          "timeline": { "start": 0, "end": 3750 },
-          "source": { "in": 2000 }
+          "timeline": {
+            "start": 0,
+            "end": 3750
+          },
+          "source": {
+            "in": 2000
+          }
         },
         {
           "id": "c2",
@@ -42,8 +53,32 @@
           "asset": "sintel",
           "has_audio": false,
           "layer": 0,
-          "timeline": { "start": 3750, "end": 7500 },
-          "source": { "in": 3000 }
+          "timeline": {
+            "start": 3750,
+            "end": 7500
+          },
+          "source": {
+            "in": 3000
+          },
+          "effects": [
+            {
+              "id": "fx_warm_c2",
+              "asset": "fx_warm",
+              "kind": "filter"
+            }
+          ]
+        }
+      ],
+      "transitions": [
+        {
+          "id": "tr_c1_c2",
+          "from_clip": "c1",
+          "to_clip": "c2",
+          "asset": "tr_dissolve_pkg",
+          "duration": 600,
+          "alignment": 0.5,
+          "layout": "handle",
+          "overflow": "freeze_edge"
         }
       ]
     },
@@ -55,12 +90,25 @@
           "id": "c-fx-title",
           "type": "text",
           "layer": 1,
-          "timeline": { "start": 0, "end": 7500 },
+          "timeline": {
+            "start": 0,
+            "end": 7500
+          },
           "text": "YACut GPU FIRE & NEON Spans",
           "font_asset": "font_bold",
           "effects": [
-            { "id": "fx_fire", "asset": "fx_neon_fire", "start": 10, "end": 14 },
-            { "id": "fx_neon", "asset": "fx_neon_fire", "start": 17, "end": 21 }
+            {
+              "id": "fx_fire",
+              "asset": "fx_neon_fire",
+              "start": 10,
+              "end": 14
+            },
+            {
+              "id": "fx_neon",
+              "asset": "fx_neon_fire",
+              "start": 17,
+              "end": 21
+            }
           ]
         }
       ]
@@ -74,19 +122,28 @@
         {
           "id": "s1",
           "type": "text",
-          "timeline": { "start": 0, "end": 2500 },
+          "timeline": {
+            "start": 0,
+            "end": 2500
+          },
           "text": "Watch the GOLDEN keyword pop out with a RED badge!"
         },
         {
           "id": "s2",
           "type": "text",
-          "timeline": { "start": 2500, "end": 5000 },
+          "timeline": {
+            "start": 2500,
+            "end": 5000
+          },
           "text": "Mix Regular, BOLD Cyan, and 1.35x Large Accent in one subtitle line!"
         },
         {
           "id": "s3",
           "type": "text",
-          "timeline": { "start": 5000, "end": 7500 },
+          "timeline": {
+            "start": 5000,
+            "end": 7500
+          },
           "text": "Multi-line subtitle with BLUE Highlight and BiDi مرحبا 2026 inside!"
         }
       ]
@@ -102,13 +159,13 @@
           "stroke_color": "#000000FF",
           "stroke_width": 2.5,
           "shadow_color": "#000000AA",
-          "shadow_offset_x": 2.0,
-          "shadow_offset_y": 3.0,
-          "shadow_blur": 4.0,
+          "shadow_offset_x": 2,
+          "shadow_offset_y": 3,
+          "shadow_blur": 4,
           "background_color": "#0F172AB8",
-          "background_radius": 10.0,
-          "background_padding_x": 20.0,
-          "background_padding_y": 10.0,
+          "background_radius": 10,
+          "background_padding_x": 20,
+          "background_padding_y": 10,
           "align": "center",
           "line_height": 1.35
         },
@@ -121,21 +178,21 @@
     },
     "clips": {
       "v-fx-title/c-fx-title": {
-        "x": 0.0,
+        "x": 0,
         "y": -0.26,
         "text_style": {
           "font_size": 46,
           "color": "#FFFFFFFF",
           "stroke_color": "#0F172AFF",
-          "stroke_width": 3.0,
+          "stroke_width": 3,
           "shadow_color": "#000000AA",
-          "shadow_offset_x": 0.0,
-          "shadow_offset_y": 3.0,
-          "shadow_blur": 5.0,
+          "shadow_offset_x": 0,
+          "shadow_offset_y": 3,
+          "shadow_blur": 5,
           "background_color": "#0F172AB8",
-          "background_radius": 14.0,
-          "background_padding_x": 24.0,
-          "background_padding_y": 12.0,
+          "background_radius": 14,
+          "background_padding_x": 24,
+          "background_padding_y": 12,
           "align": "center",
           "spans": [
             {
@@ -167,7 +224,7 @@
               "color": "#FACC15FF",
               "font_size_scale": 1.3,
               "stroke_color": "#7C2D12FF",
-              "stroke_width": 4.0
+              "stroke_width": 4
             },
             {
               "start": 40,
@@ -196,7 +253,7 @@
               "color": "#4ADE80FF",
               "font_size_scale": 1.35,
               "stroke_color": "#052E16FF",
-              "stroke_width": 4.0
+              "stroke_width": 4
             }
           ]
         }
@@ -229,20 +286,67 @@
       }
     },
     "effects": {
+      "fx_warm_c2": {
+        "args": {
+          "tint_color": {
+            "type": "rgba",
+            "value": [
+              1.08,
+              1.0,
+              0.85,
+              0.35
+            ]
+          }
+        }
+      },
       "fx_fire": {
         "args": {
-          "intensity": { "type": "f64", "value": 1.85 },
-          "radius": { "type": "f64", "value": 16.0 },
-          "shimmer_speed": { "type": "f64", "value": 2.6 },
-          "glow_color": { "type": "rgba", "value": [1.0, 0.36, 0.06, 1.0] }
+          "intensity": {
+            "type": "f64",
+            "value": 1.85
+          },
+          "radius": {
+            "type": "f64",
+            "value": 16
+          },
+          "shimmer_speed": {
+            "type": "f64",
+            "value": 2.6
+          },
+          "glow_color": {
+            "type": "rgba",
+            "value": [
+              1,
+              0.36,
+              0.06,
+              1
+            ]
+          }
         }
       },
       "fx_neon": {
         "args": {
-          "intensity": { "type": "f64", "value": 1.9 },
-          "radius": { "type": "f64", "value": 16.0 },
-          "shimmer_speed": { "type": "f64", "value": 3.4 },
-          "glow_color": { "type": "rgba", "value": [0.06, 0.85, 1.0, 1.0] }
+          "intensity": {
+            "type": "f64",
+            "value": 1.9
+          },
+          "radius": {
+            "type": "f64",
+            "value": 16
+          },
+          "shimmer_speed": {
+            "type": "f64",
+            "value": 3.4
+          },
+          "glow_color": {
+            "type": "rgba",
+            "value": [
+              0.06,
+              0.85,
+              1,
+              1
+            ]
+          }
         }
       }
     }
