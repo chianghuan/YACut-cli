@@ -147,23 +147,31 @@ struct MetalRenderer::Impl {
 // 提交离屏渲染命令缓冲并挂接纹理生命周期保活 + MTLSharedEvent 时间线或同步完成回调。
 inline std::uint64_t commit_offscreen_command_buffer(
     MetalGpuContext& context, id<MTLCommandBuffer> cmd,
-    const std::shared_ptr<std::vector<core::FrameRef>>& held_frames, bool async,
+    std::vector<core::FrameRef> held_frames, bool async,
     const std::shared_ptr<core::CallbackAwaiter>& done) {
-  auto completion_guard =
-      std::make_shared<std::shared_ptr<void>>(context.track_command_completion());
-  [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-    held_frames->clear();
-    completion_guard->reset();
-  }];
+  struct CompletionState {
+    std::vector<core::FrameRef> frames;
+    std::shared_ptr<void> guard;
+    std::shared_ptr<core::CallbackAwaiter> awaiter;
+  };
+  auto state = std::make_shared<CompletionState>(CompletionState{
+      std::move(held_frames),
+      context.track_command_completion(),
+      async ? nullptr : done,
+  });
   std::uint64_t seq = 0;
   if (async) {
     seq = context.next_timeline_value();
     [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context.native_shared_event() value:seq];
-  } else {
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-      done->complete();
-    }];
   }
+  [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+    state->frames.clear();
+    state->guard.reset();
+    if (state->awaiter != nullptr) {
+      auto aw = std::move(state->awaiter);
+      aw->complete();
+    }
+  }];
   [cmd commit];
   return seq;
 }

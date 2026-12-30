@@ -380,16 +380,16 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
       }
       [enc endEncoding];
 
-      auto held = std::make_shared<std::vector<core::FrameRef>>();
-      held->reserve(3U);
+      std::vector<core::FrameRef> held;
+      held.reserve(3U);
       if (request.content.texture.valid()) {
-        held->push_back(request.content.texture);
+        held.push_back(request.content.texture);
       }
       if (request.matte.texture.valid()) {
-        held->push_back(request.matte.texture);
+        held.push_back(request.matte.texture);
       }
-      held->push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, held, async, done);
+      held.push_back(out_frame);
+      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
       committed = true;
     }
 

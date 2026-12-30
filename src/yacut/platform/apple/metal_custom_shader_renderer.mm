@@ -629,13 +629,13 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
       [enc endEncoding];
 
       // 持有全部输入纹理与输出帧直到 GPU 完成，防止纹理池提前复用。
-      auto held = std::make_shared<std::vector<core::FrameRef>>();
-      held->reserve(request.textures.size() + 1U);
+      std::vector<core::FrameRef> held;
+      held.reserve(request.textures.size() + 1U);
       for (const hal::ShaderTextureBinding& b : request.textures) {
-        held->push_back(b.texture);
+        held.push_back(b.texture);
       }
-      held->push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, held, async, done);
+      held.push_back(out_frame);
+      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
       committed = true;
     }
 
