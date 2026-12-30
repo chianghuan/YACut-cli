@@ -86,6 +86,10 @@ class YACUT_API VulkanGpuContext final : public hal::IGpuContext {
   void* native_device() const noexcept;
   std::uint32_t graphics_queue_family() const noexcept;
 
+  // 是否为软件 Vulkan 实现（lavapipe / llvmpipe，即 VK_PHYSICAL_DEVICE_TYPE_CPU）。
+  // 软件设备在 RGBA16F → BGRA8 回读链路上会把 HDR 量化到 8-bit，上层据此放宽精度断言。
+  bool is_software_device() const noexcept;
+
   // 供同层 VulkanRenderer / VulkanSwapchain 访问内部状态（不对外暴露 Vulkan 头文件）。
   struct Impl;
   Impl* impl() noexcept { return impl_.get(); }

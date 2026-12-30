@@ -956,6 +956,15 @@ void* VulkanGpuContext::native_physical_device() const noexcept {
   return reinterpret_cast<void*>(impl_->physical_device);
 }
 
+bool VulkanGpuContext::is_software_device() const noexcept {
+  if (impl_->physical_device == VK_NULL_HANDLE) {
+    return false;
+  }
+  VkPhysicalDeviceProperties props{};
+  vkGetPhysicalDeviceProperties(impl_->physical_device, &props);
+  return props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+}
+
 void* VulkanGpuContext::native_device() const noexcept {
   return reinterpret_cast<void*>(impl_->device);
 }
