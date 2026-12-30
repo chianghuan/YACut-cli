@@ -371,6 +371,14 @@ def extract_minimal_headers(skia_src: Path, dest_include_root: Path) -> int:
         dst_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_path, dst_path)
 
+    # Prebuilt libyacut_skia is compiled without ASan (SK_SANITIZE_ADDRESS undefined).
+    # Neutralize SkASAN.h in extracted headers so ASan-instrumented YACut builds preserve
+    # identical skia_private::TArray struct layout across the prebuilt archive boundary.
+    shim_asan = SKIA_ROOT / "shim" / "include" / "private" / "base" / "SkASAN.h"
+    extracted_asan = dest_include_root / "include" / "private" / "base" / "SkASAN.h"
+    if shim_asan.is_file() and extracted_asan.parent.is_dir():
+        shutil.copy2(shim_asan, extracted_asan)
+
     return len(seen)
 
 

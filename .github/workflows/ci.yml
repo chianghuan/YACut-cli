@@ -45,12 +45,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
+            ca-certificates \
+            clang \
             clang-tidy \
             cmake \
+            curl \
+            git \
             ninja-build \
             pkg-config \
             python3 \
             python-is-python3 \
+            unzip \
+            zlib1g-dev \
             libavformat-dev \
             libavcodec-dev \
             libavutil-dev \
@@ -93,6 +99,37 @@ jobs:
             mingw-w64-ucrt-x86_64-glslang
             mingw-w64-ucrt-x86_64-opencolorio
             mingw-w64-ucrt-x86_64-python
+
+      - name: Cache prebuilt Skia
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia/prebuilt
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+
+      - name: Build prebuilt Skia (Unix)
+        if: runner.os != 'Windows' && steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/skia/build_skia.py
+          rm -rf third_party/skia/src
+
+      - name: Build prebuilt Skia (Windows)
+        if: runner.os == 'Windows' && steps.skia-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio VC tools not found via vswhere.exe" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          $pyDir = Split-Path (Get-Command python).Source
+          if (-not (Test-Path (Join-Path $pyDir "python3.exe"))) {
+            Copy-Item (Join-Path $pyDir "python.exe") (Join-Path $pyDir "python3.exe")
+          }
+          cmd.exe /c "`"$vcvars`" && python scripts/skia/build_skia.py --triplet windows-x86_64"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path third_party/skia/src) {
+            Remove-Item -Recurse -Force third_party/skia/src
+          }
 
       - name: Preflight environment check
         run: python scripts/env/check-env.py
@@ -141,15 +178,35 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            clang \
             clang-tidy \
             cmake \
+            curl \
+            git \
             ninja-build \
             pkg-config \
             python3 \
+            unzip \
+            zlib1g-dev \
             libavformat-dev \
             libavcodec-dev \
             libavutil-dev \
             libswresample-dev
+
+      - name: Cache prebuilt Skia
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia/prebuilt
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+
+      - name: Build prebuilt Skia
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/skia/build_skia.py --triplet linux-x86_64
+          rm -rf third_party/skia/src
 
       - name: Configure (export compile_commands.json)
         run: cmake --preset dev
@@ -198,12 +255,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
+            ca-certificates \
             clang \
             cmake \
+            curl \
+            git \
             ninja-build \
             pkg-config \
             python3 \
             python-is-python3 \
+            unzip \
+            zlib1g-dev \
             libavformat-dev \
             libavcodec-dev \
             libavutil-dev \
@@ -212,6 +274,19 @@ jobs:
             libvulkan-dev \
             glslang-tools \
             libasound2-dev
+
+      - name: Cache prebuilt Skia
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia/prebuilt
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+
+      - name: Build prebuilt Skia
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        run: |
+          python3 scripts/skia/build_skia.py --triplet linux-x86_64
+          rm -rf third_party/skia/src
 
       - name: Build & run sanitizer preset
         if: ${{ !matrix.is_libfuzzer }}
@@ -250,6 +325,27 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Cache prebuilt Skia
+        id: skia-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/skia/prebuilt
+          key: skia-prebuilt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/skia/**') }}
+
+      - name: Build prebuilt Skia (Windows MSVC)
+        if: steps.skia-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $pyDir = Split-Path (Get-Command python).Source
+          if (-not (Test-Path (Join-Path $pyDir "python3.exe"))) {
+            Copy-Item (Join-Path $pyDir "python.exe") (Join-Path $pyDir "python3.exe")
+          }
+          python scripts/skia/build_skia.py --triplet windows-x86_64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path third_party/skia/src) {
+            Remove-Item -Recurse -Force third_party/skia/src
+          }
 
       - name: Cache vcpkg FFmpeg
         uses: actions/cache@v4

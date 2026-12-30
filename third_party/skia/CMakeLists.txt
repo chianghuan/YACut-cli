@@ -78,6 +78,7 @@ add_library(yacut_skia INTERFACE)
 add_library(yacut::skia ALIAS yacut_skia)
 
 target_include_directories(yacut_skia SYSTEM INTERFACE
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/shim>"
   "$<BUILD_INTERFACE:${YACUT_SKIA_INCLUDE_DIR}>"
   "$<BUILD_INTERFACE:${YACUT_SKIA_INCLUDE_DIR}/include>"
 )
