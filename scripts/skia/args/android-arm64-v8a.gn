@@ -61,6 +61,8 @@ extra_cflags = [
   "-DSK_ENABLE_OPTIMIZE_SIZE",
   "-DSKIA_DLL",
   "-DSKSHAPER_DLL",
+  "-fno-unwind-tables",
+  "-fno-asynchronous-unwind-tables",
   "-ffunction-sections",
   "-fdata-sections",
 ]

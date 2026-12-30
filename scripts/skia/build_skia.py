@@ -332,9 +332,10 @@ def build_single_static_archive(
     if not ar_bin:
         raise RuntimeError("Neither llvm-ar nor ar found in PATH to build static archive.")
 
-    # Coalesce ELF objects on native Linux via `ld -r --discard-locals --strip-debug` so
-    # duplicate C++ COMDAT templates and per-object `.text.*`/`.rela.text.*` section headers
-    # are merged before archiving (matching macOS `ld -r -x -S`).
+    # Coalesce ELF objects on native Linux via `ld -r --discard-all --strip-debug` with an
+    # explicit section-merging script. By default GNU `ld -r` leaves all C++ COMDAT `.text.*` /
+    # `.rela.text.*` / `.rodata.*` sections unmerged (~60,000 section headers + `.shstrtab` +
+    # `STT_SECTION` entries = ~12 MiB of pure ELF metadata bloat on top of ~6 MiB code/data).
     if triplet.startswith("linux-") and platform.system().lower() == "linux":
         try:
             is_native_linux = detect_host_triplet() == triplet
@@ -346,15 +347,29 @@ def build_single_static_archive(
                 with tempfile.TemporaryDirectory(prefix="yacut_skia_ld_") as tmp_dir:
                     merged_o = Path(tmp_dir) / "yacut_skia.o"
                     rsp_file = Path(tmp_dir) / "objects.rsp"
+                    lds_file = Path(tmp_dir) / "coalesce.lds"
                     rsp_file.write_text(
                         "\n".join(o.as_posix() for o in objects) + "\n", encoding="utf-8"
+                    )
+                    lds_file.write_text(
+                        "SECTIONS {\n"
+                        "  .text : { *(.text .text.* .gnu.linkonce.t.*) }\n"
+                        "  .rodata : { *(.rodata .rodata.* .gnu.linkonce.r.*) }\n"
+                        "  .data.rel.ro : { *(.data.rel.ro.local .data.rel.ro.local.* .data.rel.ro .data.rel.ro.*) }\n"
+                        "  .data : { *(.data .data.* .gnu.linkonce.d.*) }\n"
+                        "  .bss : { *(.bss .bss.* .gnu.linkonce.b.*) *(COMMON) }\n"
+                        "  /DISCARD/ : { *(.comment) }\n"
+                        "}\n",
+                        encoding="utf-8",
                     )
                     run_cmd(
                         [
                             ld_bin,
                             "-r",
-                            "--discard-locals",
+                            "--discard-all",
                             "--strip-debug",
+                            "-T",
+                            str(lds_file),
                             "-o",
                             str(merged_o),
                             f"@{rsp_file}",
