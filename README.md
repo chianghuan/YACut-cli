@@ -196,7 +196,7 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat
 | **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
 | **鸿蒙 NEXT** | 🚧 | `platform/ohos/`（OHAudio / AVCodec Kit / `VK_OHOS_surface` + `OhosVideoSurface`）与 `proj/OHOS/` HAR/N-API SDK 已合入（待真机/NDK 交叉编译验收） |
 | **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：8 步统一剪辑 Skill（内置 `YACut-craft` 审美护栏/5 套行业模板 + 长片分窗与脚本组装手册）+ **YACut Review Deck** 审片闭环，覆盖 14 个纯 CLI 零 MCP 客户端与 Antigravity 右侧 `aux_pane` MCP App（各商店上架准备中） |
-| **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟 + `MediaGrabber` L1/L2 缩略图缓存 + 后台离线导出）+ 单文件 Web 审片壳：多轨缩略图时间轴（可调高度、10ms 缩放、片段/特效/转场点击批注）、画布点选/闭合划圈/画框标注、15 语种 i18n（区域平台预设 + RTL）、实时预览分辨率/帧率切换、离线导出弹窗（含字幕旁挂选项）、音量控制、画布工具预留槽位（比例/背景/封面）与「马上修改」AI 闭环（🚧 `--watch` 文件监听、`hit_test` 对象拾取与 A/B 对比待补齐） |
+| **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟 + `MediaGrabber` L1/L2 缩略图缓存 + `GET /api/waveform` 真实音频波形 + WS `get_clip_bounds` OBB 选框查询 + 轨道 `guide`/`matte` 元数据 + 后台离线导出）+ 单文件 Web 审片壳：多轨缩略图与波形时间轴（悬停 OBB 选框、蒙版/引导轨徽标与溯源高亮、可调高度、10ms 缩放、片段/特效/转场点击批注）、画布点选/闭合划圈/画框标注、15 语种 i18n（区域平台预设 + RTL）、实时预览分辨率/帧率切换、离线导出弹窗（一级 120fps 选项 + 字幕旁挂）、音量控制、画布工具预留槽位（比例/背景/封面）与「马上修改」AI 闭环（🚧 `--watch` 文件监听、画布 `hit_test` 对象拾取与 A/B 对比待补齐） |
 | **预编译包 / Homebrew & Scoop** | 🚧 | 跨平台 Release 二进制打包与包管理器分发通道建设中 |
 
 ### 核心能力

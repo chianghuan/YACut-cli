@@ -2,7 +2,7 @@
 
 > **定位**：面向 AI Agent 协同剪辑的轻量桌面审片与检视器（Review & Tweak Viewer），与无头 `yacut` CLI 配合构成 **“AI 编排与改草稿 + 人类实时看片与精准反馈”** 的完整闭环。
 >
-> **状态**：Review Deck Web 审片台核心闭环已落地（`yacut preview` + `yacut preview-server` + `YACut-plugin/review-deck`，2026-12-30）；桌面原生 `--watch`、`hit_test` 对象拾取与 A/B 对比待按期补齐  
+> **状态**：Review Deck Web 审片台核心闭环已落地（`yacut preview` + `yacut preview-server` + `YACut-plugin/review-deck`，2026-12-31，已补齐 `get_clip_bounds` 时间轴悬停 OBB 选框、轨道 `guide`/`matte` 元数据与 `GET /api/waveform` 真实音频波形）；画布点击 `hit_test` 拾取、桌面原生 `--watch` 与 A/B 对比待按期补齐  
 > **关联基线**：[`apps/yacut_cli/preview_server/`](../apps/yacut_cli/preview_server/)、[`apps/preview_common/preview_host.hpp`](../apps/preview_common/preview_host.hpp)、[`apps/macos_preview/main.cpp`](../apps/macos_preview/main.cpp)、[`apps/windows_preview/main.cpp`](../apps/windows_preview/main.cpp)、[`docs/roadmap.md`](roadmap.md)
 
 ---
@@ -26,7 +26,7 @@ YACut 审片端**不做传统重型非线性剪辑器（NLE）**，而是聚焦�
 
 | 已有能力 | 所在模块 | 说明 |
 | :--- | :--- | :--- |
-| **YACut Review Deck（已落地 Web 审片台）** | `apps/yacut_cli/preview_server/` + `YACut-plugin/review-deck/` | 已落地本地零依赖 HTTP/WS `YCFR` 帧流与原生声卡主时钟、多轨只读缩略图时间轴（`ThumbnailService` + `MediaGrabber` L1 内存 LRU / L2 磁盘缓存、可拖拽调节高度、最高 10ms 刻度缩放、点击片段/特效/转场批注）、画布无按钮手势标注（点选图钉/矩形框选/闭合套索）、15 语种 i18n（含区域平台预设名与阿拉伯语 RTL）、实时预览分辨率/帧率切换、后台离线导出弹窗（预设/编码/格式/字幕模式与旁挂字幕，ProRes 默认 SRT 旁挂）、音量滑杆与静音控制、画布工具栏预留槽位（比例/背景/封面）及「马上修改」AI 闭环 |
+| **YACut Review Deck（已落地 Web 审片台）** | `apps/yacut_cli/preview_server/` + `YACut-plugin/review-deck/` | 已落地本地零依赖 HTTP/WS `YCFR` 帧流与原生声卡主时钟、多轨只读缩略图时间轴（`ThumbnailService` + `MediaGrabber` L1 内存 LRU / L2 磁盘缓存、`GET /api/waveform` 真实音频波形峰值缓存、轨道 `guide`/`matte` 元数据与蒙版溯源高亮、WS `get_clip_bounds` 时间轴悬停 OBB 选框、可拖拽调节高度、最高 10ms 刻度缩放、点击片段/特效/转场批注）、画布无按钮手势标注（点选图钉/矩形框选/闭合套索）、15 语种 i18n（含区域平台预设名与阿拉伯语 RTL）、实时预览分辨率/帧率切换、后台离线导出弹窗（一级 120fps 帧率选项、预设/编码/格式/字幕模式与旁挂字幕，ProRes 默认 SRT 旁挂）、音量滑杆与静音控制、画布工具栏预留槽位（比例/背景/封面）及「马上修改」AI 闭环 |
 | 跨平台公共预览宿主 | `apps/preview_common/preview_host.hpp` | 已抽象 `PreviewOptions`、`ScrubController`、`PreviewActionController`、时间码格式化、后台 MP4 导出与 `dump_plan`，零 OS SDK 依赖 |
 | macOS / Windows 原生预览窗口 | `apps/macos_preview/`、`apps/windows_preview/` | 已接入 `Metal EDR` / `Vulkan HDR10·scRGB` 零回读上屏、CoreAudio / WASAPI 硬件主时钟与 Scrub 进度条 |
 | 三段式草稿自动降级与热更 | `DraftDocument`、`YACutEditor::load()` / `update_params()` | 支持 L3/L2/L1 自动降级、防假 Diff 规范化、RFC 7396 JSON Merge Patch 播放态热更与暂停态自动刷静帧 |
