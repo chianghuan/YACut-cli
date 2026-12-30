@@ -7,12 +7,14 @@ add_library(yacut_freetype STATIC
   src/base/ftbbox.c
   src/base/ftbitmap.c
   src/base/ftdebug.c
+  src/base/ftfstype.c
   src/base/ftglyph.c
   src/base/ftinit.c
   src/base/ftmm.c
   src/base/ftstroke.c
   src/base/ftsynth.c
   src/base/ftsystem.c
+  src/base/fttype1.c
   src/autofit/autofit.c
   src/cff/cff.c
   src/gzip/ftgzip.c
