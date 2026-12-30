@@ -300,8 +300,8 @@
         },
         "type": {
           "type": "string",
-          "enum": ["video", "image", "audio", "text", "adjustment", "generator"],
-          "description": "Clip media kind. Must match track kind (video/image/text/generator on video track, adjustment on adjustment video track, audio on audio track, text on subtitle track)."
+          "enum": ["video", "image", "audio", "text", "adjustment", "graphic"],
+          "description": "Clip media kind. Must match track kind (video/image/text/graphic on video track, adjustment on adjustment video track, audio on audio track, text on subtitle track)."
         },
         "asset": {
           "type": "string",
@@ -404,7 +404,7 @@
       "allOf": [
         {
           "if": {
-            "properties": { "type": { "enum": ["video", "audio", "image", "generator"] } },
+            "properties": { "type": { "enum": ["video", "audio", "image", "graphic"] } },
             "required": ["type"]
           },
           "then": {
@@ -846,7 +846,7 @@
         { "type": "object" },
         { "type": "array" }
       ],
-      "description": "Animated effect/generator argument or read-only structured 'json' argument."
+      "description": "Animated effect/graphic argument or read-only structured 'json' argument."
     },
     "SizingMode": {
       "type": "string",
@@ -1230,7 +1230,7 @@
                   }
                 }
               ],
-              "description": "Named generator clip business arguments (including non-interpolated 'json' data)."
+              "description": "Named graphic clip business arguments (including non-interpolated 'json' data)."
             }
           }
         }

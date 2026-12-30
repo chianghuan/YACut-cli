@@ -87,11 +87,34 @@ jobs:
             libavutil-dev \
             libswresample-dev \
             libswscale-dev \
-            libopencolorio-dev \
             libvulkan-dev \
             glslang-tools \
             libasound2-dev \
             patchelf
+
+      # Ubuntu 24.04 官方源只有 OpenColorIO 2.1.3，低于后端实现要求的 2.2；
+      # 发布产物必须带上 ACES/OCIO 能力，因此统一从 vcpkg 拉取 2.6.x。
+      - name: Setup vcpkg (OpenColorIO 2.6)
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg OpenColorIO (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg/installed
+            ${{ runner.temp }}/vcpkg/downloads
+          key: vcpkg-ocio-linux-v1
+
+      - name: Install OpenColorIO via vcpkg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          "$VCPKG_ROOT/vcpkg" install opencolorio --triplet x64-linux
+          echo "CMAKE_PREFIX_PATH=${VCPKG_ROOT}/installed/x64-linux" >> "$GITHUB_ENV"
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'

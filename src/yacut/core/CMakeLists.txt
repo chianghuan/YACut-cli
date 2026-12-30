@@ -118,6 +118,26 @@ target_include_directories(yacut_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 set(YACUT_OCIO_ENABLED OFF CACHE INTERNAL "OpenColorIO v2 是否可用")
 if(YACUT_ENABLE_OCIO AND NOT IOS AND NOT ANDROID)
   find_package(OpenColorIO CONFIG QUIET)
+  # Debian/Ubuntu 的 libopencolorio-dev 只安装 pkg-config（OpenColorIO.pc），不提供 CMake
+  # config 包，因此纯 CONFIG 模式在 Linux 上必然失败（CI 与本地发行版构建都会静默退回内置后端）。
+  # 此处补 pkg-config 兜底并构造同名导入目标，保持后续逻辑（含 MSVC ABI 校验）完全不变。
+  if(NOT TARGET OpenColorIO::OpenColorIO)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(_yacut_ocio_pc QUIET IMPORTED_TARGET OpenColorIO)
+      if(TARGET PkgConfig::_yacut_ocio_pc)
+        # 后端实现依赖 OCIO 2.2+ 的 BuiltinConfigRegistry / Config::CreateFromBuiltinConfig；
+        # Debian/Ubuntu 24.04 官方包仍是 2.1.x，版本不足时回退内置后端而非编译失败。
+        if(_yacut_ocio_pc_VERSION VERSION_GREATER_EQUAL 2.2)
+          add_library(OpenColorIO::OpenColorIO ALIAS PkgConfig::_yacut_ocio_pc)
+          set(OpenColorIO_VERSION "${_yacut_ocio_pc_VERSION}")
+        else()
+          message(STATUS "YACut: 忽略 OpenColorIO ${_yacut_ocio_pc_VERSION}"
+                         "（需要 >= 2.2 的 BuiltinConfig API），回退内置色彩管理后端")
+        endif()
+      endif()
+    endif()
+  endif()
   # 拒绝 ABI 不兼容的包：MSVC 不能链接 MinGW/Unix 归档（.a / .dll.a），强行使用会把对方
   # 的 sysroot 与 libstdc++ 头带进 cl 的编译行（典型症状是 corecrt.h 与 cstddef 冲突）。
   set(_yacut_ocio_compatible TRUE)
@@ -152,7 +172,8 @@ if(YACUT_ENABLE_OCIO AND NOT IOS AND NOT ANDROID)
       endif()
     endforeach()
   endif()
-  if(TARGET OpenColorIO::OpenColorIO AND _yacut_ocio_compatible)
+  if(TARGET OpenColorIO::OpenColorIO AND _yacut_ocio_compatible
+     AND NOT OpenColorIO_VERSION VERSION_LESS 2.2)
     set(YACUT_OCIO_ENABLED ON CACHE INTERNAL "OpenColorIO v2 是否可用")
     target_sources(yacut_core PRIVATE ocio_color_backend.cpp)
     target_link_libraries(yacut_core PRIVATE OpenColorIO::OpenColorIO)
@@ -161,7 +182,7 @@ if(YACUT_ENABLE_OCIO AND NOT IOS AND NOT ANDROID)
     message(STATUS "YACut: 忽略与 MSVC 不兼容的 OpenColorIO (${_ocio_implib})，回退内置色彩管理后端；"
                    "如需启用请用 vcpkg 安装 opencolorio:x64-windows，或指定 MSVC 构建的 OpenColorIO_DIR")
   else()
-    message(STATUS "YACut: 未找到 OpenColorIO，回退轻量内置色彩管理后端")
+    message(STATUS "YACut: 未找到可用的 OpenColorIO（要求 >= 2.2），回退轻量内置色彩管理后端")
   endif()
 endif()
 

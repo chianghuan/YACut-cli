@@ -124,8 +124,8 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
 | `id` | `string` | **是** | — | 非空，同轨唯一（推荐全草稿唯一） | 片段 ID |
-| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"` / `"generator"` / `"adjustment"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"generator"` 为 0 输入统一生成源（支持 `.svg`/`.lot`/`.yafx`/裸目录特效包，同时 100% 向后兼容 `"image"` `.svg` 与 `"video"` `.json`）；`"text"` 片段支持 `text`、`font_asset`、`font_family`、`words[]`，无需 `asset` 与 `source` |
-| `asset` | `string` | `video`/`audio`/`image`/`generator` **必填** | `text`/`adjustment` 省略 | `assets{}` 键（`generator` 亦支持逻辑 `package_id`） | 引用的素材 ID |
+| `type` | `string` | **是** | — | `"video"` / `"image"` / `"text"` / `"graphic"` / `"adjustment"`（video 轨）；`"audio"`（audio 轨）；`"text"`（subtitle 轨） | 片段媒体类型，必须与所属轨道 `kind` 匹配；`"graphic"` 为 0 输入统一图形/程序化生成源（支持 `.svg`/`.lot`/`.yafx`/裸目录特效包，包 manifest 仍使用 `"kind": "generator"`，同时 100% 向后兼容 `"image"` `.svg` 与 `"video"` `.json`）；`"text"` 片段支持 `text`、`font_asset`、`font_family`、`words[]`，无需 `asset` 与 `source` |
+| `asset` | `string` | `video`/`audio`/`image`/`graphic` **必填** | `text`/`adjustment` 省略 | `assets{}` 键（`graphic` 亦支持逻辑 `package_id`） | 引用的素材 ID |
 | `layer` | `integer` | 否 | video 轨为轨道下标；audio 轨为 `0` | `[0, 4294967295]` | 合成 z-order 层级 |
 | `timeline` | `object` | **是** | — | `{ "start": int >= 0, "end": int > start }` | 时间线区间 `[start, end)`（ms） |
 | `source` | `object` | `video`/`audio` **必填** | `image`/`text` 省略 | `{ "in": int >= 0 }`（兼容忽略旧 `out`） | 源素材起点（ms） |
@@ -177,9 +177,9 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `crop_top`, `crop_bottom` | `AnimDouble` | `0.0` | video 轨 | `[0.0, 1.0)` 且 `crop_top + crop_bottom < 1.0` | 上/下裁剪比例 |
 | `blend_mode` | `string \| null` | `"source_over"` | video 轨 | `"normal"`, `"source_over"`, `"add"`, `"multiply"`, `"screen"`, `"overlay"`, `"soft_light"` | 混合模式（`"normal"` 等价于 `"source_over"`） |
 | `sizing_mode` | `string \| null` | 智能默认（`null`） | video 轨 | `"native_size"`, `"fit_canvas"` | 显式指定图层适配模式；省略或 `null` 时对 `.svg`/`.lot`/带 `manifest.view_box` 的生成器默认 `native_size`，其余默认 `fit_canvas` |
-| `vector_style` | `object \| null` | `null` | `generator` / 矢量贴纸 | `trim_start` / `trim_end` / `trim_offset`（`AnimDouble`）+ `global` / `overrides["#id"]`（`fill`/`stroke`/`stroke_width`/`opacity`/`visible`） | 声明式 SVG 描边生长与按 `#id` 动态改色关键帧（仅允许在 L1 声明） |
-| `args` | `object<string, AnimValue \| json>` | `{}` | `generator` 片段 | 命名参数表，支持标准 `AnimValue` 以及不可插值的结构化 `{"type": "json", "value": ...}`（无损往返） | 生成器业务参数（如 Lua 5.4 图表数据数组、标题文案、配色等） |
-| `volume` | `AnimDouble` | `1.0` | 非 `image` / `generator` | `>= 0.0` | 片段音量增益 |
+| `vector_style` | `object \| null` | `null` | `graphic` / 矢量贴纸 | `trim_start` / `trim_end` / `trim_offset`（`AnimDouble`）+ `global` / `overrides["#id"]`（`fill`/`stroke`/`stroke_width`/`opacity`/`visible`） | 声明式 SVG 描边生长与按 `#id` 动态改色关键帧（仅允许在 L1 声明） |
+| `args` | `object<string, AnimValue \| json>` | `{}` | `graphic` 片段 | 命名参数表，支持标准 `AnimValue` 以及不可插值的结构化 `{"type": "json", "value": ...}`（无损往返） | 图形/程序化生成业务参数（如 Lua 5.4 图表数据数组、标题文案、配色等） |
+| `volume` | `AnimDouble` | `1.0` | 非 `image` / `graphic` | `>= 0.0` | 片段音量增益 |
 | `mute` | `boolean \| null` | `false` | 非 `image` | — | 片段静音开关 |
 | `fade_in` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡入时长（对应 C++ `fade_in_ms`） |
 | `fade_out` | `integer \| null` | `0` | 非 `image` | `>= 0`（ms） | 音频淡出时长（对应 C++ `fade_out_ms`） |

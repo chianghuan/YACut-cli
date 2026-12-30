@@ -100,7 +100,7 @@ const char* clip_kind_str(yacut::draft::ClipKind k) noexcept {
     case yacut::draft::ClipKind::adjustment:
       return "adjustment";
     case yacut::draft::ClipKind::generator:
-      return "generator";
+      return "graphic";
   }
   return "video";
 }

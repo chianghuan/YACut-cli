@@ -97,11 +97,37 @@ jobs:
             libavutil-dev \
             libswresample-dev \
             libswscale-dev \
-            libopencolorio-dev \
             libvulkan-dev \
             glslang-tools \
             libasound2-dev \
-            patchelf
+            patchelf \
+            libvulkan1 \
+            mesa-vulkan-drivers \
+            vulkan-tools
+
+      # Ubuntu 24.04 官方源最高只到 OpenColorIO 2.1.3，低于后端实现要求的 2.2；
+      # 改用 vcpkg 拉取 2.6.x，与 Windows MSVC 链路保持同一版本，避免三端 ACES 能力不一致。
+      - name: Setup vcpkg (OpenColorIO 2.6)
+        if: runner.os == 'Linux'
+        run: |
+          git clone --depth 1 https://github.com/microsoft/vcpkg "$RUNNER_TEMP/vcpkg"
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg OpenColorIO (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg/installed
+            ${{ runner.temp }}/vcpkg/downloads
+          key: vcpkg-ocio-linux-v1
+
+      - name: Install OpenColorIO via vcpkg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          "$VCPKG_ROOT/vcpkg" install opencolorio --triplet x64-linux
+          echo "CMAKE_PREFIX_PATH=${VCPKG_ROOT}/installed/x64-linux" >> "$GITHUB_ENV"
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
@@ -165,6 +191,13 @@ jobs:
           if (Test-Path third_party/skia/src) {
             Remove-Item -Recurse -Force third_party/skia/src
           }
+
+      # 无物理 GPU 的 runner 通过 mesa 的 lavapipe（软件 Vulkan）提供离屏渲染设备；
+      # 该步骤仅作诊断输出，缺失 ICD 时测试会自动回退 CPU 渲染器，不阻塞流水线。
+      - name: Report Vulkan software device (Lavapipe)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: vulkaninfo --summary
 
       - name: Preflight environment check
         run: python scripts/env/check-env.py
@@ -250,7 +283,6 @@ jobs:
             libavcodec-dev \
             libavutil-dev \
             libswresample-dev \
-            libopencolorio-dev \
             libvulkan-dev \
             glslang-tools \
             libasound2-dev
@@ -327,18 +359,20 @@ jobs:
             Remove-Item -Recurse -Force third_party/skia/src
           }
 
-      - name: Cache vcpkg FFmpeg
+      - name: Cache vcpkg FFmpeg + OpenColorIO
         uses: actions/cache@v4
         with:
           path: |
             ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
             C:/Users/runneradmin/AppData/Local/vcpkg/archives
-          key: vcpkg-ffmpeg-x64-windows-${{ runner.os }}-v2
+          key: vcpkg-ffmpeg-ocio-x64-windows-${{ runner.os }}-v3
 
-      - name: Install FFmpeg via vcpkg (x64-windows)
+      - name: Install FFmpeg + OpenColorIO via vcpkg (x64-windows)
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "ffmpeg[avcodec,avdevice,avfilter,avformat,swresample,swscale,zlib,openh264,vpx,webp,dav1d,opus,mp3lame]:x64-windows"
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            "ffmpeg[avcodec,avdevice,avfilter,avformat,swresample,swscale,zlib,openh264,vpx,webp,dav1d,opus,mp3lame]:x64-windows" `
+            "opencolorio:x64-windows"
 
       - name: Configure & build Shared SDK with MSVC
         shell: pwsh

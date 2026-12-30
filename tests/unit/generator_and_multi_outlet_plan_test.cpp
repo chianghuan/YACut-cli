@@ -143,7 +143,7 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
         "clips": [
           {
             "id": "c_svg_gen",
-            "type": "generator",
+            "type": "graphic",
             "asset": "badge_svg",
             "timeline": {"start": 0, "end": 3000}
           },
@@ -161,7 +161,7 @@ TEST(GeneratorAndMultiOutletPlan, RoundTripCodecAndDiffDraftLevelBoundaries) {
         "clips": [
           {
             "id": "c_chart",
-            "type": "generator",
+            "type": "graphic",
             "asset": "chart_gen",
             "timeline": {"start": 500, "end": 5500},
             "source": {"in": 200},
@@ -324,22 +324,22 @@ TEST(GeneratorAndMultiOutletPlan, SmartSizingModeAndL1RasterScaleHotRefresh) {
         "id": "v_bg",
         "kind": "video",
         "clips": [
-          {"id": "c_full", "type": "generator", "asset": "gen_yafx", "timeline": {"start": 0, "end": 4000}}
+          {"id": "c_full", "type": "graphic", "asset": "gen_yafx", "timeline": {"start": 0, "end": 4000}}
         ]
       },
       {
         "id": "v_fg",
         "kind": "video",
         "clips": [
-          {"id": "c_svg", "type": "generator", "asset": "ext_svg", "timeline": {"start": 0, "end": 4000}}
+          {"id": "c_svg", "type": "graphic", "asset": "ext_svg", "timeline": {"start": 0, "end": 4000}}
         ]
       },
       {
         "id": "v_aux",
         "kind": "video",
         "clips": [
-          {"id": "c_dir", "type": "generator", "asset": "gen_dir", "timeline": {"start": 0, "end": 2000}},
-          {"id": "c_lot", "type": "generator", "asset": "ext_lot", "timeline": {"start": 2000, "end": 4000}}
+          {"id": "c_dir", "type": "graphic", "asset": "gen_dir", "timeline": {"start": 0, "end": 2000}},
+          {"id": "c_lot", "type": "graphic", "asset": "ext_lot", "timeline": {"start": 2000, "end": 4000}}
         ]
       }
     ],
@@ -695,7 +695,7 @@ TEST(GeneratorAndMultiOutletPlan, MultiOutletGeneratorTrackMatteSharesSingleGene
         "id": "v_badge",
         "kind": "video",
         "clips": [
-          {"id": "c_badge", "type": "generator", "asset": "badge_gen", "timeline": {"start": 0, "end": 3000}}
+          {"id": "c_badge", "type": "graphic", "asset": "badge_gen", "timeline": {"start": 0, "end": 3000}}
         ]
       }
     ]
@@ -848,13 +848,13 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorCatchesCyclesMisplacedL1FieldsAndReje
         "clips": [
           {
             "id": "c_font_gen",
-            "type": "generator",
+            "type": "graphic",
             "asset": "font1",
             "timeline": {"start": 0, "end": 1000}
           },
           {
             "id": "c_valid_gen",
-            "type": "generator",
+            "type": "graphic",
             "asset": "gen_pkg",
             "vector_style": {"trim_end": 0.5},
             "args": {"count": 3},
@@ -960,8 +960,8 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorAcceptsBareEffectDirsAndRejectsEmptyO
         "id": "v1",
         "kind": "video",
         "clips": [
-          {"id": "c1", "type": "generator", "asset": "fx_m", "timeline": {"start": 0, "end": 1000}},
-          {"id": "c2", "type": "generator", "asset": "fx_p", "timeline": {"start": 1000, "end": 2000}}
+          {"id": "c1", "type": "graphic", "asset": "fx_m", "timeline": {"start": 0, "end": 1000}},
+          {"id": "c2", "type": "graphic", "asset": "fx_p", "timeline": {"start": 1000, "end": 2000}}
         ]
       }
     ]
@@ -985,7 +985,7 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorAcceptsBareEffectDirsAndRejectsEmptyO
         "id": "v1",
         "kind": "video",
         "clips": [
-          {"id": "c1", "type": "generator", "asset": "empty_fx", "timeline": {"start": 0, "end": 1000}}
+          {"id": "c1", "type": "graphic", "asset": "empty_fx", "timeline": {"start": 0, "end": 1000}}
         ]
       }
     ]
@@ -1011,7 +1011,7 @@ TEST(GeneratorAndMultiOutletPlan, ValidatorAcceptsBareEffectDirsAndRejectsEmptyO
           "id": "v1",
           "kind": "video",
           "clips": [
-            {"id": "c1", "type": "generator", "asset": "escaped", "timeline": {"start": 0, "end": 1000}}
+            {"id": "c1", "type": "graphic", "asset": "escaped", "timeline": {"start": 0, "end": 1000}}
           ]
         }
       ]

@@ -508,7 +508,7 @@ struct SpvType {
   std::uint32_t arrayed = 0U;
   std::uint32_t ms = 0U;
   std::uint32_t sampled = 0U;
-  std::vector<std::uint32_t> member_type_ids;
+  std::vector<std::uint32_t> member_type_ids{};
 };
 
 struct IdDecorations {

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.filter.warm_tint",
+  "version": "1.0.0",
+  "kind": "filter",
+  "entry_shader": {
+    "glsl": "shaders/main.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "tint_color",
+      "type": "rgba",
+      "default": [1.08, 1.0, 0.85, 0.35],
+      "animatable": true
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_tex_a",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ],
+  "uniform_map": {
+    "u_tint_color": "tint_color"
+  }
+}

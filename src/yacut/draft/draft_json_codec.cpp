@@ -224,7 +224,7 @@ const char* clip_kind_name(ClipKind kind) noexcept {
     case ClipKind::adjustment:
       return "adjustment";
     case ClipKind::generator:
-      return "generator";
+      return "graphic";
   }
   return "video";
 }
@@ -419,7 +419,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     } else if (track_kind == TrackKind::video && *type == "image") {
       clip_kind = ClipKind::image;
       valid_type = true;
-    } else if (track_kind == TrackKind::video && *type == "generator") {
+    } else if (track_kind == TrackKind::video && *type == "graphic") {
       clip_kind = ClipKind::generator;
       valid_type = true;
     } else if ((track_kind == TrackKind::video || track_kind == TrackKind::subtitle) &&
@@ -444,7 +444,7 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     if (clip_kind == ClipKind::adjustment) {
       warnings.push_back(label + ": adjustment clip does not accept asset; ignored");
     } else if (is_generator && asset_id->empty()) {
-      warnings.push_back(label + ": generator clip requires non-empty asset; skipped");
+      warnings.push_back(label + ": graphic clip requires non-empty asset; skipped");
       return;
     } else {
       asset_id_val = *asset_id;

@@ -26,6 +26,8 @@
 #include "yacut/platform/apple/apple_backends.hpp"
 #elif defined(_WIN32)
 #include "yacut/platform/windows/windows_backends.hpp"
+#elif defined(YACUT_TEST_HAS_LINUX_BACKENDS)
+#include "yacut/platform/linux/linux_backends.hpp"
 #endif
 
 namespace {
@@ -101,6 +103,9 @@ std::unique_ptr<YACutEditor> make_editor(const std::filesystem::path& resource_r
 #elif defined(_WIN32)
     static_cast<void>(
         yacut::platform::windows::register_windows_backends(created.value()->backends()));
+#elif defined(YACUT_TEST_HAS_LINUX_BACKENDS)
+    static_cast<void>(
+        yacut::platform::linux_platform::register_linux_backends(created.value()->backends()));
 #endif
   }
   return std::move(created.value());

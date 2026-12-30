@@ -96,6 +96,13 @@ elseif(YACUT_BUILD_DESKTOP_PREVIEW AND APPLE AND NOT IOS)
   target_compile_definitions(yacut_unit_tests PRIVATE YACUT_HAS_MACOS_DESKTOP_AUDIO=1)
 endif()
 
+# Linux 平台后端（Vulkan 离屏渲染 + ALSA 音频 + 硬编硬解）：供 GPU 相关用例注册后端。
+# 无 GPU 的机器上渲染器创建会失败并按契约回退 CPU 渲染器，不影响无头 CI。
+if(TARGET yacut::platform_linux)
+  target_link_libraries(yacut_unit_tests PRIVATE yacut::platform_linux)
+  target_compile_definitions(yacut_unit_tests PRIVATE YACUT_TEST_HAS_LINUX_BACKENDS=1)
+endif()
+
 if(TARGET yacut::platform_vulkan)
   target_sources(yacut_unit_tests PRIVATE
     unit/vulkan_renderer_test.cpp
