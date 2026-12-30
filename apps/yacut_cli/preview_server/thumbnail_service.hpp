@@ -50,6 +50,15 @@ class ThumbnailService {
                                                               std::uint32_t height = 90,
                                                               std::int64_t tol_ms = -1);
 
+  struct WaveformData {
+    std::int64_t duration_ms = 0;
+    std::vector<float> peaks;
+  };
+
+  // Decode (and cache) the peak amplitude envelope of an asset's audio stream,
+  // resampled via max-pooling to `bins` normalized floats in [0.0, 1.0].
+  std::optional<WaveformData> get_waveform(const std::string& asset_id, std::uint32_t bins = 512);
+
   // Release open MediaGrabber handles (e.g. on hibernate or shutdown).
   void release_grabbers();
 
@@ -94,6 +103,11 @@ class ThumbnailService {
   std::unordered_map<std::string, std::list<CacheEntry>::iterator> cache_map_;
   static constexpr std::size_t kMaxCacheEntries = 256;
   static constexpr std::size_t kMaxOpenGrabbers = 6;
+
+  std::mutex waveform_cache_mutex_;
+  std::unordered_map<std::string, std::optional<WaveformData>> waveform_cache_;
+  static constexpr std::size_t kMaxWaveformCacheEntries = 64;
+  static constexpr std::size_t kMaxCachedWaveformBins = 4096;
 };
 
 }  // namespace yacut::preview_server

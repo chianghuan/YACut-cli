@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -269,6 +270,79 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
     return;
   }
 
+  if (cmd == "get_clip_bounds") {
+    std::string track_id;
+    if (j.contains("track_id") && j["track_id"].is_string()) {
+      track_id = j["track_id"].get<std::string>();
+    }
+    std::string clip_id;
+    if (j.contains("clip_id") && j["clip_id"].is_string()) {
+      clip_id = j["clip_id"].get<std::string>();
+    }
+    std::int64_t pts_ns = last_pts_ns_.load(std::memory_order_relaxed);
+    if (j.contains("pts_ns") && j["pts_ns"].is_number()) {
+      pts_ns = j["pts_ns"].get<std::int64_t>();
+    }
+    std::int64_t req_id = 0;
+    if (j.contains("req_id") && j["req_id"].is_number()) {
+      req_id = j["req_id"].get<std::int64_t>();
+    }
+
+    std::optional<yacut::editor::ClipBounds> result;
+    std::uint32_t canvas_w = 0;
+    std::uint32_t canvas_h = 0;
+    {
+      std::lock_guard<std::mutex> lock(engine_mutex_);
+      bool is_loaded = false;
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        is_loaded = loaded_;
+        canvas_w = canvas_width_;
+        canvas_h = canvas_height_;
+      }
+      if (editor_ && is_loaded && !hibernated_) {
+        result = editor_->query_clip_bounds(track_id, clip_id, yacut::core::Timestamp{pts_ns});
+      }
+    }
+
+    json resp;
+    resp["type"] = "clip_bounds";
+    resp["req_id"] = req_id;
+    resp["track_id"] = track_id;
+    resp["clip_id"] = clip_id;
+    resp["pts_ns"] = pts_ns;
+
+    if (!result.has_value() || result->bounds.clipped_empty || canvas_w == 0U || canvas_h == 0U) {
+      resp["visible"] = false;
+      resp["clipped_empty"] = result.has_value() ? result->bounds.clipped_empty : false;
+      resp["corners"] = json::array();
+      resp["aabb"] = nullptr;
+      resp["anchor"] = nullptr;
+      resp["rotation_deg"] = 0.0;
+    } else {
+      const double cw = static_cast<double>(canvas_w);
+      const double ch = static_cast<double>(canvas_h);
+      const auto& b = result->bounds;
+      json corners = json::array();
+      for (const auto& c : b.corners) {
+        corners.push_back({{"x", c.x / cw}, {"y", c.y / ch}});
+      }
+      resp["visible"] = true;
+      resp["clipped_empty"] = false;
+      resp["corners"] = std::move(corners);
+      resp["aabb"] = {
+          {"min_x", b.min_x / cw},
+          {"min_y", b.min_y / ch},
+          {"max_x", b.max_x / cw},
+          {"max_y", b.max_y / ch},
+      };
+      resp["anchor"] = {{"x", b.anchor.x / cw}, {"y", b.anchor.y / ch}};
+      resp["rotation_deg"] = b.rotation_deg;
+    }
+    ws_.send_text(client_id, resp.dump());
+    return;
+  }
+
   std::lock_guard<std::mutex> lock(engine_mutex_);
 
   if (cmd == "set_volume") {
@@ -516,6 +590,39 @@ HttpResponse PreviewSession::handle_http_api(std::string_view method, std::strin
     }
     std::string bin(reinterpret_cast<const char*>(jpeg->data()), jpeg->size());
     return {200, "OK", "image/jpeg", std::move(bin)};
+  }
+
+  if (method == "GET" && path == "/api/waveform") {
+    const auto parse_i64 = [](const std::string& s, std::int64_t fallback) noexcept -> std::int64_t {
+      std::int64_t val = fallback;
+      if (!s.empty()) {
+        std::from_chars(s.data(), s.data() + s.size(), val);
+      }
+      return val;
+    };
+    const std::string asset = extract_query_param(query, "asset");
+    const std::int64_t bins_raw = parse_i64(extract_query_param(query, "bins"), 512);
+    const std::uint32_t bins =
+        static_cast<std::uint32_t>(std::clamp<std::int64_t>(bins_raw, 32, 4096));
+    if (!thumbnails_) {
+      return {503, "Service Unavailable", "application/json",
+              R"({"ok":false,"error":"ThumbnailService unavailable"})"};
+    }
+    const auto wf = thumbnails_->get_waveform(asset, bins);
+    if (!wf.has_value() || wf->peaks.empty()) {
+      return {404, "Not Found", "application/json",
+              R"({"ok":false,"error":"Waveform not available"})"};
+    }
+    json resp;
+    resp["asset"] = asset;
+    resp["duration_ms"] = wf->duration_ms;
+    resp["bins"] = static_cast<std::uint32_t>(wf->peaks.size());
+    json peaks = json::array();
+    for (const float p : wf->peaks) {
+      peaks.push_back(std::round(static_cast<double>(p) * 10000.0) / 10000.0);
+    }
+    resp["peaks"] = std::move(peaks);
+    return {200, "OK", "application/json", resp.dump()};
   }
 
   if (method == "GET" && path == "/api/review-notes") {

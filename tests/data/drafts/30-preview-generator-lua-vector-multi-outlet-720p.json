@@ -7,7 +7,8 @@
     "hud_svg": { "path": "media-720p/skia_hud_frame.svg" },
     "gen_chart": { "path": "packages/gen_chart_bar_src" },
     "gen_hdr_arrow": { "path": "packages/gen_hdr_arrow_bloom_src" },
-    "fx_matte_split": { "path": "packages/fx_circle_matte_split_src" }
+    "fx_matte_split": { "path": "packages/fx_circle_matte_split_src" },
+    "bgm_audio": { "path": "media-720p/bgm-11s.m4a" }
   },
   "tracks": [
     {
@@ -108,6 +109,19 @@
           "has_audio": false,
           "timeline": { "start": 0, "end": 4000 },
           "source": { "in": 6000, "out": 10000 }
+        }
+      ]
+    },
+    {
+      "id": "a_bgm",
+      "kind": "audio",
+      "clips": [
+        {
+          "id": "c_bgm",
+          "type": "audio",
+          "asset": "bgm_audio",
+          "timeline": { "start": 0, "end": 4000 },
+          "source": { "in": 0, "out": 4000 }
         }
       ]
     }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "preview_server/platform_process.hpp"
+#include "yacut/editor/media_audio_analyze.hpp"
 #include "yacut/sdk.hpp"
 
 namespace yacut::preview_server {
@@ -185,6 +187,26 @@ void ThumbnailService::configure_from_document(const yacut::draft::DraftDocument
       json j_track;
       j_track["id"] = trk.id;
       j_track["kind"] = track_kind_str(trk.kind);
+      if (trk.is_guide) {
+        j_track["guide"] = true;
+      }
+      if (trk.matte.has_value() &&
+          (!trk.matte->track_id.empty() || !trk.matte->from_effect_id.empty())) {
+        json j_matte = json::object();
+        if (!trk.matte->track_id.empty()) {
+          j_matte["track"] = trk.matte->track_id;
+        }
+        if (!trk.matte->from_effect_id.empty()) {
+          j_matte["from_effect"] = trk.matte->from_effect_id;
+        }
+        if (!trk.matte->port_name.empty()) {
+          j_matte["port"] = trk.matte->port_name;
+        } else if (trk.matte->port != 0U) {
+          j_matte["port"] = std::to_string(static_cast<unsigned>(trk.matte->port));
+        }
+        j_matte["mode"] = yacut::core::mask_mode_name(trk.matte->mode);
+        j_track["matte"] = std::move(j_matte);
+      }
       j_track["clips"] = json::array();
       j_track["transitions"] = json::array();
 
@@ -448,6 +470,106 @@ std::optional<std::vector<std::uint8_t>> ThumbnailService::get_thumbnail_jpeg(
     cache_map_[cache_key] = cache_lru_.begin();
   }
   return jpeg;
+}
+
+namespace {
+
+std::vector<float> resample_peaks_max_pool(const std::vector<float>& src, std::size_t target_bins) {
+  std::vector<float> out(target_bins, 0.0F);
+  if (src.empty() || target_bins == 0U) {
+    return out;
+  }
+  const std::size_t n = src.size();
+  for (std::size_t i = 0; i < target_bins; ++i) {
+    const double start_f =
+        (static_cast<double>(i) * static_cast<double>(n)) / static_cast<double>(target_bins);
+    const double end_f =
+        (static_cast<double>(i + 1U) * static_cast<double>(n)) / static_cast<double>(target_bins);
+    const std::size_t idx0 = std::min(n - 1U, static_cast<std::size_t>(std::floor(start_f)));
+    const std::size_t idx1 =
+        std::min(n, std::max(idx0 + 1U, static_cast<std::size_t>(std::ceil(end_f))));
+    float max_v = 0.0F;
+    for (std::size_t k = idx0; k < idx1; ++k) {
+      const float v = src[k];
+      if (std::isfinite(v) && v > max_v) {
+        max_v = v;
+      }
+    }
+    out[i] = std::clamp(max_v, 0.0F, 1.0F);
+  }
+  return out;
+}
+
+}  // namespace
+
+std::optional<ThumbnailService::WaveformData> ThumbnailService::get_waveform(
+    const std::string& asset_id, std::uint32_t bins) {
+  if (asset_id.empty()) {
+    return std::nullopt;
+  }
+  const std::uint32_t clamped_bins = std::clamp<std::uint32_t>(bins, 32U, 4096U);
+
+  AssetEntry asset;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    const auto it = assets_.find(asset_id);
+    if (it == assets_.end() || it->second.media_path.empty()) {
+      return std::nullopt;
+    }
+    asset = it->second;
+  }
+
+  const std::string cache_key = asset.fingerprint_hex + "|" + asset.media_path;
+
+  {
+    std::lock_guard<std::mutex> wlock(waveform_cache_mutex_);
+    if (const auto it = waveform_cache_.find(cache_key); it != waveform_cache_.end()) {
+      if (!it->second.has_value() || it->second->peaks.empty()) {
+        return std::nullopt;
+      }
+      return WaveformData{
+          it->second->duration_ms,
+          resample_peaks_max_pool(it->second->peaks, static_cast<std::size_t>(clamped_bins)),
+      };
+    }
+  }
+
+  yacut::editor::AudioAnalyzeOptions opts{};
+  opts.peak_window_ms = 10U;
+  opts.detect_beats = false;
+  auto analyzed = yacut::editor::analyze_media_audio(asset.media_path, opts);
+
+  std::optional<WaveformData> cached;
+  if (analyzed && analyzed.value().duration_ms > 0 && !analyzed.value().waveform_peaks.empty()) {
+    const auto& report = analyzed.value();
+    std::vector<float> raw_peaks;
+    raw_peaks.reserve(report.waveform_peaks.size());
+    for (const auto& bin : report.waveform_peaks) {
+      const float v =
+          std::isfinite(bin.peak_linear) ? std::clamp(bin.peak_linear, 0.0F, 1.0F) : 0.0F;
+      raw_peaks.push_back(v);
+    }
+    if (raw_peaks.size() > kMaxCachedWaveformBins) {
+      raw_peaks = resample_peaks_max_pool(raw_peaks, kMaxCachedWaveformBins);
+    }
+    cached = WaveformData{report.duration_ms, std::move(raw_peaks)};
+  }
+
+  {
+    std::lock_guard<std::mutex> wlock(waveform_cache_mutex_);
+    if (waveform_cache_.size() >= kMaxWaveformCacheEntries) {
+      waveform_cache_.clear();
+    }
+    waveform_cache_[cache_key] = cached;
+  }
+
+  if (!cached.has_value() || cached->peaks.empty()) {
+    return std::nullopt;
+  }
+  return WaveformData{
+      cached->duration_ms,
+      resample_peaks_max_pool(cached->peaks, static_cast<std::size_t>(clamped_bins)),
+  };
 }
 
 }  // namespace yacut::preview_server
