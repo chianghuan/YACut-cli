@@ -64,6 +64,8 @@ struct Clip {
   bool is_image = false;
   // 轨道文字片段（ClipKind::text）：跳过 Demux/Decode/Reorder，走 TextRenderOp 矢量排版与光栅化。
   bool is_text = false;
+  // 0 输入生成源片段（ClipKind::generator）：跳过 Demux/Decode/Reorder，走 GeneratorOp 矢量/着色器生成。
+  bool is_generator = false;
   // 源素材越界采样策略（handle 模式转场外推超出源片边界时由解码算子消费）。
   EdgeOverflowPolicy overflow_policy = EdgeOverflowPolicy::transparent;
 };

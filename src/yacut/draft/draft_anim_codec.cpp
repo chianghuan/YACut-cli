@@ -187,6 +187,9 @@ std::optional<core::Vec4> parse_scalar_json<core::Vec4>(const json& val) {
 
 template <>
 std::optional<core::ColorRGBA> parse_scalar_json<core::ColorRGBA>(const json& val) {
+  if (val.is_string()) {
+    return parse_hex_color_rgba(val.get<std::string>());
+  }
   const auto arr = parse_double_array<4U>(val);
   if (!arr) {
     return std::nullopt;
@@ -545,6 +548,216 @@ json serialize_anim_value_json(const core::AnimValue& value) {
         return out;
       },
       value);
+}
+
+std::optional<core::ColorRGBA> parse_hex_color_rgba(std::string_view hex) noexcept {
+  if (hex.empty() || hex[0] != '#') {
+    return std::nullopt;
+  }
+  const std::size_t n = hex.size() - 1U;
+  if (n != 3U && n != 4U && n != 6U && n != 8U) {
+    return std::nullopt;
+  }
+  auto hex_nibble = [](char ch) noexcept -> int {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return 10 + (ch - 'a');
+    if (ch >= 'A' && ch <= 'F') return 10 + (ch - 'A');
+    return -1;
+  };
+  std::array<std::uint32_t, 8> nibs{};
+  for (std::size_t i = 0; i < n; ++i) {
+    const int d = hex_nibble(hex[i + 1U]);
+    if (d < 0) {
+      return std::nullopt;
+    }
+    nibs[i] = static_cast<std::uint32_t>(d);
+  }
+  std::uint32_t r = 0U;
+  std::uint32_t g = 0U;
+  std::uint32_t b = 0U;
+  std::uint32_t a = 255U;
+  if (n == 3U || n == 4U) {
+    r = nibs[0] * 17U;
+    g = nibs[1] * 17U;
+    b = nibs[2] * 17U;
+    if (n == 4U) {
+      a = nibs[3] * 17U;
+    }
+  } else {
+    r = (nibs[0] << 4U) | nibs[1];
+    g = (nibs[2] << 4U) | nibs[3];
+    b = (nibs[4] << 4U) | nibs[5];
+    if (n == 8U) {
+      a = (nibs[6] << 4U) | nibs[7];
+    }
+  }
+  return core::ColorRGBA{
+      static_cast<float>(r) / 255.0F,
+      static_cast<float>(g) / 255.0F,
+      static_cast<float>(b) / 255.0F,
+      static_cast<float>(a) / 255.0F,
+  };
+}
+
+std::optional<core::AnimTrack<core::ColorRGBA>> parse_anim_color(
+    const json& field, const std::string& label, std::vector<std::string>* warnings) {
+  if (field.is_object()) {
+    if (const json* type_f = find_field(field, "type"); type_f != nullptr) {
+      if (!type_f->is_string()) {
+        push_warning(warnings, label + ": type must be a string; ignored");
+        return std::nullopt;
+      }
+      const auto parsed_t = core::parse_anim_value_type(type_f->get<std::string>());
+      if (!parsed_t.has_value() || *parsed_t != core::AnimValueType::color_rgba) {
+        push_warning(warnings, label + ": expected rgba color type; ignored");
+        return std::nullopt;
+      }
+    }
+    return parse_typed_anim_track<core::ColorRGBA>(field, /*is_wrapped_obj=*/true, label, warnings);
+  }
+  return parse_typed_anim_track<core::ColorRGBA>(field, /*is_wrapped_obj=*/false, label, warnings);
+}
+
+json serialize_anim_color(const core::AnimTrack<core::ColorRGBA>& track) {
+  if (track.is_constant()) {
+    return serialize_scalar_json(track.constant);
+  }
+  return json{{"keyframes", serialize_anim_keyframes_json(track.keyframes)}};
+}
+
+std::optional<core::EvaluatedValue> parse_evaluated_default_json(const json& val,
+                                                                 core::AnimValueType type) {
+  auto try_type = [&]<typename T>() -> std::optional<core::EvaluatedValue> {
+    auto parsed = parse_scalar_json<T>(val);
+    if (!parsed.has_value()) {
+      return std::nullopt;
+    }
+    return core::EvaluatedValue{std::move(*parsed)};
+  };
+  switch (type) {
+    case core::AnimValueType::f64:
+      return try_type.template operator()<double>();
+    case core::AnimValueType::i64:
+      return try_type.template operator()<std::int64_t>();
+    case core::AnimValueType::big_number:
+      return try_type.template operator()<core::BigNumber>();
+    case core::AnimValueType::boolean:
+      return try_type.template operator()<bool>();
+    case core::AnimValueType::vec2:
+      return try_type.template operator()<core::Vec2>();
+    case core::AnimValueType::vec3:
+      return try_type.template operator()<core::Vec3>();
+    case core::AnimValueType::vec4:
+      return try_type.template operator()<core::Vec4>();
+    case core::AnimValueType::color_rgba:
+      return try_type.template operator()<core::ColorRGBA>();
+    case core::AnimValueType::string:
+      return try_type.template operator()<std::string>();
+  }
+  return std::nullopt;
+}
+
+json serialize_evaluated_default_json(const core::EvaluatedValue& val) {
+  return std::visit([](const auto& v) -> json { return serialize_scalar_json(v); }, val);
+}
+
+namespace {
+
+bool is_structured_json_arg_literal(const json& arg_val) {
+  if (arg_val.is_array()) {
+    return !infer_anim_value_type(arg_val).has_value();
+  }
+  if (arg_val.is_object()) {
+    if (find_field(arg_val, "type") != nullptr || find_field(arg_val, "keyframes") != nullptr) {
+      return false;
+    }
+    if (arg_val.size() == 1U) {
+      if (const json* vf = find_field(arg_val, "value");
+          vf != nullptr && infer_anim_value_type(*vf).has_value()) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void apply_args_with_json_support(const json& args_obj, const std::string& label,
+                                  std::map<std::string, core::AnimValue>& args,
+                                  std::set<std::string>& json_arg_keys,
+                                  std::vector<std::string>* warnings) {
+  for (auto it = args_obj.begin(); it != args_obj.end(); ++it) {
+    const std::string& arg_name = it.key();
+    const json& arg_val = it.value();
+    if (arg_name.empty()) {
+      push_warning(warnings, label + ".args: empty key; skipped");
+      continue;
+    }
+    if (arg_val.is_null()) {
+      args.erase(arg_name);
+      json_arg_keys.erase(arg_name);
+      continue;
+    }
+    std::string arg_label = label;
+    arg_label += ".args['";
+    arg_label += arg_name;
+    arg_label += "']";
+
+    if (arg_val.is_object()) {
+      if (const json* tf = find_field(arg_val, "type");
+          tf != nullptr && tf->is_string() && tf->get<std::string>() == "json") {
+        if (find_field(arg_val, "keyframes") != nullptr) {
+          push_warning(warnings, arg_label + ": type 'json' does not support keyframes; ignored");
+          continue;
+        }
+        const json* vf = find_field(arg_val, "value");
+        if (vf == nullptr) {
+          push_warning(warnings, arg_label + ": type 'json' requires a 'value' field; ignored");
+          continue;
+        }
+        const std::string dumped =
+            vf->dump(-1, ' ', false, json::error_handler_t::replace);
+        args.insert_or_assign(arg_name, core::AnimValue{core::AnimTrack<std::string>{dumped}});
+        json_arg_keys.insert(arg_name);
+        continue;
+      }
+    }
+
+    if (is_structured_json_arg_literal(arg_val)) {
+      const std::string dumped =
+          arg_val.dump(-1, ' ', false, json::error_handler_t::replace);
+      args.insert_or_assign(arg_name, core::AnimValue{core::AnimTrack<std::string>{dumped}});
+      json_arg_keys.insert(arg_name);
+      continue;
+    }
+
+    if (auto parsed = parse_anim_value_json(arg_val, arg_label, warnings); parsed.has_value()) {
+      args.insert_or_assign(arg_name, std::move(*parsed));
+      json_arg_keys.erase(arg_name);
+    }
+  }
+}
+
+json serialize_args_with_json_support(const std::map<std::string, core::AnimValue>& args,
+                                      const std::set<std::string>& json_arg_keys) {
+  json args_out = json::object();
+  for (const auto& [arg_name, anim_val] : args) {
+    if (json_arg_keys.count(arg_name) > 0U) {
+      if (const auto* str_track = std::get_if<core::AnimTrack<std::string>>(&anim_val);
+          str_track != nullptr) {
+        json parsed_json = json::parse(str_track->constant.begin(), str_track->constant.end(),
+                                       nullptr, /*allow_exceptions=*/false);
+        if (!parsed_json.is_discarded()) {
+          args_out[arg_name] = json{{"type", "json"}, {"value", std::move(parsed_json)}};
+          continue;
+        }
+      }
+    }
+    args_out[arg_name] = serialize_anim_value_json(anim_val);
+  }
+  return args_out;
 }
 
 }  // namespace yacut::draft::detail

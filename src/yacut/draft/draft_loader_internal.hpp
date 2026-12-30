@@ -102,6 +102,26 @@ std::optional<core::AnimValue> parse_anim_value_json(const nlohmann::json& field
 
 nlohmann::json serialize_anim_value_json(const core::AnimValue& value);
 
+std::optional<core::ColorRGBA> parse_hex_color_rgba(std::string_view hex) noexcept;
+
+std::optional<core::AnimTrack<core::ColorRGBA>> parse_anim_color(
+    const nlohmann::json& field, const std::string& label, std::vector<std::string>* warnings);
+
+nlohmann::json serialize_anim_color(const core::AnimTrack<core::ColorRGBA>& track);
+
+std::optional<core::EvaluatedValue> parse_evaluated_default_json(const nlohmann::json& val,
+                                                                 core::AnimValueType type);
+
+nlohmann::json serialize_evaluated_default_json(const core::EvaluatedValue& val);
+
+void apply_args_with_json_support(const nlohmann::json& args_obj, const std::string& label,
+                                  std::map<std::string, core::AnimValue>& args,
+                                  std::set<std::string>& json_arg_keys,
+                                  std::vector<std::string>* warnings);
+
+nlohmann::json serialize_args_with_json_support(const std::map<std::string, core::AnimValue>& args,
+                                                const std::set<std::string>& json_arg_keys);
+
 // ---------- 共享枚举与确定/稀疏槽位读写助手（供 draft_json_text*.cpp 共用） ----------
 
 template <typename EnumT, std::size_t N>

@@ -126,6 +126,177 @@ void validate_track_params_section(const json& params, ValidatorContext& ctx) {
   }
 }
 
+void validate_vector_node_style_fields(const json& obj, const std::string& ptr,
+                                       bool strict_known_fields, ValidatorContext& ctx) {
+  if (obj.is_null()) {
+    return;
+  }
+  if (!obj.is_object()) {
+    ctx.add_error(ptr, "INVALID_VECTOR_STYLE", "Vector node style must be an object or null.",
+                  "Provide {fill, stroke, stroke_width, opacity, visible}.");
+    return;
+  }
+  if (strict_known_fields) {
+    static constexpr std::array<std::string_view, 5> kNodeStyleFields = {
+        "fill", "stroke", "stroke_width", "opacity", "visible",
+    };
+    validate_known_fields(obj, ptr, kNodeStyleFields, ctx,
+                          "Allowed vector node style fields: fill, stroke, stroke_width, opacity, "
+                          "visible.");
+  }
+  if (const json* f = find_field(obj, "fill"); f != nullptr) {
+    validate_anim_color(*f, join_ptr(ptr, "fill"), ctx);
+  }
+  if (const json* f = find_field(obj, "stroke"); f != nullptr) {
+    validate_anim_color(*f, join_ptr(ptr, "stroke"), ctx);
+  }
+  if (const json* f = find_field(obj, "stroke_width"); f != nullptr) {
+    validate_anim_double(*f, join_ptr(ptr, "stroke_width"), 1.0,
+                         /*require_non_negative=*/true, ctx);
+  }
+  if (const json* f = find_field(obj, "opacity"); f != nullptr) {
+    validate_anim_double(*f, join_ptr(ptr, "opacity"), 1.0,
+                         /*require_non_negative=*/true, ctx);
+  }
+  if (const json* f = find_field(obj, "visible");
+      f != nullptr && !f->is_null() && !f->is_boolean()) {
+    ctx.add_error(join_ptr(ptr, "visible"), "INVALID_BOOLEAN_FIELD",
+                  "vector_style 'visible' must be a boolean or null.", "Set true or false.");
+  }
+}
+
+void validate_vector_style_field(const json& vs, const std::string& ptr, ValidatorContext& ctx) {
+  if (vs.is_null()) {
+    return;
+  }
+  if (!vs.is_object()) {
+    ctx.add_error(ptr, "INVALID_VECTOR_STYLE", "'vector_style' must be an object or null.",
+                  "Provide {trim_start, trim_end, trim_offset, global, overrides}.");
+    return;
+  }
+
+  if (ctx.enforce_known_fields) {
+    static constexpr std::array<std::string_view, 10> kVectorStyleFields = {
+        "trim_start", "trim_end",     "trim_offset", "global",  "overrides",
+        "fill",       "stroke",       "stroke_width","opacity", "visible",
+    };
+    for (auto it = vs.begin(); it != vs.end(); ++it) {
+      const std::string& key = it.key();
+      if (!key.empty() && key[0] == '#') {
+        if (key.size() == 1U) {
+          ctx.add_error(join_ptr(ptr, key), "INVALID_VECTOR_STYLE",
+                        "Empty '#id' selector in vector_style.",
+                        "Specify a non-empty SVG element ID such as \"#arrow\".");
+        }
+        continue;
+      }
+      const bool known = std::any_of(kVectorStyleFields.begin(), kVectorStyleFields.end(),
+                                     [&](std::string_view k) { return k == key; });
+      if (!known) {
+        ctx.add_error(join_ptr(ptr, key), "UNKNOWN_FIELD",
+                      "Unknown field '" + key + "' in vector_style.",
+                      "Allowed vector_style fields: trim_start, trim_end, trim_offset, global, "
+                      "overrides (or '#node_id' overrides).");
+      }
+    }
+  }
+
+  if (const json* ts = find_field(vs, "trim_start"); ts != nullptr) {
+    validate_anim_double(*ts, join_ptr(ptr, "trim_start"), 0.0, false, ctx);
+  }
+  if (const json* te = find_field(vs, "trim_end"); te != nullptr) {
+    validate_anim_double(*te, join_ptr(ptr, "trim_end"), 1.0, false, ctx);
+  }
+  if (const json* to = find_field(vs, "trim_offset"); to != nullptr) {
+    validate_anim_double(*to, join_ptr(ptr, "trim_offset"), 0.0, false, ctx);
+  }
+
+  validate_vector_node_style_fields(vs, ptr, /*strict_known_fields=*/false, ctx);
+  if (const json* gf = find_field(vs, "global"); gf != nullptr) {
+    validate_vector_node_style_fields(*gf, join_ptr(ptr, "global"),
+                                      /*strict_known_fields=*/true, ctx);
+  }
+  for (auto it = vs.begin(); it != vs.end(); ++it) {
+    if (it.key().size() > 1U && it.key()[0] == '#') {
+      validate_vector_node_style_fields(it.value(), join_ptr(ptr, it.key()),
+                                        /*strict_known_fields=*/true, ctx);
+    }
+  }
+  if (const json* ov = find_field(vs, "overrides"); ov != nullptr && !ov->is_null()) {
+    const std::string ov_ptr = join_ptr(ptr, "overrides");
+    if (!ov->is_object()) {
+      ctx.add_error(ov_ptr, "INVALID_VECTOR_STYLE",
+                    "vector_style.overrides must be an object mapping '#id' to node style.",
+                    "Example: \"overrides\": {\"#arrow\": {\"fill\": \"#38BDF8\"}}.");
+    } else {
+      for (auto it = ov->begin(); it != ov->end(); ++it) {
+        const std::string item_ptr = join_ptr(ov_ptr, it.key());
+        if (it.key().empty() || it.key() == "#") {
+          ctx.add_error(item_ptr, "INVALID_VECTOR_STYLE",
+                        "vector_style.overrides key must be a non-empty SVG element ID.",
+                        "Use a selector like \"#arrow\".");
+          continue;
+        }
+        validate_vector_node_style_fields(it.value(), item_ptr,
+                                          /*strict_known_fields=*/true, ctx);
+      }
+    }
+  }
+}
+
+void validate_args_map_with_schema(const json& args, const std::string& args_ptr,
+                                   const std::string& bound_asset_id, ValidatorContext& ctx) {
+  if (!args.is_object()) {
+    ctx.add_error(args_ptr, "INVALID_PARAMS_TYPE",
+                  "'args' must be an object or null.",
+                  "Provide named argument key-value pairs.");
+    return;
+  }
+  const ValidatorContext::InlineEffectMeta* inline_fx = nullptr;
+  if (!bound_asset_id.empty()) {
+    if (const auto it = ctx.inline_effects.find(bound_asset_id); it != ctx.inline_effects.end()) {
+      inline_fx = &it->second;
+    }
+  }
+
+  for (auto ait = args.begin(); ait != args.end(); ++ait) {
+    const std::string arg_ptr = join_ptr(args_ptr, ait.key());
+    if (ait.key().empty()) {
+      ctx.add_error(arg_ptr, "INVALID_PARAM_VALUE",
+                    "Argument key must not be empty.",
+                    "Use a non-empty argument name.");
+      continue;
+    }
+    const ValidatorContext::InlineParamMeta* param_schema = nullptr;
+    if (inline_fx != nullptr && !ait.value().is_null()) {
+      const auto pit = inline_fx->params.find(ait.key());
+      if (pit == inline_fx->params.end()) {
+        ctx.add_warning(arg_ptr, "UNKNOWN_EFFECT_PARAM",
+                        "Argument '" + ait.key() + "' is not declared in inline_effect '" +
+                            bound_asset_id + "' params[].",
+                        "Declare '" + ait.key() + "' in '/assets/" + bound_asset_id +
+                            "/params' or check for typos.");
+      } else {
+        param_schema = &pit->second;
+      }
+    }
+    validate_arg_value_or_json(ait.value(), arg_ptr, param_schema, ctx);
+  }
+}
+
+std::string resolve_clip_key_inline_asset(const std::string& clip_key,
+                                          const ValidatorContext& ctx) {
+  if (const auto sit = ctx.clips_by_scoped_key.find(clip_key);
+      sit != ctx.clips_by_scoped_key.end()) {
+    return sit->second.asset_id;
+  }
+  if (const auto fit = ctx.clips_by_flat_id.find(clip_key);
+      fit != ctx.clips_by_flat_id.end() && fit->second.size() == 1U) {
+    return fit->second.front().asset_id;
+  }
+  return {};
+}
+
 void validate_single_clip_params(const json& cp, const std::string& clip_key,
                                  const std::string& entry_ptr, ValidatorContext& ctx) {
   if (cp.is_null()) {
@@ -138,16 +309,17 @@ void validate_single_clip_params(const json& cp, const std::string& clip_key,
     return;
   }
 
-  static constexpr std::array<std::string_view, 21> kClipParamFields = {
-      "x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "flip_x",
-      "flip_y", "opacity", "crop_left", "crop_top", "crop_right", "crop_bottom", "blend_mode",
-      "volume", "mute", "fade_in", "fade_out", "text_style",
+  static constexpr std::array<std::string_view, 24> kClipParamFields = {
+      "x",           "y",            "scale",     "scale_x",    "scale_y",    "rotation",
+      "anchor_x",    "anchor_y",     "flip_x",    "flip_y",     "opacity",    "crop_left",
+      "crop_top",    "crop_right",   "crop_bottom","blend_mode","sizing_mode","volume",
+      "mute",        "fade_in",      "fade_out",  "text_style", "vector_style","args",
   };
   validate_known_fields(
       cp, entry_ptr, kClipParamFields, ctx,
       "Allowed params.clips.<id> fields: x, y, scale, scale_x, scale_y, rotation, anchor_x, "
-      "anchor_y, flip_x, flip_y, opacity, crop_*, blend_mode, volume, mute, fade_in, fade_out, "
-      "text_style.");
+      "anchor_y, flip_x, flip_y, opacity, crop_*, blend_mode, sizing_mode, volume, mute, "
+      "fade_in, fade_out, text_style, vector_style, args.");
 
   for (const char* key :
        {"x", "y", "scale", "scale_x", "scale_y", "rotation", "anchor_x", "anchor_y", "opacity"}) {
@@ -197,6 +369,14 @@ void validate_single_clip_params(const json& cp, const std::string& clip_key,
     }
   }
 
+  if (const json* sm = find_field(cp, "sizing_mode"); sm != nullptr && !sm->is_null()) {
+    if (!sm->is_string() || !is_valid_sizing_mode(sm->get<std::string>())) {
+      ctx.add_error(join_ptr(entry_ptr, "sizing_mode"), "INVALID_SIZING_MODE",
+                    "Invalid sizing_mode value.",
+                    "Use \"native_size\" or \"fit_canvas\" (or null to reset to smart default).");
+    }
+  }
+
   if (const json* vol = find_field(cp, "volume"); vol != nullptr) {
     validate_anim_double(*vol, join_ptr(entry_ptr, "volume"), 1.0,
                          /*require_non_negative=*/true, ctx);
@@ -225,6 +405,15 @@ void validate_single_clip_params(const json& cp, const std::string& clip_key,
       }
     }
   }
+
+  if (const json* vs = find_field(cp, "vector_style"); vs != nullptr) {
+    validate_vector_style_field(*vs, join_ptr(entry_ptr, "vector_style"), ctx);
+  }
+
+  if (const json* args = find_field(cp, "args"); args != nullptr && !args->is_null()) {
+    const std::string bound_asset = resolve_clip_key_inline_asset(clip_key, ctx);
+    validate_args_map_with_schema(*args, join_ptr(entry_ptr, "args"), bound_asset, ctx);
+  }
 }
 
 void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
@@ -242,8 +431,8 @@ void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
   }
 }
 
-void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
-                                   ValidatorContext& ctx) {
+void validate_single_effect_params(const json& ep, const std::string& effect_key,
+                                   const std::string& entry_ptr, ValidatorContext& ctx) {
   if (ep.is_null()) {
     return;
   }
@@ -269,23 +458,12 @@ void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
   if (args == nullptr || args->is_null()) {
     return;
   }
-  const std::string args_ptr = join_ptr(entry_ptr, "args");
-  if (!args->is_object()) {
-    ctx.add_error(args_ptr, "INVALID_PARAMS_TYPE",
-                  "Effect param 'args' must be an object or null.",
-                  "Provide named argument key-value pairs.");
-    return;
+  std::string bound_asset;
+  if (const auto fx_it = ctx.effect_instances.find(effect_key);
+      fx_it != ctx.effect_instances.end() && fx_it->second.duplicate_count == 1U) {
+    bound_asset = fx_it->second.asset_id;
   }
-  for (auto ait = args->begin(); ait != args->end(); ++ait) {
-    const std::string arg_ptr = join_ptr(args_ptr, ait.key());
-    if (ait.key().empty()) {
-      ctx.add_error(arg_ptr, "INVALID_PARAM_VALUE",
-                    "Effect arg key must not be empty.",
-                    "Use a non-empty argument name.");
-      continue;
-    }
-    validate_anim_value(ait.value(), arg_ptr, ctx);
-  }
+  validate_args_map_with_schema(*args, join_ptr(entry_ptr, "args"), bound_asset, ctx);
 }
 
 void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
@@ -300,7 +478,7 @@ void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
     return;
   }
   for (auto it = p_effects->begin(); it != p_effects->end(); ++it) {
-    validate_single_effect_params(it.value(), join_ptr("/params/effects", it.key()), ctx);
+    validate_single_effect_params(it.value(), it.key(), join_ptr("/params/effects", it.key()), ctx);
   }
 }
 

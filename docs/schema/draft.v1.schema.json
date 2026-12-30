@@ -168,11 +168,249 @@
         }
       }
     },
+    "ViewBox": {
+      "oneOf": [
+        {
+          "type": "array",
+          "prefixItems": [
+            { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        {
+          "type": "object",
+          "required": ["width", "height"],
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "height": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+          }
+        }
+      ],
+      "description": "Intrinsic design view box [width, height] or {width, height} in logical pixels."
+    },
+    "InlineTextureDecl": {
+      "type": "object",
+      "required": ["binding", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "binding": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "name": { "type": "string", "minLength": 1 },
+        "source": {
+          "type": ["string", "null"],
+          "enum": ["input_a", "input_b", "package_asset", "prev_pass", "builtin", null],
+          "default": "input_a"
+        },
+        "path": { "type": ["string", "null"] },
+        "color_mode": {
+          "type": ["string", "null"],
+          "enum": ["data", "working_color", null],
+          "default": "working_color"
+        },
+        "filter": {
+          "type": ["string", "null"],
+          "enum": ["linear", "nearest", null],
+          "default": "linear"
+        },
+        "address": {
+          "type": ["string", "null"],
+          "enum": ["clamp_to_edge", "repeat", "mirrored_repeat", null],
+          "default": "clamp_to_edge"
+        }
+      }
+    },
+    "InlineParamDecl": {
+      "type": "object",
+      "required": ["name", "type", "default"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "type": {
+          "oneOf": [
+            { "$ref": "#/$defs/AnimValueType" },
+            { "type": "string", "const": "json" }
+          ]
+        },
+        "default": {},
+        "min": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "animatable": { "type": ["boolean", "null"], "default": true }
+      }
+    },
+    "InlineShaderDecl": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["glsl"],
+          "additionalProperties": false,
+          "properties": {
+            "glsl": { "type": "string", "minLength": 1 },
+            "entry_point": { "type": ["string", "null"], "minLength": 1, "default": "frag_main" },
+            "textures": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "$ref": "#/$defs/InlineTextureDecl" } }
+              ]
+            },
+            "uniform_map": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "type": ["string", "null"] }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
     "AssetDescriptor": {
       "oneOf": [
         {
           "$ref": "#/$defs/RelativePosixPath",
           "description": "Shorthand relative POSIX path to media or .yafx effect package."
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "description": "Self-contained inline .yafx effect component (generator, filter, or transition).",
+          "properties": {
+            "kind": { "type": "string", "const": "inline_effect" },
+            "effect_kind": {
+              "type": ["string", "null"],
+              "enum": ["generator", "filter", "transition", null],
+              "default": "generator"
+            },
+            "view_box": {
+              "oneOf": [
+                { "$ref": "#/$defs/ViewBox" },
+                { "type": "null" }
+              ]
+            },
+            "bounds_padding": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "number", "minimum": 0.0, "maximum": 2048.0 },
+                {
+                  "type": "array",
+                  "items": { "type": "number", "minimum": 0.0, "maximum": 2048.0 },
+                  "minItems": 4,
+                  "maxItems": 4
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "top": { "type": ["number", "null"], "minimum": 0.0, "maximum": 2048.0 },
+                    "right": { "type": ["number", "null"], "minimum": 0.0, "maximum": 2048.0 },
+                    "bottom": { "type": ["number", "null"], "minimum": 0.0, "maximum": 2048.0 },
+                    "left": { "type": ["number", "null"], "minimum": 0.0, "maximum": 2048.0 }
+                  }
+                }
+              ]
+            },
+            "outputs": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "uniqueItems": true,
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              ],
+              "default": ["final"]
+            },
+            "params": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "$ref": "#/$defs/InlineParamDecl" } }
+              ]
+            },
+            "glsl": { "type": ["string", "null"] },
+            "entry_point": { "type": ["string", "null"], "default": "frag_main" },
+            "entry_shader": { "type": ["string", "null"] },
+            "shaders": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "$ref": "#/$defs/InlineShaderDecl" }
+                }
+              ]
+            },
+            "lua": { "type": ["string", "null"] },
+            "lua_function": { "type": ["string", "null"], "default": "eval" },
+            "svgs": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "type": "string", "minLength": 1 }
+                }
+              ]
+            },
+            "textures": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "array", "items": { "$ref": "#/$defs/InlineTextureDecl" } }
+              ]
+            },
+            "uniform_map": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "type": ["string", "null"] }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Vector asset (external .svg/.lot/.json path or inline 'svg' XML string).",
+          "properties": {
+            "kind": {
+              "type": ["string", "null"],
+              "enum": ["vector", null]
+            },
+            "path": { "$ref": "#/$defs/RelativePosixPath" },
+            "svg": { "type": "string", "minLength": 1 },
+            "view_box": {
+              "oneOf": [
+                { "$ref": "#/$defs/ViewBox" },
+                { "type": "null" }
+              ]
+            },
+            "idt": {
+              "oneOf": [
+                { "$ref": "#/$defs/AssetIdt" },
+                { "type": "null" }
+              ]
+            },
+            "color_override": {
+              "oneOf": [
+                { "$ref": "#/$defs/AssetColorOverride" },
+                { "type": "null" }
+              ]
+            }
+          },
+          "oneOf": [
+            { "required": ["kind", "path"] },
+            { "required": ["svg"] }
+          ]
         },
         {
           "type": "object",
@@ -299,8 +537,8 @@
         },
         "type": {
           "type": "string",
-          "enum": ["video", "image", "audio", "text", "adjustment"],
-          "description": "Clip media kind. Must match track kind (video/image/text on video track, adjustment on adjustment video track, audio on audio track, text on subtitle track)."
+          "enum": ["video", "image", "audio", "text", "adjustment", "generator"],
+          "description": "Clip media kind. Must match track kind (video/image/text/generator on video track, adjustment on adjustment video track, audio on audio track, text on subtitle track)."
         },
         "asset": {
           "type": "string",
@@ -403,7 +641,7 @@
       "allOf": [
         {
           "if": {
-            "properties": { "type": { "enum": ["video", "audio", "image"] } },
+            "properties": { "type": { "enum": ["video", "audio", "image", "generator"] } },
             "required": ["type"]
           },
           "then": {
@@ -499,14 +737,18 @@
     },
     "TrackMatte": {
       "type": "object",
-      "required": ["track"],
       "additionalProperties": false,
-      "description": "Cross-track matte reference (video tracks only; acyclic).",
+      "description": "Cross-track or direct effect multi-outlet matte reference (video tracks only; acyclic).",
       "properties": {
         "track": {
           "type": "string",
           "minLength": 1,
           "description": "ID of another video track in tracks[] used as the matte source."
+        },
+        "from_effect": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ID of a clip effect instance on another video track whose output port provides the matte."
         },
         "mode": {
           "oneOf": [
@@ -516,13 +758,19 @@
           "default": "alpha"
         },
         "port": {
-          "type": ["integer", "null"],
-          "minimum": 0,
-          "maximum": 255,
+          "oneOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ],
           "default": 0,
-          "description": "Output port index of the matte source track (default 0)."
+          "description": "Output port index (0..255) or named output port (e.g. 'mask') of the matte source."
         }
-      }
+      },
+      "oneOf": [
+        { "required": ["track"] },
+        { "required": ["from_effect"] }
+      ]
     },
     "TrackEffect": {
       "type": "object",
@@ -820,6 +1068,105 @@
       ],
       "description": "Generic animated effect argument supporting all 9 AnimValueType types."
     },
+    "EffectArgValue": {
+      "oneOf": [
+        { "$ref": "#/$defs/AnimValue" },
+        {
+          "type": "object",
+          "required": ["type", "value"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "type": "string", "const": "json" },
+            "value": {}
+          }
+        },
+        { "type": "object" },
+        { "type": "array" }
+      ],
+      "description": "Animated effect/generator argument or read-only structured 'json' argument."
+    },
+    "SizingMode": {
+      "type": "string",
+      "enum": ["fit_canvas", "native_size"],
+      "description": "Layer canvas sizing policy ('native_size' centers intrinsic view_box sticker; 'fit_canvas' fills/letterboxes canvas)."
+    },
+    "AnimColor": {
+      "oneOf": [
+        { "type": "string", "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$" },
+        {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["rgba", "color_rgba", "color"]
+            },
+            "value": {},
+            "keyframes": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/AnimValueKeyframe" }
+            }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "VectorNodeStyle": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "fill": { "$ref": "#/$defs/AnimColor" },
+            "stroke": { "$ref": "#/$defs/AnimColor" },
+            "stroke_width": { "$ref": "#/$defs/AnimDouble" },
+            "opacity": { "$ref": "#/$defs/AnimDouble" },
+            "visible": { "type": ["boolean", "null"] }
+          }
+        }
+      ]
+    },
+    "VectorStyle": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "properties": {
+            "trim_start": { "$ref": "#/$defs/AnimDouble" },
+            "trim_end": { "$ref": "#/$defs/AnimDouble" },
+            "trim_offset": { "$ref": "#/$defs/AnimDouble" },
+            "fill": { "$ref": "#/$defs/AnimColor" },
+            "stroke": { "$ref": "#/$defs/AnimColor" },
+            "stroke_width": { "$ref": "#/$defs/AnimDouble" },
+            "opacity": { "$ref": "#/$defs/AnimDouble" },
+            "visible": { "type": ["boolean", "null"] },
+            "global": { "$ref": "#/$defs/VectorNodeStyle" },
+            "overrides": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": { "$ref": "#/$defs/VectorNodeStyle" }
+                }
+              ]
+            }
+          },
+          "patternProperties": {
+            "^#.+$": { "$ref": "#/$defs/VectorNodeStyle" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "BlendMode": {
       "type": "string",
       "enum": ["normal", "source_over", "add", "multiply", "screen", "overlay", "soft_light"],
@@ -1075,6 +1422,13 @@
                 { "type": "null" }
               ]
             },
+            "sizing_mode": {
+              "oneOf": [
+                { "$ref": "#/$defs/SizingMode" },
+                { "type": "null" }
+              ],
+              "description": "Canvas sizing override (smart default: 'native_size' when asset has view_box, else 'fit_canvas')."
+            },
             "volume": {
               "$ref": "#/$defs/AnimDouble",
               "description": "Clip-level audio gain multiplier (non-negative, default 1.0; ignored for image clips)."
@@ -1097,6 +1451,23 @@
             "text_style": {
               "$ref": "#/$defs/TextStyle",
               "description": "Clip-level sparse text/subtitle style override (ClipKind::text only)."
+            },
+            "vector_style": {
+              "$ref": "#/$defs/VectorStyle",
+              "description": "Clip-level declarative SVG trim-path and global/#id node style animations."
+            },
+            "args": {
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "propertyNames": { "minLength": 1 },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/EffectArgValue"
+                  }
+                }
+              ],
+              "description": "Named generator clip business arguments (including non-interpolated 'json' data)."
             }
           }
         }
@@ -1121,7 +1492,7 @@
                   "type": "object",
                   "propertyNames": { "minLength": 1 },
                   "additionalProperties": {
-                    "$ref": "#/$defs/AnimValue"
+                    "$ref": "#/$defs/EffectArgValue"
                   }
                 }
               ],

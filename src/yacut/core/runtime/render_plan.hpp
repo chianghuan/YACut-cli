@@ -102,6 +102,27 @@ struct TextRenderOp {
   std::vector<SpanEffectOutlet> span_effect_outlets;
 };
 
+struct GeneratorOp {
+  ClipId clip_id = 0;
+  TrackId track_id = 0;
+  AssetId asset_id = 0;
+  std::uint32_t layer = 0;
+  Timestamp local_ts{0};
+  Timestamp clip_timeline_start{0};
+  float progress = 0.0F;
+  double duration_sec = 0.0;
+  std::uint32_t logical_canvas_width = 0;
+  std::uint32_t logical_canvas_height = 0;
+  std::uint32_t canvas_width = 0;
+  std::uint32_t canvas_height = 0;
+  double raster_scale = 1.0;
+  LayerSizingMode sizing_mode = LayerSizingMode::fit_canvas;
+  PortIndex output_count = 1;
+  EdgeOverflowPolicy overflow_policy = EdgeOverflowPolicy::transparent;
+  EvaluatedVectorStyle vector_style{};
+  std::vector<NamedEvaluatedParam> evaluated_args;
+};
+
 // 将原始解码帧或图片帧归一化到统一工作空间（RGBA16F/BGRA8 / 展示朝向与 SAR）。
 // max_output_width / max_output_height 为建图期按画布与片段全周期最大缩放反推的静态分桶上限
 // （0 表示不限制，保持素材原生分辨率），用于控制多轨 4K/8K 源片的中间显存占用。
@@ -203,8 +224,9 @@ struct CompositorOp {
   std::optional<bool> clear_transparent = std::nullopt;
 };
 
-using RenderOp = std::variant<ClipDecodeOp, ImageLoadOp, TextRenderOp, ColorNormalizeOp, EffectOp,
-                              TransitionOp, MaskApplyOp, CompositorOp>;
+using RenderOp = std::variant<ClipDecodeOp, ImageLoadOp, TextRenderOp, GeneratorOp,
+                              ColorNormalizeOp, EffectOp, TransitionOp, MaskApplyOp,
+                              CompositorOp>;
 
 struct RenderNode {
   NodeId id = 0;
@@ -262,9 +284,11 @@ struct TrackModifierSpec {
   // 辅助遮罩隐身轨：仅在被 matte_source_track 引用时按需编译，不直接进入主 CompositorOp。
   bool is_guide_track = false;
 
-  // 跨轨遮罩（Track Matte）：引用另一条轨的指定输出口（如 AI 抠像的 port 1）作为本轨遮罩。
+  // 跨轨遮罩（Track Matte）：引用另一条轨或指定特效实例的输出口（如 AI 抠像的 port 1 / "mask"）作为本轨遮罩。
   std::optional<TrackId> matte_source_track;
+  std::optional<EffectId> matte_source_effect;
   PortIndex matte_source_port = 0;
+  std::string matte_source_port_name;
   MaskMode matte_mode = MaskMode::alpha;
 
   // 交叠转场扩展：无绑定包时默认 hard_cut 硬切兜底；支持按 (from_clip, to_clip) 绑定多条不同 .yafx 转场，
@@ -272,6 +296,13 @@ struct TrackModifierSpec {
   std::string transition_mode = "hard_cut";
   std::vector<TransitionBindingSpec> transitions;
   std::vector<Clip> transition_extra_clips;
+};
+
+struct GeneratorClipSpec {
+  LayerSizingMode default_sizing_mode = LayerSizingMode::fit_canvas;
+  PortIndex output_count = 1;
+
+  bool operator==(const GeneratorClipSpec&) const noexcept = default;
 };
 
 struct SequenceSpec {
@@ -284,6 +315,8 @@ struct SequenceSpec {
   std::uint32_t logical_canvas_height = 0;
   // 按 ClipId 附加的单片段滤镜列表。
   std::unordered_map<ClipId, std::vector<ClipEffectSpec>> clip_effects;
+  // 按 ClipId 附加的 0 输入生成器规格（默认 sizing_mode 与输出端口数）。
+  std::unordered_map<ClipId, GeneratorClipSpec> generator_clips;
   // 按 ClipId 绑定的复合片段子序列（存在该项则视为 Compound Clip，递归编译）。
   std::unordered_map<ClipId, std::shared_ptr<const SequenceSpec>> compound_clips;
   // 按 TrackId 附加的轨道修饰（调节层 / 跨轨遮罩 / 转场模式与额外转场素材）。
@@ -334,6 +367,12 @@ class YACUT_API CachedRenderPlanBuilder {
     NodeId node_id = kInvalidNodeId;
     Clip clip{};
   };
+  struct CachedGeneratorBinding {
+    NodeId node_id = kInvalidNodeId;
+    Clip clip{};
+    double canvas_scale = 1.0;
+    LayerSizingMode default_sizing_mode = LayerSizingMode::fit_canvas;
+  };
   struct CachedTransitionBinding {
     NodeId node_id = kInvalidNodeId;
     Timestamp start{0};
@@ -353,6 +392,7 @@ class YACUT_API CachedRenderPlanBuilder {
   RenderPlan cached_plan_;
   std::vector<CachedDecodeBinding> decode_bindings_;
   std::vector<CachedTextBinding> text_bindings_;
+  std::vector<CachedGeneratorBinding> generator_bindings_;
   std::vector<CachedTransitionBinding> transition_bindings_;
   std::vector<CachedEffectBinding> effect_bindings_;
   std::uint64_t cache_hits_ = 0;

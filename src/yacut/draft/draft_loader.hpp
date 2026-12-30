@@ -94,6 +94,8 @@ struct DraftAssetBinding {
   std::string resolved_path;
   bool is_logical_effect_package = false;
   std::string logical_id;
+  bool is_inline_effect = false;
+  bool is_inline_vector = false;
 
   bool operator==(const DraftAssetBinding&) const noexcept = default;
 };
@@ -135,12 +137,17 @@ struct LoadResult {
   std::unordered_map<TrackId, core::TrackModifierSpec> track_modifiers;
   // 片段级特效链（由 DraftClip::effects 编译出的 ClipEffectSpec 列表）。
   std::unordered_map<ClipId, std::vector<core::ClipEffectSpec>> clip_effects;
+  // 0 输入生成器片段规格（默认 sizing_mode 与输出端口数）。
+  std::unordered_map<ClipId, core::GeneratorClipSpec> generator_clips;
   // 转场/特效 id 原值 -> 运行时 EffectId。
   std::unordered_map<std::string, EffectId> effect_ids;
   EffectParams effect_params;
   // 非致命异常；不影响加载成功。
   std::vector<std::string> warnings;
 };
+
+// 轻量零依赖 SVG <svg viewBox="..." width="..." height="..."> 根标签尺寸嗅探（零文件 IO）。
+YACUT_API std::optional<DraftViewBox> sniff_svg_view_box(std::string_view svg_xml) noexcept;
 
 // 纯解析：将草稿 JSON 文本解析并归一化为三段式 DraftDocument（零文件 IO、零 AssetOpener）。
 YACUT_API Expected<ParseResult> parse_draft(std::string_view json);

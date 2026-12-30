@@ -27,6 +27,7 @@ add_executable(yacut_unit_tests
   unit/draft_subtitle_test.cpp
   unit/draft_transition_test.cpp
   unit/draft_validator_test.cpp
+  unit/generator_and_multi_outlet_plan_test.cpp
   unit/anim_track_test.cpp
   unit/packet_prefetch_test.cpp
   unit/epoch_cancel_test.cpp

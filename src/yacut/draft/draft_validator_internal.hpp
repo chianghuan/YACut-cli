@@ -152,6 +152,29 @@ inline bool is_valid_overflow_policy(std::string_view name) noexcept {
   return name == "freeze_edge" || name == "transparent" || name == "loop";
 }
 
+inline bool is_valid_sizing_mode(std::string_view name) noexcept {
+  return name == "fit_canvas" || name == "native_size";
+}
+
+inline bool is_valid_hex_color_rgba(std::string_view s) noexcept {
+  if (s.empty() || s[0] != '#') {
+    return false;
+  }
+  const std::size_t n = s.size() - 1U;
+  if (n != 3U && n != 4U && n != 6U && n != 8U) {
+    return false;
+  }
+  for (std::size_t i = 1U; i < s.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    const bool is_hex =
+        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    if (!is_hex) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline bool file_exists_utf8(const std::string& utf8_path) {
   std::error_code ec;
   std::u8string u8s(utf8_path.size(), u8'\0');
@@ -189,16 +212,40 @@ struct ValidatorContext {
   std::vector<SubtitleTrackFontCheck> subtitle_track_checks;
   std::unordered_set<std::string> clip_params_with_text;
 
+  struct InlineParamMeta {
+    core::AnimValueType type = core::AnimValueType::f64;
+    bool is_json = false;
+    bool animatable = true;
+  };
+  struct InlineEffectMeta {
+    DraftInlineEffectKind effect_kind = DraftInlineEffectKind::generator;
+    std::vector<std::string> outputs{"final"};
+    std::unordered_map<std::string, InlineParamMeta> params;
+  };
+  struct EffectInstanceMeta {
+    std::string owner_track_id;
+    std::string asset_id;
+    std::string json_ptr;
+    bool is_adjustment_track = false;
+    bool is_transition = false;
+    std::size_t duplicate_count = 1;
+  };
+
   struct ClipMeta {
     std::string track_id;
     TrackKind track_kind = TrackKind::video;
     std::string clip_id;
     ClipKind clip_kind = ClipKind::video;
+    std::string asset_id;
     std::int64_t start_ms = 0;
     std::int64_t end_ms = 0;
   };
+  std::unordered_map<std::string, InlineEffectMeta> inline_effects;
+  std::unordered_map<std::string, EffectInstanceMeta> effect_instances;
   std::unordered_map<std::string, TrackKind> tracks_by_id;
   std::unordered_map<std::string, std::unordered_map<std::string, ClipMeta>> clips_by_track;
+  std::unordered_map<std::string, std::vector<ClipMeta>> clips_by_flat_id;
+  std::unordered_map<std::string, ClipMeta> clips_by_scoped_key;
 
   explicit ValidatorContext(const ValidationOptions& opts) : options(opts) {
     if (!opts.resource_root.empty()) {
@@ -229,6 +276,15 @@ std::optional<core::AnimTrack<double>> validate_anim_double(
     ValidatorContext& ctx);
 
 void validate_anim_value(const json& field, const std::string& ptr, ValidatorContext& ctx);
+
+void validate_anim_color(const json& field, const std::string& ptr, ValidatorContext& ctx);
+
+bool validate_scalar_for_declared_type(const json& val, core::AnimValueType type,
+                                       const std::string& ptr, ValidatorContext& ctx);
+
+void validate_arg_value_or_json(const json& field, const std::string& ptr,
+                                const ValidatorContext::InlineParamMeta* schema,
+                                ValidatorContext& ctx);
 
 void validate_tracks(const json& root, ValidatorContext& ctx);
 

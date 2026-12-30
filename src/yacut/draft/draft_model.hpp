@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,9 +37,21 @@ namespace yacut::draft {
 
 enum class TrackKind : std::uint8_t { video = 0, audio, subtitle };
 
-enum class ClipKind : std::uint8_t { video = 0, image, audio, text, adjustment };
+enum class ClipKind : std::uint8_t { video = 0, image, audio, text, adjustment, generator };
 
-enum class AssetKind : std::uint8_t { media = 0, font, subtitle };
+enum class AssetKind : std::uint8_t {
+  media = 0,
+  font,
+  subtitle,
+  vector,         // 外部 .svg/.lot/.json 或免落盘内联 "svg": "<svg ...>"
+  inline_effect,  // 草稿内联单 JSON .yafx 组件（generator / filter / transition）
+};
+
+enum class DraftInlineEffectKind : std::uint8_t {
+  generator = 0,
+  filter = 1,
+  transition = 2,
+};
 
 enum class TextAlign : std::uint8_t { left = 0, center, right };
 
@@ -116,13 +129,79 @@ struct DraftAssetColorOverride {
   bool operator==(const DraftAssetColorOverride&) const noexcept = default;
 };
 
+struct DraftViewBox {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+
+  bool valid() const noexcept { return width > 0U && height > 0U; }
+  bool operator==(const DraftViewBox&) const noexcept = default;
+};
+
+struct DraftInlineParamDecl {
+  std::string name;
+  core::AnimValueType type = core::AnimValueType::f64;
+  bool is_json = false;  // JSON 写 "type": "json" 时置 true（底层 default_value 存规范化 JSON 字符串）
+  core::EvaluatedValue default_value = 0.0;
+  std::optional<double> min_value;
+  std::optional<double> max_value;
+  bool animatable = true;
+
+  // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
+  bool operator==(const DraftInlineParamDecl&) const noexcept = default;
+};
+
+struct DraftInlineTextureDecl {
+  std::uint32_t binding = 1;
+  std::string name;
+  std::string source = "input_a";  // "input_a" | "input_b" | "package_asset" | "prev_pass" | "builtin"
+  std::string path;
+  std::string color_mode = "working_color";  // "data" | "working_color"
+  std::string filter = "linear";             // "linear" | "nearest"
+  std::string address = "clamp_to_edge";     // "clamp_to_edge" | "repeat" | "mirrored_repeat"
+
+  bool operator==(const DraftInlineTextureDecl&) const noexcept = default;
+};
+
+struct DraftInlineShaderDecl {
+  std::string glsl;
+  std::string entry_point = "frag_main";
+  std::vector<DraftInlineTextureDecl> textures;
+  bool has_explicit_textures = false;
+  std::map<std::string, std::string> uniform_map;
+
+  bool operator==(const DraftInlineShaderDecl&) const noexcept = default;
+};
+
+struct DraftInlineEffect {
+  DraftInlineEffectKind effect_kind = DraftInlineEffectKind::generator;
+  std::optional<DraftViewBox> view_box = std::nullopt;
+  // [top, right, bottom, left]，全 0 表示无外扩（JSON 支持单数字 n 或 4 元素数组）。
+  std::array<double, 4> bounds_padding{0.0, 0.0, 0.0, 0.0};
+  std::vector<std::string> outputs{"final"};
+  std::vector<DraftInlineParamDecl> params;
+  std::string glsl;
+  std::string entry_point = "frag_main";
+  std::string entry_shader;  // 多 Pass 指向 shaders[entry_shader]
+  std::map<std::string, DraftInlineShaderDecl> shaders;
+  std::string lua;
+  std::string lua_function = "eval";
+  std::map<std::string, std::string> svgs;
+  std::vector<DraftInlineTextureDecl> textures;
+  bool has_explicit_textures = false;
+  std::map<std::string, std::string> uniform_map;
+
+  // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
+  bool operator==(const DraftInlineEffect&) const noexcept = default;
+};
+
 struct DraftAsset {
   std::string id;
   // 草稿内相对 POSIX 路径（不绑定本机 resource_root，便于跨机序列化与精确比对）。
   std::string path;
   std::optional<DraftAssetIdt> idt = std::nullopt;
   std::optional<DraftAssetColorOverride> color_override = std::nullopt;
-  // 素材角色：默认 media；font 表示工程内字体文件；subtitle 表示外部字幕引用。
+  // 素材角色：默认 media；font 表示工程内字体文件；subtitle 表示外部字幕引用；
+  // vector 表示矢量/Lottie 素材（外部路径或内联 svg）；inline_effect 表示内联特效包。
   AssetKind kind = AssetKind::media;
   // 仅 kind == AssetKind::font 时可选声明逻辑字体族名、.ttc/.otc 字面索引与授权自声明。
   std::string font_family{};
@@ -130,7 +209,13 @@ struct DraftAsset {
   bool license_ack = false;
   // 仅 kind == AssetKind::subtitle 时可选声明 BCP-47 语言标签（如 "zh-Hans" / "en"）。
   std::string language{};
+  // 仅 kind == AssetKind::vector 时可选：免落盘内联 SVG XML 字符串与可选显式固有画框。
+  std::string inline_svg{};
+  std::optional<DraftViewBox> view_box = std::nullopt;
+  // 仅 kind == AssetKind::inline_effect 时必填：单文件内联特效组件定义。
+  std::optional<DraftInlineEffect> inline_effect = std::nullopt;
 
+  // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
   bool operator==(const DraftAsset&) const noexcept = default;
 };
 
@@ -214,9 +299,11 @@ struct DraftTransition {
 };
 
 struct DraftTrackMatte {
-  std::string track_id;
+  std::string track_id;        // 模式 A：引用另一条 video 轨道的主输出或指定端口
+  std::string from_effect_id;  // 模式 B：直接引用某条特效实例（clip.effects[] 等）的指定输出端口
   core::MaskMode mode = core::MaskMode::alpha;
-  core::PortIndex port = 0;
+  core::PortIndex port = 0;    // 数值端口索引（当未指定 port_name 或已静态解析时生效）
+  std::string port_name;       // 可选命名端口（如 "mask"；JSON 中 "port": "mask" 自动存入此字段）
 
   bool operator==(const DraftTrackMatte&) const noexcept = default;
 };
@@ -496,6 +583,44 @@ struct DraftTrackParams {
   bool operator==(const DraftTrackParams&) const noexcept = default;
 };
 
+struct DraftVectorNodeStyle {
+  std::optional<core::AnimTrack<core::ColorRGBA>> fill = std::nullopt;
+  std::optional<core::AnimTrack<core::ColorRGBA>> stroke = std::nullopt;
+  std::optional<core::AnimTrack<double>> stroke_width = std::nullopt;
+  std::optional<core::AnimTrack<double>> opacity = std::nullopt;
+  std::optional<bool> visible = std::nullopt;
+
+  bool empty() const noexcept { return *this == DraftVectorNodeStyle{}; }
+  bool operator==(const DraftVectorNodeStyle&) const noexcept = default;
+};
+
+struct DraftVectorStyle {
+  core::AnimTrack<double> trim_start{0.0};
+  core::AnimTrack<double> trim_end{1.0};
+  core::AnimTrack<double> trim_offset{0.0};
+  DraftVectorNodeStyle global{};
+  // 键规范化为带前导 '#'（如 "#arrow"）。
+  std::map<std::string, DraftVectorNodeStyle> overrides{};
+
+  void canonicalize() {
+    std::map<std::string, DraftVectorNodeStyle> cleaned;
+    for (auto& [raw_key, node_style] : overrides) {
+      if (raw_key.empty() || node_style.empty()) {
+        continue;
+      }
+      std::string norm_key = (raw_key[0] == '#') ? raw_key : ("#" + raw_key);
+      if (norm_key.size() <= 1U) {
+        continue;
+      }
+      cleaned.insert_or_assign(std::move(norm_key), std::move(node_style));
+    }
+    overrides = std::move(cleaned);
+  }
+
+  bool empty() const noexcept { return *this == DraftVectorStyle{}; }
+  bool operator==(const DraftVectorStyle&) const noexcept = default;
+};
+
 struct DraftClipParams {
   DraftTransform transform{};
   core::AnimTrack<double> opacity{1.0};
@@ -504,19 +629,26 @@ struct DraftClipParams {
   core::AnimTrack<double> crop_right{0.0};
   core::AnimTrack<double> crop_bottom{0.0};
   core::BlendMode blend_mode = core::BlendMode::source_over;
+  std::optional<core::LayerSizingMode> sizing_mode = std::nullopt;
   core::AnimTrack<double> volume{1.0};
   bool mute = false;
   std::int64_t fade_in_ms = 0;
   std::int64_t fade_out_ms = 0;
   // 仅 ClipKind::text 有效：L1 片段级稀疏文本/字幕样式覆写。
   TextStyleOverride text_style{};
+  // 仅 ClipKind::generator（或矢量贴纸）有效：L1 声明式 SVG 样式与生成器业务参数。
+  DraftVectorStyle vector_style{};
+  std::map<std::string, core::AnimValue> args{};
+  std::set<std::string> json_arg_keys{};
 
+  // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
   bool operator==(const DraftClipParams&) const noexcept = default;
 };
 
 struct DraftEffectParams {
   bool bypass = false;
   std::map<std::string, core::AnimValue> args;
+  std::set<std::string> json_arg_keys{};
 
   // NOLINTNEXTLINE(bugprone-exception-escape) — std::variant::operator== is not noexcept
   bool operator==(const DraftEffectParams&) const noexcept = default;
@@ -558,21 +690,36 @@ struct DraftParams {
     tracks.insert_or_assign(std::move(track_id), value);
   }
 
-  void set_clip_params(std::string track_id, std::string clip_id, const DraftClipParams& value) {
+  void set_clip_params(std::string track_id, std::string clip_id, DraftClipParams value) {
+    value.vector_style.canonicalize();
+    for (auto it = value.json_arg_keys.begin(); it != value.json_arg_keys.end();) {
+      if (value.args.find(*it) == value.args.end()) {
+        it = value.json_arg_keys.erase(it);
+      } else {
+        ++it;
+      }
+    }
     auto key = std::make_pair(std::move(track_id), std::move(clip_id));
     if (value == DraftClipParams{}) {
       clips.erase(key);
       return;
     }
-    clips.insert_or_assign(std::move(key), value);
+    clips.insert_or_assign(std::move(key), std::move(value));
   }
 
-  void set_effect_params(std::string effect_id, const DraftEffectParams& value) {
+  void set_effect_params(std::string effect_id, DraftEffectParams value) {
+    for (auto it = value.json_arg_keys.begin(); it != value.json_arg_keys.end();) {
+      if (value.args.find(*it) == value.args.end()) {
+        it = value.json_arg_keys.erase(it);
+      } else {
+        ++it;
+      }
+    }
     if (value == DraftEffectParams{}) {
       effects.erase(effect_id);
       return;
     }
-    effects.insert_or_assign(std::move(effect_id), value);
+    effects.insert_or_assign(std::move(effect_id), std::move(value));
   }
 
   bool operator==(const DraftParams&) const noexcept = default;

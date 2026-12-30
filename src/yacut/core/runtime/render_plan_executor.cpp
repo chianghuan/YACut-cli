@@ -118,6 +118,7 @@ std::string_view op_metric_name(const RenderOp& op) noexcept try {
         if constexpr (std::is_same_v<T, ClipDecodeOp>) return "render.decode";
         if constexpr (std::is_same_v<T, ImageLoadOp>) return "render.image";
         if constexpr (std::is_same_v<T, TextRenderOp>) return "render.text";
+        if constexpr (std::is_same_v<T, GeneratorOp>) return "render.generator";
         if constexpr (std::is_same_v<T, ColorNormalizeOp>) return "render.color";
         if constexpr (std::is_same_v<T, EffectOp>) return "render.effect";
         if constexpr (std::is_same_v<T, TransitionOp>) return "render.transition";

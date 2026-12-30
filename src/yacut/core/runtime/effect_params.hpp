@@ -71,8 +71,34 @@ struct EvaluatedLayerParams {
   double opacity = 1.0;
   LayerCrop crop{};
   BlendMode blend_mode = BlendMode::source_over;
+  std::optional<LayerSizingMode> sizing_mode = std::nullopt;
 
   bool operator==(const EvaluatedLayerParams&) const noexcept = default;
+};
+
+// 每帧求值后的声明式 SVG 节点样式与全局/局部覆写。
+struct EvaluatedVectorNodeStyle {
+  std::optional<ColorRGBA> fill;
+  std::optional<ColorRGBA> stroke;
+  std::optional<double> stroke_width;
+  std::optional<double> opacity;
+  std::optional<bool> visible;
+
+  bool operator==(const EvaluatedVectorNodeStyle&) const noexcept = default;
+};
+
+struct EvaluatedVectorStyle {
+  double trim_start = 0.0;
+  double trim_end = 1.0;
+  double trim_offset = 0.0;
+  EvaluatedVectorNodeStyle global{};
+  std::vector<std::pair<std::string, EvaluatedVectorNodeStyle>> overrides;
+
+  bool is_identity() const noexcept {
+    return trim_start == 0.0 && trim_end == 1.0 && trim_offset == 0.0 &&
+           global == EvaluatedVectorNodeStyle{} && overrides.empty();
+  }
+  bool operator==(const EvaluatedVectorStyle&) const noexcept = default;
 };
 
 // 可关键帧动画化的图层渲染参数曲线（静态常量时零堆分配）。
@@ -92,10 +118,12 @@ struct AnimatedLayerTransform {
   bool flip_x = false;
   bool flip_y = false;
   BlendMode blend_mode = BlendMode::source_over;
+  std::optional<LayerSizingMode> sizing_mode = std::nullopt;
 
-  static AnimatedLayerTransform from_static(const LayerTransform& lt, double op = 1.0,
-                                            const LayerCrop& cr = {},
-                                            BlendMode blend = BlendMode::source_over) {
+  static AnimatedLayerTransform from_static(
+      const LayerTransform& lt, double op = 1.0, const LayerCrop& cr = {},
+      BlendMode blend = BlendMode::source_over,
+      std::optional<LayerSizingMode> sizing = std::nullopt) {
     AnimatedLayerTransform out;
     out.scale_x = lt.scale_x;
     out.scale_y = lt.scale_y;
@@ -112,6 +140,7 @@ struct AnimatedLayerTransform {
     out.flip_x = lt.flip_x;
     out.flip_y = lt.flip_y;
     out.blend_mode = blend;
+    out.sizing_mode = sizing;
     return out;
   }
 
@@ -147,6 +176,7 @@ struct AnimatedLayerTransform {
         std::clamp(crop_bottom.eval(local_ms), 0.0, 1.0),
     };
     out.blend_mode = blend_mode;
+    out.sizing_mode = sizing_mode;
     return out;
   }
 
@@ -226,6 +256,83 @@ struct AnimatedEffectParams {
   bool operator==(const AnimatedEffectParams&) const noexcept = default;
 };
 
+// 生成器片段 L1 声明式 SVG 样式动画与业务参数包（时间域为片段局部毫秒 local_ms）。
+struct AnimatedVectorNodeStyle {
+  std::optional<AnimTrack<ColorRGBA>> fill;
+  std::optional<AnimTrack<ColorRGBA>> stroke;
+  std::optional<AnimTrack<double>> stroke_width;
+  std::optional<AnimTrack<double>> opacity;
+  std::optional<bool> visible;
+
+  bool empty() const noexcept { return *this == AnimatedVectorNodeStyle{}; }
+
+  EvaluatedVectorNodeStyle eval(double local_ms) const {
+    EvaluatedVectorNodeStyle out;
+    if (fill.has_value()) {
+      out.fill = fill->eval(local_ms);
+    }
+    if (stroke.has_value()) {
+      out.stroke = stroke->eval(local_ms);
+    }
+    if (stroke_width.has_value()) {
+      out.stroke_width = std::max(0.0, stroke_width->eval(local_ms));
+    }
+    if (opacity.has_value()) {
+      out.opacity = std::clamp(opacity->eval(local_ms), 0.0, 1.0);
+    }
+    out.visible = visible;
+    return out;
+  }
+
+  bool operator==(const AnimatedVectorNodeStyle&) const noexcept = default;
+};
+
+struct AnimatedVectorStyle {
+  AnimTrack<double> trim_start{0.0};
+  AnimTrack<double> trim_end{1.0};
+  AnimTrack<double> trim_offset{0.0};
+  AnimatedVectorNodeStyle global{};
+  std::vector<std::pair<std::string, AnimatedVectorNodeStyle>> overrides;
+
+  bool empty() const noexcept { return *this == AnimatedVectorStyle{}; }
+
+  EvaluatedVectorStyle eval(double local_ms) const {
+    EvaluatedVectorStyle out;
+    out.trim_start = std::clamp(trim_start.eval(local_ms), 0.0, 1.0);
+    out.trim_end = std::clamp(trim_end.eval(local_ms), 0.0, 1.0);
+    out.trim_offset = trim_offset.eval(local_ms);
+    out.global = global.eval(local_ms);
+    out.overrides.reserve(overrides.size());
+    for (const auto& [id, node_style] : overrides) {
+      out.overrides.emplace_back(id, node_style.eval(local_ms));
+    }
+    return out;
+  }
+
+  bool operator==(const AnimatedVectorStyle&) const noexcept = default;
+};
+
+struct EvaluatedGeneratorParams {
+  EvaluatedVectorStyle vector_style{};
+  std::vector<NamedEvaluatedParam> args;
+
+  bool operator==(const EvaluatedGeneratorParams&) const noexcept = default;
+};
+
+struct AnimatedGeneratorParams {
+  AnimatedVectorStyle vector_style{};
+  AnimatedEffectParams generator_args{};
+
+  EvaluatedGeneratorParams eval(double local_ms) const {
+    EvaluatedGeneratorParams out;
+    out.vector_style = vector_style.eval(local_ms);
+    out.args = generator_args.eval(local_ms).args;
+    return out;
+  }
+
+  bool operator==(const AnimatedGeneratorParams&) const noexcept = default;
+};
+
 class EffectParams {
  public:
   struct Entry {
@@ -257,6 +364,14 @@ class EffectParams {
     AnimatedEffectParams params;
 
     bool operator==(const EffectEntry&) const noexcept = default;
+  };
+
+  struct GeneratorEntry {
+    TrackId track = 0;
+    ClipId clip = 0;
+    AnimatedGeneratorParams params;
+
+    bool operator==(const GeneratorEntry&) const noexcept = default;
   };
 
   // ---- 视频图层参数 ------------------------------------------------------
@@ -435,8 +550,45 @@ class EffectParams {
     return params->eval(t);
   }
 
+  // ---- 生成器片段 L1 参数（vector_style + generator_args，按 local_ms 求值） ----
+
+  void set_generator(TrackId track, ClipId clip, AnimatedGeneratorParams params) {
+    for (GeneratorEntry& e : generators_) {
+      if (e.track == track && e.clip == clip) {
+        e.params = std::move(params);
+        return;
+      }
+    }
+    generators_.push_back(GeneratorEntry{track, clip, std::move(params)});
+  }
+
+  void set_generator(TrackId track, ClipId clip, AnimatedVectorStyle vector_style,
+                     AnimatedEffectParams generator_args = {}) {
+    set_generator(track, clip,
+                  AnimatedGeneratorParams{std::move(vector_style), std::move(generator_args)});
+  }
+
+  const AnimatedGeneratorParams* find_generator(TrackId track, ClipId clip) const noexcept {
+    for (const GeneratorEntry& e : generators_) {
+      if (e.track == track && e.clip == clip) {
+        return &e.params;
+      }
+    }
+    return nullptr;
+  }
+
+  std::optional<EvaluatedGeneratorParams> eval_generator(TrackId track, ClipId clip,
+                                                         double local_ms) const {
+    const AnimatedGeneratorParams* params = find_generator(track, clip);
+    if (params == nullptr) {
+      return std::nullopt;
+    }
+    return params->eval(local_ms);
+  }
+
   std::size_t size() const noexcept { return entries_.size(); }
   std::size_t effect_count() const noexcept { return effects_.size(); }
+  std::size_t generator_count() const noexcept { return generators_.size(); }
 
   bool operator==(const EffectParams&) const noexcept = default;
 
@@ -445,6 +597,7 @@ class EffectParams {
   std::vector<TrackAudioEntry> track_audio_;
   std::vector<ClipAudioEntry> clip_audio_;
   std::vector<EffectEntry> effects_;
+  std::vector<GeneratorEntry> generators_;
 };
 
 class EffectParamsVersion {
