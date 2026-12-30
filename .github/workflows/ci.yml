@@ -121,13 +121,16 @@ jobs:
           path: |
             ${{ runner.temp }}/vcpkg/installed
             ${{ runner.temp }}/vcpkg/downloads
-          key: vcpkg-ocio-linux-v1
+          key: vcpkg-ocio-linux-shared-v1
 
-      - name: Install OpenColorIO via vcpkg (Linux)
+      - name: Install OpenColorIO via vcpkg (Linux, shared)
         if: runner.os == 'Linux'
         run: |
-          "$VCPKG_ROOT/vcpkg" install opencolorio --triplet x64-linux
-          echo "CMAKE_PREFIX_PATH=${VCPKG_ROOT}/installed/x64-linux" >> "$GITHUB_ENV"
+          "$VCPKG_ROOT/vcpkg" install opencolorio \
+            --triplet x64-linux-shared \
+            --overlay-triplets=cmake/vcpkg-triplets
+          echo "CMAKE_PREFIX_PATH=${VCPKG_ROOT}/installed/x64-linux-shared" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=${VCPKG_ROOT}/installed/x64-linux-shared/lib:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
