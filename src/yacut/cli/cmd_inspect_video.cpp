@@ -4,7 +4,9 @@
 #include "cli_internal.hpp"
 #include "inspect_visual_helpers.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -19,6 +21,7 @@
 #include "yacut/editor/grab_common.hpp"
 #include "yacut/editor/grabber.hpp"
 #include "yacut/editor/media_grabber.hpp"
+#include "yacut/editor/media_scene_analyze.hpp"
 
 namespace yacut::cli {
 namespace {
@@ -37,14 +40,17 @@ core::Status save_custom_contact_sheet(
     const std::vector<std::unique_ptr<hal::IImageEncoder>>& encoders,
     const std::vector<std::chrono::nanoseconds>& timestamps,
     const std::vector<editor::GrabbedFrame>& frames, std::uint32_t cols, std::uint32_t rows,
-    hal::ImageEncodeFormat format, std::string_view output_path) {
+    hal::ImageEncodeFormat format, std::string_view output_path,
+    const std::vector<std::string>& cell_labels = {}) {
   if (frames.empty() || frames.size() != timestamps.size()) {
     return core::ErrorCode::invalid_argument;
   }
+  const bool use_custom_labels = (cell_labels.size() == frames.size());
   editor::detail::ContactSheetSpec spec{};
   spec.columns = cols;
   spec.rows = rows;
   spec.format = format;
+  spec.draw_timecode = !use_custom_labels;
 
   auto canvas_exp = editor::detail::ContactSheetCanvas::create(
       spec, frames.front().width, frames.front().height, frames.size());
@@ -64,10 +70,52 @@ core::Status save_custom_contact_sheet(
     editor::detail::resample_bgra_frame(frames[i].pixels.data(), frames[i].width, frames[i].height,
                                         cell_frame.pixels.data(), cell_frame.width,
                                         cell_frame.height, core::FillMode::aspect_fit);
+    if (use_custom_labels) {
+      draw_cell_badge_bgra(cell_frame, cell_labels[i]);
+    }
     std::vector<editor::detail::GrabRequestSlot> slot{{i, timestamps[i]}};
     canvas.blit_cells(slot, cell_frame, timestamps[i], spec.draw_timecode);
   }
   return canvas.save(encoders, output_path, spec);
+}
+
+json serialize_scenes_array(const std::vector<editor::DetectedScene>& scenes) {
+  json arr = json::array();
+  for (const auto& s : scenes) {
+    arr.push_back({
+        {"id", s.id},
+        {"start_ms", s.start_ms},
+        {"end_ms", s.end_ms},
+        {"duration_ms", s.duration_ms},
+        {"representative_ms", s.representative_ms},
+        {"motion_score", s.motion_score},
+        {"is_static", s.is_static},
+        {"is_black", s.is_black},
+    });
+  }
+  return arr;
+}
+
+json serialize_time_ranges(const std::vector<editor::TimeRangeSegment>& segs) {
+  json arr = json::array();
+  for (const auto& seg : segs) {
+    arr.push_back({
+        {"start_ms", seg.start_ms},
+        {"end_ms", seg.end_ms},
+        {"duration_ms", seg.duration_ms},
+    });
+  }
+  return arr;
+}
+
+std::pair<std::uint32_t, std::uint32_t> compute_auto_grid(std::size_t n) noexcept {
+  if (n <= 1U) {
+    return {1U, 1U};
+  }
+  const auto cols = std::clamp<std::uint32_t>(
+      static_cast<std::uint32_t>(std::ceil(std::sqrt(static_cast<double>(n)))), 2U, 4U);
+  const auto rows = static_cast<std::uint32_t>((n + cols - 1U) / cols);
+  return {cols, rows};
 }
 
 }  // namespace
@@ -82,10 +130,22 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
   std::optional<RangeSpec> range_spec;
   std::optional<OnionSpec> onion_spec;
   bool keyframes = false;
+  bool detect_scenes = false;
+  bool by_scene = false;
+  bool contact_auto = false;
+  std::uint32_t max_cells = 16U;
   bool show_bounds = false;
+  std::optional<SafeAreaSpec> safe_area_spec;
+  std::optional<ResolvedSafeArea> resolved_safe_area;
   std::optional<NormalizedCrop> crop_rect;
   std::optional<std::pair<std::uint32_t, std::uint32_t>> contact_grid;
   std::optional<hal::ImageEncodeFormat> explicit_format;
+
+  auto looks_like_safe_area_value = [](std::string_view v) -> bool {
+    const std::string lo = to_lower_ascii(v);
+    return lo == "auto" || lo == "vertical-9x16" || lo == "reels-ads" || lo == "title-safe" ||
+           v.find(',') != std::string_view::npos;
+  };
 
   for (std::size_t i = 1; i < args.size(); ++i) {
     const std::string& arg = args[i];
@@ -93,11 +153,11 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       json_mode = true;
     } else if (arg == "--help" || arg == "-h") {
       ctx.write_stdout(
-          "Usage: yacut inspect-video <file|draft.json> -o <out_path_or_dir>\n"
-          "  [--at <ms[,ms,...]>] [--range <start:end:step>] [--keyframes]\n"
-          "  [--onion <start:end:count>] [--contact-sheet <cols>x<rows>]\n"
-          "  [--show-bounds] [--crop <x,y,w,h>] [--format png|jpg|webp]\n"
-          "  [--resource-root <dir>] [--json]\n");
+          "Usage: yacut inspect-video <file|draft.json> [-o <out_path_or_dir>]\n"
+          "  [--detect-scenes] [--at <ms[,ms,...]>] [--range <start:end:step>] [--keyframes]\n"
+          "  [--onion <start:end:count>] [--contact-sheet <cols>x<rows>|auto] [--by-scene]\n"
+          "  [--max-cells N] [--show-bounds] [--safe-area [auto|vertical-9x16|reels-ads|title-safe|T,R,B,L]]\n"
+          "  [--crop <x,y,w,h>] [--format png|jpg|webp] [--resource-root <dir>] [--json]\n");
       return ExitCode::ok;
     } else if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
       raw_output_path = args[++i];
@@ -126,8 +186,33 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       }
     } else if (arg == "--keyframes") {
       keyframes = true;
+    } else if (arg == "--detect-scenes") {
+      detect_scenes = true;
+    } else if (arg == "--by-scene") {
+      by_scene = true;
+    } else if (arg == "--max-cells" && i + 1 < args.size()) {
+      const auto val = parse_integer<std::uint32_t>(args[++i]);
+      if (!val.has_value() || *val == 0U || *val > 64U) {
+        return ctx.emit_error(json_any, "inspect-video", "invalid_argument",
+                              "invalid --max-cells value (expected integer in 1..64)",
+                              ExitCode::usage_error);
+      }
+      max_cells = *val;
     } else if (arg == "--show-bounds") {
       show_bounds = true;
+    } else if (arg == "--safe-area") {
+      if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-' &&
+          (!raw_input_path.empty() || looks_like_safe_area_value(args[i + 1]))) {
+        safe_area_spec = parse_safe_area_spec(args[++i]);
+        if (!safe_area_spec.has_value()) {
+          return ctx.emit_error(
+              json_any, "inspect-video", "invalid_argument",
+              "invalid --safe-area value (expected auto|vertical-9x16|reels-ads|title-safe|T,R,B,L)",
+              ExitCode::usage_error);
+        }
+      } else {
+        safe_area_spec = SafeAreaSpec{SafeAreaMode::auto_detect, 0.0, 0.0, 0.0, 0.0};
+      }
     } else if (arg == "--crop" && i + 1 < args.size()) {
       crop_rect = parse_crop_rect(args[++i]);
       if (!crop_rect.has_value()) {
@@ -137,11 +222,16 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
             ExitCode::usage_error);
       }
     } else if (arg == "--contact-sheet" && i + 1 < args.size()) {
-      contact_grid = parse_grid(args[++i]);
-      if (!contact_grid.has_value()) {
-        return ctx.emit_error(json_any, "inspect-video", "invalid_argument",
-                              "invalid --contact-sheet value (expected <cols>x<rows>)",
-                              ExitCode::usage_error);
+      const std::string& cs_val = args[++i];
+      if (to_lower_ascii(cs_val) == "auto") {
+        contact_auto = true;
+      } else {
+        contact_grid = parse_grid(cs_val);
+        if (!contact_grid.has_value()) {
+          return ctx.emit_error(json_any, "inspect-video", "invalid_argument",
+                                "invalid --contact-sheet value (expected <cols>x<rows> or auto)",
+                                ExitCode::usage_error);
+        }
       }
     } else if (arg == "--format" && i + 1 < args.size()) {
       explicit_format = parse_image_format(args[++i]);
@@ -163,24 +253,42 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     }
   }
 
-  if (raw_input_path.empty() || raw_output_path.empty()) {
-    return ctx.emit_error(json_mode, "inspect-video", "missing_argument",
-                          "inspect-video requires <file|draft.json> and -o <out_path_or_dir>",
-                          ExitCode::usage_error);
+  const bool has_contact_sheet = contact_grid.has_value() || contact_auto;
+  if (raw_input_path.empty() || (!detect_scenes && raw_output_path.empty())) {
+    return ctx.emit_error(
+        json_mode, "inspect-video", "missing_argument",
+        detect_scenes ? "inspect-video --detect-scenes requires <file|draft.json>"
+                      : "inspect-video requires <file|draft.json> and -o <out_path_or_dir>",
+        ExitCode::usage_error);
   }
 
-  const int source_mode_count = (at_list_ms.has_value() ? 1 : 0) +
+  const int source_mode_count = (detect_scenes ? 1 : 0) + (by_scene ? 1 : 0) +
+                                (at_list_ms.has_value() ? 1 : 0) +
                                 (range_spec.has_value() ? 1 : 0) + (keyframes ? 1 : 0) +
                                 (onion_spec.has_value() ? 1 : 0);
   if (source_mode_count > 1) {
+    return ctx.emit_error(
+        json_mode, "inspect-video", "invalid_argument",
+        "--detect-scenes, --by-scene, --at, --range, --keyframes, and --onion are mutually exclusive",
+        ExitCode::usage_error);
+  }
+  if (detect_scenes && has_contact_sheet) {
     return ctx.emit_error(json_mode, "inspect-video", "invalid_argument",
-                          "--at, --range, --keyframes, and --onion are mutually exclusive",
+                          "--detect-scenes cannot be combined with --contact-sheet",
                           ExitCode::usage_error);
   }
-  if (contact_grid.has_value() && (keyframes || onion_spec.has_value())) {
+  if (by_scene && !has_contact_sheet) {
+    return ctx.emit_error(json_mode, "inspect-video", "invalid_argument",
+                          "--by-scene requires --contact-sheet <cols>x<rows>|auto",
+                          ExitCode::usage_error);
+  }
+  if (has_contact_sheet && (keyframes || onion_spec.has_value())) {
     return ctx.emit_error(json_mode, "inspect-video", "invalid_argument",
                           "--contact-sheet cannot be combined with --keyframes or --onion",
                           ExitCode::usage_error);
+  }
+  if (contact_auto && !by_scene) {
+    contact_grid = std::make_pair(4U, 4U);
   }
 
   std::string path_err_code;
@@ -190,13 +298,16 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     return ctx.emit_error(json_mode, "inspect-video", path_err_code, path_err_msg,
                           ExitCode::usage_error);
   }
-  const auto resolved_output = ctx.resolve_path(raw_output_path, path_err_code, path_err_msg);
-  if (!resolved_output.has_value()) {
-    return ctx.emit_error(json_mode, "inspect-video", path_err_code, path_err_msg,
-                          ExitCode::usage_error);
+  std::string output_path;
+  if (!raw_output_path.empty()) {
+    const auto resolved_output = ctx.resolve_path(raw_output_path, path_err_code, path_err_msg);
+    if (!resolved_output.has_value()) {
+      return ctx.emit_error(json_mode, "inspect-video", path_err_code, path_err_msg,
+                            ExitCode::usage_error);
+    }
+    output_path = *resolved_output;
   }
   const std::string& input_path = *resolved_input;
-  const std::string& output_path = *resolved_output;
 
   std::string resource_root;
   if (!raw_resource_root.empty()) {
@@ -213,6 +324,47 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     return ctx.emit_error(json_mode, "inspect-video", "invalid_argument",
                           "--keyframes is only supported for media files, not draft JSON",
                           ExitCode::usage_error);
+  }
+
+  if (ctx.is_cancelled()) {
+    return ctx.emit_cancelled(json_mode, "inspect-video");
+  }
+
+  // ---- C1: --detect-scenes (no -o required) --------------------------------
+  if (detect_scenes) {
+    const std::string eff_root =
+        is_draft ? resolve_resource_root(input_path, resource_root) : resource_root;
+    auto scene_res = is_draft ? editor::analyze_draft_scenes(input_path, eff_root)
+                              : editor::analyze_media_scenes(input_path);
+    if (!scene_res) {
+      return ctx.emit_error(json_mode, "inspect-video", error_code_slug(scene_res.error()),
+                            std::string("failed to detect scenes: ") +
+                                std::string(core::error_message(scene_res.error())),
+                            ExitCode::runtime_error);
+    }
+    const editor::SceneAnalysisReport& rep = scene_res.value();
+    if (json_mode) {
+      ctx.emit_json_ok("inspect-video", {
+                                            {"input", input_path},
+                                            {"mode", "detect_scenes"},
+                                            {"duration_ms", rep.duration_ms},
+                                            {"scenes", serialize_scenes_array(rep.scenes)},
+                                            {"static_ranges", serialize_time_ranges(rep.static_ranges)},
+                                            {"black_frames", serialize_time_ranges(rep.black_frames)},
+                                        });
+    } else {
+      std::ostringstream out;
+      out << "Scenes detected: " << rep.scenes.size() << " (duration=" << rep.duration_ms
+          << " ms, static_ranges=" << rep.static_ranges.size()
+          << ", black_frames=" << rep.black_frames.size() << ")\n";
+      for (const auto& s : rep.scenes) {
+        out << "  S" << (s.id < 10U ? "0" : "") << s.id << ": " << s.start_ms << ".." << s.end_ms
+            << " ms (rep=" << s.representative_ms << " ms, dur=" << s.duration_ms << " ms"
+            << (s.is_static ? ", static" : "") << (s.is_black ? ", black" : "") << ")\n";
+      }
+      ctx.write_stdout(out.str());
+    }
+    return ExitCode::ok;
   }
 
   constexpr std::uint64_t kMaxRangeFrames = 100000U;
@@ -246,8 +398,39 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     }
   }
 
-  if (ctx.is_cancelled()) {
-    return ctx.emit_cancelled(json_mode, "inspect-video");
+  std::optional<editor::SceneAnalysisReport> scene_report;
+  std::vector<std::uint32_t> selected_scene_ids;
+  std::vector<std::string> scene_cell_labels;
+
+  if (by_scene) {
+    const std::string eff_root =
+        is_draft ? resolve_resource_root(input_path, resource_root) : resource_root;
+    auto scene_res = is_draft ? editor::analyze_draft_scenes(input_path, eff_root)
+                              : editor::analyze_media_scenes(input_path);
+    if (!scene_res) {
+      return ctx.emit_error(json_mode, "inspect-video", error_code_slug(scene_res.error()),
+                            std::string("failed to analyze scenes for --by-scene: ") +
+                                std::string(core::error_message(scene_res.error())),
+                            ExitCode::runtime_error);
+    }
+    scene_report = std::move(scene_res.value());
+    const std::uint32_t eff_max_cells =
+        contact_grid.has_value() ? (contact_grid->first * contact_grid->second) : max_cells;
+    std::vector<std::int64_t> sel_ts_ms;
+    selected_scene_ids = editor::select_scene_indices_for_sheet(
+        *scene_report, eff_max_cells, sel_ts_ms, scene_cell_labels);
+    if (sel_ts_ms.empty()) {
+      return ctx.emit_error(json_mode, "inspect-video", "invalid_argument",
+                            "no scenes available for --by-scene contact sheet",
+                            ExitCode::runtime_error);
+    }
+    explicit_timestamps.reserve(sel_ts_ms.size());
+    for (std::int64_t ms : sel_ts_ms) {
+      explicit_timestamps.push_back(std::chrono::milliseconds(ms));
+    }
+    if (!contact_grid.has_value()) {
+      contact_grid = compute_auto_grid(explicit_timestamps.size());
+    }
   }
 
   const bool is_multi_at_dir =
@@ -288,6 +471,20 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     editor::MediaGrabber& grabber = *opened.value();
     auto encoders = editor::detail::create_image_encoders(&backends);
 
+    auto postprocess_media = [&](editor::GrabbedFrame frame) -> editor::GrabbedFrame {
+      if (safe_area_spec.has_value()) {
+        const ResolvedSafeArea resolved =
+            resolve_safe_area(*safe_area_spec, frame.width, frame.height);
+        resolved_safe_area = resolved;
+        draw_safe_area_overlay_bgra(frame, resolved);
+      }
+      if (crop_rect.has_value()) {
+        frame = crop_bgra_frame(frame, *crop_rect);
+      }
+      return frame;
+    };
+    const bool needs_media_post = safe_area_spec.has_value() || crop_rect.has_value();
+
     if (onion_spec.has_value()) {
       mode_name = "onion";
       const auto onion_ts = build_onion_timestamps(*onion_spec);
@@ -303,10 +500,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
         }
         grabbed.push_back(std::move(fr.value()));
       }
-      editor::GrabbedFrame blended = blend_onion_frames(grabbed);
-      if (crop_rect.has_value()) {
-        blended = crop_bgra_frame(blended, *crop_rect);
-      }
+      editor::GrabbedFrame blended = postprocess_media(blend_onion_frames(grabbed));
       const core::Status st = encode_bgra_frame_to_file(encoders, blended, output_path, format);
       if (!st.ok()) {
         return ctx.emit_error(json_mode, "inspect-video", error_code_slug(st.error()),
@@ -317,7 +511,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       output_files.push_back(output_path);
     } else if (contact_grid.has_value()) {
       mode_name = "contact_sheet";
-      if (!crop_rect.has_value()) {
+      if (!needs_media_post && scene_cell_labels.empty()) {
         editor::MediaContactSheetOptions cs{};
         cs.timestamps = explicit_timestamps;
         cs.columns = contact_grid->first;
@@ -347,14 +541,14 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
             return ctx.emit_error(json_mode, "inspect-video", error_code_slug(fr.error()),
                                   "failed to grab contact sheet frame", ExitCode::runtime_error);
           }
-          frames.push_back(crop_bgra_frame(fr.value(), *crop_rect));
+          frames.push_back(postprocess_media(std::move(fr.value())));
         }
         const core::Status st =
             save_custom_contact_sheet(encoders, sample_ts.value(), frames, contact_grid->first,
-                                      contact_grid->second, format, output_path);
+                                      contact_grid->second, format, output_path, scene_cell_labels);
         if (!st.ok()) {
           return ctx.emit_error(json_mode, "inspect-video", error_code_slug(st.error()),
-                                "failed to save cropped contact sheet", ExitCode::runtime_error);
+                                "failed to save contact sheet", ExitCode::runtime_error);
         }
       }
       output_files.push_back(output_path);
@@ -374,7 +568,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       }
     } else if (is_range_dir || is_multi_at_dir) {
       mode_name = is_range_dir ? "range" : "multi";
-      if (!crop_rect.has_value()) {
+      if (!needs_media_post) {
         editor::MediaGrabSaveOptions save_opts{};
         save_opts.format = format;
         auto batch = grabber.save_batch(explicit_timestamps, output_path, "frame_", save_opts);
@@ -392,13 +586,13 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
             return ctx.emit_error(json_mode, "inspect-video", error_code_slug(fr.error()),
                                   "failed to grab frame", ExitCode::runtime_error);
           }
-          const editor::GrabbedFrame cropped = crop_bgra_frame(fr.value(), *crop_rect);
+          const editor::GrabbedFrame processed = postprocess_media(std::move(fr.value()));
           const std::string out_file =
               editor::detail::format_batch_image_path(output_path, "frame_", idx, ext);
-          const core::Status st = encode_bgra_frame_to_file(encoders, cropped, out_file, format);
+          const core::Status st = encode_bgra_frame_to_file(encoders, processed, out_file, format);
           if (!st.ok()) {
             return ctx.emit_error(json_mode, "inspect-video", error_code_slug(st.error()),
-                                  "failed to save cropped frame", ExitCode::runtime_error);
+                                  "failed to save frame", ExitCode::runtime_error);
           }
           output_files.push_back(out_file);
         }
@@ -410,7 +604,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
               ? std::chrono::duration_cast<std::chrono::milliseconds>(explicit_timestamps.front())
                     .count()
               : 0);
-      if (!crop_rect.has_value()) {
+      if (!needs_media_post) {
         editor::MediaGrabSaveOptions save_opts{};
         save_opts.format = format;
         const core::Status st = grabber.save(pts, output_path, save_opts);
@@ -426,11 +620,11 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
           return ctx.emit_error(json_mode, "inspect-video", error_code_slug(fr.error()),
                                 "failed to grab frame", ExitCode::runtime_error);
         }
-        const editor::GrabbedFrame cropped = crop_bgra_frame(fr.value(), *crop_rect);
-        const core::Status st = encode_bgra_frame_to_file(encoders, cropped, output_path, format);
+        const editor::GrabbedFrame processed = postprocess_media(std::move(fr.value()));
+        const core::Status st = encode_bgra_frame_to_file(encoders, processed, output_path, format);
         if (!st.ok()) {
           return ctx.emit_error(json_mode, "inspect-video", error_code_slug(st.error()),
-                                "failed to save cropped frame", ExitCode::runtime_error);
+                                "failed to save frame", ExitCode::runtime_error);
         }
       }
       output_files.push_back(output_path);
@@ -458,6 +652,9 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     editor::YACutGrabber& grabber = ed.grabber();
     core::Status op_status{};
 
+    const bool needs_draft_post =
+        show_bounds || safe_area_spec.has_value() || crop_rect.has_value();
+
     auto grab_and_postprocess = [&](std::chrono::nanoseconds ts,
                                     bool record_bounds) -> core::Expected<editor::GrabbedFrame> {
       auto fr = grabber.grab(ts);
@@ -473,6 +670,12 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
               std::chrono::duration_cast<std::chrono::milliseconds>(ts).count();
           bounds_json.push_back(serialize_frame_bounds(ms, layers));
         }
+      }
+      if (safe_area_spec.has_value()) {
+        const ResolvedSafeArea resolved =
+            resolve_safe_area(*safe_area_spec, out.width, out.height);
+        resolved_safe_area = resolved;
+        draw_safe_area_overlay_bgra(out, resolved);
       }
       if (crop_rect.has_value()) {
         out = crop_bgra_frame(out, *crop_rect);
@@ -503,6 +706,12 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
               std::chrono::duration_cast<std::chrono::milliseconds>(last_ts).count();
           bounds_json.push_back(serialize_frame_bounds(ms, layers));
         }
+        if (safe_area_spec.has_value()) {
+          const ResolvedSafeArea resolved =
+              resolve_safe_area(*safe_area_spec, blended.width, blended.height);
+          resolved_safe_area = resolved;
+          draw_safe_area_overlay_bgra(blended, resolved);
+        }
         if (crop_rect.has_value()) {
           blended = crop_bgra_frame(blended, *crop_rect);
         }
@@ -513,7 +722,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       }
     } else if (contact_grid.has_value()) {
       mode_name = "contact_sheet";
-      if (!show_bounds && !crop_rect.has_value()) {
+      if (!needs_draft_post && scene_cell_labels.empty()) {
         editor::ContactSheetOptions cs{};
         cs.timestamps = explicit_timestamps;
         cs.columns = contact_grid->first;
@@ -541,9 +750,9 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
             frames.push_back(std::move(fr.value()));
           }
           if (op_status.ok()) {
-            op_status =
-                save_custom_contact_sheet(encoders, sample_ts.value(), frames, contact_grid->first,
-                                          contact_grid->second, format, output_path);
+            op_status = save_custom_contact_sheet(encoders, sample_ts.value(), frames,
+                                                  contact_grid->first, contact_grid->second,
+                                                  format, output_path, scene_cell_labels);
             if (op_status.ok()) {
               output_files.push_back(output_path);
             }
@@ -552,7 +761,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       }
     } else if (is_range_dir || is_multi_at_dir) {
       mode_name = is_range_dir ? "range" : "multi";
-      if (!show_bounds && !crop_rect.has_value()) {
+      if (!needs_draft_post) {
         editor::GrabSaveOptions save_opts{};
         save_opts.format = format;
         auto batch = grabber.save_batch(explicit_timestamps, output_path, "frame_", save_opts);
@@ -581,7 +790,7 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
       mode_name = "single";
       const std::chrono::nanoseconds pts =
           !explicit_timestamps.empty() ? explicit_timestamps.front() : std::chrono::nanoseconds{0};
-      if (!show_bounds && !crop_rect.has_value()) {
+      if (!needs_draft_post) {
         editor::GrabSaveOptions save_opts{};
         save_opts.format = format;
         op_status = grabber.save(pts, output_path, save_opts);
@@ -619,6 +828,16 @@ ExitCode cmd_inspect_video(CliContext& ctx, const std::vector<std::string>& args
     };
     if (show_bounds) {
       data["bounds"] = std::move(bounds_json);
+    }
+    if (resolved_safe_area.has_value()) {
+      data["safe_area"] = serialize_safe_area(*resolved_safe_area);
+    }
+    if (scene_report.has_value()) {
+      data["scenes"] = serialize_scenes_array(scene_report->scenes);
+      data["selected_scene_ids"] = selected_scene_ids;
+      if (contact_grid.has_value()) {
+        data["grid"] = {contact_grid->first, contact_grid->second};
+      }
     }
     ctx.emit_json_ok("inspect-video", data);
   } else {

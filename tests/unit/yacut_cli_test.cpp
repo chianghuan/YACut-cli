@@ -742,6 +742,89 @@ TEST(YacutCli, InspectVideoBoundsCropOnionAndTargetedContactSheet) {
   EXPECT_EQ(bad_onion_cs.exit_code, 2);
 }
 
+TEST(YacutCli, InspectVideoSafeAreaDetectScenesAndBySceneSheet) {
+  TempDirGuard tmp("inspect_a2_c1_c2");
+  const std::filesystem::path data_root =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data";
+  const std::filesystem::path draft30 =
+      data_root / "drafts" / "30-preview-generator-lua-vector-multi-outlet-720p.json";
+  ASSERT_TRUE(std::filesystem::exists(draft30));
+
+  // A2: --safe-area auto on landscape 1280x720 -> title-safe
+  const std::filesystem::path sa_auto = tmp.dir / "sa_auto.png";
+  const ProcessResult r_sa = run_cli_process({
+      "inspect-video", draft30.generic_string(), "--resource-root", data_root.generic_string(),
+      "-o", sa_auto.generic_string(), "--at", "2000", "--safe-area", "--json"});
+  ASSERT_EQ(r_sa.exit_code, 0);
+  const json j_sa = json::parse(r_sa.stdout_text);
+  ASSERT_TRUE(j_sa.at("data").contains("safe_area"));
+  EXPECT_EQ(j_sa.at("data").at("safe_area").at("preset").get<std::string>(), "title-safe");
+  EXPECT_EQ(j_sa.at("data").at("safe_area").at("rect_norm").size(), 4U);
+  ASSERT_TRUE(std::filesystem::exists(sa_auto));
+
+  // A2: --safe-area reels-ads
+  const std::filesystem::path sa_reels = tmp.dir / "sa_reels.png";
+  const ProcessResult r_reels = run_cli_process({
+      "inspect-video", draft30.generic_string(), "--resource-root", data_root.generic_string(),
+      "-o", sa_reels.generic_string(), "--at", "2000", "--safe-area", "reels-ads", "--json"});
+  ASSERT_EQ(r_reels.exit_code, 0);
+  const json j_reels = json::parse(r_reels.stdout_text);
+  EXPECT_EQ(j_reels.at("data").at("safe_area").at("preset").get<std::string>(), "reels-ads");
+  EXPECT_NEAR(j_reels.at("data").at("safe_area").at("bottom_pct").get<double>(), 35.0, 1e-6);
+
+  // A2: custom T,R,B,L (normalized 0.1,0.05,0.2,0.05 -> 10,5,20,5%) + invalid rejection
+  const std::filesystem::path sa_custom = tmp.dir / "sa_custom.png";
+  const ProcessResult r_cust = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", sa_custom.generic_string(), "--at", "500",
+      "--safe-area", "0.1,0.05,0.2,0.05", "--json"});
+  ASSERT_EQ(r_cust.exit_code, 0);
+  const json j_cust = json::parse(r_cust.stdout_text);
+  EXPECT_EQ(j_cust.at("data").at("safe_area").at("preset").get<std::string>(), "custom");
+  EXPECT_NEAR(j_cust.at("data").at("safe_area").at("top_pct").get<double>(), 10.0, 1e-6);
+  EXPECT_NEAR(j_cust.at("data").at("safe_area").at("bottom_pct").get<double>(), 20.0, 1e-6);
+
+  const ProcessResult r_bad_sa = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", (tmp.dir / "bad_sa.png").generic_string(),
+      "--at", "500", "--safe-area", "60,10,40,10", "--json"});
+  EXPECT_EQ(r_bad_sa.exit_code, 2);
+
+  // C1: --detect-scenes (no -o required) on media & draft
+  const ProcessResult r_sc_media = run_cli_process({
+      "inspect-video", sample_mp4_path(), "--detect-scenes", "--json"});
+  ASSERT_EQ(r_sc_media.exit_code, 0);
+  const json j_sc_media = json::parse(r_sc_media.stdout_text);
+  EXPECT_EQ(j_sc_media.at("data").at("mode").get<std::string>(), "detect_scenes");
+  ASSERT_FALSE(j_sc_media.at("data").at("scenes").empty());
+  EXPECT_TRUE(j_sc_media.at("data").contains("static_ranges"));
+  EXPECT_TRUE(j_sc_media.at("data").contains("black_frames"));
+
+  const ProcessResult r_sc_draft = run_cli_process({
+      "inspect-video", draft30.generic_string(), "--resource-root", data_root.generic_string(),
+      "--detect-scenes", "--json"});
+  ASSERT_EQ(r_sc_draft.exit_code, 0);
+  const json j_sc_draft = json::parse(r_sc_draft.stdout_text);
+  ASSERT_FALSE(j_sc_draft.at("data").at("scenes").empty());
+
+  // C2: --contact-sheet auto --by-scene on media & draft
+  const std::filesystem::path cs_media = tmp.dir / "cs_scene_media.png";
+  const ProcessResult r_cs_media = run_cli_process({
+      "inspect-video", sample_mp4_path(), "-o", cs_media.generic_string(), "--contact-sheet",
+      "auto", "--by-scene", "--max-cells", "8", "--json"});
+  ASSERT_EQ(r_cs_media.exit_code, 0);
+  const json j_cs_media = json::parse(r_cs_media.stdout_text);
+  EXPECT_EQ(j_cs_media.at("data").at("mode").get<std::string>(), "contact_sheet");
+  ASSERT_TRUE(j_cs_media.at("data").contains("scenes"));
+  ASSERT_FALSE(j_cs_media.at("data").at("selected_scene_ids").empty());
+  ASSERT_TRUE(std::filesystem::exists(cs_media));
+
+  const std::filesystem::path cs_draft = tmp.dir / "cs_scene_draft.png";
+  const ProcessResult r_cs_draft = run_cli_process({
+      "inspect-video", draft30.generic_string(), "--resource-root", data_root.generic_string(),
+      "-o", cs_draft.generic_string(), "--contact-sheet", "auto", "--by-scene", "--json"});
+  ASSERT_EQ(r_cs_draft.exit_code, 0);
+  ASSERT_TRUE(std::filesystem::exists(cs_draft));
+}
+
 TEST(YacutCli, ExtractAudioJson) {
   TempDirGuard tmp("extract_audio");
   const std::filesystem::path out_wav = tmp.dir / "asr_16k.wav";

@@ -184,6 +184,9 @@ std::array<std::uint8_t, 7> glyph_5x7(char ch) noexcept {
     case ':': return {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00};
     case '/': return {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10};
     case '#': return {0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A};
+    case '%': return {0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13};
+    case '(': return {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02};
+    case ')': return {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08};
     case ' ': return {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     default:  return {0x0E, 0x11, 0x02, 0x04, 0x04, 0x00, 0x04};  // '?'
   }
@@ -482,6 +485,175 @@ nlohmann::json serialize_frame_bounds(std::int64_t timestamp_ms,
       {"timestamp_ms", timestamp_ms},
       {"layers", std::move(layer_arr)},
   };
+}
+
+std::optional<SafeAreaSpec> parse_safe_area_spec(std::string_view text) {
+  const std::string lower = to_lower_ascii(text);
+  if (lower.empty() || lower == "auto") {
+    return SafeAreaSpec{SafeAreaMode::auto_detect, 0.0, 0.0, 0.0, 0.0};
+  }
+  if (lower == "vertical-9x16") {
+    return SafeAreaSpec{SafeAreaMode::vertical_9x16, 12.0, 14.0, 18.0, 6.0};
+  }
+  if (lower == "reels-ads") {
+    return SafeAreaSpec{SafeAreaMode::reels_ads, 14.0, 6.0, 35.0, 6.0};
+  }
+  if (lower == "title-safe") {
+    return SafeAreaSpec{SafeAreaMode::title_safe, 10.0, 10.0, 10.0, 10.0};
+  }
+
+  const auto parts = split_char(text, ',');
+  if (parts.size() != 4U) {
+    return std::nullopt;
+  }
+  const auto t = parse_finite_double(parts[0]);
+  const auto r = parse_finite_double(parts[1]);
+  const auto b = parse_finite_double(parts[2]);
+  const auto l = parse_finite_double(parts[3]);
+  if (!t || !r || !b || !l) {
+    return std::nullopt;
+  }
+  if (*t < 0.0 || *r < 0.0 || *b < 0.0 || *l < 0.0) {
+    return std::nullopt;
+  }
+  double tp = *t;
+  double rp = *r;
+  double bp = *b;
+  double lp = *l;
+  const double max_v = std::max({tp, rp, bp, lp});
+  const bool any_fractional = (tp > 0.0 && tp < 1.0) || (rp > 0.0 && rp < 1.0) ||
+                              (bp > 0.0 && bp < 1.0) || (lp > 0.0 && lp < 1.0);
+  if (max_v <= 0.45 && (any_fractional || max_v == 0.0)) {
+    tp *= 100.0;
+    rp *= 100.0;
+    bp *= 100.0;
+    lp *= 100.0;
+  }
+  if (tp > 45.0 || rp > 45.0 || bp > 45.0 || lp > 45.0) {
+    return std::nullopt;
+  }
+  if (tp + bp >= 90.0 || lp + rp >= 90.0) {
+    return std::nullopt;
+  }
+  return SafeAreaSpec{SafeAreaMode::custom, tp, rp, bp, lp};
+}
+
+ResolvedSafeArea resolve_safe_area(const SafeAreaSpec& spec, std::uint32_t width,
+                                   std::uint32_t height) {
+  SafeAreaMode mode = spec.mode;
+  if (mode == SafeAreaMode::auto_detect) {
+    mode = (height > width) ? SafeAreaMode::vertical_9x16 : SafeAreaMode::title_safe;
+  }
+  switch (mode) {
+    case SafeAreaMode::vertical_9x16:
+      return ResolvedSafeArea{"vertical-9x16", 12.0, 14.0, 18.0, 6.0, false};
+    case SafeAreaMode::reels_ads:
+      return ResolvedSafeArea{"reels-ads", 14.0, 6.0, 35.0, 6.0, false};
+    case SafeAreaMode::title_safe:
+      return ResolvedSafeArea{"title-safe", 10.0, 10.0, 10.0, 10.0, true};
+    case SafeAreaMode::custom:
+      return ResolvedSafeArea{"custom", spec.top_pct, spec.right_pct, spec.bottom_pct,
+                              spec.left_pct, false};
+    case SafeAreaMode::auto_detect:
+      break;
+  }
+  return ResolvedSafeArea{"title-safe", 10.0, 10.0, 10.0, 10.0, true};
+}
+
+void draw_safe_area_overlay_bgra(editor::GrabbedFrame& frame, const ResolvedSafeArea& safe) {
+  if (frame.width < 4U || frame.height < 4U || frame.pixels.empty()) {
+    return;
+  }
+  const int W = static_cast<int>(frame.width);
+  const int H = static_cast<int>(frame.height);
+
+  auto draw_dashed_rect = [&](int x0, int y0, int x1, int y1, BgraColor color, int thick) {
+    const BgraColor shadow{0, 0, 0, 180};
+    constexpr int kDash = 10;
+    constexpr int kGap = 6;
+    constexpr int kPeriod = kDash + kGap;
+    for (int x = x0; x <= x1; ++x) {
+      if (((x - x0) % kPeriod) < kDash) {
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x, y0 - 1, 1,
+                  thick + 2, shadow);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x, y0, 1, thick,
+                  color);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x, y1 - thick, 1,
+                  thick + 2, shadow);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x, y1 - thick + 1, 1,
+                  thick, color);
+      }
+    }
+    for (int y = y0; y <= y1; ++y) {
+      if (((y - y0) % kPeriod) < kDash) {
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x0 - 1, y,
+                  thick + 2, 1, shadow);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x0, y, thick, 1,
+                  color);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x1 - thick, y,
+                  thick + 2, 1, shadow);
+        fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x1 - thick + 1, y,
+                  thick, 1, color);
+      }
+    }
+  };
+
+  const int x0 = std::clamp(static_cast<int>(std::lround((safe.left_pct / 100.0) * W)), 1, W - 2);
+  const int y0 = std::clamp(static_cast<int>(std::lround((safe.top_pct / 100.0) * H)), 1, H - 2);
+  const int x1 =
+      std::clamp(static_cast<int>(std::lround((1.0 - safe.right_pct / 100.0) * W)), x0 + 1, W - 2);
+  const int y1 =
+      std::clamp(static_cast<int>(std::lround((1.0 - safe.bottom_pct / 100.0) * H)), y0 + 1, H - 2);
+  const int thick = (frame.width >= 960U) ? 2 : 1;
+
+  // Light dark tint outside the safe zone so HUD/ad-exclusion margins are immediately legible.
+  const BgraColor margin_tint{20, 20, 90, 56};
+  fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, 0, 0, W, y0, margin_tint);
+  fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, 0, y1 + 1, W, H - y1 - 1,
+            margin_tint);
+  fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, 0, y0, x0, y1 - y0 + 1,
+            margin_tint);
+  fill_rect(frame.pixels.data(), frame.width, frame.height, frame.stride, x1 + 1, y0, W - x1 - 1,
+            y1 - y0 + 1, margin_tint);
+
+  if (safe.dual_action_title) {
+    const int ax0 = std::clamp(static_cast<int>(std::lround(0.05 * W)), 1, W - 2);
+    const int ay0 = std::clamp(static_cast<int>(std::lround(0.05 * H)), 1, H - 2);
+    const int ax1 = std::clamp(static_cast<int>(std::lround(0.95 * W)), ax0 + 1, W - 2);
+    const int ay1 = std::clamp(static_cast<int>(std::lround(0.95 * H)), ay0 + 1, H - 2);
+    draw_dashed_rect(ax0, ay0, ax1, ay1, BgraColor{255, 224, 0, 235}, thick);
+    draw_label_badge(frame.pixels.data(), frame.width, frame.height, frame.stride, ax0 + 6, ay0 + 6,
+                     "ACTION-SAFE 5%", BgraColor{255, 224, 0, 255});
+  }
+
+  const BgraColor safe_color{50, 215, 255, 245};  // Vivid amber-gold
+  draw_dashed_rect(x0, y0, x1, y1, safe_color, thick);
+  const std::string label = "SAFE: " + safe.preset;
+  draw_label_badge(frame.pixels.data(), frame.width, frame.height, frame.stride, x0 + 6, y0 + 6,
+                   label, safe_color);
+}
+
+nlohmann::json serialize_safe_area(const ResolvedSafeArea& safe) {
+  const double rx = safe.left_pct / 100.0;
+  const double ry = safe.top_pct / 100.0;
+  const double rw = std::max(0.0, 1.0 - (safe.left_pct + safe.right_pct) / 100.0);
+  const double rh = std::max(0.0, 1.0 - (safe.top_pct + safe.bottom_pct) / 100.0);
+  return {
+      {"preset", safe.preset},
+      {"top_pct", safe.top_pct},
+      {"right_pct", safe.right_pct},
+      {"bottom_pct", safe.bottom_pct},
+      {"left_pct", safe.left_pct},
+      {"rect_norm", {rx, ry, rw, rh}},
+  };
+}
+
+void draw_cell_badge_bgra(editor::GrabbedFrame& frame, std::string_view label) {
+  if (frame.width < 16U || frame.height < 16U || frame.pixels.empty() || label.empty()) {
+    return;
+  }
+  draw_label_badge(frame.pixels.data(), frame.width, frame.height, frame.stride, 4, 4, label,
+                   BgraColor{255, 224, 0, 255});
 }
 
 }  // namespace yacut::cli

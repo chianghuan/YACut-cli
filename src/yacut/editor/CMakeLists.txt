@@ -30,6 +30,7 @@ add_library(yacut_editor STATIC
   media_grabber.cpp
   media_grabber_planner.cpp
   media_probe.cpp
+  media_scene_analyze.cpp
   ops/clip_decode_op.cpp
   ops/color_normalize_op.cpp
   ops/compositor_op.cpp

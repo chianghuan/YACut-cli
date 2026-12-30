@@ -30,6 +30,31 @@ struct OnionSpec {
   std::uint32_t count = 0;
 };
 
+enum class SafeAreaMode : std::uint8_t {
+  auto_detect = 0,
+  vertical_9x16,
+  reels_ads,
+  title_safe,
+  custom,
+};
+
+struct SafeAreaSpec {
+  SafeAreaMode mode = SafeAreaMode::auto_detect;
+  double top_pct = 0.0;
+  double right_pct = 0.0;
+  double bottom_pct = 0.0;
+  double left_pct = 0.0;
+};
+
+struct ResolvedSafeArea {
+  std::string preset;
+  double top_pct = 0.0;
+  double right_pct = 0.0;
+  double bottom_pct = 0.0;
+  double left_pct = 0.0;
+  bool dual_action_title = false;
+};
+
 // Parse comma-separated non-negative millisecond timestamps (e.g. "2000" or "500,1200,2000,2800").
 std::optional<std::vector<std::int64_t>> parse_timestamp_list(std::string_view text);
 
@@ -38,6 +63,23 @@ std::optional<NormalizedCrop> parse_crop_rect(std::string_view text);
 
 // Parse onion-skin range "start_ms:end_ms:count" (start_ms >= 0, end_ms > start_ms, 2 <= count <= 32).
 std::optional<OnionSpec> parse_onion_spec(std::string_view text);
+
+// Parse safe-area preset ("auto", "vertical-9x16", "reels-ads", "title-safe") or custom "T,R,B,L"
+// (0..45 percent or 0.0..0.45 normalized).
+std::optional<SafeAreaSpec> parse_safe_area_spec(std::string_view text);
+
+// Resolve `auto` safe-area preset against actual frame dimensions.
+ResolvedSafeArea resolve_safe_area(const SafeAreaSpec& spec, std::uint32_t width,
+                                   std::uint32_t height);
+
+// Draw crisp dashed safe-area rectangle(s) + corner label onto a BGRA8 frame (before crop).
+void draw_safe_area_overlay_bgra(editor::GrabbedFrame& frame, const ResolvedSafeArea& safe);
+
+// Serialize resolved safe-area geometry for `--safe-area --json`.
+nlohmann::json serialize_safe_area(const ResolvedSafeArea& safe);
+
+// Draw a crisp top-left text badge onto a BGRA8 cell (used for scene labels on contact sheets).
+void draw_cell_badge_bgra(editor::GrabbedFrame& frame, std::string_view label);
 
 // Generate `spec.count` evenly spaced timestamps across [spec.start_ms, spec.end_ms].
 std::vector<std::chrono::nanoseconds> build_onion_timestamps(const OnionSpec& spec);
