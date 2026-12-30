@@ -799,6 +799,83 @@ TEST(YacutCli, ExportShortDraftWebCompatH264Jsonl) {
   EXPECT_TRUE(std::filesystem::file_size(out_video) > 1024U);
 }
 
+TEST(YacutCli, AudioAnalyzeDraftBeatsWaveformAndAudioAtJson) {
+  TempDirGuard tmp("audio_diag");
+  const std::filesystem::path data_root =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "tests" / "data";
+  const std::filesystem::path draft30 =
+      data_root / "drafts" / "30-preview-generator-lua-vector-multi-outlet-720p.json";
+  ASSERT_TRUE(std::filesystem::exists(draft30));
+
+  // 1) `yacut audio at <draft.json> --at 500,2000 --window-ms 100 --json`
+  const ProcessResult at_res = run_cli_process({
+      "audio",
+      "at",
+      draft30.generic_string(),
+      "--at",
+      "500,2000",
+      "--window-ms",
+      "100",
+      "--resource-root",
+      data_root.generic_string(),
+      "--json",
+  });
+  ASSERT_EQ(at_res.exit_code, 0);
+  const json at_json = json::parse(at_res.stdout_text);
+  ASSERT_TRUE(at_json.at("ok").get<bool>());
+  EXPECT_EQ(at_json.at("command").get<std::string>(), "audio at");
+  ASSERT_EQ(at_json.at("data").at("snapshots").size(), 2U);
+  const auto& snap0 = at_json.at("data").at("snapshots")[0];
+  EXPECT_EQ(snap0.at("timestamp_ms").get<std::int64_t>(), 500);
+  ASSERT_FALSE(snap0.at("active_tracks").empty());
+  EXPECT_TRUE(snap0.at("active_tracks")[0].contains("effective_gain_db"));
+  EXPECT_TRUE(snap0.at("active_tracks")[0].contains("track_rms_db"));
+
+  // 2) `yacut audio analyze <draft.json> --beats --waveform <out.png> --json`
+  const std::filesystem::path wf_png = tmp.dir / "draft30_waveform.png";
+  const ProcessResult an_res = run_cli_process({
+      "audio",
+      "analyze",
+      draft30.generic_string(),
+      "--resource-root",
+      data_root.generic_string(),
+      "--beats",
+      "--waveform",
+      wf_png.generic_string(),
+      "--json",
+  });
+  ASSERT_EQ(an_res.exit_code, 0);
+  const json an_json = json::parse(an_res.stdout_text);
+  ASSERT_TRUE(an_json.at("ok").get<bool>());
+  EXPECT_EQ(an_json.at("command").get<std::string>(), "audio analyze");
+  const auto& d = an_json.at("data");
+  EXPECT_TRUE(d.at("is_draft").get<bool>());
+  EXPECT_TRUE(d.at("beats_analyzed").get<bool>());
+  EXPECT_TRUE(d.contains("estimated_bpm"));
+  EXPECT_TRUE(d.contains("bpm_confidence"));
+  EXPECT_TRUE(d.contains("beat_timestamps_ms"));
+  EXPECT_TRUE(d.contains("energy_drops_ms"));
+  EXPECT_TRUE(d.contains("lra_lu"));
+  EXPECT_TRUE(d.contains("short_term_lufs"));
+  EXPECT_TRUE(d.contains("video_cuts_ms"));
+  EXPECT_TRUE(d.contains("unexpected_silent_ranges"));
+  EXPECT_TRUE(d.contains("waveform_path"));
+  ASSERT_TRUE(std::filesystem::exists(wf_png));
+
+  std::ifstream ifs(wf_png, std::ios::binary);
+  std::array<unsigned char, 24> hdr{};
+  ifs.read(reinterpret_cast<char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()));
+  ASSERT_EQ(ifs.gcount(), 24);
+  const std::uint32_t png_w =
+      (static_cast<std::uint32_t>(hdr[16]) << 24U) | (static_cast<std::uint32_t>(hdr[17]) << 16U) |
+      (static_cast<std::uint32_t>(hdr[18]) << 8U) | static_cast<std::uint32_t>(hdr[19]);
+  const std::uint32_t png_h =
+      (static_cast<std::uint32_t>(hdr[20]) << 24U) | (static_cast<std::uint32_t>(hdr[21]) << 16U) |
+      (static_cast<std::uint32_t>(hdr[22]) << 8U) | static_cast<std::uint32_t>(hdr[23]);
+  EXPECT_EQ(png_w, 1600U);
+  EXPECT_EQ(png_h, 520U);
+}
+
 TEST(YacutCli, AudioAnalyzeJson) {
   const std::string av_mp4 = sample_av_mp4_path();
   ASSERT_TRUE(std::filesystem::exists(av_mp4));

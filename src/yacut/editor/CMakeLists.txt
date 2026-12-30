@@ -12,6 +12,7 @@ add_library(yacut_editor STATIC
   audio_pipeline.cpp
   bgra_utils.cpp
   clip_decode_session.cpp
+  draft_audio_analyze.cpp
   editor.cpp
   editor_bounds.cpp
   editor_pipeline.cpp

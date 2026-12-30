@@ -13,23 +13,19 @@
 
 #include "yacut/core/audio_layout.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
-#include "yacut/core/dsp/loudness.hpp"
 #include "yacut/core/runtime/request.hpp"
+#include "yacut/editor/streaming_audio_analyzer.hpp"
 #include "yacut/ffmpeg/media_stream_reader.hpp"
 #include "yacut/ffmpeg/sample_converter.hpp"
 #include "yacut/ffmpeg/soft_audio_decoder.hpp"
 #include "yacut/hal/audio_decoder.hpp"
 
 namespace yacut::editor {
-
 namespace {
 
 using core::ErrorCode;
 using core::Expected;
 using core::Status;
-
-constexpr float kMinRmsDb = -120.0F;
-constexpr double kMinRmsLinear = 1.0e-6;  // 20 * log10(1e-6) == -120 dB
 
 core::ChannelLayout resolve_layout(core::ChannelLayout layout, std::uint32_t channels) noexcept {
   if (layout.valid() && layout.channels == channels) {
@@ -37,164 +33,6 @@ core::ChannelLayout resolve_layout(core::ChannelLayout layout, std::uint32_t cha
   }
   return core::ChannelLayout::default_for_channels(channels);
 }
-
-inline float sanitize_sample(float x) noexcept { return std::isfinite(x) ? x : 0.0F; }
-
-inline std::int64_t frames_to_ms(std::uint64_t frames, std::uint32_t sample_rate) noexcept {
-  return static_cast<std::int64_t>(
-      std::llround(static_cast<double>(frames) * 1000.0 / static_cast<double>(sample_rate)));
-}
-
-class StreamingAudioAnalyzer final {
- public:
-  StreamingAudioAnalyzer(std::uint32_t sample_rate, core::ChannelLayout layout,
-                         const AudioAnalyzeOptions& options)
-      : sample_rate_(sample_rate),
-        channels_(layout.channels),
-        options_(options),
-        meter_(sample_rate, layout),
-        hop_frames_(std::max<std::size_t>(
-            1U, static_cast<std::size_t>(std::llround(static_cast<double>(sample_rate) * 0.1)))),
-        window_frames_(std::max<std::uint64_t>(
-            1U, static_cast<std::uint64_t>(std::llround(
-                    static_cast<double>(sample_rate) *
-                    static_cast<double>(options.peak_window_ms) * 0.001)))) {}
-
-  void process_interleaved(std::span<const float> interleaved, std::size_t frames) {
-    if (frames == 0 || interleaved.size() < frames * static_cast<std::size_t>(channels_)) {
-      return;
-    }
-
-    // 1. Feed LoudnessMeter in chunks bounded by hop_frames_ (100ms) so every
-    //    momentary (400ms) and short-term (3s) hop update is observed for peak tracking.
-    std::size_t offset = 0;
-    while (offset < frames) {
-      const std::size_t chunk = std::min(frames - offset, hop_frames_);
-      const std::span<const float> sub =
-          interleaved.subspan(offset * static_cast<std::size_t>(channels_),
-                              chunk * static_cast<std::size_t>(channels_));
-      meter_.process_interleaved(sub, chunk);
-
-      const double m_lufs = meter_.momentary_lufs();
-      if (std::isfinite(m_lufs) && m_lufs > max_momentary_lufs_) {
-        max_momentary_lufs_ = m_lufs;
-      }
-      const double s_lufs = meter_.short_term_lufs();
-      if (std::isfinite(s_lufs) && s_lufs > max_short_term_lufs_) {
-        max_short_term_lufs_ = s_lufs;
-      }
-      offset += chunk;
-    }
-
-    // 2. Accumulate waveform peak / RMS bins and stream silence detection.
-    const std::size_t ch = static_cast<std::size_t>(channels_);
-    for (std::size_t f = 0; f < frames; ++f) {
-      const std::size_t base = f * ch;
-      for (std::size_t c = 0; c < ch; ++c) {
-        const float x = sanitize_sample(interleaved[base + c]);
-        const float abs_x = std::fabs(x);
-        if (abs_x > bin_peak_) {
-          bin_peak_ = abs_x;
-        }
-        bin_sum_sq_ += static_cast<double>(x) * static_cast<double>(x);
-      }
-      ++bin_frames_;
-      ++total_frames_;
-      if (bin_frames_ >= window_frames_) {
-        flush_bin();
-      }
-    }
-  }
-
-  AudioAnalysisReport finalize() {
-    if (bin_frames_ > 0) {
-      flush_bin();
-    }
-    flush_silence();
-
-    AudioAnalysisReport report;
-    report.duration_ms = frames_to_ms(total_frames_, sample_rate_);
-    report.sample_rate = sample_rate_;
-    report.channel_count = channels_;
-    report.integrated_lufs = meter_.integrated_lufs();
-    report.max_short_term_lufs = max_short_term_lufs_;
-    report.max_momentary_lufs = max_momentary_lufs_;
-    report.true_peak_dbtp = meter_.true_peak_dbtp();
-    report.waveform_peaks = std::move(waveform_peaks_);
-    report.silence_segments = std::move(silence_segments_);
-    return report;
-  }
-
- private:
-  void flush_bin() {
-    if (bin_frames_ == 0) {
-      return;
-    }
-    const std::uint64_t end_frame = bin_start_frame_ + bin_frames_;
-    const double mean_sq =
-        bin_sum_sq_ / static_cast<double>(bin_frames_ * static_cast<std::uint64_t>(channels_));
-    const double rms = (mean_sq > 0.0 && std::isfinite(mean_sq)) ? std::sqrt(mean_sq) : 0.0;
-    const float rms_db = (rms <= kMinRmsLinear)
-                             ? kMinRmsDb
-                             : std::max(kMinRmsDb, static_cast<float>(20.0 * std::log10(rms)));
-
-    WaveformPeakBin bin;
-    bin.start_ms = frames_to_ms(bin_start_frame_, sample_rate_);
-    bin.end_ms = frames_to_ms(end_frame, sample_rate_);
-    bin.peak_linear = std::isfinite(bin_peak_) ? bin_peak_ : 0.0F;
-    bin.rms_db = std::isfinite(rms_db) ? rms_db : kMinRmsDb;
-    waveform_peaks_.push_back(bin);
-
-    if (bin.rms_db <= options_.silence_threshold_db) {
-      if (!in_silence_) {
-        in_silence_ = true;
-        silence_start_ms_ = bin.start_ms;
-      }
-      silence_end_ms_ = bin.end_ms;
-    } else {
-      flush_silence();
-    }
-
-    bin_start_frame_ = end_frame;
-    bin_frames_ = 0;
-    bin_peak_ = 0.0F;
-    bin_sum_sq_ = 0.0;
-  }
-
-  void flush_silence() {
-    if (!in_silence_) {
-      return;
-    }
-    const std::int64_t dur_ms = silence_end_ms_ - silence_start_ms_;
-    if (dur_ms >= static_cast<std::int64_t>(options_.min_silence_ms)) {
-      silence_segments_.push_back(SilenceSegment{silence_start_ms_, silence_end_ms_, dur_ms});
-    }
-    in_silence_ = false;
-  }
-
-  std::uint32_t sample_rate_ = 48000U;
-  std::uint32_t channels_ = 2U;
-  AudioAnalyzeOptions options_{};
-  core::LoudnessMeter meter_;
-  std::size_t hop_frames_ = 4800U;
-  std::uint64_t window_frames_ = 4800U;
-
-  std::uint64_t total_frames_ = 0;
-  std::uint64_t bin_start_frame_ = 0;
-  std::uint64_t bin_frames_ = 0;
-  float bin_peak_ = 0.0F;
-  double bin_sum_sq_ = 0.0;
-
-  double max_momentary_lufs_ = core::kSilenceLufs;
-  double max_short_term_lufs_ = core::kSilenceLufs;
-
-  bool in_silence_ = false;
-  std::int64_t silence_start_ms_ = 0;
-  std::int64_t silence_end_ms_ = 0;
-
-  std::vector<WaveformPeakBin> waveform_peaks_;
-  std::vector<SilenceSegment> silence_segments_;
-};
 
 }  // namespace
 
@@ -266,7 +104,7 @@ Expected<AudioAnalysisReport> analyze_media_audio(std::string_view media_path,
     return conv_st.error();
   }
 
-  StreamingAudioAnalyzer analyzer(out_rate, out_layout, options);
+  detail::StreamingAudioAnalyzer analyzer(out_rate, out_layout, options);
   std::vector<float> interleaved;
   core::TokenContext tok_ctx;
 

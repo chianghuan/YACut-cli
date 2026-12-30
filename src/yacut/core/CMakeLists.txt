@@ -25,6 +25,7 @@ add_library(yacut_core STATIC
   animation/anim_track.cpp
   backend/backend_registry.cpp
   coroutine/frame_allocator.cpp
+  dsp/beat_detector.cpp
   dsp/loudness.cpp
   dsp/time_stretcher.cpp
   ../draft/draft_anim_codec.cpp

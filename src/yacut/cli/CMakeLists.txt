@@ -6,6 +6,7 @@ if(NOT TARGET yacut_editor)
 endif()
 
 add_library(yacut_cli_core STATIC
+  audio_waveform_render.cpp
   cli_context.cpp
   cli_dispatch.cpp
   cli_tokenizer.cpp
@@ -13,6 +14,7 @@ add_library(yacut_cli_core STATIC
   cmd_draft.cpp
   cmd_effect.cpp
   cmd_info.cpp
+  cmd_inspect_video.cpp
   cmd_media.cpp
   cmd_validate_fonts.cpp
   inspect_visual_helpers.cpp
