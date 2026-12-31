@@ -19,6 +19,7 @@ rsync -a --delete "${ROOT_DIR}/tests/data/media-720p/" "${DEST_ROOT}/media-720p/
 rsync -a --delete "${ROOT_DIR}/tests/data/fonts/" "${DEST_ROOT}/fonts/"
 rsync -a --delete "${ROOT_DIR}/tests/data/packages/" "${DEST_ROOT}/packages/"
 rsync -a --delete "${ROOT_DIR}/tests/data/subtitles/" "${DEST_ROOT}/subtitles/"
+rsync -a --delete "${ROOT_DIR}/assets/effects/" "${DEST_ROOT}/effects/"
 
 DRAFTS=(
   09-preview-reverse-edit-720p.json
@@ -39,8 +40,23 @@ DRAFTS=(
   26-preview-text-yafx-and-subtitle-720p.json
   27-preview-rtl-arabic-bidi-720p.json
   28-preview-subtitle-spans-720p.json
+  29-preview-skia-mask-plaintext-yafx-720p.json
+  30-preview-generator-lua-vector-multi-outlet-720p.json
+  31-preview-bundled-effects-showcase-720p.json
 )
 
 for draft in "${DRAFTS[@]}"; do
-  cp -f "${ROOT_DIR}/tests/data/drafts/${draft}" "${DEST_ROOT}/drafts/${draft}"
+  # iOS Demo 以 SampleData/drafts 为 resourceRoot：将基于 repo 根或 tests/data 根的相对路径
+  # 统一改写为相对 SampleData/drafts（../media-720p, ../packages, ../effects）。
+  sed \
+    -e 's|"tests/data/media-720p/|"../media-720p/|g' \
+    -e 's|"tests/data/packages/|"../packages/|g' \
+    -e 's|"tests/data/fonts/|"../fonts/|g' \
+    -e 's|"tests/data/subtitles/|"../subtitles/|g' \
+    -e 's|"assets/effects/|"../effects/|g' \
+    -e 's|"media-720p/|"../media-720p/|g' \
+    -e 's|"packages/|"../packages/|g' \
+    -e 's|"fonts/|"../fonts/|g' \
+    -e 's|"subtitles/|"../subtitles/|g' \
+    "${ROOT_DIR}/tests/data/drafts/${draft}" > "${DEST_ROOT}/drafts/${draft}"
 done

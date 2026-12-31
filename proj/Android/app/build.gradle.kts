@@ -28,10 +28,14 @@ val sampleDraftFiles = listOf(
     "26-preview-text-yafx-and-subtitle-720p.json",
     "27-preview-rtl-arabic-bidi-720p.json",
     "28-preview-subtitle-spans-720p.json",
+    "29-preview-skia-mask-plaintext-yafx-720p.json",
+    "30-preview-generator-lua-vector-multi-outlet-720p.json",
+    "31-preview-bundled-effects-showcase-720p.json",
 )
 
 val repoRootDir = rootProject.projectDir.resolve("../..").canonicalFile
 val testDataDir = repoRootDir.resolve("tests/data")
+val bundledEffectsDir = repoRootDir.resolve("assets/effects")
 val generatedSampleAssetsDir = layout.buildDirectory.dir("generated/sampleAssets")
 
 val syncSampleData by tasks.registering {
@@ -44,6 +48,9 @@ val syncSampleData by tasks.registering {
         if (dir.exists()) {
             inputs.dir(dir).withPathSensitivity(PathSensitivity.RELATIVE)
         }
+    }
+    if (bundledEffectsDir.exists()) {
+        inputs.dir(bundledEffectsDir).withPathSensitivity(PathSensitivity.RELATIVE)
     }
     for (draftName in sampleDraftFiles) {
         val draftFile = testDataDir.resolve("drafts/$draftName")
@@ -77,12 +84,34 @@ val syncSampleData by tasks.registering {
                 }
         }
 
+        if (bundledEffectsDir.isDirectory) {
+            val dstEffects = destRoot.resolve("effects")
+            bundledEffectsDir.copyRecursively(dstEffects, overwrite = true)
+            dstEffects.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { it.relativeTo(destRoot).invariantSeparatorsPath }
+                .forEach { file ->
+                    val rel = file.relativeTo(destRoot).invariantSeparatorsPath
+                    digest.update("$rel:${file.length()}\n".toByteArray(Charsets.UTF_8))
+                }
+        }
+
         val draftsDest = destRoot.resolve("drafts").apply { mkdirs() }
         for (draftName in sampleDraftFiles) {
             val srcFile = testDataDir.resolve("drafts/$draftName")
             if (srcFile.isFile) {
                 val dstFile = draftsDest.resolve(draftName)
-                srcFile.copyTo(dstFile, overwrite = true)
+                val normalized = srcFile.readText(Charsets.UTF_8)
+                    .replace("\"tests/data/media-720p/", "\"../media-720p/")
+                    .replace("\"tests/data/packages/", "\"../packages/")
+                    .replace("\"tests/data/fonts/", "\"../fonts/")
+                    .replace("\"tests/data/subtitles/", "\"../subtitles/")
+                    .replace("\"assets/effects/", "\"../effects/")
+                    .replace("\"media-720p/", "\"../media-720p/")
+                    .replace("\"packages/", "\"../packages/")
+                    .replace("\"fonts/", "\"../fonts/")
+                    .replace("\"subtitles/", "\"../subtitles/")
+                dstFile.writeText(normalized, Charsets.UTF_8)
                 digest.update("drafts/$draftName:${dstFile.length()}\n".toByteArray(Charsets.UTF_8))
             }
         }

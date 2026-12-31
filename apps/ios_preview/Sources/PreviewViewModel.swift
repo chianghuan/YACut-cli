@@ -445,7 +445,10 @@ final class PreviewViewModel: ObservableObject {
         }
 
         let metadata: [String: (String, String, [String])] = [
-            "26-preview-text-yafx-and-subtitle-720p.json": ("综合特效 + 富文本 + 字幕", "Post-ODT 字幕叠层与多通道 .yafx 特效", ["推荐", "字幕", "YAFX"]),
+            "31-preview-bundled-effects-showcase-720p.json": ("官方随包 16 特效全景展示", "7 转场 + 6 滤镜 + 3 Lua/Skia 生成器", ["推荐", "随包", "全特效"]),
+            "30-preview-generator-lua-vector-multi-outlet-720p.json": ("Lua/Skia 矢量 + 霓虹箭头 + 多输出蒙版", "3-Pass 霓虹 Bloom、柱状图与圆形画中画", ["推荐", "Skia", "Lua"]),
+            "29-preview-skia-mask-plaintext-yafx-720p.json": ("Skia 矢量 + 跨轨遮罩 + 明文 YAFX", "Track Matte 镂空、SVG/Lottie 与实时 Shader", ["推荐", "遮罩", "Skia"]),
+            "26-preview-text-yafx-and-subtitle-720p.json": ("综合特效 + 富文本 + 字幕", "Post-ODT 字幕叠层与多通道 .yafx 特效", ["字幕", "YAFX"]),
             "25-preview-subtitle-burnin-720p.json": ("字幕渲染与 Post-ODT 叠层", "多轨道字幕、描边阴影与实时合成", ["字幕", "Post-ODT"]),
             "28-preview-subtitle-spans-720p.json": ("富文本卡拉OK字幕", "局部样式 Span 与逐字高亮字幕", ["字幕", "富文本"]),
             "23-preview-text-rich-spans-720p.json": ("多样式富文本排版", "HarfBuzz 塑形、混排字号与背景底框", ["文字", "排版"]),
@@ -481,10 +484,12 @@ final class PreviewViewModel: ObservableObject {
             )
         }
 
-        // 把推荐草稿 26 放到首位方便直接点选。
-        if let idx = items.firstIndex(where: { $0.filename.hasPrefix("26-") }) {
-            let featured = items.remove(at: idx)
-            items.insert(featured, at: 0)
+        // 把最新推荐草稿 31 / 30 / 29 放到前列方便直接点选。
+        for prefix in ["29-", "30-", "31-"] {
+            if let idx = items.firstIndex(where: { $0.filename.hasPrefix(prefix) }) {
+                let featured = items.remove(at: idx)
+                items.insert(featured, at: 0)
+            }
         }
         return items
     }
