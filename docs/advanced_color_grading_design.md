@@ -1,6 +1,6 @@
 # YACut 高级色彩能力设计
 
-> 状态：Phase 1–2 核心闭环已落地（`builtin/chroma_key.yafx`、`builtin/levels.yafx`、单 Pass `builtin: "color_grade"`、`yacut color analyze`、`yacut color match`）；Phase 3（RGB 曲线、动态 CLAHE/去雾与审片台 Scopes）规划中  
+> 状态：Phase 1–2 与确定性 `builtin: "clahe"` 已落地（`builtin/chroma_key.yafx`、`builtin/levels.yafx`、单 Pass `builtin: "color_grade"`、零回读 Compute+Frag/CPU `builtin: "clahe"`、`yacut color analyze`、`yacut color match`）；剩余 Phase 3（RGB 曲线、外部插件时序动态去雾与审片台 Scopes）规划中  
 > 关联文档：[色彩管理](color_management.md) · [外部算法插件](external_plugin_design.md) · [特效资源包 `.yafx`](effect_package_design.md) · [算法与平台许可矩阵](platform_av_algorithm_matrix.md)
 
 ---
@@ -75,9 +75,10 @@ YACut 按使用场景分三种策略落地：
 
 - **✅ Phase 1（已落地）**：
   - 随包基础工程滤镜 `assets/effects/builtin/chroma_key.yafx`（2-Pass YCbCr 键控 + Despill + 边缘腐蚀/羽化）与 `assets/effects/builtin/levels.yafx`（线性 WB + ACEScct Log 色阶）；
-  - 统一单 Pass 内建节点 `builtin: "color_grade"`（支持片段/轨道/调节层 `effects[]` 自由排序，可选线性 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT，覆盖 Metal / Vulkan / CPU 三端与恒等 0-Pass 短路，所有数值参数支持 L1 关键帧）。
+  - 统一单 Pass 内建节点 `builtin: "color_grade"`（支持片段/轨道/调节层 `effects[]` 自由排序，可选线性 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT，覆盖 Metal / Vulkan / CPU 三端与恒等 0-Pass 短路，所有数值参数支持 L1 关键帧）；
+  - 确定性局部对比度增强 / 去雾内建节点 `builtin: "clahe"`（Metal / Vulkan 单命令缓冲 2x Compute + 1x Fragment 零回读管线 + CPU 等价参考实现；ACEScct Log 128-bin 分块直方图 + `global_blend` 全局混合防呼吸效应 + `clip_limit` 截断重分配 + 双线性 CDF 保色相亮度增益；`strength <= 0` 零开销短接，全部参数支持 L1 关键帧）。
 - **✅ Phase 2（已落地）**：
   - `yacut color analyze`（Log/ACEScct 分位数自动曝光/白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕自动吸色 `--chroma-key`）；
   - `yacut color match`（正则化 1D L-CDF 亮度曲线 + Shadows/Midtones/Highlights 3-Zone Oklab 亮度分段色度迁移，导出标准 `.cube` 3D Look LUT）；
   - 配套按需加载 Skill 文档（`YACut-plugin/skills/yacut-editor/references/color-grading.md`）。
-- **⏳ Phase 3（后续按需规划）**：RGB 分通道曲线、经外部插件通路接入动态 CLAHE / 去雾，以及 Review Deck 实时直方图 Scopes 面板。
+- **⏳ Phase 3（后续按需规划）**：RGB 分通道曲线、经外部插件通路接入带时序状态的高级动态去雾，以及 Review Deck 实时直方图 Scopes 面板。

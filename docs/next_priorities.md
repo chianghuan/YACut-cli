@@ -18,7 +18,7 @@
 | 4 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop，顺手从 `kCommandReferenceMarkdown` 自动生成 `yacut.1` man page）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
 | 5 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
 | 6 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
-| 7 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 🟡 高阶色彩科学调色与绿/蓝幕 Chroma Key（基础与单 Pass `color_grade` 已落地 / 待 RGB 曲线与 CLAHE·示波器） | 已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、统一单 Pass `builtin: "color_grade"`（可选线性 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT，覆盖 Metal/Vulkan/CPU 与零开销短接）、`yacut color analyze`（Log/ACEScct 曝光白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕吸色 `--chroma-key`）及 `yacut color match`（1D 正则化 L-CDF + 3-Zone 亮度分段 Oklab 迁移导出 `.cube`）；剩余 RGB 曲线与 CLAHE 去雾/示波器（P1-5） |
+| 7 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 🟡 高阶色彩科学调色与绿/蓝幕 Chroma Key（`color_grade`、`clahe` 与 Chroma Key 已落地 / 待 RGB 曲线与示波器） | 已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、统一单 Pass `builtin: "color_grade"`（可选线性 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT，覆盖 Metal/Vulkan/CPU 与零开销短接）、确定性零回读 `builtin: "clahe"`（Metal/Vulkan Compute+Frag + CPU ACEScct Log 分块直方图与全局混合防呼吸去雾）、`yacut color analyze`（Log/ACEScct 曝光白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕吸色 `--chroma-key`）及 `yacut color match`（1D 正则化 L-CDF + 3-Zone 亮度分段 Oklab 迁移导出 `.cube`）；剩余 RGB 曲线与 Review Deck 示波器（P1-5） |
 | 8 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
 
 ---
@@ -32,7 +32,7 @@
 | **P0-3** | **DecodeSession 审计缺陷修复与分层状态机重构 + `player.cpp` 挂起恢复 Bug** | 按 [decode_session_audit.md](decode_session_audit.md) 与 [decode_session_refactor_design.md](decode_session_refactor_design.md) 重构 `RealClipDecodeSession`（1 主 + 2 子正交状态机、5 桶线程所有权归并、逐帧自描述元数据、消除 UAF/Data Race/同池死锁与 `CB-01~CB-04`），并顺手修复 `player.cpp:361` `suspend(light)->resume->play` 死锁 | 根治解码会话底层并发与生命周期隐患，并为未来多路照片墙/视频墙与审片台高并发打牢底座 |
 | **P1-3** | **YACut Review Deck 进阶（画布 `hit_test` 拾取 + 视觉批注快照 + `--watch` / A·B 对比）** | 已落地 WS `get_clip_bounds` 时间轴悬停 OBB 选框、轨道 `guide`/`matte` 标识与蒙版溯源高亮、`GET /api/waveform` 真实音频波形与一级 120fps 导出；剩余：接通引擎 `hit_test` 实现画布点选高亮与 `clip_id` 附着便签；画框/套索批注落盘“带笔迹当帧 PNG 快照（`annotated_image_path`）”回传 VLM；补齐 `--watch` 热重载、A/B 对比、安全区叠层与画布工具预留项（比例/背景/封面）实装 | 让 AI 修改兼具对象级 `clip_id` 精度与零误差多模态看图理解，补齐审片最后一公里 |
 | **P1-4** | **`MaskApplyOp` 遮罩、调节层与程序化矢量生成器（✅ 已落地）** | 已完成 `MaskApplyOp`（Alpha / Inv-Alpha / Luma / Inv-Luma 跨轨蒙版）、引导轨 `guide`、调节层 `adjustment`、Lua 5.4 / Skia 2D 矢量 `graphic` 生成器与 `CanvasPass` 多输出端口管线（含 Draft #30 含 `a_bgm` 音轨端到端示例） | 已补齐短视频与动态图形（文字镂空、多输出蒙版、数据图表与矢量 HUD）核心视觉能力 |
-| **P1-5** | **高级色彩能力与色度抠像（🟡 Chroma Key / `color_grade` 单 Pass WB·Levels·Look LUT 已落地 / ⏳ 待 RGB 曲线与 CLAHE·示波器）** | 已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、统一单 Pass `builtin: "color_grade"`（Metal/Vulkan/CPU 可选 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT）、`yacut color analyze`（`--keyframes` / `--chroma-key`）与 `yacut color match`（1D L-CDF + 3-Zone 亮度分段 Oklab `.cube`）；剩余 RGB 曲线与 CLAHE 去雾/示波器（详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)） | 为 AI 自动成片补齐多机位统一影调、参考图一键仿色与专业绿幕合成能力 |
+| **P1-5** | **高级色彩能力与色度抠像（🟡 Chroma Key / `color_grade` / `clahe` 已落地 / ⏳ 待 RGB 曲线与示波器）** | 已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、统一单 Pass `builtin: "color_grade"`（Metal/Vulkan/CPU 可选 WB + ACEScct Log Levels + 预烘焙 `.cube` Look 3D LUT）、确定性零回读 `builtin: "clahe"`（Metal/Vulkan Compute+Frag + CPU 局部对比度增强/去雾）、`yacut color analyze`（`--keyframes` / `--chroma-key`）与 `yacut color match`（1D L-CDF + 3-Zone 亮度分段 Oklab `.cube`）；剩余 RGB 曲线与 Review Deck 示波器（详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)） | 为 AI 自动成片补齐多机位统一影调、去雾局部对比度、参考图一键仿色与专业绿幕合成能力 |
 | **P1-6** | **图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）** | 按 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md) 的商用许可红线，通过外部算法插件/平台原生框架接入人像与主体抠图（Alpha Matting）、目标跟踪/稳像配准、OCR 与语音降噪/STT/TTS | 严守核心引擎零 GPL/CC-BY-NC 污染，按需扩展高阶视觉/音频智能剪辑能力 |
 | **P1-7** | **`inspect-video` 视觉与动效诊断增强（✅ 已落地）** | 已落地 `--show-bounds` / `--safe-area` / `--crop` 图层锚点叠层、`--onion` 洋葱皮轨迹图、`--detect-scenes` 与 `--contact-sheet auto --by-scene` / 多点 `--at` 拼图 | 已补齐 Agent 无头自检的多图层空间定位、关键帧缓动核验与低 Token 场景/关键点拼图能力 |
 | **P1-8** | **Agent CLI 实测摩擦消解（✅ 已落地）** | `audio analyze` 鼓点/BPM/Drop 检测、草稿 `audio at`/`--waveform`、`export --lufs <target\|none>`（含 README `-14 LUFS` 预设对齐）、`draft_validator` `UNKNOWN_EFFECT_ASSET`/`EFFECT_KIND_MISMATCH`/`UNKNOWN_EFFECT_ARG` 强校验、`effect inspect`/`effect list` 与 18 个官方随包 `.yafx` 特效库（`assets/effects/{builtin,filters,transitions,generators}/*.yafx` -> `share/yacut/effects/`，源码独立放 `assets/effects_src/`）均已合入 | 消除 Preset 响度漏归一、未声明特效名静默回退与常规基础转场重复手写摩擦 |
@@ -113,14 +113,15 @@
 
 ---
 
-## P1-5：高级色彩能力与色度抠像（🟡 `builtin: "color_grade"` 与 Chroma Key 已落地 / ⏳ 待 RGB 曲线与 CLAHE·示波器）
+## P1-5：高级色彩能力与色度抠像（🟡 `builtin: "color_grade"`、`builtin: "clahe"` 与 Chroma Key 已落地 / ⏳ 待 RGB 曲线与示波器）
 
 ### 已完成交付 ✅
 1. **统一单 Pass `builtin: "color_grade"`（Metal / Vulkan / CPU）**：在单 Pass 中融合可选线性白平衡（`wb_gain`）、ACEScct Log Levels（`in_black`/`in_white`/`gamma`/`out_black`/`out_white`）与预烘焙 `.cube` Look 3D LUT（`lut_space`/`lut_intensity`/`intensity`），支持片段/轨道/调节层挂载、零开销身份短接与 L1 关键帧；
-2. **色度抠像与测色 CLI**：已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、`yacut color analyze`（Log/ACEScct 自动曝光白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕吸色 `--chroma-key`）与 `yacut color match`（Oklab 统计迁移导出 `.cube` Look LUT）。
+2. **确定性零回读 `builtin: "clahe"`（Metal / Vulkan Compute+Frag + CPU）**：ACEScct Log 128-bin 分块直方图 + `global_blend` 全局直方图混合防呼吸闪烁 + `clip_limit` 截断重分配 + 双线性 CDF 保色相亮度增益，支持 `strength <= 0` 零开销短接与全参数 L1 关键帧；
+3. **色度抠像与测色 CLI**：已落地 `builtin/chroma_key.yafx`、`builtin/levels.yafx`、`yacut color analyze`（Log/ACEScct 自动曝光白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕吸色 `--chroma-key`）与 `yacut color match`（Oklab 统计迁移导出 `.cube` Look LUT）。
 
 ### 剩余待做 ⏳
-- **RGB 曲线（Tone / RGB Curves）** 与 **CLAHE 局部对比度去雾 / 色彩示波器（Scopes）**（详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)）。
+- **RGB 曲线（Tone / RGB Curves）** 与 **Review Deck 色彩示波器（Scopes）**（详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)）。
 
 ---
 

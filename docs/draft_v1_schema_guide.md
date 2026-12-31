@@ -117,7 +117,7 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `transitions` | `array<Transition>` | 否 | `[]` | 仅 `video` 轨有效 | 声明式转场列表 |
 | `matte` | `object \| null` | 否 | `null` | 仅 `video` 轨有效：`{ "track": string }` 或 `{ "from_effect": string }` + 可选 `"port": int \| string`、`"mode": "alpha" \| "inv_alpha" \| "luma" \| "inv_luma"` | 跨轨遮罩源；支持直接引用另一条视频轨或某多出口特效实例（`from_effect`）的命名/索引端口（如 `"port": "mask"`），内置联合 3 色 DFS 环路检测（`MATTE_DEPENDENCY_CYCLE`） |
 | `guide` / `adjustment` | `boolean` | 否 | `false` | 仅 `video` 轨有效，互斥 | `guide: true` 隐身遮罩辅助轨；`adjustment: true` 调节层轨道 |
-| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `adjustment: true` 轨道有效 | 整轨调节层滤镜链 |
+| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨（含 `adjustment: true` 调节层）有效 | 整轨/调节层滤镜链（支持 `.yafx`、`builtin: "color_grade"` 与 `builtin: "clahe"`） |
 
 #### Clip
 
@@ -133,7 +133,7 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `reversed` | `boolean` | 否 | `false` | `true` / `false` | 是否倒放（`image` 忽略） |
 | `preserve_pitch` | `boolean` | 否 | `true` | `true` / `false` | 变速时是否启用 WSOLA 保持音高（`image` 忽略） |
 | `has_audio` | `boolean` | 否 | `true` | `true` / `false`（仅 `video` 片段有效） | 是否输出视频内嵌音频；音画分离时置 `false` |
-| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨有效；项为 `{ "id": string, "asset": string, "start"?: uint32, "end"?: uint32, "kind"?: "filter" }` | 片段视觉特效算子链，`id` 在片段内唯一，`asset` 可引用 `assets{}` 或逻辑 `package_id`；`text` 片段可附带 0-based UTF-32 码点半开区间 `[start, end)`（`end > start`）挂接局部 `.yafx`（仅支持 `filter`），并可与省略 `start`/`end` 的整段 `.yafx` 叠加执行，L1 参数与关键帧统一绑定至 `params.effects[id]` |
+| `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨有效；项为 `{ "id", "asset", "start"?: uint32, "end"?: uint32, "kind"?: "filter" }`、`{ "id", "builtin": "color_grade", "lut"?: string }` 或 `{ "id", "builtin": "clahe" }` | 片段视觉特效算子链（数组顺序即执行顺序，推荐 `chroma_key.yafx` → `clahe` → `color_grade`），`id` 在片段内唯一；`"builtin"` 与 `"asset"` 互斥，`"lut"` 仅用于 `"color_grade"`。`builtin: "clahe"` 支持 L1 可关键帧参数 `clip_limit`（默认 `2.0`，`[1.0, 10.0]`）、`tiles_x`/`tiles_y`（默认 `8`，`[2, 16]`）、`strength`（默认 `0.5`，`[0.0, 1.0]`，`<= 0` 短接）、`global_blend`（默认 `0.25`，`[0.0, 1.0]`）。`text` 片段可附带 0-based UTF-32 码点半开区间 `[start, end)`（`end > start`）挂接局部 `.yafx`（仅支持 `filter`），L1 参数与关键帧统一绑定至 `params.effects[id]` |
 
 ### 3.5 转场（`tracks[].transitions[]`，仅视频轨）
 
