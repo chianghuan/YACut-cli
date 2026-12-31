@@ -296,13 +296,43 @@ bool should_time_stretch(const AudioClipRequest& clip) noexcept {
          std::fabs(clip.effective_speed - 1.0) > 1e-4;
 }
 
-bool is_stretch_continuous(const StretchState& st, const AudioClipRequest& clip,
-                           AudioFormat fmt) noexcept {
+bool is_high_speed_auto_mute(const AudioClipRequest& clip) noexcept {
+  return std::isfinite(clip.effective_speed) &&
+         clip.effective_speed > core::dsp::TimeStretcher::kMaxSpeed;
+}
+
+core::dsp::TimeStretcherQuality select_stretch_quality(core::OutputKind output_kind) noexcept {
+  if (output_kind == core::OutputKind::export_) {
+    return core::dsp::TimeStretcherQuality::default_quality;
+  }
+  return core::dsp::TimeStretcherQuality::realtime_cheaper;
+}
+
+int compute_max_feed_iterations(std::size_t out_frames, double speed,
+                                std::size_t input_latency, std::size_t output_latency,
+                                std::size_t feed_chunk) noexcept {
+  const double safe_speed =
+      (std::isfinite(speed) && speed > 0.0)
+          ? std::clamp(speed, core::dsp::TimeStretcher::kMinSpeed,
+                       core::dsp::TimeStretcher::kMaxSpeed)
+          : 1.0;
+  const double latency_in =
+      static_cast<double>(input_latency) + static_cast<double>(output_latency) * safe_speed;
+  const double needed_in = static_cast<double>(out_frames) * safe_speed + latency_in;
+  const auto iters = static_cast<std::int64_t>(
+      std::ceil(needed_in / static_cast<double>(std::max<std::size_t>(1U, feed_chunk))));
+  constexpr std::int64_t kMargin = 8;
+  return static_cast<int>(std::clamp<std::int64_t>(iters + kMargin, 16, 4096));
+}
+
+bool is_stretch_continuous(const StretchState& st, const AudioClipRequest& clip, AudioFormat fmt,
+                           core::dsp::TimeStretcherQuality quality) noexcept {
   if (!st.active || st.clip_id != clip.clip_id || st.reversed != clip.reversed) {
     return false;
   }
   if (st.stretcher.sample_rate() != fmt.sample_rate ||
-      st.stretcher.channel_count() != fmt.channel_count) {
+      st.stretcher.channel_count() != fmt.channel_count ||
+      st.stretcher.quality_mode() != quality) {
     return false;
   }
   const auto delta = clip.slice_timeline_start - st.expected_timeline_start;
@@ -311,13 +341,15 @@ bool is_stretch_continuous(const StretchState& st, const AudioClipRequest& clip,
 }
 
 void reset_or_update_stretch(StretchState& st, const AudioClipRequest& clip, AudioFormat fmt,
+                             core::dsp::TimeStretcherQuality quality,
                              std::chrono::nanoseconds start_source_ts, bool force_reset) {
   const bool format_changed = st.stretcher.sample_rate() != fmt.sample_rate ||
-                              st.stretcher.channel_count() != fmt.channel_count;
+                              st.stretcher.channel_count() != fmt.channel_count ||
+                              st.stretcher.quality_mode() != quality;
   if (format_changed) {
-    st.stretcher.configure(fmt.sample_rate, fmt.channel_count);
+    st.stretcher.configure(fmt.sample_rate, fmt.channel_count, quality);
   }
-  if (force_reset || format_changed || !is_stretch_continuous(st, clip, fmt)) {
+  if (force_reset || format_changed || !is_stretch_continuous(st, clip, fmt, quality)) {
     st.stretcher.reset();
     st.stretcher.set_speed(clip.effective_speed);
     st.active = true;
@@ -763,6 +795,11 @@ class AudioTrackDecoder final {
           should_skip_silent_clip(clip, params_snap.get())) {
         continue;
       }
+      if (is_high_speed_auto_mute(clip)) {
+        // 超高速（> 8.0x）自动静音，跳过素材打开、解码与变速，避免 20x/100x 延时摄影 IO 爆炸与音画漂移。
+        playback_.stretch_states.erase(clip.clip_id);
+        continue;
+      }
       if (const Status prepared = ensure_source_open(clip.asset_id, request.output_format);
           !prepared.ok()) {
         // 预览与导出统一容错：单条坏/无法打开的音频素材降级静音，不中断其它音轨、视频播放或整体导出。
@@ -1015,7 +1052,10 @@ class AudioTrackDecoder final {
                                         AudioBlock& output, const core::EffectParams* params,
                                         std::chrono::nanoseconds need_start, bool mode_switched) {
     StretchState& st = playback_.stretch_states[clip.clip_id];
-    const bool continuous = !mode_switched && is_stretch_continuous(st, clip, output.format);
+    const core::dsp::TimeStretcherQuality quality =
+        select_stretch_quality(request.context.output_kind);
+    const bool continuous =
+        !mode_switched && is_stretch_continuous(st, clip, output.format, quality);
     const std::chrono::nanoseconds read_start = continuous ? st.fed_source_ts : need_start;
     const bool need_seek =
         mode_switched || !playback_.forward_window.valid ||
@@ -1026,7 +1066,7 @@ class AudioTrackDecoder final {
         return sought;
       }
     }
-    reset_or_update_stretch(st, clip, output.format, need_start,
+    reset_or_update_stretch(st, clip, output.format, quality, need_start,
                             /*force_reset=*/need_seek || mode_switched);
 
     const std::uint32_t channels = output.format.channel_count;
@@ -1035,10 +1075,12 @@ class AudioTrackDecoder final {
     const std::chrono::nanoseconds clip_hi = std::max(clip.clip_source_in, clip.clip_source_out);
     const long double sample_ns = 1'000'000'000.0L / static_cast<long double>(sr);
     constexpr std::size_t kFeedChunk = 1024U;
-    constexpr int kMaxFeedIterations = 64;
+    const int max_feed_iterations = compute_max_feed_iterations(
+        out_frames, clip.effective_speed, st.stretcher.input_latency(),
+        st.stretcher.output_latency(), kFeedChunk);
 
     st.ensure_scratch(channels, kFeedChunk, out_frames);
-    for (int iter = 0; iter < kMaxFeedIterations && st.stretcher.available_frames() < out_frames;
+    for (int iter = 0; iter < max_feed_iterations && st.stretcher.available_frames() < out_frames;
          ++iter) {
       if (st.fed_source_ts >= clip_hi) {
         st.stretcher.flush();
@@ -1081,11 +1123,14 @@ class AudioTrackDecoder final {
   Status render_reverse_stretched_slice(const AudioRequest& request, const AudioClipRequest& clip,
                                         AudioBlock& output, const core::EffectParams* params) {
     StretchState& st = playback_.stretch_states[clip.clip_id];
+    const core::dsp::TimeStretcherQuality quality =
+        select_stretch_quality(request.context.output_kind);
     const bool mode_switched =
         playback_.last_reader_reversed.has_value() && !*playback_.last_reader_reversed;
     const std::chrono::nanoseconds start_src =
         std::max(std::chrono::nanoseconds::zero(), clip.source_start);
-    reset_or_update_stretch(st, clip, output.format, start_src, /*force_reset=*/mode_switched);
+    reset_or_update_stretch(st, clip, output.format, quality, start_src,
+                            /*force_reset=*/mode_switched);
 
     const std::uint32_t channels = output.format.channel_count;
     const std::uint32_t sr = output.format.sample_rate;
@@ -1095,10 +1140,12 @@ class AudioTrackDecoder final {
                  std::min(clip.clip_source_in, clip.clip_source_out));
     const long double sample_ns = 1'000'000'000.0L / static_cast<long double>(sr);
     constexpr std::size_t kFeedChunk = 1024U;
-    constexpr int kMaxFeedIterations = 64;
+    const int max_feed_iterations = compute_max_feed_iterations(
+        out_frames, clip.effective_speed, st.stretcher.input_latency(),
+        st.stretcher.output_latency(), kFeedChunk);
 
     st.ensure_scratch(channels, kFeedChunk, out_frames);
-    for (int iter = 0; iter < kMaxFeedIterations && st.stretcher.available_frames() < out_frames;
+    for (int iter = 0; iter < max_feed_iterations && st.stretcher.available_frames() < out_frames;
          ++iter) {
       if (st.fed_source_ts <= clip_lo) {
         st.stretcher.flush();

@@ -1426,7 +1426,8 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
   render_offline(0.5, true, 38400, slow_preserved);
   EXPECT_NEAR(measure_zcr_hz(slow_preserved), kFreqHz, kFreqHz * 0.03);
 
-  // 4) 实时预览（SpscAudioRingBuffer）与离线导出（OfflineAudioSink）共享完全一致的确定性 DSP 路径。
+  // 4) 实时预览（realtime_cheaper）与离线导出（default_quality）均保持音高与等长输出，
+  //    且离线导出两次运行保持确定性位一致。
   {
     EditorRuntime runtime(30);
     EditorContent content;
@@ -1445,9 +1446,13 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
     clip.preserve_pitch = true;
     ASSERT_TRUE(content.timeline.add_clip(clip).ok());
 
-    RecordingAudioCommitter offline_committer;
-    AudioPipeline offline_pipeline(runtime, offline_committer);
-    ASSERT_TRUE(offline_pipeline.compile(content).ok());
+    RecordingAudioCommitter offline_committer_a;
+    AudioPipeline offline_pipeline_a(runtime, offline_committer_a);
+    ASSERT_TRUE(offline_pipeline_a.compile(content).ok());
+
+    RecordingAudioCommitter offline_committer_b;
+    AudioPipeline offline_pipeline_b(runtime, offline_committer_b);
+    ASSERT_TRUE(offline_pipeline_b.compile(content).ok());
 
     AudioPipeline realtime_pipeline(runtime);
     ASSERT_TRUE(realtime_pipeline.compile(content).ok());
@@ -1455,10 +1460,14 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
 
     std::vector<float> realtime_samples;
     constexpr std::int64_t kBlock = 960;
-    for (std::int64_t start = 0; start < 9600; start += kBlock) {
-      AudioRequest off_req =
-          offline_pipeline.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
-      ASSERT_TRUE(yacut::core::sync_wait(offline_pipeline.execute(off_req)).ok());
+    for (std::int64_t start = 0; start < 24000; start += kBlock) {
+      AudioRequest off_req_a =
+          offline_pipeline_a.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(offline_pipeline_a.execute(off_req_a)).ok());
+
+      AudioRequest off_req_b =
+          offline_pipeline_b.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
+      ASSERT_TRUE(yacut::core::sync_wait(offline_pipeline_b.execute(off_req_b)).ok());
 
       AudioRequest rt_req =
           realtime_pipeline.make_request(SampleRange{start, kBlock}, 0, {}, 1.0, 1.0F, false);
@@ -1470,15 +1479,31 @@ TEST(AudioPipeline, TimeStretchPreservesPitchAndMatchesRealtimeExport) {
       realtime_samples.insert(realtime_samples.end(), chunk.begin(), chunk.end());
     }
 
-    ASSERT_EQ(realtime_samples.size(), offline_committer.samples.size());
+    ASSERT_EQ(realtime_samples.size(), offline_committer_a.samples.size());
+    ASSERT_EQ(offline_committer_a.samples.size(), offline_committer_b.samples.size());
+    EXPECT_NEAR(measure_zcr_hz(offline_committer_a.samples), kFreqHz, kFreqHz * 0.03);
+    EXPECT_NEAR(measure_zcr_hz(realtime_samples), kFreqHz, kFreqHz * 0.03);
+
     float max_diff = 0.0F;
-    for (std::size_t i = 0; i < realtime_samples.size(); ++i) {
-      max_diff = std::max(max_diff, std::fabs(realtime_samples[i] - offline_committer.samples[i]));
+    for (std::size_t i = 0; i < offline_committer_a.samples.size(); ++i) {
+      max_diff = std::max(
+          max_diff, std::fabs(offline_committer_a.samples[i] - offline_committer_b.samples[i]));
     }
     EXPECT_NEAR(max_diff, 0.0F, 1e-6F);
 
-    offline_pipeline.shutdown();
+    offline_pipeline_a.shutdown();
+    offline_pipeline_b.shutdown();
     realtime_pipeline.shutdown();
+  }
+
+  // 5) 超高速（> 8.0x）自动静音：跳过解码与拉伸，输出严格全零且不报错。
+  {
+    std::vector<float> timelapse_samples;
+    render_offline(16.0, true, 4800, timelapse_samples);
+    ASSERT_EQ(timelapse_samples.size(), std::size_t{4800} * 2U);
+    for (float s : timelapse_samples) {
+      EXPECT_NEAR(s, 0.0F, 1e-6F);
+    }
   }
 
   std::error_code ec;
