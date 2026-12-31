@@ -358,6 +358,11 @@ Status YACutPlayer::Impl::shutdown(bool preserve_shared_pipeline) {
   if (session_) {
     session_->cancel_pending_prewarm();
     if (session_->graph != nullptr) {
+      // 预览汇点将在排空后经 detach_sink() 卸载重建，无论是否保留共享管线都必须先打断汇点等待，
+      // 防止在途 PreviewSink::consume() 阻塞至 drain_timeout_；底层解码会话则按 preserve_shared_pipeline 决定是否保留热缓存。
+      if (core::PreviewSink* sink = session_->graph->video().sink(); sink != nullptr) {
+        sink->abort();
+      }
       session_->graph->abort_in_flight(/*permanent=*/!preserve_shared_pipeline);
     }
   }
