@@ -1072,8 +1072,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
       std::filesystem::path(YACUT_SOURCE_DIR) / "assets" / "effects";
   ASSERT_TRUE(std::filesystem::is_directory(effects_dir));
 
-  // 1) `yacut effect list --dir assets/effects --json` returns all 16 bundled .yafx packages
-  //    (7 transitions with explicit layout, 6 filters, 3 generators) and zero blend_style keys.
+  // 1) `yacut effect list --dir assets/effects --json` returns all 18 bundled .yafx packages
+  //    (7 transitions with explicit layout, 8 filters, 3 generators) and zero blend_style keys.
   const ProcessResult list_res =
       run_cli_process({"effect", "list", "--dir", effects_dir.generic_string(), "--json"});
   ASSERT_EQ(list_res.exit_code, 0);
@@ -1083,7 +1083,7 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
   ASSERT_TRUE(list_json.at("ok").get<bool>());
   EXPECT_EQ(list_json.at("command").get<std::string>(), "effect list");
   const auto& effects = list_json.at("data").at("effects");
-  ASSERT_EQ(effects.size(), 16U);
+  ASSERT_EQ(effects.size(), 18U);
 
   int transition_count = 0;
   int filter_count = 0;
@@ -1111,7 +1111,7 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
     }
   }
   EXPECT_EQ(transition_count, 7);
-  EXPECT_EQ(filter_count, 6);
+  EXPECT_EQ(filter_count, 8);
   EXPECT_EQ(generator_count, 3);
 
   // 2) `yacut effect inspect` on transition, filter, and generator .yafx packages.
@@ -1159,7 +1159,7 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
     ASSERT_FALSE(d.at("params").empty());
   }
 
-  // 3) `yacut effect check` passes with exit 0 on ALL 16 bundled .yafx packages.
+  // 3) `yacut effect check` passes with exit 0 on ALL 18 bundled .yafx packages.
   for (const auto& fx : effects) {
     const std::string pkg_path = fx.at("path").get<std::string>();
     const ProcessResult chk_res = run_cli_process({"effect", "check", pkg_path, "--json"});

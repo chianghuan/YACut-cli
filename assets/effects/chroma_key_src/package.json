@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.chroma_key",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Chroma Key",
+  "description": "Keys out a green, blue, or custom chroma backdrop in perceptual YCbCr space with luminance-preserving despill, edge erosion/dilation, and alpha feathering.",
+  "tags": ["keying", "chroma", "greenscreen", "compositing"],
+  "entry_shader": "edge_refine",
+  "shaders": {
+    "key_matte": {
+      "glsl": "shaders/key_matte.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_input",
+          "source": "input_a",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    },
+    "edge_refine": {
+      "glsl": "shaders/edge_refine.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_matte",
+          "source": "prev_pass",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    }
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "scripts/eval.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "key_color",
+      "type": "vec3",
+      "default": [0.0, 0.7, 0.25],
+      "animatable": true,
+      "description": "Target screen color to key out in sRGB [0..1] (e.g. green or blue screen)."
+    },
+    {
+      "name": "similarity",
+      "type": "f64",
+      "default": 0.28,
+      "min": 0.01,
+      "max": 1.0,
+      "animatable": true,
+      "description": "Chroma distance threshold within which pixels are keyed to full transparency."
+    },
+    {
+      "name": "smoothness",
+      "type": "f64",
+      "default": 0.1,
+      "min": 0.0,
+      "max": 0.5,
+      "animatable": true,
+      "description": "Width of the soft transition ramp between transparent background and opaque foreground."
+    },
+    {
+      "name": "despill",
+      "type": "f64",
+      "default": 0.65,
+      "min": 0.0,
+      "max": 1.0,
+      "animatable": true,
+      "description": "Luminance-preserving spill suppression strength that neutralizes reflected key-color cast."
+    },
+    {
+      "name": "edge_erode",
+      "type": "f64",
+      "default": 0.0,
+      "min": -4.0,
+      "max": 4.0,
+      "animatable": true,
+      "description": "Morphological matte choke in pixels; positive values erode inward, negative values dilate outward."
+    },
+    {
+      "name": "feather",
+      "type": "f64",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 4.0,
+      "animatable": true,
+      "description": "Gaussian alpha edge feathering radius in pixels for softer compositing."
+    }
+  ]
+}
