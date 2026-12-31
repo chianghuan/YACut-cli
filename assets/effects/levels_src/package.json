@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.levels",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Levels",
+  "description": "Adjusts black point, white point, midtone gamma, and linear white-balance gain in perceptual ACEScct log space while preserving HDR highlights.",
+  "tags": ["color", "levels", "exposure", "white-balance", "hdr"],
+  "entry_shader": {
+    "glsl": "shaders/levels.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "in_black",
+      "type": "f64",
+      "default": 0.0,
+      "min": -0.2,
+      "max": 0.5,
+      "animatable": true,
+      "description": "Input black level in normalized ACEScct space; higher values deepen shadows."
+    },
+    {
+      "name": "in_white",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 1.5,
+      "animatable": true,
+      "description": "Input white level in normalized ACEScct space; lower values brighten highlights."
+    },
+    {
+      "name": "gamma",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4.0,
+      "animatable": true,
+      "description": "Midtone gamma exponent (values above 1.0 brighten midtones, below 1.0 darken them)."
+    },
+    {
+      "name": "out_black",
+      "type": "f64",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 0.5,
+      "animatable": true,
+      "description": "Output black floor in normalized ACEScct space for faded or lifted shadows."
+    },
+    {
+      "name": "out_white",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 1.2,
+      "animatable": true,
+      "description": "Output white ceiling in normalized ACEScct space for compressed highlights."
+    },
+    {
+      "name": "wb_gain",
+      "type": "vec3",
+      "default": [1.0, 1.0, 1.0],
+      "animatable": true,
+      "description": "Per-channel linear RGB white-balance gain multiplier applied before log shaping."
+    },
+    {
+      "name": "intensity",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "animatable": true,
+      "description": "Blend factor between the original image (0.0) and the graded result (1.0)."
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_input",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ]
+}
