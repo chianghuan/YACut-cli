@@ -266,4 +266,62 @@ TEST(ColorAnalysis, FitShotMatchCubeLutLoadsAndShiftsTowardReference) {
   EXPECT_TRUE(mapped[0] > mapped[2]);
 }
 
+TEST(ColorAnalysis, FitShotMatchCubeLutCapturesSplitToningAndLiftedBlacks) {
+  // Neutral full-range source gradient vs cinematic split-toned reference:
+  // lifted cool/teal shadows (B > R, black floor lifted) + warm/golden highlights (R > B).
+  const SyntheticFrame src = make_gradient_frame(64, 64, 5, 245, 1.0F, 1.0F, 1.0F, 0);
+
+  SyntheticFrame ref{};
+  ref.width = 64U;
+  ref.height = 64U;
+  ref.timestamp_ms = 0;
+  ref.pixels.resize(64U * 64U * 4U);
+  for (std::uint32_t y = 0; y < 64U; ++y) {
+    for (std::uint32_t x = 0; x < 64U; ++x) {
+      const float t = static_cast<float>(x) / 63.0F;
+      // Lifted shadow floor (~0.16) up to bright highlights (~0.92).
+      const float base = 0.16F + t * 0.76F;
+      // Cool/blue bias in shadows (t near 0), warm/orange bias in highlights (t near 1).
+      const float shadow_w = std::max(0.0F, 1.0F - t * 2.2F);
+      const float high_w = std::max(0.0F, (t - 0.55F) / 0.45F);
+      const float r = std::clamp(base - 0.06F * shadow_w + 0.10F * high_w, 0.0F, 1.0F);
+      const float g = std::clamp(base + 0.01F * shadow_w + 0.02F * high_w, 0.0F, 1.0F);
+      const float b = std::clamp(base + 0.10F * shadow_w - 0.12F * high_w, 0.0F, 1.0F);
+      const std::size_t idx = (static_cast<std::size_t>(y) * 64U + x) * 4U;
+      ref.pixels[idx + 0U] = static_cast<std::uint8_t>(std::lround(b * 255.0F));
+      ref.pixels[idx + 1U] = static_cast<std::uint8_t>(std::lround(g * 255.0F));
+      ref.pixels[idx + 2U] = static_cast<std::uint8_t>(std::lround(r * 255.0F));
+      ref.pixels[idx + 3U] = 255U;
+    }
+  }
+
+  const std::array<ColorFrameView, 1> src_views = {src.view()};
+  const std::array<ColorFrameView, 1> ref_views = {ref.view()};
+
+  yacut::core::ShotMatchOptions opts{};
+  opts.lut_size = 17U;
+  opts.strength = 1.0F;
+  auto fit_res = yacut::core::fit_shot_match_cube_lut(src_views, ref_views, opts);
+  ASSERT_TRUE(fit_res.has_value());
+
+  auto parsed = yacut::core::parse_cube_lut_text(fit_res.value().cube_text);
+  ASSERT_TRUE(parsed.has_value());
+  const auto& lut = parsed.value();
+  ASSERT_TRUE(lut.valid());
+
+  // 1) Neutral dark shadow input must lift black floor and turn cool (B > R).
+  const auto shadow_out = lut.evaluate(0.12F, 0.12F, 0.12F);
+  EXPECT_TRUE(shadow_out[2] > shadow_out[0] + 0.03F);
+  EXPECT_TRUE(shadow_out[1] > 0.14F);
+
+  // 2) Neutral bright highlight input must turn warm (R > B).
+  const auto high_out = lut.evaluate(0.82F, 0.82F, 0.82F);
+  EXPECT_TRUE(high_out[0] > high_out[2] + 0.04F);
+
+  // 3) Luminance transfer remains strictly monotonic across shadows -> midtones -> highlights.
+  const auto mid_out = lut.evaluate(0.50F, 0.50F, 0.50F);
+  EXPECT_TRUE(shadow_out[1] < mid_out[1]);
+  EXPECT_TRUE(mid_out[1] < high_out[1]);
+}
+
 }  // namespace
