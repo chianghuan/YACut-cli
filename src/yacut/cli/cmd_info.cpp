@@ -113,6 +113,8 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `extract-audio <file|draft.json> -o <out.wav|out.m4a> [--preset <id>] [--sample-rate <N>] [--channels <N>] [--resource-root <dir>] [--json]` — Extract audio track (defaults to 16kHz mono WAV for ASR, or M4A AAC).
 - `audio analyze <file|draft.json> [--silence-db N] [--min-silence-ms N] [--peak-ms N] [--beats] [--waveform <out.png>] [--resource-root <dir>] [--json]` — Measure EBU R128 loudness (LUFS/dBTP/LRA/short-term), waveform peaks, silence segments, optional BPM/beat/drop detection, and diagnostic waveform PNG.
 - `audio at <draft.json> --at <ms[,ms...]> [--window-ms 100] [--resource-root <dir>] [--json]` — Inspect per-track and mixed audio gain, RMS, peak, clipping risk, and silence at specific draft timestamps.
+- `color analyze <media> [--samples <N>] [--at <ms>] [--chroma-key] [--keyframes] [--cut-threshold <float>] [--json]` — Measure ACEScct log-space exposure percentiles, gray-world white balance (`suggested_levels` for `levels.yafx`), optional 2-pass anti-flicker smoothed L1 keyframes with scene-cut breaks, and optional chroma-key background sampling (`suggested_chroma_key` for `chroma_key.yafx`).
+- `color match <src_media> --ref <ref_media_or_image> -o <out.cube> [--size <17|33>] [--strength <0..1>] [--src-at <ms>] [--ref-at <ms>] [--samples <N>] [--json]` — Match source shot color distribution to a reference media/image in Oklab space and export a standard Adobe `.cube` 3D LUT.
 - `effect check <path> [--json]` — Compile and validate a `.yafx` archive, source effect directory (`manifest.json` / `package.json`), or standalone `.frag` GLSL shader, reporting reflected `std140` UBO offsets, texture slots, and line-mapped diagnostics.
 - `effect pack <src_dir> -o <out.yafx> [--mode precompiled|source] [--json]` — Deterministically compile and pack a `.yafx` effect package with zero external tools.
 - `effect inspect <path> [--json]` — Fast manifest-only inspection of a `.yafx` archive or effect directory (metadata, transition layout, outputs, and typed params without shader compilation).
@@ -161,6 +163,11 @@ void print_usage(CliContext& ctx) {
       << "      [--peak-ms N] [--beats] [--waveform <out.png>] [--resource-root <dir>] [--json]\n"
       << "  yacut audio at <draft.json> --at <ms[,ms...]> [--window-ms 100]\n"
       << "      [--resource-root <dir>] [--json]\n"
+      << "  yacut color analyze <media> [--samples <N>] [--at <ms>] [--chroma-key]\n"
+      << "      [--keyframes] [--cut-threshold <float>] [--json]\n"
+      << "  yacut color match <src_media> --ref <ref_media_or_image> -o <out.cube>\n"
+      << "      [--size <17|33>] [--strength <0..1>] [--src-at <ms>] [--ref-at <ms>]\n"
+      << "      [--samples <N>] [--json]\n"
       << "  yacut effect check <path> [--json]\n"
       << "  yacut effect pack <src_dir> -o <out.yafx>\n"
       << "      [--mode precompiled|source] [--json]\n"

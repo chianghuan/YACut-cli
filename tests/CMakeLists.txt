@@ -16,6 +16,7 @@ add_executable(yacut_unit_tests
   unit/mock_backends_test.cpp
   unit/muxer_test.cpp
   unit/backend_registry_test.cpp
+  unit/color_analysis_test.cpp
   unit/core_smoke_test.cpp
   unit/coroutine_smoke_test.cpp
   unit/coroutine_task_test.cpp
