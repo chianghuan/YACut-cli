@@ -378,12 +378,38 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
         }
       };
 
+  auto check_builtin_clahe_args =
+      [&](const std::map<std::string, core::AnimValue>& args, const std::string& base_path) {
+        static constexpr std::string_view kValidHint =
+            "Valid params for 'clahe': [clip_limit, tiles_x, tiles_y, strength, global_blend]";
+        for (const auto& [arg_name, arg_val] : args) {
+          (void)arg_val;
+          const bool known = (arg_name == "clip_limit" || arg_name == "tiles_x" ||
+                              arg_name == "tiles_y" || arg_name == "strength" ||
+                              arg_name == "global_blend");
+          if (!known) {
+            std::string arg_path = base_path;
+            arg_path.push_back('/');
+            arg_path += arg_name;
+            std::string msg = "unknown arg '";
+            msg += arg_name;
+            msg += "' for builtin effect 'clahe'";
+            push_validate_issue(issues, errors, warnings, "error", std::move(arg_path),
+                                "UNKNOWN_EFFECT_ARG", std::move(msg), std::string(kValidHint));
+          }
+        }
+      };
+
   for (const draft::DraftTrack& track : doc.topology->tracks) {
     for (const draft::DraftClipEffect& fx : track.effects) {
       if (fx.is_builtin()) {
         if (fx.builtin == "color_grade") {
           if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
             check_builtin_color_grade_args(pit->second.args, "/params/effects/" + fx.id + "/args");
+          }
+        } else if (fx.builtin == "clahe") {
+          if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+            check_builtin_clahe_args(pit->second.args, "/params/effects/" + fx.id + "/args");
           }
         }
         continue;
@@ -438,6 +464,10 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
             if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
               check_builtin_color_grade_args(pit->second.args,
                                              "/params/effects/" + fx.id + "/args");
+            }
+          } else if (fx.builtin == "clahe") {
+            if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+              check_builtin_clahe_args(pit->second.args, "/params/effects/" + fx.id + "/args");
             }
           }
           continue;

@@ -26,7 +26,8 @@ inline constexpr std::string_view kAppleMetalRendererName = "apple_metal";
 class MetalRenderer final : public hal::IRenderer,
                             public hal::ICompositorRenderer,
                             public hal::IColorConvertRenderer,
-                            public hal::IColorGradeRenderer {
+                            public hal::IColorGradeRenderer,
+                            public hal::IClaheRenderer {
  public:
   MetalRenderer();
   ~MetalRenderer() override;
@@ -47,6 +48,7 @@ class MetalRenderer final : public hal::IRenderer,
   hal::ICompositorRenderer* compositor_renderer() noexcept override { return this; }
   hal::IColorConvertRenderer* color_convert_renderer() noexcept override { return this; }
   hal::IColorGradeRenderer* color_grade_renderer() noexcept override { return this; }
+  hal::IClaheRenderer* clahe_renderer() noexcept override { return this; }
   hal::ICustomShaderRenderer* custom_shader_renderer() noexcept override;
 
   // ---- hal::IColorConvertRenderer --------------------------------------
@@ -56,6 +58,10 @@ class MetalRenderer final : public hal::IRenderer,
 
   // ---- hal::IColorGradeRenderer ----------------------------------------
   core::Task<core::Expected<hal::RenderResult>> render(const hal::ColorGradeRequest& request,
+                                                       const core::VideoToken& token) override;
+
+  // ---- hal::IClaheRenderer ---------------------------------------------
+  core::Task<core::Expected<hal::RenderResult>> render(const hal::ClaheRequest& request,
                                                        const core::VideoToken& token) override;
 
   // 停播排空后调用，释放 Metal 纹理池与上游引用。

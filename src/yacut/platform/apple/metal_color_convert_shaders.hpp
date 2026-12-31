@@ -590,6 +590,211 @@ fragment float4 mf_color_grade_fragment(ColorVertexOut in [[stage_in]],
                        : from_linear_rgb(clamp(final_lin, float3(0.0), float3(1.0)), u.dst_transfer);
   return float4(out_rgb * alpha, alpha);
 }
+
+struct ClaheUniforms {
+  uint32_t width;
+  uint32_t height;
+  uint32_t tiles_x;
+  uint32_t tiles_y;
+  float clip_limit;
+  float strength;
+  float global_blend;
+  uint32_t src_transfer;
+  uint32_t dst_transfer;
+  uint32_t pad0;
+  uint32_t pad1;
+  uint32_t pad2;
+};
+
+kernel void mf_clahe_hist(texture2d<float, access::read> tex_src [[texture(0)]],
+                          device uint* hist_buf [[buffer(0)]],
+                          constant ClaheUniforms& u [[buffer(1)]],
+                          uint2 tgid [[threadgroup_position_in_grid]],
+                          uint2 tid [[thread_position_in_threadgroup]]) {
+  threadgroup atomic_uint s_hist[128];
+  const uint lid = tid.y * 16u + tid.x;
+  if (lid < 128u) {
+    atomic_store_explicit(&s_hist[lid], 0u, memory_order_relaxed);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const uint tx = tgid.x;
+  const uint ty = tgid.y;
+  if (tx < u.tiles_x && ty < u.tiles_y) {
+    const uint x_start = (tx * u.width) / u.tiles_x;
+    const uint x_end = ((tx + 1u) * u.width) / u.tiles_x;
+    const uint y_start = (ty * u.height) / u.tiles_y;
+    const uint y_end = ((ty + 1u) * u.height) / u.tiles_y;
+
+    for (uint py = y_start + tid.y; py < y_end; py += 16u) {
+      for (uint px = x_start + tid.x; px < x_end; px += 16u) {
+        float4 src = tex_src.read(uint2(px, py));
+        float alpha = clamp(src.a, 0.0, 1.0);
+        if (alpha <= 1e-5) {
+          continue;
+        }
+        float3 unpremult = max(src.rgb / alpha, float3(0.0));
+        float3 lin = (u.src_transfer == 0u) ? unpremult : to_linear_rgb(unpremult, u.src_transfer);
+        float luma = max(0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b, 0.0);
+        float log_l = clamp(acescct_encode_ch(luma), 0.0, 1.0);
+        uint bin = min(uint(log_l * 128.0), 127u);
+        atomic_fetch_add_explicit(&s_hist[bin], 1u, memory_order_relaxed);
+      }
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (lid < 128u && tx < u.tiles_x && ty < u.tiles_y) {
+    const uint tile_idx = ty * u.tiles_x + tx;
+    hist_buf[tile_idx * 128u + lid] = atomic_load_explicit(&s_hist[lid], memory_order_relaxed);
+  }
+}
+
+kernel void mf_clahe_cdf(const device uint* hist_buf [[buffer(0)]],
+                         texture2d<float, access::write> cdf_tex [[texture(0)]],
+                         constant ClaheUniforms& u [[buffer(1)]],
+                         uint tgid [[threadgroup_position_in_grid]],
+                         uint bin [[thread_position_in_threadgroup]]) {
+  threadgroup float s_tile[128];
+  threadgroup float s_global[128];
+  threadgroup float s_tmp[128];
+
+  const uint num_tiles = u.tiles_x * u.tiles_y;
+  const uint tile_idx = tgid;
+  if (tile_idx >= num_tiles || bin >= 128u) {
+    return;
+  }
+
+  uint g_cnt = 0u;
+  for (uint t = 0u; t < num_tiles; ++t) {
+    g_cnt += hist_buf[t * 128u + bin];
+  }
+  s_tile[bin] = float(hist_buf[tile_idx * 128u + bin]);
+  s_global[bin] = float(g_cnt);
+
+  // Reduce tile_total.
+  s_tmp[bin] = s_tile[bin];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (bin < stride) {
+      s_tmp[bin] += s_tmp[bin + stride];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  const float tile_total = s_tmp[0];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  // Reduce global_total.
+  s_tmp[bin] = s_global[bin];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (bin < stride) {
+      s_tmp[bin] += s_tmp[bin + stride];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  const float global_total = s_tmp[0];
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  const float inv_bins = 1.0 / 128.0;
+  const float tp = (tile_total > 0.0) ? (s_tile[bin] / tile_total) : inv_bins;
+  const float gp = (global_total > 0.0) ? (s_global[bin] / global_total) : inv_bins;
+  float pdf = mix(tp, gp, clamp(u.global_blend, 0.0, 1.0));
+
+  const float limit = clamp(u.clip_limit, 1.0, 10.0) * inv_bins;
+  for (int iter = 0; iter < 2; ++iter) {
+    float excess = max(pdf - limit, 0.0);
+    pdf = min(pdf, limit);
+    s_tmp[bin] = excess;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+      if (bin < stride) {
+        s_tmp[bin] += s_tmp[bin + stride];
+      }
+      threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float total_excess = s_tmp[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    pdf += total_excess * inv_bins;
+  }
+
+  // Inclusive prefix sum (Hillis-Steele over 128 bins).
+  const float p_clamped = max(pdf, 0.0);
+  s_tmp[bin] = p_clamped;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint offset = 1u; offset < 128u; offset <<= 1u) {
+    const float prev = (bin >= offset) ? s_tmp[bin - offset] : 0.0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    s_tmp[bin] += prev;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  const float running = s_tmp[bin];
+  const float total = s_tmp[127];
+  const float cdf_val = (total > 1e-7)
+                            ? clamp((running - 0.5 * p_clamped) / total, 0.0, 1.0)
+                            : ((float(bin) + 0.5) * inv_bins);
+  cdf_tex.write(float4(cdf_val, 0.0, 0.0, 1.0), uint2(bin, tile_idx));
+}
+
+static inline float clahe_sample_cdf(texture2d<float, access::read> tex_cdf, uint tile_idx,
+                                     float log_l) {
+  const float pos = clamp(log_l, 0.0, 1.0) * 128.0 - 0.5;
+  const int b0 = clamp(int(floor(pos)), 0, 127);
+  const int b1 = min(b0 + 1, 127);
+  const float frac = clamp(pos - float(b0), 0.0, 1.0);
+  const float v0 = tex_cdf.read(uint2(uint(b0), tile_idx)).r;
+  const float v1 = tex_cdf.read(uint2(uint(b1), tile_idx)).r;
+  return mix(v0, v1, frac);
+}
+
+fragment float4 mf_clahe_apply_fragment(ColorVertexOut in [[stage_in]],
+                                        constant ClaheUniforms& u [[buffer(0)]],
+                                        texture2d<float> tex_src [[texture(0)]],
+                                        texture2d<float, access::read> tex_cdf [[texture(1)]],
+                                        sampler linear_sampler [[sampler(0)]]) {
+  float4 src = tex_src.sample(linear_sampler, in.uv);
+  float alpha = clamp(src.a, 0.0, 1.0);
+  if (alpha <= 1e-5) {
+    return float4(0.0);
+  }
+
+  float3 unpremult = max(src.rgb / alpha, float3(0.0));
+  float3 orig_lin = (u.src_transfer == 0u) ? unpremult : to_linear_rgb(unpremult, u.src_transfer);
+  float luma = max(0.2126 * orig_lin.r + 0.7152 * orig_lin.g + 0.0722 * orig_lin.b, 0.0);
+  float log_l = clamp(acescct_encode_ch(luma), 0.0, 1.0);
+
+  const int max_tx = int(u.tiles_x) - 1;
+  const int max_ty = int(u.tiles_y) - 1;
+  const float gx = in.uv.x * float(u.tiles_x) - 0.5;
+  const float gy = in.uv.y * float(u.tiles_y) - 0.5;
+  const int x0 = clamp(int(floor(gx)), 0, max_tx);
+  const int x1 = min(x0 + 1, max_tx);
+  const int y0 = clamp(int(floor(gy)), 0, max_ty);
+  const int y1 = min(y0 + 1, max_ty);
+  const float fx = clamp(gx - float(x0), 0.0, 1.0);
+  const float fy = clamp(gy - float(y0), 0.0, 1.0);
+
+  const uint t00 = uint(y0) * u.tiles_x + uint(x0);
+  const uint t10 = uint(y0) * u.tiles_x + uint(x1);
+  const uint t01 = uint(y1) * u.tiles_x + uint(x0);
+  const uint t11 = uint(y1) * u.tiles_x + uint(x1);
+
+  const float c00 = clahe_sample_cdf(tex_cdf, t00, log_l);
+  const float c10 = clahe_sample_cdf(tex_cdf, t10, log_l);
+  const float c01 = clahe_sample_cdf(tex_cdf, t01, log_l);
+  const float c11 = clahe_sample_cdf(tex_cdf, t11, log_l);
+  const float log_out = mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
+
+  const float luma_out = cg_acescct_decode_ch(log_out);
+  const float gain = (luma > 1e-5) ? clamp(luma_out / luma, 0.25, 4.0) : 1.0;
+  const float3 final_lin = max(mix(orig_lin, orig_lin * gain, clamp(u.strength, 0.0, 1.0)),
+                               float3(0.0));
+  const float3 out_rgb =
+      (u.dst_transfer == 0u)
+          ? final_lin
+          : from_linear_rgb(clamp(final_lin, float3(0.0), float3(1.0)), u.dst_transfer);
+  return float4(out_rgb * alpha, alpha);
+}
 )MSL";
 
 inline constexpr const char* kMetalPresentShaderSource = R"MSL(

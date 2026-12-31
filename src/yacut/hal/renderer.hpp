@@ -588,6 +588,32 @@ class IColorGradeRenderer {
                                                           const core::VideoToken& token) = 0;
 };
 
+// 单次内置 clahe 局部对比度增强 / 去雾请求（ACEScct Log 亮度 128-bin 分块直方图 + 全局混合 + 双线性 CDF）。
+struct ClaheRequest {
+  core::FrameRef input;  // payload 为 hal::GpuTexture（Premultiplied 工作空间纹理）
+  float clip_limit = 2.0F;
+  std::uint32_t tiles_x = 8U;
+  std::uint32_t tiles_y = 8U;
+  float strength = 0.5F;
+  float global_blend = 0.25F;
+  TextureDescriptor output;
+  ColorInfo output_color;
+  std::chrono::nanoseconds pts{0};
+  std::uint64_t epoch = 0;
+};
+
+// 内置 clahe 局部对比度增强渲染器（由支持 GPU 加速的 IRenderer 可选暴露）。
+class IClaheRenderer {
+ public:
+  IClaheRenderer() = default;
+  IClaheRenderer(const IClaheRenderer&) = delete;
+  IClaheRenderer& operator=(const IClaheRenderer&) = delete;
+  virtual ~IClaheRenderer() = default;
+
+  virtual core::Task<core::Expected<RenderResult>> render(const ClaheRequest& request,
+                                                          const core::VideoToken& token) = 0;
+};
+
 // 渲染器 HAL 入口：只负责按功能取用后端能力，本身不承载任何具体渲染语义。
 // - context()：各能力共用的 GPU 上下文（纹理池、导入、执行器亲和）；
 // - compositor_renderer()：多轨合成能力，所有渲染后端都必须提供；
@@ -626,6 +652,9 @@ class IRenderer {
 
   // 单 Pass 内置 color_grade 调色能力（WB + Log Levels + 3D Look LUT）；CPU / Mock 返回 nullptr。
   virtual IColorGradeRenderer* color_grade_renderer() noexcept { return nullptr; }
+
+  // 内置 clahe 局部对比度增强能力（ACEScct Log 亮度 CLAHE）；CPU / Mock 返回 nullptr。
+  virtual IClaheRenderer* clahe_renderer() noexcept { return nullptr; }
 };
 
 // 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，

@@ -1,0 +1,107 @@
+#version 450
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer HistBuf {
+  uint hist[];
+};
+
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D cdf_img;
+
+layout(push_constant) uniform ClahePC {
+  uint width;
+  uint height;
+  uint tiles_x;
+  uint tiles_y;
+  float clip_limit;
+  float strength;
+  float global_blend;
+  uint src_transfer;
+  uint dst_transfer;
+  uint pad0;
+  uint pad1;
+  uint pad2;
+} pc;
+
+shared float s_tile[128];
+shared float s_global[128];
+shared float s_tmp[128];
+
+void main() {
+  uint num_tiles = pc.tiles_x * pc.tiles_y;
+  uint tile_idx = gl_WorkGroupID.x;
+  uint bin = gl_LocalInvocationID.x;
+  if (tile_idx >= num_tiles || bin >= 128u) {
+    return;
+  }
+
+  uint g_cnt = 0u;
+  for (uint t = 0u; t < num_tiles; ++t) {
+    g_cnt += hist[t * 128u + bin];
+  }
+  s_tile[bin] = float(hist[tile_idx * 128u + bin]);
+  s_global[bin] = float(g_cnt);
+
+  // Reduce tile_total.
+  s_tmp[bin] = s_tile[bin];
+  barrier();
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (bin < stride) {
+      s_tmp[bin] += s_tmp[bin + stride];
+    }
+    barrier();
+  }
+  float tile_total = s_tmp[0];
+  barrier();
+
+  // Reduce global_total.
+  s_tmp[bin] = s_global[bin];
+  barrier();
+  for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+    if (bin < stride) {
+      s_tmp[bin] += s_tmp[bin + stride];
+    }
+    barrier();
+  }
+  float global_total = s_tmp[0];
+  barrier();
+
+  const float inv_bins = 1.0 / 128.0;
+  float tp = (tile_total > 0.0) ? (s_tile[bin] / tile_total) : inv_bins;
+  float gp = (global_total > 0.0) ? (s_global[bin] / global_total) : inv_bins;
+  float pdf = mix(tp, gp, clamp(pc.global_blend, 0.0, 1.0));
+
+  float limit = clamp(pc.clip_limit, 1.0, 10.0) * inv_bins;
+  for (int iter = 0; iter < 2; ++iter) {
+    float excess = max(pdf - limit, 0.0);
+    pdf = min(pdf, limit);
+    s_tmp[bin] = excess;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+      if (bin < stride) {
+        s_tmp[bin] += s_tmp[bin + stride];
+      }
+      barrier();
+    }
+    float total_excess = s_tmp[0];
+    barrier();
+    pdf += total_excess * inv_bins;
+  }
+
+  // Inclusive prefix sum (Hillis-Steele over 128 bins).
+  float p_clamped = max(pdf, 0.0);
+  s_tmp[bin] = p_clamped;
+  barrier();
+  for (uint offset = 1u; offset < 128u; offset <<= 1u) {
+    float prev = (bin >= offset) ? s_tmp[bin - offset] : 0.0;
+    barrier();
+    s_tmp[bin] += prev;
+    barrier();
+  }
+  float running = s_tmp[bin];
+  float total = s_tmp[127];
+  float cdf_val = (total > 1e-7)
+                      ? clamp((running - 0.5 * p_clamped) / total, 0.0, 1.0)
+                      : ((float(bin) + 0.5) * inv_bins);
+  imageStore(cdf_img, ivec2(int(bin), int(tile_idx)), vec4(cdf_val, 0.0, 0.0, 1.0));
+}

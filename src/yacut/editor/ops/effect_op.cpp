@@ -46,6 +46,20 @@ bool read_scalar_arg(const core::EvaluatedValue& val, float& out) noexcept {
   return false;
 }
 
+bool read_i64_arg(const core::EvaluatedValue& val, std::int64_t& out) noexcept {
+  if (const auto* i = std::get_if<std::int64_t>(&val)) {
+    out = *i;
+    return true;
+  }
+  if (const auto* d = std::get_if<double>(&val)) {
+    if (std::isfinite(*d)) {
+      out = static_cast<std::int64_t>(std::llround(*d));
+      return true;
+    }
+  }
+  return false;
+}
+
 bool read_vec3_arg(const core::EvaluatedValue& val, std::array<float, 3>& out) noexcept {
   if (const auto* v3 = std::get_if<core::Vec3>(&val)) {
     if (std::isfinite(v3->x) && std::isfinite(v3->y) && std::isfinite(v3->z)) {
@@ -302,6 +316,322 @@ core::Task<core::NodeOutputs> eval_builtin_color_grade(OpContext& ctx, const cor
   co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
 }
 
+inline float sample_clahe_cdf_128(const float* tile_cdf, float log_l) noexcept {
+  constexpr float kBins = 128.0F;
+  const float pos = std::clamp(log_l, 0.0F, 1.0F) * kBins - 0.5F;
+  const int b0 = std::clamp(static_cast<int>(std::floor(pos)), 0, 127);
+  const int b1 = std::min(b0 + 1, 127);
+  const float frac = std::clamp(pos - static_cast<float>(b0), 0.0F, 1.0F);
+  return tile_cdf[b0] + (tile_cdf[b1] - tile_cdf[b0]) * frac;
+}
+
+core::FrameRef render_clahe_cpu(OpContext& ctx, const hal::GpuTexture& src_tex,
+                                const hal::ClaheRequest& req) {
+  if (src_tex.native_texture == nullptr || src_tex.width == 0 || src_tex.height == 0) {
+    return {};
+  }
+  if (src_tex.format != hal::PixelFormat::bgra8 && src_tex.format != hal::PixelFormat::rgba8) {
+    return {};
+  }
+
+  core::FrameBufferPool& pool = ctx.cpu_bgra_pool(src_tex.width, src_tex.height);
+  core::BufferHandle dst_handle = pool.acquire();
+  if (!dst_handle.valid()) {
+    return {};
+  }
+  auto* dst_storage = hal::texture_storage_cast<CpuTextureStorage>(dst_handle.data());
+  if (dst_storage == nullptr) {
+    return {};
+  }
+  dst_storage->color = req.output_color;
+
+  const auto* src_bytes = static_cast<const std::uint8_t*>(src_tex.native_texture);
+  std::uint8_t* dst_bytes = dst_storage->pixels.data();
+  const bool src_is_bgra = (src_tex.format == hal::PixelFormat::bgra8);
+  const std::uint32_t src_tf = core::color_math::transfer_code(src_tex.color.transfer);
+  const std::uint32_t dst_tf = core::color_math::transfer_code(req.output_color.transfer);
+  const bool src_is_linear = (src_tf == core::color_math::kTransferLinear);
+  const bool dst_is_linear = (dst_tf == core::color_math::kTransferLinear);
+
+  const std::uint32_t w = src_tex.width;
+  const std::uint32_t h = src_tex.height;
+  const std::uint32_t tiles_x = std::clamp(req.tiles_x, 2U, 16U);
+  const std::uint32_t tiles_y = std::clamp(req.tiles_y, 2U, 16U);
+  const std::size_t num_tiles =
+      static_cast<std::size_t>(tiles_x) * static_cast<std::size_t>(tiles_y);
+  const float clip_limit = std::clamp(req.clip_limit, 1.0F, 10.0F);
+  const float strength = std::clamp(req.strength, 0.0F, 1.0F);
+  const float global_blend = std::clamp(req.global_blend, 0.0F, 1.0F);
+
+  constexpr std::size_t kBins = 128U;
+  std::vector<std::uint32_t> tile_hist(num_tiles * kBins, 0U);
+  std::array<std::uint32_t, kBins> global_hist{};
+  std::uint64_t global_total = 0U;
+
+  auto decode_pixel_linear = [&](std::size_t off, float& out_a,
+                                 std::array<float, 3>& out_lin) noexcept -> bool {
+    out_a = static_cast<float>(src_bytes[off + 3U]) * (1.0F / 255.0F);
+    if (out_a <= 1e-5F) {
+      return false;
+    }
+    const float r_raw =
+        static_cast<float>(src_bytes[off + (src_is_bgra ? 2U : 0U)]) * (1.0F / 255.0F);
+    const float g_raw = static_cast<float>(src_bytes[off + 1U]) * (1.0F / 255.0F);
+    const float b_raw =
+        static_cast<float>(src_bytes[off + (src_is_bgra ? 0U : 2U)]) * (1.0F / 255.0F);
+    const float inv_a = 1.0F / out_a;
+    out_lin = {std::max(r_raw * inv_a, 0.0F), std::max(g_raw * inv_a, 0.0F),
+               std::max(b_raw * inv_a, 0.0F)};
+    if (!src_is_linear) {
+      out_lin[0] = core::color_math::to_linear(out_lin[0], src_tf);
+      out_lin[1] = core::color_math::to_linear(out_lin[1], src_tf);
+      out_lin[2] = core::color_math::to_linear(out_lin[2], src_tf);
+    }
+    return true;
+  };
+
+  // Pass 1: per-tile 128-bin ACEScct log-luminance histograms.
+  for (std::uint32_t ty = 0; ty < tiles_y; ++ty) {
+    const std::uint32_t y_start = (ty * h) / tiles_y;
+    const std::uint32_t y_end = ((ty + 1U) * h) / tiles_y;
+    for (std::uint32_t tx = 0; tx < tiles_x; ++tx) {
+      const std::uint32_t x_start = (tx * w) / tiles_x;
+      const std::uint32_t x_end = ((tx + 1U) * w) / tiles_x;
+      const std::size_t tile_idx = static_cast<std::size_t>(ty) * tiles_x + tx;
+      std::uint32_t* hist = tile_hist.data() + tile_idx * kBins;
+      for (std::uint32_t py = y_start; py < y_end; ++py) {
+        for (std::uint32_t px = x_start; px < x_end; ++px) {
+          const std::size_t off = (static_cast<std::size_t>(py) * w + px) * 4U;
+          float a = 0.0F;
+          std::array<float, 3> lin{};
+          if (!decode_pixel_linear(off, a, lin)) {
+            continue;
+          }
+          const float luma =
+              std::max(0.2126F * lin[0] + 0.7152F * lin[1] + 0.0722F * lin[2], 0.0F);
+          const float log_l = std::clamp(core::color_math::acescct_encode(luma), 0.0F, 1.0F);
+          const std::size_t bin =
+              std::min<std::size_t>(static_cast<std::size_t>(log_l * 128.0F), kBins - 1U);
+          ++hist[bin];
+          ++global_hist[bin];
+          ++global_total;
+        }
+      }
+    }
+  }
+
+  // Pass 2: global blend + 2-iteration clip_limit redistribution + normalized monotonic CDF.
+  std::array<float, kBins> global_pdf{};
+  const float inv_bins = 1.0F / static_cast<float>(kBins);
+  if (global_total > 0U) {
+    const float inv_gt = 1.0F / static_cast<float>(global_total);
+    for (std::size_t b = 0; b < kBins; ++b) {
+      global_pdf[b] = static_cast<float>(global_hist[b]) * inv_gt;
+    }
+  } else {
+    global_pdf.fill(inv_bins);
+  }
+
+  std::vector<float> tile_cdfs(num_tiles * kBins, 0.0F);
+  const float pdf_limit = clip_limit * inv_bins;
+  for (std::size_t t = 0; t < num_tiles; ++t) {
+    const std::uint32_t* hist = tile_hist.data() + t * kBins;
+    std::uint64_t tile_total = 0U;
+    for (std::size_t b = 0; b < kBins; ++b) {
+      tile_total += hist[b];
+    }
+
+    std::array<float, kBins> pdf{};
+    if (tile_total > 0U) {
+      const float inv_tt = 1.0F / static_cast<float>(tile_total);
+      for (std::size_t b = 0; b < kBins; ++b) {
+        const float tp = static_cast<float>(hist[b]) * inv_tt;
+        pdf[b] = tp + (global_pdf[b] - tp) * global_blend;
+      }
+    } else {
+      for (std::size_t b = 0; b < kBins; ++b) {
+        pdf[b] = inv_bins + (global_pdf[b] - inv_bins) * global_blend;
+      }
+    }
+
+    for (int iter = 0; iter < 2; ++iter) {
+      float excess = 0.0F;
+      for (std::size_t b = 0; b < kBins; ++b) {
+        if (pdf[b] > pdf_limit) {
+          excess += pdf[b] - pdf_limit;
+          pdf[b] = pdf_limit;
+        }
+      }
+      const float add = excess * inv_bins;
+      for (std::size_t b = 0; b < kBins; ++b) {
+        pdf[b] += add;
+      }
+    }
+
+    float* cdf = tile_cdfs.data() + t * kBins;
+    float running = 0.0F;
+    for (std::size_t b = 0; b < kBins; ++b) {
+      const float p = std::max(pdf[b], 0.0F);
+      running += p;
+      cdf[b] = running - 0.5F * p;
+    }
+    if (running > 1e-7F) {
+      const float inv_sum = 1.0F / running;
+      for (std::size_t b = 0; b < kBins; ++b) {
+        cdf[b] = std::clamp(cdf[b] * inv_sum, 0.0F, 1.0F);
+      }
+    } else {
+      for (std::size_t b = 0; b < kBins; ++b) {
+        cdf[b] = (static_cast<float>(b) + 0.5F) * inv_bins;
+      }
+    }
+  }
+
+  // Pass 3: bilinear tile CDF interpolation + hue-preserving luminance gain.
+  const float inv_w = 1.0F / static_cast<float>(w);
+  const float inv_h = 1.0F / static_cast<float>(h);
+  const int max_tx = static_cast<int>(tiles_x) - 1;
+  const int max_ty = static_cast<int>(tiles_y) - 1;
+
+  for (std::uint32_t py = 0; py < h; ++py) {
+    const float v = (static_cast<float>(py) + 0.5F) * inv_h;
+    const float gy = v * static_cast<float>(tiles_y) - 0.5F;
+    const int y0 = std::clamp(static_cast<int>(std::floor(gy)), 0, max_ty);
+    const int y1 = std::min(y0 + 1, max_ty);
+    const float fy = std::clamp(gy - static_cast<float>(y0), 0.0F, 1.0F);
+
+    for (std::uint32_t px = 0; px < w; ++px) {
+      const std::size_t off = (static_cast<std::size_t>(py) * w + px) * 4U;
+      float a = 0.0F;
+      std::array<float, 3> orig_lin{};
+      if (!decode_pixel_linear(off, a, orig_lin)) {
+        dst_bytes[off + 0U] = 0;
+        dst_bytes[off + 1U] = 0;
+        dst_bytes[off + 2U] = 0;
+        dst_bytes[off + 3U] = 0;
+        continue;
+      }
+
+      const float luma =
+          std::max(0.2126F * orig_lin[0] + 0.7152F * orig_lin[1] + 0.0722F * orig_lin[2], 0.0F);
+      const float log_l = std::clamp(core::color_math::acescct_encode(luma), 0.0F, 1.0F);
+
+      const float u = (static_cast<float>(px) + 0.5F) * inv_w;
+      const float gx = u * static_cast<float>(tiles_x) - 0.5F;
+      const int x0 = std::clamp(static_cast<int>(std::floor(gx)), 0, max_tx);
+      const int x1 = std::min(x0 + 1, max_tx);
+      const float fx = std::clamp(gx - static_cast<float>(x0), 0.0F, 1.0F);
+
+      const std::size_t t00 = static_cast<std::size_t>(y0) * tiles_x + static_cast<std::size_t>(x0);
+      const std::size_t t10 = static_cast<std::size_t>(y0) * tiles_x + static_cast<std::size_t>(x1);
+      const std::size_t t01 = static_cast<std::size_t>(y1) * tiles_x + static_cast<std::size_t>(x0);
+      const std::size_t t11 = static_cast<std::size_t>(y1) * tiles_x + static_cast<std::size_t>(x1);
+
+      const float c00 = sample_clahe_cdf_128(tile_cdfs.data() + t00 * kBins, log_l);
+      const float c10 = sample_clahe_cdf_128(tile_cdfs.data() + t10 * kBins, log_l);
+      const float c01 = sample_clahe_cdf_128(tile_cdfs.data() + t01 * kBins, log_l);
+      const float c11 = sample_clahe_cdf_128(tile_cdfs.data() + t11 * kBins, log_l);
+      const float c0 = c00 + (c10 - c00) * fx;
+      const float c1 = c01 + (c11 - c01) * fx;
+      const float log_out = c0 + (c1 - c0) * fy;
+
+      const float luma_out = std::max(core::color_math::acescct_decode(log_out), 0.0F);
+      const float gain = (luma > 1e-5F) ? std::clamp(luma_out / luma, 0.25F, 4.0F) : 1.0F;
+      const float scale = 1.0F + (gain - 1.0F) * strength;
+
+      std::array<float, 3> final_lin{
+          std::max(orig_lin[0] * scale, 0.0F),
+          std::max(orig_lin[1] * scale, 0.0F),
+          std::max(orig_lin[2] * scale, 0.0F),
+      };
+      std::array<float, 3> out_rgb = final_lin;
+      if (!dst_is_linear) {
+        out_rgb[0] = core::color_math::from_linear(std::clamp(final_lin[0], 0.0F, 1.0F), dst_tf);
+        out_rgb[1] = core::color_math::from_linear(std::clamp(final_lin[1], 0.0F, 1.0F), dst_tf);
+        out_rgb[2] = core::color_math::from_linear(std::clamp(final_lin[2], 0.0F, 1.0F), dst_tf);
+      }
+
+      dst_bytes[off + 0U] = float_to_u8(out_rgb[2] * a);
+      dst_bytes[off + 1U] = float_to_u8(out_rgb[1] * a);
+      dst_bytes[off + 2U] = float_to_u8(out_rgb[0] * a);
+      dst_bytes[off + 3U] = src_bytes[off + 3U];
+    }
+  }
+  return core::FrameRef(std::move(dst_handle));
+}
+
+core::Task<core::NodeOutputs> eval_builtin_clahe(OpContext& ctx, const core::EffectOp& op,
+                                                 const core::FrameRef& input_frame,
+                                                 const core::VideoToken& token,
+                                                 core::PortIndex min_outputs) {
+  const auto* tex = input_frame.as<hal::GpuTexture>();
+  if (tex == nullptr || tex->width == 0 || tex->height == 0) {
+    co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
+  }
+
+  hal::ClaheRequest req{};
+  req.input = input_frame;
+  req.clip_limit = 2.0F;
+  req.tiles_x = 8U;
+  req.tiles_y = 8U;
+  req.strength = 0.5F;
+  req.global_blend = 0.25F;
+
+  for (const core::NamedEvaluatedParam& arg : op.evaluated_args) {
+    if (arg.name == "clip_limit") {
+      read_scalar_arg(arg.value, req.clip_limit);
+    } else if (arg.name == "tiles_x") {
+      std::int64_t v = 8;
+      if (read_i64_arg(arg.value, v)) {
+        req.tiles_x = static_cast<std::uint32_t>(std::clamp<std::int64_t>(v, 2, 16));
+      }
+    } else if (arg.name == "tiles_y") {
+      std::int64_t v = 8;
+      if (read_i64_arg(arg.value, v)) {
+        req.tiles_y = static_cast<std::uint32_t>(std::clamp<std::int64_t>(v, 2, 16));
+      }
+    } else if (arg.name == "strength") {
+      read_scalar_arg(arg.value, req.strength);
+    } else if (arg.name == "global_blend") {
+      read_scalar_arg(arg.value, req.global_blend);
+    }
+  }
+
+  req.clip_limit = std::clamp(req.clip_limit, 1.0F, 10.0F);
+  req.tiles_x = std::clamp(req.tiles_x, 2U, 16U);
+  req.tiles_y = std::clamp(req.tiles_y, 2U, 16U);
+  req.strength = std::clamp(req.strength, 0.0F, 1.0F);
+  req.global_blend = std::clamp(req.global_blend, 0.0F, 1.0F);
+
+  // strength <= 0 时零 GPU/CPU Pass 短路直通。
+  if (req.strength <= 1e-6F) {
+    co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
+  }
+
+  req.output = ctx.output_descriptor(tex->width, tex->height);
+  req.output_color = ctx.working_color();
+  req.pts = token.timeline_ts;
+  req.epoch = token.context.epoch;
+
+  hal::IClaheRenderer* gpu_clahe = ctx.renderer.clahe_renderer();
+  if (gpu_clahe != nullptr && tex->kind != hal::TextureKind::cpu_buffer) {
+    auto rendered = co_await gpu_clahe->render(req, token);
+    if (rendered && rendered.value().frame.valid()) {
+      co_return make_effect_fallback_outputs(ctx, rendered.value().frame, min_outputs);
+    }
+    if (!rendered && (rendered.error() == core::ErrorCode::cancelled || token.cancelled())) {
+      co_return core::NodeOutputs::cancelled();
+    }
+    co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
+  }
+
+  core::FrameRef cpu_out = render_clahe_cpu(ctx, *tex, req);
+  if (cpu_out.valid()) {
+    co_return make_effect_fallback_outputs(ctx, cpu_out, min_outputs);
+  }
+  co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
+}
+
 }  // namespace
 
 core::Task<core::NodeOutputs> eval_effect(OpContext& ctx, const core::EffectOp& op,
@@ -322,6 +652,9 @@ core::Task<core::NodeOutputs> eval_effect(OpContext& ctx, const core::EffectOp& 
   }
   if (op.builtin_name == "color_grade") {
     co_return co_await eval_builtin_color_grade(ctx, op, inputs[0].frame, token, min_outputs);
+  }
+  if (op.builtin_name == "clahe") {
+    co_return co_await eval_builtin_clahe(ctx, op, inputs[0].frame, token, min_outputs);
   }
   if (op.package_asset_id == 0) {
     co_return make_effect_fallback_outputs(ctx, inputs[0].frame, min_outputs);

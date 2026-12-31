@@ -42,6 +42,7 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
         compositor_(inner.compositor_renderer(), runtime_error_),
         color_convert_(inner.color_convert_renderer(), runtime_error_),
         color_grade_(inner.color_grade_renderer(), runtime_error_),
+        clahe_(inner.clahe_renderer(), runtime_error_),
         custom_shader_(inner.custom_shader_renderer(), runtime_error_),
         mask_(inner, runtime_error_),
         vector_(inner, runtime_error_) {}
@@ -58,6 +59,10 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
 
   hal::IColorGradeRenderer* color_grade_renderer() noexcept override {
     return inner_.color_grade_renderer() != nullptr ? &color_grade_ : nullptr;
+  }
+
+  hal::IClaheRenderer* clahe_renderer() noexcept override {
+    return inner_.clahe_renderer() != nullptr ? &clahe_ : nullptr;
   }
 
   hal::ICustomShaderRenderer* custom_shader_renderer() noexcept override {
@@ -206,6 +211,25 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
     std::atomic<core::ErrorCode>& error_slot_;
   };
 
+  class ObservingClahe final : public hal::IClaheRenderer {
+   public:
+    ObservingClahe(hal::IClaheRenderer* inner, std::atomic<core::ErrorCode>& error_slot)
+        : inner_(inner), error_slot_(error_slot) {}
+
+    core::Task<core::Expected<hal::RenderResult>> render(const hal::ClaheRequest& request,
+                                                         const core::VideoToken& token) override {
+      auto res = co_await inner_->render(request, token);
+      if (!res) {
+        record_runtime_fault(error_slot_, res.error());
+      }
+      co_return res;
+    }
+
+   private:
+    hal::IClaheRenderer* inner_;
+    std::atomic<core::ErrorCode>& error_slot_;
+  };
+
   class ObservingCustomShader final : public hal::ICustomShaderRenderer {
    public:
     ObservingCustomShader(hal::ICustomShaderRenderer* inner,
@@ -308,6 +332,7 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
   ObservingCompositor compositor_;
   ObservingColorConvert color_convert_;
   ObservingColorGrade color_grade_;
+  ObservingClahe clahe_;
   ObservingCustomShader custom_shader_;
   ObservingMask mask_;
   ObservingVector vector_;

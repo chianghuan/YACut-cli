@@ -118,6 +118,23 @@ struct ColorGradePushConstants {
 };
 static_assert(sizeof(ColorGradePushConstants) == 96);
 
+// clahe 计算与片元的 push constant，须与 shaders/clahe_*.{comp,frag} 的 layout 逐字节一致。
+struct ClahePushConstants {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t tiles_x = 8;
+  std::uint32_t tiles_y = 8;
+  float clip_limit = 2.0F;
+  float strength = 0.5F;
+  float global_blend = 0.25F;
+  std::uint32_t src_transfer = 0;
+  std::uint32_t dst_transfer = 0;
+  std::uint32_t pad0 = 0;
+  std::uint32_t pad1 = 0;
+  std::uint32_t pad2 = 0;
+};
+static_assert(sizeof(ClahePushConstants) == 48);
+
 // 一次提交所需的 Vulkan 对象组；由 Impl 池化复用，GPU 完成后才归还空闲表。
 struct CommandSlot {
   VkDevice device = VK_NULL_HANDLE;
@@ -131,6 +148,11 @@ struct CommandSlot {
   VkDeviceMemory ubo_memory = VK_NULL_HANDLE;
   void* ubo_mapped = nullptr;
   VkDeviceSize ubo_capacity = 0;
+
+  // CLAHE 按需懒创建的设备侧直方图 SSBO（256*128*4 字节）与 128x256 R32F CDF 纹理。
+  VkBuffer clahe_hist_buffer = VK_NULL_HANDLE;
+  VkDeviceMemory clahe_hist_memory = VK_NULL_HANDLE;
+  VulkanPlane clahe_cdf_plane{};
 
   ~CommandSlot();
 };
@@ -167,6 +189,8 @@ struct VulkanRenderer::Impl {
   VkDescriptorSetLayout set_layout_cc_2 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_cc_3 = VK_NULL_HANDLE;
   VkDescriptorSetLayout set_layout_cc_4 = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_clahe_hist = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_clahe_cdf = VK_NULL_HANDLE;
 
   VkPipelineLayout layout_nv12 = VK_NULL_HANDLE;
   VkPipelineLayout layout_yuv420p = VK_NULL_HANDLE;
@@ -175,6 +199,9 @@ struct VulkanRenderer::Impl {
   VkPipelineLayout layout_compose = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose_blend = VK_NULL_HANDLE;
   VkPipelineLayout layout_color_grade = VK_NULL_HANDLE;
+  VkPipelineLayout layout_clahe_hist = VK_NULL_HANDLE;
+  VkPipelineLayout layout_clahe_cdf = VK_NULL_HANDLE;
+  VkPipelineLayout layout_clahe_apply = VK_NULL_HANDLE;
 
   std::array<VkRenderPass, kFormatCount> rp_convert{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkRenderPass, kFormatCount> rp_compose{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -190,6 +217,11 @@ struct VulkanRenderer::Impl {
                                                          VK_NULL_HANDLE};
   std::array<VkPipeline, kFormatCount> pso_color_grade{VK_NULL_HANDLE, VK_NULL_HANDLE,
                                                        VK_NULL_HANDLE};
+  VkPipeline cps_clahe_hist = VK_NULL_HANDLE;
+  VkPipeline cps_clahe_cdf = VK_NULL_HANDLE;
+  std::array<VkPipeline, kFormatCount> pso_clahe_apply{VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                                       VK_NULL_HANDLE};
+  bool clahe_ready = false;
 
   std::mutex lut_mutex;
   Lut3DEntry dummy_lut{};

@@ -213,18 +213,22 @@ void validate_effect_source_fields(const json& fx_obj, const std::string& item_p
     if (!fbuiltin->is_string() || fbuiltin->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "builtin"), "INVALID_EFFECT_ENTRY",
                     "Effect 'builtin' must be a non-empty string.",
-                    "Supported builtin effects: \"color_grade\".");
+                    "Supported builtin effects: \"color_grade\", \"clahe\".");
     } else {
       out_builtin_str = fbuiltin->get<std::string>();
       if (!is_valid_builtin_effect(out_builtin_str)) {
         ctx.add_error(join_ptr(item_ptr, "builtin"), "UNKNOWN_BUILTIN_EFFECT",
                       "Unknown builtin effect '" + out_builtin_str + "'.",
-                      "Supported builtin effects: \"color_grade\".");
+                      "Supported builtin effects: \"color_grade\", \"clahe\".");
       }
     }
     if (flut != nullptr && !flut->is_null()) {
       const std::string lut_ptr = join_ptr(item_ptr, "lut");
-      if (!flut->is_string() || flut->get<std::string>().empty()) {
+      if (out_builtin_str != "color_grade") {
+        ctx.add_error(lut_ptr, "INVALID_EFFECT_ENTRY",
+                      "Effect 'lut' is only supported on builtin 'color_grade' effects.",
+                      "Remove 'lut' from builtin '" + out_builtin_str + "'.");
+      } else if (!flut->is_string() || flut->get<std::string>().empty()) {
         ctx.add_error(lut_ptr, "INVALID_EFFECT_ENTRY",
                       "Effect 'lut' must be a non-empty asset ID string.",
                       "Reference a .cube asset declared under '/assets'.");

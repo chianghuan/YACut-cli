@@ -23,6 +23,9 @@
 #include "yacut/platform/vulkan/vulkan_internal.hpp"
 
 // 由 glslangValidator 在构建期生成的内嵌 SPIR-V 着色器字节码。
+#include "clahe_apply_frag_spv.hpp"
+#include "clahe_cdf_comp_spv.hpp"
+#include "clahe_hist_comp_spv.hpp"
 #include "color_convert_nv12_frag_spv.hpp"
 #include "color_convert_rgb_frag_spv.hpp"
 #include "color_convert_vert_spv.hpp"
@@ -303,6 +306,26 @@ CommandSlot::~CommandSlot() {
     ubo_memory = VK_NULL_HANDLE;
   }
   ubo_capacity = 0;
+  if (clahe_cdf_plane.view != VK_NULL_HANDLE) {
+    vkDestroyImageView(device, clahe_cdf_plane.view, nullptr);
+    clahe_cdf_plane.view = VK_NULL_HANDLE;
+  }
+  if (clahe_cdf_plane.image != VK_NULL_HANDLE) {
+    vkDestroyImage(device, clahe_cdf_plane.image, nullptr);
+    clahe_cdf_plane.image = VK_NULL_HANDLE;
+  }
+  if (clahe_cdf_plane.memory != VK_NULL_HANDLE) {
+    vkFreeMemory(device, clahe_cdf_plane.memory, nullptr);
+    clahe_cdf_plane.memory = VK_NULL_HANDLE;
+  }
+  if (clahe_hist_buffer != VK_NULL_HANDLE) {
+    vkDestroyBuffer(device, clahe_hist_buffer, nullptr);
+    clahe_hist_buffer = VK_NULL_HANDLE;
+  }
+  if (clahe_hist_memory != VK_NULL_HANDLE) {
+    vkFreeMemory(device, clahe_hist_memory, nullptr);
+    clahe_hist_memory = VK_NULL_HANDLE;
+  }
   if (fence != VK_NULL_HANDLE) {
     vkDestroyFence(device, fence, nullptr);
   }
@@ -484,6 +507,97 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   if (mod_comp_blend_fs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_comp_blend_fs, nullptr);
   if (mod_color_grade_fs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_color_grade_fs, nullptr);
 
+  // 初始化 CLAHE（2x Compute + 1x Fragment），仅依赖 has_compute；失败不影响主渲染器 ready。
+  if (ok && ctx_impl->has_compute) {
+    std::array<VkDescriptorSetLayoutBinding, 2> hist_bindings{};
+    hist_bindings[0].binding = 0U;
+    hist_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    hist_bindings[0].descriptorCount = 1;
+    hist_bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    hist_bindings[1].binding = 1U;
+    hist_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    hist_bindings[1].descriptorCount = 1;
+    hist_bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo hist_dsl{};
+    hist_dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    hist_dsl.bindingCount = static_cast<std::uint32_t>(hist_bindings.size());
+    hist_dsl.pBindings = hist_bindings.data();
+    vkCreateDescriptorSetLayout(dev, &hist_dsl, nullptr, &set_layout_clahe_hist);
+
+    std::array<VkDescriptorSetLayoutBinding, 2> cdf_bindings{};
+    cdf_bindings[0].binding = 0U;
+    cdf_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    cdf_bindings[0].descriptorCount = 1;
+    cdf_bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    cdf_bindings[1].binding = 1U;
+    cdf_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    cdf_bindings[1].descriptorCount = 1;
+    cdf_bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo cdf_dsl{};
+    cdf_dsl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    cdf_dsl.bindingCount = static_cast<std::uint32_t>(cdf_bindings.size());
+    cdf_dsl.pBindings = cdf_bindings.data();
+    vkCreateDescriptorSetLayout(dev, &cdf_dsl, nullptr, &set_layout_clahe_cdf);
+
+    if (set_layout_clahe_hist != VK_NULL_HANDLE && set_layout_clahe_cdf != VK_NULL_HANDLE) {
+      layout_clahe_hist = create_pipeline_layout(dev, set_layout_clahe_hist,
+                                                 VK_SHADER_STAGE_COMPUTE_BIT,
+                                                 sizeof(ClahePushConstants));
+      layout_clahe_cdf = create_pipeline_layout(dev, set_layout_clahe_cdf,
+                                                VK_SHADER_STAGE_COMPUTE_BIT,
+                                                sizeof(ClahePushConstants));
+      layout_clahe_apply = create_pipeline_layout(dev, set_layout_2, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                                  sizeof(ClahePushConstants));
+    }
+
+    if (layout_clahe_hist != VK_NULL_HANDLE && layout_clahe_cdf != VK_NULL_HANDLE &&
+        layout_clahe_apply != VK_NULL_HANDLE) {
+      VkShaderModule mod_hist = vk_create_shader_module(
+          dev, kSpvClaheHistComp, sizeof(kSpvClaheHistComp) / sizeof(std::uint32_t));
+      VkShaderModule mod_cdf = vk_create_shader_module(
+          dev, kSpvClaheCdfComp, sizeof(kSpvClaheCdfComp) / sizeof(std::uint32_t));
+      VkShaderModule mod_apply_vs = vk_create_shader_module(
+          dev, kSpvColorConvertVert, sizeof(kSpvColorConvertVert) / sizeof(std::uint32_t));
+      VkShaderModule mod_apply_fs = vk_create_shader_module(
+          dev, kSpvClaheApplyFrag, sizeof(kSpvClaheApplyFrag) / sizeof(std::uint32_t));
+
+      if (mod_hist != VK_NULL_HANDLE && mod_cdf != VK_NULL_HANDLE &&
+          mod_apply_vs != VK_NULL_HANDLE && mod_apply_fs != VK_NULL_HANDLE) {
+        VkComputePipelineCreateInfo hist_ci{};  // NOLINT(bugprone-invalid-enum-default-initialization)
+        hist_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        hist_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        hist_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        hist_ci.stage.module = mod_hist;
+        hist_ci.stage.pName = "main";
+        hist_ci.layout = layout_clahe_hist;
+        vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &hist_ci, nullptr, &cps_clahe_hist);
+
+        VkComputePipelineCreateInfo cdf_ci{};  // NOLINT(bugprone-invalid-enum-default-initialization)
+        cdf_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        cdf_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cdf_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cdf_ci.stage.module = mod_cdf;
+        cdf_ci.stage.pName = "main";
+        cdf_ci.layout = layout_clahe_cdf;
+        vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cdf_ci, nullptr, &cps_clahe_cdf);
+
+        bool apply_ok = (cps_clahe_hist != VK_NULL_HANDLE && cps_clahe_cdf != VK_NULL_HANDLE);
+        for (std::size_t f = 0; apply_ok && f < kFormatCount; ++f) {
+          pso_clahe_apply[f] = create_graphics_pipeline(
+              dev, rp_convert[f], layout_clahe_apply, mod_apply_vs, mod_apply_fs,
+              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, false, hal::BlendMode::source_over);
+          apply_ok = (pso_clahe_apply[f] != VK_NULL_HANDLE);
+        }
+        clahe_ready = apply_ok;
+      }
+
+      if (mod_hist != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_hist, nullptr);
+      if (mod_cdf != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_cdf, nullptr);
+      if (mod_apply_vs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_apply_vs, nullptr);
+      if (mod_apply_fs != VK_NULL_HANDLE) vkDestroyShaderModule(dev, mod_apply_fs, nullptr);
+    }
+  }
+
   ready = ok;
   if (ready) {
     custom_shader = create_custom_shader_renderer(ctx, *this);
@@ -521,10 +635,13 @@ VulkanRenderer::Impl::~Impl() {
       }
       if (pso_compose_blend[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_compose_blend[f], nullptr);
       if (pso_color_grade[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_color_grade[f], nullptr);
+      if (pso_clahe_apply[f] != VK_NULL_HANDLE) vkDestroyPipeline(dev, pso_clahe_apply[f], nullptr);
       if (rp_convert[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_convert[f], nullptr);
       if (rp_compose[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose[f], nullptr);
       if (rp_compose_load[f] != VK_NULL_HANDLE) vkDestroyRenderPass(dev, rp_compose_load[f], nullptr);
     }
+    if (cps_clahe_hist != VK_NULL_HANDLE) vkDestroyPipeline(dev, cps_clahe_hist, nullptr);
+    if (cps_clahe_cdf != VK_NULL_HANDLE) vkDestroyPipeline(dev, cps_clahe_cdf, nullptr);
     if (layout_nv12 != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_nv12, nullptr);
     if (layout_yuv420p != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuv420p, nullptr);
     if (layout_yuva != VK_NULL_HANDLE) vkDestroyPipelineLayout(dev, layout_yuva, nullptr);
@@ -536,12 +653,27 @@ VulkanRenderer::Impl::~Impl() {
     if (layout_color_grade != VK_NULL_HANDLE) {
       vkDestroyPipelineLayout(dev, layout_color_grade, nullptr);
     }
+    if (layout_clahe_hist != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(dev, layout_clahe_hist, nullptr);
+    }
+    if (layout_clahe_cdf != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(dev, layout_clahe_cdf, nullptr);
+    }
+    if (layout_clahe_apply != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(dev, layout_clahe_apply, nullptr);
+    }
     if (set_layout_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_1, nullptr);
     if (set_layout_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_2, nullptr);
     if (set_layout_cc_1 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_1, nullptr);
     if (set_layout_cc_2 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_2, nullptr);
     if (set_layout_cc_3 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_3, nullptr);
     if (set_layout_cc_4 != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(dev, set_layout_cc_4, nullptr);
+    if (set_layout_clahe_hist != VK_NULL_HANDLE) {
+      vkDestroyDescriptorSetLayout(dev, set_layout_clahe_hist, nullptr);
+    }
+    if (set_layout_clahe_cdf != VK_NULL_HANDLE) {
+      vkDestroyDescriptorSetLayout(dev, set_layout_clahe_cdf, nullptr);
+    }
     for (Lut3DEntry& entry : lut3d_cache) {
       vk_destroy_lut3d_entry(dev, entry);
     }
@@ -619,11 +751,15 @@ CommandSlot* VulkanRenderer::Impl::acquire_slot() {
     return nullptr;
   }
 
-  std::array<VkDescriptorPoolSize, 2> pool_sizes{};
+  std::array<VkDescriptorPoolSize, 4> pool_sizes{};
   pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   pool_sizes[0].descriptorCount = kMaxLayerCount * 5U;
   pool_sizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   pool_sizes[1].descriptorCount = 16U;
+  pool_sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  pool_sizes[2].descriptorCount = 8U;
+  pool_sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+  pool_sizes[3].descriptorCount = 8U;
 
   VkDescriptorPoolCreateInfo dp_info{};
   dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -687,6 +823,10 @@ hal::IGpuContext& VulkanRenderer::context() noexcept { return context_; }
 
 hal::ICustomShaderRenderer* VulkanRenderer::custom_shader_renderer() noexcept {
   return (impl_ != nullptr) ? impl_->custom_shader.get() : nullptr;
+}
+
+hal::IClaheRenderer* VulkanRenderer::clahe_renderer() noexcept {
+  return (valid() && impl_ != nullptr && impl_->clahe_ready) ? this : nullptr;
 }
 
 void VulkanRenderer::reset_pools() noexcept {
