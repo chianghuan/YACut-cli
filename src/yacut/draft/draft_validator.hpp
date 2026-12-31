@@ -43,6 +43,10 @@ struct ValidationOptions {
   std::string resource_root;
   bool check_asset_files = false;
   bool require_bundled_fonts = false;
+  // 已在宿主 EffectPackageRegistry 注册的逻辑特效包 ID 列表；
+  // transitions[].asset / clips[].effects[].asset 若既未在 assets{} 声明又不在此列表中，
+  // 将直接报 UNKNOWN_EFFECT_ASSET error，避免运行期静默降级。
+  std::vector<std::string> registered_effect_packages;
 };
 
 YACUT_API ValidationReport validate_draft_json(std::string_view json_text,

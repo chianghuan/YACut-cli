@@ -201,6 +201,7 @@ struct ValidatorContext {
   std::optional<PathResolver> path_resolver;
   std::unordered_set<std::string> declared_assets;
   std::unordered_map<std::string, AssetKind> asset_kinds;
+  std::unordered_set<std::string> registered_effect_packages;
   std::unordered_map<std::string, bool> asset_license_ack;
   std::unordered_map<std::string, std::string> asset_paths;
   bool enforce_known_fields = true;
@@ -251,6 +252,8 @@ struct ValidatorContext {
     if (!opts.resource_root.empty()) {
       path_resolver.emplace(opts.resource_root);
     }
+    registered_effect_packages.insert(opts.registered_effect_packages.begin(),
+                                      opts.registered_effect_packages.end());
   }
 
   void add_issue(ValidationSeverity sev, std::string path, std::string code, std::string message,

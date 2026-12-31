@@ -13,16 +13,14 @@
 | 序号 | 优先级 | 难度 / 清晰度 | 工作项 | 核心内容 / 落点 |
 | :---: | :---: | :--- | :--- | :--- |
 | 1 | **P0** | ★☆☆☆☆ 极清晰（单点 Bug） | `player.cpp:361` 挂起恢复死锁修复 | `YACutPlayer::Impl::shutdown` 改为 `abort_in_flight(!preserve_shared_pipeline)`，补齐 `suspend(light)->resume->play`（含音轨）回归单测（P0-3） |
-| 2 | **P1** | ★☆☆☆☆ 极清晰（单点校验） | `draft_validator` 未注册特效包强校验 | 未在 `assets{}` / `EffectPackageRegistry` 声明注册的 `transitions[].asset` / `clips[].effects[].asset` 在 `validate` 报 `UNKNOWN_EFFECT_ASSET` error（P1-8） |
-| 3 | **P1** | ★☆☆☆☆ 极清晰（单点 CLI） | `yacut export --lufs <target\|none>` | `src/yacut/cli/cmd_draft.cpp` 增加显式响度覆盖选项，并同步 README 示例为含 `-14 LUFS` 的标准预设（P1-8） |
-| 4 | **P1** | ★★☆☆☆ 清晰（前后端小闭环） | Review Deck 画布 `hit_test` 拾取与视觉批注快照 | 接通已有 `editor_->hit_test()` 绑定 `clip_id` 便签；画框/套索批注自动落盘带笔迹 PNG（`annotated_image_path`）供 VLM 读图（P1-3） |
-| 5 | **P1** | ★★☆☆☆ 清晰（桌面/Web 交互） | Review Deck `--watch` 热重载、A/B 对比、安全区与画布工具 | 文件变更防抖热更（保留播放头 + 容错 HUD）、修改前后 A/B 对比、平台安全区叠层、接通画幅比例/背景/封面预留槽位（P1-3） |
-| 6 | **P1** | ★★☆☆☆ 清晰（资产制作） | 随包外部 `.yafx` 通用特效库扩充 | 扩充随预编译包 `share/yacut/effects/` 分发的通用转场/滤镜包（方向擦除、闪白等基础包）并统一通过 `effect check` 校验（P1-8） |
-| 7 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
-| 8 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
-| 9 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
-| 10 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 高阶色彩科学调色与绿/蓝幕 Chroma Key | Log/Oklab 色阶与曲线、Auto Exposure/WB、跨镜头 Shot Match、CLAHE 防闪烁策略与绿/蓝幕 Chroma Key（含 Despill/羽化）（P1-5） |
-| 11 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
+| 2 | **P1** | ★★☆☆☆ 清晰（前后端小闭环） | Review Deck 画布 `hit_test` 拾取与视觉批注快照 | 接通已有 `editor_->hit_test()` 绑定 `clip_id` 便签；画框/套索批注自动落盘带笔迹 PNG（`annotated_image_path`）供 VLM 读图（P1-3） |
+| 3 | **P1** | ★★☆☆☆ 清晰（桌面/Web 交互） | Review Deck `--watch` 热重载、A/B 对比、安全区与画布工具 | 文件变更防抖热更（保留播放头 + 容错 HUD）、修改前后 A/B 对比、平台安全区叠层、接通画幅比例/背景/封面预留槽位（P1-3） |
+| 4 | **P1** | ★★☆☆☆ 清晰（资产制作） | 随包外部 `.yafx` 通用特效库扩充 | 扩充随预编译包 `share/yacut/effects/` 分发的通用转场/滤镜包（方向擦除、闪白等基础包）并统一通过 `effect check` 校验（P1-8） |
+| 5 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop，顺手从 `kCommandReferenceMarkdown` 自动生成 `yacut.1` man page）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
+| 6 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
+| 7 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
+| 8 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 高阶色彩科学调色与绿/蓝幕 Chroma Key | Log/Oklab 色阶与曲线、Auto Exposure/WB、跨镜头 Shot Match、CLAHE 防闪烁策略与绿/蓝幕 Chroma Key（含 Despill/羽化）（P1-5） |
+| 9 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
 
 ---
 
@@ -38,7 +36,7 @@
 | **P1-5** | **高级色彩能力与色度抠像（Color Grading & Chroma Key）** | 落地 Log/Oklab 空间高阶直方图调色（色阶/曲线、镜头间 Shot Match、自动曝光/白平衡、CLAHE 去雾、防闪烁 2-Pass/LUT 策略）与绿/蓝幕 Chroma Key（含 Despill 与羽化，详见 [advanced_color_grading_design.md](advanced_color_grading_design.md)） | 为 AI 自动成片补齐多机位统一影调、参考图一键仿色与专业绿幕合成能力 |
 | **P1-6** | **图形/视觉与音视频算法插件体系（Graphic & AV Algorithms）** | 按 [platform_av_algorithm_matrix.md](platform_av_algorithm_matrix.md) 与 [external_plugin_design.md](external_plugin_design.md) 的商用许可红线，通过外部算法插件/平台原生框架接入人像与主体抠图（Alpha Matting）、目标跟踪/稳像配准、OCR 与语音降噪/STT/TTS | 严守核心引擎零 GPL/CC-BY-NC 污染，按需扩展高阶视觉/音频智能剪辑能力 |
 | **P1-7** | **`inspect-video` 视觉与动效诊断增强（✅ 已落地）** | 已落地 `--show-bounds` / `--safe-area` / `--crop` 图层锚点叠层、`--onion` 洋葱皮轨迹图、`--detect-scenes` 与 `--contact-sheet auto --by-scene` / 多点 `--at` 拼图 | 已补齐 Agent 无头自检的多图层空间定位、关键帧缓动核验与低 Token 场景/关键点拼图能力 |
-| **P1-8** | **Agent CLI 实测摩擦消解（🟡 BPM/鼓点与波形诊断已落地；待补 `export --lufs` 与随包 `.yafx` 强校验）** | `audio analyze` 鼓点/BPM/Drop 检测与草稿 `audio at` / `--waveform` 诊断图已合入；剩余：`export` 新增 `--lufs <target\|none>` 覆盖参数并对齐 README 示例、扩充随预编译包分发的外部通用 `.yafx` 包并将未注册特效包收紧为 `validate` 报错 | 消除 Preset 响度漏归一及 `P0-2` 落地前外部预置转场包不足/隐性回退硬切的实测摩擦 |
+| **P1-8** | **Agent CLI 实测摩擦消解（🟡 鼓点/波形、`export --lufs` 与 `UNKNOWN_EFFECT_ASSET` 已落地；仅剩随包 `.yafx` 通用库）** | `audio analyze` 鼓点/BPM/Drop 检测、草稿 `audio at`/`--waveform`、`export --lufs <target\|none>`（含 README `-14 LUFS` 预设对齐）与 `draft_validator` `UNKNOWN_EFFECT_ASSET` 强校验均已合入；剩余：扩充随预编译包 `share/yacut/effects/` 分发的通用 `.yafx` 基础包 | 消除 Preset 响度漏归一、未声明特效名静默回退与常规基础转场重复手写摩擦 |
 | **P1-9** | **✅ Agent 上下文瘦身（初步，已落地）** | 已完成 `YACut-plugin` Skill 体系结构性拆分与高密度压缩（`194.9 → 138.63 KiB`，`SKILL.md 10.50 KiB`）、`scripts/check-skills.mjs` 自动化质检（`0 error / 0 warning`）、步骤级按需条件加载与 4 级 `video-inspect` 感知漏斗（更深度的接触表 VLM 瓦片压缩与 Subagent 隔离归入 [roadmap.md](roadmap.md) 支柱 ⑩ 持续演进） | 显著降低主 Agent 剪辑上下文占用与多轮漂移风险，为持续演进打下自动化质检基线 |
 | **P1-10** | **增量编辑命令与撤销/重做栈（Undo / Redo）** | 落地结构化草稿增量编辑命令 API 与可回溯 Undo/Redo 历史栈（覆盖 L1 参数微调与 L2 轨道/片段变更，兼容 AI 迭代回滚与交互式宿主编辑） | 提升多轮迭代与交互式编辑的安全感与效率，支持一键回退至任意历史版本 |
 
@@ -152,15 +150,13 @@
 
 ---
 
-## P1-8：Agent CLI 实测摩擦消解（🟡 鼓点/BPM 检测 ✅；待补 `export --lufs` 与随包 `.yafx` 强校验 ⏳）
+## P1-8：Agent CLI 实测摩擦消解（🟡 鼓点/BPM、`export --lufs` 与 `UNKNOWN_EFFECT_ASSET` ✅；仅剩随包 `.yafx` 库 ⏳）
 
 ### 核心交付
 1. **✅ `yacut audio analyze --beats` 音乐节拍与能量突变检测（已落地）**（`src/yacut/core/dsp/beat_detector.cpp`、`media_audio_analyze.cpp`）：已实现纯 C++ Spectral Flux Onset + BPM / Beat Grid 与 Drop 检测，输出 `beats_analyzed`、`estimated_bpm`、`bpm_confidence`、`beat_timestamps_ms[]` 与 `energy_drops_ms[]`。
-2. **⏳ `yacut export --lufs <target|none>` 显式响度覆盖与文档示例对齐（待完成）**（`src/yacut/cli/cmd_draft.cpp`）：
-   - 为 `yacut export` 增加 `--lufs <number|none>` 选项（如 `--lufs -14`、`--lufs -16`、`--lufs none`）以按需覆盖 Preset 默认响度策略；同步将仓库 `README.md` / `README.en.md` 快速上手示例从不做响度归一的 `web_compat_h264` 切换为含 `-14 LUFS` 归一的标准交付预设（如 `youtube_1080p_sdr`）。
-3. **⏳ 官方随包外部 `.yafx` 库扩充与未注册特效包强校验（待完成）**：
-   - 将通用高质量外部 `.yafx` 转场与滤镜随预编译发行包 `share/yacut/effects/` 一并分发；
-   - 收紧 `draft_validator` 与 `draft_compiler`：当草稿 `transitions[].asset` 或 `clips[].effects[].asset` 引用了未声明/未注册的包 ID 时，在 `yacut validate` 阶段直接报 `UNKNOWN_EFFECT_ASSET` error，消除“运行期静默回退硬切仅留一行 warning”的隐性降级。
+2. **✅ `yacut export --lufs <target|none>` 显式响度覆盖与文档示例对齐（已落地）**（`src/yacut/cli/cmd_draft.cpp`、`cmd_info.cpp`、`README.md`、`README.en.md`）：已支持 `--lufs <dB|none>` 覆盖 Preset 默认响度目标，并将 README 快速上手示例对齐为含 `-14 LUFS` 的 `youtube_1080p_sdr`。
+3. **✅ `draft_validator` 未注册特效包强校验（已落地）**（`src/yacut/draft/draft_validator*.{hpp,cpp}`）：`transitions[].asset` 与 `clips[].effects[].asset` 若既未在 `assets{}` 声明又不在 `ValidationOptions::registered_effect_packages` 中，直接在 `validate` 阶段报 `UNKNOWN_EFFECT_ASSET` error。
+4. **⏳ 官方随包外部 `.yafx` 库扩充（待完成）**：将通用高质量外部 `.yafx` 转场与滤镜随预编译发行包 `share/yacut/effects/` 一并分发，并统一通过 `yacut effect check` 校验。
 
 ---
 

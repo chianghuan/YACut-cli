@@ -137,7 +137,18 @@ double validate_clip_media_playback(const json& clip_obj, const std::string& cli
 
 void validate_bound_effect_asset_kind(const std::string& asset_ref, const std::string& asset_ptr,
                                       ValidatorContext& ctx) {
-  if (asset_ref.empty() || ctx.declared_assets.count(asset_ref) == 0U) {
+  if (asset_ref.empty()) {
+    return;
+  }
+  if (ctx.declared_assets.count(asset_ref) == 0U) {
+    if (ctx.registered_effect_packages.count(asset_ref) == 0U) {
+      ctx.add_error(
+          asset_ptr, "UNKNOWN_EFFECT_ASSET",
+          "Effect asset '" + asset_ref +
+              "' is neither declared in 'assets' nor registered in EffectPackageRegistry.",
+          "Declare a .yafx archive or bare effect directory path under '/assets/" + asset_ref +
+              "', or reference a registered package_id.");
+    }
     return;
   }
   const auto ak_it = ctx.asset_kinds.find(asset_ref);

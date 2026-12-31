@@ -994,3 +994,75 @@ TEST(YacutCli, AudioAnalyzeJson) {
       run_cli_process({"audio", "analyze", av_mp4, "--peak-ms", "0", "--json"});
   ASSERT_EQ(bad_opt.exit_code, 2);
 }
+
+TEST(YacutCli, ExportLufsOverrideAndUnknownEffectValidation) {
+  TempDirGuard tmp("lufs_and_fx");
+  const std::filesystem::path draft_path = tmp.dir / "short_av.json";
+  write_file_text(draft_path, make_short_draft_json("BigBuckBunny-720p-av.mp4"));
+
+  // 1) Invalid --lufs values -> exit 2 (usage_error).
+  const ProcessResult bad_str = run_cli_process({
+      "export", draft_path.generic_string(), "-o", (tmp.dir / "bad1.mp4").generic_string(),
+      "--lufs", "not_a_number", "--resource-root", sample_media_root(), "--json"});
+  EXPECT_EQ(bad_str.exit_code, 2);
+
+  const ProcessResult bad_range = run_cli_process({
+      "export", draft_path.generic_string(), "-o", (tmp.dir / "bad2.mp4").generic_string(),
+      "--lufs", "5", "--resource-root", sample_media_root(), "--json"});
+  EXPECT_EQ(bad_range.exit_code, 2);
+
+  // 2) Valid --lufs -16 and --lufs none overrides succeed cleanly.
+#if YACUT_ALLOW_GPL_CODECS
+  const std::string preset = "web_compat_h264";
+  const std::string ext = ".mp4";
+#else
+  const std::string preset = "proxy_prores";
+  const std::string ext = ".mov";
+#endif
+  const std::filesystem::path out_norm = tmp.dir / ("out_lufs16" + ext);
+  const ProcessResult ok_norm = run_cli_process({
+      "export", draft_path.generic_string(), "-o", out_norm.generic_string(), "--preset", preset,
+      "--lufs", "-16", "--resource-root", sample_media_root(), "--json"});
+  ASSERT_EQ(ok_norm.exit_code, 0);
+  ASSERT_TRUE(std::filesystem::exists(out_norm));
+
+  const std::filesystem::path out_none = tmp.dir / ("out_lufs_none" + ext);
+  const ProcessResult ok_none = run_cli_process({
+      "export", draft_path.generic_string(), "-o", out_none.generic_string(), "--preset", preset,
+      "--lufs", "none", "--resource-root", sample_media_root(), "--json"});
+  ASSERT_EQ(ok_none.exit_code, 0);
+  ASSERT_TRUE(std::filesystem::exists(out_none));
+
+  // 3) `yacut validate` rejects undeclared effect asset with UNKNOWN_EFFECT_ASSET.
+  const std::filesystem::path bad_fx_draft = tmp.dir / "unknown_fx.json";
+  write_file_text(bad_fx_draft, R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {"v1": {"path": "BigBuckBunny-720p.mp4"}},
+    "tracks": [{
+      "id": "t1",
+      "kind": "video",
+      "clips": [{
+        "id": "c1",
+        "type": "video",
+        "asset": "v1",
+        "timeline": {"start": 0, "end": 1000},
+        "source": {"in": 0},
+        "effects": [{"id": "fx1", "asset": "nonexistent_fx"}]
+      }]
+    }]
+  })json");
+  const ProcessResult val_res = run_cli_process({
+      "validate", bad_fx_draft.generic_string(), "--resource-root", sample_media_root(), "--json"});
+  EXPECT_EQ(val_res.exit_code, 3);
+  const json val_json = json::parse(val_res.stdout_text);
+  EXPECT_FALSE(val_json.at("ok").get<bool>());
+  bool found_unknown_fx = false;
+  for (const auto& issue : val_json.at("data").at("issues")) {
+    if (issue.value("code", "") == "UNKNOWN_EFFECT_ASSET") {
+      found_unknown_fx = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_unknown_fx);
+}

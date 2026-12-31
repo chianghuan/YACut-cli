@@ -691,3 +691,56 @@ TEST(DraftValidator, RejectsTextAndSubtitlesMissingBundledFontAsset) {
   EXPECT_FALSE(burn_rep.ok());
   EXPECT_TRUE(has_issue(burn_rep, ValidationSeverity::error, "MISSING_FONT_ASSET", "/tracks/0"));
 }
+
+TEST(DraftValidator, UnknownEffectAssetRejectedUnlessDeclaredOrRegistered) {
+  constexpr std::string_view kUndeclaredFx = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "v1": {"path": "media/a.mp4"},
+      "v2": {"path": "media/b.mp4"}
+    },
+    "tracks": [{
+      "id": "t1",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c1",
+          "type": "video",
+          "asset": "v1",
+          "timeline": {"start": 0, "end": 2000},
+          "source": {"in": 0},
+          "effects": [{"id": "fx1", "asset": "hallucinated_blur"}]
+        },
+        {
+          "id": "c2",
+          "type": "video",
+          "asset": "v2",
+          "timeline": {"start": 2000, "end": 4000},
+          "source": {"in": 0}
+        }
+      ],
+      "transitions": [{
+        "id": "tr1",
+        "from_clip": "c1",
+        "to_clip": "c2",
+        "duration": 500,
+        "asset": "hallucinated_wipe"
+      }]
+    }]
+  })json";
+
+  // 1) Undeclared & unregistered effect/transition assets must fail with UNKNOWN_EFFECT_ASSET.
+  const ValidationReport rep_fail = validate_draft_json(kUndeclaredFx);
+  EXPECT_FALSE(rep_fail.ok());
+  EXPECT_TRUE(has_issue(rep_fail, ValidationSeverity::error, "UNKNOWN_EFFECT_ASSET",
+                        "/tracks/0/clips/0/effects/0/asset"));
+  EXPECT_TRUE(has_issue(rep_fail, ValidationSeverity::error, "UNKNOWN_EFFECT_ASSET",
+                        "/tracks/0/transitions/0/asset"));
+
+  // 2) Explicitly registered logical package IDs pass validation.
+  ValidationOptions reg_opts;
+  reg_opts.registered_effect_packages = {"hallucinated_blur", "hallucinated_wipe"};
+  const ValidationReport rep_reg = validate_draft_json(kUndeclaredFx, reg_opts);
+  EXPECT_TRUE(rep_reg.ok());
+}

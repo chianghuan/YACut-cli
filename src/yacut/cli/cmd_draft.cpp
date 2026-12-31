@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/parse_number.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
 #include "yacut/draft/draft_validator.hpp"
@@ -589,6 +590,8 @@ ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args) {
   std::optional<std::uint32_t> height;
   std::optional<core::RationalFps> fps;
   std::optional<std::uint64_t> bitrate;
+  bool lufs_override_set = false;
+  std::optional<float> lufs_override;
   std::optional<std::int64_t> in_ms;
   std::optional<std::int64_t> out_ms;
   std::optional<editor::SubtitleExportMode> subtitle_mode;
@@ -606,7 +609,7 @@ ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args) {
     } else if (arg == "--help" || arg == "-h") {
       ctx.write_stdout(
           "Usage: yacut export <draft.json> -o <out> [--workflow <id>] [--preset <id>]\n"
-          "  [--width N] [--height N] [--fps N/D] [--bitrate N]\n"
+          "  [--width N] [--height N] [--fps N/D] [--bitrate N] [--lufs <target|none>]\n"
           "  [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu]\n"
           "  [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt]\n"
           "  [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>]\n"
@@ -641,6 +644,23 @@ ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args) {
       if (!bitrate.has_value() || *bitrate == 0ULL) {
         return ctx.emit_error(json_any, "export", "invalid_argument", "invalid --bitrate value",
                               ExitCode::usage_error);
+      }
+    } else if (arg == "--lufs" && i + 1 < args.size()) {
+      const std::string& raw_lufs = args[++i];
+      if (raw_lufs == "none" || raw_lufs == "off") {
+        lufs_override_set = true;
+        lufs_override = std::nullopt;
+      } else {
+        double parsed_lufs = 0.0;
+        if (!core::parse_finite_double(raw_lufs, parsed_lufs) || parsed_lufs > 0.0 ||
+            parsed_lufs < -70.0) {
+          return ctx.emit_error(
+              json_any, "export", "invalid_argument",
+              "invalid --lufs value (expected number in [-70, 0] or 'none')",
+              ExitCode::usage_error);
+        }
+        lufs_override_set = true;
+        lufs_override = static_cast<float>(parsed_lufs);
       }
     } else if (arg == "--in" && i + 1 < args.size()) {
       in_ms = parse_integer<std::int64_t>(args[++i]);
@@ -763,6 +783,9 @@ ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args) {
   if (bitrate.has_value()) {
     export_cfg.video.rate_control.mode = hal::VideoRateControlMode::vbr;
     export_cfg.video.rate_control.target_bitrate_bps = *bitrate;
+  }
+  if (lufs_override_set) {
+    export_cfg.audio.target_lufs = lufs_override;
   }
   if (in_ms.has_value()) export_cfg.export_in = std::chrono::milliseconds(*in_ms);
   if (out_ms.has_value()) export_cfg.export_out = std::chrono::milliseconds(*out_ms);

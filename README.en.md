@@ -126,10 +126,10 @@ cmake --build build
 ./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
 
 # 2) Validate a declarative draft against an export preset
-./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset web_compat_h264 --json
+./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset youtube_1080p_sdr --json
 
 # 3) Export offline (streams JSONL progress)
-./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset web_compat_h264 --json
+./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset youtube_1080p_sdr --json
 ```
 
 <details>
@@ -161,7 +161,7 @@ cmake --build build
 ```cpp
 // Run the same CLI protocol in-process inside a mobile/desktop app (no subprocesses)
 yacut::cli::CliSession session({.working_dir = workspace, .sandbox_root = workspace, .default_json = true});
-auto res = session.run_command("export draft.json -o out.mp4 --preset web_compat_h264");
+auto res = session.run_command("export draft.json -o out.mp4 --preset youtube_1080p_sdr");
 ```
 
 </details>
