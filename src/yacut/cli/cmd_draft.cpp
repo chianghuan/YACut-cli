@@ -354,10 +354,14 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
                               arg_name == "lut_space" || arg_name == "lut_intensity" ||
                               arg_name == "intensity");
           if (!known) {
-            push_validate_issue(issues, errors, warnings, "error", base_path + "/" + arg_name,
-                                "UNKNOWN_EFFECT_ARG",
-                                "unknown arg '" + arg_name + "' for builtin effect 'color_grade'",
-                                std::string(kValidHint));
+            std::string arg_path = base_path;
+            arg_path.push_back('/');
+            arg_path += arg_name;
+            std::string msg = "unknown arg '";
+            msg += arg_name;
+            msg += "' for builtin effect 'color_grade'";
+            push_validate_issue(issues, errors, warnings, "error", std::move(arg_path),
+                                "UNKNOWN_EFFECT_ARG", std::move(msg), std::string(kValidHint));
             continue;
           }
           if (arg_name == "lut_space") {

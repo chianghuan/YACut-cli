@@ -582,7 +582,9 @@ Expected<ChromaKeyAnalysisResult> analyze_chroma_key(std::span<const ColorFrameV
   for (const auto& sp : border_samples) {
     const int bx = to_bin(sp.cb);
     const int by = to_bin(sp.cr);
-    const std::size_t idx = static_cast<std::size_t>(by * kGrid + bx);
+    const std::size_t idx =
+        static_cast<std::size_t>(by) * static_cast<std::size_t>(kGrid) +
+        static_cast<std::size_t>(bx);
     all_hist[idx] += 1.0F;
     if (sp.chroma > 0.08F) {
       sat_hist[idx] += (0.5F + sp.chroma * 4.0F);
@@ -606,7 +608,10 @@ Expected<ChromaKeyAnalysisResult> analyze_chroma_key(std::span<const ColorFrameV
           const int ny = by + dy;
           if (nx >= 0 && nx < kGrid && ny >= 0 && ny < kGrid) {
             const float w = (dx == 0 && dy == 0) ? 2.0F : 1.0F;
-            score += w * active_hist[static_cast<std::size_t>(ny * kGrid + nx)];
+            const std::size_t nidx =
+                static_cast<std::size_t>(ny) * static_cast<std::size_t>(kGrid) +
+                static_cast<std::size_t>(nx);
+            score += w * active_hist[nidx];
           }
         }
       }

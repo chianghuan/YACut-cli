@@ -268,7 +268,7 @@ ExitCode cmd_color_analyze(CliContext& ctx, const std::vector<std::string>& args
                               "invalid --samples value (expected integer in 1..256)",
                               ExitCode::usage_error);
       }
-      explicit_samples = *val;
+      explicit_samples = val;
     } else if (arg == "--at" && i + 1 < args.size()) {
       const auto val = parse_integer<std::int64_t>(args[++i]);
       if (!val.has_value() || *val < 0) {
@@ -276,7 +276,7 @@ ExitCode cmd_color_analyze(CliContext& ctx, const std::vector<std::string>& args
                               "invalid --at value (expected non-negative ms)",
                               ExitCode::usage_error);
       }
-      at_ms = *val;
+      at_ms = val;
     } else if (arg == "--chroma-key") {
       do_chroma_key = true;
     } else if (arg == "--keyframes") {
@@ -477,7 +477,7 @@ ExitCode cmd_color_match(CliContext& ctx, const std::vector<std::string>& args) 
                               "invalid --src-at value (expected non-negative ms)",
                               ExitCode::usage_error);
       }
-      src_at_ms = *val;
+      src_at_ms = val;
     } else if (arg == "--ref-at" && i + 1 < args.size()) {
       const auto val = parse_integer<std::int64_t>(args[++i]);
       if (!val.has_value() || *val < 0) {
@@ -485,7 +485,7 @@ ExitCode cmd_color_match(CliContext& ctx, const std::vector<std::string>& args) 
                               "invalid --ref-at value (expected non-negative ms)",
                               ExitCode::usage_error);
       }
-      ref_at_ms = *val;
+      ref_at_ms = val;
     } else if (arg == "--samples" && i + 1 < args.size()) {
       const auto val = parse_integer<std::uint32_t>(args[++i]);
       if (!val.has_value() || *val == 0U || *val > 128U) {

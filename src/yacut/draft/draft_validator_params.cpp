@@ -422,9 +422,7 @@ void validate_color_grade_args(const json& args, const std::string& args_ptr,
     }
     if (arg_name == "lut_space") {
       const json& field = it.value();
-      if (field.is_string()) {
-        check_lut_space_val(field, arg_ptr);
-      } else if (field.is_object()) {
+      if (field.is_object()) {
         if (const json* v = find_field(field, "value"); v != nullptr && !v->is_null()) {
           check_lut_space_val(*v, join_ptr(arg_ptr, "value"));
         }

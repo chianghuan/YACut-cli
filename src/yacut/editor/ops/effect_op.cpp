@@ -286,7 +286,7 @@ core::Task<core::NodeOutputs> eval_builtin_color_grade(OpContext& ctx, const cor
   if (gpu_grade != nullptr && tex->kind != hal::TextureKind::cpu_buffer) {
     auto rendered = co_await gpu_grade->render(req, token);
     if (rendered && rendered.value().frame.valid()) {
-      co_return make_effect_fallback_outputs(ctx, std::move(rendered.value().frame), min_outputs);
+      co_return make_effect_fallback_outputs(ctx, rendered.value().frame, min_outputs);
     }
     if (!rendered && (rendered.error() == core::ErrorCode::cancelled || token.cancelled())) {
       co_return core::NodeOutputs::cancelled();
@@ -297,7 +297,7 @@ core::Task<core::NodeOutputs> eval_builtin_color_grade(OpContext& ctx, const cor
   // CPU 路径：单 Pass 精确对拍。
   core::FrameRef cpu_out = render_color_grade_cpu(ctx, *tex, req);
   if (cpu_out.valid()) {
-    co_return make_effect_fallback_outputs(ctx, std::move(cpu_out), min_outputs);
+    co_return make_effect_fallback_outputs(ctx, cpu_out, min_outputs);
   }
   co_return make_effect_fallback_outputs(ctx, input_frame, min_outputs);
 }

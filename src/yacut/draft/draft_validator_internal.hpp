@@ -174,7 +174,7 @@ inline bool path_ends_with_cube_icase(std::string_view path) noexcept {
   if (path.size() < 5U) {
     return false;
   }
-  const std::string_view tail = path.substr(path.size() - 5U);
+  const std::size_t base = path.size() - 5U;
   auto eq_icase = [](char a, char b) noexcept {
     const auto la = (a >= 'A' && a <= 'Z') ? static_cast<char>(a - 'A' + 'a') : a;
     const auto lb = (b >= 'A' && b <= 'Z') ? static_cast<char>(b - 'A' + 'a') : b;
@@ -182,7 +182,7 @@ inline bool path_ends_with_cube_icase(std::string_view path) noexcept {
   };
   constexpr std::string_view kExt = ".cube";
   for (std::size_t i = 0; i < 5U; ++i) {
-    if (!eq_icase(tail[i], kExt[i])) {
+    if (!eq_icase(path[base + i], kExt[i])) {
       return false;
     }
   }
