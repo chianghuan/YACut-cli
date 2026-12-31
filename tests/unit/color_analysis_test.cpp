@@ -138,7 +138,7 @@ TEST(ColorAnalysis, TwoPassTemporalSmoothingBreaksAtSceneCut) {
   // Shot B (t = 5000..9000ms): bright frames.
   std::vector<SyntheticFrame> storage;
   storage.reserve(10);
-  for (int i = 0; i < 5; ++i) {
+  for (std::int64_t i = 0; i < 5; ++i) {
     if (i == 2) {
       // Single-frame flash/spike within Shot A (slightly brighter, below cut or damped).
       storage.push_back(make_gradient_frame(64, 64, 30, 100, 1.0F, 1.0F, 1.0F, i * 1000));
@@ -146,7 +146,7 @@ TEST(ColorAnalysis, TwoPassTemporalSmoothingBreaksAtSceneCut) {
       storage.push_back(make_gradient_frame(64, 64, 15, 70, 1.0F, 1.0F, 1.0F, i * 1000));
     }
   }
-  for (int i = 5; i < 10; ++i) {
+  for (std::int64_t i = 5; i < 10; ++i) {
     storage.push_back(make_gradient_frame(64, 64, 160, 235, 1.0F, 1.0F, 1.0F, i * 1000));
   }
 
@@ -275,7 +275,7 @@ TEST(ColorAnalysis, FitShotMatchCubeLutCapturesSplitToningAndLiftedBlacks) {
   ref.width = 64U;
   ref.height = 64U;
   ref.timestamp_ms = 0;
-  ref.pixels.resize(64U * 64U * 4U);
+  ref.pixels.resize(static_cast<std::size_t>(64U) * 64U * 4U);
   for (std::uint32_t y = 0; y < 64U; ++y) {
     for (std::uint32_t x = 0; x < 64U; ++x) {
       const float t = static_cast<float>(x) / 63.0F;
