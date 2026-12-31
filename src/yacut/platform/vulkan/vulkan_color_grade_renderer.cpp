@@ -41,8 +41,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
 
   const auto* in_storage =
-      hal::texture_storage_cast<VulkanTextureStorage>(request.input.data());
-  if (in_storage == nullptr || in_storage->plane_count < 1U) {
+      hal::texture_storage_cast<VulkanTextureStorage>(request.input.payload());
+  if (in_storage == nullptr || in_storage->plane_count < 1U ||
+      in_storage->planes[0].view == VK_NULL_HANDLE) {
     co_return core::ErrorCode::invalid_argument;
   }
 
@@ -77,6 +78,8 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
 
   VkDevice dev = impl_->ctx_impl->device;
+  vkResetCommandBuffer(slot->cmd, 0);
+  vkResetDescriptorPool(dev, slot->desc_pool, 0);
   VkDescriptorSetAllocateInfo ds_alloc{};
   ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
   ds_alloc.descriptorPool = slot->desc_pool;
