@@ -22,7 +22,7 @@ proj/iOS/
 └── scripts/
     ├── build_yacut_sdk.sh            # Pre-build：自动按当前平台准备纯 LGPL FFmpeg + 增量编译 CMake C++ 引擎并合并 libYACutSDK.a
     ├── build_xcframework.sh          # 一键打包对外分发版 YACut.xcframework（真机 + 模拟器双切片）
-    └── copy_sample_data.sh           # Post-build：同步 18 份 720p 示例草稿与素材进 .app/SampleData
+    └── copy_sample_data.sh           # Post-build：同步 21 份 720p 示例草稿、素材与 18 个随包 .yafx 进 .app/SampleData
 ```
 
 ## `YACut.framework` 公共 API 面
@@ -59,7 +59,7 @@ open proj/iOS/YACut.xcworkspace
 直接选择 `YACutPreview` Scheme 并按 **`⌘R`**：
 1. `YACutSDK` Pre-build 脚本（`proj/iOS/scripts/build_yacut_sdk.sh`）自动清理 Xcode 注入环境变量防止污染交叉编译探测，首次自动调用 `scripts/ios/build-ffmpeg-ios.sh` 编译当前平台的纯 LGPL 精简版 FFmpeg 7.1.1（`avformat` / `avcodec` / `swresample` / `avutil`，`--disable-gpl --disable-nonfree`）；
 2. 增量 CMake 编译 C++20 引擎（`-DYACUT_ALLOW_GPL_CODECS=OFF`，开启 `-Wall -Wextra -Werror` 等严格检查），并通过 `xcrun libtool -static -no_warning_for_no_symbols` 合并生成 `libYACutSDK.a`；
-3. Xcode 零告警编译并打包动态库 `YACut.framework`，Link & Embed 进纯 Swift 的 `YACutPreview.app`，最后由 `proj/iOS/scripts/copy_sample_data.sh` 同步 18 份 720p 示例草稿与素材后启动运行。
+3. Xcode 零告警编译并打包动态库 `YACut.framework`，Link & Embed 进纯 Swift 的 `YACutPreview.app`，最后由 `proj/iOS/scripts/copy_sample_data.sh` 同步 21 份 720p 示例草稿（含 Skia/Lua 矢量、Track Matte、随包 16 特效全景）与随包 `.yafx` 特效后启动运行。
 
 > 更多底层渲染与恢复机制详见 [Apple Metal 设计](../../docs/apple_metal_design.md)、[跨平台硬件加速架构](../../docs/platform_acceleration.md) 与 [生命周期与恢复设计](../../docs/lifecycle_and_recovery_design.md)。
 

@@ -34,10 +34,25 @@ object SampleDataManager {
     )
 
     private val draftMetadata: Map<String, DraftMeta> = mapOf(
+        "31-preview-bundled-effects-showcase-720p.json" to DraftMeta(
+            "官方随包 16 特效全景展示",
+            "7 转场 + 6 滤镜 + 3 Lua/Skia 生成器",
+            listOf("推荐", "随包", "全特效"),
+        ),
+        "30-preview-generator-lua-vector-multi-outlet-720p.json" to DraftMeta(
+            "Lua/Skia 矢量 + 霓虹箭头 + 多输出蒙版",
+            "3-Pass 霓虹 Bloom、柱状图与圆形画中画",
+            listOf("推荐", "Skia", "Lua"),
+        ),
+        "29-preview-skia-mask-plaintext-yafx-720p.json" to DraftMeta(
+            "Skia 矢量 + 跨轨遮罩 + 明文 YAFX",
+            "Track Matte 镂空、SVG/Lottie 与实时 Shader",
+            listOf("推荐", "遮罩", "Skia"),
+        ),
         "26-preview-text-yafx-and-subtitle-720p.json" to DraftMeta(
             "综合特效 + 富文本 + 字幕",
             "Post-ODT 字幕叠层与多通道 .yafx 特效",
-            listOf("推荐", "字幕", "YAFX"),
+            listOf("字幕", "YAFX"),
         ),
         "25-preview-subtitle-burnin-720p.json" to DraftMeta(
             "字幕渲染与 Post-ODT 叠层",
@@ -214,11 +229,13 @@ object SampleDataManager {
             }
         }.toMutableList()
 
-        // 把推荐草稿 26 放到首位方便直接点选。
-        val featuredIdx = items.indexOfFirst { it.filename.startsWith("26-") }
-        if (featuredIdx > 0) {
-            val featured = items.removeAt(featuredIdx)
-            items.add(0, featured)
+        // 把最新推荐草稿 31 / 30 / 29 放到前列方便直接点选。
+        for (prefix in listOf("29-", "30-", "31-")) {
+            val featuredIdx = items.indexOfFirst { it.filename.startsWith(prefix) }
+            if (featuredIdx > 0) {
+                val featured = items.removeAt(featuredIdx)
+                items.add(0, featured)
+            }
         }
         return items
     }

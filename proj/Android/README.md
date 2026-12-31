@@ -21,7 +21,7 @@ proj/Android/
 │       │   └── YACutGrabber.kt           # 控制面 3：时间线抽帧与网格拼图
 │       └── cpp/                          # JNI 桥接层（shared_ptr<EditorState> 防 UAF，零 JNI 引用泄漏）
 └── app/                                  # 纯 Kotlin + Jetpack Compose Preview App（仅依赖 project(":yacut-sdk")）
-    ├── build.gradle.kts                  # syncSampleData 任务在 preBuild 自动同步 18 份 720p 示例草稿与素材进 APK assets
+    ├── build.gradle.kts                  # syncSampleData 任务在 preBuild 自动同步 21 份 720p 示例草稿、素材与随包 .yafx 进 APK assets
     └── src/main/
         ├── AndroidManifest.xml           # MainActivity + FileProvider
         ├── res/                          # 深色主题、自适应图标与 FileProvider 路径配置
@@ -43,7 +43,7 @@ proj/Android/
 3. 选择 **`app`** Run Configuration，连接 `arm64-v8a` Android 真机或模拟器并点击 **Run（▶）**：
    - `:yacut-sdk` 在 `preBuild` 阶段自动检查 `third_party/ffmpeg-android/arm64-v8a/`，若不存在则自动调用 `scripts/android/build-ffmpeg-android.sh` 交叉编译纯 LGPL 精简版 FFmpeg 7.1.1（`--disable-gpl --disable-nonfree --enable-pic --enable-static`）；
    - `externalNativeBuild` 增量编译 C++20 引擎（`YACUT_ALLOW_GPL_CODECS=OFF`、`YACUT_ENABLE_VULKAN=ON`）并链接 `libyacut_jni.so`；
-   - `:app` 的 `syncSampleData` 任务在 `preBuild` 自动将 `tests/data/` 下 18 份 720p 示例草稿、素材、字体、字幕与 `.yafx` 特效包打包进 APK `assets/sample_data/`，首次启动自动解压至 `filesDir/sample_data/` 即可离线播放。
+   - `:app` 的 `syncSampleData` 任务在 `preBuild` 自动将 `tests/data/` 下 21 份 720p 示例草稿（含 Skia/Lua 矢量、Track Matte、随包 16 特效全景）、素材、字体、字幕与 `assets/effects/` 随包 `.yafx` 特效包打包进 APK `assets/sample_data/`，首次启动自动解压至 `filesDir/sample_data/` 即可离线播放。
 
 ## 命令行构建（推荐）
 
