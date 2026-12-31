@@ -164,6 +164,13 @@ object SampleDataManager {
                 stampFile.writeText(expectedStamp)
             }
 
+            val bundledFontsDir = File(destRoot, "bundled_fonts")
+            if (bundledFontsDir.isDirectory) {
+                runCatching {
+                    android.system.Os.setenv("YACUT_FONTS_DIR", bundledFontsDir.absolutePath, true)
+                }
+            }
+
             discoverExtractedDrafts(draftsDir)
         }
 

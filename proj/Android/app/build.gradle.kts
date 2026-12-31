@@ -36,6 +36,7 @@ val sampleDraftFiles = listOf(
 val repoRootDir = rootProject.projectDir.resolve("../..").canonicalFile
 val testDataDir = repoRootDir.resolve("tests/data")
 val bundledEffectsDir = repoRootDir.resolve("assets/effects")
+val bundledFontsDir = repoRootDir.resolve("assets/fonts")
 val generatedSampleAssetsDir = layout.buildDirectory.dir("generated/sampleAssets")
 
 val syncSampleData by tasks.registering {
@@ -51,6 +52,9 @@ val syncSampleData by tasks.registering {
     }
     if (bundledEffectsDir.exists()) {
         inputs.dir(bundledEffectsDir).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    if (bundledFontsDir.exists()) {
+        inputs.dir(bundledFontsDir).withPathSensitivity(PathSensitivity.RELATIVE)
     }
     for (draftName in sampleDraftFiles) {
         val draftFile = testDataDir.resolve("drafts/$draftName")
@@ -88,6 +92,17 @@ val syncSampleData by tasks.registering {
             val dstEffects = destRoot.resolve("effects")
             bundledEffectsDir.copyRecursively(dstEffects, overwrite = true)
             dstEffects.walkTopDown()
+                .filter { it.isFile }
+                .sortedBy { it.relativeTo(destRoot).invariantSeparatorsPath }
+                .forEach { file ->
+                    val rel = file.relativeTo(destRoot).invariantSeparatorsPath
+                    digest.update("$rel:${file.length()}\n".toByteArray(Charsets.UTF_8))
+                }
+        }
+        if (bundledFontsDir.isDirectory) {
+            val dstBundledFonts = destRoot.resolve("bundled_fonts")
+            bundledFontsDir.copyRecursively(dstBundledFonts, overwrite = true)
+            dstBundledFonts.walkTopDown()
                 .filter { it.isFile }
                 .sortedBy { it.relativeTo(destRoot).invariantSeparatorsPath }
                 .forEach { file ->

@@ -13,8 +13,10 @@ if [[ -z "${TARGET_BUILD_DIR:-}" || -z "${UNLOCALIZED_RESOURCES_FOLDER_PATH:-}" 
 fi
 
 DEST_ROOT="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/SampleData"
-mkdir -p "${DEST_ROOT}/drafts"
+BUNDLED_FONTS_DEST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/share/yacut/fonts"
+mkdir -p "${DEST_ROOT}/drafts" "${BUNDLED_FONTS_DEST}"
 
+rsync -a --delete "${ROOT_DIR}/assets/fonts/" "${BUNDLED_FONTS_DEST}/"
 rsync -a --delete "${ROOT_DIR}/tests/data/media-720p/" "${DEST_ROOT}/media-720p/"
 rsync -a --delete "${ROOT_DIR}/tests/data/fonts/" "${DEST_ROOT}/fonts/"
 rsync -a --delete "${ROOT_DIR}/tests/data/packages/" "${DEST_ROOT}/packages/"
