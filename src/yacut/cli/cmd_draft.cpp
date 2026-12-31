@@ -310,6 +310,123 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
     loaded_packages.emplace(aid, std::move(pkg));
   }
 
+  auto check_unknown_args = [&](const effect::EffectManifest& manifest,
+                                const std::map<std::string, core::AnimValue>& args,
+                                const std::string& base_path) {
+    if (args.empty()) {
+      return;
+    }
+    std::string valid_hint;
+    if (manifest.params.empty()) {
+      valid_hint = "Package '" + manifest.id + "' declares no parameters.";
+    } else {
+      valid_hint = "Valid params for '" + manifest.id + "': [";
+      for (std::size_t i = 0; i < manifest.params.size(); ++i) {
+        if (i > 0U) valid_hint += ", ";
+        valid_hint += manifest.params[i].name;
+      }
+      valid_hint += "]";
+    }
+    for (const auto& [arg_name, _] : args) {
+      if (manifest.find_param(arg_name) == nullptr) {
+        push_validate_issue(issues, errors, warnings, "error", base_path + "/" + arg_name,
+                            "UNKNOWN_EFFECT_ARG",
+                            "unknown arg '" + arg_name + "' for effect package '" + manifest.id +
+                                "'",
+                            valid_hint);
+      }
+    }
+  };
+
+  for (const draft::DraftTrack& track : doc.topology->tracks) {
+    for (const draft::DraftClipEffect& fx : track.effects) {
+      if (fx.asset_id.empty()) {
+        continue;
+      }
+      const auto pkg_it = loaded_packages.find(fx.asset_id);
+      if (pkg_it == loaded_packages.end()) {
+        continue;
+      }
+      const effect::EffectManifest& manifest = pkg_it->second.manifest;
+      if (manifest.kind != effect::EffectKind::filter) {
+        push_validate_issue(
+            issues, errors, warnings, "error", "/tracks/" + track.id + "/effects/" + fx.id,
+            "EFFECT_KIND_MISMATCH",
+            "track effect '" + fx.id + "' binds effect package '" + manifest.id + "' of kind '" +
+                std::string(effect::effect_kind_name(manifest.kind)) + "', expected 'filter'",
+            "Use a package with manifest kind 'filter' in tracks[].effects[].");
+      }
+      if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+        check_unknown_args(manifest, pit->second.args, "/params/effects/" + fx.id + "/args");
+      }
+    }
+
+    for (const draft::DraftTransition& tr : track.transitions) {
+      if (tr.asset_id.empty()) {
+        continue;
+      }
+      const auto pkg_it = loaded_packages.find(tr.asset_id);
+      if (pkg_it == loaded_packages.end()) {
+        continue;
+      }
+      const effect::EffectManifest& manifest = pkg_it->second.manifest;
+      if (manifest.kind != effect::EffectKind::transition) {
+        push_validate_issue(
+            issues, errors, warnings, "error", "/tracks/" + track.id + "/transitions/" + tr.id,
+            "EFFECT_KIND_MISMATCH",
+            "transition '" + tr.id + "' binds effect package '" + manifest.id + "' of kind '" +
+                std::string(effect::effect_kind_name(manifest.kind)) + "', expected 'transition'",
+            "Use a package with manifest kind 'transition' in tracks[].transitions[].");
+      }
+      if (const auto pit = params.effects.find(tr.id); pit != params.effects.end()) {
+        check_unknown_args(manifest, pit->second.args, "/params/effects/" + tr.id + "/args");
+      }
+    }
+
+    for (const draft::DraftClip& clip : track.clips) {
+      for (const draft::DraftClipEffect& fx : clip.effects) {
+        if (fx.asset_id.empty()) {
+          continue;
+        }
+        const auto pkg_it = loaded_packages.find(fx.asset_id);
+        if (pkg_it == loaded_packages.end()) {
+          continue;
+        }
+        const effect::EffectManifest& manifest = pkg_it->second.manifest;
+        if (manifest.kind != effect::EffectKind::filter) {
+          push_validate_issue(
+              issues, errors, warnings, "error",
+              "/tracks/" + track.id + "/clips/" + clip.id + "/effects/" + fx.id,
+              "EFFECT_KIND_MISMATCH",
+              "clip effect '" + fx.id + "' binds effect package '" + manifest.id + "' of kind '" +
+                  std::string(effect::effect_kind_name(manifest.kind)) + "', expected 'filter'",
+              "Use a package with manifest kind 'filter' in clips[].effects[].");
+        }
+        if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+          check_unknown_args(manifest, pit->second.args, "/params/effects/" + fx.id + "/args");
+        }
+      }
+
+      if (clip.kind == draft::ClipKind::generator && !clip.asset_id.empty()) {
+        const auto pkg_it = loaded_packages.find(clip.asset_id);
+        if (pkg_it != loaded_packages.end()) {
+          const effect::EffectManifest& manifest = pkg_it->second.manifest;
+          if (manifest.kind != effect::EffectKind::generator) {
+            push_validate_issue(
+                issues, errors, warnings, "error", "/tracks/" + track.id + "/clips/" + clip.id,
+                "EFFECT_KIND_MISMATCH",
+                "generator clip '" + clip.id + "' binds effect package '" + manifest.id +
+                    "' of kind '" + std::string(effect::effect_kind_name(manifest.kind)) +
+                    "', expected 'generator'",
+                "Use a package with manifest kind 'generator' for type: 'generator' clips.");
+          }
+          const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
+          check_unknown_args(manifest, cp.args, "/params/clips/" + clip.id + "/args");
+        }
+      }
+    }
+  }
+
   for (const draft::DraftTrack& track : doc.topology->tracks) {
     if (!track.matte.has_value()) {
       continue;

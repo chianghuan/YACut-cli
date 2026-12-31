@@ -7,13 +7,16 @@
 #define JSON_NOEXCEPTION 1
 #endif
 
+#include <miniz.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <map>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 
@@ -557,6 +560,70 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
   }
   manifest.kind = *kind;
 
+  // 可选语义元数据：display_name / description / tags / layout / default_duration_ms
+  if (const json* dn = find_field(root, "display_name"); dn != nullptr && !dn->is_null()) {
+    if (!dn->is_string()) {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.display_name = dn->get<std::string>();
+  }
+
+  if (const json* desc = find_field(root, "description"); desc != nullptr && !desc->is_null()) {
+    if (!desc->is_string()) {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.description = desc->get<std::string>();
+  }
+
+  if (const json* tags_arr = find_field(root, "tags");
+      tags_arr != nullptr && !tags_arr->is_null()) {
+    if (!tags_arr->is_array()) {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.tags.reserve(tags_arr->size());
+    for (const json& item : *tags_arr) {
+      if (!item.is_string() || item.get<std::string>().empty()) {
+        return ErrorCode::invalid_argument;
+      }
+      manifest.tags.push_back(item.get<std::string>());
+    }
+  }
+
+  if (const json* layout_val = find_field(root, "layout");
+      layout_val != nullptr && !layout_val->is_null()) {
+    if (!layout_val->is_string()) {
+      return ErrorCode::invalid_argument;
+    }
+    const std::string layout_str = layout_val->get<std::string>();
+    if (!layout_str.empty() && layout_str != "handle" && layout_str != "ripple") {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.layout = layout_str;
+  }
+  if (manifest.kind == EffectKind::transition && manifest.layout.empty()) {
+    manifest.layout = "handle";
+  }
+
+  if (const json* dur_val = find_field(root, "default_duration_ms");
+      dur_val != nullptr && !dur_val->is_null()) {
+    if (dur_val->is_number_unsigned()) {
+      const auto raw = dur_val->get<std::uint64_t>();
+      if (raw == 0U ||
+          raw > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+        return ErrorCode::invalid_argument;
+      }
+      manifest.default_duration_ms = static_cast<std::int64_t>(raw);
+    } else if (dur_val->is_number_integer()) {
+      const auto raw = dur_val->get<std::int64_t>();
+      if (raw <= 0) {
+        return ErrorCode::invalid_argument;
+      }
+      manifest.default_duration_ms = raw;
+    } else {
+      return ErrorCode::invalid_argument;
+    }
+  }
+
   // bounds_padding (可选静态外扩，单边范围 [0.0, 2048.0] 逻辑像素；package.json 额外支持统一数值)
   if (const json* bp_obj = find_field(root, "bounds_padding");
       bp_obj != nullptr && !bp_obj->is_null()) {
@@ -764,6 +831,13 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
       }
       EffectParamDecl decl;
       decl.name = *pname;
+      if (const json* pdesc = find_field(item, "description");
+          pdesc != nullptr && !pdesc->is_null()) {
+        if (!pdesc->is_string()) {
+          return ErrorCode::invalid_argument;
+        }
+        decl.description = pdesc->get<std::string>();
+      }
 
       if (*ptype_str == "json") {
         if (!check_json_depth_limit(*def_val, 32)) {
@@ -1301,6 +1375,94 @@ core::Expected<EffectManifest> parse_effect_package_json(std::string_view json_t
   return parse_manifest_impl(json_text, /*allow_package_shorthand=*/true, warnings);
 }
 
+core::Expected<EffectManifest> load_effect_manifest_only(const std::filesystem::path& path,
+                                                         std::vector<std::string>* warnings) {
+  constexpr std::uint64_t kMaxManifestBytes = 4ULL * 1024ULL * 1024ULL;
+  constexpr std::uint64_t kMaxZipBytes = 128ULL * 1024ULL * 1024ULL;
+
+  std::error_code ec;
+  if (std::filesystem::is_directory(path, ec) && !ec) {
+    bool is_pkg_json = false;
+    std::filesystem::path manifest_path = path / "manifest.json";
+    if (!std::filesystem::is_regular_file(manifest_path, ec) || ec) {
+      ec.clear();
+      manifest_path = path / "package.json";
+      if (!std::filesystem::is_regular_file(manifest_path, ec) || ec) {
+        return ErrorCode::container_open_failed;
+      }
+      is_pkg_json = true;
+    }
+    const auto sz = std::filesystem::file_size(manifest_path, ec);
+    if (ec || sz > kMaxManifestBytes) {
+      return ErrorCode::container_read_failed;
+    }
+    std::ifstream ifs(manifest_path, std::ios::binary);
+    if (!ifs.is_open()) {
+      return ErrorCode::container_open_failed;
+    }
+    std::string text(static_cast<std::size_t>(sz), '\0');
+    if (sz > 0U) {
+      ifs.read(text.data(), static_cast<std::streamsize>(sz));
+      if (!ifs || static_cast<std::uint64_t>(ifs.gcount()) != sz) {
+        return ErrorCode::container_read_failed;
+      }
+    }
+    return is_pkg_json ? parse_effect_package_json(text, warnings)
+                       : parse_effect_manifest(text, warnings);
+  }
+
+  ec.clear();
+  if (!std::filesystem::is_regular_file(path, ec) || ec) {
+    return ErrorCode::container_open_failed;
+  }
+  const auto zip_size = std::filesystem::file_size(path, ec);
+  if (ec || zip_size == 0U || zip_size > kMaxZipBytes) {
+    return ErrorCode::container_read_failed;
+  }
+  std::ifstream ifs(path, std::ios::binary);
+  if (!ifs.is_open()) {
+    return ErrorCode::container_open_failed;
+  }
+  std::vector<char> zip_buf(static_cast<std::size_t>(zip_size));
+  ifs.read(zip_buf.data(), static_cast<std::streamsize>(zip_size));
+  if (!ifs || static_cast<std::uint64_t>(ifs.gcount()) != zip_size) {
+    return ErrorCode::container_read_failed;
+  }
+
+  mz_zip_archive archive{};
+  if (mz_zip_reader_init_mem(&archive, zip_buf.data(), zip_buf.size(), 0) == 0) {
+    return ErrorCode::container_open_failed;
+  }
+
+  bool is_pkg_json = false;
+  int file_idx = mz_zip_reader_locate_file(&archive, "manifest.json", nullptr, 0);
+  if (file_idx < 0) {
+    file_idx = mz_zip_reader_locate_file(&archive, "package.json", nullptr, 0);
+    is_pkg_json = true;
+  }
+  if (file_idx < 0) {
+    mz_zip_reader_end(&archive);
+    return ErrorCode::container_open_failed;
+  }
+
+  std::size_t uncomp_size = 0;
+  void* extracted = mz_zip_reader_extract_to_heap(&archive, static_cast<mz_uint>(file_idx),
+                                                  &uncomp_size, 0);
+  mz_zip_reader_end(&archive);
+  if (extracted == nullptr) {
+    return ErrorCode::container_read_failed;
+  }
+  if (uncomp_size > kMaxManifestBytes) {
+    mz_free(extracted);
+    return ErrorCode::container_read_failed;
+  }
+  std::string text(static_cast<const char*>(extracted), uncomp_size);
+  mz_free(extracted);
+
+  return is_pkg_json ? parse_effect_package_json(text, warnings)
+                     : parse_effect_manifest(text, warnings);
+}
+
 std::string serialize_effect_manifest_json(const EffectManifest& manifest,
                                            bool include_uniform_buffer) {
   ordered_json root;
@@ -1308,6 +1470,24 @@ std::string serialize_effect_manifest_json(const EffectManifest& manifest,
   root["id"] = manifest.id;
   root["version"] = manifest.version.empty() ? std::string("1.0.0") : manifest.version;
   root["kind"] = effect_kind_name(manifest.kind);
+
+  if (!manifest.display_name.empty()) {
+    root["display_name"] = manifest.display_name;
+  }
+  if (!manifest.description.empty()) {
+    root["description"] = manifest.description;
+  }
+  if (!manifest.tags.empty()) {
+    root["tags"] = manifest.tags;
+  }
+  if (manifest.kind == EffectKind::transition) {
+    root["layout"] = manifest.layout.empty() ? std::string("handle") : manifest.layout;
+  } else if (!manifest.layout.empty()) {
+    root["layout"] = manifest.layout;
+  }
+  if (manifest.default_duration_ms.has_value() && *manifest.default_duration_ms > 0) {
+    root["default_duration_ms"] = *manifest.default_duration_ms;
+  }
 
   if (!manifest.bounds_padding.is_zero()) {
     ordered_json bp;
@@ -1378,6 +1558,9 @@ std::string serialize_effect_manifest_json(const EffectManifest& manifest,
       if (p.min_value.has_value()) pj["min"] = *p.min_value;
       if (p.max_value.has_value()) pj["max"] = *p.max_value;
       pj["animatable"] = p.animatable;
+    }
+    if (!p.description.empty()) {
+      pj["description"] = p.description;
     }
     params_arr.push_back(std::move(pj));
   }

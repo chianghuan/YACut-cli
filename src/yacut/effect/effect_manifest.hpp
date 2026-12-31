@@ -8,6 +8,7 @@
 //（原生支持预编译 SPIR-V/MSL 与明文 GLSL / Body-Only 双轨加载、多 Pass shaders 表与 Lua 脚本）。
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -126,6 +127,7 @@ struct EffectParamDecl {
   // 为 true 时表示结构化只读 JSON 参数（"type": "json"，底层以规范化 JSON 字符串存于 default_value，
   // 在 Lua 5.4 沙箱中自动映射为深冻结只读代理表）。
   bool is_json = false;
+  std::string description;
 
   bool operator==(const EffectParamDecl&) const noexcept = default;
 };
@@ -218,6 +220,13 @@ struct EffectManifest {
   std::string id;
   std::string version;
   EffectKind kind = EffectKind::transition;
+  std::string display_name;
+  std::string description;
+  std::vector<std::string> tags;
+  // 转场时间轴布局语义（仅 kind == transition）："handle"（默认）或 "ripple"。
+  std::string layout;
+  // 转场可选默认时长（正整数毫秒）。
+  std::optional<std::int64_t> default_duration_ms;
   BoundsPadding bounds_padding;
   // 可选固有逻辑设计画框（用于贴纸 native_size 居中与 canvas.render 默认尺寸）。
   std::optional<EffectViewBox> view_box;
@@ -254,6 +263,10 @@ core::Expected<EffectManifest> parse_effect_manifest(
 // 解析并校验开发期源码裸目录 package.json（额外兼容单数字 bounds_padding 与省略 entry_shader 默认路径）。
 core::Expected<EffectManifest> parse_effect_package_json(
     std::string_view json_text, std::vector<std::string>* warnings = nullptr);
+
+// 仅解析 .yafx ZIP 归档或裸目录中的 manifest.json / package.json（不编译着色器、不加载素材与脚本）。
+core::Expected<EffectManifest> load_effect_manifest_only(
+    const std::filesystem::path& path, std::vector<std::string>* warnings = nullptr);
 
 // 将 EffectManifest 序列化为确定性规范化 manifest.json 文本（2 空格缩进 + 末尾换行）。
 std::string serialize_effect_manifest_json(const EffectManifest& manifest,

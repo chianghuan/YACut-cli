@@ -115,6 +115,8 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `audio at <draft.json> --at <ms[,ms...]> [--window-ms 100] [--resource-root <dir>] [--json]` — Inspect per-track and mixed audio gain, RMS, peak, clipping risk, and silence at specific draft timestamps.
 - `effect check <path> [--json]` — Compile and validate a `.yafx` archive, source effect directory (`manifest.json` / `package.json`), or standalone `.frag` GLSL shader, reporting reflected `std140` UBO offsets, texture slots, and line-mapped diagnostics.
 - `effect pack <src_dir> -o <out.yafx> [--mode precompiled|source] [--json]` — Deterministically compile and pack a `.yafx` effect package with zero external tools.
+- `effect inspect <path> [--json]` — Fast manifest-only inspection of a `.yafx` archive or effect directory (metadata, transition layout, outputs, and typed params without shader compilation).
+- `effect list [--dir <dir>] [--json]` — List bundled or directory `.yafx` effect packages sorted by kind and id with lean metadata and parameter names.
 - `validate <draft.json> [--resource-root <dir>] [--workflow <id>] [--preset <id>] [--strict-portable] [--json]` — Validate Draft v1 JSON schema, asset existence, glyph coverage, and preset preflight compatibility.
 - `export <draft.json> -o <out> [--workflow <id>] [--preset <id>] [--width N] [--height N] [--fps N/D] [--bitrate N] [--lufs <target|none>] [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu] [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt] [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>] [--resource-root <dir>] [--json]` — Render and export a Draft v1 project.
 
@@ -162,6 +164,8 @@ void print_usage(CliContext& ctx) {
       << "  yacut effect check <path> [--json]\n"
       << "  yacut effect pack <src_dir> -o <out.yafx>\n"
       << "      [--mode precompiled|source] [--json]\n"
+      << "  yacut effect inspect <path> [--json]\n"
+      << "  yacut effect list [--dir <dir>] [--json]\n"
       << "  yacut preview <open|notes|clear-notes|status|stop> [options]\n";
   ctx.write_stdout(out.str());
 }

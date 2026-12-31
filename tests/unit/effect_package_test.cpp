@@ -1063,3 +1063,88 @@ TEST(effect_package, ManifestBoundsPaddingParsingAndValidation) {
                 .error(),
             ErrorCode::invalid_argument);
 }
+
+TEST(effect_package, ManifestSemanticMetadataAndFastManifestOnlyLoader) {
+  // 1. Transition without explicit layout defaults to "handle".
+  const auto def_tr = yacut::effect::parse_effect_manifest(kSampleManifestJson);
+  ASSERT_TRUE(def_tr.has_value());
+  EXPECT_EQ(def_tr.value().layout, std::string("handle"));
+  EXPECT_FALSE(def_tr.value().default_duration_ms.has_value());
+
+  // 2. Full semantic metadata parses and roundtrips cleanly.
+  constexpr std::string_view kMetaJson = R"json({
+    "schema_version": 1,
+    "id": "com.yacut.builtin.sample_wipe",
+    "version": "1.0.0",
+    "kind": "transition",
+    "display_name": "Sample Wipe",
+    "description": "Directional wipe transition.",
+    "tags": ["wipe", "directional"],
+    "layout": "ripple",
+    "default_duration_ms": 500,
+    "entry_shader": { "glsl": "shaders/main.frag" },
+    "params": [
+      { "name": "angle", "type": "f64", "default": 0.0, "min": 0.0, "max": 360.0, "description": "Wipe angle in degrees." }
+    ]
+  })json";
+
+  const auto parsed = yacut::effect::parse_effect_manifest(kMetaJson);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(parsed.value().display_name, std::string("Sample Wipe"));
+  EXPECT_EQ(parsed.value().description, std::string("Directional wipe transition."));
+  ASSERT_EQ(parsed.value().tags.size(), std::size_t{2});
+  EXPECT_EQ(parsed.value().tags[0], std::string("wipe"));
+  EXPECT_EQ(parsed.value().layout, std::string("ripple"));
+  ASSERT_TRUE(parsed.value().default_duration_ms.has_value());
+  EXPECT_EQ(*parsed.value().default_duration_ms, std::int64_t{500});
+  ASSERT_EQ(parsed.value().params.size(), std::size_t{1});
+  EXPECT_EQ(parsed.value().params[0].description, std::string("Wipe angle in degrees."));
+
+  const std::string serialized = yacut::effect::serialize_effect_manifest_json(parsed.value(), false);
+  EXPECT_EQ(serialized.find("blend_style"), std::string::npos);
+  const auto reparsed = yacut::effect::parse_effect_manifest(serialized);
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(reparsed.value().display_name, parsed.value().display_name);
+  EXPECT_EQ(reparsed.value().description, parsed.value().description);
+  EXPECT_EQ(reparsed.value().tags, parsed.value().tags);
+  EXPECT_EQ(reparsed.value().layout, std::string("ripple"));
+  EXPECT_EQ(reparsed.value().default_duration_ms, std::optional<std::int64_t>{500});
+  EXPECT_EQ(reparsed.value().params[0].description, std::string("Wipe angle in degrees."));
+
+  // 3. Invalid layout and non-positive default_duration_ms are rejected.
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "transition", "layout": "overlay",
+    "entry_shader": { "glsl": "shaders/main.frag" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "transition", "default_duration_ms": 0,
+    "entry_shader": { "glsl": "shaders/main.frag" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+  EXPECT_EQ(yacut::effect::parse_effect_manifest(R"({
+    "schema_version": 1, "id": "x", "kind": "transition", "default_duration_ms": -100,
+    "entry_shader": { "glsl": "shaders/main.frag" }
+  })")
+                .error(),
+            ErrorCode::invalid_argument);
+
+  // 4. load_effect_manifest_only works on both bare dir and .yafx ZIP without compiling shaders.
+  ScopedTempDir tmp("manifest_only");
+  const std::filesystem::path dir_pkg = tmp.path / "bare_pkg";
+  write_file_bytes(dir_pkg / "package.json", to_bytes(kMetaJson));
+  const auto from_dir = yacut::effect::load_effect_manifest_only(dir_pkg);
+  ASSERT_TRUE(from_dir.has_value());
+  EXPECT_EQ(from_dir.value().id, std::string("com.yacut.builtin.sample_wipe"));
+  EXPECT_EQ(from_dir.value().layout, std::string("ripple"));
+
+  const std::filesystem::path zip_pkg = tmp.path / "sample_wipe.yafx";
+  write_file_bytes(zip_pkg, build_store_zip({{"manifest.json", to_bytes(serialized)}}));
+  const auto from_zip = yacut::effect::load_effect_manifest_only(zip_pkg);
+  ASSERT_TRUE(from_zip.has_value());
+  EXPECT_EQ(from_zip.value().id, std::string("com.yacut.builtin.sample_wipe"));
+  EXPECT_EQ(from_zip.value().layout, std::string("ripple"));
+  EXPECT_EQ(from_zip.value().params[0].description, std::string("Wipe angle in degrees."));
+}
