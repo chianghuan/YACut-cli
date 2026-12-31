@@ -41,6 +41,7 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
         gpu_context_(inner.context(), runtime_error_),
         compositor_(inner.compositor_renderer(), runtime_error_),
         color_convert_(inner.color_convert_renderer(), runtime_error_),
+        color_grade_(inner.color_grade_renderer(), runtime_error_),
         custom_shader_(inner.custom_shader_renderer(), runtime_error_),
         mask_(inner, runtime_error_),
         vector_(inner, runtime_error_) {}
@@ -53,6 +54,10 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
 
   hal::IColorConvertRenderer* color_convert_renderer() noexcept override {
     return inner_.color_convert_renderer() != nullptr ? &color_convert_ : nullptr;
+  }
+
+  hal::IColorGradeRenderer* color_grade_renderer() noexcept override {
+    return inner_.color_grade_renderer() != nullptr ? &color_grade_ : nullptr;
   }
 
   hal::ICustomShaderRenderer* custom_shader_renderer() noexcept override {
@@ -181,6 +186,26 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
     std::atomic<core::ErrorCode>& error_slot_;
   };
 
+  class ObservingColorGrade final : public hal::IColorGradeRenderer {
+   public:
+    ObservingColorGrade(hal::IColorGradeRenderer* inner,
+                        std::atomic<core::ErrorCode>& error_slot)
+        : inner_(inner), error_slot_(error_slot) {}
+
+    core::Task<core::Expected<hal::RenderResult>> render(const hal::ColorGradeRequest& request,
+                                                         const core::VideoToken& token) override {
+      auto res = co_await inner_->render(request, token);
+      if (!res) {
+        record_runtime_fault(error_slot_, res.error());
+      }
+      co_return res;
+    }
+
+   private:
+    hal::IColorGradeRenderer* inner_;
+    std::atomic<core::ErrorCode>& error_slot_;
+  };
+
   class ObservingCustomShader final : public hal::ICustomShaderRenderer {
    public:
     ObservingCustomShader(hal::ICustomShaderRenderer* inner,
@@ -282,6 +307,7 @@ class EditorPipeline::ObservingRenderer final : public hal::IRenderer {
   ObservingGpuContext gpu_context_;
   ObservingCompositor compositor_;
   ObservingColorConvert color_convert_;
+  ObservingColorGrade color_grade_;
   ObservingCustomShader custom_shader_;
   ObservingMask mask_;
   ObservingVector vector_;

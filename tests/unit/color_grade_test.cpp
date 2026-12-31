@@ -166,18 +166,26 @@ FrameRef make_metal_f16_frame(yacut::platform::apple::MetalRenderer& renderer, s
   return conv ? conv.value().frame : FrameRef{};
 }
 
-std::vector<std::uint8_t> readback_metal_srgb_bgra(yacut::platform::apple::MetalRenderer& renderer,
-                                                   const FrameRef& frame, std::uint32_t w,
-                                                   std::uint32_t h) {
+std::vector<std::uint8_t> readback_metal_working_bgra(
+    yacut::platform::apple::MetalRenderer& renderer, const FrameRef& frame, std::uint32_t w,
+    std::uint32_t h, TransferFunction dst_tf = TransferFunction::sdr) {
   std::vector<std::uint8_t> out(static_cast<std::size_t>(w) * h * 4U, 0);
   ReadbackTarget rb{out.data(), static_cast<std::size_t>(w) * 4U, w, h, PixelFormat::bgra8,
                     nullptr,    0,
-                    ColorInfo{ColorPrimaries::bt709, TransferFunction::srgb,
+                    ColorInfo{ColorPrimaries::bt709, dst_tf,
                               MatrixCoefficients::identity, ColorRange::full, BitDepth::bit8,
-                              AlphaMode::premultiplied}};
+                              AlphaMode::straight}};
+  rb.unpremultiply_alpha = true;
   const auto st = renderer.context().readback(frame, rb);
   if (!st.ok()) {
     return {};
+  }
+  // Re-premultiply in dst_tf to match CPU renderer's BGRA8 premultiplied convention.
+  for (std::size_t i = 0; i < out.size(); i += 4U) {
+    const float a = static_cast<float>(out[i + 3U]) * (1.0F / 255.0F);
+    out[i + 0U] = static_cast<std::uint8_t>(std::lround(static_cast<float>(out[i + 0U]) * a));
+    out[i + 1U] = static_cast<std::uint8_t>(std::lround(static_cast<float>(out[i + 1U]) * a));
+    out[i + 2U] = static_cast<std::uint8_t>(std::lround(static_cast<float>(out[i + 2U]) * a));
   }
   return out;
 }
@@ -541,6 +549,7 @@ TEST(ColorGrade, CpuAndMetalParityForWbLevelsShotMatchLutAndCombined) {
   EditorRuntime metal_runtime;
   yacut::platform::apple::MetalRenderer metal_renderer;
   const bool has_metal = metal_renderer.valid();
+  ASSERT_TRUE(has_metal);
   std::unique_ptr<OpContext> metal_ctx;
   FrameRef metal_in;
   if (has_metal) {
@@ -579,7 +588,7 @@ TEST(ColorGrade, CpuAndMetalParityForWbLevelsShotMatchLutAndCombined) {
       ASSERT_EQ(mout.ports.size(), 1U);
       EXPECT_NE(mout.ports[0].as<GpuTexture>(), metal_in.as<GpuTexture>());
       const std::vector<std::uint8_t> mbytes =
-          readback_metal_srgb_bgra(metal_renderer, mout.ports[0], kW, kH);
+          readback_metal_working_bgra(metal_renderer, mout.ports[0], kW, kH);
       ASSERT_EQ(mbytes.size(), img.size());
       int max_diff = 0;
       for (std::size_t i = 0; i < img.size(); ++i) {
@@ -665,9 +674,7 @@ TEST(ColorGrade, CpuAndMetalParityForWbLevelsShotMatchLutAndCombined) {
 #ifdef __APPLE__
 TEST(ColorGrade, ChainedAfterChromaKeyYafxOnMetal) {
   yacut::platform::apple::MetalRenderer renderer;
-  if (!renderer.valid()) {
-    return;
-  }
+  ASSERT_TRUE(renderer.valid());
 
   const std::filesystem::path chroma_path =
       std::filesystem::path(YACUT_SOURCE_DIR) / "assets" / "effects" / "builtin" /
@@ -729,8 +736,10 @@ TEST(ColorGrade, ChainedAfterChromaKeyYafxOnMetal) {
   ASSERT_EQ(cg_out.status, ExecStatus::ok);
   ASSERT_EQ(cg_out.ports.size(), 1U);
 
-  const std::vector<std::uint8_t> ck_bytes = readback_metal_srgb_bgra(renderer, ck_out.ports[0], kW, kH);
-  const std::vector<std::uint8_t> cg_bytes = readback_metal_srgb_bgra(renderer, cg_out.ports[0], kW, kH);
+  const std::vector<std::uint8_t> ck_bytes =
+      readback_metal_working_bgra(renderer, ck_out.ports[0], kW, kH, TransferFunction::srgb);
+  const std::vector<std::uint8_t> cg_bytes =
+      readback_metal_working_bgra(renderer, cg_out.ports[0], kW, kH, TransferFunction::srgb);
   ASSERT_EQ(ck_bytes.size(), img.size());
   ASSERT_EQ(cg_bytes.size(), img.size());
 
