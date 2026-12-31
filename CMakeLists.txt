@@ -141,6 +141,13 @@ endif()
 
 include(Packaging)
 
+file(GLOB _yacut_bundled_effects "${CMAKE_CURRENT_SOURCE_DIR}/assets/effects/*.yafx")
+if(_yacut_bundled_effects)
+  install(FILES ${_yacut_bundled_effects}
+    DESTINATION share/yacut/effects
+  )
+endif()
+
 # 发布构建必须显式要求 OCIO 可用，否则「同一版本号，部分产物带 ACES/OCIO、部分不带」会静默发生，
 # 且不会有任何日志提示。缺包时应在发布流程中失败，而不是变成用户的缺陷报告。
 if(YACUT_RELEASE_ASSERT_OCIO AND NOT YACUT_OCIO_ENABLED)

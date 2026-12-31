@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.cinema_grade",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Cinema Grade",
+  "description": "Applies a filmic warm-highlight and teal-shadow color grade with smooth contrast and highlight roll-off.",
+  "tags": ["color", "grade", "cinematic"],
+  "entry_shader": {
+    "glsl": "shaders/grade.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "warmth",
+      "type": "f64",
+      "default": 0.65,
+      "min": -1.0,
+      "max": 1.5,
+      "animatable": true,
+      "description": "Split-tone warmth intensity blending cool teal shadows with warm golden highlights."
+    },
+    {
+      "name": "contrast",
+      "type": "f64",
+      "default": 1.12,
+      "min": 0.5,
+      "max": 2.0,
+      "animatable": true,
+      "description": "Tonal contrast multiplier with soft filmic highlight roll-off."
+    },
+    {
+      "name": "saturation",
+      "type": "f64",
+      "default": 1.05,
+      "min": 0.0,
+      "max": 2.0,
+      "animatable": true,
+      "description": "Overall color saturation multiplier."
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_input",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ]
+}

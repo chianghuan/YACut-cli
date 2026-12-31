@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.chromatic_aberration",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Chromatic Aberration",
+  "description": "Splits red and blue channels radially away from the center to simulate optical lens fringing.",
+  "tags": ["chromatic", "lens", "stylized"],
+  "entry_shader": {
+    "glsl": "shaders/main.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "offset",
+      "type": "f64",
+      "default": 4.0,
+      "min": 0.0,
+      "max": 30.0,
+      "animatable": true,
+      "description": "Maximum radial RGB channel separation in pixels at the frame corners."
+    },
+    {
+      "name": "angle",
+      "type": "f64",
+      "default": 0.0,
+      "min": -180.0,
+      "max": 180.0,
+      "animatable": true,
+      "description": "Rotational angle offset in degrees applied to the radial channel split vector."
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_input",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ]
+}

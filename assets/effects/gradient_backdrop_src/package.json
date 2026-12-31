@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.gradient_backdrop",
+  "version": "1.0.0",
+  "kind": "generator",
+  "display_name": "Gradient Backdrop",
+  "description": "Generates a full-canvas animated dual-color linear gradient background.",
+  "tags": ["gradient", "background", "generator"],
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "color_a",
+      "type": "rgba",
+      "default": [0.08, 0.14, 0.34, 1.0],
+      "animatable": true,
+      "description": "Start color of the linear gradient."
+    },
+    {
+      "name": "color_b",
+      "type": "rgba",
+      "default": [0.55, 0.16, 0.48, 1.0],
+      "animatable": true,
+      "description": "End color of the linear gradient."
+    },
+    {
+      "name": "angle",
+      "type": "f64",
+      "default": 45.0,
+      "min": -180.0,
+      "max": 180.0,
+      "animatable": true,
+      "description": "Base orientation angle of the gradient in degrees."
+    },
+    {
+      "name": "drift",
+      "type": "f64",
+      "default": 15.0,
+      "min": 0.0,
+      "max": 90.0,
+      "animatable": true,
+      "description": "Animated angular drift amplitude in degrees across the clip duration."
+    }
+  ]
+}

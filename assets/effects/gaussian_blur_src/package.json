@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.gaussian_blur",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Gaussian Blur",
+  "description": "Applies a smooth two-pass separable horizontal and vertical Gaussian blur.",
+  "tags": ["blur", "gaussian", "basic"],
+  "entry_shader": "blur_v",
+  "shaders": {
+    "blur_h": {
+      "glsl": "shaders/blur_h.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_src",
+          "source": "input_a",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    },
+    "blur_v": {
+      "glsl": "shaders/blur_v.frag",
+      "entry_point": "frag_main",
+      "textures": [
+        {
+          "binding": 1,
+          "name": "u_src",
+          "source": "prev_pass",
+          "filter": "linear",
+          "address": "clamp"
+        }
+      ]
+    }
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "scripts/eval.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "radius",
+      "type": "f64",
+      "default": 6.0,
+      "min": 0.0,
+      "max": 40.0,
+      "animatable": true,
+      "description": "Gaussian blur kernel radius in pixels."
+    }
+  ]
+}

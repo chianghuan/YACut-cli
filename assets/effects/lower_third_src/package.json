@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.lower_third",
+  "version": "1.0.0",
+  "kind": "generator",
+  "display_name": "Lower Third",
+  "description": "Renders a clean spring-animated title and subtitle lower-third graphic with an accent bar.",
+  "tags": ["lower-third", "title", "overlay"],
+  "view_box": {
+    "width": 520,
+    "height": 110
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "title",
+      "type": "string",
+      "default": "Speaker Name",
+      "animatable": false,
+      "description": "Primary headline text displayed on the lower-third card."
+    },
+    {
+      "name": "subtitle",
+      "type": "string",
+      "default": "Role & Organization",
+      "animatable": false,
+      "description": "Secondary subtitle text displayed beneath the title."
+    },
+    {
+      "name": "accent_color",
+      "type": "rgba",
+      "default": [0.22, 0.74, 0.97, 1.0],
+      "animatable": true,
+      "description": "Color of the vertical leading accent bar."
+    },
+    {
+      "name": "bg_color",
+      "type": "rgba",
+      "default": [0.06, 0.09, 0.16, 0.88],
+      "animatable": true,
+      "description": "Background panel color of the lower-third card."
+    }
+  ]
+}
