@@ -325,11 +325,14 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
         if (i > 0U) valid_hint += ", ";
         valid_hint += manifest.params[i].name;
       }
-      valid_hint += "]";
+      valid_hint += ']';
     }
     for (const auto& [arg_name, _] : args) {
       if (manifest.find_param(arg_name) == nullptr) {
-        push_validate_issue(issues, errors, warnings, "error", base_path + "/" + arg_name,
+        std::string arg_path = base_path;
+        arg_path += '/';
+        arg_path += arg_name;
+        push_validate_issue(issues, errors, warnings, "error", std::move(arg_path),
                             "UNKNOWN_EFFECT_ARG",
                             "unknown arg '" + arg_name + "' for effect package '" + manifest.id +
                                 "'",

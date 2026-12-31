@@ -58,8 +58,9 @@ void append_le32(std::vector<std::byte>& out, std::uint32_t v) {
 }
 
 void append_le16(std::vector<std::byte>& out, std::uint16_t v) {
-  out.push_back(static_cast<std::byte>(v & 0xFFU));
-  out.push_back(static_cast<std::byte>((v >> 8U) & 0xFFU));
+  const auto uv = static_cast<std::uint32_t>(v);
+  out.push_back(static_cast<std::byte>(uv & 0xFFU));
+  out.push_back(static_cast<std::byte>((uv >> 8U) & 0xFFU));
 }
 
 std::vector<std::byte> make_spirv(std::uint32_t version,
