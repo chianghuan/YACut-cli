@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.progress_bar",
+  "version": "1.0.0",
+  "kind": "generator",
+  "display_name": "Progress Bar",
+  "description": "Draws a sleek rounded progress bar that fills smoothly from left to right with clip progress.",
+  "tags": ["progress", "ui", "overlay"],
+  "view_box": {
+    "width": 1280,
+    "height": 16
+  },
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "fill_color",
+      "type": "rgba",
+      "default": [0.22, 0.74, 0.97, 1.0],
+      "animatable": true,
+      "description": "Color of the completed progress fill bar."
+    },
+    {
+      "name": "track_color",
+      "type": "rgba",
+      "default": [1.0, 1.0, 1.0, 0.22],
+      "animatable": true,
+      "description": "Background color of the unfilled progress track."
+    },
+    {
+      "name": "radius",
+      "type": "f64",
+      "default": 8.0,
+      "min": 0.0,
+      "max": 8.0,
+      "animatable": true,
+      "description": "Corner rounding radius of the track and progress fill in pixels."
+    }
+  ]
+}

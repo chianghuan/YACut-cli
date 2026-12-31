@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.film_grain",
+  "version": "1.0.0",
+  "kind": "filter",
+  "display_name": "Film Grain",
+  "description": "Overlays organic animated film grain weighted naturally toward midtones.",
+  "tags": ["grain", "film", "texture"],
+  "entry_shader": {
+    "glsl": "shaders/main.frag",
+    "entry_point": "frag_main"
+  },
+  "params": [
+    {
+      "name": "amount",
+      "type": "f64",
+      "default": 0.12,
+      "min": 0.0,
+      "max": 0.5,
+      "animatable": true,
+      "description": "Intensity of the film grain overlay."
+    },
+    {
+      "name": "size",
+      "type": "f64",
+      "default": 1.5,
+      "min": 0.5,
+      "max": 4.0,
+      "animatable": true,
+      "description": "Grain particle size in pixels."
+    }
+  ],
+  "textures": [
+    {
+      "binding": 1,
+      "name": "u_input",
+      "source": "input_a",
+      "filter": "linear",
+      "address": "clamp"
+    }
+  ]
+}
