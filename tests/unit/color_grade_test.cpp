@@ -450,7 +450,7 @@ TEST(ColorGrade, PassthroughShortCircuitSkipsPass) {
   DesktopCpuRenderer renderer;
   OpContext ctx(runtime, renderer, {});
 
-  const std::vector<std::uint8_t> pixels(4U * 4U * 4U, 180U);
+  const std::vector<std::uint8_t> pixels(std::size_t{4} * 4U * 4U, 180U);
   const FrameRef input = make_cpu_bgra_frame(ctx, 4U, 4U, pixels);
   ASSERT_TRUE(input.valid());
 
@@ -492,7 +492,8 @@ TEST(ColorGrade, CpuAndMetalParityForWbLevelsShotMatchLutAndCombined) {
   // Generate a Shot-Match .cube LUT via fit_shot_match_cube_lut (cool src -> warm ref).
   std::vector<std::uint8_t> src_ref_buf(static_cast<std::size_t>(kW) * kH * 4U);
   std::vector<std::uint8_t> dst_ref_buf(static_cast<std::size_t>(kW) * kH * 4U);
-  for (std::size_t i = 0; i < kW * kH; ++i) {
+  const std::size_t num_pixels = static_cast<std::size_t>(kW) * kH;
+  for (std::size_t i = 0; i < num_pixels; ++i) {
     src_ref_buf[i * 4U + 0U] = 170;  // B
     src_ref_buf[i * 4U + 1U] = 130;  // G
     src_ref_buf[i * 4U + 2U] = 100;  // R
@@ -744,7 +745,7 @@ TEST(ColorGrade, ChainedAfterChromaKeyYafxOnMetal) {
   ASSERT_EQ(cg_bytes.size(), img.size());
 
   // Green screen pixel (x=2, y=8) must stay transparent after color_grade.
-  const std::size_t green_off = (8U * kW + 2U) * 4U;
+  const std::size_t green_off = (std::size_t{8} * kW + 2U) * 4U;
   EXPECT_TRUE(ck_bytes[green_off + 3U] <= 5U);
   EXPECT_TRUE(cg_bytes[green_off + 3U] <= 5U);
   EXPECT_TRUE(cg_bytes[green_off + 0U] <= 5U);
@@ -752,7 +753,7 @@ TEST(ColorGrade, ChainedAfterChromaKeyYafxOnMetal) {
   EXPECT_TRUE(cg_bytes[green_off + 2U] <= 5U);
 
   // Subject pixel (x=12, y=8) must remain opaque and have R boosted & B reduced by wb_gain.
-  const std::size_t subj_off = (8U * kW + 12U) * 4U;
+  const std::size_t subj_off = (std::size_t{8} * kW + 12U) * 4U;
   EXPECT_TRUE(cg_bytes[subj_off + 3U] >= 250U);
   EXPECT_TRUE(cg_bytes[subj_off + 2U] > ck_bytes[subj_off + 2U]);
   EXPECT_TRUE(cg_bytes[subj_off + 0U] < ck_bytes[subj_off + 0U]);
