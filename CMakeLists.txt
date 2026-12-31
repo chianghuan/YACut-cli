@@ -141,10 +141,10 @@ endif()
 
 include(Packaging)
 
-file(GLOB _yacut_bundled_effects "${CMAKE_CURRENT_SOURCE_DIR}/assets/effects/*.yafx")
-if(_yacut_bundled_effects)
-  install(FILES ${_yacut_bundled_effects}
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/effects")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/effects/"
     DESTINATION share/yacut/effects
+    FILES_MATCHING PATTERN "*.yafx"
   )
 endif()
 

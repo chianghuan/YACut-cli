@@ -1117,7 +1117,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
   // 2) `yacut effect inspect` on transition, filter, and generator .yafx packages.
   {
     const ProcessResult tr_res = run_cli_process(
-        {"effect", "inspect", (effects_dir / "cross_dissolve.yafx").generic_string(), "--json"});
+        {"effect", "inspect", (effects_dir / "transitions" / "cross_dissolve.yafx").generic_string(),
+         "--json"});
     ASSERT_EQ(tr_res.exit_code, 0);
     EXPECT_EQ(tr_res.stdout_text.find("blend_style"), std::string::npos);
     EXPECT_EQ(tr_res.stdout_text.find("draft_binding"), std::string::npos);
@@ -1134,7 +1135,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
   }
   {
     const ProcessResult flt_res = run_cli_process(
-        {"effect", "inspect", (effects_dir / "vignette.yafx").generic_string(), "--json"});
+        {"effect", "inspect", (effects_dir / "filters" / "vignette.yafx").generic_string(),
+         "--json"});
     ASSERT_EQ(flt_res.exit_code, 0);
     const json flt_j = json::parse(flt_res.stdout_text);
     ASSERT_TRUE(flt_j.at("ok").get<bool>());
@@ -1147,7 +1149,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
   }
   {
     const ProcessResult gen_res = run_cli_process(
-        {"effect", "inspect", (effects_dir / "lower_third.yafx").generic_string(), "--json"});
+        {"effect", "inspect", (effects_dir / "generators" / "lower_third.yafx").generic_string(),
+         "--json"});
     ASSERT_EQ(gen_res.exit_code, 0);
     const json gen_j = json::parse(gen_res.stdout_text);
     ASSERT_TRUE(gen_j.at("ok").get<bool>());
@@ -1181,8 +1184,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "v1": {"path": "tests/data/media-720p/BigBuckBunny-720p.mp4"},
-      "tr_pkg": {"path": "assets/effects/cross_dissolve.yafx"},
-      "flt_pkg": {"path": "assets/effects/vignette.yafx"}
+      "tr_pkg": {"path": "assets/effects/transitions/cross_dissolve.yafx"},
+      "flt_pkg": {"path": "assets/effects/filters/vignette.yafx"}
     },
     "tracks": [
       {
@@ -1242,8 +1245,8 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
     "canvas": {"width": 1280, "height": 720},
     "assets": {
       "v1": {"path": "tests/data/media-720p/BigBuckBunny-720p.mp4"},
-      "flt_pkg": {"path": "assets/effects/vignette.yafx"},
-      "gen_pkg": {"path": "assets/effects/progress_bar.yafx"}
+      "flt_pkg": {"path": "assets/effects/filters/vignette.yafx"},
+      "gen_pkg": {"path": "assets/effects/generators/progress_bar.yafx"}
     },
     "tracks": [
       {
