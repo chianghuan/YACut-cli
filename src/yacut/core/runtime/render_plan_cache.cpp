@@ -91,7 +91,17 @@ std::string dump_render_plan(const RenderPlan& plan) {
             }
             oss << ")";
           } else if constexpr (std::is_same_v<T, EffectOp>) {
-            if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
+            if (!op.builtin_name.empty()) {
+              char buf[192];
+              std::snprintf(
+                  buf, sizeof(buf),
+                  "Effect(builtin:%s out=%u fx=%llu lut=%llu progress=%.3f bypass=%d args=%zu)",
+                  op.builtin_name.c_str(), static_cast<unsigned>(node.output_count),
+                  static_cast<unsigned long long>(op.instance_id),
+                  static_cast<unsigned long long>(op.lut_asset_id),
+                  static_cast<double>(op.progress), op.bypass ? 1 : 0, op.evaluated_args.size());
+              oss << buf;
+            } else if (op.instance_id != 0 || op.package_asset_id != 0 || op.bypass) {
               char buf[160];
               std::snprintf(buf, sizeof(buf),
                             "Effect(%s out=%u fx=%llu pkg=%llu progress=%.3f bypass=%d args=%zu)",

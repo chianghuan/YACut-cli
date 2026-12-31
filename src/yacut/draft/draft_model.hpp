@@ -150,11 +150,17 @@ struct DraftMediaSpec {
 struct DraftClipEffect {
   std::string id;
   // 对应 L3 assets{} 的 .yafx 素材 ID 或通过 EffectPackageRegistry 注册的逻辑 package_id。
+  // 与 builtin 互斥。
   std::string asset_id;
   // 可选 UTF-32 码点区间 [start, end)：空表示整段特效；非空表示局部 span 特效（归属 L2 拓扑）。
   std::optional<std::uint32_t> start = std::nullopt;
   std::optional<std::uint32_t> end = std::nullopt;
+  // 内置单 Pass 特效名（如 "color_grade"）；与 asset_id 互斥。
+  std::string builtin{};
+  // 可选 Look 3D LUT 素材 ID（引用 L3 assets{} 中的 .cube 文件，仅 builtin == "color_grade" 有效）。
+  std::string lut_asset{};
 
+  bool is_builtin() const noexcept { return !builtin.empty(); }
   bool is_local_span() const noexcept { return start.has_value() && end.has_value(); }
 
   bool operator==(const DraftClipEffect&) const noexcept = default;

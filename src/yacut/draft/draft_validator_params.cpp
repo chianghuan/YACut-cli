@@ -397,8 +397,56 @@ void validate_clip_params_section(const json& params, ValidatorContext& ctx) {
   }
 }
 
-void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
-                                   ValidatorContext& ctx) {
+void validate_color_grade_args(const json& args, const std::string& args_ptr,
+                               ValidatorContext& ctx) {
+  if (!args.is_object()) {
+    return;
+  }
+  auto check_lut_space_val = [&](const json& val, const std::string& ptr) {
+    if (!val.is_string() || !is_valid_look_lut_space(val.get<std::string>())) {
+      ctx.add_error(ptr, "INVALID_PARAM_VALUE",
+                    "Builtin 'color_grade' arg 'lut_space' must be one of: srgb, bt709, acescct, linear.",
+                    "Use \"srgb\", \"bt709\", \"acescct\", or \"linear\".");
+    }
+  };
+  for (auto it = args.begin(); it != args.end(); ++it) {
+    const std::string& arg_name = it.key();
+    const std::string arg_ptr = join_ptr(args_ptr, arg_name);
+    if (!is_valid_color_grade_arg(arg_name)) {
+      ctx.add_error(
+          arg_ptr, "UNKNOWN_EFFECT_ARG",
+          "Unknown arg '" + arg_name + "' for builtin effect 'color_grade'.",
+          "Valid params for 'color_grade': [wb_gain, in_black, in_white, gamma, out_black, "
+          "out_white, lut_space, lut_intensity, intensity].");
+      continue;
+    }
+    if (arg_name == "lut_space") {
+      const json& field = it.value();
+      if (field.is_string()) {
+        check_lut_space_val(field, arg_ptr);
+      } else if (field.is_object()) {
+        if (const json* v = find_field(field, "value"); v != nullptr && !v->is_null()) {
+          check_lut_space_val(*v, join_ptr(arg_ptr, "value"));
+        }
+        if (const json* kfs = find_field(field, "keyframes"); kfs != nullptr && kfs->is_array()) {
+          const std::string kfs_ptr = join_ptr(arg_ptr, "keyframes");
+          for (std::size_t i = 0; i < kfs->size(); ++i) {
+            if ((*kfs)[i].is_object()) {
+              if (const json* kv = find_field((*kfs)[i], "v"); kv != nullptr) {
+                check_lut_space_val(*kv, join_ptr(join_index(kfs_ptr, i), "v"));
+              }
+            }
+          }
+        }
+      } else if (!field.is_null()) {
+        check_lut_space_val(field, arg_ptr);
+      }
+    }
+  }
+}
+
+void validate_single_effect_params(const json& ep, const std::string& effect_id,
+                                   const std::string& entry_ptr, ValidatorContext& ctx) {
   if (ep.is_null()) {
     return;
   }
@@ -424,7 +472,12 @@ void validate_single_effect_params(const json& ep, const std::string& entry_ptr,
   if (args == nullptr || args->is_null()) {
     return;
   }
-  validate_args_map(*args, join_ptr(entry_ptr, "args"), ctx);
+  const std::string args_ptr = join_ptr(entry_ptr, "args");
+  validate_args_map(*args, args_ptr, ctx);
+  if (const auto fx_it = ctx.effect_instances.find(effect_id);
+      fx_it != ctx.effect_instances.end() && fx_it->second.builtin == "color_grade") {
+    validate_color_grade_args(*args, args_ptr, ctx);
+  }
 }
 
 void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
@@ -439,7 +492,7 @@ void validate_effect_params_section(const json& params, ValidatorContext& ctx) {
     return;
   }
   for (auto it = p_effects->begin(); it != p_effects->end(); ++it) {
-    validate_single_effect_params(it.value(), join_ptr("/params/effects", it.key()), ctx);
+    validate_single_effect_params(it.value(), it.key(), join_ptr("/params/effects", it.key()), ctx);
   }
 }
 

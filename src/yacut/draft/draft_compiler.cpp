@@ -573,7 +573,40 @@ std::vector<core::ClipEffectSpec> compile_draft_effect_list(
   std::vector<core::ClipEffectSpec> compiled_fx;
   compiled_fx.reserve(effects.size());
   for (const DraftClipEffect& fx : effects) {
-    if (fx.id.empty() || fx.asset_id.empty()) {
+    if (fx.id.empty()) {
+      continue;
+    }
+    if (fx.is_builtin()) {
+      const EffectId effect_id = registry.intern_effect(fx.id);
+      result.effect_ids.emplace(fx.id, effect_id);
+
+      AssetId lut_asset_id = 0;
+      if (!fx.lut_asset.empty()) {
+        if (const auto opened_it = result.assets.find(fx.lut_asset);
+            opened_it != result.assets.end()) {
+          lut_asset_id = opened_it->second;
+        } else {
+          result.warnings.push_back(owner_label + " effect '" + fx.id + "': Look LUT asset '" +
+                                    fx.lut_asset + "' is unavailable; LUT step disabled");
+        }
+      }
+
+      core::ClipEffectSpec spec;
+      spec.kind = "builtin";
+      spec.builtin_name = fx.builtin;
+      spec.instance_id = effect_id;
+      spec.output_count = 1;
+      spec.package_asset_id = 0;
+      spec.lut_asset_id = lut_asset_id;
+      if (allow_local_span) {
+        spec.span_start = fx.start;
+        spec.span_end = fx.end;
+      }
+      compiled_fx.push_back(std::move(spec));
+      populate_effect_entry(result.effect_params, effect_id, params.effect_params(fx.id));
+      continue;
+    }
+    if (fx.asset_id.empty()) {
       continue;
     }
     const EffectId effect_id = registry.intern_effect(fx.id);

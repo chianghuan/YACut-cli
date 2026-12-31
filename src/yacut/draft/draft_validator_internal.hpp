@@ -156,6 +156,39 @@ inline bool is_valid_sizing_mode(std::string_view name) noexcept {
   return name == "fit_canvas" || name == "native_size";
 }
 
+inline bool is_valid_builtin_effect(std::string_view name) noexcept {
+  return name == "color_grade";
+}
+
+inline bool is_valid_color_grade_arg(std::string_view name) noexcept {
+  return name == "wb_gain" || name == "in_black" || name == "in_white" || name == "gamma" ||
+         name == "out_black" || name == "out_white" || name == "lut_space" ||
+         name == "lut_intensity" || name == "intensity";
+}
+
+inline bool is_valid_look_lut_space(std::string_view name) noexcept {
+  return name == "srgb" || name == "bt709" || name == "acescct" || name == "linear";
+}
+
+inline bool path_ends_with_cube_icase(std::string_view path) noexcept {
+  if (path.size() < 5U) {
+    return false;
+  }
+  const std::string_view tail = path.substr(path.size() - 5U);
+  auto eq_icase = [](char a, char b) noexcept {
+    const auto la = (a >= 'A' && a <= 'Z') ? static_cast<char>(a - 'A' + 'a') : a;
+    const auto lb = (b >= 'A' && b <= 'Z') ? static_cast<char>(b - 'A' + 'a') : b;
+    return la == lb;
+  };
+  constexpr std::string_view kExt = ".cube";
+  for (std::size_t i = 0; i < 5U; ++i) {
+    if (!eq_icase(tail[i], kExt[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline bool is_valid_hex_color_rgba(std::string_view s) noexcept {
   if (s.empty() || s[0] != '#') {
     return false;
@@ -227,6 +260,7 @@ struct ValidatorContext {
   struct EffectInstanceMeta {
     std::string owner_track_id;
     std::string asset_id;
+    std::string builtin;
     std::string json_ptr;
     bool is_adjustment_track = false;
     bool is_transition = false;

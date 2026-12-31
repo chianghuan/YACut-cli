@@ -114,6 +114,26 @@ struct ComposeBlendUniformsCpu {
 };
 static_assert(sizeof(ComposeBlendUniformsCpu) == 80);
 
+// color_grade 片元的 uniform，须与 MSL ColorGradeUniforms 逐字节一致。
+struct ColorGradeUniformsCpu {
+  float wb_gain[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  float domain_min[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float domain_max[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  float in_black = 0.0F;
+  float in_white = 1.0F;
+  float gamma = 1.0F;
+  float out_black = 0.0F;
+  float out_white = 1.0F;
+  float lut_intensity = 1.0F;
+  float intensity = 1.0F;
+  float lut_size = 0.0F;
+  std::uint32_t flags = 0;
+  std::uint32_t lut_space = 0;
+  std::uint32_t src_transfer = 0;
+  std::uint32_t dst_transfer = 0;
+};
+static_assert(sizeof(ColorGradeUniformsCpu) == 96);
+
 struct MetalLut3DEntry {
   std::uint64_t hash = 0;
   std::uint32_t edge_size = 0;
@@ -141,6 +161,7 @@ struct MetalRenderer::Impl {
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_rgb{nil, nil, nil};
   std::array<std::array<id<MTLRenderPipelineState>, 4>, kFormatCount> pso_compose{};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_compose_blend{nil, nil, nil};
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_color_grade{nil, nil, nil};
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 

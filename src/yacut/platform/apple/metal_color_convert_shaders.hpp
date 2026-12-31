@@ -1260,6 +1260,119 @@ kernel void mf_export_to_p210_tex(texture2d<float, access::read> src [[texture(0
   float cr = u.uv_offset + u.uv_scale * ((avg.r - luma) / (2.0 * (1.0 - u.kr)));
   uv_tex.write(float4(rb_pack_p010_unorm(cb), rb_pack_p010_unorm(cr), 0.0, 1.0), gid);
 }
+
+struct ColorGradeUniforms {
+  float4 wb_gain;
+  float4 domain_min;
+  float4 domain_max;
+  float in_black;
+  float in_white;
+  float gamma;
+  float out_black;
+  float out_white;
+  float lut_intensity;
+  float intensity;
+  float lut_size;
+  uint32_t flags;
+  uint32_t lut_space;
+  uint32_t src_transfer;
+  uint32_t dst_transfer;
+};
+
+static inline float cg_apply_gamma_ch(float x, float inv_gamma) {
+  if (x <= 0.0) {
+    return 0.0;
+  }
+  if (x <= 1.0) {
+    return pow(x, inv_gamma);
+  }
+  return 1.0 + (x - 1.0) * min(inv_gamma, 2.0);
+}
+
+static inline float cg_acescct_decode_ch(float cct) {
+  const float ACES_CUT2 = 0.155251141552511;
+  const float ACES_A = 10.5402377416545;
+  const float ACES_B = 0.0729055341958355;
+  if (cct <= ACES_CUT2) {
+    return max((cct - ACES_B) / ACES_A, 0.0);
+  }
+  return exp2(min(cct, 1.05) * 17.52 - 9.72);
+}
+
+fragment float4 mf_color_grade_fragment(ColorVertOut in [[stage_in]],
+                                        constant ColorGradeUniforms& u [[buffer(0)]],
+                                        texture2d<float> tex_src [[texture(0)]],
+                                        texture3d<float> tex_lut [[texture(1)]],
+                                        sampler linear_sampler [[sampler(0)]]) {
+  float4 src = tex_src.sample(linear_sampler, in.uv);
+  float alpha = clamp(src.a, 0.0, 1.0);
+  if (alpha <= 1e-5) {
+    return float4(0.0);
+  }
+
+  float3 unpremult = max(src.rgb / alpha, float3(0.0));
+  float3 orig_lin = (u.src_transfer == 0u) ? unpremult : to_linear_rgb(unpremult, u.src_transfer);
+  float3 lin = orig_lin;
+
+  // 1. Optional linear white-balance gain.
+  if ((u.flags & 1u) != 0u) {
+    lin = lin * max(u.wb_gain.xyz, float3(0.0));
+  }
+
+  // 2. Optional ACEScct Log2 perceptual levels (matches levels.frag).
+  if ((u.flags & 2u) != 0u) {
+    const float ACES_B = 0.0729055341958355;
+    const float ACES_WHITE = 0.5547945205479452;
+    const float ACES_SPAN = ACES_WHITE - ACES_B;
+
+    float3 cct = acescct_encode_vec3(max(lin, float3(0.0)));
+    float3 p = (cct - float3(ACES_B)) / ACES_SPAN;
+
+    float in_b = clamp(u.in_black, -0.2, 0.5);
+    float in_w = clamp(u.in_white, 0.5, 1.5);
+    float in_span = max(in_w - in_b, 1e-4);
+    float3 x = (p - float3(in_b)) / in_span;
+
+    float inv_gamma = 1.0 / clamp(u.gamma, 0.25, 4.0);
+    float3 g = float3(
+        cg_apply_gamma_ch(x.r, inv_gamma),
+        cg_apply_gamma_ch(x.g, inv_gamma),
+        cg_apply_gamma_ch(x.b, inv_gamma));
+
+    float out_b = clamp(u.out_black, 0.0, 0.5);
+    float out_w = clamp(u.out_white, 0.5, 1.2);
+    float3 p_out = float3(out_b) + g * (out_w - out_b);
+    float3 cct_out = p_out * ACES_SPAN + float3(ACES_B);
+    lin = float3(
+        cg_acescct_decode_ch(cct_out.r),
+        cg_acescct_decode_ch(cct_out.g),
+        cg_acescct_decode_ch(cct_out.b));
+  }
+
+  // 3. Optional 3D Look LUT (pre-baked linear working-space output).
+  if ((u.flags & 4u) != 0u && u.lut_size > 1.0 && u.lut_intensity > 0.0) {
+    float3 enc = lin;
+    if (u.lut_space == 0u) {
+      enc = float3(linear_to_srgb_ch(lin.r), linear_to_srgb_ch(lin.g), linear_to_srgb_ch(lin.b));
+    } else if (u.lut_space == 1u) {
+      enc = float3(linear_to_bt709_ch(lin.r), linear_to_bt709_ch(lin.g), linear_to_bt709_ch(lin.b));
+    } else if (u.lut_space == 2u) {
+      enc = acescct_encode_vec3(max(lin, float3(0.0)));
+    }
+    float3 span = max(u.domain_max.xyz - u.domain_min.xyz, float3(1e-6));
+    float3 norm_u = clamp((enc - u.domain_min.xyz) / span, float3(0.0), float3(1.0));
+    float3 uvw = (norm_u * (u.lut_size - 1.0) + 0.5) / u.lut_size;
+    float3 lut_lin = max(tex_lut.sample(linear_sampler, uvw).rgb, float3(0.0));
+    lin = mix(lin, lut_lin, clamp(u.lut_intensity, 0.0, 1.0));
+  }
+
+  float amt = clamp(u.intensity, 0.0, 1.0);
+  float3 final_lin = max(mix(orig_lin, max(lin, float3(0.0)), amt), float3(0.0));
+  float3 out_rgb = (u.dst_transfer == 0u)
+                       ? final_lin
+                       : from_linear_rgb(clamp(final_lin, float3(0.0), float3(1.0)), u.dst_transfer);
+  return float4(out_rgb * alpha, alpha);
+}
 )MSL";
 
 }  // namespace yacut::platform::apple

@@ -67,6 +67,7 @@ yacut_compile_vulkan_shader(readback.comp               kSpvReadbackU8Comp      
 yacut_compile_vulkan_shader(readback.comp               kSpvReadbackNv12Comp      readback_nv12_comp_spv.hpp  -DREADBACK_MODE=1)
 yacut_compile_vulkan_shader(readback.comp               kSpvReadbackP010Comp      readback_p010_comp_spv.hpp  -DREADBACK_MODE=2)
 yacut_compile_vulkan_shader(mask_apply.frag             kSpvMaskApplyFrag         mask_apply_frag_spv.hpp)
+yacut_compile_vulkan_shader(color_grade.frag            kSpvColorGradeFrag        color_grade_frag_spv.hpp)
 
 add_library(yacut_platform_vulkan STATIC
   vulkan_loader.cpp
@@ -77,6 +78,7 @@ add_library(yacut_platform_vulkan STATIC
   vulkan_readback.cpp
   vulkan_renderer.cpp
   vulkan_color_convert_renderer.cpp
+  vulkan_color_grade_renderer.cpp
   vulkan_compositor_renderer.cpp
   vulkan_custom_shader_renderer.cpp
   vulkan_swapchain.cpp

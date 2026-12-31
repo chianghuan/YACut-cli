@@ -104,8 +104,10 @@ class PlanCompiler {
     for (const ClipEffectSpec* fx : effects) {
       EffectOp op;
       op.kind = fx->kind;
+      op.builtin_name = fx->builtin_name;
       op.instance_id = fx->instance_id;
       op.package_asset_id = fx->package_asset_id;
+      op.lut_asset_id = fx->lut_asset_id;
       op.local_ts = local_ts;
       op.clip_timeline_start = clip.timeline_start;
       op.progress = progress;
@@ -829,8 +831,10 @@ class PlanCompiler {
         auto append_adj_effect = [&](const ClipEffectSpec& fx) {
           EffectOp op;
           op.kind = fx.kind;
+          op.builtin_name = fx.builtin_name;
           op.instance_id = fx.instance_id;
           op.package_asset_id = fx.package_asset_id;
+          op.lut_asset_id = fx.lut_asset_id;
           op.local_ts = pts;
           op.clip_timeline_start = adj_clip.timeline_start;
           op.progress = adj_progress;

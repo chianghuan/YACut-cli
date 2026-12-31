@@ -163,9 +163,9 @@ void validate_bound_effect_asset_kind(const std::string& asset_ref, const std::s
 }
 
 void register_global_effect_instance(const std::string& fx_id, const std::string& owner_track_id,
-                                     const std::string& asset_id, const std::string& id_ptr,
-                                     bool is_adjustment_track, bool is_transition,
-                                     ValidatorContext& ctx) {
+                                     const std::string& asset_id, const std::string& builtin,
+                                     const std::string& id_ptr, bool is_adjustment_track,
+                                     bool is_transition, ValidatorContext& ctx) {
   if (fx_id.empty()) {
     return;
   }
@@ -183,8 +183,94 @@ void register_global_effect_instance(const std::string& fx_id, const std::string
     return;
   }
   ctx.effect_instances.emplace(
-      fx_id, ValidatorContext::EffectInstanceMeta{owner_track_id, asset_id, id_ptr,
+      fx_id, ValidatorContext::EffectInstanceMeta{owner_track_id, asset_id, builtin, id_ptr,
                                                   is_adjustment_track, is_transition, 1U});
+}
+
+void validate_effect_source_fields(const json& fx_obj, const std::string& item_ptr,
+                                   std::string& out_asset_str, std::string& out_builtin_str,
+                                   ValidatorContext& ctx) {
+  const json* fasset = find_field(fx_obj, "asset");
+  const json* fbuiltin = find_field(fx_obj, "builtin");
+  const json* flut = find_field(fx_obj, "lut");
+  const bool has_asset_key = (fasset != nullptr && !fasset->is_null());
+  const bool has_builtin_key = (fbuiltin != nullptr && !fbuiltin->is_null());
+
+  if (has_asset_key && has_builtin_key) {
+    ctx.add_error(item_ptr, "INVALID_EFFECT_ENTRY",
+                  "Effect entry cannot specify both 'asset' and 'builtin'.",
+                  "Use either '\"asset\": \"<yafx_or_pkg>\"' or '\"builtin\": \"color_grade\"'.");
+    return;
+  }
+  if (!has_asset_key && !has_builtin_key) {
+    ctx.add_error(item_ptr, "INVALID_EFFECT_ENTRY",
+                  "Effect entry must specify either 'asset' or 'builtin'.",
+                  "Provide '\"asset\": \"<pkg_id>\"' or '\"builtin\": \"color_grade\"'.");
+    return;
+  }
+
+  if (has_builtin_key) {
+    if (!fbuiltin->is_string() || fbuiltin->get<std::string>().empty()) {
+      ctx.add_error(join_ptr(item_ptr, "builtin"), "INVALID_EFFECT_ENTRY",
+                    "Effect 'builtin' must be a non-empty string.",
+                    "Supported builtin effects: \"color_grade\".");
+    } else {
+      out_builtin_str = fbuiltin->get<std::string>();
+      if (!is_valid_builtin_effect(out_builtin_str)) {
+        ctx.add_error(join_ptr(item_ptr, "builtin"), "UNKNOWN_BUILTIN_EFFECT",
+                      "Unknown builtin effect '" + out_builtin_str + "'.",
+                      "Supported builtin effects: \"color_grade\".");
+      }
+    }
+    if (flut != nullptr && !flut->is_null()) {
+      const std::string lut_ptr = join_ptr(item_ptr, "lut");
+      if (!flut->is_string() || flut->get<std::string>().empty()) {
+        ctx.add_error(lut_ptr, "INVALID_EFFECT_ENTRY",
+                      "Effect 'lut' must be a non-empty asset ID string.",
+                      "Reference a .cube asset declared under '/assets'.");
+      } else {
+        const std::string lut_id = flut->get<std::string>();
+        if (ctx.declared_assets.count(lut_id) == 0U) {
+          ctx.add_error(lut_ptr, "UNKNOWN_LUT_ASSET",
+                        "Look LUT asset '" + lut_id + "' is not declared in 'assets'.",
+                        "Declare a .cube asset path under '/assets/" + lut_id + "'.");
+        } else {
+          const auto ak_it = ctx.asset_kinds.find(lut_id);
+          if (ak_it != ctx.asset_kinds.end() &&
+              (ak_it->second == AssetKind::font || ak_it->second == AssetKind::subtitle)) {
+            ctx.add_error(lut_ptr, "ASSET_KIND_MISMATCH",
+                          "Asset '" + lut_id + "' is a font/subtitle asset and cannot be used as 'lut'.",
+                          "Reference a .cube media asset declared under '/assets'.");
+          } else {
+            const auto path_it = ctx.asset_paths.find(lut_id);
+            if (path_it != ctx.asset_paths.end() && !path_it->second.empty() &&
+                !path_ends_with_cube_icase(path_it->second)) {
+              ctx.add_error(lut_ptr, "INVALID_LUT_ASSET",
+                            "Look LUT asset '" + lut_id + "' path '" + path_it->second +
+                                "' must end with '.cube'.",
+                            "Point '/assets/" + lut_id + "/path' to a 3D .cube LUT file.");
+            }
+          }
+        }
+      }
+    }
+    return;
+  }
+
+  // has_asset_key == true
+  if (flut != nullptr && !flut->is_null()) {
+    ctx.add_error(join_ptr(item_ptr, "lut"), "INVALID_EFFECT_ENTRY",
+                  "Effect 'lut' is only supported on builtin 'color_grade' effects.",
+                  "Remove 'lut' or use '\"builtin\": \"color_grade\"'.");
+  }
+  if (!fasset->is_string() || fasset->get<std::string>().empty()) {
+    ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
+                  "Effect 'asset' must be a non-empty string.",
+                  "Reference an assets{} key or registered package_id.");
+  } else {
+    out_asset_str = fasset->get<std::string>();
+    validate_bound_effect_asset_kind(out_asset_str, join_ptr(item_ptr, "asset"), ctx);
+  }
 }
 
 void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
@@ -217,12 +303,12 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
                     "Provide {\"id\": \"fx1\", \"asset\": \"pkg_id\"}.");
       continue;
     }
-    static constexpr std::array<std::string_view, 5> kClipEffectFields = {
-        "id", "asset", "start", "end", "kind",
+    static constexpr std::array<std::string_view, 7> kClipEffectFields = {
+        "id", "asset", "builtin", "lut", "start", "end", "kind",
     };
     validate_known_fields(
         fx_obj, item_ptr, kClipEffectFields, ctx,
-        "Allowed clip effect fields: id, asset, start, end, kind.",
+        "Allowed clip effect fields: id, asset, builtin, lut, start, end, kind.",
         [](std::string_view key) -> std::string {
           if (key == "args" || key == "params" || key == "bypass") {
             return "Bind effect parameters under L1 '/params/effects/<effect_id>/args' rather "
@@ -231,9 +317,9 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
           return {};
         });
     const json* fid = find_field(fx_obj, "id");
-    const json* fasset = find_field(fx_obj, "asset");
     std::string fx_id_str;
     std::string fx_asset_str;
+    std::string fx_builtin_str;
     bool unique_on_clip = false;
     if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "id"), "INVALID_EFFECT_ENTRY",
@@ -249,17 +335,11 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
         unique_on_clip = true;
       }
     }
-    if (fasset == nullptr || !fasset->is_string() || fasset->get<std::string>().empty()) {
-      ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
-                    "Effect 'asset' must be a non-empty string.",
-                    "Reference an assets{} key or registered package_id.");
-    } else {
-      fx_asset_str = fasset->get<std::string>();
-      validate_bound_effect_asset_kind(fx_asset_str, join_ptr(item_ptr, "asset"), ctx);
-    }
+    validate_effect_source_fields(fx_obj, item_ptr, fx_asset_str, fx_builtin_str, ctx);
     if (unique_on_clip && !fx_id_str.empty()) {
-      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
-                                      is_adjustment_track, /*is_transition=*/false, ctx);
+      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, fx_builtin_str,
+                                      join_ptr(item_ptr, "id"), is_adjustment_track,
+                                      /*is_transition=*/false, ctx);
     }
   }
   validate_clip_local_effects(*fx_arr, fx_ptr, is_text_clip, ctx);
@@ -540,8 +620,9 @@ void validate_single_transition(
     }
   }
   if (!tr_id_str.empty()) {
-    register_global_effect_instance(tr_id_str, track_id, tr_asset_str, join_ptr(tr_ptr, "id"),
-                                    /*is_adjustment_track=*/false, /*is_transition=*/true, ctx);
+    register_global_effect_instance(tr_id_str, track_id, tr_asset_str, /*builtin=*/{},
+                                    join_ptr(tr_ptr, "id"), /*is_adjustment_track=*/false,
+                                    /*is_transition=*/true, ctx);
   }
 
   const json* from_f = find_field(tr, "from_clip");
@@ -700,10 +781,12 @@ void validate_track_adjustment_effects(const json& track_obj, const std::string&
                     "Provide {\"id\": \"fx_grade\", \"asset\": \"pkg_id\"}.");
       continue;
     }
-    static constexpr std::array<std::string_view, 3> kTrackEffectFields = {"id", "asset", "kind"};
+    static constexpr std::array<std::string_view, 5> kTrackEffectFields = {
+        "id", "asset", "builtin", "lut", "kind",
+    };
     validate_known_fields(
         fx_obj, item_ptr, kTrackEffectFields, ctx,
-        "Allowed track effect fields: id, asset, kind.",
+        "Allowed track effect fields: id, asset, builtin, lut, kind.",
         [](std::string_view key) -> std::string {
           if (key == "args" || key == "params" || key == "bypass") {
             return "Bind effect parameters under L1 '/params/effects/<effect_id>/args'.";
@@ -714,9 +797,9 @@ void validate_track_adjustment_effects(const json& track_obj, const std::string&
           return {};
         });
     const json* fid = find_field(fx_obj, "id");
-    const json* fasset = find_field(fx_obj, "asset");
     std::string fx_id_str;
     std::string fx_asset_str;
+    std::string fx_builtin_str;
     bool unique_on_track = false;
     if (fid == nullptr || !fid->is_string() || fid->get<std::string>().empty()) {
       ctx.add_error(join_ptr(item_ptr, "id"), "INVALID_EFFECT_ENTRY",
@@ -732,17 +815,11 @@ void validate_track_adjustment_effects(const json& track_obj, const std::string&
         unique_on_track = true;
       }
     }
-    if (fasset == nullptr || !fasset->is_string() || fasset->get<std::string>().empty()) {
-      ctx.add_error(join_ptr(item_ptr, "asset"), "INVALID_EFFECT_ENTRY",
-                    "Effect 'asset' must be a non-empty string.",
-                    "Reference an assets{} key or registered package_id.");
-    } else {
-      fx_asset_str = fasset->get<std::string>();
-      validate_bound_effect_asset_kind(fx_asset_str, join_ptr(item_ptr, "asset"), ctx);
-    }
+    validate_effect_source_fields(fx_obj, item_ptr, fx_asset_str, fx_builtin_str, ctx);
     if (unique_on_track && !fx_id_str.empty()) {
-      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, join_ptr(item_ptr, "id"),
-                                      /*is_adjustment_track=*/true, /*is_transition=*/false, ctx);
+      register_global_effect_instance(fx_id_str, track_id, fx_asset_str, fx_builtin_str,
+                                      join_ptr(item_ptr, "id"), /*is_adjustment_track=*/true,
+                                      /*is_transition=*/false, ctx);
     }
   }
 }

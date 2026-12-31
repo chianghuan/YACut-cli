@@ -176,6 +176,11 @@ class OpContext {
   hal::ColorInfo resolve_asset_source_color(core::AssetId asset_id,
                                             const hal::ColorInfo& decoded_color) const noexcept;
 
+  // 解析并缓存 Look .cube 3D LUT（按 (lut_path, lut_space, working_primaries) 键缓存）。
+  std::shared_ptr<const core::BakedColorLut3D> resolve_look_lut(
+      core::AssetId lut_asset_id, core::LookLutSpace lut_space,
+      core::ColorPrimaries working_primaries);
+
   // 静态图片有界 LRU 缓存（按条目数与近似字节数双上限淘汰，避免多图草稿内存无限膨胀）。
   static constexpr std::size_t kDefaultImageCacheMaxEntries = 32;
   static constexpr std::size_t kDefaultImageCacheMaxBytes = 128ULL * 1024ULL * 1024ULL;
@@ -236,6 +241,8 @@ class OpContext {
   AssetIdtTable asset_idts_;
   std::unordered_map<std::uint64_t, std::shared_ptr<const core::BakedColorLut3D>> idt_lut_cache_;
   std::unordered_set<core::AssetId> failed_idt_luts_;
+  std::unordered_map<std::string, std::shared_ptr<const core::BakedColorLut3D>> look_lut_cache_;
+  std::unordered_set<std::string> failed_look_lut_paths_;
   core::BoundedLruCache<core::AssetId, core::FrameRef> image_cache_{
       kDefaultImageCacheMaxEntries, kDefaultImageCacheMaxBytes};
   core::BoundedLruCache<std::string, core::FrameRef> vector_texture_cache_{
