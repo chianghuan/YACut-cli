@@ -69,6 +69,7 @@ add_library(yacut_core STATIC
   trace/metrics.cpp
   platform/atomic_file.cpp
   color_analysis.cpp
+  color_shot_match.cpp
   color_management.cpp
   cube_lut.cpp
   icc_profile.cpp
