@@ -403,6 +403,14 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 }
 ```
 
+### 4.1 内建单 Pass 调色节点（`builtin: "color_grade"`）
+
+片段、轨道与调节层（`adjustment: true`）的 `effects[]` 有序数组除引用 `.yafx` 资产（`"asset"`）外，还支持声明内建单 Pass 调色节点（`"builtin": "color_grade"`，与 `"asset"` 互斥；数组位置即相对 `chroma_key.yafx` / `vignette.yafx` 的精确执行顺序）：
+
+- **L2**：`{ "id": "fx_grade", "builtin": "color_grade", "lut": "lut_match" }`（`"lut"` 可选，引用 L3 `assets` 中的 `.cube` 文件）；
+- **L1 `params.effects.<id>.args`**（9 个可选参数，未设置/恒等自动跳过，全未启用时 0-Pass 短路；数值与 `vec3` 均支持局部 ms 关键帧）：
+  - `wb_gain`（`vec3`，默认 `[1, 1, 1]`）、`in_black`（`0.0`）、`in_white`（`1.0`）、`gamma`（`1.0`）、`out_black`（`0.0`）、`out_white`（`1.0`）、`lut_space`（`"srgb"` 默认 | `"bt709"` | `"acescct"` | `"linear"`）、`lut_intensity`（`1.0`）、`intensity`（`1.0`）。
+
 ---
 
 ## 5. AI Agent 常见校验错误与修复速查表
