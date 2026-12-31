@@ -553,6 +553,41 @@ class IVectorRenderer {
                                                           const core::VideoToken& token) = 0;
 };
 
+// 单次内置 color_grade 调色请求（可选线性白平衡 + 可选 ACEScct Log Levels + 可选 3D Look LUT，单 Pass 融合）。
+struct ColorGradeRequest {
+  core::FrameRef input;  // payload 为 hal::GpuTexture（Premultiplied 工作空间纹理）
+  std::array<float, 3> wb_gain{1.0F, 1.0F, 1.0F};
+  float in_black = 0.0F;
+  float in_white = 1.0F;
+  float gamma = 1.0F;
+  float out_black = 0.0F;
+  float out_white = 1.0F;
+  core::LookLutSpace lut_space = core::LookLutSpace::srgb;
+  float lut_intensity = 1.0F;
+  float intensity = 1.0F;
+  bool apply_wb = false;
+  bool apply_levels = false;
+  bool apply_lut = false;
+  // 预烘焙为线性工作空间输出的 3D Look LUT（apply_lut == true 时有效）。
+  std::shared_ptr<const core::BakedColorLut3D> color_lut = nullptr;
+  TextureDescriptor output;
+  ColorInfo output_color;
+  std::chrono::nanoseconds pts{0};
+  std::uint64_t epoch = 0;
+};
+
+// 单 Pass 内置 color_grade 调色渲染器（由支持 GPU 加速的 IRenderer 可选暴露）。
+class IColorGradeRenderer {
+ public:
+  IColorGradeRenderer() = default;
+  IColorGradeRenderer(const IColorGradeRenderer&) = delete;
+  IColorGradeRenderer& operator=(const IColorGradeRenderer&) = delete;
+  virtual ~IColorGradeRenderer() = default;
+
+  virtual core::Task<core::Expected<RenderResult>> render(const ColorGradeRequest& request,
+                                                          const core::VideoToken& token) = 0;
+};
+
 // 渲染器 HAL 入口：只负责按功能取用后端能力，本身不承载任何具体渲染语义。
 // - context()：各能力共用的 GPU 上下文（纹理池、导入、执行器亲和）；
 // - compositor_renderer()：多轨合成能力，所有渲染后端都必须提供；
@@ -588,6 +623,9 @@ class IRenderer {
 
   // 2D 矢量与画布 GPU 直绘能力（Skia Ganesh 零拷贝共享上下文）；CPU / Mock 渲染器返回 nullptr。
   virtual IVectorRenderer* vector_renderer() noexcept { return nullptr; }
+
+  // 单 Pass 内置 color_grade 调色能力（WB + Log Levels + 3D Look LUT）；CPU / Mock 返回 nullptr。
+  virtual IColorGradeRenderer* color_grade_renderer() noexcept { return nullptr; }
 };
 
 // 将任意 IRenderer 包装为 core::Backend，供平台后端注册到 BackendRegistry，

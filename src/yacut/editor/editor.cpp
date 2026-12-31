@@ -1383,9 +1383,16 @@ std::string YACutEditor::dump_plan(core::Timestamp pts, PlanDumpOptions options)
                 fname.has_value()) {
               oss << " \"" << *fname << "\"";
             }
-            oss << ", pkg=" << op.package_asset_id;
-            if (const std::string pref = lookup_pkg_ref(op.package_asset_id); !pref.empty()) {
-              oss << " \"" << pref << "\"";
+            if (!op.builtin_name.empty()) {
+              oss << ", builtin=\"" << op.builtin_name << "\"";
+              if (op.lut_asset_id != 0) {
+                oss << ", lut=" << op.lut_asset_id;
+              }
+            } else {
+              oss << ", pkg=" << op.package_asset_id;
+              if (const std::string pref = lookup_pkg_ref(op.package_asset_id); !pref.empty()) {
+                oss << " \"" << pref << "\"";
+              }
             }
             char ebuf[96];
             std::snprintf(ebuf, sizeof(ebuf), ", progress=%.3f, bypass=%d",

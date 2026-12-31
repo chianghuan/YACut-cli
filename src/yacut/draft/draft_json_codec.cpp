@@ -587,8 +587,13 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
         }
         const auto fx_id = read_string(fx_obj, "id");
         const auto fx_asset = read_string(fx_obj, "asset");
-        if (!fx_id || fx_id->empty() || !fx_asset || fx_asset->empty()) {
-          warnings.push_back(fx_label + ": missing non-empty id or asset; skipped");
+        const auto fx_builtin = read_string(fx_obj, "builtin");
+        const auto fx_lut = read_string(fx_obj, "lut");
+        const bool has_asset = fx_asset.has_value() && !fx_asset->empty();
+        const bool has_builtin = fx_builtin.has_value() && !fx_builtin->empty();
+        if (!fx_id || fx_id->empty() || (has_asset == has_builtin)) {
+          warnings.push_back(fx_label +
+                             ": requires non-empty id and exactly one of asset or builtin; skipped");
           continue;
         }
         if (!seen_fx_ids.insert(*fx_id).second) {
@@ -597,7 +602,14 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
         }
         DraftClipEffect fx;
         fx.id = *fx_id;
-        fx.asset_id = *fx_asset;
+        if (has_builtin) {
+          fx.builtin = *fx_builtin;
+          if (fx_lut && !fx_lut->empty()) {
+            fx.lut_asset = *fx_lut;
+          }
+        } else {
+          fx.asset_id = *fx_asset;
+        }
         const json* fx_start = find_field(fx_obj, "start");
         const json* fx_end = find_field(fx_obj, "end");
         if ((fx_start != nullptr && !fx_start->is_null()) ||
@@ -836,8 +848,14 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
           }
           const auto fx_id = read_string(fx_obj, "id");
           const auto fx_asset = read_string(fx_obj, "asset");
-          if (!fx_id || fx_id->empty() || !fx_asset || fx_asset->empty()) {
-            warnings.push_back(fx_label + ": missing non-empty id or asset; skipped");
+          const auto fx_builtin = read_string(fx_obj, "builtin");
+          const auto fx_lut = read_string(fx_obj, "lut");
+          const bool has_asset = fx_asset.has_value() && !fx_asset->empty();
+          const bool has_builtin = fx_builtin.has_value() && !fx_builtin->empty();
+          if (!fx_id || fx_id->empty() || (has_asset == has_builtin)) {
+            warnings.push_back(
+                fx_label +
+                ": requires non-empty id and exactly one of asset or builtin; skipped");
             continue;
           }
           if (!seen_fx_ids.insert(*fx_id).second) {
@@ -850,7 +868,14 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
           }
           DraftClipEffect fx;
           fx.id = *fx_id;
-          fx.asset_id = *fx_asset;
+          if (has_builtin) {
+            fx.builtin = *fx_builtin;
+            if (fx_lut && !fx_lut->empty()) {
+              fx.lut_asset = *fx_lut;
+            }
+          } else {
+            fx.asset_id = *fx_asset;
+          }
           track.effects.push_back(std::move(fx));
         }
       }
@@ -1666,7 +1691,16 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       if (!track.effects.empty()) {
         json tfx_arr = json::array();
         for (const DraftClipEffect& fx : track.effects) {
-          tfx_arr.push_back(json{{"id", fx.id}, {"asset", fx.asset_id}});
+          json fx_obj = json{{"id", fx.id}};
+          if (!fx.builtin.empty()) {
+            fx_obj["builtin"] = fx.builtin;
+            if (!fx.lut_asset.empty()) {
+              fx_obj["lut"] = fx.lut_asset;
+            }
+          } else {
+            fx_obj["asset"] = fx.asset_id;
+          }
+          tfx_arr.push_back(std::move(fx_obj));
         }
         track_obj["effects"] = std::move(tfx_arr);
       }
@@ -1718,7 +1752,15 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       if (!clip.effects.empty()) {
         json fx_arr = json::array();
         for (const DraftClipEffect& fx : clip.effects) {
-          json fx_obj = json{{"id", fx.id}, {"asset", fx.asset_id}};
+          json fx_obj = json{{"id", fx.id}};
+          if (!fx.builtin.empty()) {
+            fx_obj["builtin"] = fx.builtin;
+            if (!fx.lut_asset.empty()) {
+              fx_obj["lut"] = fx.lut_asset;
+            }
+          } else {
+            fx_obj["asset"] = fx.asset_id;
+          }
           if (fx.start.has_value() && fx.end.has_value()) {
             fx_obj["start"] = *fx.start;
             fx_obj["end"] = *fx.end;

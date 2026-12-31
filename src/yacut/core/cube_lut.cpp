@@ -281,4 +281,157 @@ BakedColorLut3D bake_idt_cube_lut(const BakedColorLut3D& raw_lut,
   return out;
 }
 
+std::optional<LookLutSpace> parse_look_lut_space(std::string_view name) noexcept {
+  if (name == "srgb") {
+    return LookLutSpace::srgb;
+  }
+  if (name == "bt709") {
+    return LookLutSpace::bt709;
+  }
+  if (name == "acescct") {
+    return LookLutSpace::acescct;
+  }
+  if (name == "linear") {
+    return LookLutSpace::linear;
+  }
+  return std::nullopt;
+}
+
+std::string_view look_lut_space_name(LookLutSpace space) noexcept {
+  switch (space) {
+    case LookLutSpace::srgb:
+      return "srgb";
+    case LookLutSpace::bt709:
+      return "bt709";
+    case LookLutSpace::acescct:
+      return "acescct";
+    case LookLutSpace::linear:
+      return "linear";
+  }
+  return "srgb";
+}
+
+BakedColorLut3D bake_look_cube_lut(const BakedColorLut3D& raw_lut, LookLutSpace input_space,
+                                   ColorPrimaries working_primaries) {
+  BakedColorLut3D out = raw_lut;
+  if (!out.valid()) {
+    return out;
+  }
+
+  out.shaper =
+      (input_space == LookLutSpace::acescct) ? ColorShaperMode::acescct : ColorShaperMode::none;
+
+  const std::size_t voxel_count = out.rgba.size() / 4U;
+  if (input_space == LookLutSpace::srgb) {
+    for (std::size_t i = 0; i < voxel_count; ++i) {
+      out.rgba[i * 4U + 0U] = color_math::srgb_to_linear(out.rgba[i * 4U + 0U]);
+      out.rgba[i * 4U + 1U] = color_math::srgb_to_linear(out.rgba[i * 4U + 1U]);
+      out.rgba[i * 4U + 2U] = color_math::srgb_to_linear(out.rgba[i * 4U + 2U]);
+    }
+  } else if (input_space == LookLutSpace::bt709) {
+    for (std::size_t i = 0; i < voxel_count; ++i) {
+      out.rgba[i * 4U + 0U] = color_math::bt709_to_linear(out.rgba[i * 4U + 0U]);
+      out.rgba[i * 4U + 1U] = color_math::bt709_to_linear(out.rgba[i * 4U + 1U]);
+      out.rgba[i * 4U + 2U] = color_math::bt709_to_linear(out.rgba[i * 4U + 2U]);
+    }
+  } else if (input_space == LookLutSpace::acescct) {
+    for (std::size_t i = 0; i < voxel_count; ++i) {
+      for (std::size_t ch = 0; ch < 3U; ++ch) {
+        const float v = std::min(out.rgba[i * 4U + ch], 1.05F);
+        out.rgba[i * 4U + ch] = std::max(color_math::acescct_decode(v), 0.0F);
+      }
+    }
+  }
+  // LookLutSpace::linear: 输出体素已是线性工作空间值，原样保留（含 HDR > 1.0）。
+
+  (void)working_primaries;
+  out.description += " [look:";
+  out.description += look_lut_space_name(input_space);
+  out.description += "->linear]";
+  out.compute_hash();
+  return out;
+}
+
+std::array<float, 3> evaluate_look_lut(const BakedColorLut3D& baked_lut, LookLutSpace input_space,
+                                       float r, float g, float b) noexcept {
+  if (!baked_lut.valid()) {
+    return {r, g, b};
+  }
+  float enc_r = r;
+  float enc_g = g;
+  float enc_b = b;
+  switch (input_space) {
+    case LookLutSpace::srgb:
+      enc_r = color_math::linear_to_srgb(r);
+      enc_g = color_math::linear_to_srgb(g);
+      enc_b = color_math::linear_to_srgb(b);
+      break;
+    case LookLutSpace::bt709:
+      enc_r = color_math::linear_to_bt709(r);
+      enc_g = color_math::linear_to_bt709(g);
+      enc_b = color_math::linear_to_bt709(b);
+      break;
+    case LookLutSpace::acescct:
+      enc_r = color_math::acescct_encode(std::max(r, 0.0F));
+      enc_g = color_math::acescct_encode(std::max(g, 0.0F));
+      enc_b = color_math::acescct_encode(std::max(b, 0.0F));
+      break;
+    case LookLutSpace::linear:
+      break;
+  }
+
+  const float span_r = std::max(baked_lut.domain_max[0] - baked_lut.domain_min[0], 1e-6F);
+  const float span_g = std::max(baked_lut.domain_max[1] - baked_lut.domain_min[1], 1e-6F);
+  const float span_b = std::max(baked_lut.domain_max[2] - baked_lut.domain_min[2], 1e-6F);
+  const float u = std::clamp((enc_r - baked_lut.domain_min[0]) / span_r, 0.0F, 1.0F);
+  const float v = std::clamp((enc_g - baked_lut.domain_min[1]) / span_g, 0.0F, 1.0F);
+  const float w = std::clamp((enc_b - baked_lut.domain_min[2]) / span_b, 0.0F, 1.0F);
+
+  const std::uint32_t n = baked_lut.edge_size;
+  const float scale = static_cast<float>(n - 1U);
+  const float fx = u * scale;
+  const float fy = v * scale;
+  const float fz = w * scale;
+
+  const std::uint32_t x0 = std::min(static_cast<std::uint32_t>(fx), n - 1U);
+  const std::uint32_t y0 = std::min(static_cast<std::uint32_t>(fy), n - 1U);
+  const std::uint32_t z0 = std::min(static_cast<std::uint32_t>(fz), n - 1U);
+  const std::uint32_t x1 = std::min(x0 + 1U, n - 1U);
+  const std::uint32_t y1 = std::min(y0 + 1U, n - 1U);
+  const std::uint32_t z1 = std::min(z0 + 1U, n - 1U);
+
+  const float tx = fx - static_cast<float>(x0);
+  const float ty = fy - static_cast<float>(y0);
+  const float tz = fz - static_cast<float>(z0);
+
+  auto fetch = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) noexcept -> const float* {
+    const std::size_t idx =
+        ((static_cast<std::size_t>(z) * n + static_cast<std::size_t>(y)) * n +
+         static_cast<std::size_t>(x)) *
+        4U;
+    return &baked_lut.rgba[idx];
+  };
+
+  const float* c000 = fetch(x0, y0, z0);
+  const float* c100 = fetch(x1, y0, z0);
+  const float* c010 = fetch(x0, y1, z0);
+  const float* c110 = fetch(x1, y1, z0);
+  const float* c001 = fetch(x0, y0, z1);
+  const float* c101 = fetch(x1, y0, z1);
+  const float* c011 = fetch(x0, y1, z1);
+  const float* c111 = fetch(x1, y1, z1);
+
+  std::array<float, 3> out{};
+  for (int ch = 0; ch < 3; ++ch) {
+    const float c00 = c000[ch] + (c100[ch] - c000[ch]) * tx;
+    const float c10 = c010[ch] + (c110[ch] - c010[ch]) * tx;
+    const float c01 = c001[ch] + (c101[ch] - c001[ch]) * tx;
+    const float c11 = c011[ch] + (c111[ch] - c011[ch]) * tx;
+    const float c0 = c00 + (c10 - c00) * ty;
+    const float c1 = c01 + (c11 - c01) * ty;
+    out[static_cast<std::size_t>(ch)] = c0 + (c1 - c0) * tz;
+  }
+  return out;
+}
+
 }  // namespace yacut::core

@@ -145,7 +145,9 @@ struct EffectOp {
   double duration_sec = 0.0;
   double intensity = 1.0;
   bool bypass = false;
-  std::vector<NamedEvaluatedParam> evaluated_args;
+  std::vector<NamedEvaluatedParam> evaluated_args{};
+  std::string builtin_name{};
+  AssetId lut_asset_id = 0;
 };
 
 struct CompositorLayerDesc {
@@ -260,6 +262,8 @@ struct ClipEffectSpec {
   // 可选 UTF-32 码点半开区间 [span_start, span_end)：空表示整段特效，非空表示局部 span 特效。
   std::optional<std::uint32_t> span_start = std::nullopt;
   std::optional<std::uint32_t> span_end = std::nullopt;
+  std::string builtin_name{};
+  AssetId lut_asset_id = 0;
 
   bool is_span_effect() const noexcept {
     return span_start.has_value() && span_end.has_value() && *span_end > *span_start;

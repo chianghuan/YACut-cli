@@ -395,6 +395,48 @@ hal::ColorInfo OpContext::resolve_asset_source_color(
   return decoded_color;
 }
 
+std::shared_ptr<const core::BakedColorLut3D> OpContext::resolve_look_lut(
+    core::AssetId lut_asset_id, core::LookLutSpace lut_space,
+    core::ColorPrimaries working_primaries) {
+  if (lut_asset_id == 0) {
+    return nullptr;
+  }
+  const std::optional<std::string> path_opt = asset_path(lut_asset_id);
+  if (!path_opt.has_value() || path_opt->empty()) {
+    return nullptr;
+  }
+  const std::string& lut_path = *path_opt;
+  const std::string cache_key =
+      lut_path + "|" + std::to_string(static_cast<unsigned>(lut_space)) + "|" +
+      std::to_string(static_cast<unsigned>(working_primaries));
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (failed_look_lut_paths_.count(lut_path) > 0U) {
+      return nullptr;
+    }
+    if (const auto hit = look_lut_cache_.find(cache_key); hit != look_lut_cache_.end()) {
+      return hit->second;
+    }
+  }
+
+  auto loaded = core::load_cube_lut_file(lut_path);
+  if (!loaded || !loaded.value().valid()) {
+    std::lock_guard<std::mutex> lock(mutex);
+    failed_look_lut_paths_.insert(lut_path);
+    return nullptr;
+  }
+  auto baked = std::make_shared<core::BakedColorLut3D>(
+      core::bake_look_cube_lut(loaded.value(), lut_space, working_primaries));
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (look_lut_cache_.size() >= 32U) {
+      look_lut_cache_.clear();
+    }
+    look_lut_cache_.insert_or_assign(cache_key, baked);
+  }
+  return baked;
+}
+
 std::optional<core::FrameRef> OpContext::find_cached_image(core::AssetId asset_id) {
   std::lock_guard<std::mutex> lock(mutex);
   core::FrameRef* hit = image_cache_.find(asset_id);
@@ -567,6 +609,8 @@ void OpContext::shutdown() noexcept try {
   {
     std::lock_guard<std::mutex> lock(mutex);
     cpu_pools_.clear();
+    look_lut_cache_.clear();
+    failed_look_lut_paths_.clear();
     text_content_rects_.clear();
     clip_tex_scale_factors_.clear();
   }

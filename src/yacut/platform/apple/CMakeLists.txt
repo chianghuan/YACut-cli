@@ -11,6 +11,7 @@ add_library(yacut_platform_apple STATIC
   metal_gpu_context.mm
   metal_renderer.mm
   metal_color_convert_renderer.mm
+  metal_color_grade_renderer.mm
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm
@@ -31,6 +32,7 @@ set_source_files_properties(
   metal_gpu_context.mm
   metal_renderer.mm
   metal_color_convert_renderer.mm
+  metal_color_grade_renderer.mm
   metal_compositor_renderer.mm
   metal_custom_shader_renderer.mm
   metal_layer_presenter.mm

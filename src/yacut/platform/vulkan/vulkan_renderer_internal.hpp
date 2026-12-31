@@ -98,6 +98,26 @@ struct ComposeBlendPushConstants {
 };
 static_assert(sizeof(ComposeBlendPushConstants) == 80);
 
+// color_grade 片元的 push constant，须与 shaders/color_grade.frag 的 layout 逐字节一致。
+struct ColorGradePushConstants {
+  float wb_gain[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  float domain_min[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+  float domain_max[4] = {1.0F, 1.0F, 1.0F, 0.0F};
+  float in_black = 0.0F;
+  float in_white = 1.0F;
+  float gamma = 1.0F;
+  float out_black = 0.0F;
+  float out_white = 1.0F;
+  float lut_intensity = 1.0F;
+  float intensity = 1.0F;
+  float lut_size = 0.0F;
+  std::uint32_t flags = 0;
+  std::uint32_t lut_space = 0;
+  std::uint32_t src_transfer = 0;
+  std::uint32_t dst_transfer = 0;
+};
+static_assert(sizeof(ColorGradePushConstants) == 96);
+
 // 一次提交所需的 Vulkan 对象组；由 Impl 池化复用，GPU 完成后才归还空闲表。
 struct CommandSlot {
   VkDevice device = VK_NULL_HANDLE;
@@ -154,6 +174,7 @@ struct VulkanRenderer::Impl {
   VkPipelineLayout layout_rgb = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose = VK_NULL_HANDLE;
   VkPipelineLayout layout_compose_blend = VK_NULL_HANDLE;
+  VkPipelineLayout layout_color_grade = VK_NULL_HANDLE;
 
   std::array<VkRenderPass, kFormatCount> rp_convert{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
   std::array<VkRenderPass, kFormatCount> rp_compose{VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
@@ -167,6 +188,8 @@ struct VulkanRenderer::Impl {
   std::array<std::array<VkPipeline, 4>, kFormatCount> pso_compose{};
   std::array<VkPipeline, kFormatCount> pso_compose_blend{VK_NULL_HANDLE, VK_NULL_HANDLE,
                                                          VK_NULL_HANDLE};
+  std::array<VkPipeline, kFormatCount> pso_color_grade{VK_NULL_HANDLE, VK_NULL_HANDLE,
+                                                       VK_NULL_HANDLE};
 
   std::mutex lut_mutex;
   Lut3DEntry dummy_lut{};

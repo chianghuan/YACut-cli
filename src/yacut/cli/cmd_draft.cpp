@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/cube_lut.hpp"
 #include "yacut/core/parse_number.hpp"
 #include "yacut/draft/draft_loader.hpp"
 #include "yacut/draft/draft_path.hpp"
@@ -341,8 +342,48 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
     }
   };
 
+  auto check_builtin_color_grade_args =
+      [&](const std::map<std::string, core::AnimValue>& args, const std::string& base_path) {
+        static constexpr std::string_view kValidHint =
+            "Valid params for 'color_grade': [wb_gain, in_black, in_white, gamma, out_black, "
+            "out_white, lut_space, lut_intensity, intensity]";
+        for (const auto& [arg_name, arg_val] : args) {
+          const bool known = (arg_name == "wb_gain" || arg_name == "in_black" ||
+                              arg_name == "in_white" || arg_name == "gamma" ||
+                              arg_name == "out_black" || arg_name == "out_white" ||
+                              arg_name == "lut_space" || arg_name == "lut_intensity" ||
+                              arg_name == "intensity");
+          if (!known) {
+            push_validate_issue(issues, errors, warnings, "error", base_path + "/" + arg_name,
+                                "UNKNOWN_EFFECT_ARG",
+                                "unknown arg '" + arg_name + "' for builtin effect 'color_grade'",
+                                std::string(kValidHint));
+            continue;
+          }
+          if (arg_name == "lut_space") {
+            const core::EvaluatedValue ev = core::eval_anim_value(arg_val, 0.0);
+            const auto* str = std::get_if<std::string>(&ev);
+            if (str == nullptr || !core::parse_look_lut_space(*str).has_value()) {
+              push_validate_issue(
+                  issues, errors, warnings, "error", base_path + "/lut_space",
+                  "INVALID_PARAM_VALUE",
+                  "builtin 'color_grade' arg 'lut_space' must be one of: srgb, bt709, acescct, linear",
+                  "Use \"srgb\", \"bt709\", \"acescct\", or \"linear\".");
+            }
+          }
+        }
+      };
+
   for (const draft::DraftTrack& track : doc.topology->tracks) {
     for (const draft::DraftClipEffect& fx : track.effects) {
+      if (fx.is_builtin()) {
+        if (fx.builtin == "color_grade") {
+          if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+            check_builtin_color_grade_args(pit->second.args, "/params/effects/" + fx.id + "/args");
+          }
+        }
+        continue;
+      }
       if (fx.asset_id.empty()) {
         continue;
       }
@@ -388,6 +429,15 @@ void validate_draft_effect_packages(const draft::DraftDocument& doc, const std::
 
     for (const draft::DraftClip& clip : track.clips) {
       for (const draft::DraftClipEffect& fx : clip.effects) {
+        if (fx.is_builtin()) {
+          if (fx.builtin == "color_grade") {
+            if (const auto pit = params.effects.find(fx.id); pit != params.effects.end()) {
+              check_builtin_color_grade_args(pit->second.args,
+                                             "/params/effects/" + fx.id + "/args");
+            }
+          }
+          continue;
+        }
         if (fx.asset_id.empty()) {
           continue;
         }
