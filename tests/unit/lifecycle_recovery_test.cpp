@@ -903,3 +903,64 @@ TEST(LifecycleAudioResilience, MidPlaybackAudioStallFallsBackToWallClockWithoutS
   ASSERT_TRUE(editor.player().pause().ok());
   ASSERT_TRUE(editor.release_resources().ok());
 }
+
+TEST(LifecycleAudioResilience, SuspendLightThenResumeAndPlayDoesNotDeadlock) {
+  const std::filesystem::path media = repo_media_file("media-720p/BigBuckBunny-720p-av.mp4");
+  ASSERT_TRUE(std::filesystem::exists(media));
+
+  EditorConfig cfg;
+  cfg.resource_root = media.parent_path().string();
+  cfg.asset_opener = std::make_shared<TestAssetOpener>();
+  cfg.prefer_gpu = false;
+  auto created = YACutEditor::create(cfg);
+  ASSERT_TRUE(created.has_value());
+  YACutEditor& editor = *created.value();
+
+  ASSERT_TRUE(editor.load(av_draft(media.filename().string(), 2500)).ok());
+
+  // 1) Exact preview-server sequence: attach_surface -> seek(0) -> suspend(light) ->
+  //    resume_player(nullptr audio => reuse last_audio_output_, resume_playback=false) -> play().
+  auto surf1 = std::make_shared<FaultSurface>();
+  auto audio1 = std::make_shared<ControlledAudioOutput>();
+  ASSERT_TRUE(editor.attach_surface(surf1, audio1).ok());
+  ASSERT_TRUE(editor.player().seek(std::chrono::nanoseconds::zero()).ok());
+  ASSERT_TRUE(editor.suspend(SuspendLevel::light).ok());
+
+  auto surf2 = std::make_shared<FaultSurface>();
+  const std::size_t pulls_before = audio1->pulls();
+  ASSERT_TRUE(
+      editor.resume_player(surf2, nullptr, PlayerConfig{}, /*resume_playback_if_was_playing=*/false)
+          .ok());
+  ASSERT_TRUE(editor.player().play().ok());
+  ASSERT_TRUE(wait_for_condition([&] {
+    const auto s = editor.player().snapshot();
+    return s.state == TransportState::playing && audio1->pulls() >= pulls_before + 2U &&
+           surf2->presented() >= 1U;
+  }));
+
+  // 2) Suspend(light) while actively playing -> resume_player(resume_playback=true).
+  ASSERT_TRUE(editor.suspend(SuspendLevel::light).ok());
+  auto surf3 = std::make_shared<FaultSurface>();
+  auto audio3 = std::make_shared<ControlledAudioOutput>();
+  ASSERT_TRUE(
+      editor.resume_player(surf3, audio3, PlayerConfig{}, /*resume_playback_if_was_playing=*/true)
+          .ok());
+  ASSERT_TRUE(wait_for_condition([&] {
+    const auto s = editor.player().snapshot();
+    return s.state == TransportState::playing && audio3->pulls() >= 2U && surf3->presented() >= 1U;
+  }));
+
+  // 3) Suspend(light) -> direct attach_surface (no restore_bookmark seek) -> play().
+  ASSERT_TRUE(editor.suspend(SuspendLevel::light).ok());
+  auto surf4 = std::make_shared<FaultSurface>();
+  auto audio4 = std::make_shared<ControlledAudioOutput>();
+  ASSERT_TRUE(editor.attach_surface(surf4, audio4).ok());
+  ASSERT_TRUE(editor.player().play().ok());
+  ASSERT_TRUE(wait_for_condition([&] {
+    const auto s = editor.player().snapshot();
+    return s.state == TransportState::playing && audio4->pulls() >= 2U && surf4->presented() >= 1U;
+  }));
+
+  ASSERT_TRUE(editor.player().pause().ok());
+  ASSERT_TRUE(editor.release_resources().ok());
+}

@@ -358,7 +358,7 @@ Status YACutPlayer::Impl::shutdown(bool preserve_shared_pipeline) {
   if (session_) {
     session_->cancel_pending_prewarm();
     if (session_->graph != nullptr) {
-      session_->graph->abort_in_flight(/*permanent=*/true);
+      session_->graph->abort_in_flight(/*permanent=*/!preserve_shared_pipeline);
     }
   }
   admission_.close();

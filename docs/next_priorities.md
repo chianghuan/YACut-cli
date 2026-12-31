@@ -12,15 +12,14 @@
 
 | 序号 | 优先级 | 难度 / 清晰度 | 工作项 | 核心内容 / 落点 |
 | :---: | :---: | :--- | :--- | :--- |
-| 1 | **P0** | ★☆☆☆☆ 极清晰（单点 Bug） | `player.cpp:361` 挂起恢复死锁修复 | `YACutPlayer::Impl::shutdown` 改为 `abort_in_flight(!preserve_shared_pipeline)`，补齐 `suspend(light)->resume->play`（含音轨）回归单测（P0-3） |
-| 2 | **P1** | ★★☆☆☆ 清晰（前后端小闭环） | Review Deck 画布 `hit_test` 拾取与视觉批注快照 | 接通已有 `editor_->hit_test()` 绑定 `clip_id` 便签；画框/套索批注自动落盘带笔迹 PNG（`annotated_image_path`）供 VLM 读图（P1-3） |
-| 3 | **P1** | ★★☆☆☆ 清晰（桌面/Web 交互） | Review Deck `--watch` 热重载、A/B 对比、安全区与画布工具 | 文件变更防抖热更（保留播放头 + 容错 HUD）、修改前后 A/B 对比、平台安全区叠层、接通画幅比例/背景/封面预留槽位（P1-3） |
-| 4 | **P1** | ★★☆☆☆ 清晰（资产制作） | 随包外部 `.yafx` 通用特效库扩充 | 扩充随预编译包 `share/yacut/effects/` 分发的通用转场/滤镜包（方向擦除、闪白等基础包）并统一通过 `effect check` 校验（P1-8） |
-| 5 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop，顺手从 `kCommandReferenceMarkdown` 自动生成 `yacut.1` man page）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
-| 6 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
-| 7 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
-| 8 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 高阶色彩科学调色与绿/蓝幕 Chroma Key | Log/Oklab 色阶与曲线、Auto Exposure/WB、跨镜头 Shot Match、CLAHE 防闪烁策略与绿/蓝幕 Chroma Key（含 Despill/羽化）（P1-5） |
-| 9 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
+| 1 | **P1** | ★★☆☆☆ 清晰（前后端小闭环） | Review Deck 画布 `hit_test` 拾取与视觉批注快照 | 接通已有 `editor_->hit_test()` 绑定 `clip_id` 便签；画框/套索批注自动落盘带笔迹 PNG（`annotated_image_path`）供 VLM 读图（P1-3） |
+| 2 | **P1** | ★★☆☆☆ 清晰（桌面/Web 交互） | Review Deck `--watch` 热重载、A/B 对比、安全区与画布工具 | 文件变更防抖热更（保留播放头 + 容错 HUD）、修改前后 A/B 对比、平台安全区叠层、接通画幅比例/背景/封面预留槽位（P1-3） |
+| 3 | **P1** | ★★☆☆☆ 清晰（资产制作） | 随包外部 `.yafx` 通用特效库扩充 | 扩充随预编译包 `share/yacut/effects/` 分发的通用转场/滤镜包（方向擦除、闪白等基础包）并统一通过 `effect check` 校验（P1-8） |
+| 4 | **P0** | ★★★☆☆ 中等（工程/流程） | 跨平台预编译分发、端到端评测与市场提审 | 构建 macOS/Windows/Linux 预编译包（GitHub Releases / Homebrew / Scoop，顺手从 `kCommandReferenceMarkdown` 自动生成 `yacut.1` man page）、补齐 `examples/` 复现套件、Agent 端到端评测与各商店上架（P0-1） |
+| 5 | **P1** | ★★★☆☆ 中等（架构设计） | 增量编辑命令 API 与 Undo/Redo 历史栈 | 落地结构化 L1/L2 增量编辑命令接口与可回溯 Undo/Redo 栈，兼顾交互式宿主与 AI 多轮安全回滚（P1-10） |
+| 6 | **P0** | ★★★★☆ 较难（底层并发） | `RealClipDecodeSession` 分层状态机重构 | 按 [decode_session_refactor_design.md](decode_session_refactor_design.md) 实施 1 主 + 2 子状态机、5 桶线程归属与逐帧元数据，根治 `DS/EB/CB` 并发与 UAF 隐患（P0-3） |
+| 7 | **P1** | ★★★★☆ 较难（算法/GPU 管线） | 高阶色彩科学调色与绿/蓝幕 Chroma Key | Log/Oklab 色阶与曲线、Auto Exposure/WB、跨镜头 Shot Match、CLAHE 防闪烁策略与绿/蓝幕 Chroma Key（含 Despill/羽化）（P1-5） |
+| 8 | **P1** | ★★★★★ 最难（生态/跨端推理） | 外部图形/视觉与音视频算法插件体系 | 严守商用许可红线，接入平台原生/ONNX 外部插件（Alpha Matting 人像抠图、运动跟踪/稳像、OCR、语音降噪、STT/TTS）（P1-6） |
 
 ---
 
@@ -195,9 +194,4 @@
 
 ## 待修引擎 Bug（Known Bugs）
 
-### [Bug] `suspend(SuspendLevel::light)` → `resume_player()` 后调用 `play()` 卡死
-- **发现时间**：2026-12-29（WorkBuddy `preview-server` 短连 `load` 断开 → 网页重连 `play` 路径复现）
-- **定位**：[`src/yacut/editor/player.cpp:361`](../src/yacut/editor/player.cpp#L361) 在 `YACutPlayer::Impl::shutdown(bool preserve_shared_pipeline)` 中，无论 `preserve_shared_pipeline` 为真还是假，都无条件执行了 `session_->graph->abort_in_flight(/*permanent=*/true)`；当 `suspend(light)` 经 `detach_target()` 走 `preserve_shared_pipeline=true` 保留共享管线后，再次 `resume_player()` 并调用 `play()` 时会卡死在管线/音频预卷阶段（不返回且阻塞调用线程）。
-- **复现步骤**：加载含音轨素材（如 `BigBuckBunny-720p-av.mp4`）→ `attach_surface`（带 `DesktopAudioOutput`）→ `suspend(SuspendLevel::light)` → `resume_player(...)` → `play()`。
-- **当前临时规避**：`apps/yacut_cli/preview_server/preview_session.cpp` 在 WS 断开归零时仅 `player.pause()`，不再触发 `suspend(light)` / `resume_player()`。
-- **根治方向**：`shutdown(preserve_shared_pipeline)` 中改为 `abort_in_flight(/*permanent=*/!preserve_shared_pipeline)`（并检查 `AudioPipeline` / `VideoPipeline` 在 `sync_epoch` 恢复时的 abort 复位），同时补充 `suspend(light) -> resume_player -> play`（含真实音轨）的回归单测。
+- ✅ **`suspend(SuspendLevel::light)` → `resume_player()` → `play()` 卡死已修复**：[`src/yacut/editor/player.cpp:361`](../src/yacut/editor/player.cpp#L361) 已改为 `abort_in_flight(/*permanent=*/!preserve_shared_pipeline)`，并在 `tests/unit/lifecycle_recovery_test.cpp` 补齐含真实音轨的 `SuspendLightThenResumeAndPlayDoesNotDeadlock` 回归单测（覆盖 `resume_player` 复用 `last_audio_output_`、播放态轻挂起自动续播及 `attach_surface` 直连起播 3 条路径）。
