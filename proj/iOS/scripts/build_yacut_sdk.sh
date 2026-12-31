@@ -81,6 +81,11 @@ for ff in libavformat.a libavcodec.a libswresample.a libavutil.a; do
   LIBS+=("${FFMPEG_ROOT}/lib/${ff}")
 done
 
+SKIA_ROOT_CACHED="$(awk -F= '/^YACUT_SKIA_ROOT:PATH=/{print $2; exit}' "${SDK_BUILD_DIR}/CMakeCache.txt" 2>/dev/null || true)"
+if [[ -n "${SKIA_ROOT_CACHED}" && -f "${SKIA_ROOT_CACHED}/lib/libyacut_skia.a" ]]; then
+  LIBS+=("${SKIA_ROOT_CACHED}/lib/libyacut_skia.a")
+fi
+
 OUT_LIB="${SDK_BUILD_DIR}/libYACutSDK.a"
 NEED_MERGE=0
 if [[ ! -f "${OUT_LIB}" ]]; then

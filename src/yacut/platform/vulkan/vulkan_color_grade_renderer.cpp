@@ -29,9 +29,9 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
   const auto started = std::chrono::steady_clock::now();
   const hal::TextureDescriptor out_desc = request.output;
-  PreparedVulkanOffscreen prep{};
-  if (const core::ErrorCode err = prepare_vulkan_offscreen(
-          context_, *impl_, request.input, out_desc, request.output_color, token, prep);
+  Impl::PreparedOffscreen prep{};
+  if (const core::ErrorCode err = impl_->prepare_offscreen(
+          context_, request.input, out_desc, request.output_color, token, prep);
       err != core::ErrorCode::none) {
     co_return err;
   }
@@ -166,7 +166,7 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   bool async = false;
   std::uint64_t seq = 0;
   std::shared_ptr<core::CallbackAwaiter> done;
-  if (!submit_vulkan_offscreen(context_, *impl_, slot, request.input, out_frame, *out_storage,
+  if (!impl_->submit_offscreen(context_, slot, request.input, out_frame, *out_storage,
                                out_desc, async, seq, done)) {
     co_return core::ErrorCode::render_failed;
   }

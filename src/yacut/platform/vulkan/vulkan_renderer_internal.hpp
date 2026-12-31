@@ -239,22 +239,32 @@ struct VulkanRenderer::Impl {
       VulkanGpuContext& ctx, Impl& impl);
 
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
+
+  // 单输入离屏 Pass 公共准备与提交（color_grade / clahe 共用）。
+  struct PreparedOffscreen {
+    const VulkanTextureStorage* in_storage = nullptr;
+    core::BufferHandle out_handle;
+    VulkanTextureStorage* out_storage = nullptr;
+    std::size_t fmt_idx = 0;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    CommandSlot* slot = nullptr;
+  };
+
+  core::ErrorCode prepare_offscreen(VulkanGpuContext& context, const core::FrameRef& input,
+                                    const hal::TextureDescriptor& out_desc,
+                                    const hal::ColorInfo& output_color,
+                                    const core::VideoToken& token, PreparedOffscreen& out);
+
+  bool submit_offscreen(VulkanGpuContext& context, CommandSlot* slot, const core::FrameRef& input,
+                        core::FrameRef& out_frame, VulkanTextureStorage& out_storage,
+                        const hal::TextureDescriptor& out_desc, bool& out_async,
+                        std::uint64_t& out_seq,
+                        std::shared_ptr<core::CallbackAwaiter>& out_done);
 };
 
-// 单输入离屏 Pass 公共准备与提交（color_grade / clahe 共用）。
-struct PreparedVulkanOffscreen {
-  const VulkanTextureStorage* in_storage = nullptr;
-  core::BufferHandle out_handle;
-  VulkanTextureStorage* out_storage = nullptr;
-  std::size_t fmt_idx = 0;
-  VkFramebuffer fb = VK_NULL_HANDLE;
-  CommandSlot* slot = nullptr;
-};
-
-inline core::ErrorCode prepare_vulkan_offscreen(
-    VulkanGpuContext& context, VulkanRenderer::Impl& impl, const core::FrameRef& input,
-    const hal::TextureDescriptor& out_desc, const hal::ColorInfo& output_color,
-    const core::VideoToken& token, PreparedVulkanOffscreen& out) {
+inline core::ErrorCode VulkanRenderer::Impl::prepare_offscreen(
+    VulkanGpuContext& context, const core::FrameRef& input, const hal::TextureDescriptor& out_desc,
+    const hal::ColorInfo& output_color, const core::VideoToken& token, PreparedOffscreen& out) {
   if (token.cancelled()) {
     return core::ErrorCode::cancelled;
   }
@@ -292,61 +302,58 @@ inline core::ErrorCode prepare_vulkan_offscreen(
   out.out_storage->completion_fence = 0;
 
   out.fmt_idx = format_index(out_desc.format);
-  out.fb = ensure_framebuffer(*out.out_storage, impl.rp_convert[out.fmt_idx]);
+  out.fb = ensure_framebuffer(*out.out_storage, rp_convert[out.fmt_idx]);
   if (out.fb == VK_NULL_HANDLE) {
     return core::ErrorCode::render_failed;
   }
 
-  out.slot = impl.acquire_slot();
+  out.slot = acquire_slot();
   if (out.slot == nullptr) {
     return core::ErrorCode::render_failed;
   }
 
-  VkDevice dev = impl.ctx_impl->device;
+  VkDevice dev = ctx_impl->device;
   vkResetCommandBuffer(out.slot->cmd, 0);
   vkResetDescriptorPool(dev, out.slot->desc_pool, 0);
   return core::ErrorCode::none;
 }
 
-inline bool submit_vulkan_offscreen(VulkanGpuContext& context, VulkanRenderer::Impl& impl,
-                                    CommandSlot* slot, const core::FrameRef& input,
-                                    core::FrameRef& out_frame,
-                                    VulkanTextureStorage& out_storage,
-                                    const hal::TextureDescriptor& out_desc, bool& out_async,
-                                    std::uint64_t& out_seq,
-                                    std::shared_ptr<core::CallbackAwaiter>& out_done) {
+inline bool VulkanRenderer::Impl::submit_offscreen(
+    VulkanGpuContext& context, CommandSlot* slot, const core::FrameRef& input,
+    core::FrameRef& out_frame, VulkanTextureStorage& out_storage,
+    const hal::TextureDescriptor& out_desc, bool& out_async, std::uint64_t& out_seq,
+    std::shared_ptr<core::CallbackAwaiter>& out_done) {
   out_storage.planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-    impl.release_slot(slot);
+    release_slot(slot);
     return false;
   }
 
-  out_async =
-      (out_desc.kind == hal::TextureKind::native_texture) && impl.ctx_impl->timeline_available();
+  out_async = (out_desc.kind == hal::TextureKind::native_texture) && ctx_impl->timeline_available();
   if (!out_async) {
     out_done = std::make_shared<core::CallbackAwaiter>(&context.executor());
   }
   out_seq = 0;
   {
-    std::lock_guard<std::mutex> qlock(impl.ctx_impl->queue_mutex);
+    std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
     const std::uint64_t wait_seq =
-        std::max(input.sync().seq, impl.ctx_impl->last_timeline_seq_locked());
-    out_seq = impl.ctx_impl->next_timeline_seq_locked();
-    vkResetFences(impl.ctx_impl->device, 1, &slot->fence);
-    if (!impl.ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, out_seq)) {
-      impl.release_slot(slot);
+        std::max(input.sync().seq, ctx_impl->last_timeline_seq_locked());
+    out_seq = ctx_impl->next_timeline_seq_locked();
+    vkResetFences(ctx_impl->device, 1, &slot->fence);
+    if (!ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, out_seq)) {
+      release_slot(slot);
       return false;
     }
   }
 
   auto keep_alive =
       std::make_shared<std::pair<core::FrameRef, core::FrameRef>>(input, out_frame);
-  VulkanRenderer::Impl* renderer_impl = &impl;
-  impl.ctx_impl->enqueue_fence(slot->fence, out_done,
-                               [renderer_impl, slot, keep_alive]() mutable {
-                                 keep_alive.reset();
-                                 renderer_impl->release_slot(slot);
-                               });
+  Impl* renderer_impl = this;
+  ctx_impl->enqueue_fence(slot->fence, out_done,
+                          [renderer_impl, slot, keep_alive]() mutable {
+                            keep_alive.reset();
+                            renderer_impl->release_slot(slot);
+                          });
   if (out_async) {
     out_frame.set_sync(core::FrameSync{out_seq});
     out_storage.completion_fence = out_seq;

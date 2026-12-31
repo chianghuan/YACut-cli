@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +13,7 @@
 #include <vector>
 
 #include "cli_internal.hpp"
+#include "yacut/core/parse_number.hpp"
 
 namespace yacut::cli {
 namespace {
@@ -22,14 +22,8 @@ constexpr std::int64_t kMaxInspectTimestampMs =
     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::nanoseconds::max()).count();
 
 std::optional<double> parse_finite_double(std::string_view text) {
-  if (text.empty()) {
-    return std::nullopt;
-  }
   double val = 0.0;
-  const char* begin = text.data();
-  const char* end = text.data() + text.size();
-  const auto [ptr, ec] = std::from_chars(begin, end, val);
-  if (ec != std::errc{} || ptr != end || !std::isfinite(val)) {
+  if (!core::parse_finite_double(text, val)) {
     return std::nullopt;
   }
   return val;

@@ -73,7 +73,8 @@ if((NOT EXISTS "${YACUT_SKIA_LIBRARY}" OR NOT IS_DIRECTORY "${YACUT_SKIA_INCLUDE
   endif()
 
   if(_yacut_skia_python)
-    set(_yacut_skia_build_script "${CMAKE_SOURCE_DIR}/scripts/skia/build_skia.py")
+    get_filename_component(_yacut_repo_root "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+    set(_yacut_skia_build_script "${_yacut_repo_root}/scripts/skia/build_skia.py")
     set(_yacut_skia_build_cmd
       "${_yacut_skia_python}" "${_yacut_skia_build_script}"
       --triplet "${_yacut_skia_triplet}"
@@ -95,7 +96,7 @@ if((NOT EXISTS "${YACUT_SKIA_LIBRARY}" OR NOT IS_DIRECTORY "${YACUT_SKIA_INCLUDE
       "scripts/skia/build_skia.py (set -DYACUT_SKIA_AUTO_BUILD=OFF to disable)...")
     execute_process(
       COMMAND ${_yacut_skia_build_cmd}
-      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      WORKING_DIRECTORY "${_yacut_repo_root}"
       RESULT_VARIABLE _yacut_skia_build_rc
     )
     if(NOT _yacut_skia_build_rc EQUAL 0)
