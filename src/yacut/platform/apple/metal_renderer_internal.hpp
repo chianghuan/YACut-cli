@@ -185,6 +185,65 @@ struct MetalRenderer::Impl {
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 
+// 离屏单输入 Pass 公共校验与输出纹理申请（color_grade / clahe 共用）。
+struct PreparedMetalOffscreen {
+  const hal::GpuTexture* in_tex = nullptr;
+  hal::GpuTexture* out_gpu = nullptr;
+  core::FrameRef out_frame;
+  std::size_t fmt_idx = 0;
+  bool async = false;
+  std::shared_ptr<core::CallbackAwaiter> done;
+  id<MTLCommandQueue> queue = nil;
+  id<MTLTexture> src_tex = nil;
+  id<MTLTexture> dst_tex = nil;
+};
+
+inline core::ErrorCode prepare_metal_offscreen(
+    MetalGpuContext& context, const core::FrameRef& input,
+    const hal::TextureDescriptor& out_desc, const hal::ColorInfo& output_color,
+    const core::VideoToken& token, PreparedMetalOffscreen& out) {
+  if (token.cancelled()) {
+    return core::ErrorCode::cancelled;
+  }
+  if (!input.valid() || out_desc.width == 0 || out_desc.height == 0 ||
+      out_desc.width > kMaxTextureSize || out_desc.height > kMaxTextureSize) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (out_desc.format != hal::PixelFormat::bgra8 &&
+      out_desc.format != hal::PixelFormat::rgba8 &&
+      out_desc.format != hal::PixelFormat::rgba16f) {
+    return core::ErrorCode::unsupported_format;
+  }
+  out.in_tex = input.as<hal::GpuTexture>();
+  if (out.in_tex == nullptr || out.in_tex->width == 0 || out.in_tex->height == 0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  core::BufferHandle out_handle = context.texture_pool(out_desc).acquire();
+  if (!out_handle.valid()) {
+    return core::ErrorCode::render_failed;
+  }
+  out.out_gpu = out_handle.as<hal::GpuTexture>();
+  out.out_gpu->color = output_color;
+  if (out_desc.format == hal::PixelFormat::rgba16f) {
+    out.out_gpu->color.bit_depth = hal::BitDepth::float16;
+    if (out.out_gpu->color.transfer == hal::TransferFunction::unspecified) {
+      out.out_gpu->color.transfer = hal::TransferFunction::linear;
+    }
+  }
+  out.out_gpu->completion_fence = 0;
+  out.out_frame = core::FrameRef(std::move(out_handle));
+  out.fmt_idx = format_index(out_desc.format);
+  out.async = (out_desc.kind == hal::TextureKind::native_texture) && context.timeline_available();
+  out.done = std::make_shared<core::CallbackAwaiter>(&context.executor());
+  out.queue = (__bridge id<MTLCommandQueue>)context.native_command_queue();
+  out.dst_tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(out.out_frame, 0);
+  out.src_tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(input, 0);
+  if (out.queue == nil || out.dst_tex == nil || out.src_tex == nil) {
+    return core::ErrorCode::render_failed;
+  }
+  return core::ErrorCode::none;
+}
+
 // 提交离屏渲染命令缓冲并挂接纹理生命周期保活 + MTLSharedEvent 时间线或同步完成回调。
 inline std::uint64_t commit_offscreen_command_buffer(
     MetalGpuContext& context, id<MTLCommandBuffer> cmd,

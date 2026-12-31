@@ -25,57 +25,26 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   if (!valid()) {
     co_return core::ErrorCode::not_ready;
   }
-  if (token.cancelled()) {
-    co_return core::ErrorCode::cancelled;
-  }
-  if (!request.input.valid() || request.output.width == 0 || request.output.height == 0 ||
-      request.output.width > kMaxTextureSize || request.output.height > kMaxTextureSize) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-  if (request.output.format != hal::PixelFormat::bgra8 &&
-      request.output.format != hal::PixelFormat::rgba8 &&
-      request.output.format != hal::PixelFormat::rgba16f) {
-    co_return core::ErrorCode::unsupported_format;
-  }
-
-  const auto* in_tex = request.input.as<hal::GpuTexture>();
-  if (in_tex == nullptr || in_tex->width == 0 || in_tex->height == 0) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-
   const auto started = std::chrono::steady_clock::now();
   const hal::TextureDescriptor out_desc = request.output;
-  core::BufferHandle out_handle = context_.texture_pool(out_desc).acquire();
-  if (!out_handle.valid()) {
-    co_return core::ErrorCode::render_failed;
+  PreparedMetalOffscreen prep{};
+  if (const core::ErrorCode err = prepare_metal_offscreen(
+          context_, request.input, out_desc, request.output_color, token, prep);
+      err != core::ErrorCode::none) {
+    co_return err;
   }
-  auto* out_gpu = out_handle.as<hal::GpuTexture>();
-  out_gpu->color = request.output_color;
-  if (out_desc.format == hal::PixelFormat::rgba16f) {
-    out_gpu->color.bit_depth = hal::BitDepth::float16;
-    if (out_gpu->color.transfer == hal::TransferFunction::unspecified) {
-      out_gpu->color.transfer = hal::TransferFunction::linear;
-    }
-  }
-  out_gpu->completion_fence = 0;
-
-  core::FrameRef out_frame(std::move(out_handle));
-  const bool async =
-      (out_desc.kind == hal::TextureKind::native_texture) && context_.timeline_available();
+  const hal::GpuTexture* in_tex = prep.in_tex;
+  hal::GpuTexture* out_gpu = prep.out_gpu;
+  core::FrameRef out_frame = std::move(prep.out_frame);
+  const bool async = prep.async;
   std::uint64_t seq = 0;
-  auto done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
+  auto done = std::move(prep.done);
 
   @autoreleasepool {
-    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context_.native_command_queue();
-    id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(out_frame, 0);
-    id<MTLTexture> src_tex =
-        (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
-    if (queue == nil || dst_tex == nil || src_tex == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-
-    const std::size_t fmt_idx = format_index(out_desc.format);
-    id<MTLRenderPipelineState> pso = impl_->pso_color_grade[fmt_idx];
+    id<MTLCommandQueue> queue = prep.queue;
+    id<MTLTexture> dst_tex = prep.dst_tex;
+    id<MTLTexture> src_tex = prep.src_tex;
+    id<MTLRenderPipelineState> pso = impl_->pso_color_grade[prep.fmt_idx];
     if (pso == nil) {
       co_return core::ErrorCode::render_failed;
     }

@@ -18,11 +18,13 @@
 // 未来加入 Effect 等跨节点融合时，命令缓冲的归属需要上移到节点，故 acquire_slot /
 // release_slot 仍留在 Impl 上，而不是下放到各实现单元内部。
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "yacut/core/platform_profile.hpp"
@@ -238,5 +240,118 @@ struct VulkanRenderer::Impl {
 
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
+
+// 单输入离屏 Pass 公共准备与提交（color_grade / clahe 共用）。
+struct PreparedVulkanOffscreen {
+  const VulkanTextureStorage* in_storage = nullptr;
+  core::BufferHandle out_handle;
+  VulkanTextureStorage* out_storage = nullptr;
+  std::size_t fmt_idx = 0;
+  VkFramebuffer fb = VK_NULL_HANDLE;
+  CommandSlot* slot = nullptr;
+};
+
+inline core::ErrorCode prepare_vulkan_offscreen(
+    VulkanGpuContext& context, VulkanRenderer::Impl& impl, const core::FrameRef& input,
+    const hal::TextureDescriptor& out_desc, const hal::ColorInfo& output_color,
+    const core::VideoToken& token, PreparedVulkanOffscreen& out) {
+  if (token.cancelled()) {
+    return core::ErrorCode::cancelled;
+  }
+  if (!input.valid() || out_desc.width == 0 || out_desc.height == 0 ||
+      out_desc.width > kMaxTextureSize || out_desc.height > kMaxTextureSize) {
+    return core::ErrorCode::invalid_argument;
+  }
+  if (out_desc.format != hal::PixelFormat::bgra8 &&
+      out_desc.format != hal::PixelFormat::rgba8 &&
+      out_desc.format != hal::PixelFormat::rgba16f) {
+    return core::ErrorCode::unsupported_format;
+  }
+
+  out.in_storage = hal::texture_storage_cast<VulkanTextureStorage>(input.payload());
+  if (out.in_storage == nullptr || out.in_storage->plane_count < 1U ||
+      out.in_storage->planes[0].view == VK_NULL_HANDLE) {
+    return core::ErrorCode::invalid_argument;
+  }
+
+  out.out_handle = context.texture_pool(out_desc).acquire();
+  if (!out.out_handle.valid()) {
+    return core::ErrorCode::render_failed;
+  }
+  out.out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out.out_handle.data());
+  if (out.out_storage == nullptr) {
+    return core::ErrorCode::render_failed;
+  }
+  out.out_storage->color = output_color;
+  if (out_desc.format == hal::PixelFormat::rgba16f) {
+    out.out_storage->color.bit_depth = hal::BitDepth::float16;
+    if (out.out_storage->color.transfer == hal::TransferFunction::unspecified) {
+      out.out_storage->color.transfer = hal::TransferFunction::linear;
+    }
+  }
+  out.out_storage->completion_fence = 0;
+
+  out.fmt_idx = format_index(out_desc.format);
+  out.fb = ensure_framebuffer(*out.out_storage, impl.rp_convert[out.fmt_idx]);
+  if (out.fb == VK_NULL_HANDLE) {
+    return core::ErrorCode::render_failed;
+  }
+
+  out.slot = impl.acquire_slot();
+  if (out.slot == nullptr) {
+    return core::ErrorCode::render_failed;
+  }
+
+  VkDevice dev = impl.ctx_impl->device;
+  vkResetCommandBuffer(out.slot->cmd, 0);
+  vkResetDescriptorPool(dev, out.slot->desc_pool, 0);
+  return core::ErrorCode::none;
+}
+
+inline bool submit_vulkan_offscreen(VulkanGpuContext& context, VulkanRenderer::Impl& impl,
+                                    CommandSlot* slot, const core::FrameRef& input,
+                                    core::FrameRef& out_frame,
+                                    VulkanTextureStorage& out_storage,
+                                    const hal::TextureDescriptor& out_desc, bool& out_async,
+                                    std::uint64_t& out_seq,
+                                    std::shared_ptr<core::CallbackAwaiter>& out_done) {
+  out_storage.planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
+    impl.release_slot(slot);
+    return false;
+  }
+
+  out_async =
+      (out_desc.kind == hal::TextureKind::native_texture) && impl.ctx_impl->timeline_available();
+  if (!out_async) {
+    out_done = std::make_shared<core::CallbackAwaiter>(&context.executor());
+  }
+  out_seq = 0;
+  {
+    std::lock_guard<std::mutex> qlock(impl.ctx_impl->queue_mutex);
+    const std::uint64_t wait_seq =
+        std::max(input.sync().seq, impl.ctx_impl->last_timeline_seq_locked());
+    out_seq = impl.ctx_impl->next_timeline_seq_locked();
+    vkResetFences(impl.ctx_impl->device, 1, &slot->fence);
+    if (!impl.ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, out_seq)) {
+      impl.release_slot(slot);
+      return false;
+    }
+  }
+
+  auto keep_alive =
+      std::make_shared<std::pair<core::FrameRef, core::FrameRef>>(input, out_frame);
+  VulkanRenderer::Impl* renderer_impl = &impl;
+  impl.ctx_impl->enqueue_fence(slot->fence, out_done,
+                               [renderer_impl, slot, keep_alive]() mutable {
+                                 keep_alive.reset();
+                                 renderer_impl->release_slot(slot);
+                               });
+  if (out_async) {
+    out_frame.set_sync(core::FrameSync{out_seq});
+    out_storage.completion_fence = out_seq;
+  }
+  return true;
+}
 
 }  // namespace yacut::platform::vulkan

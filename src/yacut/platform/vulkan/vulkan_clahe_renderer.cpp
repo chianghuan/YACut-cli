@@ -57,59 +57,21 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   if (!valid() || !impl_->clahe_ready) {
     co_return core::ErrorCode::not_ready;
   }
-  if (token.cancelled()) {
-    co_return core::ErrorCode::cancelled;
-  }
-  if (!request.input.valid() || request.output.width == 0 || request.output.height == 0 ||
-      request.output.width > kMaxTextureSize || request.output.height > kMaxTextureSize) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-  if (request.output.format != hal::PixelFormat::bgra8 &&
-      request.output.format != hal::PixelFormat::rgba8 &&
-      request.output.format != hal::PixelFormat::rgba16f) {
-    co_return core::ErrorCode::unsupported_format;
-  }
-
-  const auto* in_storage =
-      hal::texture_storage_cast<VulkanTextureStorage>(request.input.payload());
-  if (in_storage == nullptr || in_storage->plane_count < 1U ||
-      in_storage->planes[0].view == VK_NULL_HANDLE) {
-    co_return core::ErrorCode::invalid_argument;
-  }
-
   const auto started = std::chrono::steady_clock::now();
   const hal::TextureDescriptor out_desc = request.output;
-  core::BufferHandle out_handle = context_.texture_pool(out_desc).acquire();
-  if (!out_handle.valid()) {
-    co_return core::ErrorCode::render_failed;
+  PreparedVulkanOffscreen prep{};
+  if (const core::ErrorCode err = prepare_vulkan_offscreen(
+          context_, *impl_, request.input, out_desc, request.output_color, token, prep);
+      err != core::ErrorCode::none) {
+    co_return err;
   }
-  auto* out_storage = hal::texture_storage_cast<VulkanTextureStorage>(out_handle.data());
-  if (out_storage == nullptr) {
-    co_return core::ErrorCode::render_failed;
-  }
-  out_storage->color = request.output_color;
-  if (out_desc.format == hal::PixelFormat::rgba16f) {
-    out_storage->color.bit_depth = hal::BitDepth::float16;
-    if (out_storage->color.transfer == hal::TransferFunction::unspecified) {
-      out_storage->color.transfer = hal::TransferFunction::linear;
-    }
-  }
-  out_storage->completion_fence = 0;
-
-  const std::size_t fmt_idx = format_index(out_desc.format);
-  VkFramebuffer fb = ensure_framebuffer(*out_storage, impl_->rp_convert[fmt_idx]);
-  if (fb == VK_NULL_HANDLE) {
-    co_return core::ErrorCode::render_failed;
-  }
-
-  CommandSlot* slot = impl_->acquire_slot();
-  if (slot == nullptr) {
-    co_return core::ErrorCode::render_failed;
-  }
+  const VulkanTextureStorage* in_storage = prep.in_storage;
+  VulkanTextureStorage* out_storage = prep.out_storage;
+  const std::size_t fmt_idx = prep.fmt_idx;
+  VkFramebuffer fb = prep.fb;
+  CommandSlot* slot = prep.slot;
 
   VkDevice dev = impl_->ctx_impl->device;
-  vkResetCommandBuffer(slot->cmd, 0);
-  vkResetDescriptorPool(dev, slot->desc_pool, 0);
 
   if (!ensure_slot_clahe_resources(*impl_->ctx_impl, *slot)) {
     impl_->release_slot(slot);
@@ -337,47 +299,15 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   vkCmdDraw(slot->cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(slot->cmd);
 
-  out_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-  if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-    impl_->release_slot(slot);
+  core::FrameRef out_frame(std::move(prep.out_handle));
+  bool async = false;
+  std::uint64_t seq = 0;
+  std::shared_ptr<core::CallbackAwaiter> done;
+  if (!submit_vulkan_offscreen(context_, *impl_, slot, request.input, out_frame, *out_storage,
+                               out_desc, async, seq, done)) {
     co_return core::ErrorCode::render_failed;
   }
-
-  core::FrameRef out_frame(std::move(out_handle));
-
-  const bool async =
-      (out_desc.kind == hal::TextureKind::native_texture) && impl_->ctx_impl->timeline_available();
-  std::shared_ptr<core::CallbackAwaiter> done;
   if (!async) {
-    done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
-  }
-  std::uint64_t seq = 0;
-  {
-    std::lock_guard<std::mutex> qlock(impl_->ctx_impl->queue_mutex);
-    const std::uint64_t wait_seq =
-        std::max(request.input.sync().seq, impl_->ctx_impl->last_timeline_seq_locked());
-    seq = impl_->ctx_impl->next_timeline_seq_locked();
-    vkResetFences(dev, 1, &slot->fence);
-    if (!impl_->ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, seq)) {
-      impl_->release_slot(slot);
-      co_return core::ErrorCode::render_failed;
-    }
-  }
-
-  auto keep_alive =
-      std::make_shared<std::pair<core::FrameRef, core::FrameRef>>(request.input, out_frame);
-  Impl* renderer_impl = impl_.get();
-  impl_->ctx_impl->enqueue_fence(slot->fence, done,
-                                 [renderer_impl, slot, keep_alive]() mutable {
-                                   keep_alive.reset();
-                                   renderer_impl->release_slot(slot);
-                                 });
-
-  if (async) {
-    out_frame.set_sync(core::FrameSync{seq});
-    out_storage->completion_fence = seq;
-  } else {
     co_await *done;
   }
 
