@@ -202,7 +202,7 @@
 | **空间音频** | **Dolby Atmos（E-AC-3 JOC / TrueHD）/ DTS:X / Ambisonics** | ❌ 不支持 | 需专有对象渲染器与 Dolby 授权；作为导入素材已可按 E-AC-3 5.1 基底层正常读取并按 BS.775 下混 | **对象级空间音频不必支持**（E-AC-3 5.1 基底层已可正常读） | **不做** |
 | **音频 DSP** | 多轨混音、音量/静音、线性淡入淡出、倒放、变调变速、**软限幅防爆音（Soft Limiter）** | ✅ 已支持 | [`audio_mixer.cpp`](../src/yacut/core/runtime/audio_mixer.cpp) 已将裸硬削波升级为 C1 平滑软膝限幅（`|x| <= 0.95` 线性、`> 0.95` 经 `tanh` 平滑饱和至 `[-1.0, 1.0]`） | 核心 | 已有 |
 | **音频 DSP** | **响度测量/归一化（ITU-R BS.1770-4 LUFS + 4× True Peak Limiter）与静音/波形分析** | ✅ 已支持 | 零依赖纯 C++20 `LoudnessMeter` + `TruePeakLimiter`（[`loudness.cpp`](../src/yacut/core/dsp/loudness.cpp)），支持 `AudioMixer` 可选砖墙限幅与 `YACutExporter` 两遍响度归一化（WAV/复用封装，`-14/-16/-23 LUFS` + `-1.0 dBTP`）；静音检测与波形包络分析已落地 [`media_audio_analyze.{hpp,cpp}`](../src/yacut/editor/media_audio_analyze.cpp) 并接入 `yacut audio analyze` CLI | **必须支持** | 已有 |
-| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ✅ 已支持 | 零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（[`time_stretcher.cpp`](../src/yacut/core/dsp/time_stretcher.cpp)，0.25×–4.0×、周期 Hann COLA 窗 + 相位一致互相关）+ `clip.preserve_pitch`（默认 `true`，正倒放/预览/导出一致） | **必须支持** | 已有 |
+| **音频 DSP** | **变速不变调（Time-Stretch / Pitch Preservation）** | ✅ 已支持 | MIT 头文件库 **Signalsmith Stretch + Signalsmith Linear** `TimeStretcher`（[`time_stretcher.cpp`](../src/yacut/core/dsp/time_stretcher.cpp)，`0.1x–8.0x` 保音高变速、`> 8.0x` 自动静音、实时 `presetCheaper` / 导出 `presetDefault`）+ `clip.preserve_pitch`（默认 `true`，正倒放/预览/导出全通） | **必须支持** | 已有 |
 | **音频 DSP** | 自动闪避（Ducking）、等功率交叉淡化、基础 EQ / 压缩 / 降噪钩子 | ⏳ 待补 | 短视频/口播高阶质量项 | **应支持** | **P2** |
 | **音频输出后端** | Windows WASAPI / macOS AudioQueue / Linux ALSA·PipeWire / iOS AudioQueue / Android AAudio | ✅ 桌面/Linux/iOS/Android 已支持（OHOS 待补） | Windows WASAPI、macOS CoreAudio AudioQueue（含多声道布局）、Linux [`alsa_audio_output.cpp`](../src/yacut/platform/linux/alsa_audio_output.cpp)（`libasound.so.2` 动态加载，透明兼容 PipeWire/PulseAudio/嵌入式 ALSA）、iOS [`ios_audio_output.mm`](../src/yacut/platform/ios/ios_audio_output.mm) 与 Android [`aaudio_audio_output.cpp`](../src/yacut/platform/android/aaudio_audio_output.cpp)（API 26+ `AAudio` 低延迟 Float32 + 断连自愈）均已落地；OHOS（`OHAudio`）随鸿蒙平台补齐 | 已有（除 OHOS 外）；OHOS 随平台补齐 | 桌面/Linux/iOS/Android 已有，OHOS **P2** |
 
@@ -286,7 +286,7 @@
    - ✅ **已完成**：动图 **GIF / APNG / Animated WebP**（自研 RIFF `ANIM`/`ANMF` 画布合成器 [`animated_webp.cpp`](../src/yacut/ffmpeg/animated_webp.cpp)）全多帧时间轴播放与精确 Seek。
 4. **专业音频 DSP 与文字/图形特效（剩余 P1 创作层）**：
    - ✅ **已完成（`c423d4e`/`0774f65` + Linux ALSA/静音降级）**：精确声道布局保留与正确 ITU-R BS.775 5.1/7.1→2.0 下混、WASAPI/CoreAudio/Linux ALSA·PipeWire 音频输出与无声卡静音播放自动降级；
-   - ✅ **已落地（核心音频 DSP 与分析）**：零依赖纯 C++20 WSOLA **变速不变调（Time-Stretch）**、**ITU-R BS.1770-4 LUFS 响度测量/两遍归一化与 4× True Peak 限幅**，以及**静音检测与波形包络分析**（[`media_audio_analyze.{hpp,cpp}`](../src/yacut/editor/media_audio_analyze.cpp) 与 `yacut audio analyze` CLI）；⏳ **待补齐**：Audio Ducking 等进阶混音 DSP；
+   - ✅ **已落地（核心音频 DSP 与分析）**：**Signalsmith Stretch（MIT）变速不变调（Time-Stretch，`0.1x–8.0x`）**、**ITU-R BS.1770-4 LUFS 响度测量/两遍归一化与 4× True Peak 限幅**，以及**静音检测与波形包络分析**（[`media_audio_analyze.{hpp,cpp}`](../src/yacut/editor/media_audio_analyze.cpp) 与 `yacut audio analyze` CLI）；⏳ **待补齐**：Audio Ducking 等进阶混音 DSP；
    - ✅ **已落地（特效与混合）**：`EffectOp` `.yafx` 滤镜管线、全部 6 种混合模式（`source_over`/`add`/`multiply`/`screen`/`overlay`/`soft_light`）、外部 **`.cube` 3D LUT** 与 ACES 2.0 / OCIO v2；⏳ **待补齐**：**文字与字幕轨渲染（SRT/ASS）**与 **`MaskApplyOp` 蒙版**。
 
 ### 🟢 P2 — 锦上添花（生态扩展与进阶体验）
@@ -371,7 +371,7 @@
 - **音频 DSP**：算力轻（单核 CPU 可同时承载数十轨 48kHz 浮点处理），但强依赖**采样级确定性（Deterministic）与跨平台一致性** → **算法层应 100% 跨平台统一**，仅在最底层的向量算子处按平台接入 SIMD 加速。
 
 推荐极简零法务负担落地方案（总代码增量 < 300KB）：
-1. **变速不变调（P1）**：接入 **`Signalsmith Stretch`（MIT，Header-only）**；
+1. **变速不变调（P1，✅ 已落地）**：已接入 **`Signalsmith Stretch` + `Signalsmith Linear`（MIT，Header-only）**；
 2. **响度分析 / 归一化（P1）**：接入 **`libebur128`（MIT）**；
 3. **可选一键降噪（P2）**：接入 **`RNNoise`（BSD-3）**；
 4. **EQ / 压缩 / 软限幅（已落地）/ 自动闪避 Ducking / 静音检测 / 波形包络**：**引擎内纯 C++20 自研**，原生支持关键帧参数驱动与精确 Seek；

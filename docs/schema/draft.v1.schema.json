@@ -362,7 +362,7 @@
         "preserve_pitch": {
           "type": "boolean",
           "default": true,
-          "description": "Enable pitch-preserving WSOLA time-stretching when speed != 1.0. Ignored for image clips."
+          "description": "Enable pitch-preserving time-stretching (Signalsmith Stretch, 0.1x-8.0x; >8.0x auto-muted) when speed != 1.0. Ignored for image clips."
         },
         "has_audio": {
           "type": "boolean",

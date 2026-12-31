@@ -4,7 +4,8 @@
 Scans repository LICENSE files and third_party/ license files, and appends
 standard attribution notices for dynamically linked system/packaged libraries
 (FFmpeg, OpenColorIO) and vendored libraries (Google Skia, Lua 5.4, miniz,
-nlohmann/json, FreeType 2, HarfBuzz, SheenBidi, libunibreak).
+nlohmann/json, FreeType 2, HarfBuzz, SheenBidi, libunibreak, SPIRV-Cross,
+glslang, Signalsmith Stretch & Signalsmith Linear).
 """
 
 from __future__ import annotations
@@ -121,10 +122,20 @@ VENDORED_METADATA = {
         "https://github.com/KhronosGroup/glslang",
         "",
     ),
+    "signalsmith": (
+        "Signalsmith Stretch & Signalsmith Linear",
+        "MIT",
+        "https://github.com/Signalsmith-Audio/signalsmith-stretch",
+        (
+            "Vendored header-only C++ libraries for pitch-preserving audio time-stretching:\n"
+            "- Signalsmith Stretch (MIT): https://github.com/Signalsmith-Audio/signalsmith-stretch\n"
+            "- Signalsmith Linear (MIT): https://github.com/Signalsmith-Audio/linear"
+        ),
+    ),
 }
 
 LICENSE_PATTERNS = ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*")
-EXTRA_LICENSE_GLOBS = ("FTL*", "docs/FTL*")
+EXTRA_LICENSE_GLOBS = ("FTL*", "docs/FTL*", "signalsmith-linear/LICENSE*")
 EXCLUDED_LICENSE_NAMES = frozenset({"gplv2.txt", "gplv2", "gpl-2.0.txt"})
 
 

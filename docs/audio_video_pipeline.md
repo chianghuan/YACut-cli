@@ -199,7 +199,7 @@ Seek、Stop 或重建触发时，播放器按以下顺序推进：
 - **工作采样率**：音频引擎默认统一重采样到 `48000 Hz, 2ch`（通过 `AudioPipelineConfig::output_format` 可配置；素材本身同格式时跳过重采样）。
 - **静音保时钟**：`set_mute(true)` 不断开音频设备，由 `AudioMixer` 输出等长全 `0.0f` 静音块，声卡晶振继续驱动 `AudioMediaClock`，取消静音时音画零跳变。
 - **有界滑窗倒放（Chunked Reverse Window）**：音频倒放采用 **2 秒正向解码滑窗**（`kReverseWindowDuration = 2s`，48kHz stereo float32 约 768 KB，恒定内存 `< 2 MB`）+ **100ms AAC MDCT 预热**（`kDecoderPrerollMargin = 100ms`），支持任意时长素材流畅倒放且消除切窗/seek 爆音，不再依赖停播期全量预解大缓存。
-- **变速与保音高（WSOLA `TimeStretch`）**：已落地纯 C++20 WSOLA 变速不变调引擎（[time_stretcher.hpp](../src/yacut/core/dsp/time_stretcher.hpp) / [time_stretcher.cpp](../src/yacut/core/dsp/time_stretcher.cpp)，支持 `0.25x–4.0x`），并在 [audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp) 中通过 `Clip::preserve_pitch = true`（默认开启）接入；当 `preserve_pitch == false` 时回退为线性插值变速变调重采样。
+- **变速与保音高（Signalsmith Stretch `TimeStretcher`）**：已接入 MIT 许可头文件库 **Signalsmith Stretch + Signalsmith Linear**（替代早期自研 WSOLA，封装于 [time_stretcher.hpp](../src/yacut/core/dsp/time_stretcher.hpp) / [time_stretcher.cpp](../src/yacut/core/dsp/time_stretcher.cpp)），支持 `0.1x–8.0x` 多声道流式保音高变速、STFT 延迟精确补偿与零漂移分数采样累加，并在 [audio_pipeline.cpp](../src/yacut/editor/audio_pipeline.cpp) 中通过 `Clip::preserve_pitch = true`（默认开启）接入：实时预览选用 `presetCheaper`，离线导出选用 `presetDefault`，`> 8.0x` 极高速倍率自动静音；当 `preserve_pitch == false` 时回退为线性插值变速变调重采样。
 
 ## 9. 平台音频输出弹性与当前落地状态
 

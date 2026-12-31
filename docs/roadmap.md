@@ -31,7 +31,7 @@
   - 展示方向自动纠偏（Display Matrix 90°/180°/270°、镜像翻转、SAR 归一化与 `rotate` 兜底，详见 [display_orientation_design.md](display_orientation_design.md)）；Edit List `AV_PKT_FLAG_DISCARD`、音频 priming `SKIP_SAMPLES`、`attached_pic` 过滤；Dolby Vision Profile 8.x 基底层兼容与 Profile 5 显式拦截。
   - 全格式视频解码（H.264 / HEVC 8&10-bit / AV1 / VP9 含 Alpha / VP8 / ProRes 422·4444 Alpha / MJPEG / MPEG-4·2 / WMV·VC-1 / 动图 GIF·APNG·Animated WebP / 观察性 VVC）与 16 种核心 8/10-bit 像素格式 + 12/16-bit 零 `libswscale` 归一化。
   - 静态图与矢量动效：WIC / ImageIO / FFmpeg + 无头纯 C++ ICC v2/v4 + 10-bit HEIC/AVIF 主图挑选 + **SVG 与 Lottie 矢量动效（均由内置 MIT ThorVG v1.0.0 解码）**；图片抽帧编码支持 **PNG / JPEG / WebP（含 Alpha，`libwebp` + 内置 `VP8L`）/ BMP / YUV420P**。
-  - 音频编解码与混音：Windows MF / Apple AudioToolbox 原生编解码 + FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）、坏音轨平滑静音降级、`core::ChannelLayout` + ITU-R BS.775 下混、`AudioMixer` C1 Soft Limiter / 可选 4× 过采样 `TruePeakLimiter`、零依赖纯 C++20 WSOLA 变速不变调（`TimeStretcher` + `clip.preserve_pitch`），以及 ITU-R BS.1770-4 响度计量（`LoudnessMeter`）与两遍离线响度归一化导出（`target_lufs` / `true_peak_limit_dbtp`）。
+  - 音频编解码与混音：Windows MF / Apple AudioToolbox 原生编解码 + FFmpeg 软解/软编（AAC / MP3 / PCM·WAV / FLAC / Opus / ALAC / Vorbis / AC-3 / E-AC-3 / DTS / WMA / AMR）、坏音轨平滑静音降级、`core::ChannelLayout` + ITU-R BS.775 下混、`AudioMixer` C1 Soft Limiter / 可选 4× 过采样 `TruePeakLimiter`、Signalsmith Stretch（MIT）多声道保音高变速（`TimeStretcher` `0.1x–8.0x`，实时/导出双质量预设 + `> 8.0x` 自动静音 + `clip.preserve_pitch`），以及 ITU-R BS.1770-4 响度计量（`LoudnessMeter`）与两遍离线响度归一化导出（`target_lufs` / `true_peak_limit_dbtp`）。
 - **✅ 专业色彩管理与 GPU 渲染管线**：
   - 跨 Metal / Vulkan / CPU 色彩数学单一事实源（`color_math.hpp`：编译期 `constexpr` YUV↔RGB、Bradford CAT 色域矩阵、sRGB/BT.709/PQ/HLG/ACEScct 传递函数、**ITU-R BT.2390 HDR→SDR 色调映射**）。
   - 线性预乘 Alpha 工作空间（桌面默认 `RGBA16F`，移动端默认 8-bit 可配 `WorkingPrecision`）与工程级 `WorkingColorSpace`（`bt709_sdr` / `display_p3` / `bt2020_hdr` 线性 HDR 直通 / **`aces_cg`** 强制 `RGBA16F` AP1 线性管线）。
@@ -134,7 +134,7 @@ flowchart LR
 目标：补全专业剪辑与口播/短视频生产中最关键的音频 DSP、语音智能、文字字幕与关键帧动画能力。
 
 - [x] **变速不变调与 ITU-R BS.1770-4 响度归一化（主体已收口）**：
-  - **变速不变调（Time-Stretch / Pitch Preservation）**：已落地零依赖纯 C++20 多声道流式 WSOLA `TimeStretcher`（0.25×–4.0×、周期 Hann COLA 窗 + 立体声/多声道相位一致互相关、实时预览与离线导出一致）与片段级 `clip.preserve_pitch`（默认 `true`）；
+  - **变速不变调（Time-Stretch / Pitch Preservation）**：已升级为 MIT 许可头文件库 **Signalsmith Stretch + Signalsmith Linear** `TimeStretcher`（`0.1x–8.0x` 保音高变速、`> 8.0x` 自动静音、STFT 延迟精确补偿与零漂移分数采样累加，实时预览 `presetCheaper` / 离线导出 `presetDefault`）与片段级 `clip.preserve_pitch`（默认 `true`）；
   - **响度归一化（ITU-R BS.1770-4 LUFS Normalize + 4× True Peak Limiter）**：已落地 `LoudnessMeter`（K-加权、400ms/100ms 门控综合/瞬时/短期响度、4× 多相 FIR 过采样真峰值）、`TruePeakLimiter`（可选接入 `AudioMixer`）与 `YACutExporter` 两遍响度归一化（WAV 与复用封装导出全面支持 `-14 LUFS` / `-16 LUFS` / `-23 LUFS` 与 `-1.0 dBTP` 上限）。
 - [x] **文字与字幕轨（Phase 1A / 1B 已合入 `master`，详见 [subtitle_and_font_design.md](subtitle_and_font_design.md)）**：
   - 已落地 FreeType 2 + HarfBuzz + SheenBidi + libunibreak + ThorVG COLRv1 商用合规排版光栅化栈，支持 SRT / WebVTT / 基础 ASS / ASR 词级 JSON 解析序列化、声明式轨道文字与字幕轨两段式渲染（`TextRenderOp` `native_size` + Multi-Outlet 局部 `[start, end)` 与整段 `.yafx` 叠加 + 片段级关键帧动画 + Post-ODT 显示光叠加）、随包 SIL OFL 默认中英字体与系统回落、字体版权静态校验及 `burn_in` / `soft_mux` / `none` + 旁挂导出；Phase 2（**外挂 `subtitle` 轨按 Cue / 词区间或关键词规则挂载局部 `spans[]` 样式与局部 `[start, end)` `.yafx` 特效覆盖**、GPU Glyph Atlas、可选 `libass` 旁路、高级文字模板包）按需演进。

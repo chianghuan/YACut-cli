@@ -50,7 +50,7 @@ graph LR
 | `source_in` | 时间线起点对应的源时刻 | 与 `source_out` 不能相等 |
 | `source_out` | 时间线终点对应的源时刻（不含） | 方向必须与 `reversed` 一致 |
 | `speed` | 播放速率 | 必须 `> 0` |
-| `preserve_pitch` | 变速是否保持音频音高（`bool`） | 默认 `true`（开启 WSOLA 变速不变调）；`false` 时线性插值变速变调 |
+| `preserve_pitch` | 变速是否保持音频音高（`bool`） | 默认 `true`（开启 Signalsmith Stretch 保音高变速，`0.1x–8.0x`，`> 8.0x` 自动静音）；`false` 时线性插值变速变调 |
 | `reversed` | 是否倒放 | 为真时要求 `source_out < source_in` |
 | `volume` | 音频增益 | 默认 `1.0F`（视频轨默认产出伴随音频）；设为 `0` 表示静音且不构建伴随音轨 |
 | `fade_in` / `fade_out` | 音频淡入/淡出时长 | 时间线时长（纳秒），`0` 表示无淡入淡出 |

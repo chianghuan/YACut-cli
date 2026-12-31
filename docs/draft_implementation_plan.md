@@ -76,7 +76,7 @@
 | **默认叠放顺序**（`tracks[]` 下标继承默认 `layer`） | ✅ | ✅ | ✅ | ✅ | ✅ | 省略 `layer` 时自动继承视频轨道在 `tracks[]` 中的下标 |
 | **音画分离开关 `clip.has_audio`** | ✅ | ✅ | ✅ | — | ✅ | 置 `false` 时视频片段不进入 `audio_timeline()` |
 | **视觉算子链 `clip.effects[]`**（`.yafx` 滤镜链 / `mask_from` / `track_matte`） | ✅ | ✅ | ✅ | ✅ | ✅ | `.yafx` 单/多 Pass 片段滤镜链与 `EffectOp`（与 `TransitionOp` 共用 `execute_yafx_package`、`params.effects[id]` L1 关键帧与 `bypass` 热更、`retro_prism.yafx` + Draft 20）已全链路闭环；`mask_from` / `track_matte` 与 `MaskApplyOp` 仍待接入 |
-| **音频变速不变调 `clip.preserve_pitch`** | ✅ | ✅ | ✅ | — | ✅ | 默认 `true`；`speed != 1.0` 时启用零依赖多声道流式 WSOLA 变速不变调（正放/倒放、预览/离线导出一致） |
+| **音频变速不变调 `clip.preserve_pitch`** | ✅ | ✅ | ✅ | — | ✅ | 默认 `true`；`speed != 1.0` 时启用多声道流式 Signalsmith Stretch 保音高变速（`0.1x–8.0x`，`> 8.0x` 自动静音，正放/倒放、实时/离线导出全通） |
 | **调节层 `type: "adjustment"`** | ❌ | ❌ | ❌ | ✅ | 🟡 | `RenderPlan` 已有 `TrackModifierSpec::is_adjustment_layer`，`eval_effect()`（`src/yacut/editor/ops/effect_op.cpp`）已真实执行 `.yafx` 资源包；草稿 `adjustment` 片段尚未接入，仅 `eval_mask_apply()` 仍为透传占位 |
 | **文字/字幕轨 `type: "text"`**（静态标题 / `cues[]` / `.srt`·`.ass`） | ❌ | ❌ | ❌ | ❌ | ❌ | 全链路未实现 |
 | **音频算子链 `clip.audio_effects[]`** | ❌ | ❌ | ❌ | ❌ | 🟡 | `hal::IAudioEffect` 接口已定义，未接入草稿与 `AudioPipeline` |

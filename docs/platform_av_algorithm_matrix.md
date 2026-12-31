@@ -85,8 +85,7 @@
 | | **RNNoise** | ✅ BSD-3 | **极轻量首选**：单核 CPU 毫秒级，适合实时预览 |
 | | **WebRTC Audio Processing (APM)** | ✅ BSD-3 | 成熟稳定，含 AEC / NS / AGC / VAD |
 | **人声/伴奏分离 (Stem Separation)** | **Demucs (htdemucs)** / **MDX-Net** (ONNX) | ✅ MIT | **商用首选**：音乐与人声分离业界标杆，适合离线导出或外部插件 |
-| **变速不变调 (Time-Stretch / Pitch)** | **自研 WSOLA** | ✅ 自有 | **已集成**：零外部依赖，适合语音与一般素材 |
-| | **Signalsmith Stretch** | ✅ MIT | **高音质音乐首选**：C++ 头文件库，商业友好，音质接近专业相位声码器 |
+| **变速不变调 (Time-Stretch / Pitch)** | **Signalsmith Stretch (+ Linear)** | ✅ MIT | **已集成**（替代自研 WSOLA）：C++ 头文件库，商业友好，支持 `0.1x–8.0x` 保音高变速（`> 8.0x` 自动静音）与实时（`presetCheaper`）/ 导出（`presetDefault`）双质量预设，音质接近专业相位声码器 |
 | | **SoundTouch** | 🟡 LGPL-2.1 | 需动态链接 |
 | | **RubberBand** | 🔴 **GPL-2.0** | ⚠️ **商用红灯**：闭源商用需购买商业许可 |
 | **响度与动态处理 (LUFS / Limiter / Ducking)** | **自研 BS.1770-4 + 4× True Peak + 侧链闪避** | ✅ 自有 | **已集成/演进中**：完全可控，零许可负担 |
@@ -114,7 +113,7 @@
 为避免 SDK 体积膨胀、保持商用构建零 GPL 污染，同时发挥各平台硬件红利，建议采用**三层落地架构**：
 
 1. **核心内建层（MIT/BSD/Apache/自有，随 `YACut::yacut` 交付）**
-   - 确定性强、体积小、跨平台必须像素级一致的基础算法：Chroma Key、Levels/曲线、Oklab 静态 Shot Match、Scene Cut 检测、WSOLA / Signalsmith Stretch、BS.1770-4 / Audio Ducking。
+   - 确定性强、体积小、跨平台必须像素级一致的基础算法：Chroma Key、Levels/曲线、Oklab 静态 Shot Match、Scene Cut 检测、Signalsmith Stretch、BS.1770-4 / Audio Ducking。
 2. **平台原生加速后端（可选编译，零模型体积）**
    - 在对应平台通过统一抽象优先调用系统能力：macOS/iOS 走 **Apple Vision + CoreImage + AUSoundIsolation + vDSP**；Android/HarmonyOS 走 **ML Kit / Core Vision Kit**；Windows 结合 **DirectML**。
 3. **外部算法插件层（[外部算法插件设计](external_plugin_design.md)）**

@@ -41,7 +41,7 @@ flowchart LR
   end
 
   subgraph AudioPipe["音频 AudioPipeline 流水线（audio_pool + PlaybackClock）"]
-    ADEC["AudioTrackDecoder\n(+ WSOLA)"] --> A1["Clip AudioPlugin\n(降噪/人声分离)"]
+    ADEC["AudioTrackDecoder\n(+ TimeStretcher)"] --> A1["Clip AudioPlugin\n(降噪/人声分离)"]
     A1 --> A2["Track AudioPlugin\n(EQ/压缩/侧链闪避)"]
     A2 --> MIX["AudioMixer"] --> A3["Master AudioPlugin\n(母带限幅/混响)"]
     A3 --> ASINK["Realtime / Offline AudioSink\n(总延迟自动补偿)"]
@@ -186,7 +186,7 @@ class IVideoProcessorPlugin : public core::Backend {
 
 | 挂载层级 | 草稿路径 | 管线位置 | 典型场景 |
 | :--- | :--- | :--- | :--- |
-| **Clip 级** | `tracks[].clips[].audio_effects[]` | `AudioTrackDecoder`（+ WSOLA）之后、`AudioMixer` 之前 | 单片段 AI 降噪、人声分离、单人变声、局部 EQ |
+| **Clip 级** | `tracks[].clips[].audio_effects[]` | `AudioTrackDecoder`（+ TimeStretcher）之后、`AudioMixer` 之前 | 单片段 AI 降噪、人声分离、单人变声、局部 EQ |
 | **Track 级** | `tracks[].audio_effects[]` | 轨内片段拼合后、`AudioMixer` 混音前 | 整轨配音压缩器、去齿音、BGM 自动闪避（Sidechain） |
 | **Master 级** | `params.master.audio_effects[]`（或顶层 `audio_effects[]`） | `AudioMixer` 混音后、最终限幅前 | 母带压缩/限幅、空间混响、全局风格化 |
 

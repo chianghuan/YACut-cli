@@ -131,7 +131,7 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `source` | `object` | `video`/`audio` **必填** | `image`/`text` 省略 | `{ "in": int >= 0 }`（兼容忽略旧 `out`） | 源素材起点（ms） |
 | `speed` | `number` | 否 | `1.0` | `> 0.0`（推荐 `[0.25, 4.0]`，超出范围报 warning） | 播放倍速（`image` 忽略） |
 | `reversed` | `boolean` | 否 | `false` | `true` / `false` | 是否倒放（`image` 忽略） |
-| `preserve_pitch` | `boolean` | 否 | `true` | `true` / `false` | 变速时是否启用 WSOLA 保持音高（`image` 忽略） |
+| `preserve_pitch` | `boolean` | 否 | `true` | `true` / `false` | 变速时是否启用 Signalsmith Stretch 保音高变速（支持 `0.1x–8.0x`，`> 8.0x` 自动静音；`image` 忽略） |
 | `has_audio` | `boolean` | 否 | `true` | `true` / `false`（仅 `video` 片段有效） | 是否输出视频内嵌音频；音画分离时置 `false` |
 | `effects` | `array<ClipEffect>` | 否 | `[]` | 仅 `video` 轨有效；项为 `{ "id", "asset", "start"?: uint32, "end"?: uint32, "kind"?: "filter" }`、`{ "id", "builtin": "color_grade", "lut"?: string }` 或 `{ "id", "builtin": "clahe" }` | 片段视觉特效算子链（数组顺序即执行顺序，推荐 `chroma_key.yafx` → `clahe` → `color_grade`），`id` 在片段内唯一；`"builtin"` 与 `"asset"` 互斥，`"lut"` 仅用于 `"color_grade"`。`builtin: "clahe"` 支持 L1 可关键帧参数 `clip_limit`（默认 `2.0`，`[1.0, 10.0]`）、`tiles_x`/`tiles_y`（默认 `8`，`[2, 16]`）、`strength`（默认 `0.5`，`[0.0, 1.0]`，`<= 0` 短接）、`global_blend`（默认 `0.25`，`[0.0, 1.0]`）。`text` 片段可附带 0-based UTF-32 码点半开区间 `[start, end)`（`end > start`）挂接局部 `.yafx`（仅支持 `filter`），L1 参数与关键帧统一绑定至 `params.effects[id]` |
 
@@ -437,7 +437,7 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `INVALID_TIMELINE_START` / `INVALID_TIMELINE_END` | error | `/tracks/0/clips/0/timeline/end` | `start < 0` 或 `end <= start` | 确保 `start >= 0` 且 `end > start`（整数 ms） |
 | `INVALID_SOURCE_IN` | error | `/tracks/0/clips/0/source/in` | `video`/`audio` 片段缺少 `source.in` 或 `< 0` | 补充非负整数 `"source": {"in": 0}` |
 | `INVALID_SPEED` | error | `/tracks/0/clips/0/speed` | `speed` 非数字、非有限或 `<= 0` | 设置正数倍速（如 `0.5`、`1.0`、`2.0`） |
-| `SPEED_OUT_OF_RECOMMENDED_RANGE` | warning | `/tracks/0/clips/0/speed` | `speed < 0.25` 或 `speed > 4.0` | 建议调整至 `[0.25, 4.0]` 以保证音频 WSOLA 质量与解码流畅度 |
+| `SPEED_OUT_OF_RECOMMENDED_RANGE` | warning | `/tracks/0/clips/0/speed` | `speed < 0.25` 或 `speed > 4.0` | 建议调整至 `[0.25, 4.0]` 以保证音频保音高变速（Time-Stretch）质量与解码流畅度 |
 | `INVALID_CROP_HORIZONTAL` / `INVALID_CROP_VERTICAL` | error | `/params/clips/c1/crop_left` | `crop_left + crop_right >= 1.0` 或 `crop_top + crop_bottom >= 1.0` | 减小裁剪比例使对边之和严格 `< 1.0` |
 | `INVALID_BLEND_MODE` | error | `/params/clips/c1/blend_mode` | 未知混合模式字符串 | 改为 `normal` / `source_over` / `add` / `multiply` / `screen` / `overlay` / `soft_light` |
 | `KEYFRAME_TIME_DECREASING` | error | `/params/clips/c1/opacity/keyframes/1/t` | 关键帧时间戳 `t` 出现倒退（`t[i] < t[i-1]`） | 按时间戳 `t` 升序排列 `keyframes[]` |

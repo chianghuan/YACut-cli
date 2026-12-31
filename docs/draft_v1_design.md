@@ -113,7 +113,7 @@ flowchart LR
 - `source`：音视频必填 `{ "in": <ms> }`（非负整数；`image` 无需）；**不提供 `source.out`**（若旧草稿残留 `source.out` 则静默忽略）。
   - **正放（`reversed: false`）**：源时刻从 `source.in` 向前推进：`t_src = in + (t - start) * speed`。
   - **倒放（`reversed: true`）**：源时刻从 `source.in` 向后推进：`t_src = in - (t - start) * speed`。
-  - **音频变速不变调（`preserve_pitch`）**：可选 `bool`（L2 拓扑字段，默认 `true`）；当 `speed != 1.0` 且 `preserve_pitch: true` 时，音频管线启用零依赖多声道流式 WSOLA 变速不变调（正放/倒放、预览/离线导出一致）；设为 `false` 时回退传统线性插值变调变速。
+  - **音频变速不变调（`preserve_pitch`）**：可选 `bool`（L2 拓扑字段，默认 `true`）；当 `speed != 1.0` 且 `preserve_pitch: true` 时，音频管线启用多声道流式 Signalsmith Stretch 保音高变速（`0.1x–8.0x`，`> 8.0x` 自动静音，实时 `presetCheaper` / 导出 `presetDefault`）；设为 `false` 时回退传统线性插值变调变速。
   - **曲线变速扩展位**：未来支持 `speed_curve`（横轴归一化 `u ∈ [0, 1]` 的速度曲线），源时刻由积分 $t_{\text{src}}(\tau) = \text{source.in} \pm \int_0^\tau v(u)\,du$ 计算，时间线时长仍由 `timeline.end - timeline.start` 唯一确定。
   - **越界行为**：常规片段默认采用 `transparent`（当 `t_src < 0` 或 `t_src >= asset_duration` 时，视频该层输出透明，音频输出静音 `0.0`）；在 `track.transitions[]` 的 `handle` 展开模式下，允许通过 `overflow` 字段指定 `"freeze_edge"`（默认，定格首/尾帧以支持任意长转场）、`"transparent"` 或 `"loop"`（按源时长取模循环），透传至 `Clip::overflow_policy` → `ClipDecodeOp::overflow_policy` 确定性执行。
 
