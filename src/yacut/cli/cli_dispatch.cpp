@@ -229,6 +229,9 @@ ExitCode dispatch_cli(CliContext& ctx, const std::vector<std::string>& args) {
   if (cmd == "audio") {
     return cmd_audio(ctx, args);
   }
+  if (cmd == "color") {
+    return cmd_color(ctx, args);
+  }
   if (cmd == "effect") {
     return cmd_effect(ctx, args);
   }
