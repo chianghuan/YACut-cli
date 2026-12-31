@@ -85,6 +85,13 @@ if(yacut_simd_arch_define)
       COMPILE_DEFINITIONS "${yacut_simd_arch_define}")
 endif()
 
+# Signalsmith Stretch 内部 STFT/FFT 在 Debug 下未优化会慢 ~10x，非 MSVC 下强制 -O2；
+# MSVC Debug 默认带 /RTC1 与 /O2 冲突，故仅对非 MSVC 开启。
+if(NOT MSVC)
+  set_source_files_properties(dsp/time_stretcher.cpp PROPERTIES
+      COMPILE_OPTIONS "$<$<OR:$<CONFIG:Debug>,$<CONFIG:>>:-O2>")
+endif()
+
 if(WIN32)
   target_sources(yacut_core PRIVATE
     executor/platform/thread_name_windows.cpp
@@ -114,7 +121,10 @@ target_include_directories(yacut_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_BINARY_DIR}/generated>
 )
 # vendored 单头按 SYSTEM 包含，避免第三方告警触发 -Werror / /WX。
-target_include_directories(yacut_core SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party)
+target_include_directories(yacut_core SYSTEM PRIVATE
+  ${PROJECT_SOURCE_DIR}/third_party
+  ${PROJECT_SOURCE_DIR}/third_party/signalsmith
+)
 
 # 桌面端可选接入 BSD-3 OpenColorIO v2（移动端 iOS / Android 强制跳过，保持零重依赖）。
 # 特性宏统一由生成的 yacut/config.hpp 提供，避免各 target 重复定义或分歧。

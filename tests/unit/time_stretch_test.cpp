@@ -25,6 +25,7 @@ using yacut::core::SampleRange;
 using yacut::core::Timeline;
 using yacut::core::dsp::TimeStretcher;
 using yacut::core::dsp::TimeStretcherConfig;
+using yacut::core::dsp::TimeStretcherQuality;
 
 // 在稳态区间通过零交叉率与窄带 DFT 峰值双重测量主频率（Hz）。
 double measure_dominant_freq_hz(const std::vector<float>& signal, std::uint32_t sample_rate,
@@ -40,7 +41,10 @@ double measure_dominant_freq_hz(const std::vector<float>& signal, std::uint32_t 
   double best_freq = 0.0;
   double best_mag2 = -1.0;
   const double step_hz = 1.0;
-  for (double f = search_min_hz; f <= search_max_hz; f += step_hz) {
+  const auto num_steps =
+      static_cast<std::size_t>(std::max(0.0, std::floor((search_max_hz - search_min_hz) / step_hz)));
+  for (std::size_t step = 0; step <= num_steps; ++step) {
+    const double f = search_min_hz + static_cast<double>(step) * step_hz;
     const double omega = (2.0 * std::numbers::pi_v<double> * f) / static_cast<double>(sample_rate);
     double re = 0.0;
     double im = 0.0;
@@ -79,23 +83,24 @@ double measure_zero_crossing_freq_hz(const std::vector<float>& signal, std::uint
   return static_cast<double>(rising_crossings) / duration_sec;
 }
 
-std::vector<float> run_mono_sine(std::uint32_t sample_rate, double freq_hz,
-                                 std::size_t input_frames, double speed,
-                                 std::size_t chunk_size = 512) {
-  TimeStretcher stretcher(TimeStretcherConfig{sample_rate, 1, speed});
-  std::vector<float> input(input_frames);
-  const double omega =
-      (2.0 * std::numbers::pi_v<double> * freq_hz) / static_cast<double>(sample_rate);
-  for (std::size_t i = 0; i < input_frames; ++i) {
-    input[i] = static_cast<float>(0.8 * std::sin(omega * static_cast<double>(i)));
-  }
+std::vector<float> run_mono_signal(const std::vector<float>& input, std::uint32_t sample_rate,
+                                   double speed,
+                                   TimeStretcherQuality quality =
+                                       TimeStretcherQuality::default_quality,
+                                   std::size_t chunk_size = 512) {
+  TimeStretcherConfig cfg;
+  cfg.sample_rate = sample_rate;
+  cfg.channel_count = 1;
+  cfg.speed = speed;
+  cfg.quality_mode = quality;
+  TimeStretcher stretcher(cfg);
 
   std::vector<float> output;
-  output.reserve(static_cast<std::size_t>(static_cast<double>(input_frames) / speed) + 4096);
+  output.reserve(static_cast<std::size_t>(static_cast<double>(input.size()) / speed) + 4096);
   std::vector<float> scratch(4096);
 
-  for (std::size_t pos = 0; pos < input_frames; pos += chunk_size) {
-    const std::size_t n = std::min(chunk_size, input_frames - pos);
+  for (std::size_t pos = 0; pos < input.size(); pos += chunk_size) {
+    const std::size_t n = std::min(chunk_size, input.size() - pos);
     const float* in_ptr = input.data() + pos;
     stretcher.push_planar(&in_ptr, n);
 
@@ -115,6 +120,43 @@ std::vector<float> run_mono_sine(std::uint32_t sample_rate, double freq_hz,
                   scratch.begin() + static_cast<std::ptrdiff_t>(popped));
   }
   return output;
+}
+
+std::vector<float> run_mono_sine(std::uint32_t sample_rate, double freq_hz,
+                                 std::size_t input_frames, double speed,
+                                 std::size_t chunk_size = 512) {
+  std::vector<float> input(input_frames);
+  const double omega =
+      (2.0 * std::numbers::pi_v<double> * freq_hz) / static_cast<double>(sample_rate);
+  for (std::size_t i = 0; i < input_frames; ++i) {
+    input[i] = static_cast<float>(0.8 * std::sin(omega * static_cast<double>(i)));
+  }
+  return run_mono_signal(input, sample_rate, speed, TimeStretcherQuality::default_quality,
+                         chunk_size);
+}
+
+double dft_magnitude_at(const std::vector<float>& signal, std::uint32_t sample_rate,
+                        double freq_hz) {
+  if (signal.size() < 256) {
+    return 0.0;
+  }
+  const std::size_t begin = signal.size() / 10;
+  const std::size_t end = signal.size() - begin;
+  const std::size_t n = std::min<std::size_t>(end - begin, 16384U);
+  const double omega =
+      (2.0 * std::numbers::pi_v<double> * freq_hz) / static_cast<double>(sample_rate);
+  double re = 0.0;
+  double im = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    const double w =
+        0.5 * (1.0 - std::cos((2.0 * std::numbers::pi_v<double> * static_cast<double>(i)) /
+                              static_cast<double>(n)));
+    const double s = static_cast<double>(signal[begin + i]) * w;
+    const double phase = omega * static_cast<double>(i);
+    re += s * std::cos(phase);
+    im -= s * std::sin(phase);
+  }
+  return std::sqrt(re * re + im * im) / static_cast<double>(n);
 }
 
 }  // namespace
@@ -202,48 +244,65 @@ TEST(TimeStretch, StereoCoherenceMaintainsExactInterChannelPhase) {
   float* out_ptrs[2] = {out_l.data(), out_r.data()};
   ASSERT_EQ(stretcher.pop_planar(out_ptrs, avail), avail);
 
-  float max_sum_err = 0.0F;
+  // 频域多声道相位锁定应保持反相立体声严格高度相关（L + R 残余能量极低，互相关接近 -1）。
+  double sum_energy = 0.0;
+  double l_energy = 0.0;
+  double r_energy = 0.0;
+  double cross = 0.0;
   for (std::size_t i = 0; i < avail; ++i) {
     ASSERT_TRUE(std::isfinite(out_l[i]));
     ASSERT_TRUE(std::isfinite(out_r[i]));
-    max_sum_err = std::max(max_sum_err, std::fabs(out_l[i] + out_r[i]));
+    const double l = static_cast<double>(out_l[i]);
+    const double r = static_cast<double>(out_r[i]);
+    sum_energy += (l + r) * (l + r);
+    l_energy += l * l;
+    r_energy += r * r;
+    cross += l * r;
   }
-  EXPECT_TRUE(max_sum_err < 1e-5F);
+  ASSERT_TRUE(l_energy > 1.0 && r_energy > 1.0);
+  const double corr = cross / std::sqrt(l_energy * r_energy);
+  const double cancel_ratio = std::sqrt(sum_energy / l_energy);
+  EXPECT_TRUE(corr < -0.99);
+  EXPECT_TRUE(cancel_ratio < 0.05);
 }
 
 TEST(TimeStretch, ResetClearsStateCleanlyAndSanitizesNonFiniteInput) {
   constexpr std::uint32_t kSampleRate = 48000;
   TimeStretcher stretcher(TimeStretcherConfig{kSampleRate, 2, 1.75});
 
-  // 注入 NaN / +Inf / -Inf 样本与大振幅信号，输出不得出现非有限值。
-  std::vector<float> dirty(4096 * 2, 0.9F);
+  // 注入 NaN / +Inf / -Inf 样本与大振幅信号，推入足够跨过 STFT 初始延迟的帧数，输出不得出现非有限值。
+  constexpr std::size_t kDirtyFrames = 9600U;
+  std::vector<float> dirty(kDirtyFrames * std::size_t{2}, 0.9F);
   dirty[10] = std::numeric_limits<float>::quiet_NaN();
   dirty[100] = std::numeric_limits<float>::infinity();
   dirty[200] = -std::numeric_limits<float>::infinity();
-  stretcher.push_interleaved(dirty.data(), 4096);
+  stretcher.push_interleaved(dirty.data(), kDirtyFrames);
   const std::size_t dirty_avail = stretcher.available_frames();
   ASSERT_TRUE(dirty_avail > 0);
-  std::vector<float> dirty_out(dirty_avail * 2, 0.0F);
+  std::vector<float> dirty_out(dirty_avail * std::size_t{2}, 0.0F);
   ASSERT_EQ(stretcher.pop_interleaved(dirty_out.data(), dirty_avail), dirty_avail);
   for (float s : dirty_out) {
     ASSERT_TRUE(std::isfinite(s));
   }
 
-  // reset() 必须彻底清空残留重叠尾：随后推入全静音必须输出严格全零（无咔哒残留）。
+  // reset() 必须彻底清空残留 STFT 状态：随后推入全静音必须输出严格全零（无咔哒残留）。
   stretcher.reset();
   EXPECT_EQ(stretcher.available_frames(), std::size_t{0});
 
-  std::vector<float> silence(4096 * 2, 0.0F);
-  stretcher.push_interleaved(silence.data(), 4096);
+  constexpr std::size_t kSilenceFrames = 4096U;
+  std::vector<float> silence(kSilenceFrames * std::size_t{2}, 0.0F);
+  stretcher.push_interleaved(silence.data(), kSilenceFrames);
   stretcher.flush();
   const std::size_t silent_avail = stretcher.available_frames();
-  std::vector<float> silent_out(silent_avail * 2, 1.0F);
+  std::vector<float> silent_out(silent_avail * std::size_t{2}, 1.0F);
   ASSERT_EQ(stretcher.pop_interleaved(silent_out.data(), silent_avail), silent_avail);
   for (float s : silent_out) {
     EXPECT_NEAR(s, 0.0F, 1e-6F);
   }
 
-  // 非法/越界倍速安全钳制。
+  // 非法/越界倍速安全钳制（0.1x ~ 8.0x）。
+  EXPECT_NEAR(TimeStretcher::kMinSpeed, 0.1, 1e-9);
+  EXPECT_NEAR(TimeStretcher::kMaxSpeed, 8.0, 1e-9);
   stretcher.set_speed(std::numeric_limits<double>::quiet_NaN());
   EXPECT_NEAR(stretcher.speed(), 1.0, 1e-6);
   stretcher.set_speed(0.01);
@@ -257,9 +316,9 @@ TEST(TimeStretch, RapidSpeedAndResetStressTestStaysFiniteAndBounded) {
   constexpr std::size_t kChunk = 480;
   TimeStretcher stretcher(TimeStretcherConfig{kSampleRate, 2, 1.0});
 
-  const double speeds[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0};
-  std::vector<float> in_interleaved(kChunk * 2);
-  std::vector<float> out_interleaved(8192 * 2);
+  const double speeds[] = {0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0};
+  std::vector<float> in_interleaved(kChunk * std::size_t{2});
+  std::vector<float> out_interleaved(std::size_t{8192} * std::size_t{2});
 
   std::size_t total_out_frames = 0;
   std::size_t phase = 0;
@@ -351,4 +410,145 @@ TEST(TimeStretch, DraftAndTimelinePropagatePreservePitchDefaultAndOverride) {
       tl, SampleRange{48000, 960}, AudioFormat{48000, 2}, 1.0);
   ASSERT_EQ(req2.size(), std::size_t{1});
   EXPECT_FALSE(req2[0].preserve_pitch);
+}
+
+TEST(TimeStretch, BoundarySpeedsZeroPointOneToEightRemainCleanAndAccurate) {
+  constexpr std::uint32_t kSampleRate = 48000;
+  constexpr double kFreqHz = 440.0;
+
+  for (const double speed : {0.1, 0.25, 4.0, 8.0}) {
+    // 0.1x 输入 0.4s -> 输出 4.0s；8.0x 输入 2.0s -> 输出 0.25s。
+    const std::size_t input_frames = (speed < 0.5) ? 19200U : 96000U;
+    const std::vector<float> out = run_mono_sine(kSampleRate, kFreqHz, input_frames, speed, 512);
+    const double expected_frames = static_cast<double>(input_frames) / speed;
+
+    EXPECT_NEAR(static_cast<double>(out.size()), expected_frames, 4.0);
+    for (float s : out) {
+      ASSERT_TRUE(std::isfinite(s));
+      EXPECT_TRUE(std::fabs(s) <= 1.5F);
+    }
+
+    const double dft_hz = measure_dominant_freq_hz(out, kSampleRate, 150.0, 1200.0);
+    EXPECT_NEAR(dft_hz, kFreqHz, kFreqHz * 0.04);
+  }
+}
+
+TEST(TimeStretch, ImpulseEnvelopeLatencyAlignmentIsNearZeroOffset) {
+  constexpr std::uint32_t kSampleRate = 48000;
+  constexpr std::size_t kInputFrames = 72000;  // 1.5s
+  constexpr std::size_t kBurstCenter = 36000;  // 0.75s
+  constexpr double kSigmaSamples = 240.0;      // 5ms 高斯包络脉冲
+
+  std::vector<float> input(kInputFrames, 0.0F);
+  const double omega = (2.0 * std::numbers::pi_v<double> * 880.0) / static_cast<double>(kSampleRate);
+  for (std::size_t i = 0; i < kInputFrames; ++i) {
+    const double d = static_cast<double>(i) - static_cast<double>(kBurstCenter);
+    const double env = std::exp(-0.5 * (d / kSigmaSamples) * (d / kSigmaSamples));
+    input[i] = static_cast<float>(env * std::sin(omega * static_cast<double>(i)));
+  }
+
+  for (const auto quality :
+       {TimeStretcherQuality::default_quality, TimeStretcherQuality::realtime_cheaper}) {
+    for (const double speed : {0.5, 1.5, 2.0}) {
+      const std::vector<float> out = run_mono_signal(input, kSampleRate, speed, quality, 512);
+      ASSERT_TRUE(!out.empty());
+
+      // 计算输出信号能量重心，验证经过 inputLatency + outputLatency 补偿后时间偏差接近 0（<< 60ms）。
+      double weighted_sum = 0.0;
+      double total_energy = 0.0;
+      for (std::size_t i = 0; i < out.size(); ++i) {
+        ASSERT_TRUE(std::isfinite(out[i]));
+        const double e = static_cast<double>(out[i]) * static_cast<double>(out[i]);
+        weighted_sum += static_cast<double>(i) * e;
+        total_energy += e;
+      }
+      ASSERT_TRUE(total_energy > 1.0);
+      const double measured_center = weighted_sum / total_energy;
+      const double expected_center = static_cast<double>(kBurstCenter) / speed;
+      // 未补偿 STFT 延迟会有 60ms~120ms（2880~5760 帧）偏移；补偿后应在 ±12ms（576 帧）内。
+      EXPECT_NEAR(measured_center, expected_center, 576.0);
+    }
+  }
+}
+
+TEST(TimeStretch, PolyphonicChordPreservesAllHarmonicPeaks) {
+  constexpr std::uint32_t kSampleRate = 48000;
+  constexpr std::size_t kInputFrames = 72000;  // 1.5s
+  // C 大三和弦：C4(262Hz) + E4(330Hz) + G4(392Hz) + C5(523Hz)
+  const double chord_freqs[] = {262.0, 330.0, 392.0, 523.0};
+
+  std::vector<float> input(kInputFrames, 0.0F);
+  for (std::size_t i = 0; i < kInputFrames; ++i) {
+    double sum = 0.0;
+    for (double f : chord_freqs) {
+      sum += 0.2 * std::sin((2.0 * std::numbers::pi_v<double> * f * static_cast<double>(i)) /
+                            static_cast<double>(kSampleRate));
+    }
+    input[i] = static_cast<float>(sum);
+  }
+
+  for (const double speed : {0.75, 1.5}) {
+    const std::vector<float> out =
+        run_mono_signal(input, kSampleRate, speed, TimeStretcherQuality::default_quality, 512);
+    ASSERT_TRUE(out.size() > 30000U);
+
+    // 验证和弦的每个基频分量都在原频点 ±5Hz 内保持显著峰值，远高于非和弦频点噪声底。
+    const double noise_floor = dft_magnitude_at(out, kSampleRate, 455.0);
+    for (double f : chord_freqs) {
+      const double peak_hz = measure_dominant_freq_hz(out, kSampleRate, f - 20.0, f + 20.0);
+      EXPECT_NEAR(peak_hz, f, 5.0);
+      const double peak_mag = dft_magnitude_at(out, kSampleRate, peak_hz);
+      EXPECT_TRUE(peak_mag > noise_floor * 5.0);
+    }
+  }
+}
+
+TEST(TimeStretch, LongStreamThirtySecondsHasZeroCumulativeDrift) {
+  constexpr std::uint32_t kSampleRate = 48000;
+  constexpr std::size_t kTotalInputFrames =
+      std::size_t{30} * static_cast<std::size_t>(kSampleRate);  // 30.0s = 1,440,000 帧
+  constexpr double kSpeed = 1.37;                               // 非二进有理倍速，充分检验分数累加器
+  constexpr std::size_t kOddChunk = 509U;                       // 素数块长，避免整除巧合
+
+  TimeStretcherConfig cfg;
+  cfg.sample_rate = kSampleRate;
+  cfg.channel_count = 1;
+  cfg.speed = kSpeed;
+  cfg.quality_mode = TimeStretcherQuality::realtime_cheaper;
+  TimeStretcher stretcher(cfg);
+
+  std::vector<float> chunk_in(kOddChunk);
+  std::vector<float> scratch_out(4096);
+  std::size_t total_out = 0;
+  std::size_t sample_idx = 0;
+  const double omega = (2.0 * std::numbers::pi_v<double> * 440.0) / static_cast<double>(kSampleRate);
+
+  for (std::size_t pushed = 0; pushed < kTotalInputFrames;) {
+    const std::size_t n = std::min(kOddChunk, kTotalInputFrames - pushed);
+    for (std::size_t i = 0; i < n; ++i) {
+      chunk_in[i] = static_cast<float>(0.5 * std::sin(omega * static_cast<double>(sample_idx++)));
+    }
+    const float* in_ptr = chunk_in.data();
+    stretcher.push_planar(&in_ptr, n);
+    pushed += n;
+
+    while (stretcher.available_frames() > 0) {
+      float* out_ptr = scratch_out.data();
+      const std::size_t popped = stretcher.pop_planar(&out_ptr, scratch_out.size());
+      total_out += popped;
+    }
+  }
+
+  stretcher.flush();
+  while (stretcher.available_frames() > 0) {
+    float* out_ptr = scratch_out.data();
+    const std::size_t popped = stretcher.pop_planar(&out_ptr, scratch_out.size());
+    total_out += popped;
+  }
+
+  const auto expected_out =
+      static_cast<std::size_t>(std::llround(static_cast<double>(kTotalInputFrames) / kSpeed));
+  const std::size_t diff =
+      (total_out > expected_out) ? (total_out - expected_out) : (expected_out - total_out);
+  EXPECT_TRUE(diff <= 2U);
 }
