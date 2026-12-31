@@ -1,0 +1,415 @@
+{
+  "version": 1,
+  "canvas": { "width": 1280, "height": 720 },
+  "assets": {
+    "bbb": { "path": "tests/data/media-720p/BigBuckBunny-720p.mp4" },
+    "sintel": { "path": "tests/data/media-720p/Sintel-720p.mp4" },
+    "bgm": { "path": "tests/data/media-720p/bgm-11s.m4a" },
+    "gen_gradient_backdrop": { "path": "assets/effects/gradient_backdrop.yafx" },
+    "gen_lower_third": { "path": "assets/effects/lower_third.yafx" },
+    "gen_progress_bar": { "path": "assets/effects/progress_bar.yafx" },
+    "fx_cinema_grade": { "path": "assets/effects/cinema_grade.yafx" },
+    "fx_vignette": { "path": "assets/effects/vignette.yafx" },
+    "fx_film_grain": { "path": "assets/effects/film_grain.yafx" },
+    "fx_chromatic_aberration": { "path": "assets/effects/chromatic_aberration.yafx" },
+    "fx_gaussian_blur": { "path": "assets/effects/gaussian_blur.yafx" },
+    "fx_soft_glow": { "path": "assets/effects/soft_glow.yafx" },
+    "tr_cross_dissolve": { "path": "assets/effects/cross_dissolve.yafx" },
+    "tr_directional_wipe": { "path": "assets/effects/directional_wipe.yafx" },
+    "tr_shutter_wipe": { "path": "assets/effects/shutter_wipe.yafx" },
+    "tr_zoom_blur": { "path": "assets/effects/zoom_blur.yafx" },
+    "tr_dip_to_black": { "path": "assets/effects/dip_to_black.yafx" },
+    "tr_flash_white": { "path": "assets/effects/flash_white.yafx" },
+    "tr_whip_pan": { "path": "assets/effects/whip_pan.yafx" }
+  },
+  "tracks": [
+    {
+      "id": "v_main",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_00_backdrop",
+          "type": "graphic",
+          "asset": "gen_gradient_backdrop",
+          "timeline": { "start": 0, "end": 2500 }
+        },
+        {
+          "id": "c_01_bbb",
+          "type": "video",
+          "asset": "bbb",
+          "timeline": { "start": 2500, "end": 5000 },
+          "source": { "in": 1000, "out": 3500 },
+          "effects": [
+            { "id": "efx_cinema_grade", "asset": "fx_cinema_grade" }
+          ]
+        },
+        {
+          "id": "c_02_sintel",
+          "type": "video",
+          "asset": "sintel",
+          "timeline": { "start": 5000, "end": 7500 },
+          "source": { "in": 2200, "out": 4700 },
+          "effects": [
+            { "id": "efx_vignette", "asset": "fx_vignette" }
+          ]
+        },
+        {
+          "id": "c_03_bbb",
+          "type": "video",
+          "asset": "bbb",
+          "timeline": { "start": 7500, "end": 10000 },
+          "source": { "in": 3000, "out": 5500 },
+          "effects": [
+            { "id": "efx_film_grain", "asset": "fx_film_grain" }
+          ]
+        },
+        {
+          "id": "c_04_sintel",
+          "type": "video",
+          "asset": "sintel",
+          "timeline": { "start": 10000, "end": 12500 },
+          "source": { "in": 4200, "out": 6700 },
+          "effects": [
+            { "id": "efx_chromatic", "asset": "fx_chromatic_aberration" }
+          ]
+        },
+        {
+          "id": "c_05_bbb",
+          "type": "video",
+          "asset": "bbb",
+          "timeline": { "start": 12500, "end": 15000 },
+          "source": { "in": 5000, "out": 7500 },
+          "effects": [
+            { "id": "efx_blur", "asset": "fx_gaussian_blur" }
+          ]
+        },
+        {
+          "id": "c_06_sintel",
+          "type": "video",
+          "asset": "sintel",
+          "timeline": { "start": 15000, "end": 17500 },
+          "source": { "in": 2000, "out": 4500 },
+          "effects": [
+            { "id": "efx_glow", "asset": "fx_soft_glow" }
+          ]
+        },
+        {
+          "id": "c_07_bbb",
+          "type": "video",
+          "asset": "bbb",
+          "timeline": { "start": 17500, "end": 20000 },
+          "source": { "in": 1500, "out": 4000 }
+        },
+        {
+          "id": "c_08_sintel",
+          "type": "video",
+          "asset": "sintel",
+          "timeline": { "start": 20000, "end": 22000 },
+          "source": { "in": 5500, "out": 7500 }
+        }
+      ],
+      "transitions": [
+        {
+          "id": "t_01_dissolve",
+          "from_clip": "c_01_bbb",
+          "to_clip": "c_02_sintel",
+          "duration": 500,
+          "layout": "ripple",
+          "asset": "tr_cross_dissolve"
+        },
+        {
+          "id": "t_02_wipe",
+          "from_clip": "c_02_sintel",
+          "to_clip": "c_03_bbb",
+          "duration": 500,
+          "layout": "ripple",
+          "asset": "tr_directional_wipe"
+        },
+        {
+          "id": "t_03_shutter",
+          "from_clip": "c_03_bbb",
+          "to_clip": "c_04_sintel",
+          "duration": 500,
+          "layout": "ripple",
+          "asset": "tr_shutter_wipe"
+        },
+        {
+          "id": "t_04_zoom",
+          "from_clip": "c_04_sintel",
+          "to_clip": "c_05_bbb",
+          "duration": 450,
+          "layout": "ripple",
+          "asset": "tr_zoom_blur"
+        },
+        {
+          "id": "t_05_dip",
+          "from_clip": "c_05_bbb",
+          "to_clip": "c_06_sintel",
+          "duration": 600,
+          "layout": "handle",
+          "asset": "tr_dip_to_black"
+        },
+        {
+          "id": "t_06_flash",
+          "from_clip": "c_06_sintel",
+          "to_clip": "c_07_bbb",
+          "duration": 350,
+          "layout": "handle",
+          "asset": "tr_flash_white"
+        },
+        {
+          "id": "t_07_whip",
+          "from_clip": "c_07_bbb",
+          "to_clip": "c_08_sintel",
+          "duration": 350,
+          "layout": "handle",
+          "asset": "tr_whip_pan"
+        }
+      ]
+    },
+    {
+      "id": "v_gen_lower_third",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_lower_third",
+          "type": "graphic",
+          "asset": "gen_lower_third",
+          "timeline": { "start": 200, "end": 2400 }
+        }
+      ]
+    },
+    {
+      "id": "v_gen_progress",
+      "kind": "video",
+      "clips": [
+        {
+          "id": "c_progress",
+          "type": "graphic",
+          "asset": "gen_progress_bar",
+          "timeline": { "start": 0, "end": 20050 }
+        }
+      ]
+    },
+    {
+      "id": "v_labels",
+      "kind": "subtitle",
+      "clips": [
+        {
+          "id": "lbl_00_gens",
+          "type": "text",
+          "text": "Generator 1–3/3 · gradient_backdrop + lower_third + progress_bar\n动态双色渐变背景 + 弹簧信息条 + 全局底部进度条",
+          "timeline": { "start": 0, "end": 2450 }
+        },
+        {
+          "id": "lbl_01_cinema",
+          "type": "text",
+          "text": "Filter 1/6 · cinema_grade\n电影感暖高光 / 青阴影调色（BigBuckBunny）",
+          "timeline": { "start": 2500, "end": 4480 }
+        },
+        {
+          "id": "lbl_tr_01",
+          "type": "text",
+          "text": "Transition 1/7 · cross_dissolve (layout: ripple)\n交叉叠化：BigBuckBunny → Sintel",
+          "timeline": { "start": 4500, "end": 5020 }
+        },
+        {
+          "id": "lbl_02_vignette",
+          "type": "text",
+          "text": "Filter 2/6 · vignette\n电影光学镜头暗角（Sintel）",
+          "timeline": { "start": 5040, "end": 6480 }
+        },
+        {
+          "id": "lbl_tr_02",
+          "type": "text",
+          "text": "Transition 2/7 · directional_wipe (layout: ripple)\n方向羽化擦除：Sintel → BigBuckBunny",
+          "timeline": { "start": 6500, "end": 7020 }
+        },
+        {
+          "id": "lbl_03_grain",
+          "type": "text",
+          "text": "Filter 3/6 · film_grain\n动态电影胶片颗粒（BigBuckBunny）",
+          "timeline": { "start": 7040, "end": 8480 }
+        },
+        {
+          "id": "lbl_tr_03",
+          "type": "text",
+          "text": "Transition 3/7 · shutter_wipe (layout: ripple)\n斜向百叶窗快门擦除：BigBuckBunny → Sintel",
+          "timeline": { "start": 8500, "end": 9020 }
+        },
+        {
+          "id": "lbl_04_chroma",
+          "type": "text",
+          "text": "Filter 4/6 · chromatic_aberration\n径向 RGB 镜头色散偏移（Sintel）",
+          "timeline": { "start": 9040, "end": 10530 }
+        },
+        {
+          "id": "lbl_tr_04",
+          "type": "text",
+          "text": "Transition 4/7 · zoom_blur (layout: ripple)\n径向推拉动感模糊转场：Sintel → BigBuckBunny",
+          "timeline": { "start": 10550, "end": 11020 }
+        },
+        {
+          "id": "lbl_05_blur",
+          "type": "text",
+          "text": "Filter 5/6 · gaussian_blur\n2-Pass 可分离高斯模糊（BigBuckBunny）",
+          "timeline": { "start": 11040, "end": 12730 }
+        },
+        {
+          "id": "lbl_tr_05",
+          "type": "text",
+          "text": "Transition 5/7 · dip_to_black (layout: handle)\n中点渐黑过渡：BigBuckBunny → Sintel",
+          "timeline": { "start": 12750, "end": 13370 }
+        },
+        {
+          "id": "lbl_06_glow",
+          "type": "text",
+          "text": "Filter 6/6 · soft_glow\n2-Pass 高光柔光 Bloom（Sintel）",
+          "timeline": { "start": 13390, "end": 15350 }
+        },
+        {
+          "id": "lbl_tr_06",
+          "type": "text",
+          "text": "Transition 6/7 · flash_white (layout: handle)\n中点过曝闪白切场：Sintel → BigBuckBunny",
+          "timeline": { "start": 15375, "end": 15750 }
+        },
+        {
+          "id": "lbl_07_clean",
+          "type": "text",
+          "text": "Clean Cut · BigBuckBunny\n准备进入高速甩镜转场",
+          "timeline": { "start": 15770, "end": 17850 }
+        },
+        {
+          "id": "lbl_tr_07",
+          "type": "text",
+          "text": "Transition 7/7 · whip_pan (layout: handle)\n高速方向动感模糊甩镜：BigBuckBunny → Sintel",
+          "timeline": { "start": 17875, "end": 18250 }
+        },
+        {
+          "id": "lbl_08_end",
+          "type": "text",
+          "text": "16/16 Built-in .yafx Showcase Complete\n7 Transitions · 6 Filters · 3 Lua/Skia Generators",
+          "timeline": { "start": 18270, "end": 20050 }
+        }
+      ]
+    },
+    {
+      "id": "a_bgm",
+      "kind": "audio",
+      "clips": [
+        {
+          "id": "c_bgm_1",
+          "type": "audio",
+          "asset": "bgm",
+          "timeline": { "start": 0, "end": 10500 },
+          "source": { "in": 0, "out": 10500 }
+        },
+        {
+          "id": "c_bgm_2",
+          "type": "audio",
+          "asset": "bgm",
+          "timeline": { "start": 10500, "end": 20050 },
+          "source": { "in": 0, "out": 9550 }
+        }
+      ]
+    }
+  ],
+  "params": {
+    "tracks": {
+      "v_labels": {
+        "subtitle_position": { "anchor_preset": "top_center", "margin_y": 0.05 },
+        "text_style": {
+          "font_size": 24,
+          "font_weight": 700,
+          "color": "#F8FAFCFF",
+          "stroke_color": "#0F172AE0",
+          "stroke_width": 2.5,
+          "background_color": "#0F172ACC",
+          "background_padding": 10,
+          "background_radius": 10,
+          "align": "center",
+          "line_height": 1.3
+        }
+      },
+      "a_bgm": {
+        "volume": 0.45
+      }
+    },
+    "clips": {
+      "v_main/c_00_backdrop": {
+        "args": {
+          "color_a": [0.06, 0.11, 0.24, 1.0],
+          "color_b": [0.36, 0.10, 0.44, 1.0],
+          "angle": 35.0,
+          "drift": 0.35
+        }
+      },
+      "v_gen_lower_third/c_lower_third": {
+        "x": -0.22,
+        "y": 0.22,
+        "args": {
+          "title": "YACut Built-in .yafx",
+          "subtitle": "16 Official Effects Showcase",
+          "accent_color": "#38BDF8FF",
+          "bg_color": "#0F172AE6"
+        }
+      },
+      "v_gen_progress/c_progress": {
+        "x": 0.0,
+        "y": 0.47,
+        "args": {
+          "fill_color": "#38BDF8FF",
+          "track_color": "#FFFFFF38",
+          "radius": 6.0
+        }
+      },
+      "a_bgm/c_bgm_1": {
+        "fade_in": 400
+      },
+      "a_bgm/c_bgm_2": {
+        "fade_out": 800
+      }
+    },
+    "effects": {
+      "efx_cinema_grade": {
+        "args": { "warmth": 0.45, "contrast": 1.18, "saturation": 1.15 }
+      },
+      "efx_vignette": {
+        "args": { "strength": 0.78, "radius": 0.58, "softness": 0.38 }
+      },
+      "efx_film_grain": {
+        "args": { "amount": 0.16, "size": 1.4 }
+      },
+      "efx_chromatic": {
+        "args": { "offset": 0.014, "angle": 12.0 }
+      },
+      "efx_blur": {
+        "args": { "radius": 8.0 }
+      },
+      "efx_glow": {
+        "args": { "threshold": 0.55, "intensity": 0.85, "radius": 10.0 }
+      },
+      "t_01_dissolve": {
+        "args": { "curve": 1.0 }
+      },
+      "t_02_wipe": {
+        "args": { "angle": 25.0, "feather": 0.08 }
+      },
+      "t_03_shutter": {
+        "args": { "slats": 8.0, "accent_color": [0.22, 0.74, 0.97, 1.0] }
+      },
+      "t_04_zoom": {
+        "args": { "strength": 0.55 }
+      },
+      "t_05_dip": {
+        "args": { "color": [0.0, 0.0, 0.0, 1.0], "hold": 0.15 }
+      },
+      "t_06_flash": {
+        "args": { "intensity": 1.4, "color": [1.0, 0.98, 0.92, 1.0] }
+      },
+      "t_07_whip": {
+        "args": { "angle": 0.0, "blur_strength": 0.75 }
+      }
+    }
+  }
+}
