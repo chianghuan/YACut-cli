@@ -157,13 +157,18 @@ inline bool is_valid_sizing_mode(std::string_view name) noexcept {
 }
 
 inline bool is_valid_builtin_effect(std::string_view name) noexcept {
-  return name == "color_grade";
+  return name == "color_grade" || name == "clahe";
 }
 
 inline bool is_valid_color_grade_arg(std::string_view name) noexcept {
   return name == "wb_gain" || name == "in_black" || name == "in_white" || name == "gamma" ||
          name == "out_black" || name == "out_white" || name == "lut_space" ||
          name == "lut_intensity" || name == "intensity";
+}
+
+inline bool is_valid_clahe_arg(std::string_view name) noexcept {
+  return name == "clip_limit" || name == "tiles_x" || name == "tiles_y" || name == "strength" ||
+         name == "global_blend";
 }
 
 inline bool is_valid_look_lut_space(std::string_view name) noexcept {

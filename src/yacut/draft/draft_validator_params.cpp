@@ -443,6 +443,21 @@ void validate_color_grade_args(const json& args, const std::string& args_ptr,
   }
 }
 
+void validate_clahe_args(const json& args, const std::string& args_ptr, ValidatorContext& ctx) {
+  if (!args.is_object()) {
+    return;
+  }
+  for (auto it = args.begin(); it != args.end(); ++it) {
+    const std::string& arg_name = it.key();
+    if (!is_valid_clahe_arg(arg_name)) {
+      ctx.add_error(
+          join_ptr(args_ptr, arg_name), "UNKNOWN_EFFECT_ARG",
+          "Unknown arg '" + arg_name + "' for builtin effect 'clahe'.",
+          "Valid params for 'clahe': [clip_limit, tiles_x, tiles_y, strength, global_blend].");
+    }
+  }
+}
+
 void validate_single_effect_params(const json& ep, const std::string& effect_id,
                                    const std::string& entry_ptr, ValidatorContext& ctx) {
   if (ep.is_null()) {
@@ -473,8 +488,12 @@ void validate_single_effect_params(const json& ep, const std::string& effect_id,
   const std::string args_ptr = join_ptr(entry_ptr, "args");
   validate_args_map(*args, args_ptr, ctx);
   if (const auto fx_it = ctx.effect_instances.find(effect_id);
-      fx_it != ctx.effect_instances.end() && fx_it->second.builtin == "color_grade") {
-    validate_color_grade_args(*args, args_ptr, ctx);
+      fx_it != ctx.effect_instances.end()) {
+    if (fx_it->second.builtin == "color_grade") {
+      validate_color_grade_args(*args, args_ptr, ctx);
+    } else if (fx_it->second.builtin == "clahe") {
+      validate_clahe_args(*args, args_ptr, ctx);
+    }
   }
 }
 

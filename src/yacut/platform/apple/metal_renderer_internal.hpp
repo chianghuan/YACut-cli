@@ -134,6 +134,23 @@ struct ColorGradeUniformsCpu {
 };
 static_assert(sizeof(ColorGradeUniformsCpu) == 96);
 
+// clahe 计算与片元的 uniform，须与 MSL ClaheUniforms 逐字节一致。
+struct ClaheUniformsCpu {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  std::uint32_t tiles_x = 8;
+  std::uint32_t tiles_y = 8;
+  float clip_limit = 2.0F;
+  float strength = 0.5F;
+  float global_blend = 0.25F;
+  std::uint32_t src_transfer = 0;
+  std::uint32_t dst_transfer = 0;
+  std::uint32_t pad0 = 0;
+  std::uint32_t pad1 = 0;
+  std::uint32_t pad2 = 0;
+};
+static_assert(sizeof(ClaheUniformsCpu) == 48);
+
 struct MetalLut3DEntry {
   std::uint64_t hash = 0;
   std::uint32_t edge_size = 0;
@@ -162,6 +179,9 @@ struct MetalRenderer::Impl {
   std::array<std::array<id<MTLRenderPipelineState>, 4>, kFormatCount> pso_compose{};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_compose_blend{nil, nil, nil};
   std::array<id<MTLRenderPipelineState>, kFormatCount> pso_color_grade{nil, nil, nil};
+  id<MTLComputePipelineState> cps_clahe_hist = nil;
+  id<MTLComputePipelineState> cps_clahe_cdf = nil;
+  std::array<id<MTLRenderPipelineState>, kFormatCount> pso_clahe_apply{nil, nil, nil};
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 };
 

@@ -162,6 +162,22 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
       pso_color_grade[f] =
           build_pso(device, library, @"mf_color_vertex", @"mf_color_grade_fragment", fmts[f],
                     false, hal::BlendMode::source_over);
+      pso_clahe_apply[f] =
+          build_pso(device, library, @"mf_color_vertex", @"mf_clahe_apply_fragment", fmts[f],
+                    false, hal::BlendMode::source_over);
+    }
+
+    {
+      id<MTLFunction> fn_hist = [library newFunctionWithName:@"mf_clahe_hist"];
+      id<MTLFunction> fn_cdf = [library newFunctionWithName:@"mf_clahe_cdf"];
+      if (fn_hist != nil) {
+        NSError* cerr = nil;
+        cps_clahe_hist = [device newComputePipelineStateWithFunction:fn_hist error:&cerr];
+      }
+      if (fn_cdf != nil) {
+        NSError* cerr = nil;
+        cps_clahe_cdf = [device newComputePipelineStateWithFunction:fn_cdf error:&cerr];
+      }
     }
 
     custom_shader = create_metal_custom_shader_renderer(ctx, device);
@@ -169,11 +185,13 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
              pso_yuva[0] != nil && pso_rgb[0] != nil && pso_compose[0][0] != nil &&
              pso_compose[0][1] != nil && pso_compose[0][2] != nil && pso_compose[0][3] != nil &&
-             pso_compose_blend[0] != nil && pso_color_grade[0] != nil && pso_nv12[1] != nil &&
-             pso_yuva[1] != nil && pso_compose[1][0] != nil && pso_compose[1][3] != nil &&
-             pso_compose_blend[1] != nil && pso_color_grade[1] != nil && pso_nv12[2] != nil &&
-             pso_yuva[2] != nil && pso_compose[2][0] != nil && pso_compose[2][3] != nil &&
-             pso_compose_blend[2] != nil && pso_color_grade[2] != nil && custom_shader != nullptr);
+             pso_compose_blend[0] != nil && pso_color_grade[0] != nil && pso_clahe_apply[0] != nil &&
+             pso_nv12[1] != nil && pso_yuva[1] != nil && pso_compose[1][0] != nil &&
+             pso_compose[1][3] != nil && pso_compose_blend[1] != nil && pso_color_grade[1] != nil &&
+             pso_clahe_apply[1] != nil && pso_nv12[2] != nil && pso_yuva[2] != nil &&
+             pso_compose[2][0] != nil && pso_compose[2][3] != nil && pso_compose_blend[2] != nil &&
+             pso_color_grade[2] != nil && pso_clahe_apply[2] != nil && cps_clahe_hist != nil &&
+             cps_clahe_cdf != nil && custom_shader != nullptr);
   }
 }
 
@@ -190,7 +208,10 @@ MetalRenderer::Impl::~Impl() {
       }
       pso_compose_blend[f] = nil;
       pso_color_grade[f] = nil;
+      pso_clahe_apply[f] = nil;
     }
+    cps_clahe_hist = nil;
+    cps_clahe_cdf = nil;
     lut3d_cache.clear();
     dummy_lut_3d = nil;
     linear_sampler = nil;

@@ -161,6 +161,7 @@ if(YACUT_FFMPEG_FOUND)
     unit/alpha_video_export_test.cpp
     unit/aces_ocio_color_test.cpp
     unit/color_grade_test.cpp
+    unit/clahe_test.cpp
     unit/video_codec_and_pixel_format_test.cpp
     unit/hdr_prores_color_test.cpp
     unit/hdr_zerocopy_export_test.cpp

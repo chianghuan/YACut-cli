@@ -1,0 +1,88 @@
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D tex_src;
+layout(set = 0, binding = 1, std430) writeonly buffer HistBuf {
+  uint hist[];
+};
+
+layout(push_constant) uniform ClahePC {
+  uint width;
+  uint height;
+  uint tiles_x;
+  uint tiles_y;
+  float clip_limit;
+  float strength;
+  float global_blend;
+  uint src_transfer;
+  uint dst_transfer;
+  uint pad0;
+  uint pad1;
+  uint pad2;
+} pc;
+
+shared uint s_hist[128];
+
+float srgb_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v <= 0.04045) ? (v / 12.92) : pow((v + 0.055) / 1.055, 2.4);
+}
+
+float bt709_to_linear_ch(float v) {
+  v = clamp(v, 0.0, 1.0);
+  return (v < 0.081) ? (v / 4.5) : pow((v + 0.099) / 1.099, 1.0 / 0.45);
+}
+
+vec3 to_linear_rgb(vec3 c, uint code) {
+  if (code == 0u) return c;
+  if (code == 2u) return vec3(srgb_to_linear_ch(c.r), srgb_to_linear_ch(c.g), srgb_to_linear_ch(c.b));
+  return vec3(bt709_to_linear_ch(c.r), bt709_to_linear_ch(c.g), bt709_to_linear_ch(c.b));
+}
+
+float acescct_encode_ch(float lin) {
+  float x = max(lin, 0.0);
+  if (x <= 0.0078125) {
+    return 10.5402377416545 * x + 0.0729055341958355;
+  }
+  return (log2(x) + 9.72) / 17.52;
+}
+
+void main() {
+  uint lid = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+  if (lid < 128u) {
+    s_hist[lid] = 0u;
+  }
+  barrier();
+
+  uint tx = gl_WorkGroupID.x;
+  uint ty = gl_WorkGroupID.y;
+  if (tx < pc.tiles_x && ty < pc.tiles_y) {
+    uint x_start = (tx * pc.width) / pc.tiles_x;
+    uint x_end = ((tx + 1u) * pc.width) / pc.tiles_x;
+    uint y_start = (ty * pc.height) / pc.tiles_y;
+    uint y_end = ((ty + 1u) * pc.height) / pc.tiles_y;
+
+    for (uint py = y_start + gl_LocalInvocationID.y; py < y_end; py += 16u) {
+      for (uint px = x_start + gl_LocalInvocationID.x; px < x_end; px += 16u) {
+        vec4 src = texelFetch(tex_src, ivec2(int(px), int(py)), 0);
+        float alpha = clamp(src.a, 0.0, 1.0);
+        if (alpha <= 1e-5) {
+          continue;
+        }
+        vec3 unpremult = max(src.rgb / alpha, vec3(0.0));
+        vec3 lin = (pc.src_transfer == 0u) ? unpremult : to_linear_rgb(unpremult, pc.src_transfer);
+        float luma = max(0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b, 0.0);
+        float log_l = clamp(acescct_encode_ch(luma), 0.0, 1.0);
+        uint bin = min(uint(log_l * 128.0), 127u);
+        atomicAdd(s_hist[bin], 1u);
+      }
+    }
+  }
+  barrier();
+
+  if (lid < 128u && tx < pc.tiles_x && ty < pc.tiles_y) {
+    uint tile_idx = ty * pc.tiles_x + tx;
+    hist[tile_idx * 128u + lid] = s_hist[lid];
+  }
+}
