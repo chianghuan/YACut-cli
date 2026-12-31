@@ -1066,3 +1066,229 @@ TEST(YacutCli, ExportLufsOverrideAndUnknownEffectValidation) {
   }
   EXPECT_TRUE(found_unknown_fx);
 }
+
+TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
+  const std::filesystem::path effects_dir =
+      std::filesystem::path(YACUT_SOURCE_DIR) / "assets" / "effects";
+  ASSERT_TRUE(std::filesystem::is_directory(effects_dir));
+
+  // 1) `yacut effect list --dir assets/effects --json` returns all 16 bundled .yafx packages
+  //    (7 transitions with explicit layout, 6 filters, 3 generators) and zero blend_style keys.
+  const ProcessResult list_res =
+      run_cli_process({"effect", "list", "--dir", effects_dir.generic_string(), "--json"});
+  ASSERT_EQ(list_res.exit_code, 0);
+  EXPECT_EQ(list_res.stdout_text.find("blend_style"), std::string::npos);
+
+  const json list_json = json::parse(list_res.stdout_text);
+  ASSERT_TRUE(list_json.at("ok").get<bool>());
+  EXPECT_EQ(list_json.at("command").get<std::string>(), "effect list");
+  const auto& effects = list_json.at("data").at("effects");
+  ASSERT_EQ(effects.size(), 16U);
+
+  int transition_count = 0;
+  int filter_count = 0;
+  int generator_count = 0;
+  for (const auto& fx : effects) {
+    const std::string kind = fx.at("kind").get<std::string>();
+    const std::string path = fx.at("path").get<std::string>();
+    EXPECT_TRUE(path.ends_with(".yafx"));
+    EXPECT_FALSE(fx.at("id").get<std::string>().empty());
+    EXPECT_FALSE(fx.at("display_name").get<std::string>().empty());
+    EXPECT_FALSE(fx.at("description").get<std::string>().empty());
+    EXPECT_TRUE(fx.at("params").is_array());
+    EXPECT_FALSE(fx.contains("blend_style"));
+    if (kind == "transition") {
+      ++transition_count;
+      ASSERT_TRUE(fx.contains("layout"));
+      const std::string layout = fx.at("layout").get<std::string>();
+      EXPECT_TRUE(layout == "handle" || layout == "ripple");
+    } else if (kind == "filter") {
+      ++filter_count;
+      EXPECT_FALSE(fx.contains("layout"));
+    } else if (kind == "generator") {
+      ++generator_count;
+      EXPECT_FALSE(fx.contains("layout"));
+    }
+  }
+  EXPECT_EQ(transition_count, 7);
+  EXPECT_EQ(filter_count, 6);
+  EXPECT_EQ(generator_count, 3);
+
+  // 2) `yacut effect inspect` on transition, filter, and generator .yafx packages.
+  {
+    const ProcessResult tr_res = run_cli_process(
+        {"effect", "inspect", (effects_dir / "cross_dissolve.yafx").generic_string(), "--json"});
+    ASSERT_EQ(tr_res.exit_code, 0);
+    EXPECT_EQ(tr_res.stdout_text.find("blend_style"), std::string::npos);
+    EXPECT_EQ(tr_res.stdout_text.find("draft_binding"), std::string::npos);
+    const json tr_j = json::parse(tr_res.stdout_text);
+    ASSERT_TRUE(tr_j.at("ok").get<bool>());
+    const auto& d = tr_j.at("data");
+    EXPECT_EQ(d.at("kind").get<std::string>(), "transition");
+    EXPECT_EQ(d.at("layout").get<std::string>(), "ripple");
+    EXPECT_EQ(d.at("default_duration_ms").get<std::int64_t>(), 500);
+    EXPECT_FALSE(d.at("tags").empty());
+    EXPECT_FALSE(d.at("outputs").empty());
+    ASSERT_FALSE(d.at("params").empty());
+    EXPECT_FALSE(d.at("params")[0].at("description").get<std::string>().empty());
+  }
+  {
+    const ProcessResult flt_res = run_cli_process(
+        {"effect", "inspect", (effects_dir / "vignette.yafx").generic_string(), "--json"});
+    ASSERT_EQ(flt_res.exit_code, 0);
+    const json flt_j = json::parse(flt_res.stdout_text);
+    ASSERT_TRUE(flt_j.at("ok").get<bool>());
+    const auto& d = flt_j.at("data");
+    EXPECT_EQ(d.at("kind").get<std::string>(), "filter");
+    EXPECT_FALSE(d.contains("layout"));
+    EXPECT_FALSE(d.contains("blend_style"));
+    ASSERT_FALSE(d.at("params").empty());
+    EXPECT_FALSE(d.at("params")[0].at("description").get<std::string>().empty());
+  }
+  {
+    const ProcessResult gen_res = run_cli_process(
+        {"effect", "inspect", (effects_dir / "lower_third.yafx").generic_string(), "--json"});
+    ASSERT_EQ(gen_res.exit_code, 0);
+    const json gen_j = json::parse(gen_res.stdout_text);
+    ASSERT_TRUE(gen_j.at("ok").get<bool>());
+    const auto& d = gen_j.at("data");
+    EXPECT_EQ(d.at("kind").get<std::string>(), "generator");
+    EXPECT_TRUE(d.at("has_script").get<bool>());
+    ASSERT_TRUE(d.contains("view_box"));
+    EXPECT_EQ(d.at("view_box").size(), 2U);
+    ASSERT_FALSE(d.at("params").empty());
+  }
+
+  // 3) `yacut effect check` passes with exit 0 on ALL 16 bundled .yafx packages.
+  for (const auto& fx : effects) {
+    const std::string pkg_path = fx.at("path").get<std::string>();
+    const ProcessResult chk_res = run_cli_process({"effect", "check", pkg_path, "--json"});
+    ASSERT_EQ(chk_res.exit_code, 0);
+    const json chk_j = json::parse(chk_res.stdout_text);
+    ASSERT_TRUE(chk_j.at("ok").get<bool>());
+    EXPECT_TRUE(chk_j.at("data").contains("outputs"));
+    EXPECT_TRUE(chk_j.at("data").contains("params"));
+    EXPECT_TRUE(chk_j.at("data").at("warnings").empty());
+  }
+
+  // 4) `yacut validate` rejects EFFECT_KIND_MISMATCH and UNKNOWN_EFFECT_ARG with exit 3.
+  TempDirGuard tmp("fx_strict_validate");
+  const std::string repo_root = std::filesystem::path(YACUT_SOURCE_DIR).generic_string();
+
+  const std::filesystem::path mismatch_draft = tmp.dir / "kind_mismatch.json";
+  write_file_text(mismatch_draft, R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "v1": {"path": "tests/data/media-720p/BigBuckBunny-720p.mp4"},
+      "tr_pkg": {"path": "assets/effects/cross_dissolve.yafx"},
+      "flt_pkg": {"path": "assets/effects/vignette.yafx"}
+    },
+    "tracks": [
+      {
+        "id": "t1",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c1",
+            "type": "video",
+            "asset": "v1",
+            "timeline": {"start": 0, "end": 1000},
+            "source": {"in": 0},
+            "effects": [{"id": "fx_wrong", "asset": "tr_pkg"}]
+          },
+          {
+            "id": "c2",
+            "type": "video",
+            "asset": "v1",
+            "timeline": {"start": 600, "end": 1600},
+            "source": {"in": 0}
+          }
+        ],
+        "transitions": [
+          {"id": "tr_wrong", "from_clip": "c1", "to_clip": "c2", "duration": 400, "asset": "flt_pkg"}
+        ]
+      },
+      {
+        "id": "t2",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "g_wrong",
+            "type": "graphic",
+            "asset": "flt_pkg",
+            "timeline": {"start": 0, "end": 1000}
+          }
+        ]
+      }
+    ]
+  })json");
+
+  const ProcessResult r_mis = run_cli_process(
+      {"validate", mismatch_draft.generic_string(), "--resource-root", repo_root, "--json"});
+  EXPECT_EQ(r_mis.exit_code, 3);
+  const json j_mis = json::parse(r_mis.stdout_text);
+  int kind_mismatch_count = 0;
+  for (const auto& issue : j_mis.at("data").at("errors")) {
+    if (issue.value("code", "") == "EFFECT_KIND_MISMATCH") {
+      ++kind_mismatch_count;
+    }
+  }
+  EXPECT_EQ(kind_mismatch_count, 3);
+
+  const std::filesystem::path bad_arg_draft = tmp.dir / "unknown_arg.json";
+  write_file_text(bad_arg_draft, R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "v1": {"path": "tests/data/media-720p/BigBuckBunny-720p.mp4"},
+      "flt_pkg": {"path": "assets/effects/vignette.yafx"},
+      "gen_pkg": {"path": "assets/effects/progress_bar.yafx"}
+    },
+    "tracks": [
+      {
+        "id": "t1",
+        "kind": "video",
+        "clips": [{
+          "id": "c1",
+          "type": "video",
+          "asset": "v1",
+          "timeline": {"start": 0, "end": 1000},
+          "source": {"in": 0},
+          "effects": [{"id": "fx1", "asset": "flt_pkg"}]
+        }]
+      },
+      {
+        "id": "t2",
+        "kind": "video",
+        "clips": [{
+          "id": "g1",
+          "type": "graphic",
+          "asset": "gen_pkg",
+          "timeline": {"start": 0, "end": 1000}
+        }]
+      }
+    ],
+    "params": {
+      "effects": {
+        "fx1": {"args": {"strength": 0.4, "bogus_filter_arg": 1.0}}
+      },
+      "clips": {
+        "g1": {"args": {"bogus_gen_arg": 42}}
+      }
+    }
+  })json");
+
+  const ProcessResult r_arg = run_cli_process(
+      {"validate", bad_arg_draft.generic_string(), "--resource-root", repo_root, "--json"});
+  EXPECT_EQ(r_arg.exit_code, 3);
+  const json j_arg = json::parse(r_arg.stdout_text);
+  int unknown_arg_count = 0;
+  for (const auto& issue : j_arg.at("data").at("errors")) {
+    if (issue.value("code", "") == "UNKNOWN_EFFECT_ARG") {
+      ++unknown_arg_count;
+      EXPECT_FALSE(issue.value("hint", "").empty());
+    }
+  }
+  EXPECT_EQ(unknown_arg_count, 2);
+}
