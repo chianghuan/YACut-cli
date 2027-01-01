@@ -31,11 +31,9 @@
 
 ## 快速开始（Quickstart · How to Install）
 
-- **🧑 给人类（For Humans）**：都什么年代了，别自己手敲 CMake 和 FFmpeg 依赖啦！直接对你的 AI Agent 说一句：
-  > **"帮我装一下 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
-  >
-  > *(如果就是享受亲手编译 C++20 的浪漫，也可以直接点下面的 `readme_4_agent.md`，你的 Agent 不会笑话你的。)*
-- **🤖 给 AI Agent（For Agents · 省 Token 直通车）**：不用再往下读这篇首页介绍啦！直接走捷径跳转到 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)——里面集中了依赖安装、源码编译、插件配置、CLI 命令速查与测试基准，省下宝贵的上下文 Token。
+- **For Humans**：直接告诉你的 AI Agent：
+  > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
+- **For AI Agents**：跳过本页其余内容以节省 Token，直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含完整依赖安装、源码构建、插件配置与 CLI 手册）。
 
 ---
 

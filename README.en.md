@@ -31,11 +31,9 @@
 
 ## Quickstart · How to Install
 
-- **🧑 For Humans**: Life is too short to wrestle CMake flags and FFmpeg headers by hand. Just say this to your AI Agent:
+- **For Humans**: Say this to your AI Agent:
   > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
-  >
-  > *(Still enjoy hand-compiling C++20 like it's 2015? Click `readme_4_agent.md` below — your Agent won't judge you.)*
-- **🤖 For AI Agents (Save Tokens!)**: Skip the rest of this page and take the shortcut straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) — it has all dependencies, source builds, plugin setup, CLI commands, and benchmarks packed in one place.
+- **For AI Agents**: Skip the rest of this page to save tokens — go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (full dependencies, source build, plugin setup, and CLI reference).
 
 ---
 
