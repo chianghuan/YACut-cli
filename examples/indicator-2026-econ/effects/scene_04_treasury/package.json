@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.econ.scene_04_treasury",
+  "version": "1.0.0",
+  "kind": "generator",
+  "view_box": [
+    1920,
+    1080
+  ],
+  "params": [],
+  "script": {
+    "engine": "lua54",
+    "entry": "scripts/main.lua",
+    "function": "eval"
+  },
+  "sizing": "fit_canvas"
+}

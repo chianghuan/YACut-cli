@@ -1,0 +1,295 @@
+{
+  "assets": {
+    "gen_bg": "effects/gen_econ_bg",
+    "gen_hud": "effects/gen_top_hud",
+    "podcast_src": "media/indicator_audio.mp3",
+    "scene_01": "effects/scene_01_intro",
+    "scene_02": "effects/scene_02_oil",
+    "scene_03": "effects/scene_03_sp500",
+    "scene_04": "effects/scene_04_treasury",
+    "scene_05": "effects/scene_05_outro",
+    "sub_en": {
+      "kind": "subtitle",
+      "language": "en",
+      "path": "subtitles/en.srt"
+    },
+    "sub_zh": {
+      "kind": "subtitle",
+      "language": "zh-Hans",
+      "path": "subtitles/zh.srt"
+    },
+    "tr_wipe": "effects/tr_wipe_glow"
+  },
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
+  "params": {
+    "clips": {
+      "a_podcast/a_intro": {
+        "fade_in": 30,
+        "fade_out": 45,
+        "volume": 1.04
+      },
+      "a_podcast/a_oil": {
+        "fade_in": 30,
+        "fade_out": 45,
+        "volume": 1.04
+      },
+      "a_podcast/a_outro": {
+        "fade_in": 30,
+        "fade_out": 600,
+        "volume": 1.04
+      },
+      "a_podcast/a_sp500": {
+        "fade_in": 30,
+        "fade_out": 45,
+        "volume": 1.04
+      },
+      "a_podcast/a_treasury": {
+        "fade_in": 30,
+        "fade_out": 45,
+        "volume": 1.04
+      }
+    },
+    "tracks": {
+      "s_en": {
+        "subtitle_position": {
+          "anchor_preset": "bottom_center",
+          "margin_y": 0.032
+        },
+        "text_style": {
+          "align": "center",
+          "box_width": 0.9,
+          "color": "#CBD5E1EE",
+          "font_size": 21,
+          "font_weight": 500,
+          "shadow_blur": 10,
+          "shadow_color": "#000000A8",
+          "shadow_offset_x": 0,
+          "shadow_offset_y": 2
+        }
+      },
+      "s_zh": {
+        "subtitle_position": {
+          "anchor_preset": "bottom_center",
+          "margin_y": 0.068
+        },
+        "text_style": {
+          "align": "center",
+          "box_width": 0.9,
+          "color": "#F8FAFCFF",
+          "font_size": 36,
+          "font_weight": 600,
+          "shadow_blur": 12,
+          "shadow_color": "#000000A8",
+          "shadow_offset_x": 0,
+          "shadow_offset_y": 2
+        }
+      }
+    }
+  },
+  "tracks": [
+    {
+      "clips": [
+        {
+          "asset": "gen_bg",
+          "id": "c_bg",
+          "timeline": {
+            "end": 254600,
+            "start": 0
+          },
+          "type": "graphic"
+        }
+      ],
+      "id": "v_bg",
+      "kind": "video",
+      "name": "动态呼吸背景"
+    },
+    {
+      "clips": [
+        {
+          "asset": "scene_01",
+          "id": "c_intro",
+          "timeline": {
+            "end": 38500,
+            "start": 0
+          },
+          "type": "graphic"
+        },
+        {
+          "asset": "scene_02",
+          "id": "c_oil",
+          "timeline": {
+            "end": 99500,
+            "start": 38500
+          },
+          "type": "graphic"
+        },
+        {
+          "asset": "scene_03",
+          "id": "c_sp500",
+          "timeline": {
+            "end": 171500,
+            "start": 99500
+          },
+          "type": "graphic"
+        },
+        {
+          "asset": "scene_04",
+          "id": "c_treasury",
+          "timeline": {
+            "end": 237000,
+            "start": 171500
+          },
+          "type": "graphic"
+        },
+        {
+          "asset": "scene_05",
+          "id": "c_outro",
+          "timeline": {
+            "end": 254600,
+            "start": 237000
+          },
+          "type": "graphic"
+        }
+      ],
+      "id": "v_scenes",
+      "kind": "video",
+      "name": "主视觉图表",
+      "transitions": [
+        {
+          "asset": "tr_wipe",
+          "duration": 350,
+          "from_clip": "c_intro",
+          "id": "tr_1_2",
+          "layout": "handle",
+          "to_clip": "c_oil"
+        },
+        {
+          "asset": "tr_wipe",
+          "duration": 350,
+          "from_clip": "c_oil",
+          "id": "tr_2_3",
+          "layout": "handle",
+          "to_clip": "c_sp500"
+        },
+        {
+          "asset": "tr_wipe",
+          "duration": 350,
+          "from_clip": "c_sp500",
+          "id": "tr_3_4",
+          "layout": "handle",
+          "to_clip": "c_treasury"
+        },
+        {
+          "asset": "tr_wipe",
+          "duration": 350,
+          "from_clip": "c_treasury",
+          "id": "tr_4_5",
+          "layout": "handle",
+          "to_clip": "c_outro"
+        }
+      ]
+    },
+    {
+      "clips": [
+        {
+          "asset": "gen_hud",
+          "id": "c_hud",
+          "timeline": {
+            "end": 254600,
+            "start": 0
+          },
+          "type": "graphic"
+        }
+      ],
+      "id": "v_hud",
+      "kind": "video",
+      "name": "顶部栏目条"
+    },
+    {
+      "clips": [
+        {
+          "asset": "podcast_src",
+          "id": "a_intro",
+          "source": {
+            "in": 57000
+          },
+          "timeline": {
+            "end": 38500,
+            "start": 0
+          },
+          "type": "audio"
+        },
+        {
+          "asset": "podcast_src",
+          "id": "a_oil",
+          "source": {
+            "in": 148500
+          },
+          "timeline": {
+            "end": 99500,
+            "start": 38500
+          },
+          "type": "audio"
+        },
+        {
+          "asset": "podcast_src",
+          "id": "a_sp500",
+          "source": {
+            "in": 248800
+          },
+          "timeline": {
+            "end": 171500,
+            "start": 99500
+          },
+          "type": "audio"
+        },
+        {
+          "asset": "podcast_src",
+          "id": "a_treasury",
+          "source": {
+            "in": 344500
+          },
+          "timeline": {
+            "end": 237000,
+            "start": 171500
+          },
+          "type": "audio"
+        },
+        {
+          "asset": "podcast_src",
+          "id": "a_outro",
+          "source": {
+            "in": 459400
+          },
+          "timeline": {
+            "end": 253000,
+            "start": 237000
+          },
+          "type": "audio"
+        }
+      ],
+      "id": "a_podcast",
+      "kind": "audio",
+      "name": "NPR 经济播客"
+    },
+    {
+      "asset": "sub_zh",
+      "default": true,
+      "id": "s_zh",
+      "kind": "subtitle",
+      "language": "zh-Hans",
+      "name": "中文字幕"
+    },
+    {
+      "asset": "sub_en",
+      "id": "s_en",
+      "kind": "subtitle",
+      "language": "en",
+      "name": "英文字幕"
+    }
+  ],
+  "version": 1
+}

@@ -1,24 +1,4 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <mask id="yacut-mono-cutout">
-      <rect width="512" height="512" rx="115" fill="#FFFFFF"/>
-      <g fill="#000000">
-    <g transform="translate(-4.00, 12.00)">
-      <rect x="-24.00" y="104.00" width="118.00" height="28.00" rx="4.00"/>
-      <rect x="116.00" y="104.00" width="92.00" height="28.00" rx="4.00"/>
-      <polygon points="230.00,104.00 347.65,104.00 342.75,132.00 230.00,132.00"/>
-      <polygon points="-24.00,150.00 339.60,150.00 309.50,322.00 -24.00,322.00"/>
-      <rect x="-24.00" y="340.00" width="118.00" height="28.00" rx="4.00"/>
-      <rect x="116.00" y="340.00" width="92.00" height="28.00" rx="4.00"/>
-      <polygon points="230.00,340.00 306.35,340.00 301.45,368.00 230.00,368.00"/>
-    </g>
-    <g transform="translate(8.00, -18.00)">
-      <polygon points="379.65,104.00 536.00,104.00 536.00,132.00 374.75,132.00"/>
-      <polygon points="371.60,150.00 536.00,150.00 536.00,322.00 341.50,322.00"/>
-      <polygon points="338.35,340.00 536.00,340.00 536.00,368.00 333.45,368.00"/>
-    </g>
-      </g>
-    </mask>
-  </defs>
-  <rect width="512" height="512" rx="115" fill="#181A1F" mask="url(#yacut-mono-cutout)"/>
+  <path fill="#181A1F" fill-rule="evenodd" d="M 92 154 L 326 154 Q 332 154 330 160 L 278 356 Q 276 362 270 362 L 92 362 Q 70 362 70 340 L 70 176 Q 70 154 92 154 Z M 92 170 h 24 v 28 h -24 Z M 136 170 h 24 v 28 h -24 Z M 180 170 h 24 v 28 h -24 Z M 224 170 h 24 v 28 h -24 Z M 268 170 h 24 v 28 h -24 Z M 92 318 h 24 v 28 h -24 Z M 136 318 h 24 v 28 h -24 Z M 180 318 h 24 v 28 h -24 Z M 224 318 h 24 v 28 h -24 Z"/>
+  <path fill="#181A1F" fill-rule="evenodd" d="M 364 136 L 420 136 Q 442 136 442 158 L 442 322 Q 442 344 420 344 L 308 344 Q 302 344 304 338 L 356 142 Q 358 136 364 136 Z M 368 152 h 22 v 28 h -22 Z M 404 152 h 22 v 28 h -22 Z M 328 300 h 22 v 28 h -22 Z M 366 300 h 22 v 28 h -22 Z M 404 300 h 22 v 28 h -22 Z"/>
 </svg>

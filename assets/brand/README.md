@@ -1,17 +1,16 @@
 # YACut Brand & Visual Identity (VI)
 
-YACut 采用 **“单图形统一全生态”** 策略：所有产物（SDK / CLI / Agent Plugin / Review Deck）共享同一枚 **抽象齿孔胶片 · 75° 右侧出血斜切** 图标，通过横版副标签或底色区分场景。
+YACut 采用 **“单图形统一全生态”** 策略：所有产物（SDK / CLI / Agent Plugin / Review Deck）共享同一枚 **暗夜霓虹透玻璃 · 齿孔胶片 75° 斜切错位** 图标，通过横版副标签区分场景。
 
-## 色彩规范（G3 · 电影橘红系）
+## 色彩规范（Obsidian Neon Glass · 暗夜玻璃霓虹系）
 
 | 角色 | Token | 色值 | 用途 |
 | :--- | :--- | :--- | :--- |
-| 品牌渐变起色（左上 0%） | `--yacut-brand-start` | `#EF5932` | 主图标、App 图标与封面渐变起点（135°） |
-| 品牌渐变尾色（右下 100%） | `--yacut-brand-end` | `#BF222B` | 主图标、App 图标与封面渐变终点（135°） |
-| 纯平降级单色 | `--yacut-brand-flat` | `#D83F2E` | 不支持渐变的单色印刷、Badge、终端高亮 |
-| 暗室底色 | `--yacut-bg-dark` | `#14161B` | 暗色反色图标与工具栏底色 |
-| 墨黑前景色 | `--yacut-fg-light` | `#181A1F` | 亮底 Wordmark 与纯单色版 |
-| 纯白前景色 | `--yacut-fg-dark` | `#FFFFFF` / `#F0F6FC` | 彩底胶片主体与暗底 Wordmark |
+| 暗夜黑曜石底色 | `--yacut-bg-obsidian` | `#141B29` → `#070910` | 主图标圆角方标与金属描边底色 |
+| 左段青蓝玻璃光边 | `--yacut-cyan-start` / `--yacut-cyan-end` | `#93C5FD` → `#38BDF8` | 左侧磨砂青蓝玻璃胶片与冷色辉光 |
+| 右段橘红品红光边 | `--yacut-neon-start` / `--yacut-neon-end` | `#FF5436` → `#EC4899` | 右侧上移错位玻璃胶片与暖色霓虹切面 |
+| 墨黑前景色 | `--yacut-fg-light` | `#181A1F` | 亮底 Wordmark 与纯单色镂空版 |
+| 纯白前景色 | `--yacut-fg-dark` | `#F0F6FC` | 暗底 Wordmark 文字 |
 
 ## 资产清单
 

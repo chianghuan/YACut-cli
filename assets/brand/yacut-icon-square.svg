@@ -1,28 +1,81 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
   <defs>
-    <linearGradient id="yacut-g3-sq" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#EF5932"/>
-      <stop offset="100%" stop-color="#BF222B"/>
+    <linearGradient id="ycs-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141B29"/>
+      <stop offset="50%" stop-color="#0B0F18"/>
+      <stop offset="100%" stop-color="#070910"/>
     </linearGradient>
-    <clipPath id="yacut-bounds">
-      <rect width="1024" height="1024"/>
-    </clipPath>
+    <linearGradient id="ycs-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#52607A"/>
+      <stop offset="50%" stop-color="#232B3B"/>
+      <stop offset="100%" stop-color="#3B475E"/>
+    </linearGradient>
+    <radialGradient id="ycs-glow-l" cx="38%" cy="54%" r="36%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.46"/>
+      <stop offset="60%" stop-color="#2563EB" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0B0F18" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ycs-glow-r" cx="72%" cy="50%" r="34%">
+      <stop offset="0%" stop-color="#FF5A36" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#EC4899" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#0B0F18" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ycs-left-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.40"/>
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#1D4ED8" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="ycs-left-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="45%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+    <linearGradient id="ycs-right-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF7A45" stop-opacity="0.44"/>
+      <stop offset="55%" stop-color="#F43F5E" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#EC4899" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="ycs-right-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDBA74"/>
+      <stop offset="45%" stop-color="#FF5436"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+    <filter id="ycs-blur" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-  <rect width="1024" height="1024" fill="url(#yacut-g3-sq)"/>
-  <g clip-path="url(#yacut-bounds)" fill="#FFFFFF">
-    <g transform="translate(-8.00, 24.00)">
-      <rect x="-48.00" y="208.00" width="236.00" height="56.00" rx="8.00"/>
-      <rect x="232.00" y="208.00" width="184.00" height="56.00" rx="8.00"/>
-      <polygon points="460.00,208.00 695.30,208.00 685.50,264.00 460.00,264.00"/>
-      <polygon points="-48.00,300.00 679.20,300.00 619.00,644.00 -48.00,644.00"/>
-      <rect x="-48.00" y="680.00" width="236.00" height="56.00" rx="8.00"/>
-      <rect x="232.00" y="680.00" width="184.00" height="56.00" rx="8.00"/>
-      <polygon points="460.00,680.00 612.70,680.00 602.90,736.00 460.00,736.00"/>
+  <rect width="512" height="512" rx="0" fill="url(#ycs-bg)"/>
+  <rect width="512" height="512" rx="0" fill="url(#ycs-glow-l)"/>
+  <rect width="512" height="512" rx="0" fill="url(#ycs-glow-r)"/>
+  
+  <g filter="url(#ycs-blur)">
+    <!-- Left frosted sapphire-cyan glass filmstrip -->
+    <g>
+      <path d="M 92 154 L 326 154 Q 332 154 330 160 L 278 356 Q 276 362 270 362 L 92 362 Q 70 362 70 340 L 70 176 Q 70 154 92 154 Z" fill="url(#ycs-left-fill)" stroke="url(#ycs-left-stroke)" stroke-width="5.5" stroke-linejoin="round"/>
+      <path d="M 73 214 L 315 214 L 292 302 L 73 302 Z" fill="#E0F2FE" fill-opacity="0.10" stroke="#7DD3FC" stroke-opacity="0.28" stroke-width="2"/>
+      <rect x="92" y="170" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="136" y="170" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="180" y="170" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="224" y="170" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="268" y="170" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="92" y="318" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="136" y="318" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="180" y="318" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
+      <rect x="224" y="318" width="24" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#7DD3FC" stroke-opacity="0.7" stroke-width="2.4"/>
     </g>
-    <g transform="translate(16.00, -36.00)">
-      <polygon points="759.30,208.00 1072.00,208.00 1072.00,264.00 749.50,264.00"/>
-      <polygon points="743.20,300.00 1072.00,300.00 1072.00,644.00 683.00,644.00"/>
-      <polygon points="676.70,680.00 1072.00,680.00 1072.00,736.00 666.90,736.00"/>
+    <!-- Right shifted vermilion-magenta neon glass filmstrip -->
+    <g>
+      <path d="M 364 136 L 420 136 Q 442 136 442 158 L 442 322 Q 442 344 420 344 L 308 344 Q 302 344 304 338 L 356 142 Q 358 136 364 136 Z" fill="url(#ycs-right-fill)" stroke="url(#ycs-right-stroke)" stroke-width="5.5" stroke-linejoin="round"/>
+      <path d="M 342 196 L 439 196 L 439 284 L 318 284 Z" fill="#FFE4E6" fill-opacity="0.12" stroke="#FDA4AF" stroke-opacity="0.30" stroke-width="2"/>
+      <rect x="368" y="152" width="22" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#FDA4AF" stroke-opacity="0.75" stroke-width="2.4"/>
+      <rect x="404" y="152" width="22" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#FDA4AF" stroke-opacity="0.75" stroke-width="2.4"/>
+      <rect x="328" y="300" width="22" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#FDA4AF" stroke-opacity="0.75" stroke-width="2.4"/>
+      <rect x="366" y="300" width="22" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#FDA4AF" stroke-opacity="0.75" stroke-width="2.4"/>
+      <rect x="404" y="300" width="22" height="28" rx="6" fill="#090E18" fill-opacity="0.88" stroke="#FDA4AF" stroke-opacity="0.75" stroke-width="2.4"/>
     </g>
   </g>
 </svg>

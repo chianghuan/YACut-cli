@@ -41,6 +41,29 @@
 
 ---
 
+## Coding Video 实战示例：仅输入一段音频，由 AI 全自动代码生成成片
+
+> 完整工程目录：[`examples/indicator-2026-econ/`](examples/indicator-2026-econ/) · 导出成片预览：[`draft_youtube_480p_sdr.mp4`](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)（4m14s）
+
+[![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
+
+这条 4 分 14 秒的数据科普视频**没有使用任何实拍视频画面素材**——唯一的原始输入文件就是一条英文经济播客语音 [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3)。工程中的声明式草稿（[`draft.json`](examples/indicator-2026-econ/draft.json)）、中英双语字幕（`subtitles/`）、所有动效图表脚本与矢量图标（`effects/`），均在 **Antigravity (AGY)** 中使用 **Gemini Neon** 配合 **YACut** 代码自动生成并实时多轨合成。
+
+**在这个过程中，AI Agent 端到端完成了哪些工作？**
+1. **分析音频**：调用 `yacut probe`、`yacut audio analyze` 检测时长、响度与静音边界，并完成精准时间轴转写与分句对时；
+2. **提取信息与重组内容**：从原音频中提炼真实经济指标与核心论点（零编造数据），删繁就简重组为 5 幕结构化叙事，同步生成中英双语时间轴字幕（`zh.srt` / `en.srt`）；
+3. **编写声明式草稿（`draft.json`）**：构建 6 条具名轨道（动态呼吸背景、主视觉图表、顶部栏目条、播客音轨、中/英双语字幕轨），配置分段剪辑、转场、软阴影字幕样式与音频淡入淡出；
+4. **编写实时特效与图表代码（Lua 5.4 + Skia + SVG）**：从零编写 7 个纯文本特效包（呼吸感网格背景、双向发散对比柱图、三次贝塞尔桑基市值流图、收益率突破激光曲线、聚光灯总结卡片及光效转场）与 22 枚语义矢量 SVG 图标，全部在 YACut 引擎内实时渲染，并支持 `16:9 ↔ 9:16` 无变形等比适配；
+5. **离线校验、抽帧自检与审片迭代**：自动运行 `yacut validate`、`yacut inspect-video` 检查构图与遮挡，并在 **YACut Review Deck** 中实时播放、根据自然语言反馈多轮打磨图表与动效后导出成片。
+
+```bash
+# 本地校验并导出该 Coding Video 示例（需已编译 yacut CLI）
+./build/apps/yacut_cli/yacut validate examples/indicator-2026-econ/draft.json --resource-root examples/indicator-2026-econ --json
+./build/apps/yacut_cli/yacut export examples/indicator-2026-econ/draft.json --resource-root examples/indicator-2026-econ -o indicator_1080p.mp4 --preset youtube_1080p_sdr --json
+```
+
+---
+
 ## 整体架构与产物一览
 
 ```mermaid
