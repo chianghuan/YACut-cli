@@ -69,6 +69,20 @@ This 4-minute-14-second data explainer uses **zero stock or live-action video fo
 
 ---
 
+## Using the Agent Plugin (YACut Review Deck & Conversational Refinement)
+
+With [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) installed, you can complete the entire **author → live preview → visual annotate → refine → export** loop directly inside your AI Agent workspace:
+
+1. **Conversational Refinement & Live Multi-Track Preview**: Describe changes with `/yacut` in chat (motion style, pacing, subtitles, layout), while **YACut Review Deck** renders multi-track video, named tracks, and real audio waveforms side by side and hot-reloads after every edit:
+
+   ![YACut Plugin — Conversational Editing & 16:9 Review Deck](assets/misc/plugin-review-deck-16x9.png)
+
+2. **Instant Aspect-Ratio Switching & Visual Review Notes Loop**: Toggle `16:9 ↔ 9:16` framing and safe areas in one click, pin review notes directly onto canvas regions (①) or timeline ranges (②), then click **Apply Now** or ask your Agent (`/yacut fetch notes and make it happen`) to fetch the exact coordinates/timestamps, patch `draft.json`, and reload the preview:
+
+   ![YACut Plugin — 9:16 Vertical Preview & Visual Review Notes](assets/misc/plugin-review-deck-9x16-notes.png)
+
+---
+
 ## Documentation
 
 *(Deep-dive design documents under `docs/` are currently written in Chinese.)*
