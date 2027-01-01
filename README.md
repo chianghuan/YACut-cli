@@ -25,7 +25,17 @@
 
 - **创作者（Creators）**：用自然语言对话完成看片、粗剪、字幕排版与动态图表视频（Coding Video）创作，配合 Review Deck 实时审片批注与一键导出，告别繁琐复杂的传统剪辑界面。👉 查看 [**创作者指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
 - **开发者（YACut SDK）**：跨平台、全功能专业 NLE 多轨剪辑与脚本化特效引擎，助你快速构建桌面/移动剪辑软件或 AI Native 剪辑产品。👉 查看 [**开发者指南与整体架构（`readmes/readme_4_developer.md`）**](readmes/readme_4_developer.md)
-- **AI Agent（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，以统一 `--json` 协议、声明式草稿与审美护栏赋能 Agent 实现稳定可靠的自然语言剪辑。👉 查看 [**Agent 插件生态（`YACut-plugin`）**](https://github.com/chianghuan/YACut-plugin) · [**工作流指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
+- **AI Agent（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，以统一 `--json` 协议、声明式草稿与审美护栏赋能 Agent 实现稳定可靠的自然语言剪辑。👉 查看 [**Agent 安装与命令手册（`readmes/readme_4_agent.md`）**](readmes/readme_4_agent.md) · [**Agent 插件生态（`YACut-plugin`）**](https://github.com/chianghuan/YACut-plugin)
+
+---
+
+## 快速开始（Quickstart · How to Install）
+
+- **🧑 给人类（For Humans）**：都什么年代了，别自己手敲 CMake 和 FFmpeg 依赖啦！直接对你的 AI Agent 说一句：
+  > **"帮我装一下 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
+  >
+  > *(如果就是享受亲手编译 C++20 的浪漫，也可以直接点下面的 `readme_4_agent.md`，你的 Agent 不会笑话你的。)*
+- **🤖 给 AI Agent（For Agents · 省 Token 直通车）**：不用再往下读这篇首页介绍啦！直接走捷径跳转到 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)——里面集中了依赖安装、源码编译、插件配置、CLI 命令速查与测试基准，省下宝贵的上下文 Token。
 
 ---
 
@@ -52,147 +62,11 @@
 
 ---
 
-## 快速开始（Quickstart）
-
-### 1. 安装依赖并从源码构建
-
-需要 **C++20** 编译器（Clang 16+ / GCC 13+ / MSVC 19.36+）、**CMake >= 3.25**、**Ninja**、**FFmpeg** 开发库（桌面端可选 **OpenColorIO v2** 开启 ACES 2.0）。
-
-<details>
-<summary>各平台依赖安装命令（点击展开）</summary>
-
-```bash
-# macOS (Homebrew)
-brew install cmake ninja pkg-config ffmpeg opencolorio
-
-# Ubuntu / Debian
-sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-  libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
-  libopencolorio-dev libvulkan-dev glslang-tools libasound2-dev
-```
-
-</details>
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
-cmake --build build
-```
-
-### 2. 30 秒跑通 CLI 闭环（探测 → 校验 → 导出）
-
-```bash
-# 1) 查看素材元数据（分辨率、帧率、旋转、HDR 色彩、音轨）
-./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
-
-# 2) 校验声明式草稿与导出预设兼容性
-./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset youtube_1080p_sdr --json
-
-# 3) 离线导出成片（JSONL 流式输出进度）
-./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset youtube_1080p_sdr --json
-```
-
-<details>
-<summary>最小声明式草稿（<code>draft.json</code>）与 SDK 内嵌调用示例</summary>
-
-```json
-{
-  "version": 1,
-  "canvas": { "width": 1280, "height": 720 },
-  "assets": {
-    "v1": { "path": "BigBuckBunny-720p-av.mp4" }
-  },
-  "tracks": [
-    {
-      "id": "main",
-      "kind": "video",
-      "clips": [
-        {
-          "id": "c1", "type": "video", "asset": "v1", "layer": 0,
-          "timeline": { "start": 0, "end": 5000 },
-          "source": { "in": 0 }
-        }
-      ]
-    }
-  ]
-}
-```
-
-```cpp
-// 在移动端 / 桌面端 App 进程内直接执行同协议 CLI 会话（无需子进程）
-yacut::cli::CliSession session({.working_dir = workspace, .sandbox_root = workspace, .default_json = true});
-auto res = session.run_command("export draft.json -o out.mp4 --preset youtube_1080p_sdr");
-```
-
-</details>
-
-### 3. 启动实时预览（桌面 / iOS / Android）
-
-```bash
-# macOS 桌面预览（Windows 为 build/apps/windows_preview/yacut_windows_preview.exe）
-./build/apps/macos_preview/yacut_macos_preview tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json
-
-# iOS 15+ 模拟器预览 App（或直接打开 proj/iOS/YACut.xcworkspace）
-./scripts/ios/build-ios-preview.sh --sim --run
-
-# Android 8.0+ 预览 App（或直接用 Android Studio 打开 proj/Android）
-./scripts/android/build-android-preview.sh --run
-```
-
----
-
-## 更多构建与命令参考
-
-### 测试、预设与 SDK 集成
-- 运行全套测试：`ctest --test-dir build --output-on-failure`
-- 内置 `CMakePresets.json` 预设（`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`），C++20 接入方可通过 `find_package(YACut CONFIG REQUIRED)` 链接 `YACut::yacut`，详见 [docs/delivery_and_release.md](docs/delivery_and_release.md)。
-- 桌面预览快捷键：`Space` 播放/暂停、`S` 停止回开头、`R` 回开头、`E` 后台导出 MP4、`M` 静音、`D` 打印当前渲染计划、`Left/Right` 后退/前进 1s。
-
-### iOS & Android 分发构建
-
-```bash
-# iOS：打包双切片分发版 YACut.xcframework（详见 proj/iOS/README.md）
-./scripts/ios/build-ios-preview.sh --xcframework --release
-
-# Android：打包分发版 :yacut-sdk Release AAR（16KB 页对齐，详见 proj/Android/README.md）
-./scripts/android/build-android-preview.sh --sdk-only --release
-```
-
-### `yacut` CLI 常用命令
-
-所有子命令支持 `--json` 结构化输出，退出码：`0` 成功 / `1` 运行时错误 / `2` 参数或预设错误 / `3` 草稿或预检校验失败 / `4` 已取消。
-
-```bash
-# 环境自查与预设列表
-./build/apps/yacut_cli/yacut doctor --json
-./build/apps/yacut_cli/yacut presets --json
-
-# 抽帧拼图（Contact Sheet）供多模态大模型看片
-./build/apps/yacut_cli/yacut inspect-video tests/data/media-720p/BigBuckBunny-720p.mp4 -o sheet.jpg --contact-sheet 3x2 --json
-
-# 抽离 16kHz 音频（供 ASR）与静音/响度分析
-./build/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
-./build/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
-
-# 启动内置 Web 审片台后端（供 YACut-plugin MCP Bridge 或独立浏览器实时预览）
-./build/apps/yacut_cli/yacut preview-server --draft draft.json --static-html preview.html --idle-timeout-sec 60
-```
-
-### 性能基准测试
-
-```bash
-cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DYACUT_BUILD_BENCHMARKS=ON -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_FUZZERS=OFF -DYACUT_BUILD_DESKTOP_PREVIEW=OFF
-cmake --build build/bench --target yacut_benchmark
-./build/bench/benchmarks/yacut_benchmark --json --profile=macos-arm64-m1max-metal > build/bench/current.json
-python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1max-metal.json build/bench/current.json
-```
-
----
-
 ## 文档索引
 
 | 分类 | 文档 |
 | :--- | :--- |
+| **快速上手与指南** | [Agent 安装与命令手册](readmes/readme_4_agent.md) · [创作者指南](readmes/readme_4_creator.md) · [开发者指南与架构](readmes/readme_4_developer.md) |
 | **规划与发版** | [开发进度总览](readmes/readme_4_follower.md) · [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
 | **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |

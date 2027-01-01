@@ -25,7 +25,17 @@
 
 - **Creators**: Screen footage, rough-cut, style subtitles, and generate procedural data/motion videos (Coding Videos) through natural-language conversation — paired with live review & annotation in Review Deck and one-click export, without wrestling complex traditional editing UIs. 👉 Read [**Creator Guide (`readmes/readme_4_creator.md`)**](readmes/readme_4_creator.md)
 - **Developers (YACut SDK)**: A cross-platform, full-featured professional NLE multi-track editing and scriptable effects engine that helps you rapidly build desktop/mobile video editors or AI-native editing products. 👉 Read [**Developer Guide & Architecture (`readmes/readme_4_developer.md`)**](readmes/readme_4_developer.md)
-- **AI Agents (YACut CLI & Plugin)**: A headless editing toolchain and review loop purpose-built for AI Agents — empowering reliable natural-language video editing via a unified `--json` protocol, declarative drafts, and editorial craft guardrails. 👉 Explore [**Agent Plugin Ecosystem (`YACut-plugin`)**](https://github.com/chianghuan/YACut-plugin) · [**Workflow Guide (`readmes/readme_4_creator.md`)**](readmes/readme_4_creator.md)
+- **AI Agents (YACut CLI & Plugin)**: A headless editing toolchain and review loop purpose-built for AI Agents — empowering reliable natural-language video editing via a unified `--json` protocol, declarative drafts, and editorial craft guardrails. 👉 Read [**Agent Install & CLI Manual (`readmes/readme_4_agent.md`)**](readmes/readme_4_agent.md) · [**Agent Plugin Ecosystem (`YACut-plugin`)**](https://github.com/chianghuan/YACut-plugin)
+
+---
+
+## Quickstart · How to Install
+
+- **🧑 For Humans**: Life is too short to wrestle CMake flags and FFmpeg headers by hand. Just say this to your AI Agent:
+  > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
+  >
+  > *(Still enjoy hand-compiling C++20 like it's 2015? Click `readme_4_agent.md` below — your Agent won't judge you.)*
+- **🤖 For AI Agents (Save Tokens!)**: Skip the rest of this page and take the shortcut straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) — it has all dependencies, source builds, plugin setup, CLI commands, and benchmarks packed in one place.
 
 ---
 
@@ -52,149 +62,13 @@ This 4-minute-14-second data explainer uses **zero stock or live-action video fo
 
 ---
 
-## Quickstart
-
-### 1. Install Dependencies & Build from Source
-
-Requires a **C++20** compiler (Clang 16+ / GCC 13+ / MSVC 19.36+), **CMake >= 3.25**, **Ninja**, and **FFmpeg** dev libraries (optional **OpenColorIO v2** on desktop for ACES 2.0).
-
-<details>
-<summary>Dependency install commands (click to expand)</summary>
-
-```bash
-# macOS (Homebrew)
-brew install cmake ninja pkg-config ffmpeg opencolorio
-
-# Ubuntu / Debian
-sudo apt-get install -y build-essential cmake ninja-build pkg-config \
-  libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev \
-  libopencolorio-dev libvulkan-dev glslang-tools libasound2-dev
-```
-
-</details>
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYACUT_BUILD_DESKTOP_PREVIEW=ON
-cmake --build build
-```
-
-### 2. 30-Second CLI Workflow (Probe → Validate → Export)
-
-```bash
-# 1) Inspect media metadata (resolution, fps, rotation, HDR color, audio streams)
-./build/apps/yacut_cli/yacut probe tests/data/media-720p/BigBuckBunny-720p-av.mp4 --json
-
-# 2) Validate a declarative draft against an export preset
-./build/apps/yacut_cli/yacut validate tests/data/drafts/10-preview-video-embedded-audio-720p.json --preset youtube_1080p_sdr --json
-
-# 3) Export offline (streams JSONL progress)
-./build/apps/yacut_cli/yacut export tests/data/drafts/10-preview-video-embedded-audio-720p.json -o out.mp4 --preset youtube_1080p_sdr --json
-```
-
-<details>
-<summary>Minimal declarative draft (<code>draft.json</code>) &amp; embedded SDK CLI example</summary>
-
-```json
-{
-  "version": 1,
-  "canvas": { "width": 1280, "height": 720 },
-  "assets": {
-    "v1": { "path": "BigBuckBunny-720p-av.mp4" }
-  },
-  "tracks": [
-    {
-      "id": "main",
-      "kind": "video",
-      "clips": [
-        {
-          "id": "c1", "type": "video", "asset": "v1", "layer": 0,
-          "timeline": { "start": 0, "end": 5000 },
-          "source": { "in": 0 }
-        }
-      ]
-    }
-  ]
-}
-```
-
-```cpp
-// Run the same CLI protocol in-process inside a mobile/desktop app (no subprocesses)
-yacut::cli::CliSession session({.working_dir = workspace, .sandbox_root = workspace, .default_json = true});
-auto res = session.run_command("export draft.json -o out.mp4 --preset youtube_1080p_sdr");
-```
-
-</details>
-
-### 3. Launch Live Preview (Desktop / iOS / Android)
-
-```bash
-# macOS desktop preview (Windows: build/apps/windows_preview/yacut_windows_preview.exe)
-./build/apps/macos_preview/yacut_macos_preview tests/data/drafts/26-preview-text-yafx-and-subtitle-720p.json
-
-# iOS 15+ Simulator preview app (or open proj/iOS/YACut.xcworkspace in Xcode)
-./scripts/ios/build-ios-preview.sh --sim --run
-
-# Android 8.0+ preview app (or open proj/Android in Android Studio)
-./scripts/android/build-android-preview.sh --run
-```
-
----
-
-## Additional Build & CLI Reference
-
-### Tests, Presets & SDK Integration
-- Run the test suite: `ctest --test-dir build --output-on-failure`
-- Includes `CMakePresets.json` presets (`dev` / `release-agpl` / `release-commercial` / `asan-ubsan` / `tsan` / `fuzz` / `windows-msvc` / `ios-sim-arm64` / `ios-device-arm64` / `android-arm64`). C++20 consumers link via `find_package(YACut CONFIG REQUIRED)` and `YACut::yacut`; see [docs/delivery_and_release.md](docs/delivery_and_release.md).
-- Desktop preview shortcuts: `Space` play/pause, `S` stop & rewind, `R` seek to start, `E` background export MP4, `M` mute, `D` dump current render plan, `Left/Right` seek ±1s.
-
-### iOS & Android Distribution Builds
-
-```bash
-# iOS: package dual-slice YACut.xcframework (see proj/iOS/README.md)
-./scripts/ios/build-ios-preview.sh --xcframework --release
-
-# Android: package distributable :yacut-sdk Release AAR (16 KB aligned; see proj/Android/README.md)
-./scripts/android/build-android-preview.sh --sdk-only --release
-```
-
-### Common `yacut` CLI Commands
-
-All subcommands support `--json` structured output. Exit codes: `0` success / `1` runtime error / `2` invalid arguments or preset / `3` draft or preflight validation failure / `4` cancelled.
-
-```bash
-# Environment diagnostics and preset listing
-./build/apps/yacut_cli/yacut doctor --json
-./build/apps/yacut_cli/yacut presets --json
-
-# Generate a contact sheet for multimodal LLM video inspection
-./build/apps/yacut_cli/yacut inspect-video tests/data/media-720p/BigBuckBunny-720p.mp4 -o sheet.jpg --contact-sheet 3x2 --json
-
-# Extract 16 kHz audio (for ASR) and analyze silence/loudness
-./build/apps/yacut_cli/yacut extract-audio tests/data/media-720p/BigBuckBunny-720p-av.mp4 -o speech_16k.wav --json
-./build/apps/yacut_cli/yacut audio analyze tests/data/media-720p/BigBuckBunny-720p-av.mp4 --silence-db -40 --min-silence-ms 300 --json
-
-# Launch the built-in Web Review Deck daemon (for YACut-plugin MCP Bridge or pure-CLI browser review)
-./build/apps/yacut_cli/yacut preview-server --draft draft.json --static-html preview.html --idle-timeout-sec 60
-```
-
-### Performance Benchmarks
-
-```bash
-cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DYACUT_BUILD_BENCHMARKS=ON -DYACUT_BUILD_TESTS=OFF -DYACUT_BUILD_FUZZERS=OFF -DYACUT_BUILD_DESKTOP_PREVIEW=OFF
-cmake --build build/bench --target yacut_benchmark
-./build/bench/benchmarks/yacut_benchmark --json --profile=macos-arm64-m1max-metal > build/bench/current.json
-python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1max-metal.json build/bench/current.json
-```
-
----
-
 ## Documentation
 
 *(Deep-dive design documents under `docs/` are currently written in Chinese.)*
 
 | Category | Documents |
 | :--- | :--- |
+| **Quickstart & Guides** | [Agent Install & CLI Manual](readmes/readme_4_agent.md) · [Creator Guide](readmes/readme_4_creator.md) · [Developer Guide & Architecture](readmes/readme_4_developer.md) |
 | **Planning & Release** | [Development Status](readmes/readme_4_follower.md) · [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Workflow & Export Presets](docs/workflow_and_export_presets.md) · [Cover Export & Platform Specs](docs/cover_export_design.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
 | **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) |
 | **Draft, Effects & Plugins** | [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) |
