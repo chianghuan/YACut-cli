@@ -23,21 +23,9 @@
 
 ## 谁需要 YACut（Yet-Another Cut）？
 
-**开发者（YACut SDK）—— 构建专业非线性剪辑软件、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
-- **全端跨平台**：一套 C++20 引擎覆盖 macOS / Windows / Linux / iOS 15+ / Android 8.0+，统一渲染与播控接口，免去从零造轮子
-- **编解码正确性**：覆盖主流容器与硬/软编解码，严格处理旋转元数据、Edit List、VFR 音画同步与商用许可合规回落
-- **严肃颜色管理**：线性预乘工作空间，完整支持 10-bit HDR、BT.2390、ACES 2.0 / OCIO v2 与素材级 `.cube` IDT
-- **脚本化特效系统**：`.yafx` 多 Pass GPU Shader + Lua 5.4 纯函数沙箱，支持声明式转场、滤镜、富文本字幕与关键帧动画
-- **性能和生产级可靠**：零回读 GPU 预览、跟手 Scrub、60Hz 参数热更，以及锁屏 / 退后台 / Surface 重建自愈与后台导出断点续导
-- **端上 AI 会话通道**：内置进程内 CLI 解释器（`yacut::cli` / `YACutCLI` / `YACutCliSession`），移动端 App 无需子进程即可原生接入 AI 剪辑
-
-**AI Agent 与剪辑用户（YACut CLI）—— 桌面端以 Plugin 接入常用 Agent，移动端 Agent App 可直接集成到 App 内调用**
-- **Agent Plugin & Skill**：配套 MIT 插件仓 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（内置合并 [`YACut-craft`](https://github.com/chianghuan/YACut-craft) 审美护栏、六步导演 SOP、5 套行业模板与长片规模化手册），开箱接入 Antigravity / WorkBuddy / 豆包办公 / Claude Code / Cursor / Codex / Gemini CLI / Trae / OpenClaw 等 14 个主流本地 Agent 生态
-- **自然语言交互**：配合常用 AI Agent 用对话完成看片、粗剪、花字字幕、调色转场与局部微调，声明式草稿可精准迭代、不推倒重来
-- **音视频理解工具链**：集成 `probe` / Contact Sheet 抽帧 / 音频抽离与静音响度分析，帮助主流多模态大模型高效理解视频内容，大幅节约 Token
-- **移动端本地剪辑**：通过 SDK 内嵌 CLI 会话直接在端上本地完成预览与导出，告别纯云端剪辑上传慢、弱网不可用与交互割裂的体验痛点
-- **专业成片品质与正确性**：与专业客户端共用同一渲染引擎，原生保证色彩管理、音画同步、响度归一与多平台合规交付，告别脆弱的 `ffmpeg` 命令拼接
-- **动态按需特效与转场**：基于声明式 `.yafx` 脚本化架构，支持 AI 按需调整或动态生成任意特效与转场，突破固定模板库限制
+- **开发者（YACut SDK）**：一套覆盖 macOS / Windows / Linux / iOS / Android 的 C++20 专业多轨剪辑引擎，原生具备严肃 HDR/ACES 色彩管理、`.yafx` + Lua 5.4 脚本化特效、断点续导与端上进程内 AI CLI 会话，助你快速构建桌面/移动剪辑软件或 AI Native 剪辑产品。👉 查看 [**开发者指南与整体架构（`readmes/readme_4_developer.md`）**](readmes/readme_4_developer.md)
+- **AI Agent 与创作者（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，配套 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 接入 14 个主流本地 Agent，用自然语言即可完成看片、粗剪、动态图表代码生成（Coding Video）、Review Deck 实时审片批注与专业级合规导出。👉 查看 [**创作者与 Agent 指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
+- **关注项目进展（Followers）**：查看各平台支持矩阵、核心能力完成度与近期路线图。👉 查看 [**开发进度总览（`readmes/readme_4_follower.md`）**](readmes/readme_4_follower.md)
 
 ---
 
@@ -46,10 +34,6 @@
 > 完整工程目录：[`examples/indicator-2026-econ/`](examples/indicator-2026-econ/) · 导出成片预览：[`draft_youtube_480p_sdr.mp4`](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)（4m14s）
 
 [![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
-
-<p>
-  <img alt="YACut Review Deck — Multi-Track Coding Video Preview" src="examples/indicator-2026-econ/review_deck_screenshot.jpg" width="760">
-</p>
 
 这条 4 分 14 秒的数据科普视频**没有使用任何实拍视频画面素材**——唯一的原始输入文件就是一条英文经济播客语音 [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3)（音频素材来源：[NPR *The Indicator from Planet Money*](https://www.npr.org/2026/12/23/nx-s1-6081278/oil-the-s-p-or-10-year-treasury-you-pick-the-indicator-of-the-year)，仅作技术演示用途）。工程中的声明式草稿（[`draft.json`](examples/indicator-2026-econ/draft.json)）、中英双语字幕（`subtitles/`）、所有动效图表脚本与矢量图标（`effects/`），均在 **Antigravity (AGY)** 中使用 **Gemini Neon** 配合 **YACut** 代码自动生成并实时多轨合成。
 
@@ -65,58 +49,6 @@
 ./build/apps/yacut_cli/yacut validate examples/indicator-2026-econ/draft.json --resource-root examples/indicator-2026-econ --json
 ./build/apps/yacut_cli/yacut export examples/indicator-2026-econ/draft.json --resource-root examples/indicator-2026-econ -o indicator_1080p.mp4 --preset youtube_1080p_sdr --json
 ```
-
----
-
-## 整体架构与产物一览
-
-```mermaid
-flowchart LR
-  subgraph Callers["接入方式"]
-    A1["传统 / AI Native 剪辑客户端"]
-    A2["桌面 AI Agent<br/>(YACut-plugin / Skill)"]
-    A3["移动端 Agent App"]
-  end
-
-  subgraph Deliverables["交付产物"]
-    SDK["YACut SDK<br/>C++20 / iOS XCFramework / Android AAR"]
-    CLI["YACut CLI<br/>独立无头可执行程序 yacut"]
-    DECK["YACut Review Deck<br/>内置 Web 审片台 & 标注反馈闭环"]
-  end
-
-  subgraph Core["YACut 统一引擎内核"]
-    ENG["声明式草稿 · 多轨合成 · 严肃色彩(HDR/ACES)<br/>.yafx GPU特效 · 文字字幕 · 硬件编解码 · 断点续导"]
-  end
-
-  A1 --> SDK
-  A2 --> CLI
-  A2 -. "热重载审片" .-> DECK
-  A3 --> SDK
-  A3 -. "内嵌审片组件" .-> DECK
-  SDK --> ENG
-  CLI --> ENG
-  DECK -.-> SDK
-
-  classDef caller fill:#F6F7F9,stroke:#98A2B3,stroke-width:1.2px,color:#181A1F
-  classDef deliverable fill:#FFF3F0,stroke:#EF5932,stroke-width:1.8px,color:#14161B
-  classDef planned fill:#F6F7F9,stroke:#98A2B3,stroke-width:1.2px,stroke-dasharray:5 4,color:#475467
-  classDef core fill:#C83228,stroke:#BF222B,stroke-width:2px,color:#FFFFFF
-
-  class A1,A2,A3 caller
-  class SDK,CLI,DECK deliverable
-  class ENG core
-
-  style Callers fill:transparent,stroke:#8B949E,stroke-width:1px
-  style Deliverables fill:transparent,stroke:#EF5932,stroke-width:1.2px,stroke-dasharray:4 3
-  style Core fill:transparent,stroke:#BF222B,stroke-width:1.4px
-  linkStyle 5,6 stroke:#EF5932,stroke-width:2px
-```
-
-| 产物 | 交付形态与平台 | 定位与核心用途 | 状态 |
-| :--- | :--- | :--- | :---: |
-| **YACut SDK** | C++20 `YACut::yacut` · iOS `YACut.xcframework` · Android `:yacut-sdk` AAR（16KB 对齐） | 嵌入式全端剪辑引擎库：实时预览、离屏抽帧、导出续导、画布拾取、性能遥测与进程内 AI CLI 会话 | ✅ |
-| **YACut CLI** | 独立无头命令行 `yacut` / `yacut.exe`（macOS / Windows / Linux） | 面向 AI Agent 与自动化流水线：素材探测、抽帧拼图、音频分析、字段级校验与 5 工作流 / 17 平台预设导出 | ✅ |
-| **YACut Review Deck** | 内置 `yacut preview`（`open` / `notes` / `clear-notes` / `status` / `stop`）+ `yacut preview-server` + 跨平台 Web 审片壳 | 配合 AI 剪辑的轻量实时审片台：本地 GPU 合成 + 原生声卡主时钟、多轨缩略图时间轴（`MediaGrabber` + L1/L2 缓存、可调高度、10ms 缩放、点选片段/特效/转场批注）、画布点选/闭合划圈/画框标注、15 语种 i18n（含区域平台预设与 RTL）、实时预览分辨率/帧率切换、离线导出弹窗（含 ProRes 默认 SRT 旁挂字幕）与音量控制；WorkBuddy / 豆包办公等通用 Agent 纯 CLI 零 MCP 驱动，Antigravity 原生右侧 `aux_pane` MCP App 驱动（[需求文档](docs/preview_reviewer_requirements.md)） | ✅ |
 
 ---
 
@@ -205,41 +137,6 @@ auto res = session.run_command("export draft.json -o out.mp4 --preset youtube_10
 # Android 8.0+ 预览 App（或直接用 Android Studio 打开 proj/Android）
 ./scripts/android/build-android-preview.sh --run
 ```
-
----
-
-## 开发进度
-
-图例：`✅ 已可用` · `🚧 开发中` · `⏳ 规划中`（详细排期见 [演进路线图](docs/roadmap.md) 与 [下一阶段工作重点](docs/next_priorities.md)）
-
-### 平台与产物
-
-| 平台 / 产物 | 状态 | 当前支持概况 |
-| :--- | :---: | :--- |
-| **macOS**（SDK / CLI / 预览） | ✅ | Metal 渲染、硬件编解码、10-bit HDR 预览、桌面预览程序 |
-| **Windows**（SDK / CLI / 预览） | ✅ | Vulkan 渲染、主流显卡硬件编解码、HDR 预览、桌面预览程序 |
-| **Linux**（SDK / CLI） | ✅ | Vulkan 渲染、主流硬件编解码与无 GPU CPU 兜底（物理 GPU 深度回归进行中） |
-| **iOS 15+**（SDK / 预览 App） | ✅ | `YACut.framework` / `xcframework`、Swift/ObjC 接口、内嵌 AI CLI、后台自愈与断点续导、预览 App |
-| **Android 8.0+**（SDK / 预览 App） | ✅ | Kotlin AAR（16KB 对齐）、Vulkan + MediaCodec + AAudio 与纯 LGPL 软解回落、内嵌 AI CLI、预览 App |
-| **Agent Plugin（[`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)）** | ✅ | MIT 多平台插件仓：8 步统一剪辑 Skill（内置 `YACut-craft` 审美护栏/5 套行业模板 + 长片分窗与脚本组装手册）+ **YACut Review Deck** 审片闭环，覆盖 14 个纯 CLI 零 MCP 客户端与 Antigravity 右侧 `aux_pane` MCP App（各商店上架准备中） |
-| **Review Deck（轻量审片台）** | ✅ | `yacut preview-server`（本地零依赖 HTTP/WS JPEG 帧流 + 原生音频主时钟 + `MediaGrabber` L1/L2 缩略图缓存 + `GET /api/waveform` 真实音频波形 + WS `get_clip_bounds` OBB 选框查询 + 轨道 `guide`/`matte` 元数据 + 后台离线导出）+ 单文件 Web 审片壳：多轨缩略图与波形时间轴（悬停 OBB 选框、蒙版/引导轨徽标与溯源高亮、可调高度、10ms 缩放、片段/特效/转场点击批注）、画布点选/闭合划圈/画框标注、15 语种 i18n（区域平台预设 + RTL）、实时预览分辨率/帧率切换、离线导出弹窗（一级 120fps 选项 + 字幕旁挂）、音量控制、画布工具预留槽位（比例/背景/封面）与「马上修改」AI 闭环（🚧 `--watch` 文件监听、画布 `hit_test` 对象拾取与 A/B 对比待补齐） |
-| **Beta 预编译包 / Homebrew & Scoop** | 🔥 最高优 | 跨平台 Beta Release 二进制打包与包管理器分发通道建设中（当前最高优目标） |
-
-### 核心能力
-
-| 能力域 | 状态 | 能力覆盖与当前进展 |
-| :--- | :---: | :--- |
-| **多轨剪辑与声明式草稿** | ✅ | 视频/音频/图片/动图/文字/字幕多轨合成、关键帧与曲线、变速倒放、混合模式、画布点选与字段级草稿校验 |
-| **格式、编解码与矢量动效** | ✅ | MP4/MOV/MKV/WebM、H.264/HEVC/AV1/VP9/ProRes、旋转与 Edit List 自动纠偏、SVG/Lottie 矢量动效、带 Alpha 透明视频导出 |
-| **色彩管理与 HDR** | ✅ | 线性预乘工作空间、BT.709 / Display P3 / BT.2020 HDR（PQ/HLG）、ACES 2.0 / OCIO v2、素材级 `.cube` 3D LUT |
-| **文字与字幕** | ✅ | 自包含商用合规字体栈、CJK/RTL/BiDi 混排、富文本局部样式与逐字动效、SRT/WebVTT/ASS 烧录与软封包 |
-| **脚本化特效与转场（`.yafx`）** | ✅ | 声明式转场与滤镜、跨平台多 Pass GPU Shader + Lua 5.4 沙箱、实时参数热更 |
-| **音频处理与分析** | ✅ | 变速不变调、两遍 LUFS 响度归一、True Peak 限幅、流式静音/响度/波形分析（🚧 自动闪避 Ducking、RF64 大文件开发中） |
-| **端上可靠性与断点续导** | ✅ | 锁屏/退后台/Surface 重建与 GPU 重置全链路自愈、后台导出分段断点无损续导（带草稿与素材指纹校验） |
-| **无头 CLI 与端上 AI 会话** | ✅ | 素材探测、抽帧拼图、音频抽离分析、校验、5 档工作流 + 17 档平台预设导出，统一 `--json` 协议；移动端内置进程内会话 |
-| **运行时动态特效生成** | 🚧 | 支持 AI 按需实时编写特效代码并在进程内编译生效，配套特效校验与打包工具链 |
-| **高阶调色与视觉智能** | 🚧 | 跨轨遮罩、调节层、曲线变速、复合片段、曲线/色阶/参考帧配色、色度抠像、AI 抠图与运动跟踪、STT/TTS |
-| **外部算法插件与工程进阶** | ⏳ | 第三方/自研音视频算法插件接入、增量编辑 Undo/Redo API、代理剪辑（Proxy Media） |
 
 ---
 
