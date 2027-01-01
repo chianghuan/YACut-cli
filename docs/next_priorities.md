@@ -47,13 +47,13 @@
 引擎已具备完整的无头感知（`probe` / `inspect-video` / `extract-audio` / `audio analyze` / `audio at`）、草稿字段级强校验（`validate --json`）、多轨富文本/关键帧/特效/字幕渲染、Preset 交付与 SDK 内嵌 CLI 会话能力；官方三件套 Skill 与审片闭环已落地，当前聚焦发版分发与端到端评测。
 
 ### 核心交付
-1. **✅ 标准 Skill 目录与入口（已落地）**：已建成 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（`skills/yacut-editor/SKILL.md` + 25 个模块化 `references/`，含 `scripts/check-skills.mjs` 0 错 0 警质检门禁与 `194.9 → 138.63 KiB` 瘦身）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（8 步统一剪辑闭环、6 套行业模板 + Template-Free、量化反 AI 味审美护栏与 Veto Gates），并完成与 `YACut-cli` 顶层 `--help` / Draft v1 / 特效契约的全量对齐。
+1. **✅ 标准 Skill 目录与入口（已落地）**：已建成 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin)（`skills/yacut/SKILL.md` + 25 个模块化 `references/`，含 `scripts/check-skills.mjs` 0 错 0 警质检门禁与 `194.9 → 138.63 KiB` 瘦身）与 [`YACut-craft`](https://github.com/chianghuan/YACut-craft)（8 步统一剪辑闭环、6 套行业模板 + Template-Free、量化反 AI 味审美护栏与 Veto Gates），并完成与 `YACut-cli` 顶层 `--help` / Draft v1 / 特效契约的全量对齐。
 2. **⏳ Agent 端到端评测基线（待完成）**：
    - 使用仓库现有测试素材设计 2–3 个真实剪辑任务，实测“仅提供自然语言需求 + Skill”的首次 `validate` 通过率与画面/音画达标率，反哺打磨 Skill 表达精度。
 3. **🟡 多平台 Agent 插件生态分发与准入合规策略（MIT 插件仓与各平台 Manifest ✅ / 待预编译发版与商店提审 ⏳）**：
    - **许可证严格隔离（硬门槛）**：YACut 引擎本体保持 `AGPL-3.0-or-later OR Commercial` 双许可不变，通过 GitHub Releases 预编译包与 Homebrew/Scoop 分发；对外上架各 Agent 商店时单独维护 **MIT / Apache-2.0 宽松许可的插件壳仓库**（仅含 `SKILL.md`、`references/`、模板与各平台 manifest，不含引擎源码或二进制），满足 Cursor Marketplace（禁用 GPL/AGPL/LGPL）与企业级准入要求，并在 README 中明示引擎双许可边界；
    - **安全审查红线与打包规范**：插件内不夹带未签名二进制，不做 `curl | sh` 安装钩子，严格声明仅访问用户指定素材与输出目录；ZIP 打包必须剔除 macOS `__MACOSX` / `.DS_Store` 元数据；优先采用 **纯 Skill + 调用本地 `yacut` CLI**（无需本地 stdio MCP 白名单审批，覆盖终端型 Agent 最轻量），并准备可复现测试素材与 Prompt 供人工审核；
-   - **一仓多 Manifest 分发矩阵**（以 `agentskills.io` 标准 `skills/yacut-editor/SKILL.md` 为共享内核）：
+   - **一仓多 Manifest 分发矩阵**（以 `agentskills.io` 标准 `skills/yacut/SKILL.md` 为共享内核）：
      - **海外自动收录/扫描通道**：**Gemini CLI Extensions Gallery**（根目录 `gemini-extension.json` + GitHub topic `gemini-cli-extension`，24–48h 自动收录）与 **OpenClaw / ClawHub**（`clawhub skill publish`，自动安全扫描上线）；
      - **海外人工审核商店**：**Claude Code 官方目录**（`.claude-plugin/plugin.json` + `claude plugin validate`）、**Cursor Marketplace**（`.cursor-plugin/plugin.json`，强制 MIT/BSD/Apache-2.0）、**OpenAI Plugin Directory**（根目录 `plugin.json` + ZIP 打包 + 组织/身份认证）与 **Antigravity Plugin**（`plugin.json` + `skills/`）；
      - **国内本地 Agent 生态（零改造直接复用）**：

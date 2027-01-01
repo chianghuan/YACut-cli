@@ -80,5 +80,5 @@ YACut 按使用场景分三种策略落地：
 - **✅ Phase 2（已落地）**：
   - `yacut color analyze`（Log/ACEScct 分位数自动曝光/白平衡、2-Pass 切镜防闪烁 `--keyframes`、绿/蓝幕自动吸色 `--chroma-key`）；
   - `yacut color match`（正则化 1D L-CDF 亮度曲线 + Shadows/Midtones/Highlights 3-Zone Oklab 亮度分段色度迁移，导出标准 `.cube` 3D Look LUT）；
-  - 配套按需加载 Skill 文档（`YACut-plugin/skills/yacut-editor/references/color-grading.md`）。
+  - 配套按需加载 Skill 文档（`YACut-plugin/skills/yacut/references/color-grading.md`）。
 - **⏳ Phase 3（后续按需规划）**：RGB 分通道曲线、经外部插件通路接入带时序状态的高级动态去雾，以及 Review Deck 实时直方图 Scopes 面板。

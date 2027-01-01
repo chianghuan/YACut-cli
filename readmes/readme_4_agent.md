@@ -33,7 +33,7 @@ cmake --build build
 
 ## 2. Install Companion Agent Plugin (`YACut-plugin`)
 
-Clone and install [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) for your host Agent (14 local ecosystems supported). It bundles the complete `yacut-editor` Skill (all CLI subcommands, Draft v1 workflow, editorial craft guardrails, and the live **YACut Review Deck**):
+Clone and install [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) for your host Agent (14 local ecosystems supported). It bundles the complete `yacut` Skill (all CLI subcommands, Draft v1 workflow, editorial craft guardrails, and the live **YACut Review Deck**):
 
 ```bash
 git clone https://github.com/chianghuan/YACut-plugin.git

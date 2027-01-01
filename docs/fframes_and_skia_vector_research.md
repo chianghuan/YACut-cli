@@ -335,7 +335,7 @@ Draft v1 坚持 **100% 纯路径制（Pure Path-Based）**（不在草稿 JSON �
    - Draft v1 保持 100% 纯路径制，`draft_validator` 与编辑器原生支持 `.yafx` 归档包与开发期裸目录（含 `manifest.json` / `package.json`），并通过 `FsStamp -> reload_from_path() -> SHA-256` 自动热重载。
 3. **Milestone 3：Lua 5.4 `svg.*` / `canvas.*`（含内置程序化特效画笔）/ `anim.*` / `text.*` 双模 DSL 与 `.yafx` `CanvasPass` 融合**
    - 在 `yacut::vector` 与 Lua 沙箱落地四大原生模块：`svg.render/escape/cache`（对齐 `fframes` `svgr!`）、`canvas.render/path/cache` + **一等公民内置程序化画笔 `canvas.shader`（`SkRuntimeEffect` SkSL 自动反射缓存）/ `canvas.noise`（`SkPerlinNoiseShader`）/ `canvas.*_gradient`**、`anim.timeline/interpolate/spring/stagger/noise2d`（对齐 `fframes` & `Remotion`）与 `text.measure/break_lines` + `SkTextBlob` 零误差绘制；
-   - 在 `execute_yafx_package()` 打通 0 上游纹理输入的 `PassKind::vector_canvas` 与 `PassKind::custom_shader` 池化 `"rt_*"` `RGBA16F` 显存接力，并将完整 Lua DSL 与程序化画笔速查同步沉淀至 `yacut-editor` Skill。
+   - 在 `execute_yafx_package()` 打通 0 上游纹理输入的 `PassKind::vector_canvas` 与 `PassKind::custom_shader` 池化 `"rt_*"` `RGBA16F` 显存接力，并将完整 Lua DSL 与程序化画笔速查同步沉淀至 `yacut` Skill。
 4. **Milestone 4：正交多输出端口（`outputs[]` / `exports{}`）与 `MaskApplyOp` 联动（协同 `P1-5` / `P1-6`）**
    - 扩展 `.yafx` Manifest 与 `execute_yafx_package()` 支持多端口命名导出（含 `"input_a"` 原图零拷贝透传 + `"mask"` 旁路输出）；
    - 在 `PlanCompiler` 补齐 `effect_instance_id -> NodeId` 帧内记忆化表，打通抠像分路、程序化动态蒙版与跨轨 `MaskApplyOp` 的单次求值零拷贝共享闭环。

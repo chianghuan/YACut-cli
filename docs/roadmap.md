@@ -221,6 +221,6 @@ flowchart LR
    - **移动端（iOS / Android）**：落地 Android `AHardwareBuffer` 外部纹理零拷贝、NDK `AImageDecoder`，以及移动端硬件 sRGB 线性工作纹理与无 OCIO 精简 `BuiltinColorBackend` Log/ODT。
 10. **Agent 上下文演进和防劣**
     - **Skill 体积预算与自动化质检**：以 `scripts/check-skills.mjs` 守住 0 死链、0 孤儿文档、DRY 去重、跨宿主 frontmatter 安全与 `YACut-craft` 同步一致；
-    - **契约零漂移与领域共识词锚定**：持续保证 CLI `--help` / Draft v1 Schema / 特效契约与 `yacut-editor` Skill 零漂移，强化高密度领域共识词（NLE/Skia/LUFS/色彩科学）精准锚定；
+    - **契约零漂移与领域共识词锚定**：持续保证 CLI `--help` / Draft v1 Schema / 特效契约与 `yacut` Skill 零漂移，强化高密度领域共识词（NLE/Skia/LUFS/色彩科学）精准锚定；
     - **多模态审片与接触表上下文瘦身（P1-9）**：优化接触表 VLM 瓦片分辨率/压缩预算、单次读图转文字时间码笔记复用、迭代仅复检受影响帧与重型素材分诊 Subagent 隔离；
     - **端到端 Agent 评测基线与防退化回归**：建设真实剪辑任务的首轮 `validate` 通过率、成片画质/音质与 Token 成本回归评测。
