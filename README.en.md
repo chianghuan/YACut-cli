@@ -47,6 +47,10 @@
 
 [![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
 
+<p>
+  <img alt="YACut Review Deck — Multi-Track Coding Video Preview" src="examples/indicator-2026-econ/review_deck_screenshot.jpg" width="760">
+</p>
+
 This 4-minute-14-second data explainer uses **zero stock or live-action video footage** — the sole input file is a single English economic podcast audio clip, [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3) (audio source: [NPR *The Indicator from Planet Money*](https://www.npr.org/2026/12/23/nx-s1-6081278/oil-the-s-p-or-10-year-treasury-you-pick-the-indicator-of-the-year), used solely for technical demonstration). The declarative timeline draft ([`draft.json`](examples/indicator-2026-econ/draft.json)), bilingual EN/ZH subtitles (`subtitles/`), and all procedural charts, transitions, and vector icons (`effects/`) were generated in **Antigravity (AGY)** using **Gemini Neon** paired with **YACut**, then composited in real time on YACut's native multi-track engine.
 
 **What the AI Agent did end-to-end:**

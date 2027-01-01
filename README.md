@@ -47,6 +47,10 @@
 
 [![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
 
+<p>
+  <img alt="YACut Review Deck — Multi-Track Coding Video Preview" src="examples/indicator-2026-econ/review_deck_screenshot.jpg" width="760">
+</p>
+
 这条 4 分 14 秒的数据科普视频**没有使用任何实拍视频画面素材**——唯一的原始输入文件就是一条英文经济播客语音 [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3)（音频素材来源：[NPR *The Indicator from Planet Money*](https://www.npr.org/2026/12/23/nx-s1-6081278/oil-the-s-p-or-10-year-treasury-you-pick-the-indicator-of-the-year)，仅作技术演示用途）。工程中的声明式草稿（[`draft.json`](examples/indicator-2026-econ/draft.json)）、中英双语字幕（`subtitles/`）、所有动效图表脚本与矢量图标（`effects/`），均在 **Antigravity (AGY)** 中使用 **Gemini Neon** 配合 **YACut** 代码自动生成并实时多轨合成。
 
 **在这个过程中，AI Agent 端到端完成了哪些工作？**
