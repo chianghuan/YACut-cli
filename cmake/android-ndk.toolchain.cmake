@@ -1,5 +1,5 @@
 # YACut Android NDK toolchain wrapper.
-# Resolves the installed Android NDK automatically (preferring 28.2.13676358)
+# Resolves the installed Android NDK automatically (preferring 30.0.14904198)
 # and delegates to its official android.toolchain.cmake.
 
 set(_yacut_ndk_root "")
@@ -25,8 +25,8 @@ if(NOT _yacut_ndk_root)
   endif()
 
   foreach(_yacut_sdk IN LISTS _yacut_sdk_candidates)
-    if(EXISTS "${_yacut_sdk}/ndk/28.2.13676358/build/cmake/android.toolchain.cmake")
-      set(_yacut_ndk_root "${_yacut_sdk}/ndk/28.2.13676358")
+    if(EXISTS "${_yacut_sdk}/ndk/30.0.14904198/build/cmake/android.toolchain.cmake")
+      set(_yacut_ndk_root "${_yacut_sdk}/ndk/30.0.14904198")
       break()
     endif()
     if(IS_DIRECTORY "${_yacut_sdk}/ndk")

@@ -16,10 +16,14 @@ val yacutCmakeVersion: String = (project.findProperty("yacut.cmakeVersion") as S
     ?.takeIf { it.isNotBlank() }
     ?: "3.31.6"
 
+// NDK 版本统一由根项目 build.gradle.kts 的 extra["yacutNdkVersion"] 提供
+// （可用 -Pyacut.ndkVersion=<version> 覆盖），避免两处默认值各自漂移。
+val yacutNdkVersion: String = rootProject.extra["yacutNdkVersion"] as String
+
 android {
     namespace = "com.yacut.sdk"
     compileSdk = 35
-    ndkVersion = "28.2.13676358"
+    ndkVersion = yacutNdkVersion
 
     defaultConfig {
         minSdk = 26

@@ -70,9 +70,9 @@ detect_ndk() {
   fi
 
   if [[ -n "${sdk_root}" ]]; then
-    # 优先使用已验证的 NDK 28.2.13676358，否则选取最高版本 NDK
-    if [[ -d "${sdk_root}/ndk/28.2.13676358/toolchains/llvm/prebuilt" ]]; then
-      echo "${sdk_root}/ndk/28.2.13676358"
+    # 优先使用已验证的 NDK 30.0.14904198（Skia 预编译产物依赖其 libc++ 符号），否则选取最高版本 NDK
+    if [[ -d "${sdk_root}/ndk/30.0.14904198/toolchains/llvm/prebuilt" ]]; then
+      echo "${sdk_root}/ndk/30.0.14904198"
       return 0
     fi
     if [[ -d "${sdk_root}/ndk" ]]; then

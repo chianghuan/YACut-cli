@@ -5,7 +5,7 @@
 ```text
 proj/Android/
 ├── settings.gradle.kts                   # 主入口：聚合 :yacut-sdk + :app
-├── build.gradle.kts                      # 统一基线（AGP 8.7.3 / Kotlin 2.0.21 / Compose 2.0.21 / SDK 35 / NDK 28.2.13676358）
+├── build.gradle.kts                      # 统一基线（AGP 8.7.3 / Kotlin 2.0.21 / Compose 2.0.21 / SDK 35 / NDK 30.0.14904198）
 ├── gradle.properties                     # 4GB JVM、并行构建与 AndroidX 配置
 ├── gradlew / gradlew.bat                 # 自包含 Gradle 8.10.2 Wrapper（无需系统预装 Gradle）
 ├── yacut-sdk/                            # Android Library 模块（产物：yacut-sdk-*.aar）
@@ -32,7 +32,7 @@ proj/Android/
 
 - **Android Studio**：Ladybug (2024.2) 或更高版本（内置或配置 **JDK 17**）
 - **Android SDK**：Platform **35**（`compileSdk = 35`），Build-Tools **35.0.0**
-- **Android NDK**：**`28.2.13676358`**（支持 API 26+ `AAudio`、`AMediaCodec`、`ANativeWindow` 与 16KB 页对齐）
+- **Android NDK**：**`30.0.14904198`**（支持 API 26+ `AAudio`、`AMediaCodec`、`ANativeWindow` 与 16KB 页对齐；Skia 预编译产物引用的 libc++ `__hash_memory` 仅在 NDK 30.x 导出，用 28.2 会在链接期报 undefined symbol）
 - **CMake**：**`3.31.6`**（已写入 `yacut-sdk/build.gradle.kts` 默认版本，Android Studio 打开后会自动选用或通过 SDK Manager 自动下载；如需覆盖可通过 `-Pyacut.cmakeVersion=...` 指定）
 - **着色器编译工具**：`glslangValidator`（用于将内置 Vulkan GLSL 着色器预编译为 SPIR-V）
 
