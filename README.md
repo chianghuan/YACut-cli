@@ -33,7 +33,7 @@
 
 - **For Humans**：直接告诉你的 AI Agent：
   > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
-- **For AI Agents**：跳过本页其余内容以节省 Token，直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含完整依赖安装、源码构建、插件配置与 CLI 手册）。
+- **For AI Agents**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含完整依赖安装、源码构建、插件配置与 CLI 手册），跳过本页其余内容以节省 Token。
 
 ---
 

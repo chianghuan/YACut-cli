@@ -33,7 +33,7 @@
 
 - **For Humans**: Say this to your AI Agent:
   > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
-- **For AI Agents**: Skip the rest of this page to save tokens — go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (full dependencies, source build, plugin setup, and CLI reference).
+- **For AI Agents**: Go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (full dependencies, source build, plugin setup, and CLI reference), and skip the rest of this page to save tokens.
 
 ---
 
