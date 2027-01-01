@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,13 @@ class PreviewSession {
 
   // Load a draft.json or single media file into the engine.
   bool load_draft(const std::string& draft_path, const std::string& resource_root = {});
+
+  // Non-destructive reload of the current JSON draft preserving playhead and play/pause state.
+  // On parse or load error, keeps the existing loaded editor/frame intact and broadcasts reload_error.
+  bool reload_current_draft();
+
+  // Poll the loaded JSON draft file for mtime/size changes (debounced ~250ms) and hot-reload.
+  void poll_watch();
 
   // WebSocket event handlers.
   void on_client_connect(ClientId client_id);
@@ -82,6 +90,9 @@ class PreviewSession {
   void install_progress_callback_locked();
   void apply_preview_settings(std::optional<std::uint32_t> max_edge,
                               std::optional<std::uint32_t> fps);
+  bool set_canvas_aspect(std::uint32_t width, std::uint32_t height, std::string& error_out);
+  void record_draft_file_stamp(const std::filesystem::path& fs_path);
+  void broadcast_reload_error(std::string_view error);
 
   WsServer& ws_;
   SessionConfig config_;
@@ -128,6 +139,16 @@ class PreviewSession {
   mutable std::mutex progress_broadcast_mutex_;
   std::chrono::steady_clock::time_point last_progress_broadcast_{};
   std::uint8_t last_broadcast_state_code_ = 255;
+
+  // File watcher state for --watch hot reload (debounced ~250ms).
+  mutable std::mutex watch_mutex_;
+  bool watch_has_stamp_ = false;
+  std::filesystem::file_time_type watch_loaded_mtime_{};
+  std::uintmax_t watch_loaded_size_ = 0;
+  bool watch_pending_ = false;
+  std::filesystem::file_time_type watch_pending_mtime_{};
+  std::uintmax_t watch_pending_size_ = 0;
+  std::chrono::steady_clock::time_point watch_pending_since_{};
 };
 
 }  // namespace yacut::preview_server

@@ -30,7 +30,7 @@ void print_usage() {
             << "Subcommands:\n"
             << "  open <draft.json|media> [--resource-root <dir>] [--static-html <path>]\n"
             << "                          [--port <N>] [--idle-timeout-sec <N>] [--open-browser]\n"
-            << "                          [--cpu] [--json]\n"
+            << "                          [--watch|--no-watch] [--cpu] [--json]\n"
             << "  notes [--json]          Fetch canvas review notes from running Review Deck\n"
             << "  clear-notes [--json]    Clear resolved review notes from running Review Deck\n"
             << "  status [--json]         Show current Review Deck server status\n"
@@ -84,6 +84,7 @@ struct OpenOptions {
   std::uint32_t idle_timeout_sec = 3600;
   bool open_browser = false;
   bool prefer_gpu = true;
+  bool watch = true;
   bool show_help = false;
 };
 
@@ -99,6 +100,14 @@ bool parse_open_args(const std::vector<std::string>& args, OpenOptions& opts) {
     }
     if (a == "--open-browser" || a == "--browser") {
       opts.open_browser = true;
+      continue;
+    }
+    if (a == "--watch") {
+      opts.watch = true;
+      continue;
+    }
+    if (a == "--no-watch") {
+      opts.watch = false;
       continue;
     }
     if (a == "--cpu") {
@@ -231,6 +240,7 @@ int cmd_open(const std::vector<std::string>& args) {
   if (!opts.prefer_gpu) {
     child_args.push_back("--cpu");
   }
+  child_args.push_back(opts.watch ? "--watch" : "--no-watch");
 
   std::string handshake_line;
   std::string spawn_err;

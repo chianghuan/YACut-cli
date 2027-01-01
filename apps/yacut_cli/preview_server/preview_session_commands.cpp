@@ -343,6 +343,191 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
     return;
   }
 
+  if (cmd == "hit_test") {
+    std::int64_t req_id = 0;
+    if (j.contains("req_id") && j["req_id"].is_number()) {
+      req_id = j["req_id"].get<std::int64_t>();
+    }
+    std::int64_t pts_ns = last_pts_ns_.load(std::memory_order_relaxed);
+    if (j.contains("pts_ns") && j["pts_ns"].is_number()) {
+      pts_ns = j["pts_ns"].get<std::int64_t>();
+    }
+    double norm_x = -1.0;
+    double norm_y = -1.0;
+    if (j.contains("x") && j["x"].is_number()) {
+      norm_x = j["x"].get<double>();
+    }
+    if (j.contains("y") && j["y"].is_number()) {
+      norm_y = j["y"].get<double>();
+    }
+
+    std::optional<yacut::editor::ClipBounds> hit_result;
+    std::optional<yacut::editor::ClipBounds> bounds_result;
+    std::uint32_t canvas_w = 0;
+    std::uint32_t canvas_h = 0;
+    {
+      std::lock_guard<std::mutex> lock(engine_mutex_);
+      bool is_loaded = false;
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        is_loaded = loaded_;
+        canvas_w = canvas_width_;
+        canvas_h = canvas_height_;
+      }
+      if (editor_ && is_loaded && !hibernated_ && norm_x >= 0.0 && norm_x <= 1.0 &&
+          norm_y >= 0.0 && norm_y <= 1.0) {
+        const yacut::core::Timestamp ts{pts_ns};
+        hit_result = editor_->hit_test(ts, norm_x, norm_y);
+        if (hit_result.has_value()) {
+          bounds_result =
+              editor_->query_clip_bounds(hit_result->track_id, hit_result->clip_id, ts);
+        }
+      }
+    }
+
+    json resp;
+    resp["type"] = "hit_test_result";
+    resp["req_id"] = req_id;
+    resp["pts_ns"] = pts_ns;
+
+    const auto& final_bounds = bounds_result.has_value() ? bounds_result : hit_result;
+    if (!final_bounds.has_value() || final_bounds->bounds.clipped_empty || canvas_w == 0U ||
+        canvas_h == 0U) {
+      resp["hit"] = false;
+      resp["track_id"] = "";
+      resp["clip_id"] = "";
+      resp["corners"] = json::array();
+      resp["aabb"] = nullptr;
+      resp["anchor"] = nullptr;
+      resp["rotation_deg"] = 0.0;
+    } else {
+      const double cw = static_cast<double>(canvas_w);
+      const double ch = static_cast<double>(canvas_h);
+      const auto& b = final_bounds->bounds;
+      json corners = json::array();
+      for (const auto& c : b.corners) {
+        corners.push_back({{"x", c.x / cw}, {"y", c.y / ch}});
+      }
+      resp["hit"] = true;
+      resp["track_id"] = final_bounds->track_id;
+      resp["clip_id"] = final_bounds->clip_id;
+      resp["corners"] = std::move(corners);
+      resp["aabb"] = {
+          {"min_x", b.min_x / cw},
+          {"min_y", b.min_y / ch},
+          {"max_x", b.max_x / cw},
+          {"max_y", b.max_y / ch},
+      };
+      resp["anchor"] = {{"x", b.anchor.x / cw}, {"y", b.anchor.y / ch}};
+      resp["rotation_deg"] = b.rotation_deg;
+    }
+    ws_.send_text(client_id, resp.dump());
+    return;
+  }
+
+  if (cmd == "save_annotation_snapshot") {
+    std::string note_id;
+    if (j.contains("note_id") && j["note_id"].is_string()) {
+      note_id = j["note_id"].get<std::string>();
+    }
+    std::string png_base64;
+    if (j.contains("png_base64") && j["png_base64"].is_string()) {
+      png_base64 = j["png_base64"].get<std::string>();
+    }
+
+    json resp;
+    resp["type"] = "annotation_snapshot_saved";
+    resp["note_id"] = note_id;
+    resp["annotated_image_path"] = "";
+    resp["ok"] = false;
+    resp["error"] = nullptr;
+
+    std::string_view b64_view = png_base64;
+    if (b64_view.rfind("data:", 0) == 0) {
+      const std::size_t comma = b64_view.find(',');
+      if (comma != std::string_view::npos) {
+        b64_view.remove_prefix(comma + 1U);
+      }
+    }
+
+    std::vector<std::uint8_t> png_bytes;
+    if (b64_view.empty() || !base64_decode(b64_view, png_bytes) || png_bytes.empty()) {
+      resp["error"] = "Invalid or empty png_base64 payload";
+      ws_.send_text(client_id, resp.dump());
+      return;
+    }
+
+    std::string safe_id;
+    safe_id.reserve(note_id.size());
+    for (const char c : note_id) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+          c == '_' || c == '-') {
+        safe_id.push_back(c);
+      } else {
+        safe_id.push_back('_');
+      }
+    }
+    if (safe_id.empty()) {
+      safe_id = "note";
+    }
+
+    std::error_code ec;
+    const std::filesystem::path snap_dir =
+        std::filesystem::temp_directory_path(ec) / "yacut_review_snapshots";
+    if (ec) {
+      resp["error"] = "Failed to locate temp directory";
+      ws_.send_text(client_id, resp.dump());
+      return;
+    }
+    std::filesystem::create_directories(snap_dir, ec);
+    if (ec) {
+      resp["error"] = "Failed to create snapshot directory";
+      ws_.send_text(client_id, resp.dump());
+      return;
+    }
+
+    const std::filesystem::path out_path = snap_dir / path_from_utf8(safe_id + ".png");
+    std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      resp["error"] = "Failed to open snapshot output file";
+      ws_.send_text(client_id, resp.dump());
+      return;
+    }
+    ofs.write(reinterpret_cast<const char*>(png_bytes.data()),
+              static_cast<std::streamsize>(png_bytes.size()));
+    ofs.flush();
+    if (!ofs) {
+      resp["error"] = "Failed to write snapshot PNG";
+      ws_.send_text(client_id, resp.dump());
+      return;
+    }
+
+    resp["ok"] = true;
+    resp["annotated_image_path"] = path_to_utf8(out_path);
+    ws_.send_text(client_id, resp.dump());
+    return;
+  }
+
+  if (cmd == "set_canvas_aspect") {
+    std::int64_t width = 0;
+    std::int64_t height = 0;
+    if (j.contains("width") && j["width"].is_number_integer()) {
+      width = j["width"].get<std::int64_t>();
+    }
+    if (j.contains("height") && j["height"].is_number_integer()) {
+      height = j["height"].get<std::int64_t>();
+    }
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) {
+      broadcast_reload_error("Canvas width and height must be positive even integers (2..8192)");
+      return;
+    }
+    std::string err;
+    static_cast<void>(
+        set_canvas_aspect(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height),
+                          err));
+    return;
+  }
+
   std::lock_guard<std::mutex> lock(engine_mutex_);
 
   if (cmd == "set_speed") {

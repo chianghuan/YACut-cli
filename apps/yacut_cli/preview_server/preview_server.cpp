@@ -75,6 +75,7 @@ struct ServerOptions {
   std::uint32_t max_edge = 1280;
   int jpeg_quality = 80;
   bool prefer_gpu = true;
+  bool watch = true;
   bool show_help = false;
 };
 
@@ -91,6 +92,8 @@ void print_usage() {
             << "  --fps <N>                Default playback FPS (default: 30)\n"
             << "  --max-edge <N>           Cap preview resolution long edge (default: 1280)\n"
             << "  --jpeg-quality <1..100>  JPEG frame quality (default: 80)\n"
+            << "  --watch                  Watch draft.json for live hot reload (default: on)\n"
+            << "  --no-watch               Disable live draft.json watching\n"
             << "  --cpu                    Force CPU renderer\n"
             << "  -h, --help               Show this help\n";
 }
@@ -176,6 +179,14 @@ bool parse_args(const std::vector<std::string>& args, ServerOptions& out) {
       } catch (...) {
         return false;
       }
+      continue;
+    }
+    if (arg == "--watch") {
+      out.watch = true;
+      continue;
+    }
+    if (arg == "--no-watch") {
+      out.watch = false;
       continue;
     }
     if (arg == "--cpu") {
@@ -318,7 +329,13 @@ int run(const std::vector<std::string>& args) {
     std::unique_lock<std::mutex> lock(stop_mutex);
     while (!stop_requested.load(std::memory_order_acquire) &&
            !g_signal_stop.load(std::memory_order_relaxed)) {
-      stop_cv.wait_for(lock, std::chrono::milliseconds(200));
+      stop_cv.wait_for(lock, std::chrono::milliseconds(100));
+
+      if (opts.watch) {
+        lock.unlock();
+        session.poll_watch();
+        lock.lock();
+      }
 
       bool should_hibernate = false;
       bool should_exit = false;

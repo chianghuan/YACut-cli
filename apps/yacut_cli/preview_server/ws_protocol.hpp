@@ -33,6 +33,7 @@ struct WsFrame {
 // RFC 3174 SHA-1 & Base64 / WebSocket handshake helpers.
 std::array<std::uint8_t, 20> sha1_digest(std::string_view input);
 std::string base64_encode(const std::uint8_t* data, std::size_t len);
+bool base64_decode(std::string_view input, std::vector<std::uint8_t>& out);
 std::string compute_ws_accept(std::string_view key);
 
 // ASCII / URL / token helpers.
@@ -54,6 +55,6 @@ bool send_ws_handshake_response(NativeSocket s, std::string_view ws_key);
 std::size_t encode_ws_frame_header(std::uint8_t opcode, std::size_t payload_size,
                                    std::array<std::uint8_t, 10>& out) noexcept;
 RecvStatus read_ws_frame(NativeSocket s, const std::atomic<bool>& running, WsFrame& out,
-                         std::size_t max_payload_bytes = (4U << 20));
+                         std::size_t max_payload_bytes = (16U << 20));
 
 }  // namespace yacut::preview_server

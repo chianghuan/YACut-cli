@@ -113,6 +113,47 @@ std::string base64_encode(const std::uint8_t* data, std::size_t len) {
   return out;
 }
 
+bool base64_decode(std::string_view input, std::vector<std::uint8_t>& out) {
+  out.clear();
+  auto decode_char = [](unsigned char c) noexcept -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
+    if (c >= '0' && c <= '9') return 52 + (c - '0');
+    if (c == '+' || c == '-') return 62;
+    if (c == '/' || c == '_') return 63;
+    return -1;
+  };
+
+  out.reserve((input.size() * 3U) / 4U);
+  std::uint32_t accum = 0;
+  int bits = 0;
+  bool seen_padding = false;
+  for (const char ch : input) {
+    const auto uc = static_cast<unsigned char>(ch);
+    if (uc == ' ' || uc == '\t' || uc == '\r' || uc == '\n') {
+      continue;
+    }
+    if (uc == '=') {
+      seen_padding = true;
+      continue;
+    }
+    if (seen_padding) {
+      return false;
+    }
+    const int val = decode_char(uc);
+    if (val < 0) {
+      return false;
+    }
+    accum = (accum << 6U) | static_cast<std::uint32_t>(val);
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push_back(static_cast<std::uint8_t>((accum >> bits) & 0xFFU));
+    }
+  }
+  return !out.empty() || input.empty();
+}
+
 std::string compute_ws_accept(std::string_view key) {
   static constexpr std::string_view kGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
   std::string combined;

@@ -60,6 +60,20 @@ PreviewDims compute_preview_dims(std::uint32_t canvas_w, std::uint32_t canvas_h,
   return out;
 }
 
+const char* change_level_to_string(yacut::draft::DraftChangeLevel level) noexcept {
+  switch (level) {
+    case yacut::draft::DraftChangeLevel::none:
+      return "none";
+    case yacut::draft::DraftChangeLevel::l1_params:
+      return "l1_params";
+    case yacut::draft::DraftChangeLevel::l2_topology:
+      return "l2_topology";
+    case yacut::draft::DraftChangeLevel::l3_media:
+      return "l3_media";
+  }
+  return "l3_media";
+}
+
 }  // namespace
 
 PreviewSession::PreviewSession(WsServer& ws, SessionConfig config,
@@ -323,10 +337,343 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   if (thumbnails_) {
     thumbnails_->configure_from_document(editor_->document(), resolved_root, dur / 1'000'000, fps);
   }
+  if (yacut::preview_common::has_json_suffix(fs_path)) {
+    record_draft_file_stamp(fs_path);
+  } else {
+    std::lock_guard<std::mutex> wlock(watch_mutex_);
+    watch_has_stamp_ = false;
+    watch_pending_ = false;
+  }
   broadcast_state();
   broadcast_timeline();
   broadcast_agent_status("updated");
   return true;
+}
+
+void PreviewSession::record_draft_file_stamp(const std::filesystem::path& fs_path) {
+  std::error_code ec1;
+  std::error_code ec2;
+  const auto mtime = std::filesystem::last_write_time(fs_path, ec1);
+  const auto size = std::filesystem::file_size(fs_path, ec2);
+  std::lock_guard<std::mutex> wlock(watch_mutex_);
+  if (!ec1 && !ec2) {
+    watch_loaded_mtime_ = mtime;
+    watch_loaded_size_ = size;
+    watch_has_stamp_ = true;
+    watch_pending_ = false;
+  }
+}
+
+void PreviewSession::broadcast_reload_error(std::string_view error) {
+  json j;
+  j["type"] = "reload_error";
+  j["error"] = error;
+  ws_.broadcast_text(j.dump());
+}
+
+bool PreviewSession::reload_current_draft() {
+  std::string path;
+  std::string root;
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    path = draft_path_;
+    root = resource_root_;
+  }
+  if (path.empty()) {
+    broadcast_reload_error("No draft loaded");
+    return false;
+  }
+  const std::filesystem::path fs_path = path_from_utf8(path);
+  if (!yacut::preview_common::has_json_suffix(fs_path)) {
+    return false;
+  }
+
+  std::string draft_json;
+  {
+    std::ifstream ifs(fs_path, std::ios::binary);
+    if (!ifs) {
+      broadcast_reload_error("Failed to open draft file: " + path);
+      return false;
+    }
+    draft_json.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+  }
+  if (draft_json.empty()) {
+    broadcast_reload_error("Draft file is empty");
+    return false;
+  }
+
+  const json parsed = json::parse(draft_json, nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    broadcast_reload_error("Invalid JSON syntax in draft file");
+    return false;
+  }
+
+  bool fallback_full_load = false;
+  std::int64_t clamped_pts = 0;
+  std::string level_str = "l3_media";
+  {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    bool is_loaded = false;
+    std::uint32_t old_w = 0;
+    std::uint32_t old_h = 0;
+    float vol = 1.0F;
+    bool mut = false;
+    double spd = 1.0;
+    {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      is_loaded = loaded_;
+      old_w = canvas_width_;
+      old_h = canvas_height_;
+      vol = volume_;
+      mut = muted_;
+      spd = speed_;
+    }
+
+    if (!editor_ || !is_loaded || hibernated_) {
+      fallback_full_load = true;
+    } else {
+      auto& player_before = editor_->player();
+      if (scrubbing_) {
+        static_cast<void>(player_before.end_scrub());
+        scrubbing_ = false;
+        scrub_was_playing_ = false;
+      }
+      const auto snap = player_before.snapshot();
+      const bool was_playing = (snap.state == yacut::core::TransportState::playing);
+      const std::int64_t saved_pts_ns = snap.playhead.count();
+      if (was_playing) {
+        static_cast<void>(player_before.pause());
+      }
+
+      const yacut::core::Status load_st = editor_->load(draft_json);
+      if (!load_st.ok()) {
+        if (was_playing) {
+          static_cast<void>(player_before.play());
+          last_state_code_.store(1U, std::memory_order_relaxed);
+        }
+        broadcast_reload_error("Failed to reload draft (error code " +
+                               std::to_string(static_cast<int>(load_st.error())) + ")");
+        return false;
+      }
+
+      level_str = change_level_to_string(editor_->last_change_level());
+      const std::uint32_t w = editor_->canvas_width();
+      const std::uint32_t h = editor_->canvas_height();
+      const std::int64_t dur = editor_->duration().count();
+      const auto rfps = editor_->fps();
+      const double fps =
+          (rfps.den > 0) ? (static_cast<double>(rfps.num) / static_cast<double>(rfps.den))
+                         : static_cast<double>(config_.fps);
+      const PreviewDims pdims = compute_preview_dims(w, h, config_.max_edge);
+
+      const bool viewport_changed =
+          (w != old_w) || (h != old_h) ||
+          (std::abs(pdims.scale - player_config_.preview_scale) > 1e-4F);
+      if (viewport_changed) {
+        surface_->set_viewport_size(w, h);
+        editor_->player().set_progress_callback({});
+        static_cast<void>(editor_->detach_surface());
+        audio_output_.reset();
+        audio_output_ = create_platform_audio_output(*editor_);
+        player_config_.preview_scale = pdims.scale;
+        yacut::core::Status attach_st =
+            editor_->attach_surface(surface_, audio_output_, player_config_);
+        if (!attach_st.ok() && attach_st.error() == yacut::core::ErrorCode::audio_failed) {
+          audio_output_.reset();
+          attach_st = editor_->attach_surface(surface_, nullptr, player_config_);
+        }
+        if (!attach_st.ok()) {
+          broadcast_reload_error("Failed to re-attach preview surface (error code " +
+                                 std::to_string(static_cast<int>(attach_st.error())) + ")");
+          return false;
+        }
+        auto& reattached_player = editor_->player();
+        static_cast<void>(reattached_player.set_volume(vol));
+        static_cast<void>(reattached_player.set_mute(mut));
+        static_cast<void>(reattached_player.set_speed(spd));
+        install_progress_callback_locked();
+      }
+
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        duration_ns_ = dur;
+        fps_ = fps;
+        canvas_width_ = w;
+        canvas_height_ = h;
+        preview_width_ = pdims.width;
+        preview_height_ = pdims.height;
+        last_error_.reset();
+      }
+
+      clamped_pts = std::clamp<std::int64_t>(saved_pts_ns, 0, std::max<std::int64_t>(0, dur));
+      auto& player = editor_->player();
+      static_cast<void>(player.seek(std::chrono::nanoseconds{clamped_pts}));
+      last_pts_ns_.store(clamped_pts, std::memory_order_relaxed);
+      if (was_playing) {
+        static_cast<void>(player.play());
+        last_state_code_.store(1U, std::memory_order_relaxed);
+      } else {
+        last_state_code_.store(2U, std::memory_order_relaxed);
+      }
+
+      if (thumbnails_) {
+        thumbnails_->configure_from_document(editor_->document(), root, dur / 1'000'000, fps);
+      }
+    }
+  }
+
+  if (fallback_full_load) {
+    if (!load_draft(path, root)) {
+      broadcast_reload_error("Failed to reload draft");
+      return false;
+    }
+    clamped_pts = last_pts_ns_.load(std::memory_order_relaxed);
+    json reloaded;
+    reloaded["type"] = "draft_reloaded";
+    reloaded["pts_ns"] = clamped_pts;
+    reloaded["change_level"] = level_str;
+    ws_.broadcast_text(reloaded.dump());
+    return true;
+  }
+
+  broadcast_state();
+  broadcast_timeline();
+  json reloaded;
+  reloaded["type"] = "draft_reloaded";
+  reloaded["pts_ns"] = clamped_pts;
+  reloaded["change_level"] = level_str;
+  ws_.broadcast_text(reloaded.dump());
+  return true;
+}
+
+void PreviewSession::poll_watch() {
+  std::string path;
+  bool is_loaded = false;
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    path = draft_path_;
+    is_loaded = loaded_;
+  }
+  if (path.empty() || !is_loaded) {
+    return;
+  }
+  const std::filesystem::path fs_path = path_from_utf8(path);
+  if (!yacut::preview_common::has_json_suffix(fs_path)) {
+    return;
+  }
+
+  std::error_code ec1;
+  std::error_code ec2;
+  const auto mtime = std::filesystem::last_write_time(fs_path, ec1);
+  const auto size = std::filesystem::file_size(fs_path, ec2);
+  if (ec1 || ec2) {
+    return;
+  }
+
+  bool trigger_reload = false;
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard<std::mutex> wlock(watch_mutex_);
+    if (!watch_has_stamp_) {
+      watch_loaded_mtime_ = mtime;
+      watch_loaded_size_ = size;
+      watch_has_stamp_ = true;
+      watch_pending_ = false;
+      return;
+    }
+    if (mtime == watch_loaded_mtime_ && size == watch_loaded_size_) {
+      watch_pending_ = false;
+      return;
+    }
+    if (!watch_pending_ || mtime != watch_pending_mtime_ || size != watch_pending_size_) {
+      watch_pending_ = true;
+      watch_pending_mtime_ = mtime;
+      watch_pending_size_ = size;
+      watch_pending_since_ = now;
+      return;
+    }
+    if ((now - watch_pending_since_) >= std::chrono::milliseconds(250)) {
+      watch_pending_ = false;
+      watch_loaded_mtime_ = mtime;
+      watch_loaded_size_ = size;
+      trigger_reload = true;
+    }
+  }
+
+  if (trigger_reload) {
+    static_cast<void>(reload_current_draft());
+  }
+}
+
+bool PreviewSession::set_canvas_aspect(std::uint32_t width, std::uint32_t height,
+                                       std::string& error_out) {
+  if (width < 2U || height < 2U || width > 8192U || height > 8192U || (width % 2U) != 0U ||
+      (height % 2U) != 0U) {
+    error_out = "Canvas width and height must be positive even integers (2..8192)";
+    broadcast_reload_error(error_out);
+    return false;
+  }
+
+  std::string path;
+  {
+    std::lock_guard<std::mutex> mlock(metadata_mutex_);
+    path = draft_path_;
+  }
+  if (path.empty()) {
+    error_out = "No draft loaded";
+    broadcast_reload_error(error_out);
+    return false;
+  }
+  const std::filesystem::path fs_path = path_from_utf8(path);
+  if (!yacut::preview_common::has_json_suffix(fs_path)) {
+    error_out = "Current preview source is not a JSON draft";
+    broadcast_reload_error(error_out);
+    return false;
+  }
+
+  std::string raw;
+  {
+    std::ifstream ifs(fs_path, std::ios::binary);
+    if (!ifs) {
+      error_out = "Failed to open draft file for aspect update: " + path;
+      broadcast_reload_error(error_out);
+      return false;
+    }
+    raw.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+  }
+
+  json doc = json::parse(raw, nullptr, /*allow_exceptions=*/false);
+  if (doc.is_discarded() || !doc.is_object()) {
+    error_out = "Failed to parse draft JSON for aspect update";
+    broadcast_reload_error(error_out);
+    return false;
+  }
+
+  if (!doc.contains("canvas") || !doc["canvas"].is_object()) {
+    doc["canvas"] = json::object();
+  }
+  doc["canvas"]["width"] = width;
+  doc["canvas"]["height"] = height;
+
+  const std::string serialized = doc.dump(2) + "\n";
+  {
+    std::ofstream ofs(fs_path, std::ios::binary | std::ios::trunc);
+    if (!ofs) {
+      error_out = "Failed to write updated draft file: " + path;
+      broadcast_reload_error(error_out);
+      return false;
+    }
+    ofs.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
+    ofs.flush();
+    if (!ofs) {
+      error_out = "Failed to flush updated draft file: " + path;
+      broadcast_reload_error(error_out);
+      return false;
+    }
+  }
+
+  record_draft_file_stamp(fs_path);
+  return reload_current_draft();
 }
 
 void PreviewSession::install_progress_callback_locked() {
