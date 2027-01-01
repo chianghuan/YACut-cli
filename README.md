@@ -23,7 +23,7 @@
 
 ## 谁需要 YACut（Yet-Another Cut）？
 
-**开发者（YACut SDK）—— 构建传统剪辑软件（类 FCP / 剪映等）、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
+**开发者（YACut SDK）—— 构建专业非线性剪辑软件、AI Native 剪辑客户端，或向 Agent App 提供本地剪辑能力**
 - **全端跨平台**：一套 C++20 引擎覆盖 macOS / Windows / Linux / iOS 15+ / Android 8.0+，统一渲染与播控接口，免去从零造轮子
 - **编解码正确性**：覆盖主流容器与硬/软编解码，严格处理旋转元数据、Edit List、VFR 音画同步与商用许可合规回落
 - **严肃颜色管理**：线性预乘工作空间，完整支持 10-bit HDR、BT.2390、ACES 2.0 / OCIO v2 与素材级 `.cube` IDT
@@ -47,7 +47,7 @@
 
 [![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
 
-这条 4 分 14 秒的数据科普视频**没有使用任何实拍视频画面素材**——唯一的原始输入文件就是一条英文经济播客语音 [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3)。工程中的声明式草稿（[`draft.json`](examples/indicator-2026-econ/draft.json)）、中英双语字幕（`subtitles/`）、所有动效图表脚本与矢量图标（`effects/`），均在 **Antigravity (AGY)** 中使用 **Gemini Neon** 配合 **YACut** 代码自动生成并实时多轨合成。
+这条 4 分 14 秒的数据科普视频**没有使用任何实拍视频画面素材**——唯一的原始输入文件就是一条英文经济播客语音 [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3)（音频素材来源：[NPR *The Indicator from Planet Money*](https://www.npr.org/2026/12/23/nx-s1-6081278/oil-the-s-p-or-10-year-treasury-you-pick-the-indicator-of-the-year)，仅作技术演示用途）。工程中的声明式草稿（[`draft.json`](examples/indicator-2026-econ/draft.json)）、中英双语字幕（`subtitles/`）、所有动效图表脚本与矢量图标（`effects/`），均在 **Antigravity (AGY)** 中使用 **Gemini Neon** 配合 **YACut** 代码自动生成并实时多轨合成。
 
 **在这个过程中，AI Agent 端到端完成了哪些工作？**
 1. **分析音频**：调用 `yacut probe`、`yacut audio analyze` 检测时长、响度与静音边界，并完成精准时间轴转写与分句对时；

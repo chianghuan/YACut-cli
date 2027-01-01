@@ -23,7 +23,7 @@
 
 ## Who Is YACut (Yet-Another Cut) For?
 
-**Developers (YACut SDK) — Build traditional NLEs (like FCP / CapCut), AI-native editing clients, or add local editing capabilities to Agent apps**
+**Developers (YACut SDK) — Build desktop/mobile NLE apps, AI-native editing clients, or add local editing capabilities to Agent apps**
 - **Full Cross-Platform**: One C++20 engine covering macOS / Windows / Linux / iOS 15+ / Android 8.0+, with unified rendering and playback APIs — no reinventing the wheel
 - **Codec & Media Correctness**: Broad container and hardware/software codec support, strictly handling rotation metadata, Edit Lists, VFR A/V sync, and commercial-license-compliant fallbacks
 - **Serious Color Management**: Linear premultiplied working space with full support for 10-bit HDR, BT.2390, ACES 2.0 / OCIO v2, and per-asset `.cube` IDT LUTs
@@ -47,7 +47,7 @@
 
 [![YACut Coding Video Showcase — 2026 Economy Indicator](examples/indicator-2026-econ/preview_keyframes.jpg)](examples/indicator-2026-econ/draft_youtube_480p_sdr.mp4)
 
-This 4-minute-14-second data explainer uses **zero stock or live-action video footage** — the sole input file is a single English economic podcast audio clip, [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3). The declarative timeline draft ([`draft.json`](examples/indicator-2026-econ/draft.json)), bilingual EN/ZH subtitles (`subtitles/`), and all procedural charts, transitions, and vector icons (`effects/`) were generated in **Antigravity (AGY)** using **Gemini Neon** paired with **YACut**, then composited in real time on YACut's native multi-track engine.
+This 4-minute-14-second data explainer uses **zero stock or live-action video footage** — the sole input file is a single English economic podcast audio clip, [`examples/indicator-2026-econ/media/indicator_audio.mp3`](examples/indicator-2026-econ/media/indicator_audio.mp3) (audio source: [NPR *The Indicator from Planet Money*](https://www.npr.org/2026/12/23/nx-s1-6081278/oil-the-s-p-or-10-year-treasury-you-pick-the-indicator-of-the-year), used solely for technical demonstration). The declarative timeline draft ([`draft.json`](examples/indicator-2026-econ/draft.json)), bilingual EN/ZH subtitles (`subtitles/`), and all procedural charts, transitions, and vector icons (`effects/`) were generated in **Antigravity (AGY)** using **Gemini Neon** paired with **YACut**, then composited in real time on YACut's native multi-track engine.
 
 **What the AI Agent did end-to-end:**
 1. **Audio Analysis**: Ran `yacut probe` and `yacut audio analyze` to inspect duration, loudness, and silence boundaries, then transcribed and timestamp-aligned the speech;
