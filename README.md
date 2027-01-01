@@ -23,9 +23,9 @@
 
 ## 谁需要 YACut（Yet-Another Cut）？
 
-- **开发者（YACut SDK）**：一套覆盖 macOS / Windows / Linux / iOS / Android 的 C++20 专业多轨剪辑引擎，原生具备严肃 HDR/ACES 色彩管理、`.yafx` + Lua 5.4 脚本化特效、断点续导与端上进程内 AI CLI 会话，助你快速构建桌面/移动剪辑软件或 AI Native 剪辑产品。👉 查看 [**开发者指南与整体架构（`readmes/readme_4_developer.md`）**](readmes/readme_4_developer.md)
-- **AI Agent 与创作者（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，配套 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 接入 14 个主流本地 Agent，用自然语言即可完成看片、粗剪、动态图表代码生成（Coding Video）、Review Deck 实时审片批注与专业级合规导出。👉 查看 [**创作者与 Agent 指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
-- **关注项目进展（Followers）**：查看各平台支持矩阵、核心能力完成度与近期路线图。👉 查看 [**开发进度总览（`readmes/readme_4_follower.md`）**](readmes/readme_4_follower.md)
+- **创作者（Creators）**：用自然语言对话完成看片、粗剪、字幕排版与动态图表视频（Coding Video）创作，配合 Review Deck 实时审片批注与一键导出，告别繁琐复杂的传统剪辑界面。👉 查看 [**创作者指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
+- **开发者（YACut SDK）**：跨平台、全功能专业 NLE 多轨剪辑与脚本化特效引擎，助你快速构建桌面/移动剪辑软件或 AI Native 剪辑产品。👉 查看 [**开发者指南与整体架构（`readmes/readme_4_developer.md`）**](readmes/readme_4_developer.md)
+- **AI Agent（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，以统一 `--json` 协议、声明式草稿与审美护栏赋能 Agent 实现稳定可靠的自然语言剪辑。👉 查看 [**Agent 插件生态（`YACut-plugin`）**](https://github.com/chianghuan/YACut-plugin) · [**工作流指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
 
 ---
 
@@ -193,7 +193,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 
 | 分类 | 文档 |
 | :--- | :--- |
-| **规划与发版** | [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
+| **规划与发版** | [开发进度总览](readmes/readme_4_follower.md) · [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
 | **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
 | **色彩、格式与合规** | [色彩管理](docs/color_management.md) · [高级调色](docs/advanced_color_grading_design.md) · [格式与合规矩阵](docs/media_format_support_matrix.md) · [算法与平台许可矩阵](docs/platform_av_algorithm_matrix.md) |

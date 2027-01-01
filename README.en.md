@@ -23,9 +23,9 @@
 
 ## Who Is YACut (Yet-Another Cut) For?
 
-- **Developers (YACut SDK)**: A cross-platform C++20 multi-track video editing engine covering macOS, Windows, Linux, iOS, and Android — with linear HDR/ACES color management, `.yafx` + Lua 5.4 scriptable effects, resumable export, and an in-process AI CLI session for desktop, mobile, and AI-native apps. 👉 Read [**Developer Guide & Architecture (`readmes/readme_4_developer.md`)**](readmes/readme_4_developer.md)
-- **AI Agents & Creators (YACut CLI & Plugin)**: An AI-Agent-native headless editing toolchain paired with [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) across 14 local Agent ecosystems — edit footage, generate procedural Coding Videos from audio/prompts, review live in Review Deck, and export compliant deliverables through conversation. 👉 Read [**Creator & Agent Guide (`readmes/readme_4_creator.md`)**](readmes/readme_4_creator.md)
-- **Project Followers**: Track platform coverage, core capability milestones, and upcoming roadmap items. 👉 Read [**Development Status (`readmes/readme_4_follower.md`)**](readmes/readme_4_follower.md)
+- **Creators**: Screen footage, rough-cut, style subtitles, and generate procedural data/motion videos (Coding Videos) through natural-language conversation — paired with live review & annotation in Review Deck and one-click export, without wrestling complex traditional editing UIs. 👉 Read [**Creator Guide (`readmes/readme_4_creator.md`)**](readmes/readme_4_creator.md)
+- **Developers (YACut SDK)**: A cross-platform, full-featured professional NLE multi-track editing and scriptable effects engine that helps you rapidly build desktop/mobile video editors or AI-native editing products. 👉 Read [**Developer Guide & Architecture (`readmes/readme_4_developer.md`)**](readmes/readme_4_developer.md)
+- **AI Agents (YACut CLI & Plugin)**: A headless editing toolchain and review loop purpose-built for AI Agents — empowering reliable natural-language video editing via a unified `--json` protocol, declarative drafts, and editorial craft guardrails. 👉 Explore [**Agent Plugin Ecosystem (`YACut-plugin`)**](https://github.com/chianghuan/YACut-plugin) · [**Workflow Guide (`readmes/readme_4_creator.md`)**](readmes/readme_4_creator.md)
 
 ---
 
@@ -195,7 +195,7 @@ python3 benchmarks/scripts/compare_bench.py benchmarks/baselines/macos-arm64-m1m
 
 | Category | Documents |
 | :--- | :--- |
-| **Planning & Release** | [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Workflow & Export Presets](docs/workflow_and_export_presets.md) · [Cover Export & Platform Specs](docs/cover_export_design.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
+| **Planning & Release** | [Development Status](readmes/readme_4_follower.md) · [Next Priorities](docs/next_priorities.md) · [Roadmap](docs/roadmap.md) · [Delivery & Release](docs/delivery_and_release.md) · [Workflow & Export Presets](docs/workflow_and_export_presets.md) · [Cover Export & Platform Specs](docs/cover_export_design.md) · [Review Deck Spec](docs/preview_reviewer_requirements.md) · [Benchmarks](benchmarks/README.md) |
 | **Mobile & Reliability** | [Lifecycle & Resumable Export](docs/lifecycle_and_recovery_design.md) · [iOS Project & SDK](proj/iOS/README.md) · [Android Project & SDK](proj/Android/README.md) |
 | **Draft, Effects & Plugins** | [Draft v1 Schema Guide](docs/draft_v1_schema_guide.md) · [Subtitles & Fonts](docs/subtitle_and_font_design.md) · [`.yafx` Effect Packages](docs/effect_package_design.md) · [External Algorithm Plugins](docs/external_plugin_design.md) |
 | **Color, Formats & Licensing** | [Color Management](docs/color_management.md) · [Advanced Color Grading](docs/advanced_color_grading_design.md) · [Format & Compliance Matrix](docs/media_format_support_matrix.md) · [Algorithm & Platform License Matrix](docs/platform_av_algorithm_matrix.md) |
