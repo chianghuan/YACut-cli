@@ -1,8 +1,8 @@
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/yacut-wordmark-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/yacut-wordmark-light.png">
-    <img alt="YACut SDK & CLI" src="./assets/brand/yacut-wordmark-light.png" height="54">
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/brand/yacut-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/brand/yacut-wordmark-light.svg">
+    <img alt="YACut SDK & CLI" src="./assets/brand/yacut-wordmark-light.svg" height="54">
   </picture>
 </p>
 

@@ -1,4 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <path fill="#181A1F" fill-rule="evenodd" d="M 92 154 L 326 154 Q 332 154 330 160 L 278 356 Q 276 362 270 362 L 92 362 Q 70 362 70 340 L 70 176 Q 70 154 92 154 Z M 92 170 h 24 v 28 h -24 Z M 136 170 h 24 v 28 h -24 Z M 180 170 h 24 v 28 h -24 Z M 224 170 h 24 v 28 h -24 Z M 268 170 h 24 v 28 h -24 Z M 92 318 h 24 v 28 h -24 Z M 136 318 h 24 v 28 h -24 Z M 180 318 h 24 v 28 h -24 Z M 224 318 h 24 v 28 h -24 Z"/>
-  <path fill="#181A1F" fill-rule="evenodd" d="M 364 136 L 420 136 Q 442 136 442 158 L 442 322 Q 442 344 420 344 L 308 344 Q 302 344 304 338 L 356 142 Q 358 136 364 136 Z M 368 152 h 22 v 28 h -22 Z M 404 152 h 22 v 28 h -22 Z M 328 300 h 22 v 28 h -22 Z M 366 300 h 22 v 28 h -22 Z M 404 300 h 22 v 28 h -22 Z"/>
+  <g fill="#181A1F">
+    <g transform="translate(0, 12)">
+      <rect x="52" y="108" width="68" height="34" rx="9"/>
+      <rect x="138" y="108" width="78" height="34" rx="9"/>
+      <path d="M 234 108 L 326 108 L 319 142 L 234 142 Z"/>
+      <path d="M 52 162 L 315 162 L 283 324 L 52 324 Z"/>
+      <rect x="52" y="344" width="68" height="34" rx="9"/>
+      <rect x="138" y="344" width="78" height="34" rx="9"/>
+      <path d="M 234 344 L 279 344 L 272 378 L 234 378 Z"/>
+    </g>
+    <g transform="translate(0, -16)">
+      <path d="M 362 108 L 460 108 L 460 142 L 355 142 Z"/>
+      <path d="M 351 162 L 460 162 L 460 324 L 319 324 Z"/>
+      <path d="M 315 344 L 460 344 L 460 378 L 308 378 Z"/>
+    </g>
+  </g>
 </svg>
