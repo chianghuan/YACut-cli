@@ -234,6 +234,8 @@ struct DraftTrackMatte {
 
 struct DraftTrack {
   std::string id;
+  // 可选人类可读轨道显示名（用于 UI 时间轴展示，不参与引用键；引用仍统一使用 id）。
+  std::string name{};
   TrackKind kind = TrackKind::video;
   // 按 (timeline_start_ms, timeline_end_ms, id) 规范排序，消除同轨片段乱序导致的 L2 假 diff。
   std::vector<DraftClip> clips;

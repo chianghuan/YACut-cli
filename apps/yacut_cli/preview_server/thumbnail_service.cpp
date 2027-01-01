@@ -186,6 +186,9 @@ void ThumbnailService::configure_from_document(const yacut::draft::DraftDocument
     for (const auto& trk : doc.topology->tracks) {
       json j_track;
       j_track["id"] = trk.id;
+      if (!trk.name.empty()) {
+        j_track["name"] = trk.name;
+      }
       j_track["kind"] = track_kind_str(trk.kind);
       if (trk.is_guide) {
         j_track["guide"] = true;

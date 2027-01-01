@@ -786,6 +786,14 @@ void parse_tracks(const json& root, DraftTopology& topology, std::vector<std::st
     const auto kind = read_string(track_obj, "kind");
     DraftTrack track;
     track.id = *id;
+    if (const json* name_f = find_field(track_obj, "name");
+        name_f != nullptr && !name_f->is_null()) {
+      if (name_f->is_string()) {
+        track.name = name_f->get<std::string>();
+      } else {
+        warnings.push_back("track '" + track.id + "': name must be a string; ignored");
+      }
+    }
     if (kind && *kind == "video") {
       track.kind = TrackKind::video;
     } else if (kind && *kind == "audio") {
@@ -1661,6 +1669,9 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
     const DraftTrack& track = topology.tracks[track_idx];
     json track_obj = json::object();
     track_obj["id"] = track.id;
+    if (!track.name.empty()) {
+      track_obj["name"] = track.name;
+    }
     track_obj["kind"] = track_kind_name(track.kind);
     detail::serialize_subtitle_track_fields(track, track_obj);
     if (track.kind == TrackKind::video) {

@@ -111,7 +111,8 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 
 | 字段 | 类型 | 必填 | 默认值 | 取值范围 / 枚举 | 说明 |
 |---|---|---|---|---|---|
-| `id` | `string` | **是** | — | 非空，全草稿唯一 | 轨道 ID |
+| `id` | `string` | **是** | — | 非空，全草稿唯一 | 轨道 ID（用于 `params.tracks`、`matte` 等引用键） |
+| `name` | `string \| null` | 否 | `null` | 任意字符串 | 可选人类可读轨道显示名（如 `"主画面"`、`"动效图表"`、`"中文字幕"`），用于时间轴 UI 展示，不改变 `id` 引用语义 |
 | `kind` | `string` | **是** | — | `"video"`, `"audio"`, `"subtitle"` | 轨道类型；`subtitle` 轨走 Post-ODT 叠加与软/旁挂导出，支持可选 `language` / `default` / `forced` / `sdh` / 外置 `asset` / `offset_ms` / `source_in_ms` |
 | `clips` | `array<Clip>` | 否 | `[]` | — | 片段列表（解析后按 `(start, end, id)` 规范排序） |
 | `transitions` | `array<Transition>` | 否 | `[]` | 仅 `video` 轨有效 | 声明式转场列表 |

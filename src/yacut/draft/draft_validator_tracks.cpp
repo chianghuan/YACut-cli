@@ -970,14 +970,15 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     }
   }
 
-  static constexpr std::array<std::string_view, 16> kTrackFields = {
-      "id", "kind", "language", "asset", "default", "forced", "sdh", "offset_ms", "source_in_ms",
-      "clips", "transitions", "modifiers", "matte", "guide", "adjustment", "effects",
+  static constexpr std::array<std::string_view, 17> kTrackFields = {
+      "id",    "name",   "kind",        "language",  "asset",   "default",
+      "forced", "sdh",   "offset_ms",   "source_in_ms", "clips", "transitions",
+      "modifiers", "matte", "guide",    "adjustment", "effects",
   };
   validate_known_fields(
       track_obj, track_ptr, kTrackFields, ctx,
-      "Allowed track fields: id, kind, clips, transitions, matte, guide, adjustment, effects (plus "
-      "subtitle track fields).",
+      "Allowed track fields: id, name, kind, clips, transitions, matte, guide, adjustment, effects "
+      "(plus subtitle track fields).",
       [&track_id](std::string_view key) -> std::string {
         if (key == "volume" || key == "mute" || key == "text_style" || key == "subtitle_position") {
           const std::string target_id = track_id.empty() ? std::string("<track_id>") : track_id;
@@ -986,6 +987,15 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
         }
         return {};
       });
+
+  if (const json* name_f = find_field(track_obj, "name");
+      name_f != nullptr && !name_f->is_null()) {
+    if (!name_f->is_string()) {
+      ctx.add_error(join_ptr(track_ptr, "name"), "INVALID_TRACK_NAME",
+                    "Track 'name' must be a string.",
+                    "Set \"name\" to a short descriptive track label such as \"主画面\" or \"B-Roll\".");
+    }
+  }
 
   const json* kind_field = find_field(track_obj, "kind");
   std::optional<TrackKind> track_kind;

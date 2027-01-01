@@ -4,9 +4,11 @@
 #include "preview_server/export_runner.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <string_view>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -21,42 +23,79 @@ namespace {
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
+std::string apply_resolution_to_suffix(std::string suffix, const std::string& resolution_override) {
+  if (resolution_override.empty()) {
+    return suffix;
+  }
+  const std::string tag = (resolution_override == "match_canvas") ? "canvas" : resolution_override;
+  static constexpr std::array<std::string_view, 6> kResTokens = {
+      "2160p", "1440p", "1080p", "720p", "480p", "4k",
+  };
+  for (std::string_view tok : kResTokens) {
+    const std::size_t pos = suffix.find(tok);
+    if (pos != std::string::npos) {
+      suffix.replace(pos, tok.size(), tag);
+      return suffix;
+    }
+  }
+  return suffix + "_" + tag;
+}
+
 std::string build_default_output_path(const std::string& draft_path, const std::string& preset_name,
-                                      const std::string& container_format) {
+                                      const std::string& container_format,
+                                      const std::string& resolution_override) {
   const std::string ext = container_format.empty() ? "mp4" : container_format;
   const fs::path src = path_from_utf8(draft_path);
   const fs::path dir = src.has_parent_path() ? src.parent_path() : fs::current_path();
   const std::string stem = path_to_utf8(src.stem());
   const std::string base = stem.empty() ? "yacut_export" : stem;
-  const std::string suffix = preset_name.empty() ? "export" : preset_name;
+  std::string suffix = preset_name.empty() ? "export" : preset_name;
+  suffix = apply_resolution_to_suffix(std::move(suffix), resolution_override);
   return path_to_utf8(dir / path_from_utf8(base + "_" + suffix + "." + ext));
 }
 
 void apply_request_overrides(const ExportRequest& req, yacut::editor::ExportConfig& cfg) {
+  bool resolution_overridden = false;
   if (req.resolution == "match_canvas") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::match_canvas;
+    resolution_overridden = true;
   } else if (req.resolution == "480p") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::p480;
+    resolution_overridden = true;
   } else if (req.resolution == "720p") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::p720;
+    resolution_overridden = true;
   } else if (req.resolution == "1080p") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::p1080;
+    resolution_overridden = true;
   } else if (req.resolution == "1440p") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::p1440_2k;
+    resolution_overridden = true;
   } else if (req.resolution == "2160p") {
     cfg.video.width = 0;
     cfg.video.height = 0;
     cfg.video.resolution_preset = yacut::editor::ResolutionPreset::p2160_4k;
+    resolution_overridden = true;
+  }
+
+  // When overriding resolution on a fixed-bitrate VBR preset (e.g. youtube_1080p_sdr -> 480p),
+  // switch to resolution-adaptive preset_auto unless the user explicitly chose a quality preset.
+  if (resolution_overridden && req.quality.empty() &&
+      cfg.video.rate_control.mode == yacut::hal::VideoRateControlMode::vbr) {
+    cfg.video.rate_control.mode = yacut::hal::VideoRateControlMode::preset_auto;
+    cfg.video.rate_control.quality_preset = yacut::hal::VideoQualityPreset::standard;
+    cfg.video.rate_control.target_bitrate_bps = 0;
+    cfg.video.rate_control.max_bitrate_bps = 0;
   }
 
   if (req.fps >= 12U && req.fps <= 120U) {
@@ -372,9 +411,10 @@ bool ExportRunner::start(std::unique_ptr<yacut::editor::YACutEditor> cloned_edit
 
   yacut::editor::ExportConfig cfg = yacut::editor::make_export_config(preset);
   apply_request_overrides(req, cfg);
-  cfg.output_path = req.output_path.empty()
-                        ? build_default_output_path(draft_path, preset_name, cfg.container.format)
-                        : req.output_path;
+  cfg.output_path =
+      req.output_path.empty()
+          ? build_default_output_path(draft_path, preset_name, cfg.container.format, req.resolution)
+          : req.output_path;
 
   std::shared_ptr<yacut::editor::YACutEditor> shared_editor(std::move(cloned_editor));
   {
