@@ -69,24 +69,26 @@
 
 ---
 
-## 插件使用（YACut Review Deck 与对话式精修）
+## YACut Review Deck 插件使用
 
 配合 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 安装后，无需离开你常用的 AI Agent 对话界面即可完成「生成 → 实时预览 → 圈选批注 → 安全区核查 → 一键导出」完整剪辑闭环：
 
-1. **与 Agent 肩并肩工作（Work Side by Side）**：左侧为 **Agent Session**，用 `/yacut` 直接对话下达剪辑指令（调整动效、节奏、字幕或构图）；右侧为 **YACut Review Deck**，实时同步渲染多轨画面、具名轨道与音频波形，边聊边看、即改即见：
-
-   ![YACut Plugin — Agent Session & YACut Review Deck](assets/misc/plugin-review-deck-16x9.png)
-
-2. **横竖屏一键切换与可视化批注闭环**：在 Review Deck 中一键切换 `16:9 ↔ 9:16` 画布比例，直接在画面区域（①）或时间轴片段（②）上标记批注，点击 **Apply Now** 或让 Agent 提取批注，自动读取坐标与时间戳、修改草稿并刷新画面：
+1. **与 Agent 肩并肩工作**：左侧为 **Agent Session**，用 `/yacut` 直接对话下达剪辑指令；右侧为 **YACut Review Deck**，实时同步渲染多轨画面、具名轨道与音频波形，边聊边看、即改即见：
 
    <p>
-     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="640">
+     <img alt="YACut Plugin — Agent Session & YACut Review Deck" src="assets/misc/plugin-review-deck-16x9.png" width="820">
    </p>
 
-3. **安全区叠加与一键平台预设导出**：开启 **Safe Area** 可直观核查不同平台顶部 UI（`TOP UI`）、底部字幕/导航栏（`CAPTION / NAV`）与核心安全区（`SAFE ZONE`）是否遮挡主体；点击右上角 **Export** 即可按 YouTube 1080p/4K、TikTok/Reels/Shorts 9:16、ProRes 母带或纯音频（M4A/WAV）等预设一键导出成片：
+2. **可视化批注闭环**：直接在画面区域（①）或时间轴片段（②）上标记批注，点击 **Apply Now** 即可让 Agent 自动读取批注坐标与时间戳、修改草稿并刷新画面（部分 Agent 宿主需手动在对话框输入 `/yacut 提取批注并处理`）：
 
    <p>
-     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="640">
+     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="480">
+   </p>
+
+3. **安全区核查与一键导出**：开启 **Safe Area** 可直观检查画面主体与字幕是否处于安全区内，避免被平台界面遮挡；点击右上角 **Export** 即可按预设一键导出成片：
+
+   <p>
+     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="480">
    </p>
 
 ---

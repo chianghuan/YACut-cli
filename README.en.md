@@ -69,24 +69,26 @@ This 4-minute-14-second data explainer uses **zero stock or live-action video fo
 
 ---
 
-## Using the Agent Plugin (YACut Review Deck & Conversational Refinement)
+## Using YACut Review Deck Plugin
 
 With [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) installed, you can complete the entire **author → live preview → visual annotate → safe-area check → export** loop directly inside your AI Agent workspace:
 
-1. **Work Side by Side with Your Agent**: On the left is your **Agent Session**, where you direct edits via `/yacut` (motion, pacing, subtitles, layout); on the right is **YACut Review Deck**, rendering multi-track video, named tracks, and live audio waveforms with instant hot-reload after every change:
-
-   ![YACut Plugin — Agent Session & YACut Review Deck](assets/misc/plugin-review-deck-16x9.png)
-
-2. **Instant Aspect-Ratio Switching & Visual Review Notes Loop**: Toggle `16:9 ↔ 9:16` framing in one click, pin review notes directly onto canvas regions (①) or timeline ranges (②), then click **Apply Now** or ask your Agent to fetch notes — automatically reading exact coordinates/timestamps, patching `draft.json`, and reloading the preview:
+1. **Work Side by Side with Your Agent**: On the left is your **Agent Session**, where you direct edits via `/yacut`; on the right is **YACut Review Deck**, rendering multi-track video, named tracks, and live audio waveforms with instant hot-reload after every change:
 
    <p>
-     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="640">
+     <img alt="YACut Plugin — Agent Session & YACut Review Deck" src="assets/misc/plugin-review-deck-16x9.png" width="820">
    </p>
 
-3. **Safe Area Overlay & One-Click Preset Export**: Toggle **Safe Area** to verify framing against platform overlays (`TOP UI`, `CAPTION / NAV`, and `SAFE ZONE`), then click **Export** to render directly with built-in platform presets (YouTube 1080p/4K, TikTok/Reels/Shorts 9:16, ProRes Master, or audio-only M4A/WAV):
+2. **Visual Review Notes Loop**: Pin review notes directly onto canvas regions (①) or timeline ranges (②), then click **Apply Now** so the Agent reads exact coordinates and timestamps, patches `draft.json`, and reloads the preview *(in some Agent hosts, send `/yacut fetch notes and apply them` in chat instead)*:
 
    <p>
-     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="640">
+     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="480">
+   </p>
+
+3. **Safe Area Check & One-Click Export**: Toggle **Safe Area** to verify framing and subtitles against platform UI overlays, then click **Export** to render directly with built-in presets:
+
+   <p>
+     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="480">
    </p>
 
 ---
