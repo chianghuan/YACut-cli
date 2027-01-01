@@ -345,6 +345,23 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
 
   std::lock_guard<std::mutex> lock(engine_mutex_);
 
+  if (cmd == "set_speed") {
+    if (j.contains("speed") && j["speed"].is_number()) {
+      const double spd = std::clamp(j["speed"].get<double>(), 0.25, 4.0);
+      bool is_loaded = false;
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        speed_ = spd;
+        is_loaded = loaded_;
+      }
+      if (editor_ && is_loaded && !suspended_) {
+        static_cast<void>(editor_->player().set_speed(spd));
+      }
+      broadcast_state();
+    }
+    return;
+  }
+
   if (cmd == "set_volume") {
     if (j.contains("volume") && j["volume"].is_number()) {
       const float vol = std::clamp(j["volume"].get<float>(), 0.0F, 2.0F);

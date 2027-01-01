@@ -116,6 +116,7 @@ class PreviewSession {
   std::uint32_t preview_fps_ = 30;
   float volume_ = 1.0F;
   bool muted_ = false;
+  double speed_ = 1.0;
   std::optional<std::string> last_error_;
   std::string review_notes_json_ = "[]";
 

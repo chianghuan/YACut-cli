@@ -177,6 +177,10 @@ Status YACutPlayer::Impl::set_loop(bool enabled) {
   return submit(PlayerCommand::Kind::set_loop, {}, enabled);
 }
 
+Status YACutPlayer::Impl::set_speed(double speed) {
+  return submit(PlayerCommand::Kind::set_speed, {}, false, {}, {}, speed);
+}
+
 Status YACutPlayer::Impl::seek(std::chrono::nanoseconds position) {
   return submit(PlayerCommand::Kind::seek, position);
 }
@@ -421,11 +425,12 @@ Status YACutPlayer::Impl::attach_video_preview_sink() {
 
 Status YACutPlayer::Impl::submit(PlayerCommand::Kind kind, std::chrono::nanoseconds position,
                                  bool flag, EditorContent content,
-                                 core::EffectParamsVersion::Snapshot params) {
+                                 core::EffectParamsVersion::Snapshot params, double speed) {
   auto command = std::make_shared<PlayerCommand>();
   command->kind = kind;
   command->position = position;
   command->flag = flag;
+  command->speed = speed;
   command->content = std::move(content);
   command->params = std::move(params);
 
@@ -529,6 +534,9 @@ void YACutPlayer::Impl::execute(PlayerCommand& command) {
     case PlayerCommand::Kind::set_loop:
       published_state_.set_loop(command.flag);
       command.status = {};
+      break;
+    case PlayerCommand::Kind::set_speed:
+      command.status = do_set_speed(command.speed);
       break;
     case PlayerCommand::Kind::rebuild:
       command.status = do_rebuild(std::move(command.content), std::move(command.params));
@@ -758,6 +766,52 @@ Status YACutPlayer::Impl::do_seek(std::chrono::nanoseconds position) {
       state.state == core::TransportState::stopped) {
     return refresh_frame(state, target);
   }
+  return {};
+}
+
+Status YACutPlayer::Impl::do_set_speed(double speed) {
+  if (!std::isfinite(speed) || speed < 0.25 || speed > 4.0) {
+    return core::ErrorCode::invalid_argument;
+  }
+
+  const bool was_playing = playing_;
+  std::chrono::nanoseconds anchor{0};
+  if (was_playing) {
+    const core::MediaClockSnapshot master = session_->clock.snapshot();
+    stop_audio_output();
+    pump_.stop();
+    playing_ = false;
+    has_suspended_session_ = false;
+    anchor = std::clamp(master.playhead, std::chrono::nanoseconds::zero(), content_.duration);
+    if (master.running) {
+      static_cast<void>(core::sync_wait(transport_.pause_at(anchor)));
+    } else {
+      static_cast<void>(core::sync_wait(transport_.pause(Clock::now())));
+    }
+  }
+
+  const Clock::time_point now = Clock::now();
+  core::Expected<core::TransportSnapshot> updated =
+      core::sync_wait(transport_.set_speed(speed, admission_, now));
+  if (!updated) {
+    return updated.error();
+  }
+
+  if (was_playing && content_.duration > std::chrono::nanoseconds::zero() &&
+      anchor < content_.duration) {
+    const core::TransportSnapshot playing_state = core::sync_wait(transport_.play(now));
+    if (const Status synced = drain_and_sync_epoch(playing_state, anchor, now); !synced.ok()) {
+      return synced;
+    }
+    const Clock::time_point restart_now = Clock::now();
+    const core::TransportSnapshot fresh = core::sync_wait(transport_.position(restart_now));
+    sync_clock(fresh, restart_now);
+    start_session(frame_index(anchor), fresh, restart_now);
+    return {};
+  }
+
+  sync_clock(updated.value(), now);
+  notify_sink_clock_changed();
   return {};
 }
 
@@ -1128,6 +1182,17 @@ core::Status YACutPlayer::set_loop(bool enabled) {
   return impl_->set_loop(enabled);
 }
 
+core::Status YACutPlayer::set_speed(double speed) {
+  if (!std::isfinite(speed) || speed < 0.25 || speed > 4.0) {
+    return core::ErrorCode::invalid_argument;
+  }
+  saved_speed_ = speed;
+  if (!impl_) {
+    return {};
+  }
+  return impl_->set_speed(speed);
+}
+
 core::Status YACutPlayer::set_volume(float volume) {
   saved_volume_ = volume < 0.0F ? 0.0F : volume;
   if (!impl_) {
@@ -1252,6 +1317,9 @@ core::Status YACutPlayer::activate(std::shared_ptr<EditorRuntime> runtime,
   next->start();
   if (saved_loop_) {
     static_cast<void>(next->set_loop(true));
+  }
+  if (saved_speed_ != 1.0) {
+    static_cast<void>(next->set_speed(saved_speed_));
   }
   impl_ = std::move(next);
   return {};

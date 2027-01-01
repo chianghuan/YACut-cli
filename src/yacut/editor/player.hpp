@@ -100,6 +100,8 @@ class YACUT_API YACutPlayer {
   core::Status seek(std::chrono::nanoseconds position);
   core::Status stop();
   core::Status set_loop(bool enabled);
+  // 预览播放倍速（合法范围 [0.25, 4.0]，默认 1.0）；支持播放中无缝切换并保持当前播头不跳变。
+  core::Status set_speed(double speed);
 
   // 连续拖动（Scrub）会话：与播放态完全正交，引擎不记录也不自动恢复播放态。
   //  - begin_scrub()：停播放泵与音频输出，进入 Scrub 会话态（重复调用幂等）。
@@ -165,6 +167,7 @@ class YACUT_API YACutPlayer {
   float saved_volume_ = 1.0F;
   bool saved_muted_ = false;
   bool saved_loop_ = false;
+  double saved_speed_ = 1.0;
 };
 
 }  // namespace yacut::editor

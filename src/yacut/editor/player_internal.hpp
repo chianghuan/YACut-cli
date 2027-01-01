@@ -55,6 +55,7 @@ struct PlayerCommand {
     end_scrub,
     stop,
     set_loop,
+    set_speed,
     rebuild,
     refresh_current_frame,
   };
@@ -62,6 +63,7 @@ struct PlayerCommand {
   Kind kind = Kind::play;
   std::chrono::nanoseconds position{0};
   bool flag = false;
+  double speed = 1.0;
   EditorContent content;
   core::EffectParamsVersion::Snapshot params;
   Status status{};
@@ -311,6 +313,7 @@ class YACutPlayer::Impl {
   core::Status pause();
   core::Status stop();
   core::Status set_loop(bool enabled);
+  core::Status set_speed(double speed);
   core::Status seek(std::chrono::nanoseconds position);
   core::Status begin_scrub();
   core::Status scrub_to(std::chrono::nanoseconds position, ScrubOptions options);
@@ -357,7 +360,7 @@ class YACutPlayer::Impl {
   // ---- 跨线程命令入口 --------------------------------------------------
   core::Status submit(detail::PlayerCommand::Kind kind, std::chrono::nanoseconds position = {},
                       bool flag = false, EditorContent content = {},
-                      core::EffectParamsVersion::Snapshot params = {});
+                      core::EffectParamsVersion::Snapshot params = {}, double speed = 1.0);
 
   // ---- 驱动线程（视频空槽驱动 + 音频水位驱动） ---------------------------
   struct DriverWork {
@@ -387,6 +390,7 @@ class YACutPlayer::Impl {
   core::Status do_play();
   core::Status do_pause();
   core::Status do_seek(std::chrono::nanoseconds position);
+  core::Status do_set_speed(double speed);
   core::Status rewind_and_sync_to_zero();
   core::Status do_stop();
   core::Status do_rebuild(EditorContent content, core::EffectParamsVersion::Snapshot params);

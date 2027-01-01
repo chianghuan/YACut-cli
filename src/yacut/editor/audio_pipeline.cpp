@@ -376,8 +376,14 @@ struct ClipEnvelopeContext {
     ClipEnvelopeContext ctx;
     ctx.clip = &in_clip;
     ctx.params = in_params;
+    const long double transport_scale =
+        (in_clip.clip_speed > 0.0 && std::isfinite(in_clip.effective_speed) &&
+         in_clip.effective_speed > 0.0)
+            ? static_cast<long double>(in_clip.effective_speed / in_clip.clip_speed)
+            : 1.0L;
     ctx.out_sample_ns = output_format.sample_rate > 0
-                            ? (1'000'000'000.0L / static_cast<long double>(output_format.sample_rate))
+                            ? (1'000'000'000.0L * transport_scale /
+                               static_cast<long double>(output_format.sample_rate))
                             : 0.0L;
     // 优先从 EffectParams 读取实时淡入/淡出时长（支持 L1 热更），未覆盖时回落 Clip 静态值。
     ctx.fade_in_ns = in_clip.fade_in.count();
@@ -1045,7 +1051,9 @@ class AudioTrackDecoder final {
                        return st.pop_channels[c][static_cast<std::size_t>(i)];
                      });
     st.expected_timeline_start =
-        clip.slice_timeline_start + core::sample_to_time(clip.output_frames, sr);
+        clip.slice_timeline_end > clip.slice_timeline_start
+            ? clip.slice_timeline_end
+            : (clip.slice_timeline_start + core::sample_to_time(clip.output_frames, sr));
   }
 
   Status render_forward_stretched_slice(const AudioRequest& request, const AudioClipRequest& clip,

@@ -4,6 +4,7 @@
 #include "yacut/editor/player_internal.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "yacut/core/coroutine/sync_wait.hpp"
@@ -122,18 +123,32 @@ void YACutPlayer::Impl::preroll_and_start_audio(const core::TransportSnapshot& s
   audio_.eos.store(false, std::memory_order_release);
   audio.ring()->reset(state.epoch);
 
+  const double speed = state.speed > 0.0 ? state.speed : 1.0;
   for (std::size_t i = 0; i < kAudioPrerollBlocks; ++i) {
     if (audio_.next_sample >= total_samples ||
         audio.ring()->writable_frames() < static_cast<std::size_t>(kAudioBlockFrames)) {
       break;
     }
-    const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_.next_sample);
+    const std::int64_t remaining_tl = total_samples - audio_.next_sample;
+    const std::int64_t max_out =
+        speed == 1.0
+            ? remaining_tl
+            : std::max<std::int64_t>(
+                  1, static_cast<std::int64_t>(std::ceil(static_cast<double>(remaining_tl) / speed)));
+    const std::int64_t frames = std::min(kAudioBlockFrames, max_out);
     core::AudioRequest req = build_audio_request(audio, audio_.next_sample, frames, state);
     const core::AudioResult res = core::sync_wait(audio.execute(req));
     if (!res.ok()) {
       break;
     }
-    audio_.next_sample += frames;
+    const std::int64_t tl_advance =
+        speed == 1.0
+            ? frames
+            : std::min(remaining_tl,
+                       std::max<std::int64_t>(
+                           1, static_cast<std::int64_t>(
+                                  std::llround(static_cast<double>(frames) * speed))));
+    audio_.next_sample += tl_advance;
   }
   audio_.eos.store(audio_.next_sample >= total_samples, std::memory_order_release);
 
@@ -156,9 +171,23 @@ void YACutPlayer::Impl::pump_audio_async(const core::TransportSnapshot& state) {
     return;
   }
 
-  const std::int64_t frames = std::min(kAudioBlockFrames, total_samples - audio_.next_sample);
+  const double speed = state.speed > 0.0 ? state.speed : 1.0;
+  const std::int64_t remaining_tl = total_samples - audio_.next_sample;
+  const std::int64_t max_out =
+      speed == 1.0
+          ? remaining_tl
+          : std::max<std::int64_t>(
+                1, static_cast<std::int64_t>(std::ceil(static_cast<double>(remaining_tl) / speed)));
+  const std::int64_t frames = std::min(kAudioBlockFrames, max_out);
   core::AudioRequest req = build_audio_request(audio, audio_.next_sample, frames, state);
-  audio_.next_sample += frames;
+  const std::int64_t tl_advance =
+      speed == 1.0
+          ? frames
+          : std::min(remaining_tl,
+                     std::max<std::int64_t>(
+                         1, static_cast<std::int64_t>(
+                                std::llround(static_cast<double>(frames) * speed))));
+  audio_.next_sample += tl_advance;
   if (audio_.next_sample >= total_samples) {
     audio_.eos.store(true, std::memory_order_release);
   }

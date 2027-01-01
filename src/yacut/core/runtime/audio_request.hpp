@@ -92,6 +92,7 @@ struct AudioClipRequest {
   std::chrono::nanoseconds clip_timeline_start{0};
   std::chrono::nanoseconds clip_timeline_end{0};
   std::chrono::nanoseconds slice_timeline_start{0};
+  std::chrono::nanoseconds slice_timeline_end{0};
   std::chrono::nanoseconds fade_in{0};
   std::chrono::nanoseconds fade_out{0};
   double clip_speed = 1.0;

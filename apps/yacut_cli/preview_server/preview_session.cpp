@@ -288,6 +288,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
 
   float vol = 1.0F;
   bool mut = false;
+  double spd = 1.0;
   {
     std::lock_guard<std::mutex> mlock(metadata_mutex_);
     loaded_ = true;
@@ -304,6 +305,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
     last_error_.reset();
     vol = volume_;
     mut = muted_;
+    spd = speed_;
   }
   hibernated_ = false;
   last_pts_ns_.store(0, std::memory_order_relaxed);
@@ -312,6 +314,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   auto& player = editor_->player();
   static_cast<void>(player.set_volume(vol));
   static_cast<void>(player.set_mute(mut));
+  static_cast<void>(player.set_speed(spd));
   install_progress_callback_locked();
 
   // Synchronously present the first frame at t=0.
@@ -374,6 +377,7 @@ void PreviewSession::apply_preview_settings(std::optional<std::uint32_t> max_edg
   bool is_loaded = false;
   float vol = 1.0F;
   bool mut = false;
+  double spd = 1.0;
   {
     std::lock_guard<std::mutex> mlock(metadata_mutex_);
     is_loaded = loaded_;
@@ -381,6 +385,7 @@ void PreviewSession::apply_preview_settings(std::optional<std::uint32_t> max_edg
     h = canvas_height_;
     vol = volume_;
     mut = muted_;
+    spd = speed_;
   }
 
   const PreviewDims pdims = compute_preview_dims(w, h, config_.max_edge);
@@ -432,6 +437,7 @@ void PreviewSession::apply_preview_settings(std::optional<std::uint32_t> max_edg
   auto& player = editor_->player();
   static_cast<void>(player.set_volume(vol));
   static_cast<void>(player.set_mute(mut));
+  static_cast<void>(player.set_speed(spd));
   install_progress_callback_locked();
   static_cast<void>(player.seek(resume_pts));
   last_pts_ns_.store(resume_pts.count(), std::memory_order_relaxed);
@@ -589,6 +595,7 @@ std::string PreviewSession::build_state_json_impl() const {
     j["preview_fps"] = preview_fps_;
     j["volume"] = volume_;
     j["muted"] = muted_;
+    j["speed"] = speed_;
     if (last_error_.has_value()) {
       j["error"] = *last_error_;
     } else {
