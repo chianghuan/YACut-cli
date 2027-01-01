@@ -986,10 +986,16 @@ Status YACutEditor::load_document_impl(const draft::DraftDocument& next_doc,
       gspec.output_count = static_cast<core::PortIndex>(
           std::clamp<std::size_t>(pit->second->manifest.outputs.size(), 1U,
                                   effect::kMaxEffectOutputs));
-      gspec.default_sizing_mode =
-          (pit->second->manifest.view_box.has_value() && pit->second->manifest.view_box->valid())
-              ? core::LayerSizingMode::native_size
-              : core::LayerSizingMode::fit_canvas;
+      if (pit->second->manifest.sizing.has_value()) {
+        gspec.default_sizing_mode = (*pit->second->manifest.sizing == "fit_canvas")
+                                        ? core::LayerSizingMode::fit_canvas
+                                        : core::LayerSizingMode::native_size;
+      } else {
+        gspec.default_sizing_mode =
+            (pit->second->manifest.view_box.has_value() && pit->second->manifest.view_box->valid())
+                ? core::LayerSizingMode::native_size
+                : core::LayerSizingMode::fit_canvas;
+      }
       track_generator_packages.insert_or_assign(clip.track, pit->second);
     } else if (const auto ait = next.assets.find(clip.asset_id);
                ait != next.assets.end() &&

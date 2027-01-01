@@ -230,6 +230,8 @@ struct EffectManifest {
   BoundsPadding bounds_padding;
   // 可选固有逻辑设计画框（用于贴纸 native_size 居中与 canvas.render 默认尺寸）。
   std::optional<EffectViewBox> view_box;
+  // 可选默认缩放语义（仅 generator）："fit_canvas" 或 "native_size"（省略时带 view_box 默认 native_size，否则 fit_canvas）。
+  std::optional<std::string> sizing;
   // 正交多输出端口名列表（省略时默认单出口 {"final"}，最多 kMaxEffectOutputs = 8 路）。
   std::vector<std::string> outputs = {"final"};
   EffectShaderEntry entry_shader;

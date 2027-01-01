@@ -225,12 +225,34 @@ struct GeneratorTargetSize {
 GeneratorTargetSize compute_generator_target_size(OpContext& ctx, const core::GeneratorOp& op,
                                                   double logical_w, double logical_h,
                                                   bool quantize_scale) noexcept {
-  if (op.sizing_mode != core::LayerSizingMode::native_size || logical_w <= 0.0 ||
-      logical_h <= 0.0) {
+  if (logical_w <= 0.0 || logical_h <= 0.0) {
     return GeneratorTargetSize{op.canvas_width, op.canvas_height, 1.0};
   }
   const double requested_scale =
       (std::isfinite(op.raster_scale) && op.raster_scale > 1e-4) ? op.raster_scale : 1.0;
+
+  if (op.sizing_mode != core::LayerSizingMode::native_size) {
+    const double canvas_w = static_cast<double>(op.canvas_width);
+    const double canvas_h = static_cast<double>(op.canvas_height);
+    if (canvas_w <= 0.0 || canvas_h <= 0.0) {
+      return GeneratorTargetSize{op.canvas_width, op.canvas_height, 1.0};
+    }
+    const double fit_scale = std::min(canvas_w / logical_w, canvas_h / logical_h);
+    double eff_scale = fit_scale * requested_scale;
+    const double max_dim = static_cast<double>(max_generator_texture_dim(ctx));
+    const double raw_w = logical_w * eff_scale;
+    const double raw_h = logical_h * eff_scale;
+    const double max_side = std::max(raw_w, raw_h);
+    if (max_side > max_dim && max_side > 0.0) {
+      eff_scale *= (max_dim / max_side);
+    }
+    const auto target_w =
+        static_cast<std::uint32_t>(std::max<long>(1L, std::lround(logical_w * eff_scale)));
+    const auto target_h =
+        static_cast<std::uint32_t>(std::max<long>(1L, std::lround(logical_h * eff_scale)));
+    return GeneratorTargetSize{target_w, target_h, 1.0};
+  }
+
   double eff_scale = requested_scale;
   if (quantize_scale) {
     // 静态贴纸按 0.25x 档位向上量化，避免平滑缩放动画抖动 D17 纹理池。

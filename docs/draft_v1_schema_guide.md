@@ -176,7 +176,7 @@ Draft v1 采用 **100% 纯路径制（Pure Path-Based）**（不支持草稿内�
 | `crop_left`, `crop_right` | `AnimDouble` | `0.0` | video 轨 | `[0.0, 1.0)` 且 `crop_left + crop_right < 1.0` | 左/右裁剪比例 |
 | `crop_top`, `crop_bottom` | `AnimDouble` | `0.0` | video 轨 | `[0.0, 1.0)` 且 `crop_top + crop_bottom < 1.0` | 上/下裁剪比例 |
 | `blend_mode` | `string \| null` | `"source_over"` | video 轨 | `"normal"`, `"source_over"`, `"add"`, `"multiply"`, `"screen"`, `"overlay"`, `"soft_light"` | 混合模式（`"normal"` 等价于 `"source_over"`） |
-| `sizing_mode` | `string \| null` | 智能默认（`null`） | video 轨 | `"native_size"`, `"fit_canvas"` | 显式指定图层适配模式；省略或 `null` 时对 `.svg`/`.lot`/带 `manifest.view_box` 的生成器默认 `native_size`，其余默认 `fit_canvas` |
+| `sizing_mode` | `string \| null` | 智能默认（`null`） | video 轨 | `"native_size"`, `"fit_canvas"` | 显式指定图层适配模式；省略或 `null` 时优先读取生成器 `package.json` 的可选 `"sizing"` 字段，其次对 `.svg`/`.lot`/带 `manifest.view_box` 的生成器默认 `native_size`，其余默认 `fit_canvas`（带 `view_box` 的生成器在 `fit_canvas` 下按固有宽高比等比光栅化并居中适配，无拉伸变形） |
 | `vector_style` | `object \| null` | `null` | `graphic` / 矢量贴纸 | `trim_start` / `trim_end` / `trim_offset`（`AnimDouble`）+ `global` / `overrides["#id"]`（`fill`/`stroke`/`stroke_width`/`opacity`/`visible`） | 声明式 SVG 描边生长与按 `#id` 动态改色关键帧（仅允许在 L1 声明） |
 | `args` | `object<string, AnimValue \| json>` | `{}` | `graphic` 片段 | 命名参数表，支持标准 `AnimValue` 以及不可插值的结构化 `{"type": "json", "value": ...}`（无损往返） | 图形/程序化生成业务参数（如 Lua 5.4 图表数据数组、标题文案、配色等） |
 | `volume` | `AnimDouble` | `1.0` | 非 `image` / `graphic` | `>= 0.0` | 片段音量增益 |

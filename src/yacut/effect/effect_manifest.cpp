@@ -702,6 +702,19 @@ core::Expected<EffectManifest> parse_manifest_impl(std::string_view json_text,
     manifest.view_box = vb;
   }
 
+  // sizing (可选默认缩放语义："fit_canvas" 或 "native_size")
+  if (const json* sz_val = find_field(root, "sizing");
+      sz_val != nullptr && !sz_val->is_null()) {
+    if (!sz_val->is_string()) {
+      return ErrorCode::invalid_argument;
+    }
+    const std::string sz_str = sz_val->get<std::string>();
+    if (sz_str != "fit_canvas" && sz_str != "native_size") {
+      return ErrorCode::invalid_argument;
+    }
+    manifest.sizing = sz_str;
+  }
+
   // outputs (可选多输出端口名数组，省略时默认 {"final"})
   if (const json* out_arr = find_field(root, "outputs");
       out_arr != nullptr && !out_arr->is_null()) {
@@ -1501,6 +1514,10 @@ std::string serialize_effect_manifest_json(const EffectManifest& manifest,
   if (manifest.view_box.has_value() && manifest.view_box->valid()) {
     root["view_box"] =
         ordered_json::array({manifest.view_box->width, manifest.view_box->height});
+  }
+
+  if (manifest.sizing.has_value() && !manifest.sizing->empty()) {
+    root["sizing"] = *manifest.sizing;
   }
 
   if (!manifest.outputs.empty() &&

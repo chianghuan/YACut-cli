@@ -239,8 +239,7 @@ std::optional<ClipBounds> evaluate_entry(const BoundsIndex& index, const BoundsS
   } else if (entry.is_generator) {
     const core::LayerSizingMode eff_sizing = lp.sizing_mode.value_or(entry.default_sizing_mode);
     geom_opts.sizing_mode = eff_sizing;
-    if (eff_sizing == core::LayerSizingMode::native_size && entry.intrinsic_width > 0U &&
-        entry.intrinsic_height > 0U) {
+    if (entry.intrinsic_width > 0U && entry.intrinsic_height > 0U) {
       src_w = entry.intrinsic_width;
       src_h = entry.intrinsic_height;
     } else {
