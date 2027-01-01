@@ -31,7 +31,7 @@
 
 ## Quickstart · How to Install
 
-- **For Humans**: Say this to your AI Agent:
+- **For Humans**: Say this to your AI Agent (Claude Code, Cursor, Codex, etc.):
   > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
 - **For AI Agents**: Go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (full dependencies, source build, plugin setup, and CLI reference), and skip the rest of this page to save tokens.
 

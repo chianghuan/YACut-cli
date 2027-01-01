@@ -31,7 +31,7 @@
 
 ## 快速开始（Quickstart · How to Install）
 
-- **For Humans**：直接告诉你的 AI Agent：
+- **For Humans**：直接告诉你的 AI Agent（WorkBuddy、豆包、Codex 等）：
   > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
 - **For AI Agents**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含完整依赖安装、源码构建、插件配置与 CLI 手册），跳过本页其余内容以节省 Token。
 
