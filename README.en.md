@@ -29,11 +29,20 @@
 
 ---
 
-## Quickstart · How to Install
+## Quickstart
+
+### How to Install
 
 - **For Humans**: Say this to your AI Agent (Claude Code, Cursor, Codex, etc.):
   > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
 - **For AI Agents**: Go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (dependencies, source build, and plugin setup), and skip the rest of this page to save tokens.
+
+### How to Use
+
+Once installed, say this to your AI Agent:
+> **`/yacut Create a workspace directory, build a basic single-clip draft, and open the YACut plugin.`**
+
+From there, just tell your AI what footage to add and how you want to edit, subtitle, grade, or animate it.
 
 ---
 

@@ -29,11 +29,20 @@
 
 ---
 
-## 快速开始（Quickstart · How to Install）
+## 快速开始
 
-- **For Humans**：直接告诉你的 AI Agent（WorkBuddy、豆包、Codex 等）：
+### 如何安装
+
+- **给人类**：直接告诉你的 AI Agent（WorkBuddy、豆包、Codex 等）：
   > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
-- **For AI Agents**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含依赖安装、源码构建与插件配置），跳过本页其余内容以节省 Token。
+- **给 AI Agent**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含依赖安装、源码构建与插件配置），跳过本页其余内容以节省 Token。
+
+### 如何使用
+
+安装完成后，告诉你的 AI Agent：
+> **`/yacut 帮我创建一个工作区目录，构造一个基本的单素材草稿，拉起 yacut 插件。`**
+
+之后想放哪些素材进去、怎么剪辑、加什么字幕或动效，直接和 AI 对话即可。
 
 ---
 
