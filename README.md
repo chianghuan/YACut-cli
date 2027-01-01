@@ -73,9 +73,9 @@
 
 配合 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 安装后，无需离开你常用的 AI Agent 对话界面即可完成「生成 → 实时预览 → 圈选批注 → 安全区核查 → 一键导出」完整剪辑闭环：
 
-1. **对话式精修与实时多轨预览**：左侧为 **Agent Session**，用 `/yacut` 直接描述改动（如调整动效风格、节奏或字幕排版）；右侧为 **Plugin Review Deck**，实时渲染多轨画面、具名轨道与音频波形，修改后自动热重载预览：
+1. **与 Agent 肩并肩工作（Work Side by Side）**：左侧为 **Agent Session**，用 `/yacut` 直接对话下达剪辑指令（调整动效、节奏、字幕或构图）；右侧为 **YACut Review Deck**，实时同步渲染多轨画面、具名轨道与音频波形，边聊边看、即改即见：
 
-   ![YACut Plugin — Agent Session & Plugin Review Deck](assets/misc/plugin-review-deck-16x9.png)
+   ![YACut Plugin — Agent Session & YACut Review Deck](assets/misc/plugin-review-deck-16x9.png)
 
 2. **横竖屏一键切换与可视化批注闭环**：在 Review Deck 中一键切换 `16:9 ↔ 9:16` 画布比例，直接在画面区域（①）或时间轴片段（②）上标记批注，点击 **Apply Now** 或让 Agent 提取批注，自动读取坐标与时间戳、修改草稿并刷新画面：
 
