@@ -25,7 +25,7 @@
 
 - **创作者（Creators）**：用自然语言对话完成看片、粗剪、字幕排版与动态图表视频（Coding Video）创作，配合 Review Deck 实时审片批注与一键导出，告别繁琐复杂的传统剪辑界面。👉 查看 [**创作者指南（`readmes/readme_4_creator.md`）**](readmes/readme_4_creator.md)
 - **开发者（YACut SDK）**：跨平台、全功能专业 NLE 多轨剪辑与脚本化特效引擎，助你快速构建桌面/移动剪辑软件或 AI Native 剪辑产品。👉 查看 [**开发者指南与整体架构（`readmes/readme_4_developer.md`）**](readmes/readme_4_developer.md)
-- **AI Agent（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，以统一 `--json` 协议、声明式草稿与审美护栏赋能 Agent 实现稳定可靠的自然语言剪辑。👉 查看 [**Agent 安装与命令手册（`readmes/readme_4_agent.md`）**](readmes/readme_4_agent.md) · [**Agent 插件生态（`YACut-plugin`）**](https://github.com/chianghuan/YACut-plugin)
+- **AI Agent（YACut CLI & Plugin）**：面向 AI Agent 设计的无头剪辑工具链与审片闭环，以统一 `--json` 协议、声明式草稿与审美护栏赋能 Agent 实现稳定可靠的自然语言剪辑。👉 查看 [**Agent 安装与构建指南（`readmes/readme_4_agent.md`）**](readmes/readme_4_agent.md) · [**Agent 插件生态（`YACut-plugin`）**](https://github.com/chianghuan/YACut-plugin)
 
 ---
 
@@ -33,7 +33,7 @@
 
 - **For Humans**：直接告诉你的 AI Agent（WorkBuddy、豆包、Codex 等）：
   > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
-- **For AI Agents**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含完整依赖安装、源码构建、插件配置与 CLI 手册），跳过本页其余内容以节省 Token。
+- **For AI Agents**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含依赖安装、源码构建与插件配置），跳过本页其余内容以节省 Token。
 
 ---
 
@@ -64,7 +64,7 @@
 
 | 分类 | 文档 |
 | :--- | :--- |
-| **快速上手与指南** | [Agent 安装与命令手册](readmes/readme_4_agent.md) · [创作者指南](readmes/readme_4_creator.md) · [开发者指南与架构](readmes/readme_4_developer.md) |
+| **快速上手与指南** | [Agent 安装与构建指南](readmes/readme_4_agent.md) · [创作者指南](readmes/readme_4_creator.md) · [开发者指南与架构](readmes/readme_4_developer.md) |
 | **规划与发版** | [开发进度总览](readmes/readme_4_follower.md) · [下一阶段工作重点](docs/next_priorities.md) · [演进路线图](docs/roadmap.md) · [交付与发布](docs/delivery_and_release.md) · [工作流与导出预设](docs/workflow_and_export_presets.md) · [封面导出与平台规范](docs/cover_export_design.md) · [审片台需求（Review Deck）](docs/preview_reviewer_requirements.md) · [性能基准](benchmarks/README.md) |
 | **端侧与可靠性** | [跨平台生命周期与断点续导](docs/lifecycle_and_recovery_design.md) · [iOS 工程与 SDK](proj/iOS/README.md) · [Android 工程与 SDK](proj/Android/README.md) |
 | **草稿、特效与插件** | [草稿 Schema 与编写指南](docs/draft_v1_schema_guide.md) · [字幕与字体](docs/subtitle_and_font_design.md) · [特效资源包 `.yafx`](docs/effect_package_design.md) · [外部算法插件](docs/external_plugin_design.md) |
