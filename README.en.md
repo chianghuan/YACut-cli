@@ -71,15 +71,23 @@ This 4-minute-14-second data explainer uses **zero stock or live-action video fo
 
 ## Using the Agent Plugin (YACut Review Deck & Conversational Refinement)
 
-With [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) installed, you can complete the entire **author → live preview → visual annotate → refine → export** loop directly inside your AI Agent workspace:
+With [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) installed, you can complete the entire **author → live preview → visual annotate → safe-area check → export** loop directly inside your AI Agent workspace:
 
-1. **Conversational Refinement & Live Multi-Track Preview**: Describe changes with `/yacut` in chat (motion style, pacing, subtitles, layout), while **YACut Review Deck** renders multi-track video, named tracks, and real audio waveforms side by side and hot-reloads after every edit:
+1. **Conversational Refinement & Live Multi-Track Preview**: On the left is your **Agent Session** where you describe edits via `/yacut` (motion style, pacing, subtitles, layout); on the right is **Plugin Review Deck**, rendering multi-track video, named tracks, and real audio waveforms live with automatic hot-reload after every edit:
 
-   ![YACut Plugin — Conversational Editing & 16:9 Review Deck](assets/misc/plugin-review-deck-16x9.png)
+   ![YACut Plugin — Agent Session & Plugin Review Deck](assets/misc/plugin-review-deck-16x9.png)
 
-2. **Instant Aspect-Ratio Switching & Visual Review Notes Loop**: Toggle `16:9 ↔ 9:16` framing and safe areas in one click, pin review notes directly onto canvas regions (①) or timeline ranges (②), then click **Apply Now** or ask your Agent (`/yacut fetch notes and make it happen`) to fetch the exact coordinates/timestamps, patch `draft.json`, and reload the preview:
+2. **Instant Aspect-Ratio Switching & Visual Review Notes Loop**: Toggle `16:9 ↔ 9:16` framing in one click, pin review notes directly onto canvas regions (①) or timeline ranges (②), then click **Apply Now** or ask your Agent to fetch notes — automatically reading exact coordinates/timestamps, patching `draft.json`, and reloading the preview:
 
-   ![YACut Plugin — 9:16 Vertical Preview & Visual Review Notes](assets/misc/plugin-review-deck-9x16-notes.png)
+   <p>
+     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="640">
+   </p>
+
+3. **Safe Area Overlay & One-Click Preset Export**: Toggle **Safe Area** to verify framing against platform overlays (`TOP UI`, `CAPTION / NAV`, and `SAFE ZONE`), then click **Export** to render directly with built-in platform presets (YouTube 1080p/4K, TikTok/Reels/Shorts 9:16, ProRes Master, or audio-only M4A/WAV):
+
+   <p>
+     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="640">
+   </p>
 
 ---
 

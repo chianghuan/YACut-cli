@@ -71,15 +71,23 @@
 
 ## 插件使用（YACut Review Deck 与对话式精修）
 
-配合 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 安装后，无需离开你常用的 AI Agent 对话界面即可完成「生成 → 实时预览 → 圈选批注 → 自动精修 → 导出」完整剪辑闭环：
+配合 [`YACut-plugin`](https://github.com/chianghuan/YACut-plugin) 安装后，无需离开你常用的 AI Agent 对话界面即可完成「生成 → 实时预览 → 圈选批注 → 安全区核查 → 一键导出」完整剪辑闭环：
 
-1. **对话式精修与实时多轨预览**：在对话框中用 `/yacut` 直接描述想要的改动（如调整动效风格、节奏或字幕排版），右侧 **YACut Review Deck** 实时渲染多轨画面、具名轨道与音频波形，修改后自动热重载预览：
+1. **对话式精修与实时多轨预览**：左侧为 **Agent Session**，用 `/yacut` 直接描述改动（如调整动效风格、节奏或字幕排版）；右侧为 **Plugin Review Deck**，实时渲染多轨画面、具名轨道与音频波形，修改后自动热重载预览：
 
-   ![YACut Plugin — Conversational Editing & 16:9 Review Deck](assets/misc/plugin-review-deck-16x9.png)
+   ![YACut Plugin — Agent Session & Plugin Review Deck](assets/misc/plugin-review-deck-16x9.png)
 
-2. **横竖屏一键切换与可视化批注闭环**：在 Review Deck 中可一键切换 `16:9 ↔ 9:16` 画布比例与安全区，直接在画面区域（①）或时间轴片段（②）上标记批注，随后点击 **Apply Now** 或让 Agent 提取批注（如 `/yacut fetch notes and make it happen`），Agent 会自动读取批注坐标与时间戳、精准修改草稿并刷新画面：
+2. **横竖屏一键切换与可视化批注闭环**：在 Review Deck 中一键切换 `16:9 ↔ 9:16` 画布比例，直接在画面区域（①）或时间轴片段（②）上标记批注，点击 **Apply Now** 或让 Agent 提取批注，自动读取坐标与时间戳、修改草稿并刷新画面：
 
-   ![YACut Plugin — 9:16 Vertical Preview & Visual Review Notes](assets/misc/plugin-review-deck-9x16-notes.png)
+   <p>
+     <img alt="YACut Plugin — 9:16 Vertical Preview & Visual Review Notes" src="assets/misc/plugin-review-deck-9x16-notes.png" width="640">
+   </p>
+
+3. **安全区叠加与一键平台预设导出**：开启 **Safe Area** 可直观核查不同平台顶部 UI（`TOP UI`）、底部字幕/导航栏（`CAPTION / NAV`）与核心安全区（`SAFE ZONE`）是否遮挡主体；点击右上角 **Export** 即可按 YouTube 1080p/4K、TikTok/Reels/Shorts 9:16、ProRes 母带或纯音频（M4A/WAV）等预设一键导出成片：
+
+   <p>
+     <img alt="YACut Plugin — Safe Area Overlay & Quick Export Presets" src="assets/misc/plugin-review-deck-export-safearea.jpg" width="640">
+   </p>
 
 ---
 
