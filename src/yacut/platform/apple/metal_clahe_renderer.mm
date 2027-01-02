@@ -45,7 +45,6 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   auto done = std::move(prep.done);
 
   @autoreleasepool {
-    id<MTLCommandQueue> queue = prep.queue;
     id<MTLTexture> dst_tex = prep.dst_tex;
     id<MTLTexture> src_tex = prep.src_tex;
     id<MTLRenderPipelineState> pso = impl_->pso_clahe_apply[prep.fmt_idx];
@@ -92,54 +91,60 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
             ? core::color_math::kTransferLinear
             : core::color_math::transfer_code(out_gpu->color.transfer);
 
-    id<MTLCommandBuffer> cmd = [queue commandBuffer];
-    if (cmd == nil) {
-      co_return core::ErrorCode::render_failed;
+    {
+      std::lock_guard<std::mutex> batch_lock(impl_->batch_mutex);
+      id<MTLCommandBuffer> cmd = impl_->begin_or_continue_batch_locked();
+      if (cmd == nil) {
+        co_return core::ErrorCode::render_failed;
+      }
+
+      // Pass 1 + Pass 2: Compute histogram & CDF in one compute encoder (Metal tracks hazards).
+      id<MTLComputeCommandEncoder> cenc = [cmd computeCommandEncoder];
+      if (cenc == nil) {
+        impl_->abort_empty_batch_locked();
+        co_return core::ErrorCode::render_failed;
+      }
+      [cenc setComputePipelineState:impl_->cps_clahe_hist];
+      [cenc setTexture:src_tex atIndex:0];
+      [cenc setBuffer:hist_buf offset:0 atIndex:0];
+      [cenc setBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+      [cenc dispatchThreadgroups:MTLSizeMake(tiles_x, tiles_y, 1)
+           threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+      [cenc setComputePipelineState:impl_->cps_clahe_cdf];
+      [cenc setBuffer:hist_buf offset:0 atIndex:0];
+      [cenc setTexture:cdf_tex atIndex:0];
+      [cenc setBytes:&uniforms length:sizeof(uniforms) atIndex:1];
+      [cenc dispatchThreadgroups:MTLSizeMake(num_tiles, 1, 1)
+           threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      [cenc endEncoding];
+
+      // Pass 3: Fragment bilinear CDF apply.
+      MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+      rpd.colorAttachments[0].texture = dst_tex;
+      rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+      id<MTLRenderCommandEncoder> renc = [cmd renderCommandEncoderWithDescriptor:rpd];
+      if (renc == nil) {
+        impl_->abort_empty_batch_locked();
+        co_return core::ErrorCode::render_failed;
+      }
+      [renc setRenderPipelineState:pso];
+      [renc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
+      [renc setFragmentTexture:src_tex atIndex:0];
+      [renc setFragmentTexture:cdf_tex atIndex:1];
+      [renc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+      [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [renc endEncoding];
+
+      std::vector<core::FrameRef> held;
+      held.reserve(2);
+      held.push_back(request.input);
+      held.push_back(out_frame);
+      seq = impl_->finish_batched_op_locked(std::move(held), async, /*force_flush=*/!async,
+                                            async ? nullptr : done);
     }
-
-    // Pass 1 + Pass 2: Compute histogram & CDF in one compute encoder (Metal tracks hazards).
-    id<MTLComputeCommandEncoder> cenc = [cmd computeCommandEncoder];
-    if (cenc == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-    [cenc setComputePipelineState:impl_->cps_clahe_hist];
-    [cenc setTexture:src_tex atIndex:0];
-    [cenc setBuffer:hist_buf offset:0 atIndex:0];
-    [cenc setBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-    [cenc dispatchThreadgroups:MTLSizeMake(tiles_x, tiles_y, 1)
-         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-
-    [cenc setComputePipelineState:impl_->cps_clahe_cdf];
-    [cenc setBuffer:hist_buf offset:0 atIndex:0];
-    [cenc setTexture:cdf_tex atIndex:0];
-    [cenc setBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-    [cenc dispatchThreadgroups:MTLSizeMake(num_tiles, 1, 1)
-         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    [cenc endEncoding];
-
-    // Pass 3: Fragment bilinear CDF apply.
-    MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    rpd.colorAttachments[0].texture = dst_tex;
-    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> renc = [cmd renderCommandEncoderWithDescriptor:rpd];
-    if (renc == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-    [renc setRenderPipelineState:pso];
-    [renc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
-    [renc setFragmentTexture:src_tex atIndex:0];
-    [renc setFragmentTexture:cdf_tex atIndex:1];
-    [renc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-    [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [renc endEncoding];
-
-    std::vector<core::FrameRef> held;
-    held.reserve(2);
-    held.push_back(request.input);
-    held.push_back(out_frame);
-    seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
   }
 
   if (async) {

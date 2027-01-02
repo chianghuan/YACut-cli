@@ -12,6 +12,7 @@
 // 本头文件不含任何 Objective-C / Metal SDK 头文件。
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -22,6 +23,13 @@
 namespace yacut::platform::apple {
 
 inline constexpr std::string_view kAppleMetalRendererName = "apple_metal";
+
+struct MetalBatchStats {
+  std::uint64_t submit_count = 0;
+  std::uint64_t batched_ops_count = 0;
+  std::uint64_t idle_flush_count = 0;
+  std::uint64_t forced_flush_count = 0;
+};
 
 class MetalRenderer final : public hal::IRenderer,
                             public hal::ICompositorRenderer,
@@ -71,6 +79,8 @@ class MetalRenderer final : public hal::IRenderer,
   void trim_caches() noexcept override;
 
   MetalGpuContext& metal_context() noexcept { return context_; }
+  MetalBatchStats batch_stats() const noexcept;
+  void reset_batch_stats() noexcept;
   hal::IVectorRenderer* vector_renderer() noexcept override;
 
   hal::IMaskRenderer* mask_renderer() noexcept override;

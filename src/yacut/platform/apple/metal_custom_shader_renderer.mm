@@ -154,8 +154,12 @@ struct ProgramEntry {
 
 class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
  public:
-  MetalCustomShaderRenderer(MetalGpuContext& context, id<MTLDevice> device)
-      : context_(context), device_(device), static_tex_pool_(standalone_texture_traits(), 0) {
+  MetalCustomShaderRenderer(MetalGpuContext& context, MetalRenderer::Impl& renderer_impl,
+                            id<MTLDevice> device)
+      : context_(context),
+        renderer_impl_(renderer_impl),
+        device_(device),
+        static_tex_pool_(standalone_texture_traits(), 0) {
     @autoreleasepool {
       if (device_ == nil) {
         return;
@@ -565,78 +569,87 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
     bool committed = false;
 
     @autoreleasepool {
-      id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context_.native_command_queue();
       id<MTLTexture> dst_tex =
           (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(out_frame, 0);
-      if (queue == nil || dst_tex == nil) {
+      if (context_.native_command_queue() == nullptr || dst_tex == nil) {
         co_return core::ErrorCode::render_failed;
       }
 
-      id<MTLCommandBuffer> cmd = [queue commandBuffer];
-      if (cmd == nil) {
-        co_return core::ErrorCode::render_failed;
-      }
-
-      MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-      rpd.colorAttachments[0].texture = dst_tex;
-      rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
-      rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-      id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-      if (enc == nil) {
-        co_return core::ErrorCode::render_failed;
-      }
-
-      const MTLViewport vp{0.0,
-                           0.0,
-                           static_cast<double>(out_desc.width),
-                           static_cast<double>(out_desc.height),
-                           0.0,
-                           1.0};
-      [enc setViewport:vp];
-      [enc setRenderPipelineState:program.pso];
-
-      if (program.ubo_size_bytes > 0U) {
-        const std::size_t ubo_len = static_cast<std::size_t>(program.ubo_size_bytes);
-        if (ubo_len <= kMaxInlineFragmentBytes) {
-          [enc setFragmentBytes:request.uniform_bytes.data()
-                         length:ubo_len
-                        atIndex:program.ubo_binding];
-        } else {
-          id<MTLBuffer> ubo_buf =
-              [device_ newBufferWithBytes:request.uniform_bytes.data()
-                                   length:ubo_len
-                                  options:MTLResourceStorageModeShared];
-          if (ubo_buf == nil) {
-            [enc endEncoding];
-            co_return core::ErrorCode::render_failed;
-          }
-          [enc setFragmentBuffer:ubo_buf offset:0 atIndex:program.ubo_binding];
+      // 超过 4KB 内联阈值的 UBO 在获取 batch_mutex 前分配，避免持锁期间分配 Metal 缓冲。
+      id<MTLBuffer> ubo_buf = nil;
+      if (program.ubo_size_bytes > kMaxInlineFragmentBytes) {
+        ubo_buf = [device_ newBufferWithBytes:request.uniform_bytes.data()
+                                       length:static_cast<std::size_t>(program.ubo_size_bytes)
+                                      options:MTLResourceStorageModeShared];
+        if (ubo_buf == nil) {
+          co_return core::ErrorCode::render_failed;
         }
       }
 
-      // 严格遵守 --msl-decoration-binding 1:1 槽位契约：texture(k) 与 sampler(k) 同下标绑定。
-      for (const hal::ShaderTextureBinding& b : request.textures) {
-        id<MTLTexture> tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(b.texture, 0);
-        id<MTLSamplerState> sampler =
-            samplers_[hal::sampler_filter_index(b.filter)][hal::sampler_address_index(b.address)];
-        [enc setFragmentTexture:tex atIndex:b.binding];
-        [enc setFragmentSamplerState:sampler atIndex:b.binding];
-      }
+      {
+        std::lock_guard<std::mutex> batch_lock(renderer_impl_.batch_mutex);
+        id<MTLCommandBuffer> cmd = renderer_impl_.begin_or_continue_batch_locked();
+        if (cmd == nil) {
+          co_return core::ErrorCode::render_failed;
+        }
 
-      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-      [enc endEncoding];
+        MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = dst_tex;
+        rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-      // 持有全部输入纹理与输出帧直到 GPU 完成，防止纹理池提前复用。
-      std::vector<core::FrameRef> held;
-      held.reserve(request.textures.size() + 1U);
-      for (const hal::ShaderTextureBinding& b : request.textures) {
-        held.push_back(b.texture);
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+        if (enc == nil) {
+          renderer_impl_.abort_empty_batch_locked();
+          co_return core::ErrorCode::render_failed;
+        }
+
+        const MTLViewport vp{0.0,
+                             0.0,
+                             static_cast<double>(out_desc.width),
+                             static_cast<double>(out_desc.height),
+                             0.0,
+                             1.0};
+        [enc setViewport:vp];
+        [enc setRenderPipelineState:program.pso];
+
+        if (program.ubo_size_bytes > 0U) {
+          const std::size_t ubo_len = static_cast<std::size_t>(program.ubo_size_bytes);
+          if (ubo_len <= kMaxInlineFragmentBytes) {
+            [enc setFragmentBytes:request.uniform_bytes.data()
+                           length:ubo_len
+                          atIndex:program.ubo_binding];
+          } else {
+            [enc setFragmentBuffer:ubo_buf offset:0 atIndex:program.ubo_binding];
+          }
+        }
+
+        // 严格遵守 --msl-decoration-binding 1:1 槽位契约：texture(k) 与 sampler(k) 同下标绑定。
+        for (const hal::ShaderTextureBinding& b : request.textures) {
+          id<MTLTexture> tex =
+              (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(b.texture, 0);
+          id<MTLSamplerState> sampler =
+              samplers_[hal::sampler_filter_index(b.filter)][hal::sampler_address_index(b.address)];
+          [enc setFragmentTexture:tex atIndex:b.binding];
+          [enc setFragmentSamplerState:sampler atIndex:b.binding];
+        }
+
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+
+        // 持有全部输入纹理与输出帧直到批次 GPU 完成，防止纹理池提前复用。
+        std::vector<core::FrameRef> held;
+        held.reserve(request.textures.size() + 1U);
+        for (const hal::ShaderTextureBinding& b : request.textures) {
+          held.push_back(b.texture);
+        }
+        held.push_back(out_frame);
+        seq = renderer_impl_.finish_batched_op_locked(std::move(held), async,
+                                                      /*force_flush=*/!async,
+                                                      async ? nullptr : done);
+        committed = true;
       }
-      held.push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
-      committed = true;
     }
 
     if (!committed) {
@@ -751,6 +764,7 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
 #endif
 
   MetalGpuContext& context_;
+  MetalRenderer::Impl& renderer_impl_;
   id<MTLDevice> device_ = nil;
   bool ready_ = false;
   id<MTLLibrary> vertex_library_ = nil;
@@ -771,8 +785,8 @@ class MetalCustomShaderRenderer final : public hal::ICustomShaderRenderer {
 }  // namespace
 
 std::unique_ptr<hal::ICustomShaderRenderer> create_metal_custom_shader_renderer(
-    MetalGpuContext& context, id<MTLDevice> device) {
-  auto renderer = std::make_unique<MetalCustomShaderRenderer>(context, device);
+    MetalGpuContext& context, MetalRenderer::Impl& renderer_impl, id<MTLDevice> device) {
+  auto renderer = std::make_unique<MetalCustomShaderRenderer>(context, renderer_impl, device);
   if (!renderer->ready()) {
     return nullptr;
   }

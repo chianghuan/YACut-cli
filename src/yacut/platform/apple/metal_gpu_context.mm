@@ -422,9 +422,30 @@ struct MetalGpuContext::Impl {
     return false;
   }
 
+  void flush_active_batch() noexcept {
+    std::lock_guard<std::mutex> lock(batch_hook_mutex);
+    if (batch_flush_hook) {
+      try {
+        batch_flush_hook();
+      } catch (...) {
+      }
+    }
+  }
+
+  void set_batch_flush_hook(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(batch_hook_mutex);
+    batch_flush_hook = std::move(hook);
+  }
+
+  void clear_batch_flush_hook() noexcept {
+    std::lock_guard<std::mutex> lock(batch_hook_mutex);
+    batch_flush_hook = nullptr;
+  }
+
   void clear_pools() noexcept {
-    // 释放纹理池与刷新 CVMetalTextureCache 前，先等 GPU timeline 到达，再等全部 CPU 侧
-    // addCompletedHandler（含渲染与 CAMetalLayer 上屏）释放完持有的 FrameRef。
+    // 释放纹理池与刷新 CVMetalTextureCache 前，先提交未刷新的命令批次并等 GPU timeline 到达，
+    // 再等全部 CPU 侧 addCompletedHandler（含渲染与 CAMetalLayer 上屏）释放完持有的 FrameRef。
+    flush_active_batch();
     static_cast<void>(wait_timeline(timeline_value.load(std::memory_order_acquire)));
     static_cast<void>(wait_completions_drained());
     std::lock_guard<std::mutex> lock(pools_mutex);
@@ -452,6 +473,7 @@ struct MetalGpuContext::Impl {
   }
 
   void trim_caches() noexcept {
+    flush_active_batch();
     // 非阻塞裁剪：仅销毁各池空闲链表中的保留纹理，绝不销毁 FrameBufferPool 实例本身，
     // 也不影响正在途（live_count > 0）的 GPU/CPU 帧引用。
     {
@@ -820,6 +842,9 @@ struct MetalGpuContext::Impl {
   // 提交序号在所有 GPU 提交点共享，必须单调且与 commit 顺序一致。
   std::atomic<std::uint64_t> timeline_value{0};
   std::shared_ptr<CompletionTracker> completion_tracker = std::make_shared<CompletionTracker>();
+  // 锁层级：readback_mutex -> batch_hook_mutex -> MetalRenderer::Impl::batch_mutex -> pools_mutex。
+  std::mutex batch_hook_mutex;
+  std::function<void()> batch_flush_hook;
   CVMetalTextureCacheRef cv_cache = nullptr;
   // 串行化 CVMetalTextureCache 创建与周期性 Flush，防止高频 Scrub 时僵尸 IOSurface 纹理滞留堆积。
   std::mutex cv_cache_mutex;
@@ -1078,6 +1103,24 @@ std::shared_ptr<void> MetalGpuContext::track_command_completion() noexcept {
   });
 }
 
+void MetalGpuContext::flush_active_batch() noexcept {
+  if (impl_ != nullptr) {
+    impl_->flush_active_batch();
+  }
+}
+
+void MetalGpuContext::set_batch_flush_hook(std::function<void()> hook) {
+  if (impl_ != nullptr) {
+    impl_->set_batch_flush_hook(std::move(hook));
+  }
+}
+
+void MetalGpuContext::clear_batch_flush_hook() noexcept {
+  if (impl_ != nullptr) {
+    impl_->clear_batch_flush_hook();
+  }
+}
+
 void* MetalGpuContext::native_device() const noexcept {
   return (__bridge void*)impl_->device;
 }
@@ -1102,6 +1145,7 @@ bool MetalGpuContext::wait_cpu(core::FrameSync sync) {
   if (impl_ == nullptr) {
     return true;
   }
+  impl_->flush_active_batch();
   return impl_->wait_timeline(sync.seq);
 }
 
@@ -1138,6 +1182,7 @@ core::Status MetalGpuContext::readback(const core::FrameRef& frame,
       target.uv_data == nullptr) {
     return core::ErrorCode::invalid_argument;
   }
+  impl_->flush_active_batch();
   const core::FrameSync sync = frame.sync();
   if (!sync.ready() && !wait_cpu(sync)) {
     return core::ErrorCode::render_failed;
@@ -1516,6 +1561,7 @@ core::Expected<core::FrameRef> MetalGpuContext::export_platform_buffer(
     return core::ErrorCode::render_failed;
   }
 
+  impl_->flush_active_batch();
   const core::FrameSync sync = frame.sync();
   if (!sync.ready() && !wait_cpu(sync)) {
     return core::ErrorCode::render_failed;

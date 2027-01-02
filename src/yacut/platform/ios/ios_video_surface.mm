@@ -610,6 +610,7 @@ core::Status IosVideoSurface::present_with_subtitle(
 
   core::Status submitted{};
   if (texture->kind == hal::TextureKind::native_texture) {
+    metal_ctx->flush_active_batch();
     submitted = pres->present_texture(
         texture->native_texture, metal_ctx->native_command_queue(), frame, rect.x, rect.y,
         rect.width, rect.height, metal_ctx->track_command_completion(), texture->color,

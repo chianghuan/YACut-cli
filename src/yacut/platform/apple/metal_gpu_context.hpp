@@ -11,6 +11,7 @@
 // 本头文件不含任何 Objective-C / Metal SDK 头文件，可被纯 C++ 编译单元包含。
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "yacut/core/executor/serial_executor.hpp"
@@ -64,6 +65,12 @@ class MetalGpuContext final : public hal::IGpuContext {
   // 追踪在途 Metal 命令缓冲的 CPU 侧 addCompletedHandler 生命周期：
   // 捕获返回的 RAII token 至 completion handler 末尾释放，确保 clear_pools() 与析构前全部回调归零。
   std::shared_ptr<void> track_command_completion() noexcept;
+
+  // 命令批处理刷新桥接：由 MetalRenderer 注册刷新钩子，供 wait_cpu / readback /
+  // export_platform_buffer / Skia VectorRenderer / CAMetalLayer 呈现器与析构路径在跨边界前提交活跃批次。
+  void flush_active_batch() noexcept;
+  void set_batch_flush_hook(std::function<void()> hook);
+  void clear_batch_flush_hook() noexcept;
 
   // 供同层 MetalRenderer 与 macOS CAMetalLayer 呈现器读取底层 Metal 对象（不透明指针）。
   void* native_device() const noexcept;

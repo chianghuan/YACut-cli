@@ -41,7 +41,6 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   auto done = std::move(prep.done);
 
   @autoreleasepool {
-    id<MTLCommandQueue> queue = prep.queue;
     id<MTLTexture> dst_tex = prep.dst_tex;
     id<MTLTexture> src_tex = prep.src_tex;
     id<MTLRenderPipelineState> pso = impl_->pso_color_grade[prep.fmt_idx];
@@ -49,25 +48,7 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
       co_return core::ErrorCode::render_failed;
     }
 
-    id<MTLCommandBuffer> cmd = [queue commandBuffer];
-    if (cmd == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-
-    MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    rpd.colorAttachments[0].texture = dst_tex;
-    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-    if (enc == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-
-    [enc setRenderPipelineState:pso];
-    [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
-    [enc setFragmentTexture:src_tex atIndex:0];
-
+    // 在获取 batch_mutex 之前完成 LUT 纹理上传与 Uniform 构建，严禁嵌套 lut_mutex。
     const core::BakedColorLut3D* active_lut =
         (request.apply_lut && request.color_lut != nullptr && request.color_lut->valid())
             ? request.color_lut.get()
@@ -75,9 +56,6 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     id<MTLTexture> lut_tex = impl_->ensure_color_lut_texture(active_lut);
     const bool lut_bound =
         (active_lut != nullptr && lut_tex != nil && lut_tex != impl_->dummy_lut_3d);
-    if (lut_tex != nil) {
-      [enc setFragmentTexture:lut_tex atIndex:1];
-    }
 
     ColorGradeUniformsCpu uniforms{};
     uniforms.wb_gain[0] = request.wb_gain[0];
@@ -117,15 +95,41 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
     }
     uniforms.flags = flags;
 
-    [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
+    {
+      std::lock_guard<std::mutex> batch_lock(impl_->batch_mutex);
+      id<MTLCommandBuffer> cmd = impl_->begin_or_continue_batch_locked();
+      if (cmd == nil) {
+        co_return core::ErrorCode::render_failed;
+      }
 
-    std::vector<core::FrameRef> held;
-    held.reserve(2);
-    held.push_back(request.input);
-    held.push_back(out_frame);
-    seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
+      MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+      rpd.colorAttachments[0].texture = dst_tex;
+      rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+      id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+      if (enc == nil) {
+        impl_->abort_empty_batch_locked();
+        co_return core::ErrorCode::render_failed;
+      }
+
+      [enc setRenderPipelineState:pso];
+      [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
+      [enc setFragmentTexture:src_tex atIndex:0];
+      if (lut_tex != nil) {
+        [enc setFragmentTexture:lut_tex atIndex:1];
+      }
+      [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+
+      std::vector<core::FrameRef> held;
+      held.reserve(2);
+      held.push_back(request.input);
+      held.push_back(out_frame);
+      seq = impl_->finish_batched_op_locked(std::move(held), async, /*force_flush=*/!async,
+                                            async ? nullptr : done);
+    }
   }
 
   if (async) {

@@ -151,6 +151,7 @@ core::Status DesktopVideoSurface::present_with_subtitle(
       }
     }
     if (metal_ctx != nullptr) {
+      metal_ctx->flush_active_batch();
       const core::Status submitted = window_.present_metal_texture(
           texture->native_texture, metal_ctx->native_command_queue(), frame, rect.x, rect.y,
           rect.width, rect.height, metal_ctx->track_command_completion(), texture->color,

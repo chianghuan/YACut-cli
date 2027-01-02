@@ -38,7 +38,7 @@ namespace yacut::platform::apple {
 
 // 由 metal_custom_shader_renderer.mm 实现，随 MetalRenderer::Impl 持有并在设备销毁前释放。
 std::unique_ptr<hal::ICustomShaderRenderer> create_metal_custom_shader_renderer(
-    MetalGpuContext& context, id<MTLDevice> device);
+    MetalGpuContext& context, MetalRenderer::Impl& renderer_impl, id<MTLDevice> device);
 
 inline constexpr std::array<hal::PixelFormat, 3> kOutputFormats{
     hal::PixelFormat::bgra8, hal::PixelFormat::rgba8, hal::PixelFormat::rgba16f};
@@ -158,14 +158,43 @@ struct MetalLut3DEntry {
 };
 
 struct MetalRenderer::Impl {
+  static constexpr std::uint32_t kMaxBatchOps = 16U;
+
+  enum class FlushReason : std::uint8_t {
+    idle_drain,
+    forced,
+  };
+
+  struct ActiveBatch {
+    id<MTLCommandBuffer> cmd = nil;
+    std::uint64_t reserved_seq = 0;
+    std::uint32_t op_count = 0;
+    std::vector<core::FrameRef> held_frames;
+    std::vector<std::shared_ptr<core::CallbackAwaiter>> waiters;
+  };
+
   explicit Impl(MetalGpuContext& ctx);
   ~Impl();
 
   id<MTLTexture> ensure_color_lut_texture(const core::BakedColorLut3D* lut) noexcept;
 
+  // 以下命令批处理辅助函数调用者须已持有 batch_mutex（锁层级：batch_hook_mutex -> batch_mutex）。
+  id<MTLCommandBuffer> begin_or_continue_batch_locked() noexcept;
+  void abort_empty_batch_locked() noexcept;
+  std::uint64_t finish_batched_op_locked(
+      std::vector<core::FrameRef> op_held, bool async, bool force_flush,
+      const std::shared_ptr<core::CallbackAwaiter>& done);
+  void flush_active_batch_locked(FlushReason reason) noexcept;
+  void flush_active_batch(FlushReason reason) noexcept;
+
+  MetalGpuContext& context;
   id<MTLDevice> device = nil;
   bool ready = false;
   std::atomic<std::int64_t> latency_ns{0};
+
+  mutable std::mutex batch_mutex;
+  ActiveBatch active_batch;
+  MetalBatchStats stats{};
 
   id<MTLLibrary> library = nil;
   id<MTLSamplerState> linear_sampler = nil;
@@ -242,38 +271,6 @@ inline core::ErrorCode prepare_metal_offscreen(
     return core::ErrorCode::render_failed;
   }
   return core::ErrorCode::none;
-}
-
-// 提交离屏渲染命令缓冲并挂接纹理生命周期保活 + MTLSharedEvent 时间线或同步完成回调。
-inline std::uint64_t commit_offscreen_command_buffer(
-    MetalGpuContext& context, id<MTLCommandBuffer> cmd,
-    std::vector<core::FrameRef> held_frames, bool async,
-    const std::shared_ptr<core::CallbackAwaiter>& done) {
-  struct CompletionState {
-    std::vector<core::FrameRef> frames;
-    std::shared_ptr<void> guard;
-    std::shared_ptr<core::CallbackAwaiter> awaiter;
-  };
-  auto state = std::make_shared<CompletionState>(CompletionState{
-      std::move(held_frames),
-      context.track_command_completion(),
-      async ? nullptr : done,
-  });
-  std::uint64_t seq = 0;
-  if (async) {
-    seq = context.next_timeline_value();
-    [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context.native_shared_event() value:seq];
-  }
-  [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-    state->frames.clear();
-    state->guard.reset();
-    if (state->awaiter != nullptr) {
-      auto aw = std::move(state->awaiter);
-      aw->complete();
-    }
-  }];
-  [cmd commit];
-  return seq;
 }
 
 // 离屏渲染完成后统一检查取消令牌并按需将纹理回读到 CPU 缓冲。

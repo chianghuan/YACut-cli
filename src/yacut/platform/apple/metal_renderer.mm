@@ -15,8 +15,11 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "yacut/core/coroutine/sync_wait.hpp"
+#include "yacut/core/executor/executor.hpp"
 #include "yacut/platform/apple/metal_color_convert_shaders.hpp"
 
 namespace yacut::platform::apple {
@@ -94,7 +97,7 @@ std::uint16_t metal_f32_to_f16(float value) noexcept {
 
 }  // namespace
 
-MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
+MetalRenderer::Impl::Impl(MetalGpuContext& ctx) : context(ctx) {
   @autoreleasepool {
     id<MTLDevice> dev = (__bridge id<MTLDevice>)ctx.native_device();
     if (dev == nil) {
@@ -180,7 +183,7 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
       }
     }
 
-    custom_shader = create_metal_custom_shader_renderer(ctx, device);
+    custom_shader = create_metal_custom_shader_renderer(ctx, *this, device);
 
     ready = (linear_sampler != nil && pso_nv12[0] != nil && pso_yuv420p[0] != nil &&
              pso_yuva[0] != nil && pso_rgb[0] != nil && pso_compose[0][0] != nil &&
@@ -192,10 +195,26 @@ MetalRenderer::Impl::Impl(MetalGpuContext& ctx) {
              pso_compose[2][0] != nil && pso_compose[2][3] != nil && pso_compose_blend[2] != nil &&
              pso_color_grade[2] != nil && pso_clahe_apply[2] != nil && cps_clahe_hist != nil &&
              cps_clahe_cdf != nil && custom_shader != nullptr);
+
+    if (ready && context.valid()) {
+      context.set_batch_flush_hook(
+          [this]() noexcept { flush_active_batch(FlushReason::forced); });
+      context.executor().set_on_drain_idle(
+          [this]() { flush_active_batch(FlushReason::idle_drain); });
+    }
   }
 }
 
 MetalRenderer::Impl::~Impl() {
+  context.executor().set_on_drain_idle(nullptr);
+  if (context.valid() && !context.executor().is_current()) {
+    auto barrier = [](core::SerialExecutor& ex) -> core::Task<void> {
+      co_await core::schedule_on(ex);
+    }(context.executor());
+    core::sync_wait(std::move(barrier));
+  }
+  context.clear_batch_flush_hook();
+  flush_active_batch(FlushReason::forced);
   @autoreleasepool {
     custom_shader.reset();
     for (std::size_t f = 0; f < kFormatCount; ++f) {
@@ -218,6 +237,113 @@ MetalRenderer::Impl::~Impl() {
     library = nil;
     device = nil;
   }
+}
+
+id<MTLCommandBuffer> MetalRenderer::Impl::begin_or_continue_batch_locked() noexcept {
+  if (active_batch.cmd != nil) {
+    return active_batch.cmd;
+  }
+  @autoreleasepool {
+    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context.native_command_queue();
+    if (queue == nil) {
+      return nil;
+    }
+    active_batch.cmd = [queue commandBuffer];
+    return active_batch.cmd;
+  }
+}
+
+void MetalRenderer::Impl::abort_empty_batch_locked() noexcept {
+  if (active_batch.op_count == 0U) {
+    @autoreleasepool {
+      active_batch.cmd = nil;
+    }
+    active_batch.reserved_seq = 0;
+    active_batch.held_frames.clear();
+    active_batch.waiters.clear();
+  }
+}
+
+std::uint64_t MetalRenderer::Impl::finish_batched_op_locked(
+    std::vector<core::FrameRef> op_held, bool async, bool force_flush,
+    const std::shared_ptr<core::CallbackAwaiter>& done) {
+  for (core::FrameRef& f : op_held) {
+    active_batch.held_frames.push_back(std::move(f));
+  }
+  if (async && active_batch.reserved_seq == 0 && context.timeline_available()) {
+    active_batch.reserved_seq = context.next_timeline_value();
+  }
+  ++active_batch.op_count;
+  ++stats.batched_ops_count;
+  const std::uint64_t seq = async ? active_batch.reserved_seq : 0;
+  if (done != nullptr) {
+    active_batch.waiters.push_back(done);
+  }
+  if (force_flush || active_batch.op_count >= kMaxBatchOps) {
+    flush_active_batch_locked(FlushReason::forced);
+  }
+  return seq;
+}
+
+void MetalRenderer::Impl::flush_active_batch_locked(FlushReason reason) noexcept {
+  if (active_batch.cmd == nil) {
+    return;
+  }
+  if (active_batch.op_count == 0U) {
+    abort_empty_batch_locked();
+    return;
+  }
+  @autoreleasepool {
+    id<MTLCommandBuffer> cmd = active_batch.cmd;
+    const std::uint64_t reserved_seq = active_batch.reserved_seq;
+    std::vector<core::FrameRef> held_frames = std::move(active_batch.held_frames);
+    std::vector<std::shared_ptr<core::CallbackAwaiter>> waiters = std::move(active_batch.waiters);
+
+    active_batch.cmd = nil;
+    active_batch.reserved_seq = 0;
+    active_batch.op_count = 0;
+    active_batch.held_frames.clear();
+    active_batch.waiters.clear();
+
+    struct BatchCompletionState {
+      std::vector<core::FrameRef> frames;
+      std::shared_ptr<void> guard;
+      std::vector<std::shared_ptr<core::CallbackAwaiter>> waiters;
+    };
+    auto state = std::make_shared<BatchCompletionState>(BatchCompletionState{
+        std::move(held_frames),
+        context.track_command_completion(),
+        std::move(waiters),
+    });
+
+    if (reserved_seq > 0 && context.timeline_available()) {
+      [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context.native_shared_event()
+                       value:reserved_seq];
+    }
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+      state->frames.clear();
+      state->guard.reset();
+      auto local_waiters = std::move(state->waiters);
+      for (auto& aw : local_waiters) {
+        if (aw != nullptr) {
+          aw->complete();
+        }
+      }
+    }];
+    [cmd commit];
+
+    ++stats.submit_count;
+    if (reason == FlushReason::idle_drain) {
+      ++stats.idle_flush_count;
+    } else {
+      ++stats.forced_flush_count;
+    }
+  }
+}
+
+void MetalRenderer::Impl::flush_active_batch(FlushReason reason) noexcept {
+  std::lock_guard<std::mutex> lock(batch_mutex);
+  flush_active_batch_locked(reason);
 }
 
 id<MTLTexture> MetalRenderer::Impl::ensure_color_lut_texture(
@@ -299,11 +425,13 @@ hal::ICustomShaderRenderer* MetalRenderer::custom_shader_renderer() noexcept {
 }
 
 void MetalRenderer::reset_pools() noexcept {
+  context_.flush_active_batch();
   reset_metal_vector_renderer(vector_renderer_.get());
   context_.clear_pools();
 }
 
 void MetalRenderer::trim_caches() noexcept {
+  context_.flush_active_batch();
   trim_metal_vector_renderer(vector_renderer_.get());
   context_.trim_caches();
   if (impl_ != nullptr) {
@@ -312,6 +440,22 @@ void MetalRenderer::trim_caches() noexcept {
       impl_->lut3d_cache.clear();
     }
   }
+}
+
+MetalBatchStats MetalRenderer::batch_stats() const noexcept {
+  if (impl_ == nullptr) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(impl_->batch_mutex);
+  return impl_->stats;
+}
+
+void MetalRenderer::reset_batch_stats() noexcept {
+  if (impl_ == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->batch_mutex);
+  impl_->stats = {};
 }
 
 hal::IMaskRenderer* MetalRenderer::mask_renderer() noexcept {

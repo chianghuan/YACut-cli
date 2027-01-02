@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
+#include "yacut/core/coroutine/callback_awaiter.hpp"
 #include "yacut/core/coroutine/sync_wait.hpp"
+#include "yacut/core/executor/executor.hpp"
 #include "yacut/core/runtime/buffer_pool.hpp"
 #include "yacut/core/runtime/video_result.hpp"
 #include "yacut/core/runtime/video_token.hpp"
@@ -218,4 +225,380 @@ TEST(MetalRenderer, PremultipliedTransparentCanvasPreservesAlpha) {
   EXPECT_NEAR(p[0], 0, 2);
   EXPECT_NEAR(p[2], 100, 3);
   EXPECT_NEAR(p[3], 128, 2);
+}
+
+TEST(MetalRenderer, ConsecutiveGpuOpsBatchIntoSingleSubmitAndMatchPixels) {
+  MetalRenderer renderer;
+  if (!renderer.valid() || !renderer.metal_context().timeline_available()) {
+    return;
+  }
+
+  constexpr std::uint32_t kW = 16;
+  constexpr std::uint32_t kH = 16;
+  std::vector<std::uint8_t> src(static_cast<std::size_t>(kW) * kH * 4U);
+  for (std::size_t i = 0; i < static_cast<std::size_t>(kW) * kH; ++i) {
+    src[i * 4 + 0] = 40;   // B
+    src[i * 4 + 1] = 120;  // G
+    src[i * 4 + 2] = 200;  // R
+    src[i * 4 + 3] = 255;  // A
+  }
+  ExternalTexture ext;
+  ext.native_handle = src.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = kW;
+  ext.height = kH;
+  ext.color = working_color();
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  renderer.reset_batch_stats();
+
+  auto chain_task = [&]() -> yacut::core::Task<yacut::core::Expected<FrameRef>> {
+    co_await yacut::core::schedule_on(renderer.context().executor());
+
+    // Pass 1: ColorConvert (BGRA8 -> BGRA8 native_texture)
+    ColorConvertRequest cc_req;
+    cc_req.input = imported.value().frame;
+    cc_req.output_width = kW;
+    cc_req.output_height = kH;
+    cc_req.output_format = PixelFormat::bgra8;
+    cc_req.output_color = working_color();
+    auto r1 = co_await renderer.color_convert_renderer()->render(cc_req, VideoToken{});
+    if (!r1.has_value()) {
+      co_return r1.error();
+    }
+
+    // Pass 2: ColorGrade (identity WB)
+    yacut::hal::ColorGradeRequest cg_req;
+    cg_req.input = r1.value().frame;
+    cg_req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+    cg_req.output_color = working_color();
+    cg_req.apply_wb = true;
+    cg_req.wb_gain = {1.0F, 1.0F, 1.0F};
+    auto r2 = co_await renderer.color_grade_renderer()->render(cg_req, VideoToken{});
+    if (!r2.has_value()) {
+      co_return r2.error();
+    }
+
+    // Pass 3: CLAHE with strength=0 (verifies Render -> Compute -> Render inside one command buffer)
+    yacut::hal::ClaheRequest clahe_req;
+    clahe_req.input = r2.value().frame;
+    clahe_req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+    clahe_req.output_color = working_color();
+    clahe_req.strength = 0.0F;
+    auto r3 = co_await renderer.clahe_renderer()->render(clahe_req, VideoToken{});
+    if (!r3.has_value()) {
+      co_return r3.error();
+    }
+
+    // Pass 4: Compositor (1 layer, native_texture)
+    RenderLayer layer;
+    layer.texture = r3.value().frame;
+    std::array<RenderLayer, 1> layers{layer};
+    RenderRequest comp_req;
+    comp_req.layers = layers;
+    comp_req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+    comp_req.output_color = working_color();
+    auto r4 = co_await renderer.compositor_renderer()->render(comp_req, VideoToken{});
+    if (!r4.has_value()) {
+      co_return r4.error();
+    }
+    co_return r4.value().frame;
+  };
+
+  auto final_frame = yacut::core::sync_wait(chain_task());
+  ASSERT_TRUE(final_frame.has_value());
+  ASSERT_TRUE(final_frame.value().valid());
+
+  const auto stats = renderer.batch_stats();
+  EXPECT_EQ(stats.batched_ops_count, 4U);
+  EXPECT_EQ(stats.submit_count, 1U);
+  EXPECT_EQ(stats.idle_flush_count, 1U);
+
+  const auto px = readback_texture(renderer, final_frame.value(), kW, kH);
+  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW) * kH * 4U);
+  EXPECT_NEAR(px[0], 40, 3);
+  EXPECT_NEAR(px[1], 120, 3);
+  EXPECT_NEAR(px[2], 200, 3);
+  EXPECT_EQ(px[3], 255);
+}
+
+TEST(MetalRenderer, IdleDrainFlushesImmediatelyWithoutStallingBehindSlowNonGpuOp) {
+  MetalRenderer renderer;
+  if (!renderer.valid() || !renderer.metal_context().timeline_available()) {
+    return;
+  }
+
+  constexpr std::uint32_t kW = 8;
+  constexpr std::uint32_t kH = 8;
+  std::vector<std::uint8_t> src(static_cast<std::size_t>(kW) * kH * 4U);
+  for (std::size_t i = 0; i < static_cast<std::size_t>(kW) * kH; ++i) {
+    src[i * 4 + 0] = 80;
+    src[i * 4 + 1] = 160;
+    src[i * 4 + 2] = 240;
+    src[i * 4 + 3] = 255;
+  }
+  ExternalTexture ext;
+  ext.native_handle = src.data();
+  ext.kind = TextureKind::cpu_buffer;
+  ext.format = PixelFormat::bgra8;
+  ext.width = kW;
+  ext.height = kH;
+  ext.color = working_color();
+  auto imported = renderer.context().import_texture(ext);
+  ASSERT_TRUE(imported.has_value());
+
+  renderer.reset_batch_stats();
+
+  std::mutex gate_mu;
+  std::condition_variable gate_cv;
+  bool slow_op_entered = false;
+  bool release_slow_op = false;
+  std::thread slow_worker;
+
+  auto gated_task = [&]() -> yacut::core::Task<yacut::core::Expected<FrameRef>> {
+    co_await yacut::core::schedule_on(renderer.context().executor());
+
+    ColorConvertRequest cc_req;
+    cc_req.input = imported.value().frame;
+    cc_req.output_width = kW;
+    cc_req.output_height = kH;
+    cc_req.output_format = PixelFormat::bgra8;
+    cc_req.output_color = working_color();
+    auto r1 = co_await renderer.color_convert_renderer()->render(cc_req, VideoToken{});
+    if (!r1.has_value()) {
+      co_return r1.error();
+    }
+
+    RenderLayer layer;
+    layer.texture = r1.value().frame;
+    std::array<RenderLayer, 1> layers{layer};
+    RenderRequest comp_req;
+    comp_req.layers = layers;
+    comp_req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+    comp_req.output_color = working_color();
+    auto r2 = co_await renderer.compositor_renderer()->render(comp_req, VideoToken{});
+    if (!r2.has_value()) {
+      co_return r2.error();
+    }
+
+    auto slow_done = std::make_shared<yacut::core::CallbackAwaiter>(&renderer.context().executor());
+    slow_worker = std::thread([&gate_mu, &gate_cv, &slow_op_entered, &release_slow_op, slow_done]() {
+      {
+        std::unique_lock<std::mutex> lock(gate_mu);
+        slow_op_entered = true;
+        gate_cv.notify_all();
+        gate_cv.wait(lock, [&release_slow_op]() { return release_slow_op; });
+      }
+      slow_done->complete();
+    });
+    co_await *slow_done;
+
+    layer.texture = r2.value().frame;
+    auto r3 = co_await renderer.compositor_renderer()->render(comp_req, VideoToken{});
+    if (!r3.has_value()) {
+      co_return r3.error();
+    }
+    co_return r3.value().frame;
+  };
+
+  yacut::core::Expected<FrameRef> task_result = yacut::core::ErrorCode::not_ready;
+  std::thread runner([&]() { task_result = yacut::core::sync_wait(gated_task()); });
+
+  {
+    std::unique_lock<std::mutex> lock(gate_mu);
+    ASSERT_TRUE(gate_cv.wait_for(lock, std::chrono::seconds(5),
+                                 [&slow_op_entered]() { return slow_op_entered; }));
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  yacut::platform::apple::MetalBatchStats mid_stats{};
+  while (std::chrono::steady_clock::now() < deadline) {
+    mid_stats = renderer.batch_stats();
+    if (mid_stats.idle_flush_count >= 1U) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_EQ(mid_stats.batched_ops_count, 2U);
+  EXPECT_EQ(mid_stats.submit_count, 1U);
+  EXPECT_EQ(mid_stats.idle_flush_count, 1U);
+
+  {
+    std::lock_guard<std::mutex> lock(gate_mu);
+    release_slow_op = true;
+  }
+  gate_cv.notify_all();
+
+  runner.join();
+  if (slow_worker.joinable()) {
+    slow_worker.join();
+  }
+
+  ASSERT_TRUE(task_result.has_value());
+  const auto end_stats = renderer.batch_stats();
+  EXPECT_EQ(end_stats.batched_ops_count, 3U);
+  EXPECT_EQ(end_stats.submit_count, 2U);
+  EXPECT_EQ(end_stats.idle_flush_count, 2U);
+
+  const auto px = readback_texture(renderer, task_result.value(), kW, kH);
+  ASSERT_EQ(px.size(), static_cast<std::size_t>(kW) * kH * 4U);
+  EXPECT_NEAR(px[0], 80, 3);
+  EXPECT_NEAR(px[1], 160, 3);
+  EXPECT_NEAR(px[2], 240, 3);
+  EXPECT_EQ(px[3], 255);
+}
+
+TEST(MetalRenderer, ReadbackWaitCpuCpuBufferErrorAndTeardownFlushCleanly) {
+  constexpr std::uint32_t kW = 8;
+  constexpr std::uint32_t kH = 8;
+  std::vector<std::uint8_t> src(static_cast<std::size_t>(kW) * kH * 4U);
+  for (std::size_t i = 0; i < static_cast<std::size_t>(kW) * kH; ++i) {
+    src[i * 4 + 0] = 55;
+    src[i * 4 + 1] = 135;
+    src[i * 4 + 2] = 215;
+    src[i * 4 + 3] = 255;
+  }
+
+  {
+    MetalRenderer renderer;
+    if (!renderer.valid() || !renderer.metal_context().timeline_available()) {
+      return;
+    }
+
+    ExternalTexture ext;
+    ext.native_handle = src.data();
+    ext.kind = TextureKind::cpu_buffer;
+    ext.format = PixelFormat::bgra8;
+    ext.width = kW;
+    ext.height = kH;
+    ext.color = working_color();
+    auto imported = renderer.context().import_texture(ext);
+    ASSERT_TRUE(imported.has_value());
+
+    renderer.reset_batch_stats();
+
+    struct BoundaryOutcome {
+      bool ok = false;
+      yacut::platform::apple::MetalBatchStats before_rb{};
+      yacut::platform::apple::MetalBatchStats after_rb{};
+      yacut::platform::apple::MetalBatchStats before_wait{};
+      yacut::platform::apple::MetalBatchStats after_wait{};
+      yacut::platform::apple::MetalBatchStats cpu_stats{};
+      std::array<std::uint8_t, 4> rb_pixel{};
+      std::array<std::uint8_t, 4> cpu_pixel{};
+      bool wait_ok = false;
+      bool bad_failed = false;
+      yacut::core::ErrorCode bad_err = yacut::core::ErrorCode::none;
+    };
+
+    auto boundary_task = [&]() -> yacut::core::Task<BoundaryOutcome> {
+      BoundaryOutcome out{};
+      co_await yacut::core::schedule_on(renderer.context().executor());
+
+      RenderLayer layer;
+      layer.texture = imported.value().frame;
+      std::array<RenderLayer, 1> layers{layer};
+      RenderRequest req;
+      req.layers = layers;
+      req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, kW, kH};
+      req.output_color = working_color();
+
+      auto r1 = co_await renderer.compositor_renderer()->render(req, VideoToken{});
+      if (!r1.has_value()) {
+        co_return out;
+      }
+      out.before_rb = renderer.batch_stats();
+
+      std::vector<std::uint8_t> rb_px(static_cast<std::size_t>(kW) * kH * 4U, 0);
+      ReadbackTarget target{rb_px.data(), 0, kW, kH, PixelFormat::bgra8};
+      if (!renderer.context().readback(r1.value().frame, target).ok()) {
+        co_return out;
+      }
+      out.rb_pixel = {rb_px[0], rb_px[1], rb_px[2], rb_px[3]};
+      out.after_rb = renderer.batch_stats();
+
+      auto r2 = co_await renderer.compositor_renderer()->render(req, VideoToken{});
+      if (!r2.has_value()) {
+        co_return out;
+      }
+      out.before_wait = renderer.batch_stats();
+      out.wait_ok = renderer.context().wait_cpu(r2.value().frame.sync());
+      out.after_wait = renderer.batch_stats();
+
+      renderer.reset_batch_stats();
+      ColorConvertRequest cc_req;
+      cc_req.input = imported.value().frame;
+      cc_req.output_width = kW;
+      cc_req.output_height = kH;
+      cc_req.output_format = PixelFormat::bgra8;
+      cc_req.output_color = working_color();
+      auto r3 = co_await renderer.color_convert_renderer()->render(cc_req, VideoToken{});
+      if (!r3.has_value()) {
+        co_return out;
+      }
+
+      RenderLayer cpu_layer;
+      cpu_layer.texture = r3.value().frame;
+      std::array<RenderLayer, 1> cpu_layers{cpu_layer};
+      RenderRequest cpu_req;
+      cpu_req.layers = cpu_layers;
+      cpu_req.output = TextureDescriptor{TextureKind::cpu_buffer, PixelFormat::bgra8, kW, kH};
+      cpu_req.output_color = working_color();
+      auto r4 = co_await renderer.compositor_renderer()->render(cpu_req, VideoToken{});
+      if (!r4.has_value()) {
+        co_return out;
+      }
+      out.cpu_stats = renderer.batch_stats();
+
+      const auto* gtex = r4.value().frame.as<GpuTexture>();
+      if (gtex == nullptr || gtex->native_texture == nullptr) {
+        co_return out;
+      }
+      const auto* cpu_px = static_cast<const std::uint8_t*>(gtex->native_texture);
+      out.cpu_pixel = {cpu_px[0], cpu_px[1], cpu_px[2], cpu_px[3]};
+
+      auto r5 = co_await renderer.compositor_renderer()->render(req, VideoToken{});
+      if (!r5.has_value()) {
+        co_return out;
+      }
+      RenderRequest bad_req;
+      bad_req.output = TextureDescriptor{TextureKind::native_texture, PixelFormat::bgra8, 0, 0};
+      auto bad_res = co_await renderer.compositor_renderer()->render(bad_req, VideoToken{});
+      out.bad_failed = !bad_res.has_value();
+      if (out.bad_failed) {
+        out.bad_err = bad_res.error();
+      }
+      out.ok = true;
+      co_return out;
+    };
+
+    const BoundaryOutcome res = yacut::core::sync_wait(boundary_task());
+    ASSERT_TRUE(res.ok);
+    EXPECT_EQ(res.before_rb.batched_ops_count, 1U);
+    EXPECT_EQ(res.before_rb.submit_count, 0U);
+    EXPECT_NEAR(res.rb_pixel[0], 55, 3);
+    EXPECT_NEAR(res.rb_pixel[1], 135, 3);
+    EXPECT_NEAR(res.rb_pixel[2], 215, 3);
+    EXPECT_EQ(res.rb_pixel[3], 255);
+    EXPECT_EQ(res.after_rb.submit_count, 1U);
+    EXPECT_EQ(res.after_rb.forced_flush_count, 1U);
+
+    EXPECT_EQ(res.before_wait.submit_count, 1U);
+    EXPECT_TRUE(res.wait_ok);
+    EXPECT_EQ(res.after_wait.submit_count, 2U);
+    EXPECT_EQ(res.after_wait.forced_flush_count, 2U);
+
+    EXPECT_EQ(res.cpu_stats.batched_ops_count, 2U);
+    EXPECT_EQ(res.cpu_stats.submit_count, 1U);
+    EXPECT_EQ(res.cpu_stats.forced_flush_count, 1U);
+    EXPECT_NEAR(res.cpu_pixel[0], 55, 3);
+    EXPECT_NEAR(res.cpu_pixel[1], 135, 3);
+    EXPECT_NEAR(res.cpu_pixel[2], 215, 3);
+    EXPECT_EQ(res.cpu_pixel[3], 255);
+
+    EXPECT_TRUE(res.bad_failed);
+    EXPECT_EQ(res.bad_err, yacut::core::ErrorCode::invalid_argument);
+  }
 }

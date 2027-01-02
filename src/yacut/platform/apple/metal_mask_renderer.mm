@@ -200,12 +200,12 @@ bool resolve_metal_mask_layer(const hal::RenderLayer& layer, __strong id<MTLText
 
 class MetalMaskRenderer final : public hal::IMaskRenderer {
  public:
-  MetalMaskRenderer(MetalGpuContext& context, id<MTLDevice> device,
-                    id<MTLSamplerState> linear_sampler, std::atomic<std::int64_t>& latency_ns)
+  MetalMaskRenderer(MetalGpuContext& context, MetalRenderer::Impl& renderer_impl)
       : context_(context),
-        device_(device),
-        linear_sampler_(linear_sampler),
-        latency_ns_(latency_ns) {
+        renderer_impl_(renderer_impl),
+        device_(renderer_impl.device),
+        linear_sampler_(renderer_impl.linear_sampler),
+        latency_ns_(renderer_impl.latency_ns) {
     @autoreleasepool {
       if (device_ == nil || linear_sampler_ == nil) {
         return;
@@ -338,15 +338,9 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
     bool committed = false;
 
     @autoreleasepool {
-      id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context_.native_command_queue();
       id<MTLTexture> dst_tex =
           (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(out_frame, 0);
-      if (queue == nil || dst_tex == nil) {
-        co_return core::ErrorCode::render_failed;
-      }
-
-      id<MTLCommandBuffer> cmd = [queue commandBuffer];
-      if (cmd == nil) {
+      if (context_.native_command_queue() == nullptr || dst_tex == nil) {
         co_return core::ErrorCode::render_failed;
       }
 
@@ -354,43 +348,54 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
           content_active && (matte_active || request.mode == hal::MaskMode::inv_alpha ||
                              request.mode == hal::MaskMode::inv_luma);
 
-      MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-      rpd.colorAttachments[0].texture = dst_tex;
-      rpd.colorAttachments[0].loadAction =
-          should_draw ? MTLLoadActionDontCare : MTLLoadActionClear;
-      rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+      {
+        std::lock_guard<std::mutex> batch_lock(renderer_impl_.batch_mutex);
+        id<MTLCommandBuffer> cmd = renderer_impl_.begin_or_continue_batch_locked();
+        if (cmd == nil) {
+          co_return core::ErrorCode::render_failed;
+        }
 
-      id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-      if (enc == nil) {
-        co_return core::ErrorCode::render_failed;
-      }
+        MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+        rpd.colorAttachments[0].texture = dst_tex;
+        rpd.colorAttachments[0].loadAction =
+            should_draw ? MTLLoadActionDontCare : MTLLoadActionClear;
+        rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-      if (should_draw) {
-        // 若单路纹理未提供（如 inv_alpha 下空蒙版），将其绑定到另一有效纹理槽位，由 flags 屏蔽采样。
-        id<MTLTexture> bound_content = content_tex != nil ? content_tex : matte_tex;
-        id<MTLTexture> bound_matte = matte_tex != nil ? matte_tex : content_tex;
-        const std::size_t fmt_idx = format_index(out_desc.format);
-        [enc setRenderPipelineState:pso_[fmt_idx]];
-        [enc setFragmentSamplerState:linear_sampler_ atIndex:0];
-        [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-        [enc setFragmentTexture:bound_content atIndex:0];
-        [enc setFragmentTexture:bound_matte atIndex:1];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-      }
-      [enc endEncoding];
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+        if (enc == nil) {
+          renderer_impl_.abort_empty_batch_locked();
+          co_return core::ErrorCode::render_failed;
+        }
 
-      std::vector<core::FrameRef> held;
-      held.reserve(3U);
-      if (request.content.texture.valid()) {
-        held.push_back(request.content.texture);
+        if (should_draw) {
+          // 若单路纹理未提供（如 inv_alpha 下空蒙版），将其绑定到另一有效纹理槽位，由 flags 屏蔽采样。
+          id<MTLTexture> bound_content = content_tex != nil ? content_tex : matte_tex;
+          id<MTLTexture> bound_matte = matte_tex != nil ? matte_tex : content_tex;
+          const std::size_t fmt_idx = format_index(out_desc.format);
+          [enc setRenderPipelineState:pso_[fmt_idx]];
+          [enc setFragmentSamplerState:linear_sampler_ atIndex:0];
+          [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+          [enc setFragmentTexture:bound_content atIndex:0];
+          [enc setFragmentTexture:bound_matte atIndex:1];
+          [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        }
+        [enc endEncoding];
+
+        std::vector<core::FrameRef> held;
+        held.reserve(3U);
+        if (request.content.texture.valid()) {
+          held.push_back(request.content.texture);
+        }
+        if (request.matte.texture.valid()) {
+          held.push_back(request.matte.texture);
+        }
+        held.push_back(out_frame);
+        seq = renderer_impl_.finish_batched_op_locked(std::move(held), async,
+                                                      /*force_flush=*/!async,
+                                                      async ? nullptr : done);
+        committed = true;
       }
-      if (request.matte.texture.valid()) {
-        held.push_back(request.matte.texture);
-      }
-      held.push_back(out_frame);
-      seq = commit_offscreen_command_buffer(context_, cmd, std::move(held), async, done);
-      committed = true;
     }
 
     if (!committed) {
@@ -415,6 +420,7 @@ class MetalMaskRenderer final : public hal::IMaskRenderer {
 
  private:
   MetalGpuContext& context_;
+  MetalRenderer::Impl& renderer_impl_;
   id<MTLDevice> device_ = nil;
   id<MTLLibrary> library_ = nil;
   id<MTLSamplerState> linear_sampler_ = nil;
@@ -429,8 +435,7 @@ std::unique_ptr<hal::IMaskRenderer> MetalRenderer::create_mask_renderer() {
   if (!valid() || impl_ == nullptr) {
     return nullptr;
   }
-  auto renderer = std::make_unique<MetalMaskRenderer>(context_, impl_->device,
-                                                      impl_->linear_sampler, impl_->latency_ns);
+  auto renderer = std::make_unique<MetalMaskRenderer>(context_, *impl_);
   if (!renderer->valid()) {
     return nullptr;
   }

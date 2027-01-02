@@ -178,6 +178,8 @@ class MetalVectorRenderer final : public hal::IVectorRenderer {
         co_return core::ErrorCode::render_failed;
       }
 
+      // 在 Skia 提交独立命令缓冲与推进 MTLSharedEvent 前刷新活跃批处理，保证 FIFO 顺序与时间线严格单调。
+      context_.flush_active_batch();
       gr_context_->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
       surface.reset();
 

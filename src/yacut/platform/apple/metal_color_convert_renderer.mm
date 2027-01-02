@@ -154,16 +154,17 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
   bool committed = false;
 
   @autoreleasepool {
-    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)context_.native_command_queue();
     id<MTLTexture> dst_tex = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(out_frame, 0);
-    if (queue == nil || dst_tex == nil) {
+    if (context_.native_command_queue() == nullptr || dst_tex == nil) {
       co_return core::ErrorCode::render_failed;
     }
 
     const std::size_t fmt_idx = format_index(request.output_format);
     id<MTLRenderPipelineState> pso = nil;
+    std::size_t plane_bind_count = 1;
     if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {
       pso = impl_->pso_nv12[fmt_idx];
+      plane_bind_count = 2;
     } else if (in_tex->format == hal::PixelFormat::yuv420p ||
                in_tex->format == hal::PixelFormat::yuv422p ||
                in_tex->format == hal::PixelFormat::yuv444p ||
@@ -171,6 +172,7 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
                in_tex->format == hal::PixelFormat::yuv422p10le ||
                in_tex->format == hal::PixelFormat::yuv444p10le) {
       pso = impl_->pso_yuv420p[fmt_idx];
+      plane_bind_count = 3;
     } else if (in_tex->format == hal::PixelFormat::yuva420p ||
                in_tex->format == hal::PixelFormat::yuva422p ||
                in_tex->format == hal::PixelFormat::yuva444p ||
@@ -178,39 +180,31 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
                in_tex->format == hal::PixelFormat::yuva422p10le ||
                in_tex->format == hal::PixelFormat::yuva444p10le) {
       pso = impl_->pso_yuva[fmt_idx];
+      plane_bind_count = 4;
     } else {
       pso = impl_->pso_rgb[fmt_idx];
+      plane_bind_count = 1;
     }
     if (pso == nil) {
       co_return core::ErrorCode::render_failed;
     }
 
-    id<MTLCommandBuffer> cmd = [queue commandBuffer];
-    if (cmd == nil) {
-      co_return core::ErrorCode::render_failed;
+    // 在获取 batch_mutex 之前完成全部输入平面纹理校验、LUT 纹理准备与 Uniform 构建，
+    // 严格遵守锁层级并确保不会在共享 MTLCommandBuffer 上留下半编码状态。
+    std::array<id<MTLTexture>, 4> src_planes{nil, nil, nil, nil};
+    for (std::size_t p = 0; p < plane_bind_count; ++p) {
+      src_planes[p] = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, p);
+      if (src_planes[p] == nil) {
+        co_return core::ErrorCode::render_failed;
+      }
     }
-
-    MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-    rpd.colorAttachments[0].texture = dst_tex;
-    rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-    if (enc == nil) {
-      co_return core::ErrorCode::render_failed;
-    }
-
-    [enc setRenderPipelineState:pso];
-    [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
 
     const core::BakedColorLut3D* active_lut =
         (request.color_lut != nullptr && request.color_lut->valid()) ? request.color_lut.get()
                                                                      : nullptr;
     id<MTLTexture> lut_tex = impl_->ensure_color_lut_texture(active_lut);
-    const bool lut_bound = (active_lut != nullptr && lut_tex != nil && lut_tex != impl_->dummy_lut_3d);
-    if (lut_tex != nil) {
-      [enc setFragmentTexture:lut_tex atIndex:4];
-    }
+    const bool lut_bound =
+        (active_lut != nullptr && lut_tex != nil && lut_tex != impl_->dummy_lut_3d);
 
     const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
                                 out_gpu->color.transfer == hal::TransferFunction::linear);
@@ -218,90 +212,47 @@ core::Task<core::Expected<hal::RenderResult>> MetalRenderer::render(
         in_tex->color, out_gpu->color, in_tex->format, request.hdr_metadata, request.rotation_cw,
         request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear,
         lut_bound ? active_lut : nullptr);
-    [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
 
-    if (in_tex->format == hal::PixelFormat::nv12 || in_tex->format == hal::PixelFormat::p010) {
-      id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
-      id<MTLTexture> tuv =
-          (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
-      if (ty == nil || tuv == nil) {
-        [enc endEncoding];
+    {
+      std::lock_guard<std::mutex> batch_lock(impl_->batch_mutex);
+      id<MTLCommandBuffer> cmd = impl_->begin_or_continue_batch_locked();
+      if (cmd == nil) {
         co_return core::ErrorCode::render_failed;
       }
-      [enc setFragmentTexture:ty atIndex:0];
-      [enc setFragmentTexture:tuv atIndex:1];
-    } else if (in_tex->format == hal::PixelFormat::yuv420p ||
-               in_tex->format == hal::PixelFormat::yuv422p ||
-               in_tex->format == hal::PixelFormat::yuv444p ||
-               in_tex->format == hal::PixelFormat::yuv420p10le ||
-               in_tex->format == hal::PixelFormat::yuv422p10le ||
-               in_tex->format == hal::PixelFormat::yuv444p10le) {
-      id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
-      id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
-      id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);
-      if (ty == nil || tu == nil || tv == nil) {
-        [enc endEncoding];
+
+      MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+      rpd.colorAttachments[0].texture = dst_tex;
+      rpd.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+      id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+      if (enc == nil) {
+        impl_->abort_empty_batch_locked();
         co_return core::ErrorCode::render_failed;
       }
-      [enc setFragmentTexture:ty atIndex:0];
-      [enc setFragmentTexture:tu atIndex:1];
-      [enc setFragmentTexture:tv atIndex:2];
-    } else if (in_tex->format == hal::PixelFormat::yuva420p ||
-               in_tex->format == hal::PixelFormat::yuva422p ||
-               in_tex->format == hal::PixelFormat::yuva444p ||
-               in_tex->format == hal::PixelFormat::yuva420p10le ||
-               in_tex->format == hal::PixelFormat::yuva422p10le ||
-               in_tex->format == hal::PixelFormat::yuva444p10le) {
-      id<MTLTexture> ty = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
-      id<MTLTexture> tu = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 1);
-      id<MTLTexture> tv = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 2);
-      id<MTLTexture> ta = (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 3);
-      if (ty == nil || tu == nil || tv == nil || ta == nil) {
-        [enc endEncoding];
-        co_return core::ErrorCode::render_failed;
+
+      [enc setRenderPipelineState:pso];
+      [enc setFragmentSamplerState:impl_->linear_sampler atIndex:0];
+      if (lut_tex != nil) {
+        [enc setFragmentTexture:lut_tex atIndex:4];
       }
-      [enc setFragmentTexture:ty atIndex:0];
-      [enc setFragmentTexture:tu atIndex:1];
-      [enc setFragmentTexture:tv atIndex:2];
-      [enc setFragmentTexture:ta atIndex:3];
-    } else {
-      id<MTLTexture> trgb =
-          (__bridge id<MTLTexture>)MetalGpuContext::plane_texture(request.input, 0);
-      if (trgb == nil) {
-        [enc endEncoding];
-        co_return core::ErrorCode::render_failed;
+      [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+      for (std::size_t p = 0; p < plane_bind_count; ++p) {
+        [enc setFragmentTexture:src_planes[p] atIndex:p];
       }
-      [enc setFragmentTexture:trgb atIndex:0];
+
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+
+      // 输入与输出各多持一份引用直到批次命令缓冲完成，避免纹理池在 GPU 读写期间复用纹理。
+      std::vector<core::FrameRef> held;
+      held.reserve(2);
+      held.push_back(request.input);
+      held.push_back(out_frame);
+      seq = impl_->finish_batched_op_locked(std::move(held), async, /*force_flush=*/!async,
+                                            async ? nullptr : done);
+      committed = true;
     }
-
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-
-    // 输入与输出各多持一份引用直到命令缓冲完成：缓冲引用计数归零会立即归还池，
-    // 若此时 GPU 仍在读写，池就会把同一纹理发给下一个使用者。
-    auto held = std::make_shared<std::vector<core::FrameRef>>();
-    held->push_back(request.input);
-    held->push_back(out_frame);
-    auto completion_guard =
-        std::make_shared<std::shared_ptr<void>>(context_.track_command_completion());
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-      held->clear();
-      completion_guard->reset();
-    }];
-
-    if (async) {
-      // 同一命令队列按 commit 顺序执行且自动跟踪资源依赖，因此只需推进时间线，
-      // 不需要显式编码对上游序号的等待。
-      seq = context_.next_timeline_value();
-      [cmd encodeSignalEvent:(__bridge id<MTLSharedEvent>)context_.native_shared_event()
-                       value:seq];
-    } else {
-      [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-        done->complete();
-      }];
-    }
-    [cmd commit];
-    committed = true;
   }
 
   if (!committed) {
