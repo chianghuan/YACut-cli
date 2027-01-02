@@ -19,6 +19,7 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 #else
 #include <fcntl.h>
@@ -437,6 +438,205 @@ std::optional<std::string> show_save_file_dialog(const std::string& default_path
   (void)default_ext;
   return std::nullopt;
 #endif
+}
+
+std::optional<std::string> show_open_file_dialog(const std::string& initial_path) {
+#if defined(_WIN32)
+  std::wstring filter;
+  filter.append(L"YACut Drafts & Media (*.json;*.mp4;*.mov;*.mkv;*.webm;*.mp3;*.wav;*.m4a)");
+  filter.push_back(L'\0');
+  filter.append(L"*.json;*.mp4;*.mov;*.mkv;*.webm;*.mp3;*.wav;*.m4a");
+  filter.push_back(L'\0');
+  filter.append(L"YACut Draft (*.json)");
+  filter.push_back(L'\0');
+  filter.append(L"*.json");
+  filter.push_back(L'\0');
+  filter.append(L"All Files (*.*)");
+  filter.push_back(L'\0');
+  filter.append(L"*.*");
+  filter.push_back(L'\0');
+  filter.push_back(L'\0');
+
+  std::array<wchar_t, 4096> file_buf{};
+  std::wstring initial_dir;
+  if (!initial_path.empty()) {
+    const fs::path p = path_from_utf8(initial_path);
+    std::error_code ec;
+    if (fs::is_directory(p, ec)) {
+      initial_dir = p.wstring();
+    } else if (p.has_parent_path()) {
+      initial_dir = p.parent_path().wstring();
+    }
+  }
+
+  HWND owner = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0,
+                                 0, 0, nullptr, nullptr, nullptr, nullptr);
+  if (owner != nullptr) {
+    ::SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner = owner;
+  ofn.lpstrFilter = filter.c_str();
+  ofn.lpstrFile = file_buf.data();
+  ofn.nMaxFile = static_cast<DWORD>(file_buf.size());
+  ofn.lpstrInitialDir = initial_dir.empty() ? nullptr : initial_dir.c_str();
+  ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  const BOOL ok = ::GetOpenFileNameW(&ofn);
+  if (owner != nullptr) {
+    ::DestroyWindow(owner);
+  }
+  if (ok != 0) {
+    return wide_to_utf8(file_buf.data());
+  }
+  return std::nullopt;
+#else
+  (void)initial_path;
+  return std::nullopt;
+#endif
+}
+
+std::optional<std::string> show_open_folder_dialog(const std::string& initial_dir) {
+#if defined(_WIN32)
+  const HRESULT hr_init = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool need_uninit = SUCCEEDED(hr_init);
+
+  std::optional<std::string> result;
+  IFileOpenDialog* dlg = nullptr;
+  if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg))) &&
+      dlg != nullptr) {
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+      dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    }
+    if (!initial_dir.empty()) {
+      const fs::path p = path_from_utf8(initial_dir);
+      std::error_code ec;
+      const fs::path dir = fs::is_directory(p, ec) ? p : p.parent_path();
+      if (!dir.empty()) {
+        IShellItem* init_item = nullptr;
+        if (SUCCEEDED(::SHCreateItemFromParsingName(dir.wstring().c_str(), nullptr,
+                                                    IID_PPV_ARGS(&init_item))) &&
+            init_item != nullptr) {
+          dlg->SetFolder(init_item);
+          init_item->Release();
+        }
+      }
+    }
+
+    HWND owner = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0,
+                                   0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    if (owner != nullptr) {
+      ::SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (SUCCEEDED(dlg->Show(owner))) {
+      IShellItem* item = nullptr;
+      if (SUCCEEDED(dlg->GetResult(&item)) && item != nullptr) {
+        PWSTR psz_path = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz_path)) && psz_path != nullptr) {
+          result = wide_to_utf8(psz_path);
+          ::CoTaskMemFree(psz_path);
+        }
+        item->Release();
+      }
+    }
+    if (owner != nullptr) {
+      ::DestroyWindow(owner);
+    }
+    dlg->Release();
+  }
+
+  if (need_uninit) {
+    ::CoUninitialize();
+  }
+  return result;
+#else
+  (void)initial_dir;
+  return std::nullopt;
+#endif
+}
+
+std::vector<std::string> show_open_media_files_dialog(const std::string& initial_dir) {
+  std::vector<std::string> results;
+#if defined(_WIN32)
+  const HRESULT hr_init =
+      ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool need_uninit = SUCCEEDED(hr_init);
+
+  IFileOpenDialog* dlg = nullptr;
+  if (SUCCEEDED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&dlg))) &&
+      dlg != nullptr) {
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->GetOptions(&opts))) {
+      dlg->SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST |
+                      FOS_PATHMUSTEXIST);
+    }
+    const COMDLG_FILTERSPEC filters[] = {
+        {L"Media Files (Video / Audio / Image)",
+         L"*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v;*.mp3;*.wav;*.m4a;*.flac;*.aac;*.ogg;*.png;*.jpg;*.jpeg;*.webp"},
+        {L"Video Files", L"*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v"},
+        {L"Audio Files", L"*.mp3;*.wav;*.m4a;*.flac;*.aac;*.ogg"},
+        {L"Image Files", L"*.png;*.jpg;*.jpeg;*.webp"},
+        {L"All Files (*.*)", L"*.*"},
+    };
+    dlg->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
+    dlg->SetFileTypeIndex(1);
+
+    if (!initial_dir.empty()) {
+      const fs::path p = path_from_utf8(initial_dir);
+      std::error_code ec;
+      const fs::path dir = fs::is_directory(p, ec) ? p : p.parent_path();
+      if (!dir.empty()) {
+        IShellItem* init_item = nullptr;
+        if (SUCCEEDED(::SHCreateItemFromParsingName(dir.wstring().c_str(), nullptr,
+                                                    IID_PPV_ARGS(&init_item))) &&
+            init_item != nullptr) {
+          dlg->SetFolder(init_item);
+          init_item->Release();
+        }
+      }
+    }
+
+    HWND owner = ::CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0,
+                                   0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    if (owner != nullptr) {
+      ::SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    if (SUCCEEDED(dlg->Show(owner))) {
+      IShellItemArray* items = nullptr;
+      if (SUCCEEDED(dlg->GetResults(&items)) && items != nullptr) {
+        DWORD count = 0;
+        if (SUCCEEDED(items->GetCount(&count))) {
+          for (DWORD i = 0; i < count; ++i) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(items->GetItemAt(i, &item)) && item != nullptr) {
+              PWSTR psz_path = nullptr;
+              if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz_path)) &&
+                  psz_path != nullptr) {
+                results.push_back(wide_to_utf8(psz_path));
+                ::CoTaskMemFree(psz_path);
+              }
+              item->Release();
+            }
+          }
+        }
+        items->Release();
+      }
+    }
+    if (owner != nullptr) {
+      ::DestroyWindow(owner);
+    }
+    dlg->Release();
+  }
+
+  if (need_uninit) {
+    ::CoUninitialize();
+  }
+#else
+  (void)initial_dir;
+#endif
+  return results;
 }
 
 }  // namespace yacut::preview_server

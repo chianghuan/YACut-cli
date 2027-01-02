@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include "preview_server/platform_process.hpp"
+#include "yacut/editor/media_probe.hpp"
 #include "preview_server/ws_protocol.hpp"
 
 namespace yacut::preview_server {
@@ -46,6 +47,28 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
   } else if (j.contains("cmd") && j["cmd"].is_string()) {
     cmd = j["cmd"].get<std::string>();
   } else {
+    return;
+  }
+
+  if (cmd == "unload") {
+    std::lock_guard<std::mutex> lock(engine_mutex_);
+    detach_editor_locked();
+    {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      loaded_ = false;
+      draft_path_.clear();
+      resource_root_.clear();
+      duration_ns_ = 0;
+      preview_width_ = 0;
+      preview_height_ = 0;
+      last_error_.reset();
+    }
+    suspended_ = false;
+    hibernated_ = false;
+    surface_->clear_last_packet();
+    last_pts_ns_.store(0, std::memory_order_relaxed);
+    last_state_code_.store(0U, std::memory_order_relaxed);
+    broadcast_state();
     return;
   }
 
@@ -196,6 +219,318 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
       resp["cancelled"] = !chosen.has_value();
       resp["path"] = chosen.value_or("");
       ws_.send_text(client_id, resp.dump());
+    }).detach();
+    return;
+  }
+
+  if (cmd == "browse_open_path") {
+    std::string init_path;
+    if (j.contains("initial_path") && j["initial_path"].is_string()) {
+      init_path = j["initial_path"].get<std::string>();
+    }
+    if (init_path.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      init_path = draft_path_;
+    }
+    std::thread([this, client_id, init_path = std::move(init_path)]() {
+      const auto chosen = show_open_file_dialog(init_path);
+      json resp;
+      resp["type"] = "browse_open_path_result";
+      resp["cancelled"] = !chosen.has_value();
+      resp["path"] = chosen.value_or("");
+      ws_.send_text(client_id, resp.dump());
+    }).detach();
+    return;
+  }
+
+  if (cmd == "browse_open_folder") {
+    std::string init_path;
+    if (j.contains("initial_path") && j["initial_path"].is_string()) {
+      init_path = j["initial_path"].get<std::string>();
+    }
+    if (init_path.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      init_path = resource_root_.empty() ? draft_path_ : resource_root_;
+    }
+    std::thread([this, client_id, init_path = std::move(init_path)]() {
+      const auto chosen = show_open_folder_dialog(init_path);
+      json resp;
+      resp["type"] = "browse_open_folder_result";
+      resp["cancelled"] = !chosen.has_value();
+      resp["path"] = chosen.value_or("");
+      bool has_draft = false;
+      std::string draft_file;
+      if (chosen.has_value() && !chosen->empty()) {
+        std::error_code ec;
+        const auto candidate = path_from_utf8(*chosen) / "draft.json";
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+          has_draft = true;
+          draft_file = path_to_utf8(candidate);
+        }
+      }
+      resp["has_draft_json"] = has_draft;
+      resp["draft_path"] = draft_file;
+      ws_.send_text(client_id, resp.dump());
+    }).detach();
+    return;
+  }
+
+  if (cmd == "workspace_create_blank_draft") {
+    std::string ws_dir;
+    if (j.contains("workspace_dir") && j["workspace_dir"].is_string()) {
+      ws_dir = j["workspace_dir"].get<std::string>();
+    }
+    if (ws_dir.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      ws_dir = resource_root_.empty() ? draft_path_ : resource_root_;
+    }
+    if (ws_dir.empty()) {
+      return;
+    }
+    std::error_code ec;
+    const std::filesystem::path ws_path = path_from_utf8(ws_dir);
+    if (!std::filesystem::is_directory(ws_path, ec) || ec) {
+      return;
+    }
+    std::filesystem::create_directories(ws_path / "effects", ec);
+    std::filesystem::create_directories(ws_path / "media", ec);
+    std::filesystem::create_directories(ws_path / "subtitles", ec);
+
+    // Resolve bundled ambient_mist.yafx relative to executable or repo tree.
+    std::filesystem::path src_yafx;
+    std::filesystem::path cur = get_self_exe_path().parent_path();
+    for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
+      for (const char* rel : {"assets/effects/generators/ambient_mist.yafx",
+                              "share/yacut/effects/generators/ambient_mist.yafx"}) {
+        const auto cand = cur / rel;
+        if (std::filesystem::is_regular_file(cand, ec) && !ec) {
+          src_yafx = cand;
+          break;
+        }
+      }
+      if (!src_yafx.empty()) break;
+      if (cur == cur.parent_path()) break;
+      cur = cur.parent_path();
+    }
+    if (src_yafx.empty()) {
+      {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        last_error_ = "Bundled ambient_mist.yafx not found alongside yacut executable.";
+      }
+      broadcast_state();
+      return;
+    }
+
+    const std::filesystem::path dst_yafx = ws_path / "effects" / "ambient_mist.yafx";
+    if (!std::filesystem::exists(dst_yafx, ec)) {
+      std::filesystem::copy_file(src_yafx, dst_yafx, std::filesystem::copy_options::overwrite_existing,
+                                 ec);
+    }
+
+    std::filesystem::path out_draft = ws_path / "draft.json";
+    if (std::filesystem::exists(out_draft, ec)) {
+      out_draft = ws_path / "draft_blank.json";
+    }
+
+    json blank_draft = {
+        {"version", 1},
+        {"canvas", {{"width", 1920}, {"height", 1080}}},
+        {"assets", {{"bg_mist", "effects/ambient_mist.yafx"}}},
+        {"tracks",
+         json::array({{
+             {"id", "v_bg"},
+             {"name", "动态背景"},
+             {"kind", "video"},
+             {"clips",
+              json::array({{
+                  {"id", "c_bg"},
+                  {"type", "graphic"},
+                  {"asset", "bg_mist"},
+                  {"timeline", {{"start", 0}, {"end", 60000}}},
+              }})},
+         }})},
+    };
+    {
+      std::ofstream ofs(out_draft, std::ios::binary | std::ios::trunc);
+      if (!ofs) {
+        std::lock_guard<std::mutex> mlock(metadata_mutex_);
+        last_error_ = "Failed to write blank draft: " + path_to_utf8(out_draft);
+        broadcast_state();
+        return;
+      }
+      ofs << blank_draft.dump(2) << "\n";
+    }
+    static_cast<void>(load_draft(path_to_utf8(out_draft), path_to_utf8(ws_path)));
+    return;
+  }
+
+  if (cmd == "workspace_add_media") {
+    std::string ws_dir;
+    if (j.contains("workspace_dir") && j["workspace_dir"].is_string()) {
+      ws_dir = j["workspace_dir"].get<std::string>();
+    }
+    if (ws_dir.empty()) {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      ws_dir = resource_root_.empty() ? draft_path_ : resource_root_;
+    }
+    if (ws_dir.empty()) {
+      return;
+    }
+    std::thread([this, ws_dir = std::move(ws_dir)]() {
+      std::error_code ec;
+      const std::filesystem::path ws_path = path_from_utf8(ws_dir);
+      if (!std::filesystem::is_directory(ws_path, ec) || ec) {
+        return;
+      }
+      const std::filesystem::path media_dir = ws_path / "media";
+      std::filesystem::create_directories(ws_path / "effects", ec);
+      std::filesystem::create_directories(media_dir, ec);
+      std::filesystem::create_directories(ws_path / "subtitles", ec);
+
+      const auto selected = show_open_media_files_dialog(path_to_utf8(media_dir));
+      if (selected.empty()) {
+        return;
+      }
+
+      const auto canon_media = std::filesystem::weakly_canonical(media_dir, ec);
+      json assets_obj = json::object();
+      json video_clips = json::array();
+      json audio_clips = json::array();
+      std::int64_t v_cursor_ms = 0;
+      std::int64_t a_cursor_ms = 0;
+      std::uint32_t canvas_w = 1920;
+      std::uint32_t canvas_h = 1080;
+      bool got_canvas_size = false;
+      int idx = 0;
+
+      for (const std::string& raw_src : selected) {
+        const std::filesystem::path src_p = path_from_utf8(raw_src);
+        if (!std::filesystem::is_regular_file(src_p, ec) || ec) continue;
+
+        // Keep file in place if it is already inside <workspace>/media/, otherwise copy it there.
+        std::filesystem::path final_p;
+        const auto canon_src = std::filesystem::weakly_canonical(src_p, ec);
+        std::filesystem::path rel_check = std::filesystem::relative(canon_src, canon_media, ec);
+        const bool already_in_media =
+            !ec && !rel_check.empty() && rel_check.native().rfind(L"..", 0) != 0;
+        if (already_in_media) {
+          final_p = canon_src;
+        } else {
+          std::filesystem::path dst_p = media_dir / src_p.filename();
+          if (std::filesystem::exists(dst_p, ec)) {
+            const auto stem = src_p.stem();
+            const auto ext = src_p.extension();
+            for (int suffix = 1; suffix < 1000; ++suffix) {
+              const auto cand =
+                  media_dir / (stem.wstring() + L"_" + std::to_wstring(suffix) + ext.wstring());
+              if (!std::filesystem::exists(cand, ec)) {
+                dst_p = cand;
+                break;
+              }
+            }
+          }
+          std::filesystem::copy_file(src_p, dst_p, std::filesystem::copy_options::none, ec);
+          if (ec) continue;
+          final_p = dst_p;
+        }
+
+        const auto rel_from_ws = std::filesystem::relative(final_p, ws_path, ec);
+        std::string rel_posix = path_to_utf8(ec ? (std::filesystem::path("media") / final_p.filename())
+                                                : rel_from_ws);
+        std::replace(rel_posix.begin(), rel_posix.end(), '\\', '/');
+
+        const auto probed = yacut::editor::probe_media(path_to_utf8(final_p));
+        yacut::editor::MediaKind kind = yacut::editor::MediaKind::video;
+        std::int64_t dur_ms = 5000;
+        if (probed.has_value()) {
+          const auto& info = probed.value();
+          kind = info.kind;
+          const auto probed_ms =
+              std::chrono::duration_cast<std::chrono::milliseconds>(info.duration).count();
+          if (kind == yacut::editor::MediaKind::image) {
+            dur_ms = 5000;
+          } else if (probed_ms > 0) {
+            dur_ms = probed_ms;
+          }
+          if (!got_canvas_size && info.width > 0 && info.height > 0) {
+            canvas_w = info.width;
+            canvas_h = info.height;
+            got_canvas_size = true;
+          }
+        }
+
+        ++idx;
+        const std::string asset_id = "m" + std::to_string(idx);
+        assets_obj[asset_id] = rel_posix;
+
+        if (kind == yacut::editor::MediaKind::audio) {
+          audio_clips.push_back({
+              {"id", "ca" + std::to_string(idx)},
+              {"type", "audio"},
+              {"asset", asset_id},
+              {"timeline", {{"start", a_cursor_ms}, {"end", a_cursor_ms + dur_ms}}},
+              {"source", {{"in", 0}}},
+          });
+          a_cursor_ms += dur_ms;
+        } else if (kind == yacut::editor::MediaKind::image) {
+          video_clips.push_back({
+              {"id", "cv" + std::to_string(idx)},
+              {"type", "image"},
+              {"asset", asset_id},
+              {"timeline", {{"start", v_cursor_ms}, {"end", v_cursor_ms + dur_ms}}},
+          });
+          v_cursor_ms += dur_ms;
+        } else {
+          video_clips.push_back({
+              {"id", "cv" + std::to_string(idx)},
+              {"type", "video"},
+              {"asset", asset_id},
+              {"timeline", {{"start", v_cursor_ms}, {"end", v_cursor_ms + dur_ms}}},
+              {"source", {{"in", 0}}},
+          });
+          v_cursor_ms += dur_ms;
+        }
+      }
+
+      if (video_clips.empty() && audio_clips.empty()) {
+        return;
+      }
+
+      json tracks = json::array();
+      if (!video_clips.empty()) {
+        tracks.push_back({
+            {"id", "v_main"},
+            {"name", "主画面"},
+            {"kind", "video"},
+            {"clips", video_clips},
+        });
+      }
+      if (!audio_clips.empty()) {
+        tracks.push_back({
+            {"id", "a_main"},
+            {"name", "音轨"},
+            {"kind", "audio"},
+            {"clips", audio_clips},
+        });
+      }
+
+      json draft_doc = {
+          {"version", 1},
+          {"canvas", {{"width", canvas_w}, {"height", canvas_h}}},
+          {"assets", assets_obj},
+          {"tracks", tracks},
+      };
+
+      std::filesystem::path out_draft = ws_path / "draft.json";
+      if (std::filesystem::exists(out_draft, ec)) {
+        out_draft = ws_path / "draft_media.json";
+      }
+      {
+        std::ofstream ofs(out_draft, std::ios::binary | std::ios::trunc);
+        if (!ofs) return;
+        ofs << draft_doc.dump(2) << "\n";
+      }
+      static_cast<void>(load_draft(path_to_utf8(out_draft), path_to_utf8(ws_path)));
     }).detach();
     return;
   }
@@ -589,10 +924,8 @@ void PreviewSession::on_text_message(ClientId client_id, const std::string& mess
     dur = duration_ns_;
   }
   if (!editor_ || !is_loaded) {
-    {
-      std::lock_guard<std::mutex> mlock(metadata_mutex_);
-      last_error_ = "No draft loaded";
-    }
+    // Ignore playback/transport commands quietly while no draft is loaded instead of
+    // raising a noisy "No draft loaded" error banner.
     ws_.send_text(client_id, build_state_json_impl());
     return;
   }

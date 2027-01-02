@@ -31,4 +31,13 @@ bool open_url_in_browser(const std::string& url);
 std::optional<std::string> show_save_file_dialog(const std::string& default_path,
                                                  const std::string& default_ext);
 
+// Opens a native OS Open File dialog for YACut drafts/media and returns the selected UTF-8 path.
+std::optional<std::string> show_open_file_dialog(const std::string& initial_path);
+
+// Opens a native OS Folder Picker dialog for selecting a YACut workspace directory.
+std::optional<std::string> show_open_folder_dialog(const std::string& initial_dir);
+
+// Opens a native OS multi-select Open File dialog for media files (video/audio/image).
+std::vector<std::string> show_open_media_files_dialog(const std::string& initial_dir);
+
 }  // namespace yacut::preview_server

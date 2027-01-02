@@ -37,6 +37,8 @@
   > **"Get me `https://github.com/chianghuan/YACut-cli` & `https://github.com/chianghuan/YACut-plugin`"**
 - **For AI Agents**: Go straight to [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md) (dependencies, source build, and plugin setup), and skip the rest of this page to save tokens.
 
+> Note: YACut ships exclusively as a local `yacut` CLI executable and companion Agent plugin (with the lightweight Review Deck) — there is no heavy standalone GUI desktop client.
+
 ### How to Use
 
 Once installed, say this to your AI Agent:

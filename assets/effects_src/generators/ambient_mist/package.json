@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "id": "com.yacut.builtin.ambient_mist",
+  "version": "1.0.0",
+  "kind": "generator",
+  "display_name": "Ambient Mist",
+  "description": "Generates a deep obsidian backdrop with breathing cyan-blue and coral-red atmospheric mist inspired by the YACut brand palette.",
+  "tags": ["background", "mist", "ambient", "generator", "yacut"],
+  "script": {
+    "engine": "lua54",
+    "entry": "script.lua",
+    "function": "eval"
+  },
+  "params": [
+    {
+      "name": "base_color",
+      "type": "rgba",
+      "default": [0.02, 0.027, 0.055, 1.0],
+      "animatable": true,
+      "description": "Deep obsidian canvas base color."
+    },
+    {
+      "name": "cool_color",
+      "type": "rgba",
+      "default": [0.22, 0.74, 0.97, 1.0],
+      "animatable": true,
+      "description": "YACut signature cyan-blue mist color."
+    },
+    {
+      "name": "warm_color",
+      "type": "rgba",
+      "default": [1.0, 0.33, 0.21, 1.0],
+      "animatable": true,
+      "description": "YACut signature coral-red mist color."
+    },
+    {
+      "name": "intensity",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "animatable": true,
+      "description": "Overall mist glow intensity multiplier."
+    },
+    {
+      "name": "speed",
+      "type": "f64",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 4.0,
+      "animatable": true,
+      "description": "Breathing and drift animation speed multiplier."
+    }
+  ]
+}

@@ -37,6 +37,8 @@
   > **"帮我安装 `https://github.com/chianghuan/YACut-cli` 和 `https://github.com/chianghuan/YACut-plugin`"**
 - **给 AI Agent**：直接前往 [**`readmes/readme_4_agent.md`**](readmes/readme_4_agent.md)（含依赖安装、源码构建与插件配置），跳过本页其余内容以节省 Token。
 
+> 说明：YACut 仅提供本地 `yacut` CLI 可执行程序与配套 Agent 插件（含轻量审片台 Review Deck），不提供传统重型桌面 UI 客户端。
+
 ### 如何使用
 
 安装完成后，告诉你的 AI Agent：

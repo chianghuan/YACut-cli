@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-YACut-Commercial
 
 #include "preview_server/preview_session.hpp"
+#include "preview_server/platform_process.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -185,44 +186,115 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
     return false;
   }
 
-  const std::filesystem::path fs_path = path_from_utf8(draft_path);
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(fs_path, ec) || ec) {
-    set_error_and_broadcast("File not found: " + draft_path);
-    return false;
-  }
-
+  std::filesystem::path fs_path = path_from_utf8(draft_path);
+  std::string effective_draft_path = draft_path;
+  std::string effective_root = resource_root;
+  std::string workspace_fallback_warning;
   std::string draft_json;
   std::string resolved_root;
+  bool is_empty_workspace = false;
 
-  if (yacut::preview_common::has_json_suffix(fs_path)) {
-    // Read into memory and close the file handle immediately (no persistent file lock on Windows).
-    {
-      std::ifstream ifs(fs_path, std::ios::binary);
-      if (!ifs) {
-        set_error_and_broadcast("Failed to open draft file: " + draft_path);
+  auto validate_draft_v1_text = [](const std::string& text, const std::string& label,
+                                   std::string& err_out) -> bool {
+    if (text.empty()) {
+      err_out = "Draft file is empty: " + label;
+      return false;
+    }
+    const json parsed = json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+      err_out = "Invalid JSON syntax — not a valid YACut draft: " + label;
+      return false;
+    }
+    const bool has_valid_version = parsed.contains("version") &&
+                                   parsed["version"].is_number_integer() &&
+                                   parsed["version"].get<int>() == 1;
+    const bool has_canvas = parsed.contains("canvas") && parsed["canvas"].is_object();
+    const bool has_tracks = parsed.contains("tracks") && parsed["tracks"].is_array();
+    if (!has_valid_version || !has_canvas || !has_tracks) {
+      err_out = "Not a valid YACut Draft v1 file (requires version=1, canvas, and tracks): " + label;
+      return false;
+    }
+    return true;
+  };
+
+  constexpr const char* kEmptyWorkspaceDraftJson =
+      R"({"version":1,"canvas":{"width":1920,"height":1080},"assets":{},"tracks":[]})";
+
+  std::error_code ec;
+  if (std::filesystem::is_directory(fs_path, ec) && !ec) {
+    // Ensure standard YACut workspace subdirectories exist.
+    std::filesystem::create_directories(fs_path / "effects", ec);
+    std::filesystem::create_directories(fs_path / "media", ec);
+    std::filesystem::create_directories(fs_path / "subtitles", ec);
+    ec.clear();
+
+    resolved_root = effective_root.empty() ? path_to_utf8(fs_path) : effective_root;
+    const std::filesystem::path candidate = fs_path / "draft.json";
+    if (std::filesystem::is_regular_file(candidate, ec) && !ec) {
+      std::string candidate_text;
+      {
+        std::ifstream ifs(candidate, std::ios::binary);
+        if (ifs) {
+          candidate_text.assign(std::istreambuf_iterator<char>(ifs),
+                                std::istreambuf_iterator<char>());
+        }
+      }
+      std::string val_err;
+      if (validate_draft_v1_text(candidate_text, path_to_utf8(candidate), val_err)) {
+        draft_json = std::move(candidate_text);
+        fs_path = candidate;
+        effective_draft_path = path_to_utf8(candidate);
+      } else {
+        // Preserve the original invalid draft.json untouched and open an in-memory empty draft.
+        draft_json = kEmptyWorkspaceDraftJson;
+        effective_draft_path = path_to_utf8(fs_path);
+        is_empty_workspace = true;
+        workspace_fallback_warning =
+            "Existing draft.json in workspace is invalid (kept untouched; opened empty workspace): " +
+            val_err;
+      }
+    } else {
+      // Workspace directory has no draft.json yet — open an in-memory empty workspace draft.
+      draft_json = kEmptyWorkspaceDraftJson;
+      effective_draft_path = path_to_utf8(fs_path);
+      is_empty_workspace = true;
+    }
+  } else {
+    if (!std::filesystem::is_regular_file(fs_path, ec) || ec) {
+      set_error_and_broadcast("File not found: " + effective_draft_path);
+      return false;
+    }
+
+    if (yacut::preview_common::has_json_suffix(fs_path)) {
+      {
+        std::ifstream ifs(fs_path, std::ios::binary);
+        if (!ifs) {
+          set_error_and_broadcast("Failed to open draft file: " + effective_draft_path);
+          return false;
+        }
+        draft_json.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+      }
+      std::string val_err;
+      if (!validate_draft_v1_text(draft_json, effective_draft_path, val_err)) {
+        set_error_and_broadcast(val_err);
         return false;
       }
-      draft_json.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+      resolved_root = effective_root.empty()
+                          ? yacut::preview_common::resolve_resource_root(fs_path)
+                          : effective_root;
+    } else {
+      yacut::preview_common::PreviewOptions opts{};
+      opts.fps = config_.fps;
+      opts.prefer_gpu = config_.prefer_gpu;
+      opts.input_path = fs_path;
+      const auto prepared = yacut::preview_common::prepare_draft(opts);
+      if (!prepared.has_value()) {
+        set_error_and_broadcast("Failed to probe media file: " + effective_draft_path);
+        return false;
+      }
+      draft_json = prepared->draft_json;
+      resolved_root = effective_root.empty() ? prepared->resource_root : effective_root;
     }
-    if (draft_json.empty()) {
-      set_error_and_broadcast("Draft file is empty: " + draft_path);
-      return false;
-    }
-    resolved_root =
-        resource_root.empty() ? yacut::preview_common::resolve_resource_root(fs_path) : resource_root;
-  } else {
-    yacut::preview_common::PreviewOptions opts{};
-    opts.fps = config_.fps;
-    opts.prefer_gpu = config_.prefer_gpu;
-    opts.input_path = fs_path;
-    const auto prepared = yacut::preview_common::prepare_draft(opts);
-    if (!prepared.has_value()) {
-      set_error_and_broadcast("Failed to probe media file: " + draft_path);
-      return false;
-    }
-    draft_json = prepared->draft_json;
-    resolved_root = resource_root.empty() ? prepared->resource_root : resource_root;
   }
 
   // Cleanly detach any previous editor instance.
@@ -233,6 +305,35 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   }
   suspended_ = false;
   surface_->clear_last_packet();
+
+  // Empty workspace (no draft.json yet, or preserved invalid draft.json): enter guided
+  // workspace-ready state cleanly without throwing "Draft has no playable clips".
+  if (is_empty_workspace) {
+    {
+      std::lock_guard<std::mutex> mlock(metadata_mutex_);
+      loaded_ = true;
+      draft_path_ = effective_draft_path;
+      resource_root_ = resolved_root;
+      duration_ns_ = 0;
+      fps_ = static_cast<double>(config_.fps);
+      canvas_width_ = 1920;
+      canvas_height_ = 1080;
+      preview_max_edge_ = config_.max_edge;
+      preview_width_ = 0;
+      preview_height_ = 0;
+      preview_fps_ = config_.fps;
+      if (!workspace_fallback_warning.empty()) {
+        last_error_ = workspace_fallback_warning;
+      } else {
+        last_error_.reset();
+      }
+    }
+    hibernated_ = false;
+    last_pts_ns_.store(0, std::memory_order_relaxed);
+    last_state_code_.store(0U, std::memory_order_relaxed);
+    broadcast_state();
+    return true;
+  }
 
   auto opener = std::make_shared<yacut::preview_common::DesktopAssetOpener>();
   yacut::editor::EditorConfig editor_cfg{};
@@ -306,7 +407,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   {
     std::lock_guard<std::mutex> mlock(metadata_mutex_);
     loaded_ = true;
-    draft_path_ = draft_path;
+    draft_path_ = effective_draft_path;
     resource_root_ = resolved_root;
     duration_ns_ = dur;
     fps_ = fps;
@@ -316,7 +417,11 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
     preview_width_ = pdims.width;
     preview_height_ = pdims.height;
     preview_fps_ = config_.fps;
-    last_error_.reset();
+    if (!workspace_fallback_warning.empty()) {
+      last_error_ = workspace_fallback_warning;
+    } else {
+      last_error_.reset();
+    }
     vol = volume_;
     mut = muted_;
     spd = speed_;

@@ -28,9 +28,9 @@ namespace fs = std::filesystem;
 void print_usage() {
   std::cerr << "Usage: yacut preview <subcommand> [options]\n"
             << "Subcommands:\n"
-            << "  open <draft.json|media> [--resource-root <dir>] [--static-html <path>]\n"
-            << "                          [--port <N>] [--idle-timeout-sec <N>] [--open-browser]\n"
-            << "                          [--watch|--no-watch] [--cpu] [--json]\n"
+            << "  open [<draft.json|media>] [--resource-root <dir>] [--static-html <path>]\n"
+            << "                            [--port <N>] [--idle-timeout-sec <N>] [--open-browser]\n"
+            << "                            [--watch|--no-watch] [--cpu] [--json]\n"
             << "  notes [--json]          Fetch canvas review notes from running Review Deck\n"
             << "  clear-notes [--json]    Clear resolved review notes from running Review Deck\n"
             << "  status [--json]         Show current Review Deck server status\n"
@@ -152,7 +152,7 @@ bool parse_open_args(const std::vector<std::string>& args, OpenOptions& opts) {
   return true;
 }
 
-json wait_for_initial_state(const StoredPreviewSession& s) {
+json wait_for_initial_state(const StoredPreviewSession& s, bool expect_loaded) {
   json state;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -161,7 +161,7 @@ json wait_for_initial_state(const StoredPreviewSession& s) {
       const json parsed = json::parse(r.body, nullptr, /*allow_exceptions=*/false);
       if (!parsed.is_discarded() && parsed.is_object()) {
         state = parsed;
-        if (state.value("loaded", false) ||
+        if (!expect_loaded || state.value("loaded", false) ||
             (state.contains("error") && state["error"].is_string())) {
           break;
         }
@@ -182,20 +182,24 @@ int cmd_open(const std::vector<std::string>& args) {
     print_usage();
     return 0;
   }
-  if (opts.draft_path.empty()) {
-    return print_error("Missing required <draft.json|media> path", 2);
-  }
 
   std::error_code ec;
-  const fs::path abs_draft = fs::absolute(path_from_utf8(opts.draft_path), ec);
-  if (ec || !fs::exists(abs_draft, ec)) {
-    return print_error("Draft or media file not found: " + opts.draft_path, 1);
+  const bool has_draft = !opts.draft_path.empty();
+  std::string resolved_draft;
+  std::string resolved_root;
+  if (has_draft) {
+    const fs::path abs_draft = fs::absolute(path_from_utf8(opts.draft_path), ec);
+    if (ec || !fs::exists(abs_draft, ec)) {
+      return print_error("Draft or media file not found: " + opts.draft_path, 1);
+    }
+    resolved_draft = path_to_utf8(abs_draft);
+    resolved_root =
+        opts.resource_root.empty()
+            ? path_to_utf8(abs_draft.parent_path())
+            : path_to_utf8(fs::absolute(path_from_utf8(opts.resource_root), ec));
+  } else if (!opts.resource_root.empty()) {
+    resolved_root = path_to_utf8(fs::absolute(path_from_utf8(opts.resource_root), ec));
   }
-  const std::string resolved_draft = path_to_utf8(abs_draft);
-  const std::string resolved_root =
-      opts.resource_root.empty()
-          ? path_to_utf8(abs_draft.parent_path())
-          : path_to_utf8(fs::absolute(path_from_utf8(opts.resource_root), ec));
   const std::string resolved_html = resolve_preview_html_path(opts.static_html);
 
   // 1. Try reusing an existing live preview-server.
@@ -203,17 +207,28 @@ int cmd_open(const std::vector<std::string>& args) {
     const bool html_ok = opts.static_html.empty() || stored->static_html == resolved_html;
     const bool port_ok = (opts.port == 0) || (stored->port == opts.port);
     if (html_ok && port_ok && is_local_server_alive(stored->port)) {
-      json req{{"draft_path", resolved_draft}, {"resource_root", resolved_root}};
-      const auto resp = local_http_request(stored->port, "POST", "/api/load?token=" + stored->token,
-                                           req.dump(), 15000);
+      const auto resp =
+          has_draft
+              ? local_http_request(
+                    stored->port, "POST", "/api/load?token=" + stored->token,
+                    json{{"draft_path", resolved_draft}, {"resource_root", resolved_root}}.dump(),
+                    15000)
+              : local_http_request(stored->port, "GET", "/api/state?token=" + stored->token, {},
+                                   3000);
       if (resp.connected && resp.status_code == 200) {
-        write_stored_preview_session(*stored, resolved_draft, resolved_root);
         json state;
         if (const json parsed = json::parse(resp.body, nullptr, /*allow_exceptions=*/false);
             !parsed.is_discarded()) {
           state = parsed;
         }
-        print_open_result(*stored, /*reused=*/true, resolved_draft, resolved_root,
+        const std::string active_draft =
+            has_draft ? resolved_draft : state.value("draft_path", std::string{});
+        const std::string active_root =
+            has_draft ? resolved_root : state.value("resource_root", std::string{});
+        if (has_draft) {
+          write_stored_preview_session(*stored, active_draft, active_root);
+        }
+        print_open_result(*stored, /*reused=*/true, active_draft, active_root,
                           stored->static_html, state);
         if (opts.open_browser) {
           static_cast<void>(open_url_in_browser(build_preview_url(*stored)));
@@ -223,12 +238,22 @@ int cmd_open(const std::vector<std::string>& args) {
     }
   }
 
-  // 2. Spawn a fresh detached preview-server.
+  // 2. Spawn a fresh detached preview-server (with or without an initial draft).
   std::vector<std::string> child_args = {
-      "preview-server",  "--draft", resolved_draft, "--resource-root",
-      resolved_root,     "--hibernate-sec",         std::to_string(opts.hibernate_sec),
-      "--idle-timeout-sec", std::to_string(opts.idle_timeout_sec),
+      "preview-server",
+      "--hibernate-sec",
+      std::to_string(opts.hibernate_sec),
+      "--idle-timeout-sec",
+      std::to_string(opts.idle_timeout_sec),
   };
+  if (has_draft) {
+    child_args.push_back("--draft");
+    child_args.push_back(resolved_draft);
+  }
+  if (!resolved_root.empty()) {
+    child_args.push_back("--resource-root");
+    child_args.push_back(resolved_root);
+  }
   if (opts.port != 0) {
     child_args.push_back("--port");
     child_args.push_back(std::to_string(opts.port));
@@ -261,7 +286,7 @@ int cmd_open(const std::vector<std::string>& args) {
   }
 
   write_stored_preview_session(launched, resolved_draft, resolved_root);
-  const json state = wait_for_initial_state(launched);
+  const json state = wait_for_initial_state(launched, /*expect_loaded=*/has_draft);
   if (opts.open_browser) {
     static_cast<void>(open_url_in_browser(build_preview_url(launched)));
   }
