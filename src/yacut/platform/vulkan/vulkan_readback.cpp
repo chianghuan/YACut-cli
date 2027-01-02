@@ -983,6 +983,7 @@ core::Status VulkanGpuContext::Impl::readback_native(const core::FrameRef& frame
        active_lut != nullptr || sub_active || storage->format != target.format);
 
   std::lock_guard<std::mutex> rlock(readback_mutex);
+  flush_active_batch();
   if (readback_slots.empty()) {
     readback_slots.resize(2);
   }
@@ -1309,6 +1310,7 @@ core::Expected<core::FrameRef> VulkanGpuContext::Impl::export_platform_buffer_na
   }
 
   std::lock_guard<std::mutex> rlock(readback_mutex);
+  flush_active_batch();
   if (!ensure_readback_compute_pipeline()) {
     return core::ErrorCode::unsupported_format;
   }

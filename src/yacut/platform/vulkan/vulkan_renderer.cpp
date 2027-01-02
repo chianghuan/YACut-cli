@@ -20,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "yacut/core/coroutine/sync_wait.hpp"
+#include "yacut/core/executor/executor.hpp"
 #include "yacut/platform/vulkan/vulkan_internal.hpp"
 
 // 由 glslangValidator 在构建期生成的内嵌 SPIR-V 着色器字节码。
@@ -601,6 +603,9 @@ VulkanRenderer::Impl::Impl(VulkanGpuContext& ctx) : ctx_impl(ctx.impl()) {
   ready = ok;
   if (ready) {
     custom_shader = create_custom_shader_renderer(ctx, *this);
+    ctx_impl->set_batch_flush_hook([this]() { flush_active_batch(BatchFlushReason::forced); });
+    ctx_impl->strand.set_on_drain_idle(
+        [this]() { flush_active_batch(BatchFlushReason::idle_drain); });
   }
 }
 
@@ -610,6 +615,16 @@ VulkanRenderer::Impl::~Impl() {
       custom_shader.reset();
       return;
     }
+    // 严格拆钩顺序：先摘除空闲回调并同步排空 strand，再摘除跨线程刷新钩子，最后强制刷新残留批次。
+    ctx_impl->strand.set_on_drain_idle({});
+    if (!ctx_impl->strand.is_current()) {
+      auto barrier = [](core::SerialExecutor& ex) -> core::Task<void> {
+        co_await core::schedule_on(ex);
+      }(ctx_impl->strand);
+      core::sync_wait(std::move(barrier));
+    }
+    ctx_impl->clear_batch_flush_hook();
+    flush_active_batch(BatchFlushReason::forced);
     ctx_impl->drain_fences();
     VkDevice dev = ctx_impl->device;
     {
@@ -706,6 +721,7 @@ VkImageView VulkanRenderer::Impl::ensure_color_lut_view(
     }
     constexpr std::size_t kMaxCachedLuts = 8U;
     if (lut3d_cache.size() >= kMaxCachedLuts) {
+      flush_active_batch(BatchFlushReason::forced);
       {
         std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
         vkDeviceWaitIdle(ctx_impl->device);
@@ -755,15 +771,15 @@ CommandSlot* VulkanRenderer::Impl::acquire_slot() {
   pool_sizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   pool_sizes[0].descriptorCount = kMaxLayerCount * 5U;
   pool_sizes[1].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-  pool_sizes[1].descriptorCount = 16U;
+  pool_sizes[1].descriptorCount = 32U;
   pool_sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-  pool_sizes[2].descriptorCount = 8U;
+  pool_sizes[2].descriptorCount = 16U;
   pool_sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-  pool_sizes[3].descriptorCount = 8U;
+  pool_sizes[3].descriptorCount = 16U;
 
   VkDescriptorPoolCreateInfo dp_info{};
   dp_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-  dp_info.maxSets = kMaxLayerCount + 4U;
+  dp_info.maxSets = kMaxLayerCount + 32U;
   dp_info.poolSizeCount = static_cast<std::uint32_t>(pool_sizes.size());
   dp_info.pPoolSizes = pool_sizes.data();
   if (vkCreateDescriptorPool(ctx_impl->device, &dp_info, nullptr, &slot->desc_pool) !=
@@ -789,6 +805,218 @@ void VulkanRenderer::Impl::release_slot(CommandSlot* slot) noexcept {
     }
     std::lock_guard<std::mutex> lock(slot_mutex);
     free_slots.push_back(slot);
+  } catch (...) {
+    return;
+  }
+}
+
+void VulkanRenderer::Impl::abort_empty_batch_locked() noexcept {
+  if (!active_batch.active()) {
+    return;
+  }
+  CommandSlot* slot = active_batch.slot;
+  const std::uint64_t reserved = active_batch.reserved_seq;
+  active_batch = {};
+  if (slot != nullptr) {
+    vkEndCommandBuffer(slot->cmd);
+    if (ctx_impl != nullptr && reserved > 0) {
+      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+      if (ctx_impl->timeline_value == reserved) {
+        --ctx_impl->timeline_value;
+      }
+    }
+    release_slot(slot);
+  }
+}
+
+bool VulkanRenderer::Impl::begin_or_continue_batch_locked(std::uint64_t op_wait_seq,
+                                                          bool require_fresh_clahe,
+                                                          CommandSlot*& out_slot) noexcept {
+  try {
+    out_slot = nullptr;
+    if (ctx_impl == nullptr || ctx_impl->device == VK_NULL_HANDLE) {
+      return false;
+    }
+    if (active_batch.active()) {
+      const bool clahe_conflict = require_fresh_clahe && active_batch.used_clahe;
+      const bool seq_conflict = (op_wait_seq > active_batch.reserved_seq);
+      if (clahe_conflict || seq_conflict) {
+        if (!flush_active_batch_locked(BatchFlushReason::forced, nullptr)) {
+          return false;
+        }
+      }
+    }
+
+    if (!active_batch.active()) {
+      CommandSlot* slot = acquire_slot();
+      if (slot == nullptr) {
+        return false;
+      }
+      VkDevice dev = ctx_impl->device;
+      vkResetCommandBuffer(slot->cmd, 0);
+      vkResetDescriptorPool(dev, slot->desc_pool, 0);
+      slot->ubo_cursor = 0;
+
+      VkCommandBufferBeginInfo begin_info{};
+      begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+      begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      if (vkBeginCommandBuffer(slot->cmd, &begin_info) != VK_SUCCESS) {
+        release_slot(slot);
+        return false;
+      }
+
+      std::uint64_t wait_seq = 0;
+      std::uint64_t reserved_seq = 0;
+      {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        wait_seq = std::max(op_wait_seq, ctx_impl->last_timeline_seq_locked());
+        reserved_seq = ctx_impl->next_timeline_seq_locked();
+      }
+
+      active_batch.slot = slot;
+      active_batch.wait_seq = wait_seq;
+      active_batch.reserved_seq = reserved_seq;
+      active_batch.op_count = 0;
+      active_batch.used_clahe = false;
+      active_batch.held_frames.clear();
+      active_batch.held_objects.clear();
+    }
+
+    out_slot = active_batch.slot;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool VulkanRenderer::Impl::allocate_desc_sets_or_flush_locked(
+    std::uint64_t op_wait_seq, bool require_fresh_clahe, std::uint32_t count,
+    const VkDescriptorSetLayout* layouts, VkDescriptorSet* out_sets,
+    CommandSlot*& inout_slot) noexcept {
+  if (inout_slot == nullptr || ctx_impl == nullptr || count == 0) {
+    return false;
+  }
+  VkDevice dev = ctx_impl->device;
+  VkDescriptorSetAllocateInfo ds_alloc{};
+  ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+  ds_alloc.descriptorPool = inout_slot->desc_pool;
+  ds_alloc.descriptorSetCount = count;
+  ds_alloc.pSetLayouts = layouts;
+  VkResult res = vkAllocateDescriptorSets(dev, &ds_alloc, out_sets);
+  if (res == VK_SUCCESS) {
+    return true;
+  }
+  if ((res == VK_ERROR_OUT_OF_POOL_MEMORY || res == VK_ERROR_FRAGMENTED_POOL) &&
+      active_batch.op_count > 0) {
+    if (!flush_active_batch_locked(BatchFlushReason::forced, nullptr)) {
+      return false;
+    }
+    if (!begin_or_continue_batch_locked(op_wait_seq, require_fresh_clahe, inout_slot)) {
+      return false;
+    }
+    ds_alloc.descriptorPool = inout_slot->desc_pool;
+    return vkAllocateDescriptorSets(dev, &ds_alloc, out_sets) == VK_SUCCESS;
+  }
+  return false;
+}
+
+bool VulkanRenderer::Impl::finish_batched_op_locked(
+    bool force_sync_flush, std::shared_ptr<core::CallbackAwaiter>& out_done,
+    std::uint64_t& out_seq) noexcept {
+  try {
+    if (!active_batch.active()) {
+      return false;
+    }
+    ++active_batch.op_count;
+    ++stats.batched_ops_count;
+    out_seq = active_batch.reserved_seq;
+    if (force_sync_flush) {
+      out_done = std::make_shared<core::CallbackAwaiter>(&ctx_impl->strand);
+      return flush_active_batch_locked(BatchFlushReason::forced, out_done);
+    }
+    if (active_batch.op_count >= kMaxBatchOps) {
+      return flush_active_batch_locked(BatchFlushReason::forced, nullptr);
+    }
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+bool VulkanRenderer::Impl::flush_active_batch_locked(
+    BatchFlushReason reason, std::shared_ptr<core::CallbackAwaiter> done) noexcept {
+  try {
+    if (!active_batch.active()) {
+      if (done) {
+        done->complete();
+      }
+      return true;
+    }
+    if (active_batch.op_count == 0) {
+      abort_empty_batch_locked();
+      if (done) {
+        done->complete();
+      }
+      return true;
+    }
+
+    ActiveBatch batch = std::move(active_batch);
+    active_batch = {};
+
+    VkDevice dev = ctx_impl->device;
+    if (vkEndCommandBuffer(batch.slot->cmd) != VK_SUCCESS) {
+      if (batch.reserved_seq > 0) {
+        std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+        if (ctx_impl->timeline_value == batch.reserved_seq) {
+          --ctx_impl->timeline_value;
+        }
+      }
+      release_slot(batch.slot);
+      return false;
+    }
+
+    bool submitted = false;
+    {
+      std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
+      vkResetFences(dev, 1, &batch.slot->fence);
+      submitted = ctx_impl->submit_locked(batch.slot->cmd, batch.slot->fence, batch.wait_seq,
+                                          batch.reserved_seq);
+    }
+    if (!submitted) {
+      release_slot(batch.slot);
+      return false;
+    }
+
+    ++stats.submit_count;
+    if (reason == BatchFlushReason::idle_drain) {
+      ++stats.idle_flush_count;
+    } else {
+      ++stats.forced_flush_count;
+    }
+
+    auto held_frames = std::make_shared<std::vector<core::FrameRef>>(std::move(batch.held_frames));
+    auto held_objects =
+        std::make_shared<std::vector<std::shared_ptr<void>>>(std::move(batch.held_objects));
+    CommandSlot* slot = batch.slot;
+    Impl* renderer_impl = this;
+    ctx_impl->enqueue_fence(
+        slot->fence, std::move(done),
+        [renderer_impl, slot, held_frames = std::move(held_frames),
+         held_objects = std::move(held_objects)]() mutable {
+          held_frames.reset();
+          held_objects.reset();
+          renderer_impl->release_slot(slot);
+        });
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
+void VulkanRenderer::Impl::flush_active_batch(BatchFlushReason reason) noexcept {
+  try {
+    std::lock_guard<std::mutex> lock(batch_mutex);
+    static_cast<void>(flush_active_batch_locked(reason, nullptr));
   } catch (...) {
     return;
   }
@@ -830,11 +1058,17 @@ hal::IClaheRenderer* VulkanRenderer::clahe_renderer() noexcept {
 }
 
 void VulkanRenderer::reset_pools() noexcept {
+  if (impl_ != nullptr) {
+    impl_->flush_active_batch(Impl::BatchFlushReason::forced);
+  }
   reset_vulkan_vector_renderer(vector_renderer_.get());
   context_.clear_pools();
 }
 
 void VulkanRenderer::trim_caches() noexcept {
+  if (impl_ != nullptr) {
+    impl_->flush_active_batch(Impl::BatchFlushReason::forced);
+  }
   trim_vulkan_vector_renderer(vector_renderer_.get());
   try {
     if (impl_ != nullptr && impl_->ctx_impl != nullptr &&
@@ -869,6 +1103,22 @@ hal::IMaskRenderer* VulkanRenderer::mask_renderer() noexcept {
 
 hal::IVectorRenderer* VulkanRenderer::vector_renderer() noexcept {
   return (valid() && vector_renderer_ != nullptr) ? vector_renderer_.get() : nullptr;
+}
+
+VulkanBatchStats VulkanRenderer::batch_stats() const noexcept {
+  if (impl_ == nullptr) {
+    return {};
+  }
+  std::lock_guard<std::mutex> lock(impl_->batch_mutex);
+  return impl_->stats;
+}
+
+void VulkanRenderer::reset_batch_stats() noexcept {
+  if (impl_ == nullptr) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(impl_->batch_mutex);
+  impl_->stats = {};
 }
 
 }  // namespace yacut::platform::vulkan

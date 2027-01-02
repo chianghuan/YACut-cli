@@ -95,307 +95,293 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   if (fb == VK_NULL_HANDLE) {
     co_return core::ErrorCode::render_failed;
   }
-
-  CommandSlot* slot = impl_->acquire_slot();
-  if (slot == nullptr) {
+  if (out_desc.kind == hal::TextureKind::cpu_buffer &&
+      (out_storage->readback_buffer == VK_NULL_HANDLE || out_storage->readback_mapped == nullptr)) {
     co_return core::ErrorCode::render_failed;
   }
-
-  VkDevice dev = impl_->ctx_impl->device;
-  vkResetCommandBuffer(slot->cmd, 0);
-  vkResetDescriptorPool(dev, slot->desc_pool, 0);
-
-  VkCommandBufferBeginInfo begin_info{};
-  begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (vkBeginCommandBuffer(slot->cmd, &begin_info) != VK_SUCCESS) {
-    impl_->release_slot(slot);
-    co_return core::ErrorCode::render_failed;
-  }
-
-  VkClearValue clear_val{};
-  clear_val.color =
-      request.clear_transparent ? VkClearColorValue{{0.0F, 0.0F, 0.0F, 0.0F}}
-                                : VkClearColorValue{{0.0F, 0.0F, 0.0F, 1.0F}};
-
-  auto begin_pass = [&](VkRenderPass rp, VkFramebuffer target_fb, bool with_clear) noexcept {
-    VkRenderPassBeginInfo rp_begin{};
-    rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp_begin.renderPass = rp;
-    rp_begin.framebuffer = target_fb;
-    rp_begin.renderArea.offset = {0, 0};
-    rp_begin.renderArea.extent = {out_desc.width, out_desc.height};
-    if (with_clear) {
-      rp_begin.clearValueCount = 1;
-      rp_begin.pClearValues = &clear_val;
-    }
-    vkCmdBeginRenderPass(slot->cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-    cmd_set_viewport_scissor(slot->cmd, out_desc.width, out_desc.height);
-  };
 
   const bool is_linear_working =
       common::is_linear_working_color(out_desc, request.output_color);
 
-  VulkanTextureStorage* cur_storage = out_storage;
-  VkFramebuffer cur_fb = fb;
-  core::BufferHandle ping_pong_handle;
-  VulkanTextureStorage* other_storage = nullptr;
-  VkFramebuffer other_fb = VK_NULL_HANDLE;
-
-  begin_pass(impl_->rp_compose[fmt_idx], cur_fb, /*with_clear=*/true);
-  bool pass_active = true;
-
-  auto held_frames = std::make_shared<std::vector<core::FrameRef>>();
-  held_frames->reserve(request.layers.size() + 2U);
+  // 锁外预先校验所有图层、收集描述符集布局并按需分配 ping-pong 纹理（严禁在 batch_mutex 内访问 texture_pool）。
+  struct PreparedLayer {
+    const hal::RenderLayer* layer = nullptr;
+    const VulkanTextureStorage* src_storage = nullptr;
+    std::array<float, 4> crop{};
+    bool programmable = false;
+    ComposeBlendPushConstants bpc{};
+  };
+  std::vector<PreparedLayer> active_layers;
+  active_layers.reserve(request.layers.size());
+  std::vector<VkDescriptorSetLayout> needed_layouts;
+  needed_layouts.reserve(request.layers.size());
+  bool needs_ping_pong = false;
+  std::uint64_t wait_seq = 0;
 
   for (const hal::RenderLayer& layer : request.layers) {
     if (!layer.texture.valid() || layer.opacity <= 0.0F) {
       continue;
     }
-    const auto* src_storage = hal::texture_storage_cast<VulkanTextureStorage>(layer.texture.payload());
-    if (src_storage == nullptr || src_storage->width == 0 ||
-        src_storage->height == 0) {
+    wait_seq = std::max(wait_seq, layer.texture.sync().seq);
+    const auto* src_storage =
+        hal::texture_storage_cast<VulkanTextureStorage>(layer.texture.payload());
+    if (src_storage == nullptr || src_storage->width == 0 || src_storage->height == 0) {
       continue;
     }
     if (src_storage->plane_count == 0 || src_storage->planes[0].view == VK_NULL_HANDLE) {
-      if (pass_active) {
-        vkCmdEndRenderPass(slot->cmd);
-      }
-      impl_->release_slot(slot);
       co_return core::ErrorCode::unsupported_format;
     }
-
     std::array<float, 4> crop{};
     if (!common::try_clamp_crop_rect(layer.crop_rect, crop)) {
       continue;
     }
-
-    if (!common::is_programmable_blend(layer.blend)) {
-      if (!pass_active) {
-        begin_pass(impl_->rp_compose_load[fmt_idx], cur_fb, /*with_clear=*/false);
-        pass_active = true;
+    PreparedLayer pl{};
+    pl.layer = &layer;
+    pl.src_storage = src_storage;
+    pl.crop = crop;
+    if (common::is_programmable_blend(layer.blend)) {
+      if (!common::try_fill_compose_blend_uniforms(
+              pl.bpc, layer, src_storage->width, src_storage->height, src_storage->color.alpha,
+              out_desc.width, out_desc.height, is_linear_working, crop)) {
+        continue;
       }
+      pl.programmable = true;
+      needs_ping_pong = true;
+      needed_layouts.push_back(impl_->set_layout_2);
+    } else {
+      needed_layouts.push_back(impl_->set_layout_1);
+    }
+    active_layers.push_back(pl);
+  }
 
-      VkDescriptorSetAllocateInfo ds_alloc{};
-      ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-      ds_alloc.descriptorPool = slot->desc_pool;
-      ds_alloc.descriptorSetCount = 1;
-      ds_alloc.pSetLayouts = &impl_->set_layout_1;
-      VkDescriptorSet desc_set = VK_NULL_HANDLE;
-      if (vkAllocateDescriptorSets(dev, &ds_alloc, &desc_set) != VK_SUCCESS) {
-        vkCmdEndRenderPass(slot->cmd);
-        impl_->release_slot(slot);
-        co_return core::ErrorCode::render_failed;
-      }
+  core::BufferHandle ping_pong_handle;
+  VulkanTextureStorage* other_storage = nullptr;
+  VkFramebuffer other_fb = VK_NULL_HANDLE;
+  if (needs_ping_pong) {
+    hal::TextureDescriptor ping_desc = out_desc;
+    ping_desc.kind = hal::TextureKind::native_texture;
+    ping_pong_handle = context_.texture_pool(ping_desc).acquire();
+    if (!ping_pong_handle.valid()) {
+      co_return core::ErrorCode::render_failed;
+    }
+    other_storage = hal::texture_storage_cast<VulkanTextureStorage>(ping_pong_handle.data());
+    other_fb = ensure_framebuffer(*other_storage, impl_->rp_compose[fmt_idx]);
+    if (other_fb == VK_NULL_HANDLE) {
+      co_return core::ErrorCode::render_failed;
+    }
+  }
 
-      VkDescriptorImageInfo img_info{};
-      img_info.sampler = impl_->linear_sampler;
-      img_info.imageView = src_storage->planes[0].view;
-      img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  core::FrameRef out_frame(std::move(out_handle));
+  core::FrameRef ping_frame;
+  if (ping_pong_handle.valid()) {
+    ping_frame = core::FrameRef(std::move(ping_pong_handle));
+  }
 
-      VkWriteDescriptorSet write{};
-      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      write.dstSet = desc_set;
-      write.dstBinding = 0;
-      write.descriptorCount = 1;
-      write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      write.pImageInfo = &img_info;
-      vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+  VulkanTextureStorage* cur_storage = out_storage;
+  VkFramebuffer cur_fb = fb;
+  const bool async =
+      impl_->ctx_impl->timeline_available() && out_desc.kind != hal::TextureKind::cpu_buffer;
+  std::shared_ptr<core::CallbackAwaiter> done;
+  std::uint64_t seq = 0;
 
-      const std::size_t blend_idx = common::fixed_blend_index(layer.blend);
-      vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        impl_->pso_compose[fmt_idx][blend_idx]);
-      vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout_compose, 0,
-                              1, &desc_set, 0, nullptr);
-
-      ComposePushConstants pc{};
-      common::fill_compose_uniforms(pc, layer, src_storage->width, src_storage->height,
-                                    src_storage->color.alpha, out_desc.width, out_desc.height,
-                                    crop);
-
-      vkCmdPushConstants(slot->cmd, impl_->layout_compose,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
-                         &pc);
-      vkCmdDraw(slot->cmd, 4, 1, 0, 0);
-      held_frames->push_back(layer.texture);
-      continue;
+  {
+    std::lock_guard<std::mutex> block(impl_->batch_mutex);
+    CommandSlot* slot = nullptr;
+    if (!impl_->begin_or_continue_batch_locked(wait_seq, /*require_fresh_clahe=*/false, slot)) {
+      co_return core::ErrorCode::render_failed;
     }
 
-    // 可编程 ping-pong 混合路径（overlay / soft_light）：仅在遇到该类图层时按需懒分配第二 RT。
-    ComposeBlendPushConstants bpc{};
-    if (!common::try_fill_compose_blend_uniforms(
-            bpc, layer, src_storage->width, src_storage->height, src_storage->color.alpha,
-            out_desc.width, out_desc.height, is_linear_working, crop)) {
-      continue;
+    std::vector<VkDescriptorSet> desc_sets(needed_layouts.size(), VK_NULL_HANDLE);
+    if (!needed_layouts.empty() &&
+        !impl_->allocate_desc_sets_or_flush_locked(
+            wait_seq, /*require_fresh_clahe=*/false,
+            static_cast<std::uint32_t>(needed_layouts.size()), needed_layouts.data(),
+            desc_sets.data(), slot)) {
+      if (impl_->active_batch.op_count == 0) {
+        impl_->abort_empty_batch_locked();
+      }
+      co_return core::ErrorCode::render_failed;
+    }
+
+    VkDevice dev = impl_->ctx_impl->device;
+    for (const PreparedLayer& pl : active_layers) {
+      if (auto* src_mut =
+              hal::texture_storage_cast<VulkanTextureStorage>(pl.layer->texture.mutable_payload());
+          src_mut != nullptr) {
+        vk_ensure_shader_read_layout(slot->cmd, *src_mut, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+      }
+    }
+
+    VkClearValue clear_val{};
+    clear_val.color =
+        request.clear_transparent ? VkClearColorValue{{0.0F, 0.0F, 0.0F, 0.0F}}
+                                  : VkClearColorValue{{0.0F, 0.0F, 0.0F, 1.0F}};
+
+    auto begin_pass = [&](VkRenderPass rp, VkFramebuffer target_fb, bool with_clear) noexcept {
+      VkRenderPassBeginInfo rp_begin{};
+      rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+      rp_begin.renderPass = rp;
+      rp_begin.framebuffer = target_fb;
+      rp_begin.renderArea.offset = {0, 0};
+      rp_begin.renderArea.extent = {out_desc.width, out_desc.height};
+      if (with_clear) {
+        rp_begin.clearValueCount = 1;
+        rp_begin.pClearValues = &clear_val;
+      }
+      vkCmdBeginRenderPass(slot->cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+      cmd_set_viewport_scissor(slot->cmd, out_desc.width, out_desc.height);
+    };
+
+    begin_pass(impl_->rp_compose[fmt_idx], cur_fb, /*with_clear=*/true);
+    bool pass_active = true;
+
+    for (std::size_t i = 0; i < active_layers.size(); ++i) {
+      const PreparedLayer& pl = active_layers[i];
+      const hal::RenderLayer& layer = *pl.layer;
+      const VulkanTextureStorage* src_storage = pl.src_storage;
+      VkDescriptorSet desc_set = desc_sets[i];
+
+      if (!pl.programmable) {
+        if (!pass_active) {
+          begin_pass(impl_->rp_compose_load[fmt_idx], cur_fb, /*with_clear=*/false);
+          pass_active = true;
+        }
+
+        VkDescriptorImageInfo img_info{};
+        img_info.sampler = impl_->linear_sampler;
+        img_info.imageView = src_storage->planes[0].view;
+        img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = desc_set;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &img_info;
+        vkUpdateDescriptorSets(dev, 1, &write, 0, nullptr);
+
+        const std::size_t blend_idx = common::fixed_blend_index(layer.blend);
+        vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          impl_->pso_compose[fmt_idx][blend_idx]);
+        vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->layout_compose,
+                                0, 1, &desc_set, 0, nullptr);
+
+        ComposePushConstants pc{};
+        common::fill_compose_uniforms(pc, layer, src_storage->width, src_storage->height,
+                                      src_storage->color.alpha, out_desc.width, out_desc.height,
+                                      pl.crop);
+
+        vkCmdPushConstants(slot->cmd, impl_->layout_compose,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
+                           &pc);
+        vkCmdDraw(slot->cmd, 4, 1, 0, 0);
+        impl_->active_batch.held_frames.push_back(layer.texture);
+        continue;
+      }
+
+      if (pass_active) {
+        vkCmdEndRenderPass(slot->cmd);
+        pass_active = false;
+      }
+
+      std::array<VkDescriptorImageInfo, 2> img_infos{};
+      img_infos[0].sampler = impl_->linear_sampler;
+      img_infos[0].imageView = src_storage->planes[0].view;
+      img_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      img_infos[1].sampler = impl_->linear_sampler;
+      img_infos[1].imageView = cur_storage->planes[0].view;
+      img_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      std::array<VkWriteDescriptorSet, 2> writes{};
+      for (std::uint32_t b = 0; b < 2U; ++b) {
+        writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[b].dstSet = desc_set;
+        writes[b].dstBinding = b;
+        writes[b].descriptorCount = 1;
+        writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[b].pImageInfo = &img_infos[b];
+      }
+      vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(writes.size()), writes.data(), 0,
+                             nullptr);
+
+      begin_pass(impl_->rp_convert[fmt_idx], other_fb, /*with_clear=*/false);
+      vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                        impl_->pso_compose_blend[fmt_idx]);
+      vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              impl_->layout_compose_blend, 0, 1, &desc_set, 0, nullptr);
+
+      vkCmdPushConstants(slot->cmd, impl_->layout_compose_blend, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pl.bpc), &pl.bpc);
+      vkCmdDraw(slot->cmd, 3, 1, 0, 0);
+      vkCmdEndRenderPass(slot->cmd);
+
+      std::swap(cur_storage, other_storage);
+      std::swap(cur_fb, other_fb);
+      impl_->active_batch.held_frames.push_back(layer.texture);
     }
 
     if (pass_active) {
       vkCmdEndRenderPass(slot->cmd);
-      pass_active = false;
     }
 
-    if (!ping_pong_handle.valid()) {
-      hal::TextureDescriptor ping_desc = out_desc;
-      ping_desc.kind = hal::TextureKind::native_texture;
-      ping_pong_handle = context_.texture_pool(ping_desc).acquire();
-      if (!ping_pong_handle.valid()) {
-        impl_->release_slot(slot);
-        co_return core::ErrorCode::render_failed;
+    if (out_desc.kind == hal::TextureKind::cpu_buffer) {
+      vk_cmd_transition_image(slot->cmd, cur_storage->planes[0].image,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                              VK_ACCESS_TRANSFER_READ_BIT);
+
+      VkBufferImageCopy region{};
+      region.bufferOffset = 0;
+      region.bufferRowLength = 0;
+      region.bufferImageHeight = 0;
+      region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      region.imageSubresource.mipLevel = 0;
+      region.imageSubresource.baseArrayLayer = 0;
+      region.imageSubresource.layerCount = 1;
+      region.imageExtent = {out_desc.width, out_desc.height, 1};
+      vkCmdCopyImageToBuffer(slot->cmd, cur_storage->planes[0].image,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out_storage->readback_buffer, 1,
+                             &region);
+
+      VkMemoryBarrier mem_barrier{};
+      mem_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+      mem_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      mem_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(slot->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                           1, &mem_barrier, 0, nullptr, 0, nullptr);
+      cur_storage->planes[0].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      if (other_storage != nullptr) {
+        other_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       }
-      other_storage = hal::texture_storage_cast<VulkanTextureStorage>(ping_pong_handle.data());
-      other_fb = ensure_framebuffer(*other_storage, impl_->rp_compose[fmt_idx]);
-      if (other_fb == VK_NULL_HANDLE) {
-        impl_->release_slot(slot);
-        co_return core::ErrorCode::render_failed;
+    } else {
+      cur_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      if (other_storage != nullptr) {
+        other_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
       }
     }
 
-    VkDescriptorSetAllocateInfo ds_alloc{};
-    ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ds_alloc.descriptorPool = slot->desc_pool;
-    ds_alloc.descriptorSetCount = 1;
-    ds_alloc.pSetLayouts = &impl_->set_layout_2;
-    VkDescriptorSet desc_set = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(dev, &ds_alloc, &desc_set) != VK_SUCCESS) {
-      impl_->release_slot(slot);
+    impl_->active_batch.held_frames.push_back(out_frame);
+    if (ping_frame.valid()) {
+      impl_->active_batch.held_frames.push_back(ping_frame);
+    }
+
+    if (!impl_->finish_batched_op_locked(/*force_sync_flush=*/!async, done, seq)) {
       co_return core::ErrorCode::render_failed;
     }
-
-    std::array<VkDescriptorImageInfo, 2> img_infos{};
-    img_infos[0].sampler = impl_->linear_sampler;
-    img_infos[0].imageView = src_storage->planes[0].view;
-    img_infos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    img_infos[1].sampler = impl_->linear_sampler;
-    img_infos[1].imageView = cur_storage->planes[0].view;
-    img_infos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    std::array<VkWriteDescriptorSet, 2> writes{};
-    for (std::uint32_t b = 0; b < 2U; ++b) {
-      writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-      writes[b].dstSet = desc_set;
-      writes[b].dstBinding = b;
-      writes[b].descriptorCount = 1;
-      writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-      writes[b].pImageInfo = &img_infos[b];
-    }
-    vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(writes.size()), writes.data(), 0,
-                           nullptr);
-
-    begin_pass(impl_->rp_convert[fmt_idx], other_fb, /*with_clear=*/false);
-    vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      impl_->pso_compose_blend[fmt_idx]);
-    vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            impl_->layout_compose_blend, 0, 1, &desc_set, 0, nullptr);
-
-    vkCmdPushConstants(slot->cmd, impl_->layout_compose_blend, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(bpc), &bpc);
-    vkCmdDraw(slot->cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(slot->cmd);
-
-    std::swap(cur_storage, other_storage);
-    std::swap(cur_fb, other_fb);
-    held_frames->push_back(layer.texture);
   }
 
-  if (pass_active) {
-    vkCmdEndRenderPass(slot->cmd);
-  }
-
-  if (out_desc.kind == hal::TextureKind::cpu_buffer) {
-    if (out_storage->readback_buffer == VK_NULL_HANDLE || out_storage->readback_mapped == nullptr) {
-      impl_->release_slot(slot);
-      co_return core::ErrorCode::render_failed;
-    }
-    vk_cmd_transition_image(slot->cmd, cur_storage->planes[0].image,
-                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                            VK_ACCESS_TRANSFER_READ_BIT);
-
-    VkBufferImageCopy region{};
-    region.bufferOffset = 0;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.mipLevel = 0;
-    region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = 1;
-    region.imageExtent = {out_desc.width, out_desc.height, 1};
-    vkCmdCopyImageToBuffer(slot->cmd, cur_storage->planes[0].image,
-                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, out_storage->readback_buffer, 1,
-                           &region);
-
-    VkMemoryBarrier mem_barrier{};
-    mem_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    mem_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    mem_barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(slot->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
-                         1, &mem_barrier, 0, nullptr, 0, nullptr);
-    cur_storage->planes[0].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    if (other_storage != nullptr) {
-      other_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-  } else {
-    cur_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    if (other_storage != nullptr) {
-      other_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
-  }
-
-  if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-    impl_->release_slot(slot);
-    co_return core::ErrorCode::render_failed;
-  }
-
-  core::FrameRef out_frame(std::move(out_handle));
-  held_frames->push_back(out_frame);
   VulkanTextureStorage* result_storage = out_storage;
   core::FrameRef result_frame = out_frame;
-  if (ping_pong_handle.valid()) {
-    core::FrameRef ping_frame(std::move(ping_pong_handle));
-    held_frames->push_back(ping_frame);
-    if (out_desc.kind == hal::TextureKind::native_texture && cur_storage != out_storage) {
-      cur_storage->color = out_storage->color;
-      cur_storage->completion_fence = 0;
-      result_storage = cur_storage;
-      result_frame = std::move(ping_frame);
-    }
+  if (ping_frame.valid() && out_desc.kind == hal::TextureKind::native_texture &&
+      cur_storage != out_storage) {
+    cur_storage->color = out_storage->color;
+    cur_storage->completion_fence = 0;
+    result_storage = cur_storage;
+    result_frame = std::move(ping_frame);
   }
-
-  // 回读输出（导出 / 抓帧）必须在返回前拿到主机可见像素，其余路径异步返回。
-  const bool async =
-      impl_->ctx_impl->timeline_available() && out_desc.kind != hal::TextureKind::cpu_buffer;
-  std::shared_ptr<core::CallbackAwaiter> done;
-  if (!async) {
-    done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
-  }
-
-  std::uint64_t wait_seq = 0;
-  for (const hal::RenderLayer& layer : request.layers) {
-    if (layer.texture.valid()) {
-      wait_seq = std::max(wait_seq, layer.texture.sync().seq);
-    }
-  }
-
-  std::uint64_t seq = 0;
-  {
-    std::lock_guard<std::mutex> qlock(impl_->ctx_impl->queue_mutex);
-    // 除图层真实依赖外，再等上一次分配的序号：把同队列的提交串成显式内存依赖链。
-    wait_seq = std::max(wait_seq, impl_->ctx_impl->last_timeline_seq_locked());
-    seq = impl_->ctx_impl->next_timeline_seq_locked();
-    vkResetFences(dev, 1, &slot->fence);
-    if (!impl_->ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, seq)) {
-      impl_->release_slot(slot);
-      co_return core::ErrorCode::render_failed;
-    }
-  }
-
-  Impl* renderer_impl = impl_.get();
-  impl_->ctx_impl->enqueue_fence(slot->fence, done, [renderer_impl, slot, held_frames]() mutable {
-    held_frames.reset();
-    renderer_impl->release_slot(slot);
-  });
 
   if (async) {
     result_frame.set_sync(core::FrameSync{seq});

@@ -14,6 +14,7 @@
 #include <coroutine>
 #include <cstddef>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -29,6 +30,7 @@ namespace detail {
 struct SerialExecutorState {
   std::mutex mutex;
   std::deque<std::coroutine_handle<>> queue;
+  std::function<void()> on_drain_idle;
   bool scheduled = false;
 };
 
@@ -49,6 +51,10 @@ class YACUT_API SerialExecutor final : public Executor {
   void post(std::coroutine_handle<> handle) override;
 
   bool is_current() const override;
+
+  // 注册队列排空时的空闲回调（在 scheduled 置 false 之前、且仍在当前 strand 上同步执行）。
+  // 供 GPU 命令批处理在队列变空时立即提交已录制批次，避免等待慢速非 GPU 任务。
+  void set_on_drain_idle(std::function<void()> cb);
 
   Executor& base() const noexcept { return base_; }
 

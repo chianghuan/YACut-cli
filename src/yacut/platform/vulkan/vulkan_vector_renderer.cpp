@@ -271,6 +271,7 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
       done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
     }
 
+    ctx_impl->flush_active_batch();
     std::uint64_t seq = 0;
     {
       std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
@@ -324,6 +325,7 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
     run_on_executor_sync([this]() noexcept {
       VulkanGpuContext::Impl* ctx_impl = context_.impl();
       if (gr_context_ != nullptr && ctx_impl != nullptr) {
+        ctx_impl->flush_active_batch();
         {
           std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
           gr_context_->flushAndSubmit(GrSyncCpu::kYes);
@@ -431,6 +433,7 @@ class VulkanVectorRenderer final : public hal::IVectorRenderer {
       try {
         VulkanGpuContext::Impl* ctx_impl = context_.impl();
         if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
+          ctx_impl->flush_active_batch();
           ctx_impl->drain_fences();
           if (gr_context_ != nullptr) {
             std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);

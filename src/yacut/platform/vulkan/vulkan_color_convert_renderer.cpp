@@ -163,15 +163,6 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
     co_return core::ErrorCode::render_failed;
   }
 
-  CommandSlot* slot = impl_->acquire_slot();
-  if (slot == nullptr) {
-    co_return core::ErrorCode::render_failed;
-  }
-
-  VkDevice dev = impl_->ctx_impl->device;
-  vkResetCommandBuffer(slot->cmd, 0);
-  vkResetDescriptorPool(dev, slot->desc_pool, 0);
-
   VkDescriptorSetLayout set_layout = impl_->set_layout_cc_1;
   VkPipelineLayout pipe_layout = impl_->layout_rgb;
   VkPipeline pipeline = impl_->pso_rgb[fmt_idx];
@@ -205,18 +196,6 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   }
 
   if (in_storage->plane_count < expected_planes) {
-    impl_->release_slot(slot);
-    co_return core::ErrorCode::render_failed;
-  }
-
-  VkDescriptorSetAllocateInfo ds_alloc{};
-  ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-  ds_alloc.descriptorPool = slot->desc_pool;
-  ds_alloc.descriptorSetCount = 1;
-  ds_alloc.pSetLayouts = &set_layout;
-  VkDescriptorSet desc_set = VK_NULL_HANDLE;
-  if (vkAllocateDescriptorSets(dev, &ds_alloc, &desc_set) != VK_SUCCESS) {
-    impl_->release_slot(slot);
     co_return core::ErrorCode::render_failed;
   }
 
@@ -226,120 +205,112 @@ core::Task<core::Expected<hal::RenderResult>> VulkanRenderer::render(
   VkImageView lut_view = impl_->ensure_color_lut_view(active_lut);
   const bool lut_bound = (active_lut != nullptr && lut_view != impl_->dummy_lut.view);
 
-  std::array<VkDescriptorImageInfo, 5> img_infos{};
-  std::array<VkWriteDescriptorSet, 5> writes{};
-  for (std::size_t i = 0; i < expected_planes; ++i) {
-    img_infos[i].sampler = impl_->linear_sampler;
-    img_infos[i].imageView = in_storage->planes[i].view;
-    img_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[i].dstSet = desc_set;
-    writes[i].dstBinding = static_cast<std::uint32_t>(i);
-    writes[i].descriptorCount = 1;
-    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[i].pImageInfo = &img_infos[i];
-  }
-  img_infos[expected_planes].sampler = impl_->linear_sampler;
-  img_infos[expected_planes].imageView = lut_view;
-  img_infos[expected_planes].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  writes[expected_planes].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-  writes[expected_planes].dstSet = desc_set;
-  writes[expected_planes].dstBinding = 4U;
-  writes[expected_planes].descriptorCount = 1;
-  writes[expected_planes].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  writes[expected_planes].pImageInfo = &img_infos[expected_planes];
-  vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(expected_planes + 1U), writes.data(), 0,
-                         nullptr);
-
-  VkCommandBufferBeginInfo begin_info{};
-  begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-  begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-  if (vkBeginCommandBuffer(slot->cmd, &begin_info) != VK_SUCCESS) {
-    impl_->release_slot(slot);
-    co_return core::ErrorCode::render_failed;
-  }
-
-  VkRenderPassBeginInfo rp_begin{};
-  rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-  rp_begin.renderPass = impl_->rp_convert[fmt_idx];
-  rp_begin.framebuffer = fb;
-  rp_begin.renderArea.offset = {0, 0};
-  rp_begin.renderArea.extent = {request.output_width, request.output_height};
-
-  vkCmdBeginRenderPass(slot->cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-
-  VkViewport vp{};
-  vp.x = 0.0F;
-  vp.y = 0.0F;
-  vp.width = static_cast<float>(request.output_width);
-  vp.height = static_cast<float>(request.output_height);
-  vp.minDepth = 0.0F;
-  vp.maxDepth = 1.0F;
-  vkCmdSetViewport(slot->cmd, 0, 1, &vp);
-
-  VkRect2D scissor{};
-  scissor.offset = {0, 0};
-  scissor.extent = {request.output_width, request.output_height};
-  vkCmdSetScissor(slot->cmd, 0, 1, &scissor);
-
-  vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-  vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &desc_set,
-                          0, nullptr);
-
-  const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
-                              out_storage->color.transfer == hal::TransferFunction::linear);
-  const ColorConvertPushConstants pc = make_color_push_constants(
-      in_storage->color, out_storage->color, in_storage->format, request.hdr_metadata,
-      request.rotation_cw, request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear,
-      lut_bound ? active_lut : nullptr);
-  vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
-  vkCmdDraw(slot->cmd, 3, 1, 0, 0);
-  vkCmdEndRenderPass(slot->cmd);
-
-  out_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-  if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-    impl_->release_slot(slot);
-    co_return core::ErrorCode::render_failed;
-  }
-
   core::FrameRef out_frame(std::move(out_handle));
-
   const bool async = impl_->ctx_impl->timeline_available();
   std::shared_ptr<core::CallbackAwaiter> done;
-  if (!async) {
-    done = std::make_shared<core::CallbackAwaiter>(&context_.executor());
-  }
   std::uint64_t seq = 0;
+
   {
-    std::lock_guard<std::mutex> qlock(impl_->ctx_impl->queue_mutex);
-    // 同队列提交只保证执行顺序，不保证内存可见性；等"上一次分配的序号"即把此前所有
-    // 提交串成一条显式依赖链（单队列下不额外序列化，已达标的值驱动直接略过）。
-    const std::uint64_t wait_seq =
-        std::max(request.input.sync().seq, impl_->ctx_impl->last_timeline_seq_locked());
-    seq = impl_->ctx_impl->next_timeline_seq_locked();
-    vkResetFences(dev, 1, &slot->fence);
-    if (!impl_->ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, seq)) {
-      impl_->release_slot(slot);
+    std::lock_guard<std::mutex> block(impl_->batch_mutex);
+    CommandSlot* slot = nullptr;
+    const std::uint64_t wait_seq = request.input.sync().seq;
+    if (!impl_->begin_or_continue_batch_locked(wait_seq, /*require_fresh_clahe=*/false, slot)) {
       co_return core::ErrorCode::render_failed;
+    }
+
+    VkDescriptorSet desc_set = VK_NULL_HANDLE;
+    if (!impl_->allocate_desc_sets_or_flush_locked(wait_seq, /*require_fresh_clahe=*/false, 1U,
+                                                   &set_layout, &desc_set, slot)) {
+      if (impl_->active_batch.op_count == 0) {
+        impl_->abort_empty_batch_locked();
+      }
+      co_return core::ErrorCode::render_failed;
+    }
+
+    VkDevice dev = impl_->ctx_impl->device;
+    std::array<VkDescriptorImageInfo, 5> img_infos{};
+    std::array<VkWriteDescriptorSet, 5> writes{};
+    for (std::size_t i = 0; i < expected_planes; ++i) {
+      img_infos[i].sampler = impl_->linear_sampler;
+      img_infos[i].imageView = in_storage->planes[i].view;
+      img_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      writes[i].dstSet = desc_set;
+      writes[i].dstBinding = static_cast<std::uint32_t>(i);
+      writes[i].descriptorCount = 1;
+      writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      writes[i].pImageInfo = &img_infos[i];
+    }
+    img_infos[expected_planes].sampler = impl_->linear_sampler;
+    img_infos[expected_planes].imageView = lut_view;
+    img_infos[expected_planes].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    writes[expected_planes].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[expected_planes].dstSet = desc_set;
+    writes[expected_planes].dstBinding = 4U;
+    writes[expected_planes].descriptorCount = 1;
+    writes[expected_planes].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[expected_planes].pImageInfo = &img_infos[expected_planes];
+    vkUpdateDescriptorSets(dev, static_cast<std::uint32_t>(expected_planes + 1U), writes.data(), 0,
+                           nullptr);
+
+    if (auto* in_mut =
+            hal::texture_storage_cast<VulkanTextureStorage>(request.input.mutable_payload());
+        in_mut != nullptr) {
+      vk_ensure_shader_read_layout(slot->cmd, *in_mut, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+
+    VkRenderPassBeginInfo rp_begin{};
+    rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp_begin.renderPass = impl_->rp_convert[fmt_idx];
+    rp_begin.framebuffer = fb;
+    rp_begin.renderArea.offset = {0, 0};
+    rp_begin.renderArea.extent = {request.output_width, request.output_height};
+
+    vkCmdBeginRenderPass(slot->cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport vp{};
+    vp.x = 0.0F;
+    vp.y = 0.0F;
+    vp.width = static_cast<float>(request.output_width);
+    vp.height = static_cast<float>(request.output_height);
+    vp.minDepth = 0.0F;
+    vp.maxDepth = 1.0F;
+    vkCmdSetViewport(slot->cmd, 0, 1, &vp);
+
+    VkRect2D scissor{};
+    scissor.offset = {0, 0};
+    scissor.extent = {request.output_width, request.output_height};
+    vkCmdSetScissor(slot->cmd, 0, 1, &scissor);
+
+    vkCmdBindPipeline(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindDescriptorSets(slot->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1,
+                            &desc_set, 0, nullptr);
+
+    const bool dst_is_linear = (request.output_format == hal::PixelFormat::rgba16f &&
+                                out_storage->color.transfer == hal::TransferFunction::linear);
+    const ColorConvertPushConstants pc = make_color_push_constants(
+        in_storage->color, out_storage->color, in_storage->format, request.hdr_metadata,
+        request.rotation_cw, request.flip_horizontal, dst_is_linear, request.preserve_hdr_linear,
+        lut_bound ? active_lut : nullptr);
+    vkCmdPushConstants(slot->cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(slot->cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(slot->cmd);
+
+    out_storage->planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    impl_->active_batch.held_frames.push_back(request.input);
+    impl_->active_batch.held_frames.push_back(out_frame);
+
+    if (!impl_->finish_batched_op_locked(/*force_sync_flush=*/!async, done, seq)) {
+      co_return core::ErrorCode::render_failed;
+    }
+    if (async) {
+      out_frame.set_sync(core::FrameSync{seq});
+      out_storage->completion_fence = seq;
     }
   }
 
-  // 输入帧与输出帧都由本次提交持有到 GPU 完成：输出缓冲在 fence 前不会被池复用。
-  auto keep_alive = std::make_shared<std::pair<core::FrameRef, core::FrameRef>>(request.input,
-                                                                                 out_frame);
-  Impl* renderer_impl = impl_.get();
-  impl_->ctx_impl->enqueue_fence(slot->fence, done,
-                                 [renderer_impl, slot, keep_alive]() mutable {
-                                   keep_alive.reset();
-                                   renderer_impl->release_slot(slot);
-                                 });
-
-  if (async) {
-    out_frame.set_sync(core::FrameSync{seq});
-    out_storage->completion_fence = seq;
-  } else {
+  if (!async) {
     // 无 timeline 能力的驱动退回同步语义，保持行为与引入异步前一致。
     co_await *done;
   }

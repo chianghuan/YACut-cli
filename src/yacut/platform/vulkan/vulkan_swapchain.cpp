@@ -282,6 +282,7 @@ struct VulkanSwapchain::Impl {
     if (eff_stride < row_bytes) {
       return false;
     }
+    ctx_impl->flush_active_batch();
     std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
     if (plane.image == VK_NULL_HANDLE || plane.width != w || plane.height != h ||
         plane.format != vk_fmt) {
@@ -455,6 +456,7 @@ struct VulkanSwapchain::Impl {
       return false;
     }
     VkDevice dev = ctx_impl->device;
+    ctx_impl->flush_active_batch();
     std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
 
     if (lut_image == VK_NULL_HANDLE || lut_size != size) {
@@ -624,6 +626,7 @@ struct VulkanSwapchain::Impl {
     try {
       std::lock_guard<std::mutex> lock(present_mutex);
       if (ctx_impl != nullptr && ctx_impl->device != VK_NULL_HANDLE) {
+        ctx_impl->flush_active_batch();
         std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
         vkDeviceWaitIdle(ctx_impl->device);
       }
@@ -651,6 +654,7 @@ struct VulkanSwapchain::Impl {
         return;
       }
       VkDevice dev = ctx_impl->device;
+      ctx_impl->flush_active_batch();
       {
         std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
         vkDeviceWaitIdle(dev);
@@ -1104,6 +1108,7 @@ struct VulkanSwapchain::Impl {
       return;
     }
 
+    ctx_impl->flush_active_batch();
     std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
     if (overlay_plane.image == VK_NULL_HANDLE || overlay_plane.width != overlay->width ||
         overlay_plane.height != overlay->height) {
@@ -1512,7 +1517,8 @@ struct VulkanSwapchain::Impl {
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 
     // 零回读 GPU-to-GPU 同步：通过 timeline semaphore 让片元着色器在 GPU 侧等待上游合成完成，
-    // 呈现线程无需调用 wait_cpu() 阻塞等待。
+    // 呈现线程无需调用 wait_cpu() 阻塞等待。先刷新尚未提交的渲染批次以防 timeline 死等。
+    ctx_impl->flush_active_batch();
     const std::uint64_t video_seq =
         std::max(sync.held_video.valid() ? sync.held_video.sync().seq : std::uint64_t{0}, sub_seq);
     if (video_seq > 0 && ctx_impl->timeline_sem != VK_NULL_HANDLE) {

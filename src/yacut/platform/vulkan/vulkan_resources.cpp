@@ -28,6 +28,36 @@ void vk_cmd_transition_image(VkCommandBuffer cmd, VkImage image, VkImageLayout o
   vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 }
 
+void vk_ensure_shader_read_layout(VkCommandBuffer cmd, VulkanTextureStorage& storage,
+                                  VkPipelineStageFlags dst_stage) noexcept {
+  for (std::size_t i = 0; i < storage.plane_count; ++i) {
+    VulkanPlane& plane = storage.planes[i];
+    if (plane.image == VK_NULL_HANDLE ||
+        plane.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+      continue;
+    }
+    VkPipelineStageFlags src_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    VkAccessFlags src_access = 0;
+    if (plane.layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+      src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+      src_access = VK_ACCESS_TRANSFER_READ_BIT;
+    } else if (plane.layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+      src_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+      src_access = VK_ACCESS_TRANSFER_WRITE_BIT;
+    } else if (plane.layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+      src_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+      src_access = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    } else if (plane.layout == VK_IMAGE_LAYOUT_GENERAL) {
+      src_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+      src_access = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    }
+    vk_cmd_transition_image(cmd, plane.image, plane.layout,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, src_stage, dst_stage,
+                            src_access, VK_ACCESS_SHADER_READ_BIT);
+    plane.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  }
+}
+
 VkShaderModule vk_create_shader_module(VkDevice device, const std::uint32_t* code,
                                        std::size_t word_count) noexcept {
   if (device == VK_NULL_HANDLE || code == nullptr || word_count == 0) {

@@ -253,6 +253,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::Impl::import_external_pla
   storage->plane_count = 2;
 
   // 在图形队列上做一次 UNDEFINED -> SHADER_READ_ONLY_OPTIMAL 布局转换。
+  flush_active_batch();
   std::uint64_t seq = 0;
   {
     std::lock_guard<std::mutex> qlock(queue_mutex);
