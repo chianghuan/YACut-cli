@@ -33,7 +33,7 @@
 Inspect multi-track drafts live in **YACut Review Deck** with named tracks, real audio waveforms, instant aspect-ratio & safe-area switching, and direct canvas/timeline annotations that feed back into your AI Agent via "Apply Now":
 
 <p>
-  <img alt="YACut Review Deck — Multi-Track Coding Video Preview" src="../examples/indicator-2026-econ/review_deck_screenshot.jpg" width="760">
+  <img alt="YACut Review Deck — Multi-Track Coding Video Preview" src="../assets/misc/plugin-review-deck-16x9.png" width="760">
 </p>
 
 - 完整 Coding Video 实战示例 / Coding Video Showcase：[`examples/indicator-2026-econ/`](../examples/indicator-2026-econ/)
