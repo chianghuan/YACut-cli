@@ -230,6 +230,46 @@ key = hash(scene_asset_id, scene_revision, camera_pose, shading_preset,
 
 色彩处理：贴图按 sRGB 解码到线性后参与光照；输出直接落在 `RGBA16F` 线性空间，不经过 `ColorNormalizeOp`。
 
+### 9.1 为什么是 EXR 而不只是 HDR
+
+OpenEXR（ILM 开发，ASWF 托管，**BSD-3**）是影视中间帧与交换格式，与"给人看的图片"有本质区别：
+
+| 特性 | 说明 | 对 3D 的意义 |
+|---|---|---|
+| 浮点（half / float） | 可保存 > 1.0 的亮度 | 高光与发光体不被截断，保留重曝光 / Bloom 余地 |
+| 任意命名通道 | 不限于 RGB，可含 `Z` / `normal.XYZ` / `albedo` / `Cryptomatte` | AOV 分层合成 |
+| 多 part / 多层 | 一个文件打包 beauty + 深度 + 全部 AOV | 一次读取，避免重复解码 |
+| 布局 | scanline 与 tiled 两种 | tiled 利于局部读取与并行 |
+| 色彩元数据 | `chromaticities` 决定文件色域 | 配合 OCIO 才不偏色 |
+| 压缩 | ZIP / PIZ / DWA-A/B / HTJ2K | 压缩率与解码速度差异大 |
+| deep | 每像素多采样 + 深度 | 体积与几何交错的深度合成（本期不做） |
+
+**代价**：1080p half RGBA 单帧约数 MB，多层 AOV 达几十 MB；4K 多层 30fps 吞吐可达每秒数 GB，瓶颈在磁盘与解压而非 GPU。因此 EXR 只用于交换与导出，不用于预览（预览走代理）。
+
+### 9.2 支持分档（决定 S 阶段范围）
+
+四档成本差一个数量级，不应笼统表述为"支持 / 不支持 EXR"：
+
+| 档 | 内容 | 工程量级 | 覆盖场景 | 本期 |
+|---|---|---|---|---|
+| **A** | scanline + half + RGBA 单部读写 | 小 | HDRI 环境贴图、单层渲染输出 | **做** |
+| **B** | 多 part / 多层 + 通道选择 | 中 | VFX 素材接入、AOV 分层合成 | 按需 |
+| **C** | tiled + float + 色彩元数据映射 OCIO | 小~中 | 大分辨率、正确色域解释 | **做** |
+| **D** | deep | 大 | 体积与几何交错的深度合成 | **不做** |
+
+D 档不做的理由与 [Blender/Nuke 集成调研](blender_nuke_integration_research.md) 一致：deep 是节点合成的护城河，正确性成本极高而适用面窄；需要时由外部合成环节完成。
+
+### 9.3 最小子集与一致性要求
+
+- **依赖**：`OpenEXR` + `Imath`（均 BSD-3），与 skia / ffmpeg 并列进 `third_party/`，无许可问题。
+- **读取路径**：half 通道直接映射到 `RGBA16F`，零精度损失；float 通道在读取时降采样或保留（按用途决定）。
+- **色彩**：`header.chromaticities` → OCIO 源空间；缺失时回落项目默认工作空间（按 [color_management.md](color_management.md)）。
+- **写入**：导出后期素材时输出 half RGBA，可选附 `Z`。
+- **与 FFmpeg 的关系**：FFmpeg 的 EXR 解码仅覆盖单部图像，无法替代 OpenEXR 库的多 part / 多层能力（具体覆盖范围待核验）。
+- **CI**：固定样本集（half / float / tiled / 多 part）+ 逐像素比对，防止压缩算法与通道映射回归。
+
+**该决策需要反转**：[media_support_audit.md](media_support_audit.md#L187) 现标注为"不必支持 / P3"，理由是"属影视 VFX 与修图软件范畴"。在 3D 真实感与 VFX 接入的前提下，该判断已不成立——这是同一决策第三次成为阻碍（前两次：VFX 素材、多层合成）。
+
 ---
 
 ## 10. 风格化（NPR）的落点
@@ -270,7 +310,7 @@ NPR 大部分**不需要新算子**：
 |---|---|---|
 | **S1** | 单 quad + unlit/lambert + 相机透视 + beauty 出口 | 是（最小 `Scene3DOp`） |
 | **S2** | glTF 加载 + PBR-lite 材质 + 方向光 + 阴影贴图 | 否 |
-| **S3** | HDRI / IBL + Bloom（科幻发光） | 否 |
+| **S3** | HDRI / IBL + Bloom（科幻发光）；依赖 EXR A + C 档（§9.2） | 否 |
 | **S4** | depth + normal 出口；场景内 Z 测试；与实拍合成 | 否 |
 | **S5** | NPR 预设（量化光照 + 描边 + 网点） | 否 |
 | **S6** | 相机关键帧 + DoF + 运动模糊 | 否 |
@@ -289,6 +329,7 @@ S5 排在 S4 之后是有意的：先把真实感跑通，风格化只是换一�
 | A | 3D 走独立 `Scene3DOp` 还是塞进 `GeneratorOp` | **独立算子**，由 generator 包 manifest 的 `renderer: "scene3d"` 产出 | 资源模型是否被污染 |
 | B | 是否实现 CPU 光栅器兜底 | **不实现**，无 GPU 返回透明；CI 用 lavapipe 跑一致性 | 偏离"三端一致"惯例，需确认 |
 | C | 场景描述放草稿还是放 `.yafx` 包 | **放包内**（脚本 + 场景 JSON），草稿仅引用 `type: "graphic"` clip | agent 写包而非巨型草稿字段 |
+| D | OpenEXR 支持范围 | **A + C 档先做**（scanline half RGBA + tiled/float/色彩元数据），B 按需，**deep 不做** | 决定 S3 能否开工 |
 
 ---
 
