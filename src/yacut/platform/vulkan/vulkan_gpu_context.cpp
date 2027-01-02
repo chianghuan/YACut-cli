@@ -355,6 +355,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   bool best_has_timeline = false;
   bool best_has_compute = false;
   VkDeviceSize best_min_ssbo_align = 256;
+  VkDeviceSize best_min_ubo_align = 256;
 
   for (VkPhysicalDevice candidate : devices) {
     std::uint32_t qf_count = 0;
@@ -440,6 +441,8 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
       best_has_compute = gfx_has_compute;
       best_min_ssbo_align = std::max<VkDeviceSize>(
           props.limits.minStorageBufferOffsetAlignment, 16U);
+      best_min_ubo_align = std::max<VkDeviceSize>(
+          props.limits.minUniformBufferOffsetAlignment, 16U);
       has_external_memory_win32 = ext_win32_ok;
       has_external_memory_dmabuf = ext_dmabuf_ok;
       has_drm_format_modifier = ext_drm_mod_ok;
@@ -457,6 +460,7 @@ bool VulkanGpuContext::Impl::init_instance_and_device(const VulkanContextOptions
   has_timeline = best_has_timeline;
   has_compute = best_has_compute;
   min_ssbo_align = best_min_ssbo_align;
+  min_ubo_align = best_min_ubo_align;
 
   const float priority = 1.0F;
   VkDeviceQueueCreateInfo queue_info{};
@@ -620,6 +624,31 @@ bool VulkanGpuContext::Impl::wait_timeline(std::uint64_t seq) noexcept {
   }
 }
 
+void VulkanGpuContext::Impl::set_batch_flush_hook(std::function<void()> hook) {
+  std::lock_guard<std::mutex> lock(batch_hook_mutex);
+  batch_flush_hook = std::move(hook);
+}
+
+void VulkanGpuContext::Impl::clear_batch_flush_hook() noexcept {
+  try {
+    std::lock_guard<std::mutex> lock(batch_hook_mutex);
+    batch_flush_hook = nullptr;
+  } catch (...) {
+    return;
+  }
+}
+
+void VulkanGpuContext::Impl::flush_active_batch() noexcept {
+  try {
+    std::lock_guard<std::mutex> lock(batch_hook_mutex);
+    if (batch_flush_hook) {
+      batch_flush_hook();
+    }
+  } catch (...) {
+    return;
+  }
+}
+
 void VulkanGpuContext::Impl::enqueue_fence(VkFence fence,
                                            std::shared_ptr<core::CallbackAwaiter> awaiter,
                                            std::function<void()> on_complete) {
@@ -683,6 +712,7 @@ void VulkanGpuContext::Impl::watcher_loop() {
 
 void VulkanGpuContext::Impl::clear_pools() noexcept {
   try {
+    flush_active_batch();
     drain_fences();
     std::vector<core::FrameRef> released_uploads;
     if (device != VK_NULL_HANDLE) {
@@ -806,6 +836,7 @@ core::Expected<hal::ImportedTexture> VulkanGpuContext::import_texture(
   core::FrameRef frame(std::move(handle));
 
   std::uint64_t upload_seq = 0;
+  impl_->flush_active_batch();
   {
     std::lock_guard<std::mutex> qlock(impl_->queue_mutex);
     if (!impl_->upload_planes_locked(*storage, frame,
@@ -825,6 +856,7 @@ bool VulkanGpuContext::wait_cpu(core::FrameSync sync) {
   if (impl_ == nullptr) {
     return true;
   }
+  impl_->flush_active_batch();
   return impl_->wait_timeline(sync.seq);
 }
 
@@ -884,6 +916,7 @@ void VulkanGpuContext::trim_caches() noexcept {
     if (impl_ == nullptr || impl_->device == VK_NULL_HANDLE) {
       return;
     }
+    impl_->flush_active_batch();
     VkDevice dev = impl_->device;
 
     // 1) 非阻塞回收已完成上传槽的 staging 缓冲与目标帧持有引用（绝不破坏在途 GPU 上传）。

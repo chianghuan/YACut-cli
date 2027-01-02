@@ -34,19 +34,32 @@ struct DrainCoroutine {
 
 // 逐个取出并恢复，直到队列为空；期间保持 scheduled 为 true，
 // 使新投递的任务合并到本轮 drain，不会并发开第二条 drain。
+// 队列首次变空时若注册了 on_drain_idle，在 scheduled 置 false 前调用一次；
+// 若回调期间有新任务入队，则继续排空并重置空闲标记。
 void drain(detail::SerialExecutorState& state) {
+  bool did_idle_flush = false;
   for (;;) {
     std::coroutine_handle<> handle;
+    std::function<void()> idle_cb;
     {
       std::lock_guard<std::mutex> lock(state.mutex);
-      if (state.queue.empty()) {
+      if (!state.queue.empty()) {
+        handle = state.queue.front();
+        state.queue.pop_front();
+        did_idle_flush = false;
+      } else if (!did_idle_flush && state.on_drain_idle) {
+        idle_cb = state.on_drain_idle;
+        did_idle_flush = true;
+      } else {
         state.scheduled = false;
         return;
       }
-      handle = state.queue.front();
-      state.queue.pop_front();
     }
-    handle.resume();
+    if (handle) {
+      handle.resume();
+    } else if (idle_cb) {
+      idle_cb();
+    }
   }
 }
 
@@ -84,6 +97,11 @@ void SerialExecutor::post(std::coroutine_handle<> handle) {
 
 bool SerialExecutor::is_current() const {
   return detail::current_strand == state_.get();
+}
+
+void SerialExecutor::set_on_drain_idle(std::function<void()> cb) {
+  std::lock_guard<std::mutex> lock(state_->mutex);
+  state_->on_drain_idle = std::move(cb);
 }
 
 }  // namespace yacut::core

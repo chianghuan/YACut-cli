@@ -212,6 +212,12 @@ struct VulkanGpuContext::Impl {
   bool wait_timeline(std::uint64_t seq) noexcept;
   bool timeline_available() const noexcept { return timeline_sem != VK_NULL_HANDLE; }
 
+  // 渲染器批处理刷新钩子：所有带外队列提交、跨线程等待/回读/呈现与生命周期清理前
+  // 必须调用 flush_active_batch()，保证 timeline semaphore 单调递增与数据可见性。
+  void set_batch_flush_hook(std::function<void()> hook);
+  void clear_batch_flush_hook() noexcept;
+  void flush_active_batch() noexcept;
+
   core::FrameBufferPool& texture_pool(const hal::TextureDescriptor& descriptor);
   void enqueue_fence(VkFence fence, std::shared_ptr<core::CallbackAwaiter> awaiter,
                      std::function<void()> on_complete);
@@ -235,6 +241,7 @@ struct VulkanGpuContext::Impl {
   bool has_timeline = false;
   bool has_compute = false;
   VkDeviceSize min_ssbo_align = 256;
+  VkDeviceSize min_ubo_align = 256;
   bool has_external_memory_win32 = false;
   bool has_external_memory_dmabuf = false;
   bool has_drm_format_modifier = false;
@@ -244,6 +251,10 @@ struct VulkanGpuContext::Impl {
   // 各提交退回同步等待（行为与引入异步前一致）。
   VkSemaphore timeline_sem = VK_NULL_HANDLE;
   std::uint64_t timeline_value = 0;
+
+  // 保护 batch_flush_hook 的注册、调用与注销（锁序：readback_mutex -> batch_hook_mutex -> batch_mutex -> queue_mutex）。
+  std::mutex batch_hook_mutex;
+  std::function<void()> batch_flush_hook;
 
   // 保护 graphics_queue 提交、upload_slots 与 timeline 计数（render / import / swapchain 共用）。
   std::mutex queue_mutex;
@@ -277,6 +288,10 @@ void vk_cmd_transition_image(VkCommandBuffer cmd, VkImage image, VkImageLayout o
                              VkImageLayout new_layout, VkPipelineStageFlags src_stage,
                              VkPipelineStageFlags dst_stage, VkAccessFlags src_access,
                              VkAccessFlags dst_access) noexcept;
+
+// 工具函数：确保输入纹理所有平面均处于 SHADER_READ_ONLY_OPTIMAL（必要时插入布局转换屏障）。
+void vk_ensure_shader_read_layout(VkCommandBuffer cmd, VulkanTextureStorage& storage,
+                                  VkPipelineStageFlags dst_stage) noexcept;
 
 // 工具函数：用 SPIR-V 字节数组创建 VkShaderModule。
 VkShaderModule vk_create_shader_module(VkDevice device, const std::uint32_t* code,

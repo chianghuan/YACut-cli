@@ -12,6 +12,7 @@
 // - 零 OS SDK 头文件、零 <vulkan/vulkan.h>。
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -22,6 +23,14 @@
 namespace yacut::platform::vulkan {
 
 inline constexpr std::string_view kVulkanRendererName = "vulkan";
+
+// GPU 命令批处理统计（用于确定性单测与性能观测）。
+struct VulkanBatchStats {
+  std::uint64_t submit_count = 0;
+  std::uint64_t batched_ops_count = 0;
+  std::uint64_t idle_flush_count = 0;
+  std::uint64_t forced_flush_count = 0;
+};
 
 class VulkanRenderer final : public hal::IRenderer,
                              public hal::ICompositorRenderer,
@@ -74,6 +83,10 @@ class VulkanRenderer final : public hal::IRenderer,
   hal::IVectorRenderer* vector_renderer() noexcept override;
 
   hal::IMaskRenderer* mask_renderer() noexcept override;
+
+  // 批处理统计读取与清零（线程安全）。
+  VulkanBatchStats batch_stats() const noexcept;
+  void reset_batch_stats() noexcept;
 
  private:
   struct Impl;

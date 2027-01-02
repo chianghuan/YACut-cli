@@ -150,6 +150,7 @@ struct CommandSlot {
   VkDeviceMemory ubo_memory = VK_NULL_HANDLE;
   void* ubo_mapped = nullptr;
   VkDeviceSize ubo_capacity = 0;
+  VkDeviceSize ubo_cursor = 0;
 
   // CLAHE 按需懒创建的设备侧直方图 SSBO（256*128*4 字节）与 128x256 R32F CDF 纹理。
   VkBuffer clahe_hist_buffer = VK_NULL_HANDLE;
@@ -179,6 +180,37 @@ struct VulkanRenderer::Impl {
   void release_slot(CommandSlot* slot) noexcept;
   // 按 hash 获取或上传 3D LUT 纹理视图；入参为空或非法时返回 1×1×1 dummy_lut 视图。
   VkImageView ensure_color_lut_view(const core::BakedColorLut3D* lut) noexcept;
+
+  enum class BatchFlushReason { idle_drain, forced };
+  static constexpr std::uint32_t kMaxBatchOps = 16U;
+
+  struct ActiveBatch {
+    CommandSlot* slot = nullptr;
+    std::uint64_t wait_seq = 0;
+    std::uint64_t reserved_seq = 0;
+    std::uint32_t op_count = 0;
+    bool used_clahe = false;
+    std::vector<core::FrameRef> held_frames;
+    std::vector<std::shared_ptr<void>> held_objects;
+
+    bool active() const noexcept { return slot != nullptr; }
+  };
+
+  // 以下 *_locked 接口要求调用方已持有 batch_mutex（锁序：batch_mutex -> queue_mutex -> slot/watcher_mutex）。
+  bool begin_or_continue_batch_locked(std::uint64_t op_wait_seq, bool require_fresh_clahe,
+                                      CommandSlot*& out_slot) noexcept;
+  bool allocate_desc_sets_or_flush_locked(std::uint64_t op_wait_seq, bool require_fresh_clahe,
+                                          std::uint32_t count,
+                                          const VkDescriptorSetLayout* layouts,
+                                          VkDescriptorSet* out_sets,
+                                          CommandSlot*& inout_slot) noexcept;
+  bool finish_batched_op_locked(bool force_sync_flush,
+                                std::shared_ptr<core::CallbackAwaiter>& out_done,
+                                std::uint64_t& out_seq) noexcept;
+  void abort_empty_batch_locked() noexcept;
+  bool flush_active_batch_locked(BatchFlushReason reason,
+                                 std::shared_ptr<core::CallbackAwaiter> done) noexcept;
+  void flush_active_batch(BatchFlushReason reason = BatchFlushReason::forced) noexcept;
 
   VulkanGpuContext::Impl* ctx_impl = nullptr;
   bool ready = false;
@@ -233,6 +265,11 @@ struct VulkanRenderer::Impl {
   std::vector<std::unique_ptr<CommandSlot>> all_slots;
   std::vector<CommandSlot*> free_slots;
 
+  // 保护 active_batch 与 batch_stats；严禁在持锁期间 co_await、acquire 纹理池或上传 LUT。
+  mutable std::mutex batch_mutex;
+  ActiveBatch active_batch;
+  VulkanBatchStats stats{};
+
   // .yafx 自定义片段着色器子渲染器；早于 rp_convert 与 VkDevice 析构。
   class CustomShaderRenderer;
   static std::unique_ptr<hal::ICustomShaderRenderer> create_custom_shader_renderer(
@@ -240,26 +277,19 @@ struct VulkanRenderer::Impl {
 
   std::unique_ptr<hal::ICustomShaderRenderer> custom_shader;
 
-  // 单输入离屏 Pass 公共准备与提交（color_grade / clahe 共用）。
+  // 单输入离屏 Pass 公共准备（color_grade / clahe 共用；不持有 batch_mutex）。
   struct PreparedOffscreen {
     const VulkanTextureStorage* in_storage = nullptr;
     core::BufferHandle out_handle;
     VulkanTextureStorage* out_storage = nullptr;
     std::size_t fmt_idx = 0;
     VkFramebuffer fb = VK_NULL_HANDLE;
-    CommandSlot* slot = nullptr;
   };
 
   core::ErrorCode prepare_offscreen(VulkanGpuContext& context, const core::FrameRef& input,
                                     const hal::TextureDescriptor& out_desc,
                                     const hal::ColorInfo& output_color,
                                     const core::VideoToken& token, PreparedOffscreen& out);
-
-  bool submit_offscreen(VulkanGpuContext& context, CommandSlot* slot, const core::FrameRef& input,
-                        core::FrameRef& out_frame, VulkanTextureStorage& out_storage,
-                        const hal::TextureDescriptor& out_desc, bool& out_async,
-                        std::uint64_t& out_seq,
-                        std::shared_ptr<core::CallbackAwaiter>& out_done);
 };
 
 inline core::ErrorCode VulkanRenderer::Impl::prepare_offscreen(
@@ -306,59 +336,7 @@ inline core::ErrorCode VulkanRenderer::Impl::prepare_offscreen(
   if (out.fb == VK_NULL_HANDLE) {
     return core::ErrorCode::render_failed;
   }
-
-  out.slot = acquire_slot();
-  if (out.slot == nullptr) {
-    return core::ErrorCode::render_failed;
-  }
-
-  VkDevice dev = ctx_impl->device;
-  vkResetCommandBuffer(out.slot->cmd, 0);
-  vkResetDescriptorPool(dev, out.slot->desc_pool, 0);
   return core::ErrorCode::none;
-}
-
-inline bool VulkanRenderer::Impl::submit_offscreen(
-    VulkanGpuContext& context, CommandSlot* slot, const core::FrameRef& input,
-    core::FrameRef& out_frame, VulkanTextureStorage& out_storage,
-    const hal::TextureDescriptor& out_desc, bool& out_async, std::uint64_t& out_seq,
-    std::shared_ptr<core::CallbackAwaiter>& out_done) {
-  out_storage.planes[0].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  if (vkEndCommandBuffer(slot->cmd) != VK_SUCCESS) {
-    release_slot(slot);
-    return false;
-  }
-
-  out_async = (out_desc.kind == hal::TextureKind::native_texture) && ctx_impl->timeline_available();
-  if (!out_async) {
-    out_done = std::make_shared<core::CallbackAwaiter>(&context.executor());
-  }
-  out_seq = 0;
-  {
-    std::lock_guard<std::mutex> qlock(ctx_impl->queue_mutex);
-    const std::uint64_t wait_seq =
-        std::max(input.sync().seq, ctx_impl->last_timeline_seq_locked());
-    out_seq = ctx_impl->next_timeline_seq_locked();
-    vkResetFences(ctx_impl->device, 1, &slot->fence);
-    if (!ctx_impl->submit_locked(slot->cmd, slot->fence, wait_seq, out_seq)) {
-      release_slot(slot);
-      return false;
-    }
-  }
-
-  auto keep_alive =
-      std::make_shared<std::pair<core::FrameRef, core::FrameRef>>(input, out_frame);
-  Impl* renderer_impl = this;
-  ctx_impl->enqueue_fence(slot->fence, out_done,
-                          [renderer_impl, slot, keep_alive]() mutable {
-                            keep_alive.reset();
-                            renderer_impl->release_slot(slot);
-                          });
-  if (out_async) {
-    out_frame.set_sync(core::FrameSync{out_seq});
-    out_storage.completion_fence = out_seq;
-  }
-  return true;
 }
 
 }  // namespace yacut::platform::vulkan
