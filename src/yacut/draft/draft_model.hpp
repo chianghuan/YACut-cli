@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -185,8 +186,11 @@ struct DraftClip {
   std::string asset_id;
   std::uint32_t layer = 0;
   // 绝对时间线窗口 [timeline_start_ms, timeline_end_ms)（毫秒）。
+  // 当 auto_end == true 时（JSON "timeline": {"start": ..., "end": "auto"}），
+  // timeline_end_ms 保持 0，编译与展示阶段通过 resolve_auto_end_ms(topology) 自动适配。
   std::int64_t timeline_start_ms = 0;
   std::int64_t timeline_end_ms = 0;
+  bool auto_end = false;
   // 方案 B：仅保存源起点（毫秒），image 恒为 0；源另一端由 (end - start) * speed 推导。
   std::int64_t source_in_ms = 0;
   double speed = 1.0;
@@ -263,6 +267,9 @@ struct DraftTrack {
       if (lhs.timeline_end_ms != rhs.timeline_end_ms) {
         return lhs.timeline_end_ms < rhs.timeline_end_ms;
       }
+      if (lhs.auto_end != rhs.auto_end) {
+        return !lhs.auto_end && rhs.auto_end;
+      }
       return lhs.id < rhs.id;
     });
   }
@@ -289,6 +296,41 @@ struct DraftTopology {
 
   bool operator==(const DraftTopology&) const noexcept = default;
 };
+
+inline constexpr std::int64_t kDefaultAutoEndDurationMs = 10000;
+
+inline constexpr bool clip_kind_supports_auto_end(ClipKind kind) noexcept {
+  return kind == ClipKind::generator || kind == ClipKind::image ||
+         kind == ClipKind::adjustment || kind == ClipKind::text;
+}
+
+// 计算草稿中 "timeline.end": "auto" 片段的解析结束时间（毫秒）：
+// 取所有非 auto_end 片段的 max(timeline_end_ms)；若无固定时长片段则回退 empty_default_ms（默认 10000 ms）。
+inline std::int64_t resolve_auto_end_ms(
+    const DraftTopology& topology,
+    std::int64_t empty_default_ms = kDefaultAutoEndDurationMs) noexcept {
+  std::int64_t max_end = 0;
+  for (const DraftTrack& track : topology.tracks) {
+    for (const DraftClip& clip : track.clips) {
+      if (!clip.auto_end && clip.timeline_end_ms > max_end) {
+        max_end = clip.timeline_end_ms;
+      }
+    }
+  }
+  return max_end > 0 ? max_end : empty_default_ms;
+}
+
+inline std::int64_t resolve_clip_end_ms(const DraftClip& clip,
+                                        std::int64_t resolved_auto_end_ms) noexcept {
+  if (!clip.auto_end) {
+    return clip.timeline_end_ms;
+  }
+  const std::int64_t min_end =
+      clip.timeline_start_ms < std::numeric_limits<std::int64_t>::max()
+          ? clip.timeline_start_ms + 1
+          : clip.timeline_start_ms;
+  return std::max(min_end, resolved_auto_end_ms);
+}
 
 // ---- L1：归一化热更参数表 ------------------------------------------------
 

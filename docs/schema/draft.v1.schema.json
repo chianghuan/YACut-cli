@@ -318,15 +318,24 @@
           "type": "object",
           "required": ["start", "end"],
           "additionalProperties": false,
-          "description": "Half-open timeline interval [start, end) in integer milliseconds (start >= 0, end > start).",
+          "description": "Half-open timeline interval [start, end) in integer milliseconds (start >= 0, end > start). For graphic/image/adjustment/text clips, end may be \"auto\" to automatically match the max end of all fixed-duration clips (defaults to 10000 ms when empty).",
           "properties": {
             "start": {
               "type": "integer",
               "minimum": 0
             },
             "end": {
-              "type": "integer",
-              "minimum": 1
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "const": "auto"
+                }
+              ],
+              "description": "Exclusive end time in integer ms (end > start), or \"auto\" on graphic/image/adjustment/text clips to adapt to the max duration of fixed-duration content clips (default 10000 ms when empty)."
             }
           }
         },

@@ -22,23 +22,60 @@ struct ClipTimelineRange {
   std::int64_t start_ms = 0;
   bool has_end = false;
   std::int64_t end_ms = 0;
+  bool auto_end = false;
 };
 
+std::int64_t compute_json_auto_end_ms(const json& tracks) noexcept {
+  std::int64_t max_end = 0;
+  if (!tracks.is_array()) {
+    return kDefaultAutoEndDurationMs;
+  }
+  for (const json& track_obj : tracks) {
+    if (!track_obj.is_object()) {
+      continue;
+    }
+    const json* clips = find_field(track_obj, "clips");
+    if (clips == nullptr || !clips->is_array()) {
+      continue;
+    }
+    for (const json& clip_obj : *clips) {
+      if (!clip_obj.is_object()) {
+        continue;
+      }
+      const json* tl_f = find_field(clip_obj, "timeline");
+      if (tl_f == nullptr || !tl_f->is_object()) {
+        continue;
+      }
+      const json* e_f = find_field(*tl_f, "end");
+      if (e_f == nullptr) {
+        continue;
+      }
+      if (const auto parsed_e = as_i64(*e_f); parsed_e.has_value() && *parsed_e > max_end) {
+        max_end = *parsed_e;
+      }
+    }
+  }
+  return max_end > 0 ? max_end : kDefaultAutoEndDurationMs;
+}
+
 ClipTimelineRange validate_clip_timeline(const json& clip_obj, const std::string& clip_ptr,
+                                         std::optional<ClipKind> clip_kind,
+                                         std::int64_t resolved_auto_end_ms,
                                          ValidatorContext& ctx) {
   ClipTimelineRange range;
   const json* tl_f = find_field(clip_obj, "timeline");
   const std::string tl_ptr = join_ptr(clip_ptr, "timeline");
   if (tl_f == nullptr || !tl_f->is_object()) {
     ctx.add_error(tl_ptr, "INVALID_TIMELINE",
-                  "Clip 'timeline' must be an object with integer start and end.",
+                  "Clip 'timeline' must be an object with integer start and integer or \"auto\" end.",
                   "Add \"timeline\": {\"start\": 0, \"end\": 3000}.");
     return range;
   }
 
   static constexpr std::array<std::string_view, 2> kTimelineFields = {"start", "end"};
-  validate_known_fields(*tl_f, tl_ptr, kTimelineFields, ctx,
-                        "Allowed timeline fields are 'start' and 'end' (integer ms).");
+  validate_known_fields(
+      *tl_f, tl_ptr, kTimelineFields, ctx,
+      "Allowed timeline fields are 'start' (integer ms) and 'end' (integer ms or \"auto\").");
 
   const json* s_f = find_field(*tl_f, "start");
   const auto parsed_s = (s_f != nullptr) ? as_i64(*s_f) : std::nullopt;
@@ -52,11 +89,30 @@ ClipTimelineRange validate_clip_timeline(const json& clip_obj, const std::string
   }
 
   const json* e_f = find_field(*tl_f, "end");
+  if (e_f != nullptr && e_f->is_string() && e_f->get<std::string>() == "auto") {
+    if (clip_kind.has_value() && !clip_kind_supports_auto_end(*clip_kind)) {
+      ctx.add_error(
+          join_ptr(tl_ptr, "end"), "AUTO_END_UNSUPPORTED_CLIP_TYPE",
+          "timeline.end \"auto\" is not supported on video or audio clips.",
+          "Use an explicit integer end (ms) for video/audio clips, or use \"auto\" only on "
+          "graphic, image, adjustment, or text clips.");
+      return range;
+    }
+    range.has_end = true;
+    range.auto_end = true;
+    const std::int64_t min_end =
+        (range.has_start && range.start_ms < std::numeric_limits<std::int64_t>::max())
+            ? range.start_ms + 1
+            : 1;
+    range.end_ms = std::max(min_end, resolved_auto_end_ms);
+    return range;
+  }
+
   const auto parsed_e = (e_f != nullptr) ? as_i64(*e_f) : std::nullopt;
   if (!parsed_e.has_value()) {
     ctx.add_error(join_ptr(tl_ptr, "end"), "INVALID_TIMELINE_END",
-                  "timeline.end must be an integer (ms).",
-                  "Set end > start.");
+                  "timeline.end must be an integer (ms) or \"auto\" (for graphic/image/adjustment/text).",
+                  "Set end > start, or \"auto\" on graphic/image/adjustment/text clips.");
     return range;
   }
   range.has_end = true;
@@ -351,7 +407,7 @@ void validate_clip_effects(const json& clip_obj, const std::string& clip_ptr,
 
 void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
                           const std::string& track_id, TrackKind track_kind,
-                          bool is_adjustment_track,
+                          bool is_adjustment_track, std::int64_t resolved_auto_end_ms,
                           std::unordered_set<std::string>& seen_clip_ids,
                           std::unordered_map<std::string, ValidatorContext::ClipMeta>& track_clips,
                           ValidatorContext& ctx) {
@@ -528,7 +584,8 @@ void validate_single_clip(const json& clip_obj, const std::string& clip_ptr,
                   "Use a non-negative integer layer.");
   }
 
-  const ClipTimelineRange range = validate_clip_timeline(clip_obj, clip_ptr, ctx);
+  const ClipTimelineRange range =
+      validate_clip_timeline(clip_obj, clip_ptr, clip_kind, resolved_auto_end_ms, ctx);
   const double speed =
       is_static ? 1.0
                 : validate_clip_media_playback(clip_obj, clip_ptr, /*require_source=*/!is_generator_clip,
@@ -942,6 +999,7 @@ void validate_track_matte_field(const json& track_obj, const std::string& track_
 }
 
 void validate_single_track(const json& track_obj, const std::string& track_ptr,
+                           std::int64_t resolved_auto_end_ms,
                            std::unordered_set<std::string>& seen_track_ids,
                            std::unordered_set<std::string>& seen_transition_ids,
                            std::vector<std::string>& ordered_track_ids,
@@ -1078,7 +1136,8 @@ void validate_single_track(const json& track_obj, const std::string& track_ptr,
     } else {
       for (std::size_t c_idx = 0; c_idx < clips->size(); ++c_idx) {
         validate_single_clip((*clips)[c_idx], join_index(clips_ptr, c_idx), track_id, *track_kind,
-                             is_adjustment_track, seen_clip_ids, track_clips, ctx);
+                             is_adjustment_track, resolved_auto_end_ms, seen_clip_ids, track_clips,
+                             ctx);
       }
     }
   }
@@ -1128,15 +1187,16 @@ void validate_tracks(const json& root, ValidatorContext& ctx) {
     return;
   }
 
+  const std::int64_t resolved_auto_end_ms = compute_json_auto_end_ms(*tracks);
   std::unordered_set<std::string> seen_track_ids;
   std::unordered_set<std::string> seen_transition_ids;
   std::vector<std::string> ordered_track_ids;
   std::unordered_set<std::string> adjustment_tracks;
   std::vector<TrackMatteEdge> matte_edges;
   for (std::size_t t_idx = 0; t_idx < tracks->size(); ++t_idx) {
-    validate_single_track((*tracks)[t_idx], join_index("/tracks", t_idx), seen_track_ids,
-                          seen_transition_ids, ordered_track_ids, adjustment_tracks, matte_edges,
-                          ctx);
+    validate_single_track((*tracks)[t_idx], join_index("/tracks", t_idx), resolved_auto_end_ms,
+                          seen_track_ids, seen_transition_ids, ordered_track_ids,
+                          adjustment_tracks, matte_edges, ctx);
   }
 
   // 跨轨蒙版存在性、类型与 3 色 DFS 有向图环路校验（联合 matte.track 与 matte.from_effect）。

@@ -190,7 +190,8 @@ struct TrackExpansionResult {
 };
 
 TrackExpansionResult expand_track_clips_and_transitions(
-    const DraftTrack& track_spec, std::unordered_set<std::string>& seen_global_transition_ids,
+    const DraftTrack& track_spec, std::int64_t resolved_auto_end_ms,
+    std::unordered_set<std::string>& seen_global_transition_ids,
     std::vector<std::string>* warnings) {
   TrackExpansionResult out;
   out.clips.reserve(track_spec.clips.size());
@@ -224,8 +225,12 @@ TrackExpansionResult expand_track_clips_and_transitions(
       push_warning(warnings, label + ": mismatched clip kind; skipped");
       continue;
     }
-    if (clip_spec.timeline_start_ms < 0 ||
-        clip_spec.timeline_end_ms <= clip_spec.timeline_start_ms) {
+    if (clip_spec.auto_end && !clip_kind_supports_auto_end(clip_spec.kind)) {
+      push_warning(warnings, label + ": timeline.end \"auto\" is unsupported for clip kind; skipped");
+      continue;
+    }
+    const std::int64_t effective_end_ms = resolve_clip_end_ms(clip_spec, resolved_auto_end_ms);
+    if (clip_spec.timeline_start_ms < 0 || effective_end_ms <= clip_spec.timeline_start_ms) {
       push_warning(warnings, label + ": invalid timeline window; skipped");
       continue;
     }
@@ -239,7 +244,7 @@ TrackExpansionResult expand_track_clips_and_transitions(
     }
 
     const std::int64_t dur_ms =
-        saturating_sub_i64(clip_spec.timeline_end_ms, clip_spec.timeline_start_ms);
+        saturating_sub_i64(effective_end_ms, clip_spec.timeline_start_ms);
     const Timestamp window_ns = ms_to_ns(dur_ms);
     const double span_value = static_cast<double>(window_ns.count()) * speed;
     constexpr double kTwoPow63 = 9223372036854775808.0;
@@ -257,13 +262,13 @@ TrackExpansionResult expand_track_clips_and_transitions(
     exp.spec = &clip_spec;
     exp.spec_index = index;
     exp.orig_start_ms = clip_spec.timeline_start_ms;
-    exp.orig_end_ms = clip_spec.timeline_end_ms;
+    exp.orig_end_ms = effective_end_ms;
     exp.orig_dur_ms = dur_ms;
     exp.speed = speed;
     exp.reversed = reversed;
     exp.is_image = is_image;
     exp.timeline_start_ms = clip_spec.timeline_start_ms;
-    exp.timeline_end_ms = clip_spec.timeline_end_ms;
+    exp.timeline_end_ms = effective_end_ms;
     exp.source_in = source_in;
     exp.source_out = source_out;
     clip_id_to_idx.emplace(clip_spec.id, out.clips.size());
@@ -928,8 +933,9 @@ Expected<LoadResult> compile_draft(const DraftDocument& document, const PathReso
                                    ? 0.0F
                                    : static_cast<float>(raw_track_vol);
 
-    const TrackExpansionResult expanded =
-        expand_track_clips_and_transitions(track_spec, seen_transition_ids, &result.warnings);
+    const std::int64_t resolved_auto_end_ms = resolve_auto_end_ms(topology);
+    const TrackExpansionResult expanded = expand_track_clips_and_transitions(
+        track_spec, resolved_auto_end_ms, seen_transition_ids, &result.warnings);
 
     if (track_spec.kind == TrackKind::video && track_spec.is_adjustment && expanded.clips.empty() &&
         !track_spec.effects.empty()) {
@@ -1279,8 +1285,9 @@ EffectParams build_effect_params(const DraftDocument& document,
     const TrackId resolved_track_id = *track_id;
     populate_track_audio_params(out, resolved_track_id, params.track_params(track_spec.id));
 
-    const TrackExpansionResult expanded =
-        expand_track_clips_and_transitions(track_spec, seen_transition_ids, nullptr);
+    const std::int64_t resolved_auto_end_ms = resolve_auto_end_ms(topology);
+    const TrackExpansionResult expanded = expand_track_clips_and_transitions(
+        track_spec, resolved_auto_end_ms, seen_transition_ids, nullptr);
     for (const ExpandedTrackClip& exp : expanded.clips) {
       const DraftClip& clip_spec = *exp.spec;
       const DraftClipParams& cp = params.clip_params(track_spec.id, clip_spec.id);

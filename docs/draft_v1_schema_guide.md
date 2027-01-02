@@ -39,6 +39,7 @@
 核心约定：
 - 所有时间字段（`timeline.start` / `timeline.end` / `source.in` / `duration` / `fade_in` / `fade_out`）单位均为 **整数毫秒（ms）**。
 - `timeline` 为左闭右开区间 `[start, end)`，必须满足 `start >= 0` 且 `end > start`。
+- 对 `graphic` / `image` / `adjustment` / `text` 片段，`timeline.end` 支持写入 `"auto"`：引擎会在每次编译/更新草稿时自动取所有固定时长片段的最大 `end`（若无任何固定时长片段则默认 `10000 ms`），`video` / `audio` 片段不支持 `"auto"`。
 - 省略 `source.out`（方案 B：源结束点由 `(end - start) * speed` 自动推导，消除算术冗余）。
 - 所有 `params` 字段均可选，省略与显式写入默认值在内存模型下严格等价。
 

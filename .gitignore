@@ -41,3 +41,6 @@ third_party/skia/prebuilt/
 # Python 缓存
 __pycache__/
 *.pyc
+
+# Local draft snapshot history sidecar dirs
+.yacut-history/

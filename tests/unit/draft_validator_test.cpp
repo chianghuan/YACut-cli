@@ -744,3 +744,95 @@ TEST(DraftValidator, UnknownEffectAssetRejectedUnlessDeclaredOrRegistered) {
   const ValidationReport rep_reg = validate_draft_json(kUndeclaredFx, reg_opts);
   EXPECT_TRUE(rep_reg.ok());
 }
+
+TEST(DraftValidator, TimelineAutoEndValidationAndClipTypeRules) {
+  // 1) graphic, image, adjustment, and text clips with "end": "auto" pass validation.
+  constexpr std::string_view kValidAutoEnd = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "bg_fx": "effects/ambient.yafx",
+      "logo": "media/logo.png",
+      "vid": "media/main.mp4"
+    },
+    "tracks": [
+      {
+        "id": "v_bg",
+        "kind": "video",
+        "clips": [
+          {"id": "c_bg", "type": "graphic", "asset": "bg_fx",
+           "timeline": {"start": 0, "end": "auto"}}
+        ]
+      },
+      {
+        "id": "v_main",
+        "kind": "video",
+        "clips": [
+          {"id": "c_vid", "type": "video", "asset": "vid",
+           "timeline": {"start": 0, "end": 18000},
+           "source": {"in": 0}}
+        ]
+      },
+      {
+        "id": "v_ov",
+        "kind": "video",
+        "clips": [
+          {"id": "c_img", "type": "image", "asset": "logo",
+           "timeline": {"start": 0, "end": "auto"}},
+          {"id": "c_txt", "type": "text", "text": "Watermark",
+           "timeline": {"start": 1000, "end": "auto"}}
+        ]
+      },
+      {
+        "id": "v_adj",
+        "kind": "video",
+        "adjustment": true,
+        "clips": [
+          {"id": "c_adj", "type": "adjustment",
+           "timeline": {"start": 0, "end": "auto"},
+           "effects": [{"id": "fx_grade", "builtin": "color_grade"}]}
+        ]
+      }
+    ]
+  })json";
+
+  const ValidationReport rep_ok = validate_draft_json(kValidAutoEnd);
+  EXPECT_TRUE(rep_ok.ok());
+
+  // 2) video and audio clips with "end": "auto" must be rejected with AUTO_END_UNSUPPORTED_CLIP_TYPE.
+  constexpr std::string_view kInvalidAutoEnd = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "vid": "media/main.mp4",
+      "aud": "media/bgm.m4a"
+    },
+    "tracks": [
+      {
+        "id": "v1",
+        "kind": "video",
+        "clips": [
+          {"id": "c_vid", "type": "video", "asset": "vid",
+           "timeline": {"start": 0, "end": "auto"},
+           "source": {"in": 0}}
+        ]
+      },
+      {
+        "id": "a1",
+        "kind": "audio",
+        "clips": [
+          {"id": "c_aud", "type": "audio", "asset": "aud",
+           "timeline": {"start": 0, "end": "auto"},
+           "source": {"in": 0}}
+        ]
+      }
+    ]
+  })json";
+
+  const ValidationReport rep_bad = validate_draft_json(kInvalidAutoEnd);
+  EXPECT_FALSE(rep_bad.ok());
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "AUTO_END_UNSUPPORTED_CLIP_TYPE",
+                        "/tracks/0/clips/0/timeline/end"));
+  EXPECT_TRUE(has_issue(rep_bad, ValidationSeverity::error, "AUTO_END_UNSUPPORTED_CLIP_TYPE",
+                        "/tracks/1/clips/0/timeline/end"));
+}

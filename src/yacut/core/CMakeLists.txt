@@ -30,6 +30,7 @@ add_library(yacut_core STATIC
   dsp/time_stretcher.cpp
   ../draft/draft_anim_codec.cpp
   ../draft/draft_compiler.cpp
+  ../draft/draft_history.cpp
   ../draft/draft_json_codec.cpp
   ../draft/draft_json_text.cpp
   ../draft/draft_json_text_rich.cpp

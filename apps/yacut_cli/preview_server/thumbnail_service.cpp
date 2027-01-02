@@ -182,6 +182,7 @@ void ThumbnailService::configure_from_document(const yacut::draft::DraftDocument
   };
 
   if (doc.topology) {
+    const std::int64_t resolved_auto_end_ms = yacut::draft::resolve_auto_end_ms(*doc.topology);
     std::int64_t max_end_ms = duration_ms;
     for (const auto& trk : doc.topology->tracks) {
       json j_track;
@@ -214,7 +215,9 @@ void ThumbnailService::configure_from_document(const yacut::draft::DraftDocument
       j_track["transitions"] = json::array();
 
       for (const auto& clip : trk.clips) {
-        max_end_ms = std::max(max_end_ms, clip.timeline_end_ms);
+        const std::int64_t resolved_end_ms =
+            yacut::draft::resolve_clip_end_ms(clip, resolved_auto_end_ms);
+        max_end_ms = std::max(max_end_ms, resolved_end_ms);
 
         std::string label;
         if (clip.kind == yacut::draft::ClipKind::text && !clip.text.empty()) {
@@ -242,7 +245,10 @@ void ThumbnailService::configure_from_document(const yacut::draft::DraftDocument
         j_clip["asset"] = clip.asset_id;
         j_clip["label"] = label;
         j_clip["start_ms"] = clip.timeline_start_ms;
-        j_clip["end_ms"] = clip.timeline_end_ms;
+        j_clip["end_ms"] = resolved_end_ms;
+        if (clip.auto_end) {
+          j_clip["auto_end"] = true;
+        }
         j_clip["source_in_ms"] = clip.source_in_ms;
         j_clip["speed"] = clip.speed;
         j_clip["reversed"] = clip.reversed;

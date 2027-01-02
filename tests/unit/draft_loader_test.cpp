@@ -681,3 +681,164 @@ TEST(DraftLoader, AssignsStableIdsAcrossEditsAndPreventsScopedKeyCollision) {
   EXPECT_NE(other_after, yacut::core::ClipId{0});
   EXPECT_NE(other_after, keep_after);
 }
+
+TEST(DraftLoader, TimelineAutoEndEmptyDefaultRoundTripAndDynamicRecalc) {
+  Fixture fixture;
+
+  // 1) Empty content draft (only graphic with "end": "auto") -> compiles to 10000 ms & round-trips.
+  constexpr std::string_view kBlankAuto = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {"bg_mist": "effects/ambient.yafx"},
+    "tracks": [
+      {
+        "id": "v_bg",
+        "kind": "video",
+        "clips": [
+          {"id": "c_bg", "type": "graphic", "asset": "bg_mist",
+           "timeline": {"start": 0, "end": "auto"}}
+        ]
+      }
+    ]
+  })json";
+
+  const auto parsed_blank = yacut::draft::parse_draft(kBlankAuto);
+  ASSERT_TRUE(parsed_blank.has_value());
+  ASSERT_TRUE(parsed_blank.value().document.topology != nullptr);
+  ASSERT_EQ(parsed_blank.value().document.topology->tracks.size(), 1U);
+  ASSERT_EQ(parsed_blank.value().document.topology->tracks[0].clips.size(), 1U);
+  EXPECT_TRUE(parsed_blank.value().document.topology->tracks[0].clips[0].auto_end);
+  EXPECT_EQ(yacut::draft::resolve_auto_end_ms(*parsed_blank.value().document.topology), 10000);
+
+  // Round-trip serialization preserves "end": "auto".
+  const std::string serialized = yacut::draft::serialize_draft(parsed_blank.value().document);
+  EXPECT_NE(serialized.find("\"end\": \"auto\""), std::string::npos);
+  const auto reparsed = yacut::draft::parse_draft(serialized);
+  ASSERT_TRUE(reparsed.has_value());
+  EXPECT_EQ(*reparsed.value().document.topology, *parsed_blank.value().document.topology);
+
+  yacut::draft::DraftIdRegistry registry;
+  const auto compiled_blank =
+      yacut::draft::compile_draft(parsed_blank.value().document, fixture.paths, fixture.opener,
+                                  &registry);
+  ASSERT_TRUE(compiled_blank.has_value());
+  ASSERT_EQ(compiled_blank.value().timeline.clips().size(), 1U);
+  EXPECT_EQ(compiled_blank.value().timeline.clips()[0].source_out.count(), 10'000'000'000LL);
+  EXPECT_EQ(compiled_blank.value().timeline.duration().count(), 10'000'000'000LL);
+
+  // 2) Add a 25000ms video clip + auto image/text/adjustment -> auto clips expand to 25000ms.
+  constexpr std::string_view kExpanded = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "bg_mist": "effects/ambient.yafx",
+      "logo": "media/logo.png",
+      "a1": "media/a.mp4"
+    },
+    "tracks": [
+      {
+        "id": "v_bg",
+        "kind": "video",
+        "clips": [
+          {"id": "c_bg", "type": "graphic", "asset": "bg_mist",
+           "timeline": {"start": 0, "end": "auto"}}
+        ]
+      },
+      {
+        "id": "v_main",
+        "kind": "video",
+        "clips": [
+          {"id": "c_vid", "type": "video", "asset": "a1",
+           "timeline": {"start": 0, "end": 25000},
+           "source": {"in": 0}}
+        ]
+      },
+      {
+        "id": "v_ov",
+        "kind": "video",
+        "clips": [
+          {"id": "c_img", "type": "image", "asset": "logo",
+           "timeline": {"start": 500, "end": "auto"}},
+          {"id": "c_txt", "type": "text", "text": "Title",
+           "timeline": {"start": 1000, "end": "auto"}}
+        ]
+      },
+      {
+        "id": "v_adj",
+        "kind": "video",
+        "adjustment": true,
+        "clips": [
+          {"id": "c_adj", "type": "adjustment",
+           "timeline": {"start": 0, "end": "auto"},
+           "effects": [{"id": "fx1", "builtin": "color_grade"}]}
+        ]
+      }
+    ]
+  })json";
+
+  const auto parsed_expanded = yacut::draft::parse_draft(kExpanded);
+  ASSERT_TRUE(parsed_expanded.has_value());
+  EXPECT_EQ(yacut::draft::resolve_auto_end_ms(*parsed_expanded.value().document.topology), 25000);
+  const auto compiled_expanded =
+      yacut::draft::compile_draft(parsed_expanded.value().document, fixture.paths, fixture.opener,
+                                  &registry);
+  ASSERT_TRUE(compiled_expanded.has_value());
+  const auto bg_track_id = compiled_expanded.value().track_ids.at("v_bg");
+  std::int64_t bg_end_ns = 0;
+  for (const yacut::core::Clip& c : compiled_expanded.value().timeline.clips()) {
+    if (c.track == bg_track_id) {
+      bg_end_ns = c.timeline_start.count() + (c.source_out.count() - c.source_in.count());
+    }
+  }
+  EXPECT_EQ(bg_end_ns, 25'000'000'000LL);
+  EXPECT_EQ(compiled_expanded.value().timeline.duration().count(), 25'000'000'000LL);
+
+  // 3) Shrink video clip to 4000ms -> L2 diff triggers recompile & auto clip shrinks to 4000ms.
+  constexpr std::string_view kShrunk = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {
+      "bg_mist": "effects/ambient.yafx",
+      "logo": "media/logo.png",
+      "a1": "media/a.mp4"
+    },
+    "tracks": [
+      {
+        "id": "v_bg",
+        "kind": "video",
+        "clips": [
+          {"id": "c_bg", "type": "graphic", "asset": "bg_mist",
+           "timeline": {"start": 0, "end": "auto"}}
+        ]
+      },
+      {
+        "id": "v_main",
+        "kind": "video",
+        "clips": [
+          {"id": "c_vid", "type": "video", "asset": "a1",
+           "timeline": {"start": 0, "end": 4000},
+           "source": {"in": 0}}
+        ]
+      }
+    ]
+  })json";
+
+  const auto parsed_shrunk = yacut::draft::parse_draft(kShrunk);
+  ASSERT_TRUE(parsed_shrunk.has_value());
+  EXPECT_EQ(yacut::draft::diff_draft_level(parsed_expanded.value().document,
+                                           parsed_shrunk.value().document),
+            yacut::draft::DraftChangeLevel::l2_topology);
+  EXPECT_EQ(yacut::draft::resolve_auto_end_ms(*parsed_shrunk.value().document.topology), 4000);
+  const auto compiled_shrunk =
+      yacut::draft::compile_draft(parsed_shrunk.value().document, fixture.paths, fixture.opener,
+                                  &registry);
+  ASSERT_TRUE(compiled_shrunk.has_value());
+  bg_end_ns = 0;
+  for (const yacut::core::Clip& c : compiled_shrunk.value().timeline.clips()) {
+    if (c.track == bg_track_id) {
+      bg_end_ns = c.timeline_start.count() + (c.source_out.count() - c.source_in.count());
+    }
+  }
+  EXPECT_EQ(bg_end_ns, 4'000'000'000LL);
+  EXPECT_EQ(compiled_shrunk.value().timeline.duration().count(), 4'000'000'000LL);
+}

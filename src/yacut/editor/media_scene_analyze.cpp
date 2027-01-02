@@ -405,17 +405,19 @@ Expected<SceneAnalysisReport> analyze_draft_scenes(std::string_view draft_path,
     return report;
   }
 
+  const std::int64_t auto_end_ms = draft::resolve_auto_end_ms(*doc.topology);
   std::int64_t duration_ms = 0;
   std::vector<std::int64_t> boundaries;
   for (const draft::DraftTrack& track : doc.topology->tracks) {
     for (const draft::DraftClip& clip : track.clips) {
-      if (clip.timeline_end_ms > duration_ms) {
-        duration_ms = clip.timeline_end_ms;
+      const std::int64_t end_ms = draft::resolve_clip_end_ms(clip, auto_end_ms);
+      if (end_ms > duration_ms) {
+        duration_ms = end_ms;
       }
       if (track.kind == draft::TrackKind::video && !track.is_adjustment &&
-          clip.timeline_end_ms > clip.timeline_start_ms) {
+          end_ms > clip.timeline_start_ms) {
         boundaries.push_back(std::max<std::int64_t>(0, clip.timeline_start_ms));
-        boundaries.push_back(clip.timeline_end_ms);
+        boundaries.push_back(end_ms);
       }
     }
   }

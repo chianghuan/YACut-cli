@@ -170,7 +170,8 @@ std::unique_ptr<yacut::hal::IImageEncoder> PreviewSession::create_image_encoder(
   return nullptr;
 }
 
-bool PreviewSession::load_draft(const std::string& draft_path, const std::string& resource_root) {
+bool PreviewSession::load_draft(const std::string& draft_path, const std::string& resource_root,
+                                const std::string& note) {
   auto set_error_and_broadcast = [&](std::string err) {
     {
       std::lock_guard<std::mutex> mlock(metadata_mutex_);
@@ -444,6 +445,7 @@ bool PreviewSession::load_draft(const std::string& draft_path, const std::string
   }
   if (yacut::preview_common::has_json_suffix(fs_path)) {
     record_draft_file_stamp(fs_path);
+    record_draft_history_snapshot(draft_path, resource_root, "open", note);
   } else {
     std::lock_guard<std::mutex> wlock(watch_mutex_);
     watch_has_stamp_ = false;
@@ -643,6 +645,7 @@ bool PreviewSession::reload_current_draft() {
 
   broadcast_state();
   broadcast_timeline();
+  record_draft_history_snapshot(path, root, "update", {});
   json reloaded;
   reloaded["type"] = "draft_reloaded";
   reloaded["pts_ns"] = clamped_pts;

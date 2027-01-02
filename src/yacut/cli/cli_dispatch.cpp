@@ -235,6 +235,15 @@ ExitCode dispatch_cli(CliContext& ctx, const std::vector<std::string>& args) {
   if (cmd == "effect") {
     return cmd_effect(ctx, args);
   }
+  if (cmd == "history") {
+    return cmd_history(ctx, args);
+  }
+  if (cmd == "undo") {
+    return cmd_undo(ctx, args);
+  }
+  if (cmd == "redo") {
+    return cmd_redo(ctx, args);
+  }
 
   return ctx.emit_error(ctx.effective_json(args), cmd, "unknown_command",
                         "unknown command: " + cmd, ExitCode::usage_error);

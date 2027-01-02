@@ -14,6 +14,7 @@ add_library(yacut_cli_core STATIC
   cmd_color.cpp
   cmd_draft.cpp
   cmd_effect.cpp
+  cmd_history.cpp
   cmd_info.cpp
   cmd_inspect_video.cpp
   cmd_media.cpp

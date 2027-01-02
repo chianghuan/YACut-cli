@@ -120,6 +120,9 @@ All commands accept `--json` for machine-readable output (standard JSON envelope
 - `effect inspect <path> [--json]` — Fast manifest-only inspection of a `.yafx` archive or effect directory (metadata, transition layout, outputs, and typed params without shader compilation).
 - `effect list [--dir <dir>] [--json]` — List bundled or directory `.yafx` effect packages sorted by kind and id with lean metadata and parameter names.
 - `validate <draft.json> [--resource-root <dir>] [--workflow <id>] [--preset <id>] [--strict-portable] [--json]` — Validate Draft v1 JSON schema, asset existence, glyph coverage, and preset preflight compatibility.
+- `history list|save|restore|clear <draft.json> [--limit N] [--note "..."] [--rev N] [--resource-root <dir>] [--json]` — Inspect, save, restore, or clear full-JSON draft revision snapshots under `<draft_dir>/.yacut-history/<stem>/`.
+- `undo <draft.json> [--steps N] [--resource-root <dir>] [--json]` — Restore a previous draft revision (auto-saving external edits first and reporting drifted external assets).
+- `redo <draft.json> [--steps N] [--resource-root <dir>] [--json]` — Re-apply a previously undone draft revision.
 - `export <draft.json> -o <out> [--workflow <id>] [--preset <id>] [--width N] [--height N] [--fps N/D] [--bitrate N] [--lufs <target|none>] [--in <ms>] [--out <ms>] [--no-video] [--no-audio] [--cpu] [--subtitles burn|soft|none] [--subtitle-codec auto|mov_text|srt|ass|vtt] [--subtitle-sidecar none|srt|vtt|ass] [--subtitle-tracks <id1,id2>] [--resource-root <dir>] [--json]` — Render and export a Draft v1 project.
 
 ## Exit Codes

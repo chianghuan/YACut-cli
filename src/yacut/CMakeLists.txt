@@ -88,6 +88,7 @@ if(TARGET yacut_editor)
     "${PROJECT_SOURCE_DIR}/src/yacut/core/version.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/core/video_types.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_asset.hpp"
+    "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_history.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_loader.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_model.hpp"
     "${PROJECT_SOURCE_DIR}/src/yacut/draft/draft_path.hpp"

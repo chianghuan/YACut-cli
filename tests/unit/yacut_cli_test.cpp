@@ -1295,3 +1295,99 @@ TEST(YacutCli, BundledEffectsListInspectCheckAndStrictValidateCrossChecks) {
   }
   EXPECT_EQ(unknown_arg_count, 2);
 }
+
+TEST(YacutCli, HistorySaveListUndoRedoAndDriftJson) {
+  TempDirGuard tmp("history_cli");
+  const std::filesystem::path srt_path = tmp.dir / "sub.srt";
+  write_file_text(srt_path, "1\n00:00:00,000 --> 00:00:01,000\nHello v1\n");
+
+  const std::filesystem::path draft_path = tmp.dir / "demo.json";
+  const std::string draft_v1 = R"json({
+    "version": 1,
+    "canvas": {"width": 1280, "height": 720},
+    "assets": {"sub1": {"path": "sub.srt"}},
+    "tracks": [{"id": "t1", "kind": "subtitle", "clips": []}]
+  })json";
+  const std::string draft_v2 = R"json({
+    "version": 1,
+    "canvas": {"width": 1920, "height": 1080},
+    "assets": {"sub1": {"path": "sub.srt"}},
+    "tracks": [{"id": "t1", "kind": "subtitle", "clips": []}]
+  })json";
+  write_file_text(draft_path, draft_v1);
+
+  const ProcessResult save1 = run_cli_process({
+      "history", "save", draft_path.generic_string(), "--note", "initial_v1", "--json"});
+  ASSERT_EQ(save1.exit_code, 0);
+  const json j_save1 = json::parse(save1.stdout_text);
+  ASSERT_TRUE(j_save1.at("ok").get<bool>());
+  EXPECT_EQ(j_save1.at("command").get<std::string>(), "history save");
+  EXPECT_TRUE(j_save1.at("data").at("recorded").get<bool>());
+  EXPECT_EQ(j_save1.at("data").at("rev").get<std::uint64_t>(), 1U);
+
+  write_file_text(draft_path, draft_v2);
+  const ProcessResult save2 = run_cli_process({
+      "history", "save", draft_path.generic_string(), "--note", "switch_1080p", "--json"});
+  ASSERT_EQ(save2.exit_code, 0);
+  const json j_save2 = json::parse(save2.stdout_text);
+  ASSERT_TRUE(j_save2.at("ok").get<bool>());
+  EXPECT_EQ(j_save2.at("data").at("rev").get<std::uint64_t>(), 2U);
+
+  const ProcessResult list_res = run_cli_process({
+      "history", "list", draft_path.generic_string(), "--json"});
+  ASSERT_EQ(list_res.exit_code, 0);
+  const json j_list = json::parse(list_res.stdout_text);
+  ASSERT_TRUE(j_list.at("ok").get<bool>());
+  EXPECT_EQ(j_list.at("data").at("cursor").get<std::uint64_t>(), 2U);
+  EXPECT_TRUE(j_list.at("data").at("can_undo").get<bool>());
+  EXPECT_FALSE(j_list.at("data").at("can_redo").get<bool>());
+  ASSERT_EQ(j_list.at("data").at("entries").size(), 2U);
+  EXPECT_EQ(j_list.at("data").at("entries")[0].at("note").get<std::string>(), "initial_v1");
+  EXPECT_EQ(j_list.at("data").at("entries")[1].at("note").get<std::string>(), "switch_1080p");
+
+  // Modify external referenced asset to trigger drift warning on undo.
+  write_file_text(srt_path, "1\n00:00:00,000 --> 00:00:02,000\nModified externally!\n");
+
+  const ProcessResult undo_res = run_cli_process({"undo", draft_path.generic_string(), "--json"});
+  ASSERT_EQ(undo_res.exit_code, 0);
+  const json j_undo = json::parse(undo_res.stdout_text);
+  ASSERT_TRUE(j_undo.at("ok").get<bool>());
+  EXPECT_EQ(j_undo.at("command").get<std::string>(), "undo");
+  EXPECT_EQ(j_undo.at("data").at("from_rev").get<std::uint64_t>(), 2U);
+  EXPECT_EQ(j_undo.at("data").at("to_rev").get<std::uint64_t>(), 1U);
+  ASSERT_EQ(j_undo.at("data").at("drifted_assets").size(), 1U);
+  EXPECT_EQ(j_undo.at("data").at("drifted_assets")[0].get<std::string>(), "sub.srt");
+  EXPECT_FALSE(j_undo.at("data").at("warnings").empty());
+  {
+    std::ifstream ifs(draft_path);
+    const std::string restored_text((std::istreambuf_iterator<char>(ifs)),
+                                    std::istreambuf_iterator<char>());
+    EXPECT_NE(restored_text.find("1280"), std::string::npos);
+  }
+
+  const ProcessResult redo_res = run_cli_process({"redo", draft_path.generic_string(), "--json"});
+  ASSERT_EQ(redo_res.exit_code, 0);
+  const json j_redo = json::parse(redo_res.stdout_text);
+  ASSERT_TRUE(j_redo.at("ok").get<bool>());
+  EXPECT_EQ(j_redo.at("data").at("to_rev").get<std::uint64_t>(), 2U);
+
+  const ProcessResult restore_res = run_cli_process({
+      "history", "restore", draft_path.generic_string(), "--rev", "1", "--json"});
+  ASSERT_EQ(restore_res.exit_code, 0);
+  const json j_restore = json::parse(restore_res.stdout_text);
+  ASSERT_TRUE(j_restore.at("ok").get<bool>());
+  EXPECT_EQ(j_restore.at("data").at("to_rev").get<std::uint64_t>(), 1U);
+
+  const ProcessResult clear_res = run_cli_process({
+      "history", "clear", draft_path.generic_string(), "--json"});
+  ASSERT_EQ(clear_res.exit_code, 0);
+  const json j_clear = json::parse(clear_res.stdout_text);
+  ASSERT_TRUE(j_clear.at("ok").get<bool>());
+  EXPECT_TRUE(j_clear.at("data").at("cleared").get<bool>());
+
+  const ProcessResult list_after = run_cli_process({
+      "history", "list", draft_path.generic_string(), "--json"});
+  ASSERT_EQ(list_after.exit_code, 0);
+  const json j_list_after = json::parse(list_after.stdout_text);
+  EXPECT_TRUE(j_list_after.at("data").at("entries").empty());
+}

@@ -178,6 +178,9 @@ ExitCode cmd_extract_audio(CliContext& ctx, const std::vector<std::string>& args
 ExitCode cmd_validate(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_export(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_audio(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_history(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_undo(CliContext& ctx, const std::vector<std::string>& args);
+ExitCode cmd_redo(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_color(CliContext& ctx, const std::vector<std::string>& args);
 ExitCode cmd_effect(CliContext& ctx, const std::vector<std::string>& args);
 

@@ -13,6 +13,9 @@ set(_yacut_cli_sources
   preview_server/export_runner.cpp
   preview_server/preview_session.cpp
   preview_server/preview_session_commands.cpp
+  preview_server/preview_session_history.cpp
+  preview_server/preview_session_http.cpp
+  preview_server/preview_session_workspace.cpp
   preview_server/preview_server.cpp
   preview_server/platform_process.cpp
   preview_server/local_http_client.cpp

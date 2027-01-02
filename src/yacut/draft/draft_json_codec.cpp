@@ -460,18 +460,36 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     return;
   }
   const auto start = read_int(*timeline_object, "start");
-  const auto end = read_int(*timeline_object, "end");
-  if (!start || !end) {
-    warnings.push_back(label + ": timeline.start/end must be integers; skipped");
+  if (!start) {
+    warnings.push_back(label + ": timeline.start must be an integer; skipped");
     return;
   }
   if (*start < 0) {
     warnings.push_back(label + ": timeline.start < 0; skipped");
     return;
   }
-  if (*end <= *start) {
-    warnings.push_back(label + ": timeline.end <= timeline.start; skipped");
-    return;
+
+  bool auto_end = false;
+  std::int64_t end_ms = 0;
+  const json* end_field = find_field(*timeline_object, "end");
+  if (end_field != nullptr && end_field->is_string() && end_field->get<std::string>() == "auto") {
+    if (!clip_kind_supports_auto_end(clip_kind)) {
+      warnings.push_back(label +
+                         ": timeline.end \"auto\" is only supported on graphic/image/adjustment/text clips; skipped");
+      return;
+    }
+    auto_end = true;
+  } else {
+    const auto end = read_int(*timeline_object, "end");
+    if (!end) {
+      warnings.push_back(label + ": timeline.end must be an integer or \"auto\"; skipped");
+      return;
+    }
+    if (*end <= *start) {
+      warnings.push_back(label + ": timeline.end <= timeline.start; skipped");
+      return;
+    }
+    end_ms = *end;
   }
 
   std::int64_t source_begin = 0;
@@ -547,12 +565,14 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
     }
   }
 
-  const Timestamp window_ns = ms_to_ns(*end - *start);
-  const double span_value = static_cast<double>(window_ns.count()) * speed;
-  if (!(span_value >= 1.0) ||
-      span_value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
-    warnings.push_back(label + ": timeline window is too short for the given speed; skipped");
-    return;
+  if (!auto_end) {
+    const Timestamp window_ns = ms_to_ns(end_ms - *start);
+    const double span_value = static_cast<double>(window_ns.count()) * speed;
+    if (!(span_value >= 1.0) ||
+        span_value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+      warnings.push_back(label + ": timeline window is too short for the given speed; skipped");
+      return;
+    }
   }
 
   DraftClip clip;
@@ -561,7 +581,8 @@ void parse_clip(const json& clip_object, std::size_t index, const std::string& t
   clip.asset_id = std::move(asset_id_val);
   clip.layer = layer;
   clip.timeline_start_ms = *start;
-  clip.timeline_end_ms = *end;
+  clip.timeline_end_ms = end_ms;
+  clip.auto_end = auto_end;
   clip.source_in_ms = source_begin;
   clip.speed = speed;
   clip.preserve_pitch = preserve_pitch;
@@ -1732,7 +1753,12 @@ std::string serialize_draft(const DraftDocument& document, int indent) {
       if (clip.layer != default_layer) {
         clip_obj["layer"] = clip.layer;
       }
-      clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
+      if (clip.auto_end) {
+        clip_obj["timeline"] = json{{"start", clip.timeline_start_ms}, {"end", "auto"}};
+      } else {
+        clip_obj["timeline"] =
+            json{{"start", clip.timeline_start_ms}, {"end", clip.timeline_end_ms}};
+      }
       if (clip.kind == ClipKind::generator) {
         if (clip.source_in_ms != 0) {
           clip_obj["source"] = json{{"in", clip.source_in_ms}};

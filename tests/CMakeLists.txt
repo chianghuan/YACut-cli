@@ -22,6 +22,7 @@ add_executable(yacut_unit_tests
   unit/coroutine_task_test.cpp
   unit/clip_demuxer_test.cpp
   unit/draft_asset_test.cpp
+  unit/draft_history_test.cpp
   unit/draft_loader_test.cpp
   unit/draft_model_test.cpp
   unit/draft_path_test.cpp

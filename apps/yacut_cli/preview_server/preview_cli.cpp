@@ -78,6 +78,7 @@ void print_open_result(const StoredPreviewSession& s, bool reused, const std::st
 struct OpenOptions {
   std::string draft_path;
   std::string resource_root;
+  std::string note;
   std::string static_html;
   std::uint16_t port = 0;
   std::uint32_t hibernate_sec = 20;
@@ -120,6 +121,10 @@ bool parse_open_args(const std::vector<std::string>& args, OpenOptions& opts) {
     }
     if (a == "--resource-root" && i + 1 < args.size()) {
       opts.resource_root = args[++i];
+      continue;
+    }
+    if (a == "--note" && i + 1 < args.size()) {
+      opts.note = args[++i];
       continue;
     }
     if (a == "--static-html" && i + 1 < args.size()) {
@@ -209,10 +214,12 @@ int cmd_open(const std::vector<std::string>& args) {
     if (html_ok && port_ok && is_local_server_alive(stored->port)) {
       const auto resp =
           has_draft
-              ? local_http_request(
-                    stored->port, "POST", "/api/load?token=" + stored->token,
-                    json{{"draft_path", resolved_draft}, {"resource_root", resolved_root}}.dump(),
-                    15000)
+              ? local_http_request(stored->port, "POST", "/api/load?token=" + stored->token,
+                                   json{{"draft_path", resolved_draft},
+                                        {"resource_root", resolved_root},
+                                        {"note", opts.note}}
+                                       .dump(),
+                                   15000)
               : local_http_request(stored->port, "GET", "/api/state?token=" + stored->token, {},
                                    3000);
       if (resp.connected && resp.status_code == 200) {
@@ -253,6 +260,10 @@ int cmd_open(const std::vector<std::string>& args) {
   if (!resolved_root.empty()) {
     child_args.push_back("--resource-root");
     child_args.push_back(resolved_root);
+  }
+  if (!opts.note.empty()) {
+    child_args.push_back("--note");
+    child_args.push_back(opts.note);
   }
   if (opts.port != 0) {
     child_args.push_back("--port");

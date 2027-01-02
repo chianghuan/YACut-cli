@@ -41,7 +41,8 @@ class PreviewSession {
   PreviewSession& operator=(const PreviewSession&) = delete;
 
   // Load a draft.json or single media file into the engine.
-  bool load_draft(const std::string& draft_path, const std::string& resource_root = {});
+  bool load_draft(const std::string& draft_path, const std::string& resource_root = {},
+                  const std::string& note = {});
 
   // Non-destructive reload of the current JSON draft preserving playhead and play/pause state.
   // On parse or load error, keeps the existing loaded editor/frame intact and broadcasts reload_error.
@@ -93,6 +94,17 @@ class PreviewSession {
   bool set_canvas_aspect(std::uint32_t width, std::uint32_t height, std::string& error_out);
   void record_draft_file_stamp(const std::filesystem::path& fs_path);
   void broadcast_reload_error(std::string_view error);
+  bool handle_workspace_ws_command(ClientId client_id, std::string_view cmd,
+                                   const std::string& raw_json);
+  void record_draft_history_snapshot(const std::string& draft_path,
+                                     const std::string& resource_root, std::string_view trigger,
+                                     std::string_view note);
+  bool handle_history_ws_command(ClientId client_id, std::string_view cmd,
+                                 const std::string& raw_json);
+  std::optional<HttpResponse> handle_history_http_api(std::string_view method,
+                                                      std::string_view path,
+                                                      std::string_view query,
+                                                      std::string_view body);
 
   WsServer& ws_;
   SessionConfig config_;

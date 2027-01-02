@@ -235,9 +235,11 @@ std::vector<SubtitleTrackEntry> compile_subtitle_tracks(
         }
       }
     }
+    const std::int64_t auto_end_ms = draft::resolve_auto_end_ms(*doc.topology);
     entry.clips.reserve(track.clips.size());
     for (const draft::DraftClip& clip : track.clips) {
-      if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+      const std::int64_t resolved_end_ms = draft::resolve_clip_end_ms(clip, auto_end_ms);
+      if (clip.kind != draft::ClipKind::text || resolved_end_ms <= clip.timeline_start_ms) {
         continue;
       }
       const draft::TextStyleParams style = draft::resolve_text_style(
@@ -246,7 +248,7 @@ std::vector<SubtitleTrackEntry> compile_subtitle_tracks(
       SubtitleClipEntry c;
       c.id = clip.id;
       c.timeline_start_ms = clip.timeline_start_ms;
-      c.timeline_end_ms = clip.timeline_end_ms;
+      c.timeline_end_ms = resolved_end_ms;
       c.text = style.text;
       c.font_family = style.font_family;
       c.font_size = style.font_size.constant;
@@ -282,6 +284,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
   }
   const draft::DraftParams empty_params{};
   const draft::DraftParams& params = doc.params ? *doc.params : empty_params;
+  const std::int64_t auto_end_ms = draft::resolve_auto_end_ms(*doc.topology);
 
   for (const draft::DraftTrack& track : doc.topology->tracks) {
     const auto rt_track =
@@ -294,7 +297,8 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
       }
       const core::TrackId video_track_id = *rt_track;
       for (const draft::DraftClip& clip : track.clips) {
-        if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+        const std::int64_t resolved_end_ms = draft::resolve_clip_end_ms(clip, auto_end_ms);
+        if (clip.kind != draft::ClipKind::text || resolved_end_ms <= clip.timeline_start_ms) {
           continue;
         }
         const auto rt_clip =
@@ -309,7 +313,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
         data.draft_track_id = track.id;
         data.draft_clip_id = clip.id;
         data.timeline_start = std::chrono::milliseconds(clip.timeline_start_ms);
-        data.timeline_end = std::chrono::milliseconds(clip.timeline_end_ms);
+        data.timeline_end = std::chrono::milliseconds(resolved_end_ms);
         data.style = draft::resolve_text_style(tp.text_style, &clip, cp.text_style);
         data.spans = cp.text_style.spans;
         data.words = clip.words;
@@ -344,7 +348,8 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
       }
       tr.inline_clips.reserve(track.clips.size());
       for (const draft::DraftClip& clip : track.clips) {
-        if (clip.kind != draft::ClipKind::text || clip.timeline_end_ms <= clip.timeline_start_ms) {
+        const std::int64_t resolved_end_ms = draft::resolve_clip_end_ms(clip, auto_end_ms);
+        if (clip.kind != draft::ClipKind::text || resolved_end_ms <= clip.timeline_start_ms) {
           continue;
         }
         const draft::DraftClipParams& cp = params.clip_params(track.id, clip.id);
@@ -360,7 +365,7 @@ std::shared_ptr<const TextRuntimeSnapshot> compile_text_runtime_snapshot(
         data.draft_track_id = track.id;
         data.draft_clip_id = clip.id;
         data.timeline_start = std::chrono::milliseconds(clip.timeline_start_ms);
-        data.timeline_end = std::chrono::milliseconds(clip.timeline_end_ms);
+        data.timeline_end = std::chrono::milliseconds(resolved_end_ms);
         data.style = draft::resolve_text_style(tp.text_style, &clip, cp.text_style);
         data.spans = cp.text_style.spans;
         data.words = clip.words;

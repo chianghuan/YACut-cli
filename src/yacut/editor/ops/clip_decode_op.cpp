@@ -60,13 +60,22 @@ core::Task<core::NodeOutputs> eval_clip_decode(OpContext& ctx, const core::ClipD
 
   core::VideoResult decoded = co_await sess->decode(effective_op, token, ctx.runtime.metrics);
 
-  // 容器时长未知或音轨略长于视频轨时，越过真实尾帧可能触发解码器 EOS：
-  // 按已耗尽游标的真实末帧 PTS（或关键帧表末项）确定性二次夹取，不依赖任何历史缓存帧。
+  // 容器时长未知或音轨/容器略长于视频轨时，在合法容器时长内越过真实尾帧可能触发解码器 EOS：
+  // 即使 overflow_policy == transparent，只要请求时刻仍在 [0, actual_media_dur) 容器标称范围内，
+  // 也按已耗尽游标的真实末帧 PTS（或关键帧表末项）确定性二次夹取定格，避免片尾闪露底图；
+  // 真正越过 actual_media_dur 的 transparent 请求仍忠实返回 end_of_stream。
+  // 注：首次冷解码前 sess->duration() 可能为 0，需在 decode() 完成后再读取实际容器时长。
+  const std::chrono::nanoseconds actual_media_dur = sess->duration();
+  const bool in_container_tail_eos =
+      op.overflow_policy == core::EdgeOverflowPolicy::transparent &&
+      actual_media_dur > std::chrono::nanoseconds::zero() &&
+      effective_op.source_ts < actual_media_dur &&
+      effective_op.source_ts >= std::chrono::nanoseconds::zero();
   if (decoded.status == core::ExecStatus::end_of_stream && !token.cancelled() &&
-      op.overflow_policy != core::EdgeOverflowPolicy::transparent) {
+      (op.overflow_policy != core::EdgeOverflowPolicy::transparent || in_container_tail_eos)) {
     std::optional<std::chrono::nanoseconds> retry_ts;
     const pipeline::DecodeCursorSnapshot cur = sess->cursor_snapshot();
-    if (op.overflow_policy == core::EdgeOverflowPolicy::freeze_edge) {
+    if (op.overflow_policy == core::EdgeOverflowPolicy::freeze_edge || in_container_tail_eos) {
       if (cur.exhausted && cur.last_decoded_pts.has_value() &&
           *cur.last_decoded_pts < effective_op.source_ts) {
         retry_ts = std::max(std::chrono::nanoseconds::zero(), *cur.last_decoded_pts);

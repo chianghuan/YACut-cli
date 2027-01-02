@@ -109,10 +109,12 @@ bool detect_overlapping_subtitle_tracks(const draft::DraftDocument& doc) {
       if (!a->asset_id.empty() || !b->asset_id.empty()) {
         return true;
       }
+      const std::int64_t auto_end_ms = draft::resolve_auto_end_ms(*doc.topology);
       for (const draft::DraftClip& ca : a->clips) {
+        const std::int64_t ca_end = draft::resolve_clip_end_ms(ca, auto_end_ms);
         for (const draft::DraftClip& cb : b->clips) {
-          if (ca.timeline_start_ms < cb.timeline_end_ms &&
-              cb.timeline_start_ms < ca.timeline_end_ms) {
+          const std::int64_t cb_end = draft::resolve_clip_end_ms(cb, auto_end_ms);
+          if (ca.timeline_start_ms < cb_end && cb.timeline_start_ms < ca_end) {
             return true;
           }
         }

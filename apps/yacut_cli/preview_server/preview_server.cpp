@@ -68,6 +68,7 @@ struct ServerOptions {
   std::string static_html;
   std::string draft_path;
   std::string resource_root;
+  std::string note;
   bool parent_stdin_eof = false;
   std::uint32_t hibernate_sec = 20;
   std::uint32_t idle_timeout_sec = 60;
@@ -131,6 +132,10 @@ bool parse_args(const std::vector<std::string>& args, ServerOptions& out) {
     }
     if (arg == "--resource-root" && i + 1 < args.size()) {
       out.resource_root = args[++i];
+      continue;
+    }
+    if (arg == "--note" && i + 1 < args.size()) {
+      out.note = args[++i];
       continue;
     }
     if (arg == "--parent-stdin-eof") {
@@ -321,7 +326,7 @@ int run(const std::vector<std::string>& args) {
 
   // Load startup draft if specified.
   if (!opts.draft_path.empty()) {
-    static_cast<void>(session.load_draft(opts.draft_path, opts.resource_root));
+    static_cast<void>(session.load_draft(opts.draft_path, opts.resource_root, opts.note));
   }
 
   // Main wait loop: wake on shutdown request, OS signal, or idle timeout.
